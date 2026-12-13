@@ -1,0 +1,18 @@
+serverAddr = "{{ .Envs.LITZ_TUNNEL_HOST }}"
+serverPort = 17441
+loginFailExit = false
+log.level = "warn"
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/run/bridge/link.token"
+auth.additionalScopes = ["HeartBeats", "NewWorkConns"]
+transport.tls.enable = true
+transport.tls.serverName = "litz-music-bridge"
+transport.tls.trustedCaFile = "/run/bridge/server.crt"
+
+[[proxies]]
+name = "litz-music"
+type = "tcp"
+localIP = "radio"
+localPort = 4533
+remotePort = 17443

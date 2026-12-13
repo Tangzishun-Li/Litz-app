@@ -95,6 +95,15 @@ internal fun PlayerStrip(open:()->Unit) {
 // over the record. Only the grooves and the reflected highlight rotate.
 @Composable
 private fun Sleeve(t:Track,playing:Boolean) {
+    val app=LocalContext.current.applicationContext
+    val picture by produceState<android.graphics.Bitmap?>(null,t.key) {
+        value=null
+        if (t.onNas && t.nasCover.isNotEmpty()) value=withContext(Dispatchers.IO) {
+            try { NasAccess.resolve(app,t).cover(t) }
+            catch (e:CancellationException) { throw e }
+            catch (_:Exception) { null }
+        }
+    }
     val spin=remember(t.key) { Animatable(0f) }
     LaunchedEffect(playing) {
         if(playing) while (isActive) {
@@ -120,6 +129,9 @@ private fun Sleeve(t:Track,playing:Boolean) {
                 Color.Transparent,Color.White.copy(.08f),Color.Transparent)),radius)
             drawCircle(tint,radius*.37f)
             drawCircle(Navy,radius*.048f)
+        }
+        picture?.let { bitmap ->
+            Image(bitmap.asImageBitmap(),t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
         }
         if(t.cover.isNotEmpty()) AsyncImage(t.cover,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
     }
@@ -276,8 +288,9 @@ private fun SongWords(t:Track,p:Pairing?,position:Long) {
         lyric=null
         lyric=try {
             when {
-                t.document.isNotEmpty() -> ""
                 !Part.MUSIC.enabled(c) -> ""
+                t.onNas -> withContext(Dispatchers.IO) { NasAccess.resolve(c,t).lyrics(t) }
+                t.document.isNotEmpty() -> ""
                 else -> Station.call(p,"/music/lyric/"+t.key).optString("lyric").trim()
             }.ifEmpty { "暂无歌词" }
         } catch(e:CancellationException) { throw e }

@@ -1,0 +1,276 @@
+package site.litzs.pulse.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.*
+import site.litzs.pulse.data.*
+
+private fun playbackIssue(e: Exception) = when (e) {
+    is NasError -> e.hint
+    is java.net.UnknownHostException -> "找不到这个地址，请检查家庭网络或中转域名"
+    is javax.net.ssl.SSLException -> "未通过 HTTPS 证书验证，请检查域名和证书"
+    is IllegalArgumentException -> "请核对地址和必填项。地址里不能有密码、参数或片段"
+    else -> "未能连接飞牛，请检查 Navidrome 服务、网络和接口地址"
+}
+
+@Composable
+private fun NasSettings(current: NasProfile?, connected: (NasProfile) -> Unit, removed: (NasRoute) -> Unit) {
+    val c = LocalContext.current.applicationContext
+    val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    var mode by remember { mutableStateOf(current?.mode ?: NasAccess.route(c)) }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember(mode) { mutableStateOf("") }
+    var saved by remember(mode) { mutableStateOf<NasProfile?>(null) }
+    var endpoint by remember(mode) { mutableStateOf("") }
+    var useKey by remember(mode) { mutableStateOf(mode==NasRoute.RELAY) }
+    var account by remember(mode) { mutableStateOf("") }
+    var credential by remember(mode) { mutableStateOf("") }
+    var gate by remember(mode) { mutableStateOf("") }
+    var lan by remember(mode,endpoint) { mutableStateOf(false) }
+    var erase by remember(mode) { mutableStateOf(false) }
+    LaunchedEffect(mode) {
+        try {
+            saved=withContext(Dispatchers.IO) { NasAccess.read(c,mode) }
+            saved?.let { p ->
+                endpoint=p.url.toString().trimEnd('/')
+                useKey=p.useKey
+                account=p.account
+            }
+        } catch (e: CancellationException) { throw e }
+          catch (_: Exception) { msg="无法读取本机连接，请重新填写" }
+    }
+    fun connect(known: NasProfile?) {
+        if (busy) return
+        busy=true
+        msg=""
+        focus.clearFocus()
+        scope.launch {
+            try {
+                val p=known ?: NasProfile(mode,endpoint.trim(),if(useKey) "" else account.trim(),
+                    credential,if(mode==NasRoute.RELAY) gate.trim() else "",lan)
+                NasMusic(p).verify()
+                withContext(Dispatchers.IO) { NasAccess.select(c,p) }
+                connected(p)
+            } catch (e: CancellationException) { throw e }
+              catch (e: Exception) { msg=playbackIssue(e) }
+              finally { busy=false }
+        }
+    }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=32.dp),
+        verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            for (route in NasRoute.entries) {
+                FilterChip(mode==route,{mode=route},{Text(route.label)},enabled=!busy)
+            }
+        }
+        val relay=mode==NasRoute.RELAY
+        PanelBox(color=if(relay) SoftPlum else SoftSea,pad=16) {
+            Strong(if(relay) "外出时听家里的歌" else "在同一网络下播放",17)
+            Small(if(relay) "飞牛主动连接你选择的中转服务器。只填音乐专用的 HTTPS 地址和中转访问码。"
+                else "将飞牛音乐目录只读挂载到 Navidrome。用它的独立音乐账号，勿填飞牛管理员密码。",
+                Print,lines=4)
+        }
+        saved?.let { p ->
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Strong("已保存  ·  "+p.token(),15)
+                    Small("地址与凭据只保存在手机上",lines=2)
+                }
+                TextButton({erase=true},enabled=!busy) { Text("移除") }
+                FilledTonalButton({connect(p)},enabled=!busy) { Text("使用此连接") }
+            }
+            HorizontalDivider(color=Line)
+            Small("更换地址时请重新输入凭据，原连接在新地址验证成功前保留。",lines=3)
+        }
+        OutlinedTextField(endpoint,{endpoint=it.take(512)},Modifier.fillMaxWidth(),singleLine=true,
+            enabled=!busy,label={Text(if(relay)"中转地址" else "Navidrome 根地址")},
+            placeholder={Text(if(relay)"https://music.example.org" else "http://192.168.1.20:4533")},
+            shape=RoundedCornerShape(16.dp))
+        if (!relay && endpoint.trim().startsWith("http://",true)) {
+            BookSwitch("仅在可信家庭网络使用 HTTP",lan,"HTTP 不加密，仅允许私有网络 IPv4 和普通音乐账号。推荐 HTTPS。") {
+                if (!busy) { lan=it; if(it) useKey=false }
+            }
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            FilterChip(!useKey,{useKey=false;credential=""},{Text("普通音乐账号")},enabled=!busy)
+            FilterChip(useKey,{useKey=true;credential=""},{Text("API 密钥")},enabled=!busy && !lan)
+        }
+        if (!useKey) OutlinedTextField(account,{account=it.take(160)},Modifier.fillMaxWidth(),
+            label={Text("音乐用户名")},singleLine=true,enabled=!busy,shape=RoundedCornerShape(16.dp))
+        PasswordField(credential,if(useKey) "Navidrome API 密钥" else "音乐账号密码",!busy) { credential=it.take(1024) }
+        if (relay) PasswordField(gate,"中转访问码",!busy) { gate=it.take(128) }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (msg.isNotBlank()) Notice(msg,true)
+        Button({connect(null)},Modifier.fillMaxWidth(),enabled=!busy && endpoint.isNotBlank() &&
+            credential.isNotBlank() && (useKey || account.isNotBlank()) && (!relay || gate.isNotBlank())) {
+            Text("测试连接并保存")
+        }
+        Small("下载接收端与播放账户分开管理。移除连接不会删除 NAS 上的音乐。",lines=3)
+    }
+    if (erase) AlertDialog(onDismissRequest={erase=false},title={Text("移除"+mode.label+"？")},
+        text={Text("清除此连接的本机凭据。使用它播放的队列将停止，你可以随时重新添加。")},
+        confirmButton={TextButton({
+            erase=false
+            scope.launch {
+                if (LitzPlayer.state.value.songs.any { it.document.startsWith("litz-nas:"+saved?.identity+":") })
+                    LitzPlayer.stop(c,true)
+                withContext(Dispatchers.IO) { NasAccess.forget(c,mode) }
+                saved=null;endpoint="";account="";credential="";gate=""
+                removed(mode)
+            }
+        }) { Text("移除连接") }},
+        dismissButton={TextButton({erase=false}) { Text("取消") }})
+}
+
+@Composable
+internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit) {
+    val c=LocalContext.current.applicationContext
+    var active by remember { mutableStateOf<NasProfile?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) }
+    var section by remember { mutableStateOf(NasList.RECENT) }
+    var detail by remember { mutableStateOf<NasGroup?>(null) }
+    var groupPage by remember { mutableIntStateOf(0) }
+    var page by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var search by remember { mutableStateOf("") }
+    var version by remember { mutableIntStateOf(0) }
+    var content by remember { mutableStateOf<NasPage?>(null) }
+    var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    val focus=LocalFocusManager.current
+    val scroll=rememberLazyListState()
+    val p=active
+    val group=detail
+    fun up() {
+        when {
+            editing && p!=null -> editing=false
+            group!=null && p!=null -> { detail=null;page=groupPage }
+            else -> close()
+        }
+    }
+    LaunchedEffect(Unit) {
+        active=withContext(Dispatchers.IO) { runCatching { NasAccess.read(c) }.getOrNull() }
+        editing=active==null
+        ready=true
+    }
+    LaunchedEffect(p,editing,section,group,page,version) {
+        content=null
+        if (p==null || editing || !Part.MUSIC.enabled(c)) return@LaunchedEffect
+        error="";message=""
+        if (section==NasList.SEARCH && search.isEmpty()) return@LaunchedEffect
+        busy=true
+        try {
+            val result=NasMusic(p).browse(section,page,search,group)
+            if (!isActive) return@LaunchedEffect
+            content=result
+            scroll.scrollToItem(0)
+        } catch(e:CancellationException) { throw e }
+          catch(e:Exception) { error=playbackIssue(e) }
+          finally { busy=false }
+    }
+    fun submit() {
+        if (query.isBlank()) return
+        focus.clearFocus()
+        search=query.trim()
+        page=0
+        version++
+    }
+    LibrarySheet(if(editing) "连接飞牛播放" else "飞牛播放",::up,
+        if(editing) "Navidrome  ·  独立播放账号" else p?.mode?.label.orEmpty()) {
+        if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
+        else if (editing || p==null) NasSettings(p,{ value ->
+            active=value
+            page=0;groupPage=0;detail=null;editing=false;version++
+        },{ if (p?.mode==it) active=null })
+        else Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                if (group!=null) {
+                    IconButton({up()}) { Glyph(Mark.BACK,Tide,22.dp,"返回专辑或歌单列表") }
+                    Column(Modifier.weight(1f)) {
+                        Strong(group.title,17)
+                        Small(group.by.ifBlank { "曲目" }+"  ·  "+group.count+" 首")
+                    }
+                } else {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                        NasList.entries.forEach { item ->
+                            FilterChip(section==item,{section=item;page=0;version++},{Text(item.title)})
+                        }
+                    }
+                }
+                IconButton({editing=true}) { Glyph(Mark.SETTINGS,Tide,22.dp,"切换飞牛播放连接") }
+            }
+            if (section==NasList.SEARCH) {
+                OutlinedTextField(query,{query=it.take(128)},Modifier.fillMaxWidth(),singleLine=true,
+                    placeholder={Text("按歌曲、歌手或专辑搜索")},
+                    keyboardActions=KeyboardActions(onSearch={submit()}),
+                    keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+                    trailingIcon={IconButton({submit()}) { Glyph(Mark.SEARCH,Tide,21.dp,"搜索飞牛曲库") }},
+                    shape=RoundedCornerShape(16.dp))
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (error.isNotBlank()) {
+                Notice(error,true)
+                TextButton({version++}) { Text("重新读取") }
+            }
+            val rows=content
+            if (rows!=null && rows.tracks.isNotEmpty()) {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Strong(if(rows.total>rows.tracks.size) "共 "+rows.total+" 首" else rows.tracks.size.toString()+" 首",16,
+                        modifier=Modifier.weight(1f))
+                    Button({play(rows.tracks,null)}) { Text(if (page>0 || rows.more) "播放本页" else "播放全部") }
+                }
+                if (message.isNotEmpty()) Small(message,Tide)
+            }
+            LazyColumn(Modifier.weight(1f),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                if (rows!=null) {
+                    if (rows.groups.isEmpty() && rows.tracks.isEmpty())
+                        item { Notice(if(section==NasList.SEARCH) "没有匹配的歌，换个关键词试试" else "还没有内容，在 Navidrome 扫描曲库后再来查看。") }
+                    items(rows.groups) { record ->
+                        Row(Modifier.fillMaxWidth().clip(Corners).background(Paper)
+                            .clickable { groupPage=page;page=0;detail=record }.padding(12.dp),
+                            verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(11.dp)) {
+                            Badge(if(record.album) Mark.MUSIC else Mark.LIBRARY,Plum,SoftPlum,38.dp)
+                            Column(Modifier.weight(1f)) {
+                                Strong(record.title,16)
+                                Small(listOf(record.by,record.count.toString()+" 首").filter { it.isNotBlank() }.joinToString("  ·  "))
+                            }
+                            Glyph(Mark.NEXT,Tide,17.dp)
+                        }
+                    }
+                    itemsIndexed(rows.tracks,key={_,t->t.key}) { i,t ->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                            play(rows.tracks,t)
+                        }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            Small((i+1).toString().padStart(2,'0'),Quiet,Modifier.width(32.dp))
+                            Column(Modifier.weight(1f)) { Strong(t.name,16);Small(t.subtitle,lines=1) }
+                            Small(t.length)
+                            IconButton({
+                                LitzPlayer.queueNext(c,t)
+                                message="下一首  ·  "+t.name
+                            }) { Glyph(Mark.ADD,Tide,21.dp,"下一首播 "+t.name) }
+                        }
+                    }
+                    item { PageTurns(page,rows.more,busy) { page=it } }
+                }
+            }
+        }
+    }
+}

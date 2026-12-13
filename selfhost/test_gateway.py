@@ -52,6 +52,44 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((204,b""), self.api("/device/check"))
         return code
 
+    def test_authenticated_audio_range_and_upstream_fallback(self):
+        from contextlib import contextmanager
+        from email.message import Message
+        path="/music/preview/"+"d"*24
+        self.assertEqual(401,self.send("/pulse-edge"+path)[0])
+        self.activate()
+        mode=[200]
+        released=[]
+        @contextmanager
+        def feed(key,lyric,request):
+            self.assertEqual(key,"d"*24)
+            self.assertFalse(lyric)
+            raw=io.BytesIO(b"456" if mode[0]==206 else b"0123456789")
+            raw.status=mode[0]
+            raw.headers=Message()
+            raw.headers["Content-Type"]="audio/mpeg"
+            raw.headers["Content-Length"]=str(len(raw.getvalue()))
+            if raw.status==206:
+                raw.headers["Content-Range"]="bytes 4-6/10"
+            try:
+                yield raw
+            finally:
+                released.append(True)
+        def ask(r):
+            h=signed(self.key,path,None,audience="seoul")
+            h.headers["Range"]=r
+            return self.send("/pulse-edge"+path,h.command,b"",h.headers)
+        with patch.object(self.app.db,"preview",feed):
+            self.assertEqual((200,b"0123456789"),self.api(path))
+            self.assertEqual((206,b"456789"),ask("bytes=4-"))
+            self.assertEqual((206,b"456"),ask("bytes=4-6"))
+            self.assertEqual(416,ask("bytes=10-")[0])
+            self.assertEqual(416,ask("bytes=4-8,9-12")[0])
+            mode[0]=206
+            self.assertEqual((206,b"456"),ask("bytes=4-6"))
+            self.assertEqual(502,ask("bytes=2-6")[0])
+            self.assertEqual(6,len(released))
+
     def test_library_requires_phone_and_seals_only_complete_revisions(self):
         import hashlib
         import secrets

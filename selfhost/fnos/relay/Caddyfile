@@ -1,0 +1,28 @@
+{
+    admin off
+    auto_https off
+    persist_config off
+}
+:17845 {
+    @library {
+        method POST
+        header X-Litz-Gate {$LITZ_MUSIC_GATE}
+        header Content-Type application/x-www-form-urlencoded*
+        path /rest/ping.view /rest/getAlbumList2.view /rest/getAlbum.view /rest/search3.view /rest/getPlaylists.view /rest/getPlaylist.view /rest/getStarred2.view /rest/getCoverArt.view /rest/getLyricsBySongId.view /rest/getLyrics.view /rest/stream.view
+    }
+    handle @library {
+        request_body {
+            max_size 24KB
+        }
+        reverse_proxy 127.0.0.1:17443 {
+            header_up -X-Litz-Gate
+            header_up -Authorization
+            header_up -Cookie
+            header_up -X-Forwarded-User
+            header_down -Set-Cookie
+        }
+    }
+    handle {
+        respond 404
+    }
+}

@@ -254,7 +254,17 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                             .offset(x = 21.dp, y = 13.dp)
                             .size(119.dp)
                     )
-                    Column(Modifier.padding(horizontal = 19.dp, vertical = 15.dp)) {
+                    FilledTonalButton(
+                        onClick={shelf="stream"},
+                        modifier=Modifier.align(Alignment.CenterEnd).padding(end=10.dp),
+                        colors=ButtonDefaults.filledTonalButtonColors(containerColor=Foam,contentColor=Navy),
+                        contentPadding=PaddingValues(horizontal=12.dp,vertical=10.dp)
+                    ) {
+                        Glyph(Mark.PLAY,Navy,17.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("飞牛播放")
+                    }
+                    Column(Modifier.fillMaxWidth().padding(start=17.dp,end=128.dp,top=15.dp,bottom=15.dp)) {
                         Caption(if (nas == null) "飞牛 NAS" else nas.optString("name"), Copper)
                         Strong(
                             if (nas == null) "连接接收端"
@@ -262,7 +272,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                             else if (paused) "已暂停领取" else status.note.ifBlank { "查看接收端" },
                             21,
                             Print,
-                            Modifier.fillMaxWidth(.72f),
+                            Modifier.fillMaxWidth(),
                         )
                         Small(
                             "入库 " +
@@ -501,7 +511,9 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
             }
         if (selection.isEmpty()) PlayerStrip { fullPlayer=true }
     }
-    if (shelf.isNotEmpty()) {
+    if (shelf == "stream")
+        NasListening(close = { shelf="" }, play = ::play)
+    else if (shelf.isNotEmpty()) {
         fun close() {
             shelf = ""
             adding = emptyList()

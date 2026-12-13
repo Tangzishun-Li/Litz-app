@@ -16,6 +16,7 @@ internal data class Track(
     val bytes: Long,
     val cover: String,
     val document: String = "",
+    val nasCover: String = "",
 ) {
     val song
         get() = kind == "song"

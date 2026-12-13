@@ -5,6 +5,7 @@ import androidx.compose.material3.*
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import okhttp3.ResponseBody.Companion.toResponseBody
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.json.JSONArray
@@ -20,6 +21,98 @@ class MusicShelfUiTest {
     @get:Rule val ui = createComposeRule()
     private val key = "a".repeat(24)
     private val list = "b".repeat(24)
+
+    @Test fun navidromeKeepsCredentialsOutOfUrisAndReadsCues():Unit = kotlinx.coroutines.runBlocking {
+        val gate="g".repeat(42)
+        val password="test password for an offline fixture"
+        val direct=NasProfile(NasRoute.HOME,"http://192.168.3.4:4533","player",password,"",true)
+        val remote=NasProfile(NasRoute.RELAY,"https://music.example.org","",password,gate,false)
+        fun invalid(address:String,mode:NasRoute=NasRoute.HOME,consent:Boolean=true)=
+            runCatching { NasProfile(mode,address,"reader",password,if(mode==NasRoute.HOME) "" else gate,consent) }.isFailure
+        assertTrue(invalid("http://192.168.0.2",consent=false))
+        assertTrue(invalid("http://192.168.0.2",mode=NasRoute.RELAY))
+        assertTrue(invalid("http://example.com"))
+        assertTrue(invalid("http://169.254.169.254"))
+        assertTrue(invalid("https://someone@example.org"))
+        assertTrue(invalid("https://music.example.org/?secret=123"))
+        fun body(r:okhttp3.Request)=okio.Buffer().apply { checkNotNull(r.body).writeTo(this) }.readUtf8()
+        val a=direct.request("ping")
+        assertNull(a.url.query)
+        assertNull(a.header("X-Litz-Gate"))
+        assertFalse(body(a).contains("password"))
+        assertNotEquals(body(a),body(direct.request("ping")))
+        val id="e".repeat(32)
+        val song=JSONObject().put("id",id).put("title","一段录音").put("artist","合唱团").put("duration",88)
+        val paths=mutableListOf<String>()
+        val network=okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val r=chain.request()
+            assertEquals("POST",r.method)
+            assertEquals(gate,r.header("X-Litz-Gate"))
+            assertNull(r.url.query)
+            assertEquals("music.example.org",r.url.host)
+            assertTrue(body(r).contains("apiKey="))
+            val api=r.url.encodedPath.removePrefix("/rest/").removeSuffix(".view")
+            paths+=api
+            val root=JSONObject().put("status","ok")
+            when(api) {
+                "ping" -> root.put("serverVersion","fixture")
+                "getPlaylists" -> root.put("playlists",JSONObject().put("playlist",
+                    JSONArray().put(JSONObject().put("name","午间").put("id","one").put("songCount",1))))
+                "getPlaylist" -> root.put("playlist",JSONObject().put("entry",JSONArray().put(song)))
+                "search3" -> root.put("searchResult3",JSONObject().put("song",JSONArray().put(song)))
+                "getLyricsBySongId" -> root.put("lyricsList",JSONObject().put("structuredLyrics",JSONArray()
+                    .put(JSONObject().put("synced",true).put("line",JSONArray()
+                        .put(JSONObject().put("start",12345).put("value","潮声"))))))
+                else -> error("Unexpected resource")
+            }
+            okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body(JSONObject().put("subsonic-response",root).toString().toResponseBody()).build()
+        }.build()
+        val manager=NasMusic(remote,network)
+        assertEquals("fixture",manager.verify())
+        val list=manager.browse(NasList.PLAYLISTS,0).groups.single()
+        assertEquals("午间",list.title)
+        val track=manager.browse(NasList.PLAYLISTS,0,group=list).tracks.single()
+        assertTrue(track.onNas)
+        assertFalse(track.document.contains(password))
+        assertEquals(track,manager.browse(NasList.SEARCH,0,"一段").tracks.single())
+        val stream=manager.stream(track)
+        assertNull(stream.url.query)
+        assertEquals("/rest/stream.view",stream.url.encodedPath)
+        assertEquals(gate,stream.header("X-Litz-Gate"))
+        assertTrue(body(stream).contains("id="+id))
+        val line=LyricTimeline.parse(manager.lyrics(track)).single()
+        assertEquals(12345,line.at)
+        assertEquals("潮声",line.text)
+        assertTrue(runCatching { NasMusic(direct).stream(track) }.isFailure)
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        assertNull(NasAccess.read(c,NasRoute.RELAY))
+        assertNull(NasAccess.read(c,NasRoute.HOME))
+        try {
+            NasAccess.select(c,remote)
+            NasAccess.select(c,direct)
+            assertEquals(NasRoute.HOME,NasAccess.route(c))
+            assertEquals(gate,NasAccess.resolve(c,track).stream(track).header("X-Litz-Gate"))
+            val data=File(c.noBackupFilesDir,"litz-private-playback-relay.bin").readBytes().decodeToString()
+            assertFalse(data.contains(password))
+            assertFalse(data.contains(gate))
+        } finally {
+            NasAccess.forget(c,NasRoute.HOME)
+            NasAccess.forget(c,NasRoute.RELAY)
+        }
+    }
+
+    @Test fun flyoutOffersBothPlaybackRoutesWithoutConnecting() {
+        ui.setContent { ChajianTheme { NasListening({}) { _,_ -> } } }
+        ui.waitUntil(5000) { ui.onAllNodesWithText("家庭直连").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("家庭直连").performClick()
+        ui.onNodeWithText("Navidrome 根地址").assertExists()
+        ui.onNodeWithText("服务器中转").performClick()
+        ui.onNodeWithText("中转地址").assertExists()
+        ui.onNodeWithText("中转访问码").assertExists()
+        ui.onNodeWithText("测试连接并保存").assertIsNotEnabled()
+    }
 
     @Test fun playQueuePreservesSelectionAndLoadsEverySongPage():Unit = kotlinx.coroutines.runBlocking {
         val first=Track(key,"听潮","青山","合辑","网易云",45,"song","","",0,"")

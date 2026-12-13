@@ -1,0 +1,12 @@
+bindPort = 17441
+proxyBindAddr = "127.0.0.1"
+allowPorts = [ { single = 17443 } ]
+maxPortsPerClient = 1
+log.level = "warn"
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/run/bridge/link.token"
+auth.additionalScopes = ["HeartBeats", "NewWorkConns"]
+transport.tls.force = true
+transport.tls.certFile = "/run/bridge/server.crt"
+transport.tls.keyFile = "/run/bridge/server.key"

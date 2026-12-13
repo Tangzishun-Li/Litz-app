@@ -22,6 +22,7 @@ from device_access import DeviceAccess
 from device_profile import profile
 import update_cache
 import library_store
+from music_stream import AudioStream
 from manage import state_dir, digest
 from sampler import samples, http
 from traffic_usage import query
@@ -245,15 +246,16 @@ class Gateway:
             status,reply=self.feeds.route(path,body)
             return result(start,status,reply)
         if method=="GET" and (m:=re.fullmatch(r"/music/(preview|lyric)/([a-f0-9]{24})",path)):
-            lyric=m[1]=="lyric"
-            with self.db.preview(m[2],lyric) as feed:
-                if lyric:
+            if m[1]=="lyric":
+                with self.db.preview(m[2],True) as feed:
                     return result(start,200,{"lyric":feed.read(60000).decode("utf8","replace")})
-                mime=feed.headers.get_content_type()
-                check(mime.startswith("audio/") or mime in ("application/octet-stream","video/mp4"),502)
-                data=feed.read((32<<20)+1)
-                check(len(data)<=32<<20,413)
-                return result(start,200,data,mime)
+            audio=AudioStream(self.db,m[2],handler.headers.get("Range"))
+            try:
+                start(str(audio.code)+" "+HTTPStatus(audio.code).phrase,NO_CACHE+audio.headers)
+                return audio
+            except BaseException:
+                audio.close()
+                raise
         return result(start,200,self.db.phone(path,body))
 
 

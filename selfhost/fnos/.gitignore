@@ -1,0 +1,10 @@
+config/
+library/
+existing/
+bridge/
+player-data/
+relay/private/
+relay/to-nas/
+*.env
+.env*
+!*.example

@@ -45,6 +45,19 @@ jobs:
       - name: Remove the ephemeral test stack
         if: always()
         run: docker compose down -v
+  playback:
+    name: fnOS playback and relay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Stream a synthetic track through both Navidrome routes
+        env:
+          HOSTED_RUNNER: ${{ runner.environment }}
+        working-directory: selfhost
+        run: bash qa/listen.sh
   build:
     name: Android · compile once, unit tests and lint
     runs-on: ubuntu-24.04

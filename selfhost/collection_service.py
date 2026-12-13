@@ -437,7 +437,7 @@ class Library:
         raise Problem(404)
 
     @contextmanager
-    def preview(self, key, lyric=False):
+    def preview(self, key, lyric=False, byte_range=None):
         item = self.track(key)
         check(item["kind"] == "song")
         check(self.engine.limit.acquire(False), 429, "busy")
@@ -450,7 +450,10 @@ class Library:
             else:
                 params["stream"] = "1"
                 url = ORIGIN + "download?"
-            with http.open(Request(url + urlencode(params)), timeout=13) as response:
+            req=Request(url + urlencode(params))
+            if byte_range is not None and not lyric:
+                req.add_header("Range",byte_range)
+            with http.open(req, timeout=13) as response:
                 yield response
         finally:
             self.engine.limit.release()

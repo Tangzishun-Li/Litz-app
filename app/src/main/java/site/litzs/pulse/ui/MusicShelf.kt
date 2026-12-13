@@ -63,7 +63,7 @@ private fun PanelHeading(name: String, busy: Boolean, back: () -> Unit, refresh:
 }
 
 @Composable
-private fun PageTurns(page: Int, more: Boolean, busy: Boolean, go: (Int) -> Unit) {
+internal fun PageTurns(page: Int, more: Boolean, busy: Boolean, go: (Int) -> Unit) {
     if (page == 0 && !more) return
     Row(
         Modifier.fillMaxWidth().padding(bottom = 14.dp),

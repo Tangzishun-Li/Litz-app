@@ -192,6 +192,8 @@ python3 export_codex_quota.py "$HOME/litz-quota.json" &&
 
 ### 音乐库与飞牛 fnOS
 
+播放已有音乐请先看[飞牛直连与服务器中转](../selfhost/fnos/README.md)。以下步骤用于从服务器派单入库。
+
 服务器需要检索、试听时，在 `selfhost` 运行 `docker compose --profile music up -d music-dl`。音乐后端只面向 Compose 内部网络。已有 HTTPS 服务可保持运行。
 
 1. 在手机 **音乐库 → 连接飞牛** 生成 NAS 专用的 20 位配对码。

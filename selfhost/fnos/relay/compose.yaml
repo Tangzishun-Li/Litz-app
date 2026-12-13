@@ -1,0 +1,27 @@
+name: litz-music-relay
+services:
+  bridge:
+    image: ghcr.io/fatedier/frps:v0.72.1
+    command: ["-c", "/etc/frp/server.toml"]
+    volumes:
+      - ./server.toml:/etc/frp/server.toml:ro
+      - ./private:/run/bridge:ro
+    restart: unless-stopped
+    ports:
+      - "${LITZ_LINK_BIND:-0.0.0.0}:17441:17441"
+      - "127.0.0.1:17845:17845"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 80m
+  api:
+    image: caddy:2-alpine
+    network_mode: service:bridge
+    depends_on: [bridge]
+    restart: unless-stopped
+    env_file: ["./private/gate.env"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 96m

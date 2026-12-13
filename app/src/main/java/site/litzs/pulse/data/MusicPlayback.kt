@@ -79,7 +79,8 @@ internal object LitzPlayer {
             tracks.put(JSONObject().put("key",t.key).put("name",t.name.take(240))
                 .put("artist",t.artist.take(200)).put("album",t.album.take(160))
                 .put("source",t.source.take(50)).put("duration",t.duration)
-                .put("kind","song").put("cover",t.cover.take(800)).put("document",t.document))
+                .put("kind","song").put("cover",t.cover.take(800)).put("document",t.document)
+                .put("nasCover",t.nasCover))
         }
         val data=JSONObject().put("items",tracks).put("mode",deck.mode.name)
             .put("index",deck.index).put("position",if (deck.ended) 0L else deck.position)
@@ -97,7 +98,8 @@ internal object LitzPlayer {
             runCatching {
                 val j=JSONObject(queue(c).readFully().toString(Charsets.UTF_8))
                 val items=j.getJSONArray("items")
-                val songs=Track.parse(j).mapIndexed { i,t -> t.copy(document=items.getJSONObject(i).optString("document")) }
+                val songs=Track.parse(j).mapIndexed { i,t -> t.copy(document=items.getJSONObject(i).optString("document"),
+                    nasCover=items.getJSONObject(i).optString("nasCover")) }
                 require(songs.size in 1..1000)
                 Deck(songs,j.getInt("index").coerceIn(songs.indices),j.optLong("position").coerceAtLeast(0),
                     mode=QueueMode.valueOf(j.getString("mode")))
@@ -243,6 +245,19 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         }
         require(spec.uri.scheme=="litz" && spec.uri.host=="station")
         val id=requireNotNull(spec.uri.lastPathSegment)
+        if (id.startsWith("nas-")) {
+            val song = playlist.first { it.key == id && it.onNas }
+            val request = NasAccess.resolve(this,song).stream(song)
+            val body = okio.Buffer()
+            requireNotNull(request.body).writeTo(body)
+            return spec.buildUpon()
+                .setUri(Uri.parse(request.url.toString()))
+                .setHttpMethod(DataSpec.HTTP_METHOD_POST)
+                .setHttpBody(body.readByteArray())
+                .setHttpRequestHeaders(request.headers.toMap() +
+                    ("Content-Type" to "application/x-www-form-urlencoded"))
+                .build()
+        }
         require(id.matches(Regex("[a-f0-9]{24}")))
         val request=PhoneIdentity.request(PhoneIdentity.EDGE,"/music/preview/"+id)
         return spec.withUri(Uri.parse(request.url.toString()))

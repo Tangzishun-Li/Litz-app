@@ -6,6 +6,7 @@
 !update_cache.py
 !collection_service.py
 !music_shelf.py
+!music_stream.py
 !traffic_usage.py
 !sampler.py
 !monitor_node.py

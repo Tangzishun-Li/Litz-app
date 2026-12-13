@@ -1,0 +1,40 @@
+# Run alongside the receiver in the same directory. No NAS administrator credentials required.
+name: litz-listen
+services:
+  radio:
+    image: navidrome/navidrome:0.65.0
+    restart: unless-stopped
+    user: "${LITZ_UID:-1000}:${LITZ_GID:-1000}"
+    ports: ["${LITZ_LAN_IP:-127.0.0.1}:4533:4533"]
+    volumes:
+      - ./library:/music/downloads:ro
+      - ./existing:/music/existing:ro
+      - ./player-data:/data
+    environment:
+      ND_ENABLEEXTERNALSERVICES: "false"
+      ND_ENABLESHARING: "false"
+      ND_ENABLEDOWNLOADS: "false"
+      ND_ENABLETRANSCODINGCONFIG: "false"
+      ND_SCANNER_SCHEDULE: "@every 2h"
+      ND_LOGLEVEL: warn
+    tmpfs: ["/tmp:size=128m"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 160
+    mem_limit: 512m
+  outbound:
+    image: ghcr.io/fatedier/frpc:v0.72.1
+    profiles: [relay]
+    restart: unless-stopped
+    depends_on: [radio]
+    command: ["-c", "/etc/frp/client.toml"]
+    environment:
+      LITZ_TUNNEL_HOST: "${LITZ_TUNNEL_HOST:-relay.invalid}"
+    volumes:
+      - ./client.toml:/etc/frp/client.toml:ro
+      - ./bridge:/run/bridge:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 72m
