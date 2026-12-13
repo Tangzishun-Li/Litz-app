@@ -2,6 +2,8 @@
 !requirements.txt
 !gateway.py
 !device_access.py
+!device_profile.py
+!update_cache.py
 !collection_service.py
 !music_shelf.py
 !traffic_usage.py
