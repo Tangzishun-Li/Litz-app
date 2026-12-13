@@ -1,7 +1,6 @@
 package site.litzs.pulse.ui
 
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -25,45 +24,20 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
 @Composable
-internal fun ReceiveBook(uri: Uri, close: () -> Unit, open: () -> Unit) {
+internal fun ReceiveBook(uri: Uri, mime: String?, close: () -> Unit, open: () -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
-    LaunchedEffect(uri) {
-        name =
-            withContext(Dispatchers.IO) {
-                runCatching {
-                        val display =
-                            c.contentResolver
-                                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                                ?.use { if (it.moveToFirst()) it.getString(0) else "" }
-                                .orEmpty()
-                        if (display.substringAfterLast('.', "").lowercase() in BookFiles.formats)
-                            display
-                        else
-                            display.ifEmpty { "收到的书籍" } +
-                                when (c.contentResolver.getType(uri)) {
-                                    "application/epub+zip" -> ".epub"
-                                    "application/pdf" -> ".pdf"
-                                    "text/markdown" -> ".md"
-                                    "text/html" -> ".html"
-                                    "text/plain" -> ".txt"
-                                    "application/vnd.amazon.ebook",
-                                    "application/x-mobipocket-ebook" -> ".mobi"
-                                    "application/x-fictionbook+xml" -> ".fb2"
-                                    "application/x-cbz",
-                                    "application/vnd.comicbook+zip" -> ".cbz"
-                                    else -> ""
-                                }
-                    }
-                    .getOrElse { "" }
-            }
-        if (name.isEmpty()) msg = "没有获得文件读取权限，请从书房导入。"
+    LaunchedEffect(uri, mime) {
+        name = withContext(Dispatchers.IO) {
+            IncomingBook.resolve(c.contentResolver, uri, mime).orEmpty()
+        }
+        if (name.isBlank()) msg = "未能识别书籍类型，请先保存文件，再从书房导入。"
     }
     AlertDialog(
-        onDismissRequest = close,
+        onDismissRequest = { if (!busy) close() },
         title = { Text("加入书架并阅读？") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -83,6 +57,10 @@ internal fun ReceiveBook(uri: Uri, close: () -> Unit, open: () -> Unit) {
                             open()
                         } catch (e: CancellationException) {
                             throw e
+                        } catch (_: SecurityException) {
+                            msg = "发送方没有授予读取权限，请用「打开方式」选择 Litz，或先保存文件再从书房导入。"
+                        } catch (_: java.io.FileNotFoundException) {
+                            msg = "分享的文件已失效或不可读，请重新分享，或从书房导入已保存的文件。"
                         } catch (e: Exception) {
                             msg = sourceError(e)
                         } finally {
@@ -95,6 +73,6 @@ internal fun ReceiveBook(uri: Uri, close: () -> Unit, open: () -> Unit) {
                 Text("打开")
             }
         },
-        dismissButton = { TextButton(onClick = close) { Text("取消") } },
+        dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("取消") } },
     )
 }

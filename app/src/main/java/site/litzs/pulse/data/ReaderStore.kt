@@ -3,7 +3,7 @@ package site.litzs.pulse.data
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.provider.OpenableColumns
+import site.litzs.pulse.reader.IncomingBook
 import android.text.Html
 import android.util.AtomicFile
 import android.util.Xml
@@ -461,13 +461,8 @@ internal object ReaderStore {
     ): String =
         withContext(Dispatchers.IO) {
             val resolver = c.contentResolver
-            val name =
-                nameHint
-                    ?: resolver
-                        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                    ?: uri.lastPathSegment
-                    ?: "新书"
+            val name = nameHint ?: IncomingBook.resolve(resolver, uri)
+                ?: throw IllegalArgumentException("暂不支持该格式")
             val label = name.substringBeforeLast('.').take(100)
             val ext = name.substringAfterLast('.', "").lowercase()
             require(ext in BookFiles.formats) { "暂不支持该格式" }

@@ -35,6 +35,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.IncomingBook
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 import site.litzs.pulse.widget.CardEditor
@@ -46,6 +47,7 @@ private data class Launch(
     val widgetId: Int,
     val serial: Long,
     val book: android.net.Uri? = null,
+    val bookMime: String? = null,
 )
 
 class MainActivity : ComponentActivity() {
@@ -105,7 +107,7 @@ class MainActivity : ComponentActivity() {
         val source = runCatching {
             when (intent.action) {
                 Intent.ACTION_VIEW -> intent.data
-                Intent.ACTION_SEND -> if (intent.type == "application/epub+zip")
+                Intent.ACTION_SEND -> if (IncomingBook.mime(intent.type) == "application/epub+zip")
                     (androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
                         ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri)
                     else null
@@ -124,6 +126,7 @@ class MainActivity : ComponentActivity() {
                     intent.getIntExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, 0),
                     android.os.SystemClock.elapsedRealtimeNanos(),
                     source,
+                    source?.let { IncomingBook.mime(intent.type) },
                 )
     }
 }
@@ -145,6 +148,7 @@ private fun RemoteControlApp(
     }
     val tab = Destination.valueOf(path.last())
     var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
     var bookWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
     val open: (Destination) -> Unit = { dest ->
@@ -208,6 +212,7 @@ private fun RemoteControlApp(
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
+            incomingMime = it.bookMime
             incomingBook = it.book?.takeIf { Part.READER in activeParts }
             if (it.target == Destination.READING) {
                 bookWidget = it.widgetId
@@ -230,8 +235,8 @@ private fun RemoteControlApp(
     }
     incomingBook?.let { uri ->
         if (Part.READER in activeParts && tab == Destination.BOOKS)
-            key(uri) {
-                ReceiveBook(uri, { incomingBook = null }) {
+            key(uri, incomingMime) {
+                ReceiveBook(uri, incomingMime, { incomingBook = null }) {
                     incomingBook = null
                     open(Destination.READING)
                 }
