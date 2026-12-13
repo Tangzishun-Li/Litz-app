@@ -54,3 +54,13 @@ jobs:
           fi
           ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
           test -s app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Test cold launches with an offline sample on Android 15
+        if: github.event_name != 'pull_request'
+        timeout-minutes: 18
+        env:
+          HOSTED_RUNNER: ${{ runner.environment }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          ./gradlew --no-daemon --max-workers=2 :app:assembleDebugAndroidTest
+          bash .github/scripts/android-launch.sh
