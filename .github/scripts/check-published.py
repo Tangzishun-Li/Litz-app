@@ -1,5 +1,6 @@
 """Use the same public GitHub metadata and range reader as the optional gateway."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"selfhost"))
 import update_cache
@@ -17,12 +19,24 @@ if not re.fullmatch(r"v[0-9]+(?:[.][0-9]+){1,2}", tag):
     raise ValueError("Stable releases only")
 tools=Path(os.environ["ANDROID_HOME"])/"build-tools"/"36.0.0"
 certificate="6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724"
-update_cache.LATEST=f"https://api.github.com/repos/{update_cache.PROJECT}/releases/tags/{tag}"
+# Shared runner IPs can exhaust the anonymous metadata quota. The separate
+# GH CLI step gets just the manifest. The download must work for an ordinary
+# unauthenticated phone, including redirects to GitHub's asset hosts.
+if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+    raise RuntimeError("Unexpected credentials in the public download step")
+metadata=Path(os.environ["RUNNER_TEMP"])/"published-release.json"
+release=update_cache.manifest(json.loads(metadata.read_text(encoding="utf-8")))
+if release["tag_name"] != tag:
+    raise ValueError("Mismatched release tag")
+http=urllib.request.build_opener(update_cache.OfficialOnly)
+request=urllib.request.Request(release["assets"][0]["browser_download_url"],
+                               headers={"User-Agent":"Litz-release-sync"})
 with tempfile.TemporaryDirectory() as work:
     root=Path(work)
     for attempt in range(4):
         try:
-            resolved=update_cache.sync(root)
+            with http.open(request, timeout=45) as response:
+                resolved=update_cache.store(root, release, response)
             break
         except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
             if attempt == 3:
