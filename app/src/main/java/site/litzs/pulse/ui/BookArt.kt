@@ -26,95 +26,98 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.theme.WenKai
 
-/** A small, seeded woodcut for books without a publisher's jacket. */
+/** Cached, seeded woodcut for books without a jacket. Keep draw work independent of
+ * the number of grain strokes and avoid rebuilding paths on every invalidation. */
 @Composable
 internal fun BookLandscape(seed: Int, modifier: Modifier) {
-    Canvas(modifier) {
+    Spacer(modifier.drawWithCache {
         val w = size.width
         val h = size.height
-        val colors =
-            listOf(
-                    listOf(0xff284040, 0xff42635a, 0xff81a188, 0xffffce91, 0xff193634),
-                    listOf(0xff24375b, 0xff425d89, 0xff879db6, 0xffffdc9a, 0xff152540),
-                    listOf(0xff624237, 0xffaa604a, 0xffdd9369, 0xfff6d68f, 0xff352d31),
-                    listOf(0xff3c374e, 0xff735f80, 0xffab8997, 0xffffcb95, 0xff30293f),
-                    listOf(0xff34515c, 0xff477180, 0xff8cbab6, 0xfff5d2a4, 0xff173845),
-                )[seed.mod(5)]
-                .map { Color(it) }
+        if (w <= 0f || h <= 0f) return@drawWithCache onDrawBehind { }
+        val colors = listOf(
+            listOf(0xff284040, 0xff42635a, 0xff81a188, 0xffffce91, 0xff193634),
+            listOf(0xff24375b, 0xff425d89, 0xff879db6, 0xffffdc9a, 0xff152540),
+            listOf(0xff624237, 0xffaa604a, 0xffdd9369, 0xfff6d68f, 0xff352d31),
+            listOf(0xff3c374e, 0xff735f80, 0xffab8997, 0xffffcb95, 0xff30293f),
+            listOf(0xff34515c, 0xff477180, 0xff8cbab6, 0xfff5d2a4, 0xff173845),
+        )[seed.mod(5)].map { Color(it) }
         val rng = kotlin.random.Random(seed)
-        drawRect(Brush.verticalGradient(listOf(colors[0], colors[1], colors[2])))
+        val sky = Brush.verticalGradient(colors.take(3))
         val x = w * (.44f + rng.nextFloat() * .35f)
         val y = h * .64f
-        drawCircle(colors[3], min(h, w) * .145f, Offset(x, y))
-        for (i in 0..6) {
-            val yy = y + h * (i - 2) * .027f
+        val rays = FloatArray(7 * 4)
+        repeat(7) { n ->
+            val yy = y + h * (n - 2) * .027f
             val xx = x + w * rng.nextFloat() * .22f
-            drawLine(
-                colors[3].copy(.36f),
-                Offset(xx - w * .19f, yy),
-                Offset(xx + w * .20f, yy),
-                .65.dp.toPx(),
-            )
+            val k = n * 4
+            rays[k] = xx - w * .19f
+            rays[k + 1] = yy
+            rays[k + 2] = xx + w * .20f
+            rays[k + 3] = yy
         }
-        repeat(3) { i ->
+        val trees = Path()
+        val hills = List(3) { i ->
             val phase = rng.nextFloat() * 6.3f
             fun height(p: Float): Float =
-                h *
-                    (.662f +
-                        i * .105f +
-                        .070f * sin(p * 7 + phase) +
-                        .022f * sin(p * 12 - phase) +
-                        .008f * cos(p * 33 + phase))
-            val hill =
-                Path().apply {
-                    moveTo(0f, h)
-                    for (n in 0..72) lineTo(
-                        w * n / 72f,
-                        height(n / 72f) + h * rng.nextFloat() * .009f,
-                    )
-                    lineTo(w, h)
-                    close()
-                }
-            drawPath(hill, colors[if (i == 2) 4 else 2 - i])
-            if (i == 1) {
-                repeat(22) {
-                    val xx = w * rng.nextFloat()
-                    val yy = height(xx / w) + h * .02f
-                    val height = h * (.025f + rng.nextFloat() * .067f)
-                    val tree =
-                        Path().apply {
-                            moveTo(xx, yy - height)
-                            lineTo(xx - height * .19f, yy)
-                            lineTo(xx + height * .15f, yy)
-                            close()
-                        }
-                    drawPath(tree, colors[1])
-                }
+                h * (.662f + i * .105f + .070f * sin(p * 7 + phase) +
+                    .022f * sin(p * 12 - phase) + .008f * cos(p * 33 + phase))
+            val hill = Path().apply {
+                moveTo(0f, h)
+                for (n in 0..72) lineTo(w * n / 72f, height(n / 72f) + h * rng.nextFloat() * .009f)
+                lineTo(w, h)
+                close()
             }
+            if (i == 1) repeat(22) {
+                val xx = w * rng.nextFloat()
+                val yy = height(xx / w) + h * .02f
+                val length = h * (.025f + rng.nextFloat() * .067f)
+                trees.moveTo(xx, yy - length)
+                trees.lineTo(xx - length * .19f, yy)
+                trees.lineTo(xx + length * .15f, yy)
+                trees.close()
+            }
+            hill
         }
+        val birds = Path()
         repeat(4) { i ->
             val dx = w * (.24f + i * .073f)
             val dy = h * (.52f + rng.nextFloat() * .08f)
             val u = min(h, w) * .021f
-            val wing =
-                Path().apply {
-                    moveTo(dx - u, dy)
-                    quadraticTo(dx - u * .3f, dy, dx, dy + u * .55f)
-                    quadraticTo(dx + u * .35f, dy - u * .3f, dx + u, dy - u * .35f)
-                }
-            drawPath(wing, colors[3].copy(.8f), style = Stroke(.8.dp.toPx()))
+            birds.moveTo(dx - u, dy)
+            birds.quadraticTo(dx - u * .3f, dy, dx, dy + u * .55f)
+            birds.quadraticTo(dx + u * .35f, dy - u * .3f, dx + u, dy - u * .35f)
         }
-        repeat(280) {
-            val xx = w * rng.nextFloat()
-            val yy = h * rng.nextFloat()
-            drawLine(
-                Color.White.copy(.1f),
-                Offset(xx, yy),
-                Offset(xx + w * .015f, yy),
-                .45.dp.toPx(),
-            )
+        val grain = FloatArray(280 * 4)
+        repeat(280) { i ->
+            val dx = w * rng.nextFloat()
+            val dy = h * rng.nextFloat()
+            val k = i * 4
+            grain[k] = dx
+            grain[k + 1] = dy
+            grain[k + 2] = dx + w * .015f
+            grain[k + 3] = dy
         }
-    }
+        fun ink(tint: Color, width: Dp) = Paint().apply {
+            color = tint
+            style = PaintingStyle.Stroke
+            strokeWidth = width.toPx()
+            isAntiAlias = true
+        }
+        val sunlight = ink(colors[3].copy(.36f), .65.dp)
+        val texture = ink(Color.White.copy(.1f), .45.dp)
+        val outline = Stroke(.8.dp.toPx())
+        onDrawBehind {
+            drawRect(sky)
+            drawCircle(colors[3], min(h, w) * .145f, Offset(x, y))
+            drawIntoCanvas { it.drawRawPoints(PointMode.Lines, rays, sunlight) }
+            drawPath(hills[0], colors[2])
+            drawPath(hills[1], colors[1])
+            drawPath(trees, colors[1])
+            drawPath(hills[2], colors[4])
+            drawPath(birds, colors[3].copy(.8f), style = outline)
+            drawIntoCanvas { it.drawRawPoints(PointMode.Lines, grain, texture) }
+        }
+    })
 }
 
 @Composable
