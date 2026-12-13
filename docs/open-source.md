@@ -24,7 +24,7 @@ Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者�
 | 组件 | 使用与修改 | 许可 |
 | --- | --- | --- |
 | [Readium Kotlin Toolkit 3.3.0](https://github.com/readium/kotlin-toolkit/releases/tag/3.3.0) | 直接依赖 shared 和 streamer，以离线 HTTP 实现解析 EPUB 的出版物结构、元数据、目录、封面引用和阅读顺序。接入点为 [EpubLibrary.kt](../app/src/main/java/site/litzs/pulse/reader/EpubLibrary.kt) | [BSD 3-Clause](../app/src/main/assets/licenses/Readium-BSD-3-Clause.txt) |
-| [foliate-js 固定修订](https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1) | 内置[本机显示模块](../app/src/main/assets/reader/foliate)，保留 CFI、固定布局、检索、批注、FB2 与 MOBI 支持。适配本机资源、Readium 导航数据及翻页时序，整合代码见 [paper.js](../app/src/main/assets/reader/paper.js) | [MIT](../app/src/main/assets/licenses/Foliate-js-MIT.txt) |
+| [foliate-js 固定修订](https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1) | 内置[本机显示模块](../app/src/main/assets/reader/foliate)，保留 CFI、固定布局、检索、批注、FB2 与 MOBI 支持。适配本机资源、Readium 导航数据、章内页码及翻页时序，整合代码见 [paper.js](../app/src/main/assets/reader/paper.js) | [MIT](../app/src/main/assets/licenses/Foliate-js-MIT.txt) |
 | [fflate](https://github.com/101arrowz/fflate) | 书籍压缩数据 | [MIT](../app/src/main/assets/licenses/fflate-MIT.txt) |
 | [霞鹜文楷 v1.530](https://github.com/lxgw/LxgwWenKai/releases/tag/v1.530) | Regular、Medium 原始字库，资源文件名适配 Android | [SIL OFL 1.1](../app/src/main/assets/licenses/LXGWWenKai-OFL.txt) |
 | [OpenCC-JS 1.4.2](https://www.npmjs.com/package/opencc-js/v/1.4.2) 与 [OpenCC](https://github.com/BYVoid/OpenCC) | 离线简繁转换 | [MIT](../app/src/main/assets/licenses/OpenCC-JS-MIT.txt)、[Apache 2.0](../app/src/main/assets/licenses/OpenCC-Apache.txt)、[其他声明](../app/src/main/assets/licenses/OpenCC-notices.txt) |

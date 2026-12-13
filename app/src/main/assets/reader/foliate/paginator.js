@@ -882,6 +882,15 @@ export class Paginator extends HTMLElement {
                 ? ({ top, bottom }) => ({ left: top, right: bottom })
                 : f => f
     }
+    // Litz: page index for a local EPUB anchor. No navigation, scroll or re-render.
+    pageForAnchor(anchor) {
+        if (this.scrolled || !anchor?.getClientRects || !this.size) return null
+        const rect = Array.from(anchor.getClientRects()).find(r => r.width > 0 && r.height > 0)
+        if (!rect) return null
+        const offset = this.#getRectMapper()(rect).left
+        const page = Math.floor(offset / this.size) + (this.#rtl ? -1 : 1)
+        return page >= 1 && page <= this.pages - 2 ? page : null
+    }
     async #scrollToRect(rect, reason) {
         if (this.scrolled) {
             const offset = this.#getRectMapper()(rect).left - this.#margin

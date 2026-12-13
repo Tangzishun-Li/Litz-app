@@ -171,6 +171,71 @@ class TypesetterTest {
         requireNotNull(ReaderStore.current(ctx))
     }
 
+    private fun outlineBook(withChapters: Boolean): Volume {
+        val bytes = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bytes).use { zip ->
+            fun add(name: String, body: String) {
+                val entry = java.util.zip.ZipEntry(name)
+                val data = body.toByteArray()
+                if (name == "mimetype") {
+                    entry.method = java.util.zip.ZipEntry.STORED
+                    entry.size = data.size.toLong()
+                    entry.crc = java.util.zip.CRC32().run { update(data); value }
+                }
+                zip.putNextEntry(entry)
+                zip.write(data)
+                zip.closeEntry()
+            }
+            add("mimetype", "application/epub+zip")
+            add("META-INF/container.xml", """<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="main.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+            add("main.opf", """<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>长卷小记</dc:title><dc:identifier id="id">urn:uuid:667df2a6-2b49-4ef4-9086-542012345678</dc:identifier><dc:language>zh</dc:language><meta property="dcterms:modified">2025-04-07T00:00:00Z</meta></metadata>
+                <manifest><item id="nav" href="toc.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="first" href="first.xhtml" media-type="application/xhtml+xml"/><item id="tail" href="tail.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="first"/><itemref idref="tail"/></spine></package>""")
+            fun html(body:String)="""<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>长卷</title></head><body>""" + body + "</body></html>"
+            val front = if (withChapters) """<li><a href="first.xhtml#island">原书卷首</a></li>""" else ""
+            add("toc.xhtml", html("""<nav epub:type="toc"><ol>""" + front + """<li><a href="tail.xhtml">出版说明</a></li></ol></nav>"""))
+            val body="<p>纸灯被人撑开时，潮水刚好漫过石阶。巷口的铃声由远而近。</p>".repeat(46)
+            add("first.xhtml", html("""<p hidden="hidden">第一回 隐藏文字</p><p id="island">第一回　海岛</p>""" +
+                body + """<p>第二回 <b>返航</b></p>""" + body + """<p id="cafe">第三回 海湾</p>""" + body))
+            add("tail.xhtml", html("<h1>出版说明</h1><p>小记完。</p>"))
+        }
+        return insert(if(withChapters) "长卷原目录.epub" else "长卷补目录.epub", bytes.toByteArray())
+    }
+
+    @Test
+    fun repairsOnlyWeakTocAndNavigatesWithinSpine() {
+        val v=outlineBook(false)
+        val recovered=site.litzs.pulse.reader.EpubLibrary.navigation(ctx,v)!!.getJSONArray("toc")
+        assertEquals(4,recovered.length())
+        assertEquals("第二回 返航",recovered.getJSONObject(1).getString("label"))
+        assertEquals("出版说明",recovered.getJSONObject(3).getString("label"))
+        launch(v)
+        val items=last("toc")!!.getJSONArray("items")
+        assertEquals(4,items.length())
+        for (i in listOf(1,2,0)) {
+            val row=items.getJSONObject(i)
+            assertEquals(0,row.getInt("i"))
+            val href=row.getString("href")
+            val n=send("go","section" to 0,"href" to href)
+            val point=await("position",n) { it.optString("tocHref")==href }
+            assertEquals(row.getString("label"),point.getString("title"))
+            assertTrue(point.getString("counter"), point.getString("counter").startsWith("1 / "))
+            assertTrue(point.getString("cfi").startsWith("epubcfi("))
+        }
+    }
+
+    @Test
+    fun keepsOriginalTableWhenAvailable() {
+        val v=outlineBook(true)
+        val nav=site.litzs.pulse.reader.EpubLibrary.navigation(ctx,v)!!
+        val items=nav.getJSONArray("toc")
+        assertEquals(2,items.length())
+        assertFalse(items.getJSONObject(0).optBoolean("derived"))
+        assertEquals("原书卷首",items.getJSONObject(0).getString("label"))
+        assertEquals("出版说明",items.getJSONObject(1).getString("label"))
+    }
+
     @Test
     fun fictionBookAndStyle() {
         val data =

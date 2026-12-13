@@ -86,7 +86,40 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     var version by mutableIntStateOf(0)
     var fallback by mutableStateOf(false)
     var chapters by mutableStateOf(initial.pages.mapIndexed { i, leaf -> Chapter(i, leaf.title) })
+    private var activeHref by mutableStateOf("")
     var count by mutableIntStateOf(initial.pages.size)
+
+    // A single EPUB spine file can hold many anchored chapters. The physical section
+    // is still used to store positions and annotations, never the menu row number.
+    fun chapterIndex(): Int {
+        if (activeHref.isNotBlank()) {
+            chapters.indexOfFirst { it.href == activeHref }.takeIf { it >= 0 }?.let { return it }
+        }
+        if (book.kind == "EPUB" && activeHref.isEmpty() && position.title == "卷首") return -1
+        chapters.indexOfFirst { it.index == position.section && it.title == position.title }
+            .takeIf { it >= 0 }?.let { return it }
+        return chapters.indexOfFirst { it.index == position.section }
+    }
+
+    fun adjacentChapter(forward: Boolean): Chapter? {
+        if (book.kind == "EPUB" && !fallback && chapters.size > 1) {
+            val here = chapterIndex()
+            if (here >= 0) {
+                chapters.getOrNull(here + if (forward) 1 else -1)?.let { return it }
+            } else {
+                (if (forward) chapters.firstOrNull { it.index >= position.section }
+                    else chapters.lastOrNull { it.index < position.section })?.let { return it }
+            }
+        }
+        val step = if (book.fixed && style.pair && !style.strip) 2 else 1
+        val next = position.section + if (forward) step else -step
+        return if (next in 0 until count) Chapter(next, "") else null
+    }
+
+    fun goChapter(chapter: Chapter?) {
+        if (chapter == null) message("已到书籍边界")
+        else jump(Pointer(chapter.index), chapter.href)
+    }
     var notes by mutableStateOf(Notebook.all(context, initial))
     var draft by mutableStateOf<Jot?>(null)
     var selection by mutableStateOf<Jot?>(null)
@@ -302,9 +335,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
                 1 -> turn(true)
                 2 -> turn(false)
                 3,4 -> {
-                    val next=position.section + if(actionGrid(style.tapZones).actionAt(x,y,1f,1f).legacyValue==3)1 else -1
-                    if(next in 0 until count)jump(Pointer(next))
-                    else message("已到书籍边界")
+                    goChapter(adjacentChapter(actionGrid(style.tapZones).actionAt(x,y,1f,1f).legacyValue==3))
                 }
                 7 -> mark()
                 10 -> page=ReaderSheet.CONTENTS
@@ -437,6 +468,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
                 }
             }
             "position" -> {
+                activeHref = s("tocHref")
                 position = point()
                 history = j.optBoolean("canBack")
             }

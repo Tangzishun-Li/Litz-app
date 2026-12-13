@@ -35,7 +35,7 @@ internal object EpubLibrary {
 
     private fun cached(c: Context, id: String): AtomicFile {
         require(id.matches(Regex("[0-9a-f]{32}")))
-        return AtomicFile(File(c.cacheDir, "epub-map-330-$id.json"))
+        return AtomicFile(File(c.cacheDir, "epub-map-330-v2-$id.json"))
     }
 
     /** Must run before either parser. Restrict the XML and HTML inputs and aggregate expansion. */
@@ -104,6 +104,9 @@ internal object EpubLibrary {
         ReaderStore.archive(file).use(::inspect)
         val result=try { parse(c,file) } catch(e:CancellationException){ throw e }
             catch(_:Exception){ null } ?: return null
+        try { EpubOutline.supplement(file,result) }
+        catch (e:CancellationException) { throw e }
+        catch (_: Exception) { /* A supplemental outline is optional. Keep the original navigation. */ }
         val bytes=result.toString().toByteArray()
         if(bytes.size>MAX_INDEX)return null
         runCatching{

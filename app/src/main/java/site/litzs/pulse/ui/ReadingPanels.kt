@@ -175,22 +175,26 @@ private fun ColumnScope.Contents(r: ReadingSession) {
     var backwards by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val list =
-        remember(r.chapters, term, backwards) {
-            val filtered =
-                r.chapters.filter {
-                    it.title.contains(term, true) || term == (it.index + 1).toString()
-                }
-            if (backwards) filtered.reversed() else filtered
+    val epub = r.book.kind == "EPUB"
+    val current = r.chapterIndex()
+    val list = remember(r.chapters, term, backwards) {
+        val needle=term.trim()
+        val filtered = r.chapters.withIndex().filter { row ->
+            val number = (if (epub) row.index else row.value.index) + 1
+            row.value.title.contains(needle, true) || number == needle.toIntOrNull()
         }
-    val idx = list.indexOfFirst { it.index == r.position.section }
-    LaunchedEffect(term, backwards) { if (list.isNotEmpty()) scroll.scrollToItem(max(0, idx - 2)) }
+        if (backwards) filtered.reversed() else filtered
+    }
+    val idx = list.indexOfFirst { it.index == current }
+    LaunchedEffect(term, backwards, r.chapters) {
+        if (list.isNotEmpty()) scroll.scrollToItem(max(0, idx - 2))
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             term,
             { term = it },
             Modifier.weight(1f),
-            placeholder = { Text("查标题或页码") },
+            placeholder = { Text(if (epub) "查标题或目录序号" else "查标题或页码") },
             singleLine = true,
             leadingIcon = { Glyph(Mark.SEARCH, Quiet, 19.dp) },
             shape = RoundedCornerShape(17.dp),
@@ -202,8 +206,9 @@ private fun ColumnScope.Contents(r: ReadingSession) {
         if (idx >= 0) scope.launch { scroll.scrollToItem(max(0, idx - 2)) }
     }
     LazyColumn(Modifier.weight(1f), state = scroll) {
-        itemsIndexed(list) { _, item ->
-            val here = item.index == r.position.section
+        itemsIndexed(list) { _, row ->
+            val item = row.value
+            val here = row.index == current
             Row(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
@@ -213,7 +218,7 @@ private fun ColumnScope.Contents(r: ReadingSession) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    (item.index + 1).toString().padStart(2, '0'),
+                    ((if (epub) row.index else item.index) + 1).toString().padStart(2, '0'),
                     Modifier.widthIn(min = 38.dp),
                     fontSize = 12.sp,
                     color = if (here) Tide else Quiet,
@@ -228,7 +233,8 @@ private fun ColumnScope.Contents(r: ReadingSession) {
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (r.notes.any { it.bookmark && it.point.section == item.index })
+                if (r.notes.any { it.bookmark && it.point.section == item.index &&
+                        (!epub || it.point.title.isBlank() || it.point.title == item.title) })
                     Glyph(Mark.BOOKMARK, Copper, 18.dp)
             }
         }

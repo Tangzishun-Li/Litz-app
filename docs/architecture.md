@@ -37,6 +37,8 @@ flowchart LR
 ```
 
 - [EpubLibrary.kt](../app/src/main/java/site/litzs/pulse/reader/EpubLibrary.kt) 先检查条目与展开上限，再用 Readium 的 `AssetRetriever`、`EpubParser` 和 `PublicationOpener` 读取 EPUB。书籍解析器没有网络请求能力。阅读顺序、目录与资源引用写入可重建索引。
+- [EpubOutline.kt](../app/src/main/java/site/litzs/pulse/reader/EpubOutline.kt) 仅在原目录为空或只有一个无子项的条目时尝试补充正文标题。优先使用带章回编号的短标题，其次使用原文的标题标签，至少需要两个不同的标题。保留原目录项，不改动书籍文件。对超过 512 份正文、合计 24 MiB、单份 4 MiB 或 4000 个候选标题的内容跳过补充，保持原书可读。缺少 ID 的标题按标签和序号在当前文档定位。
+- 在常规分页中，补出的标题从新页开始，同一正文文件内的相邻标题决定本节页数。跨文件时页码按当前文件内的部分计算。滚动或保留原始样式时不强制换页。目录序号与文件索引分开，阅读进度和批注仍以原始 EPUB CFI 保存。
 - [显示层](../app/src/main/assets/reader) 使用本地资源，保留原书中的 spine 标识和 EPUB CFI。旧记录可以按原文位置恢复。个别结构不规范的书保留兼容路径。复杂版式仍依赖 Android System WebView。
 - [LegadoText.kt](../app/src/main/java/site/litzs/pulse/reader/LegadoText.kt) 在后台分页，原生模式按可见区域绘制，按需准备相邻章节。简繁转换、特殊书写方向等模式根据实际能力选用兼容显示。具体来源与修改见[开源组件](open-source.md)。
 - 阅读进度和批注属于书籍 ID。目录缓存、排版结果和桌面缩略图均可重新生成。示例书的元数据改变时保留旧书库的原始 ID，避免重复入架。

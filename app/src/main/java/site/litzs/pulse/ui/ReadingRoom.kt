@@ -313,20 +313,16 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                     color = text,
                 )
             }
-            val i = r.position.section
+            val previous = r.adjacentChapter(false)
+            val following = r.adjacentChapter(true)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Text(
                     if (fixed) "上页" else "上节",
-                    Modifier.clickable(enabled = i > 0) {
-                            r.jump(
-                                Pointer(i - if (fixed && r.style.pair && !r.style.strip) 2 else 1)
-                            )
-                        }
-                        .padding(5.dp),
-                    if (i > 0) text else faint,
+                    Modifier.clickable(enabled = previous != null) { r.goChapter(previous) }.padding(5.dp),
+                    if (previous != null) text else faint,
                     fontSize = 14.sp,
                 )
                 Slider(
@@ -347,13 +343,8 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                 )
                 Text(
                     if (fixed) "下页" else "下节",
-                    Modifier.clickable(enabled = i < r.count - 1) {
-                            r.jump(
-                                Pointer(i + if (fixed && r.style.pair && !r.style.strip) 2 else 1)
-                            )
-                        }
-                        .padding(5.dp),
-                    if (i < r.count - 1) text else faint,
+                    Modifier.clickable(enabled = following != null) { r.goChapter(following) }.padding(5.dp),
+                    if (following != null) text else faint,
                     fontSize = 14.sp,
                 )
             }

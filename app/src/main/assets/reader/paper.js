@@ -22,6 +22,7 @@ const get=async path=>{
 const plain=val=> typeof val==='string' ? val : (val?.name??Object.values(val??{}).find(x=>typeof x==='string')??'')
 const on=(name,fn)=>view.addEventListener(name,e=>fn(e.detail,e))
 const labels=new Map()
+const headings=new Map(), spans=new Map()
 const label=i=>labels.get(i)||index.pages[i]?.[0]||('第 '+(i+1)+' 节')
 const parse=s=>new DOMParser().parseFromString(s,'text/html')
 const title=val=>String(val??'').replace(/\s+/g,' ').trim().slice(0,180)
@@ -106,6 +107,26 @@ async function makeEPUB(){
         getSize:path=>entry(path)?.size??0
     }
     const result=await new EPUB(loader).init(index.publication)
+    // Headings without an author ID have a tag and ordinal. Resolve these only in memory:
+    // changing the book's nodes/IDs would change existing EPUB CFI anchors.
+    const virtual=new Map(), fragments=new Map()
+    for (const row of result.toc??[]) {
+        if(!row.derived||!row.tag||!/^p$|^h[1-6]$/.test(row.tag)||!Number.isInteger(row.ordinal))continue
+        const fragment=row.href.split('#')[1]
+        if(!/^litz-auto-\d+$/.test(fragment))continue
+        const locate=doc=>doc.getElementsByTagName(row.tag)[row.ordinal]??null
+        virtual.set(row.href,locate)
+        fragments.set(fragment,locate)
+    }
+    if(virtual.size) {
+        const resolve=result.resolveHref.bind(result), getFragment=result.getTOCFragment.bind(result)
+        result.resolveHref=href=>{
+            const ref=resolve(href)
+            if(!ref||!virtual.has(href))return ref
+            return {...ref, anchor:doc=>virtual.get(href)(doc)??0}
+        }
+        result.getTOCFragment=(doc,id)=>fragments.has(id)?fragments.get(id)(doc):getFragment(doc,id)
+    }
     result.transformTarget.addEventListener('load',({detail})=>{if(detail.isScript)detail.allow=false})
     return result
 }
@@ -201,9 +222,27 @@ function typeset(){
     r.setAttribute('turn-ms',style.turnMs||110)
     r.toggleAttribute('animated',style.animate)
     r.setAttribute('flow',style.scrolling?'scrolled':'paginated')
-    r.setStyles(css())
+    const split=!style.scrolling&&!style.original&&headings.size
+        ? ' [data-litz-chapter]{break-before:column!important;-webkit-column-break-before:always!important;break-after:avoid!important;}' : ''
+    r.setStyles(css()+split)
     for(const {doc} of r.getContents())process(doc)
     r.render()
+}
+
+// Resolve only the two boundaries around this page. They use the renderer's own
+// rect-to-page calculation so relayout, rotation, RTL and new font sizes stay aligned.
+function pageCounter(r,i,item,range){
+    const pages=r.pages-2
+    const page=bound(r.page,1,pages)
+    const fallback=page+' / '+pages
+    const doc=range?.startContainer?.ownerDocument
+    const span=spans.get(item?.href)
+    if(!doc||!span||span.i!==i||!r.pageForAnchor)return fallback
+    const first=r.pageForAnchor(book.getTOCFragment(doc,span.id))
+    if(!first)return fallback
+    const next=span.until?r.pageForAnchor(book.getTOCFragment(doc,span.until)):pages+1
+    if(!next||page<first||page>=next||next<=first)return fallback
+    return (page-first+1)+' / '+(next-first)
 }
 
 let warming=-1
@@ -211,12 +250,12 @@ function where({section,cfi,fraction,range,tocItem}){
     const r=view.renderer
     const i=section?.current??r.getContents()[0]?.index??0
     const total=book.sections.length
-    const labelText=title(tocItem?.label)||label(i)
+    const labelText=title(tocItem?.label)||(headings.has(i)?'卷首':label(i))
     const paged=!view.isFixedLayout&&!style.scrolling&&r.pages>=3
-    const counter=paged ? bound(r.page,1,r.pages-2)+' / '+(r.pages-2)
+    const counter=paged ? pageCounter(r,i,tocItem,range)
         : view.isFixedLayout?(i+1)+' / '+total:Math.round(bound(100*r.start/Math.max(1,r.viewSize-r.size),0,100))+'%'
     const percent=Math.round(bound((Number.isFinite(fraction)?fraction:i/total)*100,0,100))
-    last={section:i,cfi:cfi||'',percent,title:labelText,counter,excerpt:title(range?.toString()).slice(0,96),canBack:view.history.canGoBack}
+    last={section:i,tocHref:tocItem?.href||'',cfi:cfi||'',percent,title:labelText,counter,excerpt:title(range?.toString()).slice(0,96),canBack:view.history.canGoBack}
     tell('position',last)
     if (i!==warming){
         warming=i
@@ -240,6 +279,11 @@ function selection(doc,i){
 
 let annotationTime=0, tapTime=0
 on('load',({doc,index:i})=>{
+    // Only mark recovered boundaries. No inserted DOM nodes or changed IDs.
+    for(const span of headings.get(i)??[]){
+        const el=book.getTOCFragment(doc,span.id)
+        if(el)el.setAttribute('data-litz-chapter','')
+    }
     process(doc)
     let timer
     doc.addEventListener('selectionchange',()=>{
@@ -365,7 +409,20 @@ function chapters(){
             if(it.href!=null) {
                 try{
                     const ref=book.resolveHref(it.href)
-                    if(Number.isInteger(ref?.index))list.push({i:ref.index,label:title(it.label),href:String(it.href),depth})
+                    if(Number.isInteger(ref?.index)&&ref.index>=0&&ref.index<book.sections.length) {
+                        list.push({i:ref.index,label:title(it.label),href:String(it.href),depth})
+                        if(it.derived) {
+                            const id=it.href.split('#')[1]
+                            const group=headings.get(ref.index)??[]
+                            if(id) {
+                                if(group.length)group[group.length-1].until=id
+                                const span={i:ref.index,id}
+                                group.push(span)
+                                headings.set(ref.index,group)
+                                spans.set(it.href,span)
+                            }
+                        }
+                    }
                 }catch{}
             }
             visit(it.subitems,depth+1)
