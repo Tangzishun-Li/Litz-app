@@ -279,7 +279,7 @@ internal class LibrarySync(
                 .setInitialDelay(1,TimeUnit.HOURS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED)
                     .setRequiresBatteryNotLow(true).build()).addTag("part-READER").build()
-            wm.enqueueUniquePeriodicWork(JOB, ExistingPeriodicWorkPolicy.UPDATE, work)
+            wm.enqueueUniquePeriodicWork(JOB, ExistingPeriodicWorkPolicy.KEEP, work)
         }
     }
 }
