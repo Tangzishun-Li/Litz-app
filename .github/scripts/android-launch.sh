@@ -35,6 +35,12 @@ sign_lab() {
 sign_lab "Litz-$version" "$work/aligned.apk"
 sign_lab tests out/test/tests.apk
 sign_lab debug out/test/debug.apk
+if [[ "$SUITE" == upgrade ]]; then
+    keytool -genkeypair -storetype PKCS12 -keystore "$work/other.p12" -storepass:env LAUNCH_PASS \
+        -keyalg RSA -keysize 2048 -alias other -validity 2 -dname "CN=Alternate Fixture" -noprompt
+    "$tools/apksigner" sign --ks "$work/other.p12" --ks-pass env:LAUNCH_PASS \
+        --v4-signing-enabled false --out "$work/other.apk" "$work/aligned.apk"
+fi
 unset LAUNCH_PASS
 release="$work/Litz-$version.apk"
 sha=$(sha256sum "$release" | cut -d' ' -f1)
@@ -125,6 +131,7 @@ case "$SUITE" in
         run_tests interactions -e bookWidgets 1
         adb shell appwidget revokebind --package "$pkg" --user 0
         seed
+        run_tests feeds
         run_tests features -e gallery 1
         adb pull "/sdcard/Android/data/$pkg/files/gallery/rule-preview.png" "$report/rule-preview.png"
         seed
@@ -137,7 +144,8 @@ case "$SUITE" in
         ;;
     upgrade)
         adb push "$release" /data/local/tmp/litz-test-next.apk
-        run_tests download -e assetFixture 1 -e targetVersion "$version" -e targetDigest "$sha"
+        adb push "$work/other.apk" /data/local/tmp/litz-alt-signer.apk
+        run_tests download -e assetFixture 1 -e secondSigner 1 -e targetVersion "$version" -e targetDigest "$sha"
         grep -q 'stream=routes=3 resumedAt=' "$report/download.log"
         seed
         "$RUNNER_TEMP/venv/bin/python" -B selfhost/qa/roundtrip.py "$release" > "$work/host.log" 2>&1 &

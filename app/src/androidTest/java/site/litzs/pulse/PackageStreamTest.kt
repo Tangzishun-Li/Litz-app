@@ -45,6 +45,25 @@ class PackageStreamTest {
         val total = fixture.length()
         val prefix = 5L * 1024 * 1024 + 3571
         check(total > prefix * 2)
+        // Use a second hosted certificate to distinguish identity validation
+        // from a checksum or version error. No private APK or keystore is used.
+        if (args.getString("secondSigner") == "1") {
+            val wrong = File(c.cacheDir, "different-signer.apk")
+            try {
+                ParcelFileDescriptor.AutoCloseInputStream(
+                    driver.uiAutomation.executeShellCommand("cat /data/local/tmp/litz-alt-signer.apk")
+                ).use { input -> wrong.outputStream().use { input.copyTo(it) } }
+                @Suppress("DEPRECATION")
+                val alternative = requireNotNull(c.packageManager.getPackageArchiveInfo(wrong.absolutePath,0))
+                assertEquals(c.packageName, alternative.packageName)
+                assertEquals(target, alternative.versionName)
+                val error = assertThrows(IllegalArgumentException::class.java) { Releases.verify(c, wrong, target) }
+                assertEquals("安装包签名不一致",error.message)
+                assertThrows(IllegalArgumentException::class.java) { Releases.verify(c, fixture, "0.0") }
+            } finally {
+                wrong.delete()
+            }
+        }
         val release = Release(target,"https://releases.example/package",digest,total,123)
         val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val problem = AtomicReference<Throwable?>()

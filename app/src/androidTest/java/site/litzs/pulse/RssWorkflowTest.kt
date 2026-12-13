@@ -1,0 +1,166 @@
+package site.litzs.pulse
+
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkManager
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.*
+import site.litzs.pulse.ui.theme.ChajianTheme
+import site.litzs.pulse.widget.RefreshPlan
+
+/** Capture commands at the UI boundary. Nothing is sent to an actual feed account. */
+class RssWorkflowTest {
+    @get:Rule val ui = createComposeRule()
+    private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val actions = mutableListOf<FeedAction>()
+    private val tab = mutableIntStateOf(0)
+    private val index = mutableStateOf(PulseService.parseFeeds(JSONObject("""
+        {"categories":[{"id":9,"title":"周报"},{"id":17,"title":"视频专栏"}],
+        "feeds":[{"id":81,"title":"城市来信","categoryId":9,"errors":1,"unread":5,"entries":47},
+                 {"id":82,"title":"山海摄影","categoryId":17,"kind":"youtube","unread":2}],
+        "services":[{"id":"freshrss","status":"exited"}]}
+    """)))
+
+    @Before fun isolated() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(Build.HARDWARE in listOf("goldfish", "ranchu"))
+        check(Settings.Global.getInt(c.contentResolver, Settings.Global.AIRPLANE_MODE_ON) == 1)
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+    }
+
+    private fun open() {
+        val fixture = Pairing("https://test.invalid/pulse", "device-signature", "")
+        ui.setContent {
+            ChajianTheme {
+                FeedsScreen(fixture, PulseUi(index = index.value), tab.intValue,
+                    { tab.intValue = it }, { error("Unexpected binding request") },
+                    { error("Unexpected refresh") }, { actions.add(it) })
+            }
+        }
+        ui.waitForIdle()
+    }
+
+    private fun tap(text: String) {
+        ui.onNodeWithText(text).performClick()
+        ui.waitForIdle()
+    }
+
+    private fun listItem(text: String) {
+        ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText(text))
+        ui.onNodeWithText(text).assertIsDisplayed()
+    }
+
+    @Test fun sendsOnlyTheSelectedSourceGroupAndMove() {
+        open()
+        tap("异常")
+        listItem("城市来信")
+        ui.onNodeWithText("山海摄影").assertDoesNotExist()
+        tap("抓取整组")
+        assertEquals("category/9", actions.single().path)
+        tap("城市来信")
+        tap("现在抓取此源")
+        tap("城市来信")
+        tap("移动到其他分类")
+        tap("视频专栏")
+        tap("城市来信")
+        tap("暂停自动抓取")
+        assertEquals(listOf("category/9", "81", "move/81/17", "pause/81"), actions.map { it.path })
+    }
+
+    @Test fun serviceFailureKeepsCachedSourcesReadOnly() {
+        index.value = index.value.copy(feedUnavailable = true)
+        open()
+        tap("服务健康")
+        ui.onNodeWithText("服务状态").assertIsDisplayed()
+        ui.onNodeWithText("未就绪").assertExists()
+        tap("订阅源")
+        ui.onNodeWithText("抓取全部").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("添加视频订阅").assertDoesNotExist()
+        listItem("城市来信")
+        tap("城市来信")
+        ui.onNodeWithText("现在抓取此源").assertIsNotEnabled()
+        ui.onNodeWithText("修改名称").assertIsNotEnabled()
+        ui.onNodeWithText("移动到其他分类").assertIsNotEnabled()
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test fun youtubeAndBilibiliUseTheChosenCategoryAndDiscardOldInput() {
+        open()
+        tap("视频订阅")
+        listItem("山海摄影")
+        ui.onNodeWithText("城市来信").assertDoesNotExist()
+        val channel = "UC" + "a".repeat(22)
+        val fields = ui.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))
+        tap("新增视频频道")
+        fields[0].performTextReplacement("https://example.org/channel/" + channel)
+        ui.onNodeWithText("添加到 FreshRSS").assertIsNotEnabled()
+        fields[0].performTextReplacement("https://www.youtube.com/channel/" + channel)
+        fields[1].performTextReplacement(" 周末摄影 ")
+        tap("周报")
+        tap("添加到 FreshRSS")
+        assertEquals("add/youtube/" + channel + "/9", actions.single().path)
+        assertEquals("周末摄影", actions.single().title)
+        tap("新增视频频道")
+        fields[0].performTextReplacement(channel)
+        fields[1].performTextReplacement("不能带到另一个平台")
+        tap("哔哩哔哩")
+        ui.onNodeWithText("添加到 FreshRSS").assertIsNotEnabled()
+        fields[0].performTextReplacement("https://space.bilibili.com/123/video")
+        tap("添加到 FreshRSS")
+        assertEquals(2, actions.size)
+        assertEquals("add/bili/123/17", actions.last().path)
+        assertTrue(actions.last().title.isBlank())
+    }
+
+    @Test fun disablingRssStopsPeriodicWorkAndKeepsTheChosenTab() {
+        val plan = RefreshPlan.RSS
+        val manager = WorkManager.getInstance(c)
+        val saved = ModuleLayout.saved(c)
+        val old = plan.minutes(c)
+        val oldBackground = plan.rssOption(c, "background")
+        val oldGrab = plan.rssOption(c, "grab")
+        fun jobs() = manager.getWorkInfosForUniqueWork(plan.work).get(5, TimeUnit.SECONDS)
+            .count { !it.state.isFinished }
+        fun tabs() = ModuleLayout.visible(c, Part.active(c))
+        check(Part.RSS.enabled(c) && RssIntegration.installed(c) == null)
+        val chosen = ModuleLayout.change(ModuleLayout.defaults, 2, Destination.RSS)
+        try {
+            assertEquals(ModuleLayout.defaults, ModuleLayout.parse("BOOKS,BOOKS,UNKNOWN"))
+            assertEquals(listOf(Destination.RSS, Destination.LIBRARY, Destination.BOOKS),
+                ModuleLayout.change(chosen, 0, Destination.RSS))
+            ModuleLayout.store(c, chosen)
+            plan.setRss(c, 95, true, false)
+            ui.waitUntil(10_000) { jobs() == 1 }
+            assertTrue(Destination.RSS in tabs())
+            runBlocking { Part.RSS.change(c, false) }
+            ui.waitUntil(10_000) { jobs() == 0 }
+            assertFalse(Destination.RSS in tabs())
+            assertNull(RssIntegration.current(c))
+            assertEquals(chosen, ModuleLayout.saved(c))
+            assertEquals(95, plan.minutes(c))
+            runBlocking { Part.RSS.change(c, true) }
+            ui.waitUntil(10_000) { jobs() == 1 }
+            assertTrue(Destination.RSS in tabs())
+            assertFalse(plan.rssOption(c, "grab"))
+            plan.setRss(c, 0, false, false)
+            ui.waitUntil(10_000) { jobs() == 0 }
+        } finally {
+            if (!Part.RSS.enabled(c)) runBlocking { Part.RSS.change(c, true) }
+            plan.setRss(c, old, oldBackground, oldGrab)
+            ModuleLayout.store(c, saved)
+        }
+    }
+}
