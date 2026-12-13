@@ -27,6 +27,18 @@ internal object ArchiveCipher {
             return try{SecretKeySpec(raw,"AES")}finally{raw.fill(0)}
         }finally{spec.clearPassword()}
     }
+    // The library index wraps one random 256-bit key using the password KDF above.
+    // Derive a separate AES key per immutable book, including a fresh salt and domain.
+    private fun choose(password: CharArray, header: ByteArray, master: ByteArray?): SecretKey {
+        if (master == null) return derive(password, header)
+        require(master.size == 32)
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(master, "HmacSHA256"))
+        mac.update("litz-book-v1".toByteArray())
+        val raw = mac.doFinal(header)
+        return try { SecretKeySpec(raw, "AES") } finally { raw.fill(0) }
+    }
+
     private fun cipher(key:SecretKey,header:ByteArray,i:Int,n:Int,mode:Int):Cipher {
         val nonce=ByteBuffer.allocate(12).put(header,24,8).putInt(i).array()
         return Cipher.getInstance("AES/GCM/NoPadding").apply{
@@ -59,9 +71,9 @@ internal object ArchiveCipher {
         fun finish(){emit(byteArrayOf(0),0,0);stream.flush()}
     }
 
-    suspend fun seal(out:OutputStream,password:CharArray,content:suspend (ZipOutputStream)->Unit)=withContext(Dispatchers.IO){
+    suspend fun seal(out:OutputStream,password:CharArray,master:ByteArray?=null,content:suspend (ZipOutputStream)->Unit)=withContext(Dispatchers.IO){
         val header=ByteArray(32).also{SecureRandom().nextBytes(it);MAGIC.toByteArray().copyInto(it)}
-        val key=derive(password,header)
+        val key=choose(password,header,master)
         ZipOutputStream(out.buffered()).use { envelope->
             envelope.setLevel(Deflater.NO_COMPRESSION)
             envelope.putNextEntry(ZipEntry(NAME))
@@ -77,14 +89,14 @@ internal object ArchiveCipher {
     }
 
     /** target is always a disposable private file. Do not parse until this method returns. */
-    suspend fun open(src:InputStream,target:File,password:CharArray)=withContext(Dispatchers.IO){
+    suspend fun open(src:InputStream,target:File,password:CharArray,master:ByteArray?=null)=withContext(Dispatchers.IO){
         try{
             ZipInputStream(src.buffered()).use { envelope->
                 require(envelope.nextEntry?.name==NAME)
                 val stream=DataInputStream(envelope)
                 val header=ByteArray(32).also{stream.readFully(it)}
                 require(header.copyOf(8).contentEquals(MAGIC.toByteArray()))
-                val key=derive(password,header)
+                val key=choose(password,header,master)
                 var seq=0
                 var total=0L
                 target.outputStream().buffered().use { dst->

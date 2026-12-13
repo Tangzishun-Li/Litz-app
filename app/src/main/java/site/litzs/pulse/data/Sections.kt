@@ -55,6 +55,7 @@ enum class Part(val title: String, val explanation: String) {
         }
         if (this == READER && enabled) {
             site.litzs.pulse.reader.Serials.schedule(app)
+            LibrarySync.schedule(app)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { site.litzs.pulse.reader.RuleScheduler.schedule(app) }
             }

@@ -102,7 +102,7 @@ def import_config(root, kind, data):
 def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser()
-    cli.add_argument("action", choices=["pair", "revoke", "backup-token", "backup-revoke", "audit", "import-rss", "import-codex"])
+    cli.add_argument("action", choices=["pair", "revoke", "backup-token", "backup-revoke", "library-token", "library-revoke", "audit", "import-rss", "import-codex"])
     cli.add_argument("--replace", action="store_true")
     args = cli.parse_args()
     root = state_dir()
@@ -122,6 +122,14 @@ def main():
     elif args.action == "backup-token":
         print("此令牌只能读写加密备份，之前的备份令牌已失效。请安全保存。")
         print(backup_token(root))
+    elif args.action == "library-token":
+        key=secrets.token_hex(32)
+        atomic(root/"library-copy.sha256",digest(key).encode("ascii"))
+        print("仅允许拉取密文和确认异地副本。原复制令牌已失效，请安全保管。")
+        print(key)
+    elif args.action == "library-revoke":
+        (root/"library-copy.sha256").unlink(missing_ok=True)
+        print("已停用书库复制，已有数据仍保留。")
     elif args.action == "revoke":
         revoke(root)
         print("手机访问已停用。设备上报和独立的备份令牌不受影响。")

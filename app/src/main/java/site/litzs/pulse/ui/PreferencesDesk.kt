@@ -31,6 +31,8 @@ internal val Part.mark
 @Composable
 internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Destination)->Unit) {
     val active=LocalParts.current
+    var library by remember { mutableStateOf(false) }
+    if (library && Part.READER in active) CloudLibrary { library=false }
     val updated by AppUpdate.state.collectAsState()
     val version=site.litzs.pulse.BuildConfig.VERSION_NAME
     LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -90,6 +92,9 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
             }
         }
         item { Section("数据与版本") }
+        if (Part.READER in active) item {
+            Shortcut(Mark.LIBRARY,"云端书库","收藏、书源订阅、阅读位置与异地副本",Tide,SoftSea) { library=true }
+        }
         item { ArchiveEntry() }
         item {
             Shortcut(Mark.REFRESH,"应用更新",updated.release?.let { "新版本  "+it.name } ?: "当前版本  "+version,

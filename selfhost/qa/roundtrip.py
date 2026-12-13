@@ -48,14 +48,26 @@ def main():
             source.seek(0)
             asset=dict(name=name,size=pkg.stat().st_size,digest="sha256:"+sha.hexdigest(),browser_download_url=url)
             update_cache.store(root,dict(tag_name=tag,assets=[asset]),source)
-        with make_server("127.0.0.1",19838,app,handler_class=LocalLog) as httpd:
-            httpd.timeout=25
+        finished=False
+        def dispatch(env,start):
+            nonlocal finished
+            if env.get("PATH_INFO")=="/fixture/finished":
+                finished=True
+                start("204 No Content",[("Content-Length","0")])
+                return []
+            return app(env,start)
+        with make_server("127.0.0.1",19838,dispatch,handler_class=LocalLog) as httpd:
+            httpd.timeout=55
             print("offline fixture ready",flush=True)
-            for _ in range(11):
+            while not finished:
                 now=time.monotonic()
                 httpd.handle_request()
-                if time.monotonic()-now>=25:
-                    break
+                if time.monotonic()-now>=55:
+                    raise RuntimeError("Android round trip timed out")
+        library=root/"library-v1"
+        assert len(json.loads((library/"editions.json").read_bytes())["history"])==2
+        for obj in library.glob("*.blob"):
+            assert b"reader.example" not in obj.read_bytes()
 
 
 if __name__=="__main__":

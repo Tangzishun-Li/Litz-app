@@ -1,0 +1,128 @@
+package site.litzs.pulse.data
+
+import java.io.*
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class LibraryIssue(val detail: String) : IOException(detail)
+internal class LibraryHttp(val status: Int) : IOException()
+internal data class Edition(val head: String, val size: Long, val at: Long, val files: Int, val bytes: Long)
+internal data class LibraryState(val editions: List<Edition>, val copy: String, val copiedAt: Long) {
+    val head get() = editions.firstOrNull()?.head.orEmpty()
+    val mirrored get() = head.isNotEmpty() && copy == head
+}
+internal data class BlobId(val id: String, val size: Long) {
+    init { require(id.matches(Regex("[a-f0-9]{64}")) && size in 1..(1L shl 30)) }
+    fun json() = JSONObject().put("id",id).put("size",size)
+    companion object {
+        fun read(j: JSONObject) = BlobId(j.getString("id"), j.getLong("size"))
+        fun identify(file: File): BlobId {
+            val hash = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(65536)
+            file.inputStream().use { src ->
+                while (true) {
+                    val n = src.read(buffer)
+                    if (n <= 0) break
+                    hash.update(buffer,0,n)
+                }
+            }
+            return BlobId(hash.digest().joinToString("") { "%02x".format(it) },file.length())
+        }
+    }
+}
+
+/** Signed paths only. Retry a lost response by querying the committed offset with a fresh nonce. */
+internal class LibraryNet(
+    val server: String = PhoneIdentity.EDGE,
+    client: OkHttpClient? = null,
+    private val notice: (String) -> Unit = {},
+) {
+    private val http by lazy { (client ?: OkHttpClient()).newBuilder()
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .connectTimeout(10,TimeUnit.SECONDS).callTimeout(45,TimeUnit.SECONDS).build() }
+    private val block = 512 * 1024
+    private suspend fun call(path: String, body: ByteArray? = null): ByteArray {
+        currentCoroutineContext().ensureActive()
+        val req = PhoneIdentity.request(server,"/library/"+path,body)
+        return http.newCall(req).execute().use { res ->
+            if (res.code != 200) throw LibraryHttp(res.code)
+            val data = res.peekBody(block+1L).bytes()
+            require(data.size in 1..block)
+            data
+        }
+    }
+    private suspend fun json(path: String, body: JSONObject? = null) =
+        JSONObject(call(path, body?.toString()?.toByteArray()).decodeToString())
+
+    private fun state(j: JSONObject): LibraryState {
+        require(j.getInt("block") == block)
+        val history = j.getJSONArray("versions")
+        require(history.length() <= 5)
+        val entries = List(history.length()) { i ->
+            val row = history.getJSONObject(i)
+            val ref = BlobId(row.getString("head"),row.getLong("size"))
+            require(ref.size <= (64L shl 20))
+            Edition(ref.id,ref.size,row.getLong("at"),row.getInt("files"),row.getLong("bytes"))
+        }
+        val result = LibraryState(entries,j.optString("copies"),j.optLong("copiedAt"))
+        check(result.head == j.getString("head"))
+        return result
+    }
+    suspend fun status() = state(json("status"))
+    suspend fun publish(ref: BlobId, expected: String, files: List<BlobId>): LibraryState {
+        require(files.size <= 4096)
+        return state(json("publish",JSONObject().put("base",expected).put("head",ref.id)
+            .put("files",JSONArray(files.map { it.id }))))
+    }
+    suspend fun upload(file: File, label: String): BlobId {
+        val ref = BlobId.identify(file)
+        var attempts = 0
+        while (true) {
+            try {
+                var offset = json("begin",ref.json()).getLong("offset")
+                require(offset in 0..ref.size && (offset == ref.size || offset % block == 0L))
+                RandomAccessFile(file,"r").use { src ->
+                    src.seek(offset)
+                    while (offset < ref.size) {
+                        val data = ByteArray(minOf(ref.size-offset,block.toLong()).toInt())
+                        src.readFully(data)
+                        val route = "put/"+ref.id+"/"+(offset/block)
+                        val response = JSONObject(call(route,data).decodeToString())
+                        offset += data.size
+                        require(response.getLong("offset") == offset)
+                        if (ref.size > block) notice(label+"  ·  "+offset*100/ref.size+"%")
+                    }
+                }
+                return ref
+            } catch (e: IOException) {
+                if (e is LibraryHttp && e.status !in listOf(409,502,503,504) || ++attempts > 2) throw e
+                delay(650L*attempts)
+            }
+        }
+    }
+    suspend fun download(ref: BlobId, file: File, label: String) {
+        require(file.parentFile!!.usableSpace > ref.size + (32L shl 20))
+        var offset = if (file.isFile) file.length() else 0L
+        if (offset !in 0..ref.size || offset != ref.size && offset % block != 0L) {
+            check(file.delete())
+            offset = 0
+        }
+        FileOutputStream(file,true).use { dst ->
+            while (offset < ref.size) {
+                val chunk = call("get/"+ref.id+"/"+(offset/block))
+                check(chunk.size.toLong() == minOf(ref.size-offset,block.toLong()))
+                dst.write(chunk)
+                offset += chunk.size
+                if (ref.size > block) notice(label+"  ·  "+offset*100/ref.size+"%")
+            }
+        }
+        if (BlobId.identify(file) != ref) {
+            file.delete()
+            throw LibraryIssue("文件校验失败，请重新下载")
+        }
+    }
+}

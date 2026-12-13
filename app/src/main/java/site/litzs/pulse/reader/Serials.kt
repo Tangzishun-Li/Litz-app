@@ -91,6 +91,32 @@ internal object Serials {
         ReaderStore.rev.value++
     }
 
+    /** Restore a catalog without starting any source request or granting script permissions. */
+    internal fun exportIndex(c: Context, v: Volume): JSONObject {
+        require(v.online)
+        return JSONObject(android.util.AtomicFile(file(c,v.id)).readFully().decodeToString())
+    }
+
+    internal suspend fun restoreIndex(c: Context, row: JSONObject) {
+        val id = row.getString("id")
+        val info = row.getJSONObject("serial")
+        val comic = row.getString("kind") == "图漫"
+        require(id == digest("serial:" + info.field("site") + "|" + info.field("book")))
+        require(info.field("site").matches(Regex("[0-9a-f]{32}")))
+        require(parts(info).size in 1..30000)
+        lock(id).withLock {
+            if (ReaderStore.meta(c,id).isFile) return@withLock
+            val pages = indexed(info,comic)
+            require(pages.size in 1..30000)
+            val v = Volume(id,row.getString("title").take(150),row.optString("author").take(120),
+                if (comic) "图漫" else "连载",row.getLong("at"),pages)
+            val dir = ReaderStore.folder(c,id)
+            check(dir.mkdirs() || dir.isDirectory)
+            write(c,id,info)
+            ReaderStore.write(c,v)
+        }
+    }
+
     suspend fun add(
         c: Context,
         site: ReadingSource,

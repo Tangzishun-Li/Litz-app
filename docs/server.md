@@ -200,6 +200,11 @@ python3 export_codex_quota.py "$HOME/litz-quota.json" &&
 4. 接收端主动连接服务器。手机显示在线后移除 `pair.txt`。保留 `identity` 数据卷。可在手机发起索引，索引会向服务器发送曲库元数据。新增文件落在 `library`，已有文件夹以只读方式挂载。
 5. 先用一首自己有权保存的作品测试。检索、试听和下载取决于来源平台。NAS 无需向公网开放接收端口。
 
+### 云端书库
+
+启用手机签名并保留数据卷以后，即可在手机设置进入 **云端书库**。可选第二台机器主动拉取加密副本，见[书库与副本部署](library.md)。
+
+
 ### 加密备份
 
 先在服务器运行 `docker compose exec litz python manage.py backup-token`。手机进入 **设置 → 本机资料与备份 → 服务器**，填 `https://litz.example.org/backup`，用户名留空，粘贴备份令牌。另设一个备份密码。网关只接收 `Litz-backup.zip`，单文件上限 4 GiB。需要多版历史时请另存本地 ZIP 或使用支持历史版本的 WebDAV。

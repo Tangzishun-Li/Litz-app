@@ -72,6 +72,9 @@ class FeatureJourneyTest {
         up()
         enter("刷新与提醒","手机上的自动更新与监控通知")
         up()
+        enter("云端书库","与已绑定的服务器同步")
+        ui.onNodeWithContentDescription("检查书库状态").assertIsDisplayed()
+        ui.onNodeWithContentDescription("关闭面板").performClick()
         enter("应用更新","检查更新")
         tap("检查更新")
         waitText("暂时无法获取",true)
@@ -100,6 +103,11 @@ class FeatureJourneyTest {
     }
     @Test fun drawerExpandsThenIgnoresDownwardSwipes() {
         ui.onAllNodesWithText("阅读").onLast().performClick()
+        waitText("书房")
+        ui.onNodeWithContentDescription("云端书库").performClick()
+        waitText("与已绑定的服务器同步")
+        tap("全屏")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
         waitText("书房")
         ui.onNodeWithContentDescription("添加书籍").performClick()
         waitText("添加书源")

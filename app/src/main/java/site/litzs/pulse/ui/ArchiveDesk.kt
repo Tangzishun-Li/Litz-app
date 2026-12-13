@@ -175,7 +175,7 @@ private fun ArchiveDesk(close:()->Unit){
 }
 
 @Composable
-private fun PasswordField(value:String,label:String,enabled:Boolean,update:(String)->Unit){
+internal fun PasswordField(value:String,label:String,enabled:Boolean,update:(String)->Unit){
     OutlinedTextField(value,update,singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=enabled,
         label={Text(label)},shape=RoundedCornerShape(14.dp),visualTransformation=PasswordVisualTransformation(),
         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password,autoCorrectEnabled=false))

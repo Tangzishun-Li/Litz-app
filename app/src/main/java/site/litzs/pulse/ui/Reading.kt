@@ -31,6 +31,7 @@ import site.litzs.pulse.ui.theme.WenKai
 
 private enum class ShelfPanel {
     ADD,
+    SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
     ORDER,
     HISTORY,
@@ -294,6 +295,9 @@ internal fun Bookshelf(read: () -> Unit) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Heading("书房", all.size.toString() + " 本  ·  " + groups.size + " 个文件夹") {
+                        IconButton(onClick = { panel = ShelfPanel.SYNC }) {
+                            Glyph(Mark.CLOUD, desc = "云端书库")
+                        }
                         IconButton(
                             onClick = {
                                 keywords = !keywords
@@ -416,6 +420,7 @@ internal fun Bookshelf(read: () -> Unit) {
         }
     }
     when (panel) {
+        ShelfPanel.SYNC -> CloudLibrary(::close)
         ShelfPanel.CREATE_FOLDER, ShelfPanel.FOLDERS ->
             FolderManager(all, groups, panel == ShelfPanel.CREATE_FOLDER, category.removePrefix("架 · "), ::close) { name ->
                 filter = if (name.isBlank()) "全部" else "架 · " + name
@@ -469,6 +474,9 @@ internal fun Bookshelf(read: () -> Unit) {
             }
         ShelfPanel.BACKUP ->
             LibrarySheet("书库备份", ::close) {
+                Shortcut(Mark.CLOUD, "云端书库", "加密同步收藏、书源与阅读进度", Tide, SoftSea) {
+                    panel = ShelfPanel.SYNC
+                }
                 Shortcut(Mark.SEND, "导出本地书库", "原书、封面、分组、进度、阅读时长和笔记") {
                     backup.launch("Litz-书库-" + LocalDate.now() + ".zip")
                 }

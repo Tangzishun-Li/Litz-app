@@ -10,6 +10,11 @@ import org.junit.Assert.*
 import org.junit.Assume
 import org.junit.Test
 import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.*
+import io.legado.app.data.entities.RuleSub
+import android.net.Uri
+import java.io.File
+import kotlinx.coroutines.*
 
 /** Run only with selfhost/qa/roundtrip.py. Never send production URLs to the fixture. */
 class GatewayRoundTripTest {
@@ -80,5 +85,91 @@ class GatewayRoundTripTest {
             }
         }
         assertEquals(release.digest,digest.digest().joinToString("") { "%02x".format(it) })
+        runBlocking(Dispatchers.IO) {
+            var lost = false
+            val fixture = client.newBuilder().addInterceptor { chain ->
+                val r = chain.request()
+                check(r.url.host=="test.invalid" && r.url.encodedPath.startsWith("/pulse-edge/library/"))
+                val mapped = r.newBuilder().header("Connection","close")
+                    .url("http://127.0.0.1:19838"+r.url.encodedPath).build()
+                val res = chain.proceed(mapped)
+                if (!lost && r.url.encodedPath.contains("/put/")) {
+                    res.close()
+                    lost = true
+                    throw java.io.IOException("lost acknowledgement")
+                }
+                res
+            }.build()
+            val net = LibraryNet(edge,fixture)
+            val sync = LibrarySync(c,net)
+            val password = "fixture 秘密 phrase only"
+            assertTrue(sync.poll().editions.isEmpty())
+            val spare = File(c.cacheDir,"opaque.bin")
+            spare.writeBytes(kotlin.random.Random(41).nextBytes(524288+1802))
+            val upload = net.upload(spare,"分块")
+            assertTrue(lost)
+            assertEquals(BlobId.identify(spare),upload)
+            val file = File(c.cacheDir,"original.txt")
+            file.writeText("第一章 开篇\n测试藏书\n第二章 后记\n阅读进度落在这里。\n")
+            ReaderStore.importBook(c,Uri.fromFile(file),"测试藏书.txt")
+            val v = checkNotNull(ReaderStore.current(c))
+            ReaderStore.prefs(c).edit().putBoolean(v.id+"favorite",true)
+                .putString(v.id+"shelf","随身").putInt(v.id+"percent",31)
+                .putLong(v.id+"at",1700000000L).apply()
+            ShelfFolders.save(c,setOf("随身","空架"))
+            val note = Jot(Pointer(0,"",2,"第一章"),note="批注",bookmark=true)
+            Notebook.save(c,v,listOf(note))
+            val site = ReadingSource.opds("临时测试","https://reader.example/catalog")
+            Sources.change(c,listOf(site))
+            val rule = RuleSub(name="订阅网站",url="https://reader.example/rules.json")
+            val dao = RuleStore(c)
+            dao.insert(rule)
+            val options = LibraryOptions()
+            val first = sync.upload(password,options)
+            assertEquals(1,first.count)
+            assertEquals(1,first.state.editions.first().files)
+            assertEquals(first.state.head,sync.upload(password,options).state.head)
+            ReaderStore.prefs(c).edit().putInt(v.id+"percent",64).putInt(v.id+"offset",4)
+                .putLong(v.id+"at",1700000100L).apply()
+            val second = sync.upload(password,options)
+            assertEquals(0,second.count)
+            assertEquals(2,second.state.editions.size)
+            assertNotEquals(first.state.head,second.state.head)
+            val conflict = runCatching {
+                net.publish(BlobId(upload.id,upload.size),first.state.head,emptyList())
+            }.exceptionOrNull()
+            assertEquals(409,(conflict as LibraryHttp).status)
+            assertEquals(second.state.head,sync.poll().head)
+            sync.auto(true,password,options)
+            assertTrue(sync.automatic)
+            assertEquals(password,sync.savedPassword())
+            sync.auto(false)
+            assertFalse(sync.automatic)
+            ReaderStore.remove(c,v)
+            dao.delete(rule)
+            Sources.change(c,emptyList(),setOf(site.id))
+            ShelfFolders.save(c,emptySet())
+            val newest = second.state.editions.first()
+            assertTrue(runCatching { sync.merge("wrong passphrase",newest) }.isFailure)
+            assertFalse(ReaderStore.meta(c,v.id).isFile)
+            assertNull(dao.findByUrl(rule.url))
+            assertEquals(1,sync.merge(password,newest).count)
+            val restored = ReaderStore.load(c,v.id)
+            assertTrue(restored.favorite)
+            assertEquals(64,restored.percent)
+            assertEquals(4,restored.offset)
+            assertEquals("随身",restored.shelf)
+            assertTrue("空架" in ShelfFolders.names(c))
+            assertEquals("批注",Notebook.all(c,restored).single().note)
+            assertNotNull(dao.findByUrl(rule.url))
+            assertTrue(Sources.list(c).any { it.id==site.id })
+            assertEquals(file.readText(),ReaderStore.file(c,v.id).readText())
+            sync.merge(password,first.state.editions.first())
+            assertEquals(64,ReaderStore.load(c,v.id).percent)
+            assertEquals(1,Notebook.all(c,restored).size)
+            check(sync.poll().head==newest.head)
+            assertEquals(1,dao.all.count { it.url==rule.url })
+        }
+        send(Request.Builder().url("http://127.0.0.1:19838/fixture/finished").build(),204)
     }
 }
