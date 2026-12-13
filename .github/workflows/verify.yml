@@ -49,8 +49,8 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          if [[ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt" ]]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37" "build-tools;36.0.0" >/dev/null
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0" >/dev/null
           fi
           ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
           test -s app/build/outputs/apk/release/app-release-unsigned.apk

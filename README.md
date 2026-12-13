@@ -74,7 +74,7 @@ flowchart TB
 ## 更新和自行构建
 
 - **正式版**可从 **设置 → 关于 Litz 与更新** 检查 GitHub Releases。下载后校验长度、SHA-256、包名、版本与签名，安装由 Android 确认。更新同签名版本请直接覆盖，避免卸载导致设备密钥丢失。
-- **自行构建**请准备 JDK 21、Android SDK Platform 37 和 Build Tools 36.0.0，设置 `ANDROID_HOME` 或使用 Android Studio。仓库包含 Gradle Wrapper。Windows 将 `./gradlew` 换成 `.\gradlew.bat`。
+- **自行构建**请准备 JDK 21、Android SDK Platform 37.0（`platforms;android-37.0`） 和 Build Tools 36.0.0，设置 `ANDROID_HOME` 或使用 Android Studio。仓库包含 Gradle Wrapper。Windows 将 `./gradlew` 换成 `.\gradlew.bat`。
 
 ```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest

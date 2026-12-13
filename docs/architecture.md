@@ -85,7 +85,7 @@ sequenceDiagram
 
 ## 开发验证
 
-用 JDK 21 和 Android SDK Platform 37，在项目根目录执行以下命令。CI 工作流见 [verify.yml](../.github/workflows/verify.yml)。
+用 JDK 21 和 Android SDK Platform 37.0（`platforms;android-37.0`），在项目根目录执行以下命令。CI 工作流见 [verify.yml](../.github/workflows/verify.yml)。
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
