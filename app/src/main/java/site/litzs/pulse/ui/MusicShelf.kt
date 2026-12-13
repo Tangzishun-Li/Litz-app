@@ -494,26 +494,26 @@ internal fun PlaylistsPanel(
                         }
                         if (tracks.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled=!busy,onClick = {
-                            busy=true
-                            scope.launch {
-                                try {
-                                    val songs=api.wholePlaylist(selected,response,page)
-                                    start(songs,null)
-                                } catch(e: CancellationException) { throw e }
-                                  catch(_: Exception) { issue="未能读完整张歌单，请刷新重试" }
-                                finally { busy=false }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(enabled=!busy,onClick = {
+                                    busy=true
+                                    scope.launch {
+                                        try {
+                                            val songs=api.wholePlaylist(selected,response,page)
+                                            start(songs,null)
+                                        } catch(e: CancellationException) { throw e }
+                                          catch(_: Exception) { issue="未能读完整张歌单，请刷新重试" }
+                                        finally { busy=false }
+                                    }
+                                }) { Text("播放全部") }
+                                FilledTonalButton(
+                                    onClick = { editing = "send" },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(if (selected.count > tracks.size) "本页交给飞牛" else "整张歌单交给飞牛")
+                                }
                             }
-                        }) { Text("播放全部") }
-                        FilledTonalButton(
-                                onClick = { editing = "send" },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(if (selected.count > tracks.size) "本页交给飞牛" else "整张歌单交给飞牛")
-                        )
-                        }
                         }
                     }
                 }

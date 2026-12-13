@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep encrypted Litz library up to date
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=35
+AccuracySec=10s
+[Install]
+WantedBy=timers.target

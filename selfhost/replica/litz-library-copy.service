@@ -1,0 +1,29 @@
+[Unit]
+Description=Litz encrypted book library replica
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+User=litz-library
+Group=litz-library
+ExecStart=/usr/bin/python3 -EBs /opt/litz-library/library_replica.py /etc/litz-library/replica.json
+WorkingDirectory=/opt/litz-library
+StateDirectory=litz-library
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=yes
+RestrictRealtime=yes
+MemoryMax=96M
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=90min
