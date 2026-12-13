@@ -74,7 +74,10 @@ class RssWorkflowTest {
         tap("现在抓取此源")
         tap("城市来信")
         tap("移动到其他分类")
-        tap("视频专栏")
+        // The unread chart also shows the same category label.
+        ui.onNode(hasText("视频专栏") and hasClickAction()).assertIsEnabled().performClick()
+        ui.waitForIdle()
+        assertEquals("move/81/17", actions.last().path)
         tap("城市来信")
         tap("暂停自动抓取")
         assertEquals(listOf("category/9", "81", "move/81/17", "pause/81"), actions.map { it.path })

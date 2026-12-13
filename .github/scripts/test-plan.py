@@ -24,6 +24,18 @@ groups = {
     "recover": "UpgradePathTest#repairWithoutBridge",
     "recovered": "UpgradePathTest#persistedRepair",
 }
+# Check the job log set as well as each method. Removing a whole invocation
+# from the shell script must not turn an unexecuted group into a passing run.
+suites = {
+    "reader": {"identity", "reader", "pagination"},
+    "workspace": {"identity", "navigation", "tools", "data", "widgets", "interactions",
+                  "feeds", "features", "screenFixtures", "screens"},
+    "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered"},
+    "startup": {"startup"},
+}
+if set().union(*suites.values()) != set(groups):
+    raise SystemExit("Assign each group to an emulator suite")
+
 # These private historical installations are never shared with a hosted runner.
 manual = {
     "ReaderMigrationTest#originalStateSurvivesInPlaceInstall",
@@ -60,6 +72,19 @@ if len(sys.argv) == 1:
     print(f"Hosted device methods: {len(hosted)}. Historical-only methods: {len(manual)}.")
 elif sys.argv[1] == "groups":
     print(" ".join(groups))
+elif sys.argv[1] == "complete":
+    suite, path = sys.argv[2:]
+    reports = Path(path)
+    planned = suites[suite]
+    actual = {p.stem for p in reports.glob("*.log") if p.stat().st_size}
+    if actual != planned:
+        raise SystemExit(f"{suite}: missing or unexpected logs: {sorted(planned ^ actual)}")
+    if suite == "startup":
+        launches = (reports/"launches.txt").read_text(encoding="utf-8").splitlines()
+        if len(launches) != 32 or sum(".OPEN_READING" in s for s in launches) != 2:
+            raise SystemExit("Expected 32 launches including two direct reading launches")
+    verified = set().union(*(selected(name) for name in planned))
+    print(f"{suite} verified {len(verified)} distinct test methods in {len(planned)} groups.")
 elif sys.argv[1] == "verify":
     group, log = sys.argv[2:]
     expected = selected(group)

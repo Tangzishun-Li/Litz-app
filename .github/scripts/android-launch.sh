@@ -190,6 +190,7 @@ case "$SUITE" in
         echo '| 冷启动 | 32 / 32 | 含两次从阅读入口启动 |' >> "$GITHUB_STEP_SUMMARY"
         ;;
 esac
+python3 .github/scripts/test-plan.py complete "$SUITE" "$report"
 adb logcat -d -b crash > "$work/crashes"
 if grep -Fq "$pkg" "$work/crashes"; then
     echo "::error::Application crash in $SUITE"
