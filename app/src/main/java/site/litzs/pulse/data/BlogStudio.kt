@@ -68,6 +68,8 @@ internal class StudioError(message:String):Exception(message)
 
 /** Per-origin, memory-only session. Never send a password or session through the monitoring service. */
 internal class BlogStudio private constructor(val site:String,private val client:OkHttpClient){
+    @Volatile private var signed=false
+    val usingPhone get()=signed
     companion object{
         @Volatile var active: BlogStudio?=null
             private set
@@ -78,8 +80,26 @@ internal class BlogStudio private constructor(val site:String,private val client
                 .followRedirects(false).followSslRedirects(false).cookieJar(CookieJar.NO_COOKIES)
                 .callTimeout(22,TimeUnit.SECONDS).build())
         }
+        fun phoneSite():String? {
+            val routes=ServiceProfile.routes
+            if(!routes.ready) return null
+            val origin=routes.hub.toHttpUrl().newBuilder().encodedPath("/").build().toString().trimEnd('/')
+            return ServiceProfile.previous("blog").trimEnd('/').takeIf { it==origin }
+        }
+        suspend fun connectPhone(c:Context, client:OkHttpClient=OkHttpClient()):List<Article> = withContext(Dispatchers.IO) {
+            val repo=SettingsRepository(c)
+            check(Part.BLOG.enabled(c) && repo.registered() && repo.current().pairing?.url==PhoneIdentity.HUB)
+            val studio=create(phoneSite() ?: throw StudioError("原服务器没有提供博客地址"),client)
+            studio.signed=true
+            val result=studio.articles()
+            currentCoroutineContext().ensureActive()
+            if(!Part.BLOG.enabled(c) || !repo.registered()) throw StudioError("手机连接已更改")
+            forget()
+            active=studio
+            result
+        }
         fun forget(){
-            active?.let{it.cookie=null;it.client.dispatcher.cancelAll()}
+            active?.let{it.cookie=null;it.signed=false;it.client.dispatcher.cancelAll()}
             active=null
         }
     }
@@ -87,16 +107,30 @@ internal class BlogStudio private constructor(val site:String,private val client
     private suspend fun call(path:String,method:String="GET",payload:JSONObject?=null):JSONObject=withContext(Dispatchers.IO){
         val base=site+"/api/studio"
         val login=path=="/login"
-        val request=Request.Builder().url(base+path)
+        val device=signed
+        val request=Request.Builder().url(base+if(device)"/device-documents" else path)
             .header("Origin",site).header("X-Studio","1").header("Accept","application/json")
             .header("Cache-Control","no-store")
-        if(!login)request.header("Cookie",cookie?:throw StudioError("请重新登录工作室"))
-        if(payload!=null)request.method(method,payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        if(device) {
+            check(site==phoneSite() && !login && path.startsWith("/documents"))
+            val envelope=JSONObject().put("method",method).put("path",path).put("payload",payload).toString()
+            val bytes=envelope.toByteArray()
+            require(bytes.size<=4*1024*1024)
+            val hash=java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            val proof=PhoneIdentity.request(PhoneIdentity.HUB,"/device/blog",
+                ("litz-studio-v1\n"+site+"\n"+hash).toByteArray())
+            for(name in listOf("X-Pulse-Key","X-Pulse-Sig","X-Pulse-Nonce","X-Pulse-Time"))
+                request.header(name,checkNotNull(proof.header(name)))
+            request.post(JSONObject().put("document",envelope).toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        } else {
+            if(!login)request.header("Cookie",cookie?:throw StudioError("请重新登录工作室"))
+            if(payload!=null)request.method(method,payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        }
         val req=request.build()
         client.newCall(req).execute().use{ res->
             currentCoroutineContext().ensureActive()
             when(res.code){
-                401 -> {cookie=null;if(active===this@BlogStudio)active=null;throw StudioError(if(login)"密码或动态码不正确" else "登录已过期，草稿保留在手机")}
+                401 -> {cookie=null;signed=false;if(active===this@BlogStudio)active=null;throw StudioError(if(device)"站点未授权这台手机，原草稿仍在本机" else if(login)"密码或动态码不正确" else "登录已过期，草稿保留在手机")}
                 403 -> throw StudioError("网站不接受此来源，请核对站点和登录设置")
                 409 -> throw StudioError("服务器已有新版本或链接名冲突。本机草稿已保留，请对照后再保存。")
                 400 -> throw StudioError("请检查标题、文件名和目录。已发布的文章不能更改链接。")
@@ -119,7 +153,7 @@ internal class BlogStudio private constructor(val site:String,private val client
         active?.takeIf{it!==this}?.let{it.cookie=null}
         active=this
     }
-    suspend fun logout(){try{call("/logout","POST",JSONObject())}finally{cookie=null;if(active===this)active=null}}
+    suspend fun logout(){try{if(!signed)call("/logout","POST",JSONObject())}finally{cookie=null;signed=false;if(active===this)active=null}}
     suspend fun articles():List<Article>{
         val a=call("/documents").getJSONArray("items")
         return List(a.length()){a.getJSONObject(it)}.filter{it.optInt("deleted")==0 && !it.optBoolean("deleted")}.map{ Article.parse(it,site) }

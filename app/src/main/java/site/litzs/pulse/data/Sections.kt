@@ -50,7 +50,12 @@ enum class Part(val title: String, val explanation: String) {
             }
             wm.cancelAllWorkByTag("part-" + name)
         }
-        if (this == READER && enabled) site.litzs.pulse.reader.Serials.schedule(app)
+        if (this == READER && enabled) {
+            site.litzs.pulse.reader.Serials.schedule(app)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { site.litzs.pulse.reader.RuleScheduler.schedule(app) }
+            }
+        }
         if (this == TRAFFIC && enabled && TrafficStore.installed(app)) {
             try {
                 TrafficStore.load(app)

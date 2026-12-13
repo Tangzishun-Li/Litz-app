@@ -50,7 +50,7 @@ class QuotaWidgetProvider : AppWidgetProvider() {
         private fun linked(c: Context, state: SettingsState): Boolean {
             val ids = state.visibleSubscriptions.map { it.id }.toSet()
             return state.quotaDocument.isNotBlank() ||
-                (Seoul.supports(state.pairing) &&
+                (state.pairing != null &&
                     (AiProvider.CODEX.id in ids ||
                         QuotaService(c).configured().any { it.id in ids }))
         }

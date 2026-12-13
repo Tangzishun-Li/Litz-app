@@ -280,6 +280,7 @@ private fun ColumnScope.Finder(r: ReadingSession) {
             label = { Text(if (r.book.fixed) "仅本页" else "仅本节") },
         )
         FilterChip(r.matchCase, { r.matchCase = !r.matchCase }, label = { Text("区分大小写") })
+        if (r.native) FilterChip(r.regexSearch, { r.regexSearch = !r.regexSearch }, label = { Text("正则") })
     }
     if (r.searchStatus.isNotBlank()) Small(r.searchStatus)
     if (r.book.kind == "PDF") Small("仅检索有文字层的页面，扫描图片没有可检索文字。", lines = 2)
@@ -288,8 +289,7 @@ private fun ColumnScope.Finder(r: ReadingSession) {
             Column(
                 Modifier.fillMaxWidth()
                     .clickable {
-                        r.stopSearch()
-                        r.jump(row.dest, hit = true)
+                        r.openResult(row)
                     }
                     .padding(vertical = 13.dp)
             ) {

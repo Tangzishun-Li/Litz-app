@@ -20,11 +20,13 @@ import site.litzs.pulse.data.*
 private val draftScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 @Composable
-internal fun BlogDesk(active:Boolean) {
+internal fun BlogDesk(active:Boolean, settings:SettingsState=SettingsState()) {
     val ctx=LocalContext.current.applicationContext
     val preferences=remember { ctx.getSharedPreferences("studio",0) }
     val scope=rememberCoroutineScope()
     var endpoint by remember { mutableStateOf(preferences.getString("site",null) ?: ServiceProfile.previous("blog")) }
+    val phoneSite=if(settings.servicesReady && settings.pairing?.url==PhoneIdentity.HUB) BlogStudio.phoneSite() else null
+    LaunchedEffect(phoneSite){ if(endpoint.isBlank() && phoneSite!=null) endpoint=phoneSite }
     var session by remember { mutableStateOf(BlogStudio.active) }
     var articles by remember { mutableStateOf(emptyList<Article>()) }
     var local by remember { mutableStateOf(emptyList<Article>()) }
@@ -62,11 +64,20 @@ internal fun BlogDesk(active:Boolean) {
                 Badge(Mark.NOTE,Navy,Foam)
                 Column(Modifier.weight(1f)){
                     Strong(session?.site?.removePrefix("https://") ?: "本机写作",18,Ink)
-                    Small(if(session==null)"离线编辑，登录后可同步到站点" else "工作室已连接  ·  ${articles.size} 篇",Cloud)
+                    Small(if(session==null)"离线编辑，登录后可同步到站点" else (if(session?.usingPhone==true)"手机签名" else "工作室已连接")+"  ·  ${articles.size} 篇",Cloud)
                 }
                 if(session!=null) Tool(Mark.REFRESH,"刷新文章",Foam,Print){reload()}
             }
             Spacer(Modifier.height(16.dp))
+            if (session==null && phoneSite!=null) {
+                Button(onClick={ attempt {
+                    articles=BlogStudio.connectPhone(ctx)
+                    session=BlogStudio.active
+                } },enabled=!busy,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(Foam,Navy)) {
+                    Text("用已绑定手机连接博客")
+                }
+                Small(phoneSite.removePrefix("https://")+"  ·  每次操作独立签名，发布前需确认", Cloud,lines=3)
+            }
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
                 Button({editing=Article(site=session?.site.orEmpty())},colors=ButtonDefaults.buttonColors(Foam,Navy)){Text("写新文章")}
                 TextButton({if(session==null){error="";login=true}else attempt {session?.logout()}},enabled=!busy){

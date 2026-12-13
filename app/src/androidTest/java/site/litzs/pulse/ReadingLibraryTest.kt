@@ -79,7 +79,7 @@ class ReadingLibraryTest {
             pdf.close()
         }
         ReaderStore.importBook(c, Uri.fromFile(src))
-        val doc = ReaderStore.books(c).first { it.kind == "PDF" }
+        val doc = ReaderStore.books(c).first { it.kind == "PDF" && it.title == "手册" }
         assertEquals(3, doc.pages.size)
         assertEquals(640, ReaderStore.image(c, doc, "1", 640)!!.width)
         assertFalse(doc.comic)
@@ -137,7 +137,8 @@ class ReadingLibraryTest {
 
     @Test
     fun backupJourney() = runBlocking {
-        val book = local("往返录.txt", "第一章 夜\n林中有一条小路。\n第二章 晨\n小路上落满了叶子。")
+        val sessionKey = java.util.UUID.randomUUID().toString().take(8)
+        val book = local("往返录-$sessionKey.txt", "第一章 夜\n林中有一条小路。\n第二章 晨\n小路上落满了叶子。$sessionKey")
         val note = Jot(Pointer(1, "epubcfi(/6/4)", 71, "晨"), "叶子", "随笔", 2)
         Notebook.save(c, book, listOf(note))
         val reading = ReadingSession(c, book, this)

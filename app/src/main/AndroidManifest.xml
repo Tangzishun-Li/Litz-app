@@ -43,6 +43,18 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter android:label="在 Litz 中预览阅读规则">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="legado" android:host="import" android:pathPrefix="/bookSource"/>
+                <data android:pathPrefix="/booksource"/>
+                <data android:pathPrefix="/rssSource"/>
+                <data android:pathPrefix="/rsssource"/>
+                <data android:pathPrefix="/replaceRule"/>
+                <data android:pathPrefix="/replacerule"/>
+                <data android:pathPrefix="/importonline"/>
+            </intent-filter>
             <intent-filter android:label="存入 Litz 书房">
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>

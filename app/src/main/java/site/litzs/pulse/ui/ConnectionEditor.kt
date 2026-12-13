@@ -68,31 +68,58 @@ internal fun ServicePairing(known: Boolean, onDone: () -> Unit) {
 
 @Composable
 internal fun ConnectionEditor(settings: SettingsState, ui: PulseUi) {
-    val bound = settings.pairing != null && ServiceProfile.routes.ready
-    var expanded by remember { mutableStateOf(!bound) }
+    val bound = settings.pairing != null && settings.servicesReady
+    val pending = settings.pairing != null && !bound
+    val busy by ConnectionRecovery.busy.collectAsState()
+    val ctx = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var expanded by remember(bound, pending) { mutableStateOf(!bound && !pending) }
     var message by remember { mutableStateOf("") }
     var show by remember { mutableStateOf(false) }
+    var measuring by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf(emptyList<String>()) }
     PanelBox {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)){
             Badge(Mark.CLOUD, Tide, SoftSea)
             Column(Modifier.weight(1f)){
-                Strong(if(bound) "已绑定这台手机" else if (settings.localOnly) "仅本机使用" else "需要补全服务器地址",18)
-                Small(if(bound)"设备密钥签名  ·  HTTPS" else "阅读和本地资料不需要联网", lines=2)
+                Strong(if(bound) "已绑定这台手机" else if (pending) "保留了这台手机的绑定" else if (settings.localOnly) "仅本机使用" else "需要补全服务器地址",18)
+                Small(if(bound)"设备密钥签名  ·  HTTPS" else if (pending) "正在沿用旧版连接和本地资料" else "阅读和本地资料不需要联网", lines=2)
             }
         }
         Spacer(Modifier.height(8.dp))
         if(bound) {
             Small("设备监控、订阅源和用量服务由服务器提供。换机时需要重新签发令牌。",lines=3)
-            TextButton(onClick={show=!show}){Text(if(show)"隐藏地址" else "查看服务地址")}
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                FilledTonalButton(enabled=!measuring,onClick={
+                    scope.launch {
+                        measuring=true
+                        try { results=PhoneIdentity.diagnostics() }
+                        catch (e:CancellationException){throw e}
+                        catch (_:Exception){results=listOf("连接暂不可用，请稍后重试")}
+                        finally { measuring=false }
+                    }
+                }){Text(if(measuring)"正在测试…" else "测试连接")}
+                TextButton(onClick={show=!show}){Text(if(show)"隐藏地址" else "查看服务地址")}
+            }
+            results.forEach { result -> Small(result,if("签名通过" in result) Tide else Copper,lines=3) }
             if(show){
                 Small("监控　" + ServiceProfile.routes.hub,lines=4)
                 Small("服务　" + ServiceProfile.routes.edge,lines=4)
             }
         }
+        if (pending) {
+            Small("原手机的密钥仍在。连网后将从原监控服务恢复地址和设备名称，无需重新输入令牌。", lines=4)
+            TextButton(enabled=!busy, onClick={
+                scope.launch {
+                    message = if (ConnectionRecovery.restore(SettingsRepository(ctx), manual=true))
+                        "已恢复原来的连接" else "暂未取得配置，请检查网络和系统时间。已保留本机资料。"
+                }
+            }) { Text(if (busy) "正在恢复连接…" else "重新读取原服务配置") }
+        }
         if(bound||settings.localOnly) TextButton(onClick={expanded=!expanded;message=""}){
             Text(if(expanded)"收起绑定" else if(bound)"使用新令牌重新绑定" else "连接自己的服务器")
         }
-        if(expanded) ServicePairing(bound){ expanded=false; message="已绑定这台手机" }
+        if(expanded && !pending) ServicePairing(bound){ expanded=false; message="已绑定这台手机" }
         if(message.isNotBlank())Small(message,Tide)
     }
 }

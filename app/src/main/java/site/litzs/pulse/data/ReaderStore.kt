@@ -110,8 +110,22 @@ internal object ReaderStore {
         )
     }
 
-    internal fun load(c: Context, id: String): Volume {
-        val json = JSONObject(AtomicFile(meta(c, id)).readFully().toString(Charsets.UTF_8))
+    // Cache the immutable table of contents only. Every read re-applies current progress,
+    // notes, groups and flags, even after a settings restore. Keep at most 4 MiB of indexed metadata.
+    private class IndexEntry(val modified:Long,val bytes:Int,val book:Volume)
+    private val indices=object : android.util.LruCache<String,IndexEntry>(4*1024*1024) {
+        override fun sizeOf(key:String,value:IndexEntry)=value.bytes.coerceAtLeast(1_024)
+    }
+    internal fun load(c: Context, id: String): Volume = progress(c,index(c,id))
+
+    @Synchronized private fun index(c: Context,id: String): Volume {
+        val path=meta(c,id)
+        val time=path.lastModified()
+        val cached=indices.get(path.path)
+        if (cached!=null && time!=0L && cached.modified==time && cached.bytes.toLong()==path.length())
+            return cached.book
+        val raw=AtomicFile(path).readFully()
+        val json = JSONObject(raw.toString(Charsets.UTF_8))
         val arr = json.getJSONArray("pages")
         require(arr.length() in 1..30000)
         // Versions through 3.1 showed the end of the current chapter as progress.
@@ -123,21 +137,21 @@ internal object ReaderStore {
                 pref.edit().putInt(id + "percent", oneBased * 100 / arr.length()).apply()
             }
         }
-        return progress(
-            c,
-            Volume(
-                id,
-                json.getString("title"),
-                json.optString("author"),
-                json.getString("kind"),
-                json.getLong("at"),
-                List(arr.length()) { i ->
-                    val entry = arr.getJSONArray(i)
-                    Leaf(entry.getString(0), entry.getString(1), entry.getBoolean(2))
-                },
-                json.optString("cover"),
-            ),
+        val book=Volume(
+            id,
+            json.getString("title"),
+            json.optString("author"),
+            json.getString("kind"),
+            json.getLong("at"),
+            List(arr.length()) { i ->
+                val entry = arr.getJSONArray(i)
+                Leaf(entry.getString(0), entry.getString(1), entry.getBoolean(2))
+            },
+            json.optString("cover"),
         )
+        if (raw.size<=indices.maxSize() && path.lastModified()==time && raw.size.toLong()==path.length())
+            indices.put(path.path,IndexEntry(time,raw.size,book))
+        return book
     }
 
     suspend fun books(c: Context) =
@@ -229,6 +243,7 @@ internal object ReaderStore {
                 val dir = folder(c, v.id)
                 require(dir.canonicalFile.parentFile == root(c).canonicalFile)
                 require(dir.deleteRecursively()) { "移除失败" }
+                indices.remove(meta(c,v.id).path)
                 val p = prefs(c)
                 val e = p.edit()
                 p.all.keys
@@ -385,8 +400,9 @@ internal object ReaderStore {
         name.substringAfterLast('.', "").lowercase() in
             listOf("png", "jpg", "jpeg", "webp", "avif", "bmp", "gif")
 
+    private val numberRun by lazy { Regex("[0-9]+") }
     internal fun natural(path: String) =
-        Regex("[0-9]+").replace(path.lowercase()) { it.value.padStart(16, '0') }
+        numberRun.replace(path.lowercase()) { it.value.padStart(16, '0') }
 
     private fun comic(file: File, label: String, id: String, time: Long) =
         archive(file).use { z ->
@@ -520,7 +536,7 @@ internal object ReaderStore {
             }
         }
 
-    internal fun write(c: Context, v: Volume) {
+    @Synchronized internal fun write(c: Context, v: Volume) {
         require(v.pages.isNotEmpty() && v.pages.size <= 30000)
         val pages = JSONArray()
         v.pages.forEach { pages.put(JSONArray().put(it.title).put(it.src).put(it.picture)) }
@@ -533,7 +549,9 @@ internal object ReaderStore {
                 .put("at", v.at)
                 .put("cover", v.cover)
                 .put("pages", pages)
-        BookFiles.atomic(meta(c, v.id), metadata.toString().toByteArray())
+        val path=meta(c,v.id)
+        BookFiles.atomic(path, metadata.toString().toByteArray())
+        indices.remove(path.path)
         prefs(c).edit().remove(v.id + "tiny").apply()
     }
 

@@ -11,6 +11,8 @@ Includes reader components from Legado with MD3 (comic), copyright their respect
 https://github.com/HapeLee/legado-with-MD3
 Adapted for Litz on 2026-12-13. The paragraph decoration model is extracted from its original file. The layout, character style, page models and gesture code are connected to a separate native rendering and storage implementation.
 
+2026-12-14. Added Legado RuleSub, RuleSubDao, RuleSubscriptionRepository, RuleSubViewModel, ListUiState, the search matcher and semantic locations, and related timeout helpers from the same revision. Adaptations include encrypted local persistence, Litz controls, import previews and selection, subscription scheduling and conflict handling. Rule parsing includes portions of BookSourceViewModel, RuleSubScreen, AnalyzeByJSoup, RuleAnalyzer and AnalyzeUrl with bounded selection and static page expansion. Their file headers and docs/open-source.md identify the changes. These components retain GPLv3.
+
 EPUB package parsing uses Readium Kotlin Toolkit 3.3.0 (BSD-3-Clause). Publication display, CFI locations and annotations use components of foliate-js (MIT), adapted for the offline publication index, recovered EPUB headings, chapter page numbers and prefetching. See the separate notices for these components, fflate, OpenCC, jsoup, RE2/J, CommonMark and LXGW WenKai. Each retains its own license.
 
 This distribution also uses AndroidX and Jetpack Compose (The Android Open Source Project), Kotlin and kotlinx (JetBrains and contributors), OkHttp and Okio (Square and contributors) and Coil (Coil Contributors). The Apache License 2.0 is reproduced in OpenCC-Apache.txt. Additional component license files are included under META-INF.

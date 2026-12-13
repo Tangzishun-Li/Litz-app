@@ -17,14 +17,14 @@ import okhttp3.Request
 import org.json.JSONObject
 import site.litzs.pulse.BuildConfig
 
-internal data class Release(val name: String, val download: String, val digest: String, val bytes: Long)
+internal data class Release(val name: String, val download: String, val digest: String, val bytes: Long, val asset: Long = 0L)
 
 internal object Releases {
     const val PROJECT = "https://github.com/Tangzishun-Li/Litz-app"
     const val PAGE = "$PROJECT/releases"
     const val GUIDE = "$PROJECT/blob/main/docs/server.md"
     private const val API = "https://api.github.com/repos/Tangzishun-Li/Litz-app/releases/latest"
-    private val net by lazy { OkHttpClient.Builder().followSslRedirects(false).callTimeout(18,TimeUnit.SECONDS).build() }
+    private val net by lazy { OkHttpClient.Builder().followSslRedirects(false).callTimeout(10,TimeUnit.SECONDS).build() }
 
     private fun sha(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
     @Suppress("DEPRECATION")
@@ -67,12 +67,20 @@ internal object Releases {
         val hash=file.optString("digest").removePrefix("sha256:").lowercase()
         val bytes=file.getLong("size")
         require(url=="$PAGE/download/$tag/$name" && hash.matches(Regex("[a-f0-9]{64}")) && bytes in 1L..(300L shl 20))
-        return Release(v,url,hash,bytes)
+        return Release(v,url,hash,bytes,file.optLong("id",0L).coerceAtLeast(0L))
     }
     suspend fun latest():Release?=withContext(Dispatchers.IO){
-        val call=net.newCall(Request.Builder().url(API).header("Accept","application/vnd.github+json").build())
-        call.execute().use { response ->
-            if(response.code==404) return@withContext null
+        try {
+            metadata(Request.Builder().url(API).header("Accept","application/vnd.github+json").build())
+        } catch (e: CancellationException) { throw e }
+        catch (e:Exception) {
+            if(!ServiceProfile.routes.ready) throw e
+            metadata(PhoneIdentity.request(PhoneIdentity.EDGE,"/updates/latest"),privateRequest=true)
+        }
+    }
+    private fun metadata(request:Request,privateRequest:Boolean=false):Release? {
+        val client=if(privateRequest)net.newBuilder().followRedirects(false).retryOnConnectionFailure(false).build() else net
+        return client.newCall(request).execute().use { response ->
             if(!response.isSuccessful)throw IOException()
             val src=checkNotNull(response.body).source()
             require(!src.request(1024L*1024+1))

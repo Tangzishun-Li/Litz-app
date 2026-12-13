@@ -48,6 +48,7 @@ private data class Launch(
     val serial: Long,
     val book: android.net.Uri? = null,
     val bookMime: String? = null,
+    val ruleLink: String? = null,
 )
 
 class MainActivity : ComponentActivity() {
@@ -117,8 +118,12 @@ class MainActivity : ComponentActivity() {
                     it.authority?.substringAfterLast('@')?.startsWith(packageName) == false
             }
         }.getOrNull()
+        val ruleLink = intent.dataString?.takeIf { link ->
+            intent.action==Intent.ACTION_VIEW && link.length <= 12_288 && link.startsWith("legado://import/",true) &&
+                runCatching { site.litzs.pulse.reader.RuleLinks.parse(link) }.isSuccess
+        }
         val target =
-            if (source != null) Destination.BOOKS else Destination.fromAction(intent.action)
+            if (source != null || ruleLink != null) Destination.BOOKS else Destination.fromAction(intent.action)
         if (target != Destination.HOME)
             launchTarget =
                 Launch(
@@ -127,6 +132,7 @@ class MainActivity : ComponentActivity() {
                     android.os.SystemClock.elapsedRealtimeNanos(),
                     source,
                     source?.let { IncomingBook.mime(intent.type) },
+                    ruleLink,
                 )
     }
 }
@@ -148,6 +154,7 @@ private fun RemoteControlApp(
     }
     val tab = Destination.valueOf(path.last())
     var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var incomingRule by remember { mutableStateOf<String?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
     var bookWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
@@ -212,6 +219,7 @@ private fun RemoteControlApp(
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
+            incomingRule = it.ruleLink?.takeIf { Part.READER in activeParts }
             incomingMime = it.bookMime
             incomingBook = it.book?.takeIf { Part.READER in activeParts }
             if (it.target == Destination.READING) {
@@ -232,6 +240,9 @@ private fun RemoteControlApp(
                     )
             } else path = arrayListOf(Destination.HOME.name, it.target.name)
         }
+    }
+    incomingRule?.takeIf { Part.READER in activeParts && tab == Destination.BOOKS }?.let { link ->
+        key(launchTarget?.serial) { RuleSubscriptions(link) { incomingRule=null } }
     }
     incomingBook?.let { uri ->
         if (Part.READER in activeParts && tab == Destination.BOOKS)
@@ -268,12 +279,40 @@ private fun RemoteControlApp(
         return
     }
     val rssRevision by site.litzs.pulse.widget.RefreshPlan.changed.collectAsStateWithLifecycle()
-    LaunchedEffect(owner, tab, profile, activeParts,rssRevision) {
+    // An upgrade can retain a valid signing key and monitor URL but lack a separate service URL.
+    // Recovery stays off the gate: an offline phone can immediately open all local content.
+    var awaitingProfile by remember(profile?.url) { mutableStateOf(profile != null && !settings.servicesReady) }
+    LaunchedEffect(owner, profile, activeParts, settings.servicesReady) {
+        if (profile == null || settings.servicesReady || activeParts.none { it in
+            setOf(Part.DEVICES, Part.AI, Part.RSS, Part.MUSIC, Part.TOOLS, Part.BLOG) }) return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val repo = SettingsRepository(context)
+            var retry = 60_000L
+            while (!ConnectionRecovery.restore(repo)) {
+                delay(retry)
+                retry = (retry * 2).coerceAtMost(300_000L)
+            }
+        }
+    }
+    LaunchedEffect(profile, settings.servicesReady) {
+        if (awaitingProfile && settings.servicesReady) {
+            awaitingProfile = false
+            if (Part.AI in activeParts && tab != Destination.AI &&
+                site.litzs.pulse.widget.RefreshPlan.QUOTA.minutes(context) > 0) {
+                try {
+                    QuotaService(context).refreshVisible()
+                    site.litzs.pulse.widget.QuotaWidgetProvider.update(context)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* retain the most recent reading */ }
+            }
+        }
+    }
+    LaunchedEffect(owner, tab, profile, activeParts, rssRevision, settings.servicesReady) {
         val rssMinutes=site.litzs.pulse.widget.RefreshPlan.RSS.minutes(context)
         if (profile != null && activeParts.accessible(tab))
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {
-                    if (tab in listOf(Destination.HOME, Destination.LIBRARY)) {
+                    if (settings.servicesReady && tab in listOf(Destination.HOME, Destination.LIBRARY)) {
                         val now = System.currentTimeMillis() / 1000
                         if (
                             Part.RSS in activeParts &&
@@ -312,7 +351,7 @@ private fun RemoteControlApp(
                             if (tab == Destination.CONNECTION) break
                             delay(if (tab == Destination.HOME) 20000L else 10000L)
                         } while (true)
-                    } else if (tab.part == Part.RSS) {
+                    } else if (settings.servicesReady && tab.part == Part.RSS) {
                         pulse.useSavedFeeds()
                         while (rssMinutes>0) {
                             val then=Highlights.get(context,Part.RSS).at
@@ -411,7 +450,7 @@ private fun RemoteControlApp(
                                 else
                                     when (tab) {
                                         Destination.ABOUT -> About(open)
-                                        Destination.BLOG -> BlogDesk(!behind)
+                                        Destination.BLOG -> BlogDesk(!behind,settings)
                                         Destination.HOME -> Workspace(settings, status, open)
                                         Destination.LIBRARY ->
                                             Workspace(settings, status, open, true)
@@ -420,7 +459,10 @@ private fun RemoteControlApp(
                                         Destination.BOOKS -> Bookshelf { open(Destination.READING) }
                                         Destination.READING ->
                                             key(bookEntry) { ReadingRoom(back, bookWidget) }
-                                        Destination.SETTINGS -> PreferencesDesk(open)
+                                        Destination.UPDATES -> UpdatesPage()
+                                        Destination.SETTINGS -> PreferencesDesk(settings,open)
+                                        Destination.MODULES -> ModulePreferences(open)
+                                        Destination.SCHEDULE -> SchedulePreferences()
                                         Destination.DETAIL -> DeviceDetail(settings, node, open)
                                         Destination.MANAGE ->
                                             ManageDevices(settings, {open(Destination.CONNECTION)}) {

@@ -88,7 +88,11 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf(if (startManage) PageKind.SOURCES else PageKind.HUB) }
-    var sites by remember { mutableStateOf(emptyList<ReadingSource>()) }
+    var showSubscriptions by remember { mutableStateOf(false) }
+    var index by remember { mutableStateOf(SourceIndex()) }
+    var loaded by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf<Set<String>?>(null) }
+    var exportList by remember { mutableStateOf<List<ReadingSource>?>(null) }
     var view by remember { mutableStateOf<CatalogView?>(null) }
     val stack = remember { mutableStateListOf<CatalogView>() }
     var editing by remember { mutableStateOf<ReadingSource?>(null) }
@@ -102,14 +106,27 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     var message by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
     var account by remember { mutableStateOf<ReadingSource?>(null) }
-    var remove by remember { mutableStateOf<ReadingSource?>(null) }
+
     var editorKey by remember { mutableIntStateOf(0) }
     var originManage by remember { mutableStateOf(startManage) }
-    val enabled = remember(sites) { sites.filter { it.enabled && it.problem.isEmpty() } }
+    val enabled = index.enabled
     val across = remember { AcrossLibraries() }
     var multiList by remember { mutableStateOf(false) }
     var multiBook by remember { mutableStateOf(false) }
-    LaunchedEffect(c) { sites = withContext(Dispatchers.IO) { Sources.list(c) } }
+    val rulesRevision by RuleStore.revision.collectAsState()
+    LaunchedEffect(c,showSubscriptions,rulesRevision) {
+        if (!showSubscriptions) {
+            try {
+                index=withContext(Dispatchers.IO) { SourceIndex(Sources.list(c)) }
+                loaded=true
+            } catch (e:CancellationException) { throw e }
+            catch (_:Exception) { message="无法读取本机书源，已保留文件。请检查存储后重试。" }
+        }
+    }
+    if (showSubscriptions) {
+        RuleSubscriptions { showSubscriptions=false }
+        return
+    }
     fun go(title: String, task: suspend () -> Unit) {
         if (job?.isActive == true) return
         busy = title
@@ -156,7 +173,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     multiList = false
                 }
             }
-            PageKind.SOURCES -> if (startManage) close() else page = PageKind.HUB
+            PageKind.SOURCES -> if (selection!=null) selection=null else if (startManage) close() else page = PageKind.HUB
             else -> close()
         }
     }
@@ -182,13 +199,14 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     }
     fun add(incoming: List<ReadingSource>) {
         go("保存书源") {
-            sites = withContext(Dispatchers.IO) { Sources.change(c, incoming) }
-            selected = sites.firstOrNull { it.enabled && it.problem.isEmpty() }
+            index = withContext(Dispatchers.IO) { SourceIndex(Sources.change(c, incoming)) }
+            selected = index.enabled.firstOrNull()
             page = PageKind.SOURCES
             message = "已保存 " + incoming.size + " 个书源"
         }
     }
-    fun preview(list: List<ReadingSource>) {
+    suspend fun preview(list: List<ReadingSource>) {
+        withContext(Dispatchers.Default) { list.forEach { it.problem } }
         incoming = list
         page = PageKind.IMPORT
     }
@@ -198,11 +216,11 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 go("读取书源文件") {
                     preview(
                         withContext(Dispatchers.IO) {
-                            Sources.fromText(
-                                requireNotNull(c.contentResolver.openInputStream(uri)).use {
-                                    ReaderStore.decodeText(it.readLimited(16 shl 20))
-                                }
-                            )
+                            val text=requireNotNull(c.contentResolver.openInputStream(uri)).use {
+                                ReaderStore.decodeText(it.readLimited(16 shl 20))
+                            }
+                            if (text.contains("\"sourceUrls\"")) RuleLinks.read(c,text).items.mapNotNull { it.site }
+                            else Sources.fromText(text)
                         }
                     )
                 }
@@ -211,14 +229,17 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
         rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/json")
         ) { uri ->
-            if (uri != null)
+            val selectedSites=exportList
+            exportList=null
+            if (uri != null && selectedSites==null) message="请重新选择要导出的书源"
+            if (uri != null && selectedSites!=null)
                 go("导出书源") {
                     withContext(Dispatchers.IO) {
                         requireNotNull(c.contentResolver.openOutputStream(uri, "wt"))
                             .bufferedWriter()
                             .use { out ->
                                 out.write(
-                                    JSONArray().apply { sites.forEach { put(it.raw) } }.toString(2)
+                                    JSONArray().apply { selectedSites.forEach { put(it.raw) } }.toString()
                                 )
                             }
                     }
@@ -254,7 +275,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             }
         when (page) {
             PageKind.HUB -> {
-                val sources = (enabled + Catalog.guten).distinctBy { it.id }
+                val sources = index.libraries
                 val choice = sources.find { it.id == selected?.id } ?: sources.first()
                 val discoveries = remember(choice) { WebRules.explore(choice) }
                 LazyColumn(
@@ -336,6 +357,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                             }
                         }
                     }
+                    item { Shortcut(Mark.BOOKMARK, "书源订阅", "保存阅读订阅链接，预览并选择要更新的书源",Tide,SoftSea) { showSubscriptions=true } }
                     item { Section("离线试读") }
                     item { SampleCard { go("加入书架") { open(sample(c)) } } }
                     item {
@@ -347,107 +369,30 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     }
                 }
             }
-            PageKind.SOURCES -> {
-                var watch by remember { mutableStateOf(Serials.monitoring(c)) }
-                OutlinedTextField(
-                    query,
-                    { query = it },
-                    Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    placeholder = { Text("名称、域名或分组") },
-                )
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    TextButton(
-                        onClick = {
-                            editing = null
-                            editorKey++
-                            page = PageKind.EDIT
-                        }
-                    ) {
-                        Text("新建 / 粘贴")
+            PageKind.SOURCES -> if (!loaded) {
+                if (message.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else SourceManagement(index,query,{query=it},selection,{selection=it},busy.isEmpty(),
+                subscriptions={showSubscriptions=true},
+                edit={ editing=it; editorKey++; page=PageKind.EDIT },
+                pick={ pick.launch(arrayOf("*/*")) },
+                export={ ids ->
+                    exportList=if(ids==null) index.sites else index.sites.filter { it.id in ids }
+                    export.launch(if(ids==null) "书源.json" else "所选书源.json")
+                },
+                account={account=it},
+                test={site ->
+                    originManage=true
+                    load(site, if (site.mode=="legado") "春" else "")
+                },
+                change={ changes,ids ->
+                    val previous=index
+                    go("保存书源") {
+                        index=changes.apply(c,previous,ids)
+                        selection=null
+                        message=(if (changes.remove) "已移除 " else "已更新 ")+ids.size+" 个书源"
                     }
-                    TextButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text("导入文件") }
-                    TextButton(
-                        enabled = sites.isNotEmpty(),
-                        onClick = { export.launch("书源.json") },
-                    ) {
-                        Text("导出全部")
-                    }
-                }
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    item {
-                        BookSwitch("检查连载更新", watch, "约每 8 小时检查未读完的书，只更新目录") {
-                            watch = it
-                            Serials.schedule(c, it)
-                        }
-                        Section("可用 " + enabled.size + " / " + sites.size)
-                    }
-                    if (sites.isEmpty())
-                        item {
-                            Notice(
-                                "可从文件或网址导入阅读书源，也可输入自己的 OPDS 书库地址。私人 OPDS 书库可在保存后设置账号。暂不执行书源脚本或网页登录。"
-                            )
-                        }
-                    items(
-                        sites.filter {
-                            (it.name + " " + it.group + " " + it.host).contains(query, true)
-                        },
-                        key = { it.id },
-                    ) { site ->
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .background(Paper, RoundedCornerShape(19.dp))
-                                .padding(horizontal = 13.dp, vertical = 9.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Strong(site.name)
-                                    Small(
-                                        listOf(site.kind, site.host, site.group)
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(" · ")
-                                    )
-                                }
-                                Switch(
-                                    site.enabled,
-                                    { on -> add(listOf(site.modified { put("enabled", on) })) },
-                                )
-                            }
-                            if (site.problem.isNotBlank()) Small(site.problem, Copper)
-                            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                                if (site.mode == "opds")
-                                    TextButton(onClick = { account = site }) { Text("账号") }
-                                TextButton(
-                                    onClick = {
-                                        originManage = true
-                                        load(site, if (site.mode == "legado") "春" else "")
-                                    },
-                                    enabled = site.enabled && site.problem.isEmpty(),
-                                ) {
-                                    Text(if (site.mode == "opds") "浏览" else "测试")
-                                }
-                                TextButton(
-                                    onClick = {
-                                        editing = site
-                                        editorKey++
-                                        page = PageKind.EDIT
-                                    }
-                                ) {
-                                    Text("编辑")
-                                }
-                                TextButton(onClick = { remove = site }) {
-                                    Text("移除", color = Copper)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
+                },
+            )
             PageKind.EDIT ->
                 key(editorKey) {
                     SourceEditor(
@@ -455,11 +400,11 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                         save = { add(listOf(it)) },
                         parse = { raw ->
                             go("检查书源") {
-                                val actual =
-                                    if (raw.trim().startsWith("https://"))
-                                        BookNet.document(c, null, raw.trim(), cap = 16 shl 20).text
-                                    else raw
-                                preview(withContext(Dispatchers.IO) { Sources.fromText(actual) })
+                                if (raw.trim().startsWith("https://",true) || raw.trim().startsWith("http://",true) ||
+                                    raw.trim().startsWith("legado://",true) || raw.contains("\"sourceUrls\"")) {
+                                    val doc=RuleLinks.read(c,raw)
+                                    preview(doc.items.mapNotNull { it.site }.also { require(it.isNotEmpty()) { "请在书源订阅中导入其他规则" } })
+                                } else preview(withContext(Dispatchers.IO) { Sources.fromText(raw) })
                             }
                         },
                     )
@@ -467,7 +412,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             PageKind.MULTI ->
                 SearchLibraries(
                     across,
-                    (enabled + Catalog.guten).distinctBy { it.id },
+                    index.libraries,
                     onList = { row ->
                         stack.clear()
                         view =
@@ -635,29 +580,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
         }
     }
     account?.let { site -> CatalogLogin(site) { account = null } }
-    remove?.let { site ->
-        AlertDialog(
-            onDismissRequest = { remove = null },
-            title = { Text("移除书源？") },
-            text = { Text("《" + site.name + "》中的已缓存章节仍可读，新章节需要重新接入书源。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        remove = null
-                        go("正在移除") {
-                            sites =
-                                withContext(Dispatchers.IO) {
-                                    Sources.change(c, emptyList(), setOf(site.id))
-                                }
-                        }
-                    }
-                ) {
-                    Text("移除", color = Copper)
-                }
-            },
-            dismissButton = { TextButton(onClick = { remove = null }) { Text("取消") } },
-        )
-    }
+
 }
 
 @Composable

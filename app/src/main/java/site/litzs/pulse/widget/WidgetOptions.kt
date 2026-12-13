@@ -53,7 +53,7 @@ internal data class Device(
             return (classic + extra)
                 .map { d ->
                     val opt = s.nodeOptions[d.node] ?: NodeOptions()
-                    val title = opt.label.ifBlank { if (d.node in listOf("linux","windows")) ServiceProfile.previous(d.node) else "" }
+                    val title = opt.label.ifBlank { s.serverLabels[d.node].orEmpty() }
                     d.copy(
                         title = title.ifBlank { d.title },
                         short = title.take(10).ifBlank { d.short },

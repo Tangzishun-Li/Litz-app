@@ -12,6 +12,7 @@ import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -42,6 +43,8 @@ data class SettingsState(
     val allowFiles: Boolean = true,
     val localOnly: Boolean = false,
     val localDesktop: DesktopRoute? = null,
+    val servicesReady: Boolean = false,
+    val serverLabels: Map<String,String> = emptyMap(),
 )
 
 val SettingsState.deviceToMeasure: String
@@ -210,8 +213,8 @@ class SettingsRepository(context: Context) {
     }
 
     val settings: Flow<SettingsState> =
-        safeData.map { prefs ->
-            if (prefs[keyPhone] == null && prefs[keyLocal] != true) return@map SettingsState(loaded = true)
+        safeData.combine(ServiceProfile.revision) { prefs, _ ->
+            if (prefs[keyPhone] == null && prefs[keyLocal] != true) return@combine SettingsState(loaded = true)
             SettingsState(
                 nodeOptions =
                     runCatching {
@@ -235,6 +238,8 @@ class SettingsRepository(context: Context) {
                 loaded = true,
                 localOnly = prefs[keyPhone] == null,
                 localDesktop = localDesktop(prefs),
+                servicesReady = prefs[keyPhone] != null && ServiceProfile.routes.ready,
+                serverLabels = if (prefs[keyPhone] != null) ServiceProfile.labels else emptyMap(),
                 rustEnabled = prefs[keyRust] ?: (ServiceProfile.migrated && prefs[keyPhone] != null),
                 forceRelay = prefs[keyRelay] ?: true,
                 allowFiles = prefs[keyFiles] ?: true,
@@ -250,12 +255,20 @@ class SettingsRepository(context: Context) {
 
     suspend fun current(): SettingsState = settings.first()
 
+    internal suspend fun networkPairing(): Pairing? {
+        val pair = current().pairing ?: return null
+        if (!ServiceProfile.routes.ready) ConnectionRecovery.restore(this)
+        return current().pairing?.takeIf { it == pair }
+    }
+
     suspend fun saveFleet(profile: Pairing, raw: String) {
         store.edit {
             if (it[keyPairing]?.let(Pairing::parse) != profile) return@edit
             val incoming = JSONObject(raw)
             val previous = it[keyFleet]?.let(::JSONObject)
             if (incoming.getLong("now") < (previous?.optLong("now") ?: 0L)) return@edit
+            if (profile.url == PhoneIdentity.HUB)
+                ServiceProfile.updateLabels(RecoveredProfile.labels(incoming.remove("labels") as? JSONObject))
             val nodes = incoming.getJSONObject("nodes")
             val prior = previous?.optJSONObject("nodes")
             if (!incoming.has("linked"))

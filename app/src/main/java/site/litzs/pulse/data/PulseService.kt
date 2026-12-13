@@ -258,7 +258,7 @@ data class FeedIndex(
 
 data class FeedAction(val path: String, val label: String, val title: String = "")
 
-class PulseServiceError(message: String) : IOException(message)
+class PulseServiceError(message: String, val transient: Boolean = false) : IOException(message)
 
 internal fun connectionMessage(e: Exception): String =
     when (e) {
@@ -290,9 +290,12 @@ object PulseService {
 
     private suspend fun call(profile: Pairing, path: String, post: Boolean = false): String =
         withContext(Dispatchers.IO) {
-            require(profile.url == PhoneIdentity.HUB)
-            val signed =
+            val signed = if (!ServiceProfile.routes.ready && path == "/nodes" && !post) {
+                PhoneIdentity.legacyNodes(profile)
+            } else {
+                require(profile.url == PhoneIdentity.HUB)
                 PhoneIdentity.request(PhoneIdentity.HUB, path, if (post) byteArrayOf() else null)
+            }
             val client = if (post) actionHttp else http
             client.newCall(signed).execute().use {
                 if (!it.isSuccessful) {
@@ -315,7 +318,8 @@ object PulseService {
                                     502 -> "上游服务暂时无法响应"
                                     else -> "服务返回 HTTP ${it.code}"
                                 }
-                        }
+                        },
+                        transient = it.code in 500..599 || it.code == 408 || it.code == 429
                     )
                 }
                 it.body?.string().orEmpty()
@@ -348,7 +352,7 @@ object PulseService {
             try {
                 JSONObject(call(profile, "/nodes"))
             } catch (e: IOException) {
-                if (!allowPartial || e is PulseServiceError || local.await() == null) throw e
+                if (!allowPartial || (e is PulseServiceError && !e.transient) || local.await() == null) throw e
                 JSONObject()
                     .put("now", System.currentTimeMillis() / 1000)
                     .put("nodes", JSONObject())
@@ -356,6 +360,7 @@ object PulseService {
             }
         local.await()?.let { seoul ->
             val nodes = result.getJSONObject("nodes")
+            (seoul.remove("labels") as? JSONObject)?.let { result.put("labels", it) }
             val linked = seoul.remove("linked") as? JSONObject ?: JSONObject()
             parseLinks(linked).keys.forEach { id ->
                 val value = linked.optJSONObject(id)?.remove("sample")

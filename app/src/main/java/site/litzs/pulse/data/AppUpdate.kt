@@ -14,6 +14,9 @@ internal data class UpdateStatus(
     val fetching: Boolean = false,
     val file: File? = null,
     val note: String = "",
+    val route: String = "",
+    val canSwitch: Boolean = false,
+    val connected: Boolean = false,
 )
 
 /** Manual transfers survive tab changes and activity recreation. No startup worker.
@@ -42,9 +45,11 @@ internal object AppUpdate {
                     })
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { UpdateStatus(note = "暂时无法获取正式版本，请检查 GitHub 连接。") }
+            catch (_: Exception) { UpdateStatus(note = "暂时无法获取正式版本，请检查网络后重试。") }
         }
     }
+
+    @Synchronized fun switchRoute() { task?.next() }
 
     @Synchronized fun pause() {
         task?.pause()
@@ -55,13 +60,24 @@ internal object AppUpdate {
         val release = previous.release ?: return
         if (previous.checking || previous.fetching) return
         val app = context.applicationContext
-        val transfer = ReleaseDownload(app.cacheDir, release)
+        val mirror = ServiceProfile.routes.takeIf { it.ready }?.let { routes ->
+            { PhoneIdentity.request(routes.edge, "/updates/apk/" + release.digest) }
+        }
+        val transfer = ReleaseDownload(app.cacheDir, release, server=mirror,
+            onRoute={ source, index, total ->
+                mutable.update { it.copy(route=source.title,canSwitch=index<total,connected=false,
+                    note=(if(index>1) "已切换到" else "正在连接") + source.title + "（$index/$total）") }
+            })
         task = transfer
-        mutable.value = previous.copy(fetching = true, note = "", file = null)
+        mutable.value = previous.copy(fetching = true, note = "准备下载", file = null,
+            connected = false, canSwitch = false, route = "")
         scope.launch {
             val next = try {
                 val file = transfer.fetch(
-                    progress = { bytes -> mutable.update { it.copy(bytes = bytes) } },
+                    progress = { bytes -> mutable.update {
+                        if (bytes > it.bytes) it.copy(bytes=bytes,connected=true,note="下载线路  " + it.route)
+                        else it.copy(bytes=bytes)
+                    } },
                     verifyPackage = { Releases.verify(app, it, release.name) },
                 )
                 val note = try {

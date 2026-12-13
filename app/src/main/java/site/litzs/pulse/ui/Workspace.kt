@@ -44,6 +44,9 @@ internal enum class Destination(
     READING("继续阅读", "site.litzs.pulse.OPEN_READING", Part.READER),
     BLOG("博客工作室", "site.litzs.pulse.OPEN_BLOG", Part.BLOG),
     ABOUT("关于 Litz"),
+    UPDATES("应用更新", "site.litzs.pulse.OPEN_UPDATES"),
+    MODULES("模块与导航", "site.litzs.pulse.OPEN_MODULES"),
+    SCHEDULE("刷新与提醒", "site.litzs.pulse.OPEN_SCHEDULE"),
     SETTINGS("设置", "site.litzs.pulse.OPEN_SETTINGS"),
     CONNECTION("连接设置", "site.litzs.pulse.OPEN_CONNECTION"),
     MANAGE("设备管理", "site.litzs.pulse.OPEN_MANAGE", Part.DEVICES),
@@ -86,11 +89,12 @@ internal fun Dock(selected: Destination, open: (Destination) -> Unit) {
                                 .background(SoftSea.copy(alpha=selection), CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Glyph(mark, tint, 22.dp)
+                            if (mark != null) Glyph(mark, tint, 22.dp)
+                            else Text("AI", color=tint, fontSize=19.sp, fontWeight=FontWeight.Bold)
                         }
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            dest.dockName,
+                            if (dest == Destination.AI) "订阅" else dest.dockName,
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
                             fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
@@ -386,7 +390,7 @@ internal fun HubTile(p: Part, g: Glimpse, modifier: Modifier = Modifier, click: 
 
 @Composable
 internal fun Shortcut(
-    mark: Mark,
+    mark: Mark?,
     title: String,
     sub: String,
     tint: Color = Lime,
@@ -403,7 +407,7 @@ internal fun Shortcut(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Badge(mark, tint, fill)
+        mark?.let { Badge(it, tint, fill) }
         Column(Modifier.weight(1f)) {
             Strong(title, 16)
             Small(sub)
@@ -422,7 +426,7 @@ internal fun Workspace(
 ) {
     val docks = LocalDock.current
     val enabled = LocalParts.current
-    val active = if (library) enabled.filterNot { it.landing in docks }.toSet() else enabled
+    val active = if (library) enabled.filterNot { it.landing in docks || it == Part.DEVICES }.toSet() else enabled
     val rss = rememberHighlight(Part.RSS)
     val music = rememberHighlight(Part.MUSIC)
     val book = rememberHighlight(Part.READER)
@@ -436,10 +440,9 @@ internal fun Workspace(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Heading(if (library) "收藏馆" else "工作台", if (library) "个人内容与常用服务" else stamp) {
-                if (!library && Part.DEVICES in active && settings.pairing!=null)
-                    Tool(Mark.ADD, "添加设备") { open(Destination.MANAGE) }
-                Tool(Mark.SETTINGS, "模块管理", Color.White, Navy) { open(Destination.SETTINGS) }
+            Heading(if (library) "收藏馆" else "工作台", if (library) "内容与工具  ·  未固定到底部的模块" else stamp) {
+                if(library) Tool(Mark.SETTINGS, "模块管理", Color.White, Navy) { open(Destination.MODULES) }
+                else Tool(Mark.SETTINGS, "打开设置", Color.White, Navy) { open(Destination.SETTINGS) }
             }
         }
         if (!library && Part.DEVICES in active)
@@ -447,6 +450,8 @@ internal fun Workspace(
                 if(settings.localOnly) PairingBanner{open(Destination.CONNECTION)}
                 else NetworkHero(settings, status) { open(Destination.DEVICES) }
             }
+        if (!library && active.any { it==Part.MUSIC || it==Part.READER })
+            item { ActivityTimeCard(open) }
         if (!library && Part.AI in active)
             item {
                 PanelBox(click = { open(Destination.AI) }, pad = 16) {
@@ -454,7 +459,6 @@ internal fun Workspace(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Badge(Mark.AI, Lime, SoftBlue, 34.dp)
                         Strong("AI 订阅", modifier = Modifier.weight(1f))
                         Small(if (subs.isNotEmpty()) "剩余额度" else "选择服务")
                         Glyph(Mark.NEXT, Quiet, 15.dp)
@@ -554,9 +558,9 @@ internal fun Workspace(
                 }
             }
         if (!library && Part.TRAFFIC in active) item { TrafficEntry { open(Destination.TRAFFIC) } }
-        if (!library && (active.any { it == Part.READER || it == Part.MUSIC } || Destination.LIBRARY !in docks))
-            item { Section("收藏馆", "全部") { open(Destination.LIBRARY) } }
-        if (active.any { it == Part.READER || it == Part.MUSIC }) {
+        if (!library && Destination.LIBRARY !in docks && active.any { it.landing !in docks && it!=Part.DEVICES })
+            item { Shortcut(Mark.LIBRARY,"收藏馆","内容与其他工具",Tide,SoftSea) { open(Destination.LIBRARY) } }
+        if (library && active.any { it == Part.READER || it == Part.MUSIC }) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (Part.MUSIC in active)
@@ -579,7 +583,7 @@ internal fun Workspace(
                     open(Destination.READING)
                 }
             }
-        if (Part.RSS in active)
+        if (library && Part.RSS in active)
             item {
                 Shortcut(
                     Mark.RSS,
@@ -636,37 +640,21 @@ internal fun Workspace(
                     }
                 }
             }
-        if (!library && Part.TOOLS in active)
-            item {
-                Shortcut(
-                    Mark.PC,
-                    "电脑工具",
-                    if (settings.legacyEnabled) "中转已启用" else if(settings.rustEnabled) "按需采样与远程桌面" else "按需采样与主电脑状态",
-                    Tide,
-                    SoftSea,
-                ) {
-                    open(Destination.TOOLS)
-                }
-            }
-        if (Part.BLOG in active) item {
+        if (library && Part.BLOG in active) item {
             Shortcut(Mark.EDIT,"博客工作室","写文章、修订草稿与发布",Tide,SoftSea) { open(Destination.BLOG) }
         }
         if(library){
             val other = active.filter { it !in listOf(Part.MUSIC,Part.READER,Part.RSS,Part.BLOG) }
             if(other.isNotEmpty()) item { Section("更多模块") }
             items(other){p->Shortcut(p.mark,p.title,p.explanation){open(p.landing)}}
-            if(Destination.WIDGETS !in docks) item {Shortcut(Mark.WIDGET,"桌面小组件","设计与摆放"){open(Destination.WIDGETS)}}
-            if(active.isEmpty()) item {Shortcut(Mark.SETTINGS,"管理模块","调整底部位置或启用其他模块"){open(Destination.SETTINGS)}}
+            if(active.isEmpty()) item {Shortcut(Mark.SETTINGS,"管理模块","调整底部位置或启用其他模块"){open(Destination.MODULES)}}
         }
         if (!library && active.isEmpty())
             item {
-                Shortcut(Mark.SETTINGS, "启用模块", "选择你想要的设备、订阅和阅读功能") { open(Destination.SETTINGS) }
+                Shortcut(Mark.SETTINGS, "启用模块", "选择你想要的设备、订阅和阅读功能") { open(Destination.MODULES) }
             }
-        if (!library)
-            item {
-                Shortcut(Mark.WIDGET, "桌面小组件", "设计、添加和管理卡片", Plum, SoftPlum) {
-                    open(Destination.WIDGETS)
-                }
-            }
+        if (!library && active.none { it in listOf(Part.DEVICES,Part.AI,Part.TRAFFIC,Part.READER,Part.MUSIC) } &&
+            active.isNotEmpty() && Destination.LIBRARY in docks)
+            item { Shortcut(Mark.LIBRARY, "前往收藏馆", "打开已启用的内容和工具") { open(Destination.LIBRARY) } }
     }
 }

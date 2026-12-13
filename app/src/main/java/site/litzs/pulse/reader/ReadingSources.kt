@@ -31,8 +31,12 @@ internal fun digest(s: String): String {
 
 internal fun JSONObject.field(key: String) = if (isNull(key)) "" else optString(key).trim()
 
-internal fun JSONObject.obj(key: String): JSONObject =
-    optJSONObject(key) ?: runCatching { JSONObject(field(key)) }.getOrElse { JSONObject() }
+internal fun JSONObject.obj(key: String): JSONObject {
+    optJSONObject(key)?.let { return it }
+    val value = field(key)
+    if (!value.startsWith("{")) return JSONObject()
+    return runCatching { JSONObject(value) }.getOrElse { JSONObject() }
+}
 
 internal fun JSONArray.objects() = (0 until length()).mapNotNull { optJSONObject(it) }
 
@@ -46,13 +50,15 @@ internal fun absolute(base: String, href: String): String {
 internal class ReadingSource(val raw: JSONObject) {
     val name = raw.field("bookSourceName").take(100)
     val url = raw.field("bookSourceUrl")
-    val host = url.toHttpUrlOrNull()?.host.orEmpty()
+    private val address = url.toHttpUrlOrNull()
+    val host = address?.host.orEmpty()
     val mode = raw.field("pulseType").ifBlank { "legado" }
-    val id = raw.field("pulseId").takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: digest(mode + url)
+    val id = raw.field("pulseId").takeIf { it.matches(idPattern) } ?: digest(mode + url)
     val enabled = raw.optBoolean("enabled", true)
     val comic = raw.optInt("bookSourceType") == 2
     val search = raw.field("searchUrl")
-    val group = raw.field("bookSourceGroup").take(90)
+    val group = raw.field("bookSourceGroup").take(512)
+    val groups by lazy { group.split(groupPattern).map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
     val ruleSearch = raw.obj("ruleSearch")
     val ruleToc = raw.obj("ruleToc")
     val ruleInfo = raw.obj("ruleBookInfo")
@@ -61,7 +67,7 @@ internal class ReadingSource(val raw: JSONObject) {
     val problem: String by lazy {
         when {
             host.isEmpty() ||
-                url.toHttpUrlOrNull()?.let {
+                address?.let {
                     it.username.isNotEmpty() || it.password.isNotEmpty()
                 } == true -> "地址无效或含登录信息"
             mode in setOf("opds", "guten") -> ""
@@ -94,6 +100,8 @@ internal class ReadingSource(val raw: JSONObject) {
         ReadingSource(JSONObject(raw.toString()).put("pulseId", id).apply(block))
 
     companion object {
+        private val idPattern = Regex("[0-9a-f]{32}")
+        private val groupPattern = Regex("[,，;；\n]")
         fun opds(name: String, url: String, search: String = "") =
             ReadingSource(
                 JSONObject()
@@ -108,6 +116,14 @@ internal class ReadingSource(val raw: JSONObject) {
 internal object Sources {
     private fun file(c: Context) = File(c.filesDir, "reading-sites.json")
 
+    // Each mutation writes a new snapshot. Chapter loads should not parse the entire library
+    // again. Readers treat these JSON records as immutable and edit through modified().
+    private class Snapshot(val file: File,val length: Long,val time: Long, val sources: List<ReadingSource>)
+    private var snapshot = java.lang.ref.SoftReference<Snapshot>(null)
+    private fun remember(file: File, sites: List<ReadingSource>) {
+        snapshot = java.lang.ref.SoftReference(Snapshot(file,file.length(),file.lastModified(),sites))
+    }
+
     fun fromText(text: String): List<ReadingSource> {
         val json = text.trim().removePrefix("\uFEFF").trim()
         require(json.toByteArray().size <= 16 shl 20) { "单次导入限 16 MB" }
@@ -115,7 +131,7 @@ internal object Sources {
         val list =
             arr.objects()
                 .map { ReadingSource(it) }
-                .filter { it.name.isNotEmpty() && it.host.isNotEmpty() }
+                .filter { it.name.isNotEmpty() && it.url.isNotEmpty() && (it.mode=="legado" || it.host.isNotEmpty()) }
                 .distinctBy { it.id }
         require(list.isNotEmpty()) { "没有找到有效的阅读书源" }
         return list
@@ -124,10 +140,14 @@ internal object Sources {
     @Synchronized
     fun list(c: Context): List<ReadingSource> {
         val f = file(c)
-        if (!f.isFile) return emptyList()
+        val backup = File(f.path+".bak")
+        val saved = snapshot.get()
+        if (saved!=null && saved.file==f && saved.time==f.lastModified() &&
+            saved.length==f.length() && !backup.exists()) return saved.sources
+        if (!f.isFile && !backup.exists()) return emptyList()
         return JSONArray(android.util.AtomicFile(f).readFully().toString(Charsets.UTF_8))
             .objects()
-            .map { ReadingSource(it) }
+            .map { ReadingSource(it) }.also { remember(f,it) }
     }
 
     @Synchronized
@@ -141,6 +161,7 @@ internal object Sources {
         val arr = JSONArray()
         all.forEach { arr.put(it.raw) }
         BookFiles.atomic(file(c), arr.toString().toByteArray())
+        remember(file(c),all)
         val keep = all.filter { it.mode == "opds" }.associateBy { it.id }
         previous
             .filter { it.mode == "opds" && keep[it.id]?.url != it.url }
@@ -178,6 +199,11 @@ internal object BookNet {
     private val active = ConcurrentHashMap.newKeySet<Call>()
     private val client by lazy {
         OkHttpClient.Builder()
+            .addNetworkInterceptor { chain ->
+                val request=chain.request()
+                chain.proceed(if (request.header("User-Agent")=="null")
+                    request.newBuilder().removeHeader("User-Agent").build() else request)
+            }
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)

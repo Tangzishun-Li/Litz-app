@@ -19,6 +19,8 @@ from pathlib import Path
 
 from collection_service import Library, Problem, check
 from device_access import DeviceAccess
+from device_profile import profile
+import update_cache
 from manage import state_dir, digest
 from sampler import samples, http
 from traffic_usage import query
@@ -194,6 +196,9 @@ class Gateway:
         check(self.phone[audience].verify(handler),401)
         if (method,path) in (("GET","/device/check"),("POST","/device/activate")):
             return result(start,204)
+        if method=="GET" and path=="/device/profile":
+            data=profile(self.root,audience)
+            return result(start,200 if data else 404,data)
         body=handler.verified_body if method=="POST" else None
         if audience=="hub":
             if method=="GET" and path=="/nodes":
@@ -204,9 +209,22 @@ class Gateway:
             if path.startswith("/pc/"):
                 return result(start,409,{"code":"monitor_unconfigured"})
             raise Problem(404)
+        if path=="/updates/latest" and method=="GET":
+            data=update_cache.latest(self.root)
+            return result(start,200 if data else 404,data)
+        if path.startswith("/updates/apk/") and method=="GET":
+            try:
+                package=update_cache.package(self.root,path,handler.headers.get("Range"))
+            except ValueError:
+                return result(start,416)
+            if not package:
+                return result(start,404)
+            code,fields,chunks=package
+            start(str(code)+" "+HTTPStatus(code).phrase,NO_CACHE+list(fields.items()))
+            return chunks
         if path=="/node" and method=="GET":
             check(self.reading,503)
-            return result(start,200,dict(self.reading,linked=self.db.nodes()))
+            return result(start,200,dict(self.reading,linked=self.db.nodes(),labels=(profile(self.root,"seoul") or {}).get("labels",{})))
         if path=="/traffic/query" and body is not None:
             return result(start,200,query(body))
         if path=="/codex" and method=="GET":

@@ -232,7 +232,9 @@ internal fun Monitors(
                     shape = RoundedCornerShape(17.dp),
                 )
             }
-        if (ui.fleetError != null) item { Notice(ui.fleetError + "，显示已缓存的数据。", true) }
+        if (s.pairing != null && !s.servicesReady) item {
+            Notice("已保留手机绑定。连网后会自动恢复服务配置，也可以在连接设置中重试。")
+        } else if (ui.fleetError != null) item { Notice(ui.fleetError + "，显示已缓存的数据。", true) }
         item {
             PanelBox(color = Navy, pad = 17) {
                 Row {

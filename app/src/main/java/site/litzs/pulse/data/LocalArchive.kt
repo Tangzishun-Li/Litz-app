@@ -81,7 +81,7 @@ internal object LibrarySettings {
         if(look?.has("wenkai")==true)c.getSharedPreferences("appearance",0).edit().putBoolean("wenkai",look.getBoolean("wenkai")).apply()
         val options=c.getSharedPreferences("library_edition",0).edit()
         if(edition.has("rows"))options.putBoolean("rows",edition.getBoolean("rows"))
-        if(edition.has("order"))options.putInt("order",edition.getInt("order").coerceIn(0,3))
+        if(edition.has("order"))options.putInt("order",edition.getInt("order").coerceIn(0,5))
         options.apply()
         val style=c.getSharedPreferences("reader_settings",0).edit()
         for(k in listOf("scroll","reverse"))if(reader.has(k))style.putBoolean(k,reader.getBoolean(k))
@@ -163,12 +163,15 @@ internal object UpdatePoints {
     }
 }
 
-internal data class ArchiveOptions(val books:Boolean=true,val links:Boolean=false)
+internal data class ArchiveOptions(val books:Boolean=true,val links:Boolean=false,val totals:Boolean=false)
 internal class OpenArchive(val file:File,val index:JSONObject):Closeable {
     override fun close(){file.delete()}
     val books get()=index.optInt("books")
     val drafts get()=index.getJSONArray("drafts").length()
     val accounts get()=index.optJSONArray("traffic")?.length()?:0
+    val rules get()=index.optJSONObject("readingRules")?.let { rule ->
+        listOf("subscriptions","replace","rss").sumOf { rule.optJSONArray(it)?.length() ?: 0 }
+    } ?: 0
     val sources get()=index.optJSONArray("sites")?.length()?:0
 }
 internal object LocalArchive {
@@ -185,9 +188,11 @@ internal object LocalArchive {
             val manifest=JSONObject().put("schema",1).put("release",BuildConfig.VERSION_NAME)
                 .put("at",System.currentTimeMillis()).put("settings",LibrarySettings.snapshot(c))
                 .put("books",inventory.size).put("drafts",JSONArray(drafts.map{it.packet()}))
+            if(opt.totals) manifest.put("timeTotals",ActivityTime.export(c))
             if(opt.links){
                 manifest.put("traffic",TrafficStore.backup(c))
                 manifest.put("sites",JSONArray(Sources.list(c).map{it.raw}))
+                manifest.put("readingRules",RuleStore(c).transfer())
             }
             val font=File(c.filesDir,"reader-font")
             val data=manifest.toString().toByteArray()
@@ -228,6 +233,8 @@ internal object LocalArchive {
                 for(k in listOf("records","sections_v3","reader_settings","library_edition","refresh"))prefs.getJSONObject(k)
                 obj.getJSONArray("drafts").objects().forEach{Article.parse(it,it.optString("site"),it.getString("local"))}
                 obj.optJSONArray("traffic")?.objects()?.forEach{TrafficStore.validateTransfer(it)}
+                obj.optJSONObject("readingRules")?.let { RuleStore.validateTransfer(it) }
+                obj.optJSONObject("timeTotals")?.let { ActivityTime.validate(it) }
                 if((obj.optJSONArray("sites")?.length()?:0)>0)Sources.fromText(obj.getJSONArray("sites").toString())
                 OpenArchive(target,obj)
             }
@@ -262,6 +269,8 @@ internal object LocalArchive {
                 if(old==null)Drafts.save(c,d)
                 else if(old.copy(stamp=d.stamp)!=d)Drafts.save(c,d.copy(local=UUID.randomUUID().toString()))
             }
+            if(opt.totals) obj.optJSONObject("timeTotals")?.let { ActivityTime.merge(c,it) }
+            if(opt.links && archive.rules>0)obj.optJSONObject("readingRules")?.let { RuleStore(c).restore(it) }
             if(sites.isNotEmpty()){
                 val known=Sources.list(c).map{it.id}.toSet()
                 Sources.change(c,sites.filterNot{it.id in known})

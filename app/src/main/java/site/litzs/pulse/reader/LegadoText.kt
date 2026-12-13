@@ -1,6 +1,8 @@
 package site.litzs.pulse.reader
 
 import android.content.Context
+import io.legado.app.feature.reader.core.selection.*
+import io.legado.app.feature.reader.core.semantic.ReaderSemanticLocation
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextPaint
@@ -76,34 +78,70 @@ internal class ChapterText(val index:Int, val paragraphs:List<String>) {
             require(file.length()<=2_000_000)
             val raw=file.readText()
             val text=if(raw.substringBefore('\n').trim()==leaf.title)raw.substringAfter('\n',"") else raw
-            return ChapterText(i,listOf(leaf.title)+text.lineSequence().map{it.trim()}.toList())
+            val heading=ReadingCleanup.apply(ctx,v,leaf.title,true)
+            val clean=ReadingCleanup.apply(ctx,v,text,false)
+            return ChapterText(i,listOf(heading)+clean.lineSequence().map{it.trim()}.toList())
         }
     }
 }
 
-internal suspend fun findText(ctx:Context,v:Volume,range:IntRange,needle:String,exact:Boolean,
-                              onHits:(List<Found>)->Unit)=withContext(Dispatchers.IO){
+internal suspend fun findText(ctx: Context, v: Volume, range: IntRange, needle: String, exact: Boolean,
+                              regex: Boolean = false, onHits: (List<Found>) -> Unit) = withContext(Dispatchers.IO) {
+    require(needle.isNotEmpty())
+    val pattern = if (regex) com.google.re2j.Pattern.compile(needle,
+        if (exact) 0 else com.google.re2j.Pattern.CASE_INSENSITIVE) else null
     var total=0
     val pending=ArrayList<Found>()
-    for(i in range){
+    for (i in range) {
         ensureActive()
-        if(v.online && !File(ReaderStore.folder(ctx,v.id),v.pages[i].src).isFile)continue
+        if (v.online && !File(ReaderStore.folder(ctx,v.id),v.pages[i].src).isFile) continue
         val s=ChapterText.read(ctx,v,i)
-        var p=s.body.indexOf(needle,ignoreCase=!exact)
-        while(p>=0 && total<1000){
-            val quote=s.body.substring((p-28).coerceAtLeast(0),(p+needle.length+45).coerceAtMost(s.body.length))
-            pending.add(Found(Pointer(i,s.cfi(p,p+needle.length),i*100/v.pages.size,v.pages[i].title,quote),quote))
+        var offset=0
+        val matcher=pattern?.matcher(s.body)
+        val occurrences=mutableMapOf<String,Int>()
+        while (total<1000 && offset < s.body.length) {
+            ensureActive()
+            val start: Int
+            val end: Int
+            if (matcher == null) {
+                start=s.body.indexOf(needle,offset,ignoreCase=!exact)
+                if (start < 0) break
+                end=start+needle.length
+            } else {
+                if (!matcher.find()) break
+                start=matcher.start()
+                end=matcher.end()
+            }
+            offset=maxOf(end,start+1)
+            if (end <= start || !ReaderSemanticLocation.isValidOffset(s.body,start) ||
+                !ReaderSemanticLocation.isValidOffset(s.body,end)) continue
+            val anchor=if (end-start<=256) s.body.substring(start,end) else ""
+            val nth=occurrences[anchor] ?: 0
+            occurrences[anchor]=nth+1
+            val quote=s.body.substring((start-28).coerceAtLeast(0),minOf(end+45,s.body.length,start+220))
+            pending.add(Found(Pointer(i,s.cfi(start,end),i*100/v.pages.size,v.pages[i].title,quote),quote,
+                anchor,ReaderSearchRequest(start,end-start,nth,false),regex))
             total++
-            p=s.body.indexOf(needle,p+needle.length,ignoreCase=!exact)
+            if (pending.size>=32) {
+                val hits=pending.toList()
+                withContext(Dispatchers.Main){onHits(hits)}
+                pending.clear()
+            }
         }
-        if(pending.size>=20){
-            val hits=pending.toList()
-            withContext(Dispatchers.Main){onHits(hits)}
-            pending.clear()
-        }
-        if(total>=1000)break
+        if (total>=1000) break
     }
-    if(pending.isNotEmpty())withContext(Dispatchers.Main){onHits(pending)}
+    if (pending.isNotEmpty()) withContext(Dispatchers.Main){onHits(pending)}
+}
+
+/** Resolve against the current chapter, not the previous layout's page number. */
+internal fun locateResult(src: ChapterText, hit: Found): Pointer? {
+    val request = hit.anchor ?: return hit.dest
+    if (hit.excerpt.isEmpty()) return hit.dest
+    val original = request.directIndex
+    val target = if (hit.expression && src.body.regionMatches(original,hit.excerpt,0,hit.excerpt.length))
+        ReaderSearchMatch(original,hit.excerpt.length)
+    else ReaderSearchMatcher.find(src.body,hit.excerpt,request) ?: return null
+    return hit.dest.copy(cfi=src.cfi(target.start,target.start+target.length))
 }
 
 internal class NativePage(val text:ChapterText, val number:Int,val count:Int,

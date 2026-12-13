@@ -1,0 +1,248 @@
+package site.litzs.pulse
+
+import android.os.Build
+import androidx.test.platform.app.InstrumentationRegistry
+import io.legado.app.data.entities.RuleSub
+import io.legado.app.data.entities.RuleSubType
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.*
+import site.litzs.pulse.ui.sample
+
+internal fun fixtureBook(url: String, name: String, stamp: Long = 0L) = JSONObject()
+    .put("bookSourceUrl",url).put("bookSourceName",name)
+    .put("bookSourceGroup","小说,旅行").put("lastUpdateTime",stamp)
+    .put("searchUrl","/find?q={{key}}&page={{page}}")
+    .put("ruleSearch",JSONObject().put("bookList",".book").put("name","a@text")
+        .put("author","i@text").put("bookUrl","a@href"))
+    .put("ruleToc",JSONObject().put("chapterList","@css:#toc a")
+        .put("chapterName","text").put("chapterUrl","href"))
+    .put("ruleContent",JSONObject().put("content","article p@text"))
+    .put("customExtension",JSONObject().put("keep",true))
+
+/** The fixture is reachable only through the test emulator's loopback interface. */
+internal class ShelfFixture: Closeable {
+    private val server=ServerSocket(0,12,InetAddress.getByName("127.0.0.1"))
+    val origin="http://127.0.0.1:"+server.localPort
+    val subscription=origin+"/subscriptions"
+    @Volatile var stamp=1L
+    @Volatile var extraChapter=false
+    private val worker = thread(isDaemon=true) {
+        while(!server.isClosed) {
+            val socket=try {server.accept()} catch(_:IOException){break}
+            runCatching { socket.use { client ->
+                client.soTimeout=3000
+                val input=client.getInputStream().bufferedReader()
+                val path=input.readLine()?.split(" ")?.getOrNull(1)?.substringBefore('?') ?: return@use
+                while (!input.readLine().isNullOrEmpty()) {}
+                val data=when (path) {
+                    "/subscriptions" -> JSONObject().put("sourceUrls",
+                        JSONArray().put(origin+"/novels").put(origin+"/extras")).toString()
+                    "/novels" -> JSONArray().put(fixtureBook(origin+"/","林间书屋",stamp))
+                        .put(fixtureBook(origin+"/second/","云上书房",stamp)).toString()
+                    "/extras" -> JSONArray().put(fixtureBook(origin+"/","旧条目",0))
+                        .put(fixtureBook(origin+"/script/","待适配的书源",stamp)
+                            .put("searchUrl","@js:ignored")).toString()
+                    "/find" -> "<div class='book'><a href='/title'>远山来信</a><i>阿青</i></div>"
+                    "/title" -> "<div id='toc'><a href='/one'>第一章 初夏</a><a href='/two'>第二章 山风</a>"+
+                        (if(extraChapter)"<a href='/three'>第三章 海面</a>" else "")+"</div>"
+                    "/one" -> "<article><p>初夏的风从山谷穿过。</p></article>"
+                    "/two" -> "<article><p>树梢藏着一封信。</p></article>"
+                    "/three" -> "<article><p>入夜，海面上的灯塔亮了。</p></article>"
+                    else -> "{}"
+                }.toByteArray()
+                val out=client.getOutputStream()
+                out.write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "+data.size+"\r\n\r\n").toByteArray())
+                out.write(data)
+                out.flush()
+            }}
+        }
+    }
+    override fun close() { server.close();worker.join(3000) }
+}
+
+class RuleSubscriptionTest {
+    private val c = InstrumentationRegistry.getInstrumentation().targetContext
+    private val store=RuleStore(c)
+    private lateinit var old: List<ReadingSource>
+    private lateinit var original: JSONObject
+
+    @Before fun isolate() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
+        check(Build.HARDWARE in setOf("goldfish","ranchu"))
+        check(PhoneIdentity.HUB=="https://test.invalid/pulse")
+        old=Sources.list(c)
+        original=store.snapshot()
+    }
+
+    @After fun resetFixture() {
+        if (!::old.isInitialized || !::original.isInitialized) return
+        val ids=Sources.list(c).map { it.id }.toSet()
+        Sources.change(c,old,ids)
+        store.edit { root ->
+            root.keys().asSequence().toList().forEach { root.remove(it) }
+            original.keys().forEach { root.put(it,original.get(it)) }
+        }
+        RuleScheduler.schedule(c)
+    }
+
+    @Test fun subscribedBookThroughSearchShelfOfflineAndRecheck(): Unit = runBlocking {
+        ShelfFixture().use { fixture ->
+            val item=RuleSub(name="山间藏书",url=fixture.subscription)
+            store.insert(item)
+            val sub=checkNotNull(store.findByUrl(item.url))
+            assertFalse(sub.autoUpdate)
+            val link="legado://import/bookSource?src="+encode(sub.url)
+            val doc=RuleLinks.read(c,link)
+            assertEquals(3,doc.items.size)
+            assertEquals(1,doc.skipped)
+            val plan=RuleImport.preview(c,sub,doc)
+            assertEquals(2,plan.visible.compatible.size)
+            val first=doc.items.first()
+            assertEquals("林间书屋",first.name)
+            assertEquals(1,RuleImport.apply(c,plan,setOf(first.id),KeepOptions(group="书房")))
+            val source=Sources.list(c).single { it.id==first.id }
+            assertTrue(source.raw.obj("customExtension").getBoolean("keep"))
+            assertEquals(listOf("小说","旅行","书房"),source.groups)
+            val hit=Catalog.find(c,source,"远山").items.single()
+            assertEquals("远山来信",hit.title)
+            val chapters=WebRules.chapters(c,source,hit.url)
+            assertEquals(2,chapters.size)
+            val novel=Serials.add(c,source,hit,chapters,0)
+            try {
+                assertTrue(ReaderStore.content(c,novel,0).contains("初夏的风"))
+                ReaderStore.remember(c,novel,1)
+                Notebook.save(c,novel,listOf(Jot(Pointer(1,percent=0,title="山风"),"一封信","离线笔记",bookmark=true)))
+                fixture.stamp=2
+                val update=RuleImport.preview(c,sub,RuleLinks.read(c,sub.url))
+                assertEquals(RuleStatus.UPDATE,update.choices.first().status)
+                assertEquals(1,RuleImport.apply(c,update,setOf(first.id),KeepOptions()))
+                fixture.extraChapter=true
+                assertEquals(1,Serials.update(c,novel.id))
+                val current=ReaderStore.load(c,novel.id)
+                Serials.cache(c,current,-1) {}
+                assertEquals(3,current.pages.size)
+                assertEquals(1,current.page)
+                store.delete(sub)
+                assertNull(store.findByUrl(item.url))
+                val visible=SourceIndex(Sources.list(c))
+                assertTrue(visible.enabled.any { it.id==first.id })
+                SourceChanges(remove=true).apply(c,visible,setOf(first.id))
+                assertFalse(Sources.list(c).any { it.id==first.id })
+                assertTrue(ReaderStore.books(c).any { it.id==current.id })
+                assertTrue(ReaderStore.content(c,current,2).contains("灯塔"))
+                assertEquals("离线笔记",Notebook.all(c,current).single().note)
+            } finally { ReaderStore.remove(c,novel) }
+        }
+    }
+
+    @Test fun noRepeatImportNoSilentOverwriteAndNoDeletion(): Unit=runBlocking {
+        val url="https://library.example/rules?sample=private"
+        val rule=RuleSub(name="长河",url=url,autoUpdate=true)
+        store.insert(rule)
+        val sub=checkNotNull(store.findByUrl(url))
+        assertTrue(sub.autoUpdate)
+        assertFalse(File(c.noBackupFilesDir,"reading-rules-v1.bin").readBytes().decodeToString().contains("library.example"))
+        assertTrue(runCatching { store.insert(sub.copy(id=rule.id+7)) }.isFailure)
+        val originalBook=fixtureBook("https://source.example/","海边").put("enabled",false)
+            .put("enabledExplore",false).put("customOrder",3)
+        val extra=fixtureBook("https://other.example/","新增")
+        suspend fun plan(vararg items:JSONObject)=RuleImport.preview(c,sub,RuleLinks.read(c,JSONArray(items.toList()).toString()))
+        val first=plan(originalBook)
+        val id=first.choices.single().item.id
+        RuleImport.apply(c,first,setOf(id),KeepOptions())
+        assertTrue(plan(originalBook).selected.isEmpty())
+        val edited=fixtureBook("https://source.example/","新版名称",2)
+            .put("bookSourceGroup","替换").put("enabled",true).put("enabledExplore",true).put("customOrder",70)
+        val second=plan(edited,extra)
+        assertEquals(1,RuleImport.apply(c,second,emptySet(),KeepOptions(),true))
+        val saved=Sources.list(c).single { it.id==id }
+        assertEquals("海边",saved.name)
+        assertEquals("小说,旅行",saved.group)
+        assertFalse(saved.enabled || saved.raw.getBoolean("enabledExplore"))
+        assertEquals(3,saved.raw.getInt("customOrder"))
+        assertTrue(Sources.list(c).none { it.url=="https://other.example/" })
+        assertEquals(1,RuleImport.history(c,listOf(sub)).getValue(sub.id).needsReview)
+        val newer=fixtureBook(saved.url,"再更新",3)
+        val stale=plan(newer)
+        Sources.change(c,listOf(saved.modified { put("bookSourceName","自己改过的名字") }))
+        assertTrue(runCatching { RuleImport.apply(c,stale,setOf(id),KeepOptions()) }.isFailure)
+        val protected=plan(newer)
+        assertEquals(RuleStatus.EDITED,protected.choices.single().status)
+        assertTrue(protected.selected.isEmpty())
+        assertEquals(0,RuleImport.apply(c,protected,emptySet(),KeepOptions(),true))
+        assertEquals(1,plan(extra).missing)
+        assertEquals("自己改过的名字",Sources.list(c).first { it.id==id }.name)
+        assertEquals(1,RuleImport.apply(c,protected,setOf(id),KeepOptions(keepName=false,group="新组",append=false)))
+        val savedNew=Sources.list(c).single { it.id==id }
+        assertEquals("再更新",savedNew.name)
+        assertEquals("新组",savedNew.group)
+        store.update(sub.copy(autoUpdate=false))
+        assertTrue(runCatching { RuleImport.apply(c,plan(newer),emptySet(),KeepOptions(),true) }.isFailure)
+        val backup=store.transfer()
+        assertTrue(backup.keys().asSequence().none { it.startsWith("sync-") })
+        store.delete(sub)
+        store.restore(backup)
+        assertFalse(store.findByUrl(url)!!.autoUpdate)
+    }
+
+    @Test fun verifiedRuleTypesAndUnsafeManifests(): Unit=runBlocking {
+        listOf("javascript:alert(1)","file:///private/file","https://user@example.org/","legado://import/unsupported?src=test")
+            .forEach { assertTrue(runCatching { RuleLinks.parse(it) }.isFailure) }
+        fun manifest(url:String)=JSONObject().put("sourceUrls",JSONArray().put(url)).toString()
+        assertTrue(runCatching { RuleLinks.read(c,"https://example.org/a") { url,_-> manifest(url) } }.isFailure)
+        assertTrue(runCatching { RuleLinks.read(c,"https://example.org/a") { _,_-> manifest("http://example.org/b") } }.isFailure)
+        val rss=JSONObject().put("sourceUrl","https://feed.example/").put("sourceName","刊物")
+        val d=RuleLinks.read(c,rss.toString(),RuleSubType.AUTO)
+        assertEquals(RuleSubType.RSS_SOURCE,d.type)
+        val row=d.items.single()
+        val feed=ReadingFeeds.parse(row,DocumentPage("https://feed.example/","<feed><entry><title>清晨</title><link href='/post'/></entry></feed>"))
+        assertEquals("https://feed.example/post",feed.single().url)
+        val cleanup=JSONObject().put("name","测试净化").put("pattern","[尾注]").put("isRegex",false).put("replacement","")
+        val rule=RuleLinks.read(c,cleanup.toString(),RuleSubType.AUTO)
+        assertEquals(RuleSubType.REPLACE_RULE,rule.type)
+        val plan=RuleImport.preview(c,null,rule)
+        assertEquals(1,RuleImport.apply(c,plan,plan.selected,KeepOptions()))
+        val book=sample(c)
+        val page="天色渐晚。[尾注]"
+        assertEquals("天色渐晚。",ReadingCleanup.apply(c,book,page,false))
+        assertEquals(page,ReadingCleanup.apply(c,book,page,true))
+        RuleImport.manage(c,rule.items.single(),remove=false)
+        assertEquals(page,ReadingCleanup.apply(c,book,page,false))
+    }
+
+    @Test fun largeSubscriptionFilteringAndBatchEdits(): Unit=runBlocking {
+        val n=1800
+        val json=JSONArray()
+        repeat(n) { i-> json.put(fixtureBook("https://s$i.example/","书房 "+i,i.toLong()).put("bookSourceGroup",if(i%2==0)"白昼" else "夜晚")) }
+        val start=android.os.SystemClock.elapsedRealtime()
+        val plan=RuleImport.preview(c,null,RuleLinks.read(c,json.toString()))
+        val parsed=android.os.SystemClock.elapsedRealtime()
+        assertEquals(n,plan.visible.compatible.size)
+        assertEquals(n,RuleImport.apply(c,plan,plan.selected,KeepOptions()))
+        val all=SourceIndex(Sources.list(c))
+        val loaded=android.os.SystemClock.elapsedRealtime()
+        val hits=all.filter("",SiteFilter.AVAILABLE,"白昼",SiteOrder.LAST)
+        assertEquals(n/2,hits.size)
+        val initialIds=hits.map { it.id }.toSet()
+        val updated=SourceChanges(enabled=false,group="归档").apply(c,all,initialIds)
+        assertEquals(n/2,updated.filter("",SiteFilter.OFF,"归档",SiteOrder.SAVED).size)
+        assertTrue(runCatching { SourceChanges(remove=true).apply(c,all,initialIds) }.isFailure)
+        assertEquals(1,updated.filter("s1738.example",SiteFilter.ALL,"归档",SiteOrder.NAME).size)
+        val reloaded=Sources.list(c)
+        repeat(50) { assertSame(reloaded,Sources.list(c)) }
+        val stats=android.os.Bundle()
+        stats.putString("stream","sources=$n previewMs="+(parsed-start)+" importMs="+(loaded-parsed)+" batchMs="+(android.os.SystemClock.elapsedRealtime()-loaded))
+        InstrumentationRegistry.getInstrumentation().sendStatus(0,stats)
+    }
+}

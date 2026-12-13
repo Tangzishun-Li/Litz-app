@@ -42,6 +42,7 @@ private enum class ShelfPanel {
     BACKUP,
     REMOTE,
     SOURCES,
+    RULES,
 }
 
 @Composable
@@ -64,39 +65,53 @@ internal fun Bookshelf(read: () -> Unit) {
     var busy by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
-    val groups = all.map { it.shelf }.filter { it.isNotBlank() }.distinct().sorted()
-    val tabs = listOf("全部", "在读", "收藏", "未读", "读完", "连载", "漫画", "文档") + groups.map { "架 · " + it }
-    val show =
-        remember(all, query, sort, filter) {
-            all.filter { v ->
-                    (v.title + "  " + v.author + "  " + v.shelf + "  " + v.kind).contains(
-                        query.trim(),
-                        true,
-                    ) &&
-                        when (filter) {
-                            "在读" -> !v.finished && (v.opened > 0 || v.progress > 0)
-                            "收藏" -> v.favorite
-                            "未读" -> v.opened == 0L && v.progress == 0 && !v.finished
-                            "读完" -> v.finished
-                            "连载" -> v.online
-                            "漫画" -> v.comic
-                            "文档" -> v.kind in listOf("PDF", "MD", "HTML")
-                            else -> filter !in tabs || filter == "全部" || filter == "架 · " + v.shelf
-                        }
-                }
-                .let { list ->
-                    when (sort) {
-                        1 -> list.sortedBy { ReaderStore.natural(it.title) }
-                        2 -> list.sortedBy { it.author.ifEmpty { "\uffff" } }
-                        3 -> list.sortedByDescending { it.progress }
-                        4 -> list.sortedByDescending { it.seconds }
-                        5 -> list.sortedByDescending { it.newChapters }
-                        else -> list.sortedByDescending { it.opened }
+    val groups = remember(all) { all.map { it.shelf }.filter { it.isNotBlank() }.distinct().sorted() }
+    val tabs = remember(groups) { listOf("全部", "在读", "收藏", "未读", "读完", "连载", "漫画", "文档") + groups.map { "架 · " + it } }
+    val term=query.trim()
+    val category=filter.takeIf { it in tabs } ?: "全部"
+    val order=sort
+    // Sort only when the order or the library changes. A keystroke only filters that order.
+    val sorted by produceState(all,all,order) {
+        value=withContext(Dispatchers.Default) {
+            when (order) {
+                1 -> all.map { ReaderStore.natural(it.title) to it }.sortedBy { it.first }.map { it.second }
+                2 -> all.sortedBy { it.author.ifEmpty { "\uffff" } }
+                3 -> all.sortedByDescending { it.progress }
+                4 -> all.sortedByDescending { it.seconds }
+                5 -> all.sortedByDescending { it.newChapters }
+                else -> all.sortedByDescending { it.opened }
+            }
+        }
+    }
+    val ordered=sorted
+    val show by produceState(ordered,ordered,term,category) {
+        if (term.isBlank() && category=="全部") value=ordered
+        else {
+            if (term.isNotBlank() && ordered.size>100) delay(95)
+            value=withContext(Dispatchers.Default) {
+                ordered.filter { v ->
+                    (term.isEmpty() || v.title.contains(term,true) || v.author.contains(term,true) ||
+                        v.shelf.contains(term,true) || v.kind.contains(term,true)) &&
+                    when (category) {
+                        "在读" -> !v.finished && (v.opened>0 || v.progress>0)
+                        "收藏" -> v.favorite
+                        "未读" -> v.opened==0L && v.progress==0 && !v.finished
+                        "读完" -> v.finished
+                        "连载" -> v.online
+                        "漫画" -> v.comic
+                        "文档" -> v.kind=="PDF" || v.kind=="MD" || v.kind=="HTML"
+                        else -> category=="全部" || category=="架 · "+v.shelf
                     }
                 }
+            }
         }
-    val recent = all.firstOrNull { it.id == ReaderStore.last(c) } ?: all.firstOrNull()
-    val selectedBooks = all.filter { it.id in selected }
+    }
+    val last = ReaderStore.last(c)
+    val recent = remember(all,last) { all.firstOrNull { it.id==last } ?: all.firstOrNull() }
+    val selectedBooks = remember(all,selected) {
+        val keys=selected.toSet()
+        if (keys.isEmpty()) emptyList() else all.filter { it.id in keys }
+    }
     val chosen = all.firstOrNull { it.id == focused?.id } ?: focused
     val targets = if (selectedBooks.isNotEmpty()) selectedBooks else listOfNotNull(chosen)
     fun close() {
@@ -309,6 +324,7 @@ internal fun Bookshelf(read: () -> Unit) {
                                     Triple(Mark.ADD, "导入", ShelfPanel.ADD),
                                     Triple(Mark.SEARCH, "找书", ShelfPanel.REMOTE),
                                     Triple(Mark.CLOUD, "书源", ShelfPanel.SOURCES),
+                                    Triple(Mark.BOOKMARK, "订阅", ShelfPanel.RULES),
                                     Triple(Mark.CLOCK, "足迹", ShelfPanel.HISTORY),
                                 )
                                 .forEachIndexed { i, (icon, title, dest) ->
@@ -321,7 +337,7 @@ internal fun Bookshelf(read: () -> Unit) {
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Glyph(icon, listOf(Tide, Copper, Lime, Plum)[i], 23.dp)
+                                        Glyph(icon, listOf(Tide, Copper, Lime, Plum, Tide)[i], 23.dp)
                                         Strong(title, 14)
                                     }
                                 }
@@ -516,6 +532,7 @@ internal fun Bookshelf(read: () -> Unit) {
                 close()
                 read()
             }
+        ShelfPanel.RULES -> RuleSubscriptions { close() }
         ShelfPanel.SOURCES,
         ShelfPanel.REMOTE -> OnlineLibrary(panel == ShelfPanel.SOURCES, ::close, ::start)
         else -> Unit

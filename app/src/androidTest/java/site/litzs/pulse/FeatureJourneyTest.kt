@@ -1,0 +1,160 @@
+package site.litzs.pulse
+
+import android.graphics.Bitmap
+import android.os.Build
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import org.junit.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.*
+
+class FeatureJourneyTest {
+    @get:Rule val ui=createAndroidComposeRule<MainActivity>()
+    private val driver=InstrumentationRegistry.getInstrumentation()
+    private val c get() = driver.targetContext
+
+    @Before fun isolate() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
+        check(Build.HARDWARE in setOf("goldfish","ranchu"))
+        check(PhoneIdentity.HUB=="https://test.invalid/pulse")
+        waitText("今日时光")
+    }
+    private fun waitText(text:String,part:Boolean=false) {
+        try {
+            ui.waitUntil(15000) { ui.onAllNodesWithText(text,substring=part).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+        } catch(e:Throwable) { throw AssertionError("Missing "+text,e) }
+    }
+    private fun tap(text:String) {
+        waitText(text)
+        ui.onAllNodesWithText(text).onFirst().performClick()
+        ui.waitForIdle()
+    }
+    private fun leave() {
+        ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.waitForIdle()
+    }
+    private fun shot(name:String){
+        if(InstrumentationRegistry.getArguments().getString("gallery")!="1")return
+        ui.waitForIdle()
+        android.os.SystemClock.sleep(450)
+        val bitmap=checkNotNull(driver.uiAutomation.takeScreenshot())
+        val directory=File(c.getExternalFilesDir(null),"gallery").apply{mkdirs()}
+        try { File(directory,name+".png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) } }
+        finally { bitmap.recycle() }
+    }
+    @Test fun settingsAndDiagnosticsAreReachable(){
+        ui.onNodeWithContentDescription("打开设置").performClick()
+        waitText("连接设置")
+        fun enter(label:String,result:String,part:Boolean=false) {
+            ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText(label))
+            tap(label)
+            waitText(result,part)
+        }
+        fun up() {
+            leave()
+            waitText("Litz  "+BuildConfig.VERSION_NAME)
+        }
+        enter("连接设置","已绑定这台手机")
+        tap("测试连接")
+        waitText("用量与内容  ",true)
+        waitText("设备监控  ",true)
+        up()
+        enter("设备总览","前台每",true)
+        up()
+        enter("桌面小组件","款样式",true)
+        up()
+        enter("设备管理","台已登记",true)
+        up()
+        enter("模块与底部导航","点名称进入",true)
+        up()
+        enter("刷新与提醒","手机上的自动更新与监控通知")
+        up()
+        enter("应用更新","检查更新")
+        tap("检查更新")
+        waitText("暂时无法获取",true)
+        up()
+        enter("关于 Litz","开发者　",true)
+    }
+    @Test fun activityCardAndCollection() {
+        tap("近七天")
+        waitText("查看今天")
+        tap("查看今天")
+        waitText("今日时光")
+        ui.onNode(hasContentDescription("阅读近七天",substring=true)).performClick()
+        waitText("书房")
+        leave()
+        tap("听歌")
+        waitText("服务器选曲",true)
+        tap("收藏馆")
+        waitText("未固定到底部",true)
+        ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("博客工作室"))
+        tap("博客工作室")
+        waitText("博客",true)
+    }
+    @Test fun addPreviewSearchAndBatchEdit(){
+        val store=RuleStore(c)
+        val before=Sources.list(c)
+        ShelfFixture().use { local ->
+            try {
+                ui.onAllNodesWithText("阅读").onLast().performClick()
+                tap("订阅")
+                tap("添加订阅")
+                waitText("保存并预览")
+                val fields=ui.onAllNodes(hasSetTextAction())
+                fields[0].performTextReplacement("林间书单")
+                fields[1].performTextReplacement(local.subscription)
+                tap("保存并预览")
+                waitText("林间书屋")
+                waitText("待适配的书源")
+                tap("仅兼容项")
+                waitText("导入所选  2")
+                shot("rule-preview")
+                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("云上")
+                waitText("云上书房")
+                ui.waitUntil(4000) { ui.onAllNodesWithText("林间书屋").fetchSemanticsNodes().isEmpty() }
+                tap("清空")
+                tap("全选")
+                tap("导入所选  1")
+                waitText("已导入 1 条书源",true)
+                Assert.assertTrue(Sources.list(c).any { it.name=="云上书房" })
+                Assert.assertFalse(Sources.list(c).any { it.name=="林间书屋" })
+                tap("添加订阅")
+                waitText("仅保存")
+                ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(local.subscription)
+                repeat(2) {
+                    tap("仅保存")
+                    waitText("订阅地址已存在",true)
+                    ui.waitUntil(5000) {
+                        ui.onAllNodes(hasText("仅保存") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+                    }
+                }
+                tap("取消")
+                waitText("林间书单")
+                ui.onNodeWithContentDescription("搜索订阅").performClick()
+                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("无结果")
+                waitText("没有匹配的订阅")
+                ui.onNodeWithContentDescription("清除搜索").performClick()
+                waitText("林间书单")
+                ui.onNodeWithContentDescription("关闭面板").performClick()
+                tap("书源")
+                waitText("书源管理")
+                waitText("批量")
+                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("云上")
+                waitText("当前 1 ",true)
+                tap("批量")
+                tap("全选当前")
+                waitText("已选 1")
+                tap("停用")
+                waitText("已更新 1 个书源")
+                Assert.assertFalse(Sources.list(c).single { it.name=="云上书房" }.enabled)
+            } finally {
+                store.findByUrl(local.subscription)?.let { store.delete(it) }
+                val added=Sources.list(c).filter { it.url.startsWith(local.origin+"/") }.map { it.id }.toSet()
+                Sources.change(c,before,added)
+            }
+        }
+    }
+}

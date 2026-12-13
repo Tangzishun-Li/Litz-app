@@ -42,15 +42,16 @@ internal val Destination.dockName: String get()=when(this){
     Destination.BLOG->"博客"
     else->title
 }
-internal val Destination.dockMark: Mark get()=when(this){
+internal val Destination.dockMark: Mark? get()=when(this){
     Destination.HOME->Mark.GRID
     Destination.LIBRARY->Mark.LIBRARY
     Destination.WIDGETS->Mark.WIDGET
+    Destination.AI->null
     else->part?.mark?:Mark.SETTINGS
 }
 
 internal object ModuleLayout {
-    val defaults = listOf(Destination.DEVICES,Destination.LIBRARY,Destination.WIDGETS)
+    val defaults = listOf(Destination.BOOKS,Destination.LIBRARY,Destination.MUSIC)
     val choices = listOf(Destination.LIBRARY, Destination.WIDGETS) + Part.entries.map { it.landing }
     fun parse(value:String?):List<Destination> {
         if(value.isNullOrBlank())return defaults
@@ -96,14 +97,14 @@ internal fun DockSettings() {
             saved.forEachIndexed { i,dest->
                 Column(Modifier.weight(1f).background(if(dest in current) SoftSea else Paper,RoundedCornerShape(18.dp))
                     .clickable{slot=i}.padding(vertical=14.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                    Glyph(dest.dockMark, if(dest in current)Tide else Quiet,23.dp)
+                    dest.dockMark?.let { Glyph(it, if(dest in current)Tide else Quiet,23.dp) }
                     Strong(dest.dockName,14)
                     Small(if(dest in current)"更换" else "已停用")
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
-        Small("点上方三个位置更换或交换顺序。未固定的模块仍可在收藏馆和工作台打开，停用会保留位置。",lines=4)
+        Small("点选位置更换或交换顺序。设备和小组件默认在设置中，其他未固定的功能在收藏馆。停用会保留位置。",lines=4)
     }
     if(slot>=0)ModalBottomSheet(onDismissRequest={slot=-1},containerColor=Paper) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){

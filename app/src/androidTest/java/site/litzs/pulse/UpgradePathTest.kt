@@ -100,15 +100,81 @@ class UpgradePathTest {
             )).use { src-> candidate.outputStream().use { src.copyTo(it) } }
             assertTrue(candidate.length()>10000000)
             assertTrue(runCatching{Releases.verify(c,candidate,"9.8")}.isFailure)
-            Releases.verify(c,candidate,"5.0.3")
+            Releases.verify(c,candidate,"5.1")
             val point=UpdatePoints.save(c)
             assertTrue(point.isFile)
             assertTrue(probe.edit().putString("point",point.name).commit())
         } finally {candidate.delete()}
     }
 
+    @Test fun skippedBridge503():Unit=runBlocking {
+        gate("skipped",22)
+        val repo=SettingsRepository(c)
+        assertTrue(repo.registered() && repo.canEnter())
+        assertTrue(repo.current().pairing?.token=="device-signature")
+        assertFalse(ServiceProfile.routes.ready)
+        assertEquals("山谷",repo.current().nodeOptions["linux"]?.label)
+        assertEquals("离线备注",Notebook.all(c,ReaderStore.current(c)!!).single().note)
+    }
+
+    @Test fun repairWithoutBridge():Unit=runBlocking {
+        gate("recover",23)
+        val repo=SettingsRepository(c)
+        val original=repo.current()
+        assertTrue(repo.registered() && repo.canEnter())
+        assertFalse(ServiceProfile.routes.ready)
+        val pair=requireNotNull(original.pairing)
+        assertTrue(pair.token=="device-signature")
+        assertTrue(PhoneIdentity.legacyNodes(pair).method=="GET")
+        val service="https://service.example/pulse-edge"
+        val hub=org.json.JSONObject().put("version",1).put("edge", service)
+        var wrong=0
+        assertFalse(ConnectionRecovery.restore(repo,true) { _, second ->
+            wrong++
+            if(second) org.json.JSONObject().put("version",1).put("hub","https://wrong.example/pulse")
+            else hub
+        })
+        assertEquals(2,wrong)
+        assertTrue(repo.registered() && !ServiceProfile.routes.ready && !ServiceProfile.migrated)
+        assertFalse(ConnectionRecovery.restore(repo,true) { _,_ -> throw java.io.IOException() })
+        assertTrue(original == repo.current())
+        var reads=0
+        val active=ConnectionRecovery.restore(repo,true) { routes,second ->
+            reads++
+            check(routes.hub==pair.url)
+            if (!second) hub else {
+                check(routes.edge==service)
+                org.json.JSONObject().put("version",1).put("hub",pair.url)
+                    .put("defaults",org.json.JSONObject().put("blog","https://example.org")
+                        .put("relay","ws://local.example/ws").put("pc","desk").put("secret","discard"))
+                    .put("labels",org.json.JSONObject().put("windows","茶山")
+                        .put("seoul","海岸").put("linux","云山").put("custom","discard"))
+            }
+        }
+        assertTrue(active)
+        assertEquals(2,reads)
+        assertTrue(ConnectionRecovery.restore(repo,true) { _,_ -> fail("repeat recovery");hub })
+        assertTrue(ServiceProfile.previous("secret").isEmpty())
+        assertTrue(ServiceProfile.previous("pc")=="desk" && ServiceProfile.previous("relay")=="ws://local.example/ws")
+        assertTrue(repo.current().pairing==pair && Seoul.supports(pair))
+        assertTrue(repo.current().servicesReady && repo.current().rustEnabled)
+        val byId=site.litzs.pulse.widget.Device.all(repo.current()).associateBy { it.node }
+        assertEquals("山谷",byId["linux"]?.title)
+        assertEquals("茶山",byId["windows"]?.title)
+        assertEquals("海岸",byId["seoul"]?.title)
+        assertFalse(repo.current().serverLabels.containsKey("custom"))
+        verifyData()
+    }
+
+    @Test fun persistedRepair():Unit=runBlocking {
+        gate("recovered",23)
+        verifyData()
+        assertTrue(SettingsRepository(c).current().servicesReady)
+        assertEquals("海岸",ServiceProfile.labels["seoul"])
+    }
+
     @Test fun final50():Unit=runBlocking {
-        gate("public",22)
+        gate("public",23)
         verifyData()
         val point=UpdatePoints.available(c).single{it.name==probe.getString("point",null)}
         UpdatePoints.recover(c,point)

@@ -19,6 +19,16 @@ Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者�
 
 `ReaderParagraphDecoration.kt` 中的两个声明从上游 `ReaderChapterBlockMeasurer.kt` 提取。Litz 的 [排版适配](../app/src/main/java/site/litzs/pulse/reader/LegadoText.kt) 和 [原生页面](../app/src/main/java/site/litzs/pulse/ui/NativePaper.kt) 连接书库、章节缓存、手势和绘制。
 
+## 规则订阅与搜索
+
+2026-12-14 从[同一修订](https://github.com/HapeLee/legado-with-MD3/tree/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app) 引入和适配以下 GPLv3 组件。具体修改见[应用中的原包目录](../app/src/main/java/io/legado/app)与各文件头。
+
+| 上游 | Litz 中的用途与调整 |
+| --- | --- |
+| `RuleSub`、`RuleSubDao`、`RuleSubscriptionRepository`、`RuleSubViewModel`、`ListUiState`、`RuleSubScreen` | 保留订阅类型、搜索、多选、排序、编辑、地址查重和打开预览的操作。用加密的 [RuleStore](../app/src/main/java/site/litzs/pulse/reader/RuleStore.kt) 实现存储，接入 Litz 的导航、批量提交与卡片样式 |
+| `BookSourceViewModel`、`RuleAnalyzer`、`AnalyzeByJSoup.ElementsSingle`、`AnalyzeUrl` | [清单导入与合并](../app/src/main/java/site/litzs/pulse/reader/RuleLinks.kt)、平衡括号分割、元素索引与范围、分页模板。调整了集合上限、异常和 DOM 处理，省略脚本执行 |
+| `ReaderSearchMatcher`、`ReaderSemanticLocation`、`RegexDeadlineSequence`、`RegexTimeoutException`、`NoStackTraceException` | 复核搜索命中的正文位置，保留定位与超时工具。新正则检索和替换通过 RE2/J 执行 |
+
 ## EPUB 与其他格式
 
 | 组件 | 使用与修改 | 许可 |

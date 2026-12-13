@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 internal class ReleaseMismatch : IOException()
+internal enum class UpdateSource(val title: String) { SERVER("已绑定服务器"), RELEASE("GitHub"), ASSET("GitHub 资源接口") }
 
 /** One user-initiated attempt. The temporary name includes the exact release digest.
  * A partial file is never served through the installation FileProvider.
@@ -18,13 +19,17 @@ internal class ReleaseDownload(
     cache: File,
     private val release: Release,
     private val http: OkHttpClient = client,
+    private val server: (() -> Request)? = null,
+    private val onRoute: (UpdateSource,Int,Int) -> Unit = { _,_,_ -> },
+    private val firstByteMs: Long = 10_000,
 ) {
     companion object {
         private val client by lazy {
             OkHttpClient.Builder()
                 .followSslRedirects(false)
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(45, TimeUnit.SECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(false)
                 .callTimeout(30, TimeUnit.MINUTES)
                 .build()
         }
@@ -42,7 +47,13 @@ internal class ReleaseDownload(
     private val target = File(cache, "install")
     private val part = File(pending, "transfer-" + release.digest + ".apk")
     private val apk = File(target, "Litz-" + release.name + ".apk")
+    private val sources = buildList {
+        if (server != null) add(UpdateSource.SERVER)
+        add(UpdateSource.RELEASE)
+        if (release.asset > 0L) add(UpdateSource.ASSET)
+    }
     @Volatile private var active: Call? = null
+    fun next() { active?.cancel() }
     @Volatile var paused = false
         private set
 
@@ -76,12 +87,34 @@ internal class ReleaseDownload(
         return hash.digest().joinToString("") { "%02x".format(it) } == release.digest
     }
 
-    private fun transfer(offset: Long, progress: (Long) -> Unit): Boolean {
-        val call = http.newCall(Request.Builder().url(release.download)
+    private fun transfer(route: UpdateSource, offset: Long, progress: (Long) -> Unit): Boolean {
+        val builder = when(route) {
+            UpdateSource.SERVER -> try {
+                checkNotNull(server).invoke().newBuilder()
+            } catch (e: Exception) {
+                // The signing key can be temporarily unavailable during a lock screen transition.
+                // Public downloads remain usable, without any proof copied to the other channels.
+                throw IOException("Server signing unavailable", e)
+            }
+            UpdateSource.RELEASE -> Request.Builder().url(release.download)
+            UpdateSource.ASSET -> Request.Builder()
+                .url("https://api.github.com/repos/Tangzishun-Li/Litz-app/releases/assets/" + release.asset)
+                .header("Accept","application/octet-stream")
+        }
+        // Never forward the installation proof across an HTTP redirect.
+        val engine = if (route == UpdateSource.SERVER) http.newBuilder().followRedirects(false)
+            .followSslRedirects(false).retryOnConnectionFailure(false).build() else http
+        val call = engine.newCall(builder
             .header("Accept-Encoding", "identity")
             .apply { if (offset > 0L) header("Range", "bytes=$offset-") }
             .build())
         active = call
+        // Bound DNS, redirects, TLS and response headers together. A stuck first byte no
+        // longer leaves the progress label at zero for the entire call timeout.
+        val watchdog = java.util.Timer("litz-first-byte",true)
+        watchdog.schedule(object:java.util.TimerTask() {
+            override fun run() { call.cancel() }
+        },firstByteMs)
         try {
             checkPaused()
             call.execute().use { response ->
@@ -103,22 +136,30 @@ internal class ReleaseDownload(
                 if (length != -1L && length != expectedLength) throw ReleaseMismatch()
                 var done = start
                 var last = -1L
+                var lastNotice = 0L
                 val buffer = ByteArray(65536)
-                FileOutputStream(part, start > 0L).buffered().use { dst ->
-                    progress(done)
-                    body.byteStream().use { input ->
-                        while (true) {
+                body.byteStream().use { input ->
+                    // A stalled 200 which ignored Range must not truncate the previous download.
+                    var count = input.read(buffer)
+                    if (count < 1) throw IOException("No body")
+                    watchdog.cancel()
+                    checkPaused()
+                    FileOutputStream(part, start > 0L).buffered().use { dst ->
+                        progress(done)
+                        while (count >= 0) {
                             checkPaused()
-                            val count = input.read(buffer)
-                            if (count < 0) break
                             if (count.toLong() > release.bytes - done) throw ReleaseMismatch()
                             dst.write(buffer, 0, count)
                             done += count
                             val step = done * 500 / release.bytes
-                            if (step != last) {
+                            val clock = System.nanoTime()
+                            if (step != last || clock-lastNotice > 300_000_000L) {
                                 progress(done)
                                 last = step
+                                lastNotice = clock
                             }
+                            checkPaused()
+                            count = input.read(buffer)
                         }
                     }
                 }
@@ -126,6 +167,7 @@ internal class ReleaseDownload(
                 return true
             }
         } finally {
+            watchdog.cancel()
             active = null
         }
     }
@@ -148,13 +190,36 @@ internal class ReleaseDownload(
                 if (!apk.delete()) throw IOException("Cannot replace old package")
             }
             if (part.length() > release.bytes) part.delete()
-            val start = part.length()
-            if (start < release.bytes && !transfer(start, progress)) {
-                if (!part.delete()) throw IOException("Cannot restart")
-                transfer(0, progress)
+            var checked = part.length() == release.bytes && valid(part)
+            if (!checked && part.length() == release.bytes) {
+                if (!part.delete()) throw IOException("Cannot replace partial file")
             }
-            checkPaused()
-            if (!valid(part)) throw ReleaseMismatch()
+            for ((index, route) in sources.withIndex()) {
+                checkPaused()
+                if (checked) break
+                onRoute(route,index+1,sources.size)
+                try {
+                    if (!transfer(route,part.length(),progress)) {
+                        if (!part.delete()) throw IOException("Cannot restart")
+                        transfer(route,0,progress)
+                    }
+                    if (!valid(part)) throw ReleaseMismatch()
+                    checked = true
+                } catch (e: ReleaseMismatch) {
+                    // A corrupt range must never be spliced onto the next source.
+                    part.delete()
+                    progress(0)
+                    if (index == sources.lastIndex) throw e
+                } catch (e: IOException) {
+                    checkPaused()
+                    if (part.length() == release.bytes) {
+                        checked = valid(part)
+                        if (!checked) { part.delete(); progress(0) }
+                    }
+                    if (!checked && index == sources.lastIndex) throw e
+                }
+            }
+            if (!checked) throw ReleaseMismatch()
             checkPaused()
             authorize(part)
             if (!part.renameTo(apk)) throw IOException("Cannot commit package")

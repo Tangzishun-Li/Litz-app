@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -15,11 +18,15 @@ import org.junit.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
+import site.litzs.pulse.reader.RuleStore
+import site.litzs.pulse.reader.Sources
+import site.litzs.pulse.reader.ReadingSource
+import io.legado.app.data.entities.RuleSub
 import site.litzs.pulse.widget.*
 
 /** Capture actual Compose screens using the test fixtures, never a real phone profile. */
 class GalleryTest {
-    @get:Rule val ui=createComposeRule()
+    @get:Rule val ui=createAndroidComposeRule<ComponentActivity>()
     private val c=InstrumentationRegistry.getInstrumentation().targetContext
     @Test fun renderGallery(){
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("gallery")=="1")
@@ -34,11 +41,29 @@ class GalleryTest {
             repo.current()
         }
         check(state.fleet?.linked?.size==2)
+        check(RuleStore(c).all.isEmpty() && Sources.list(c).isEmpty())
+        val library=listOf("林间书屋","云上书房","南岸文库","白桦书局","午后漫读")
+        val groups=listOf("小说,旅行","小说","散文,纪实","散文","漫画")
+        val today=java.time.LocalDate.now()
+        val read=ReaderStore.prefs(c).edit()
+        val play=ActivityTime.music(c).edit()
+        listOf(22,12,43,56,17,46,38).forEachIndexed { i,t -> read.putLong("day-"+today.minusDays(6L-i),t*60L) }
+        listOf(14,24,21,10,38,34,49).forEachIndexed { i,t -> play.putLong("ms-"+today.minusDays(6L-i),t*60_000L) }
+        read.commit()
+        play.commit()
+        Sources.change(c,library.mapIndexed { i,name ->
+            ReadingSource(fixtureBook("https://library-"+(i+1)+".example/",name)
+                .put("bookSourceGroup",groups[i]).put("bookSourceType",if (i==4) 2 else 0).put("enabled",i!=2))
+        })
+        RuleStore(c).insert(*listOf("林间书单","旅行与随笔","世界文学","漫画集","晨间阅读","文字净化").mapIndexed { i,title ->
+            RuleSub(2100L+i,name=title,url="https://books.example/set"+i,type=when(i){4->1;5->2;else->0})
+        }.toTypedArray())
         val status=PulseUi(fresh=true,index=PulseService.cachedFeeds(c))
         val images=linkedMapOf("home" to Destination.HOME,"devices" to Destination.DEVICES,
             "library" to Destination.LIBRARY,"widgets" to Destination.WIDGETS,"settings" to Destination.SETTINGS,
             "feeds" to Destination.RSS,"books" to Destination.BOOKS,"traffic" to Destination.TRAFFIC)
         var target by mutableStateOf(Destination.HOME)
+        ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0,0)) }
         ui.setContent {
             ChajianTheme {
                 key(target) {
@@ -50,7 +75,7 @@ class GalleryTest {
                                 Destination.RSS -> FeedsScreen(state.pairing,status,0,{},{},{},{})
                                 Destination.WIDGETS -> WidgetLibrary(state,{},{_,_,_->},0,{})
                                 Destination.BOOKS -> Bookshelf{}
-                                Destination.SETTINGS -> PreferencesDesk{}
+                                Destination.SETTINGS -> PreferencesDesk(state){}
                                 Destination.TRAFFIC -> TrafficDesk(active=false)
                                 else -> Unit
                             }
@@ -60,13 +85,38 @@ class GalleryTest {
                 }
             }
         }
+        fun capture(name:String){
+            // The source-management bottom sheet owns its own window and focus.
+            if (name=="home") ui.waitUntil(12_000L) {
+                ui.activity.hasWindowFocus() && ui.activity.window.decorView.isShown
+            }
+            ui.waitForIdle()
+            // Some emulators still display the system launch surface while Compose is idle.
+            repeat(12) {
+                android.os.SystemClock.sleep(if(it==0) 850 else 280)
+                val bmp=checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+                try {
+                    val colors=mutableSetOf<Int>()
+                    for(y in 1..22) for(x in 1..14) colors+=bmp.getPixel(bmp.width*x/15,bmp.height*y/23)
+                    if (colors.size>=6) {
+                        File(output,"$name.png").outputStream().use{bmp.compress(Bitmap.CompressFormat.PNG,100,it)}
+                        return
+                    }
+                } finally { bmp.recycle() }
+            }
+            error("Empty capture of $name")
+        }
         for((name,screen) in images){
             ui.runOnIdle{target=screen}
-            ui.waitForIdle()
-            android.os.SystemClock.sleep(440)
-            val bmp=checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
-            try { File(output,"$name.png").outputStream().use{bmp.compress(Bitmap.CompressFormat.PNG,100,it)} }
-            finally { bmp.recycle() }
+            capture(name)
         }
+        ui.runOnIdle{ target=Destination.BOOKS }
+        ui.waitUntil(10000){ui.onAllNodesWithText("书源").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("书源").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithText("林间书屋").fetchSemanticsNodes().isNotEmpty()}
+        capture("book-sources")
+        ui.onNodeWithText("书源订阅").performClick()
+        ui.waitUntil(10000){ui.onAllNodesWithText("林间书单").fetchSemanticsNodes().isNotEmpty()}
+        capture("book-subscriptions")
     }
 }

@@ -52,6 +52,28 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((204,b""), self.api("/device/check"))
         return code
 
+    def test_existing_phone_recovers_only_allowlisted_fields(self):
+        root = self.root / "device-profile.json"
+        self.activate()
+        path = "/device/profile"
+        self.assertEqual((404,b""), self.api(path))
+        root.write_text(json.dumps(dict(version=1,hub="https://monitor.example/pulse",
+            edge="https://svc.example/pulse-edge",secret="never-send",
+            labels=dict(linux="office", token="never-send", windows="x"*300),
+            defaults=dict(blog="https://user@example.org",key="never-send",pc="desktop"))))
+        for hub in (True,False):
+            self.assertEqual((401,b""),self.api(path,hub=hub,key=ec.generate_private_key(ec.SECP256R1())))
+        self.assertEqual((401,b""),self.send("/pulse/device/profile"))
+        self.assertEqual({"version":1,"edge":"https://svc.example/pulse-edge"},json.loads(self.api(path,hub=True)[1]))
+        self.assertEqual(dict(version=1,hub="https://monitor.example/pulse",labels={"linux":"office"},
+                              defaults={"pc":"desktop"}),json.loads(self.api(path)[1]))
+        self.app.accept(SAMPLE)
+        self.assertEqual({"linux":"office"},json.loads(self.api("/node")[1])["labels"])
+        for bad in ("x"*8193,"null","{","[]",'{"version":1,"edge":"http://bad.example"}'):
+            root.write_text(bad)
+            self.assertEqual(404,self.api(path,hub=True)[0])
+            self.assertEqual(200,self.api("/node")[0])
+
     def test_binding_rotation_and_replay(self):
         self.assertEqual((204,b""), self.send("/healthz"))
         self.assertEqual((401,b""), self.api("/nodes",hub=True))
@@ -69,6 +91,31 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(204, self.api("/device/activate",code.encode(),key=second)[0])
         manage.revoke(self.root)
         self.assertEqual((401,b""), self.api("/device/check",hub=True,key=second))
+
+    def test_authenticated_package_cache(self):
+        import hashlib
+        import update_cache
+        apk = b"example-android-package"
+        digest = hashlib.sha256(apk).hexdigest()
+        asset = {"name":"Litz-8.4.apk","digest":"sha256:"+digest,"size":len(apk),"id":123,
+                 "browser_download_url":"https://github.com/Tangzishun-Li/Litz-app/releases/download/v8.4/Litz-8.4.apk"}
+        data = {"tag_name":"v8.4","assets":[asset]}
+        path = "/updates/apk/"+digest
+        self.activate()
+        self.assertEqual(404,self.api(path)[0])
+        self.assertRaises(ValueError,update_cache.store,self.root,data,io.BytesIO(b"different"))
+        self.assertEqual("v8.4",update_cache.store(self.root,data,io.BytesIO(apk)))
+        self.assertEqual((401,b""),self.send("/pulse-edge"+path))
+        self.assertEqual(404,self.api(path,hub=True)[0])
+        self.assertEqual(data,json.loads(self.api("/updates/latest")[1]))
+        self.assertEqual((200,apk),self.api(path))
+        for selection,expected in [("bytes=8-",(206,apk[8:])),("bytes=0-11",(416,b"")),("bytes=1024-",(416,b""))]:
+            h=signed(self.key,path,audience="seoul")
+            self.assertEqual(expected,self.send("/pulse-edge"+path,headers=dict(dict(h.headers),Range=selection)))
+        self.assertEqual(404,self.api(path[:-1]+"z")[0])
+        self.assertRaises(ValueError,update_cache.manifest,dict(data,prerelease=True))
+        asset["browser_download_url"]="https://example.org/different"
+        self.assertRaises(ValueError,update_cache.manifest,data)
 
     def test_node_lifecycle(self):
         self.activate()

@@ -27,17 +27,17 @@ class NavigationTest {
     }
     @Test fun swipeAndRestore(){
         gate()
-        waitFor("添加设备",true)
+        waitFor("打开设置",true)
         move(true,true)
-        ui.onNodeWithContentDescription("添加设备").assertExists()
+        ui.onNodeWithContentDescription("打开设置").assertExists()
         move(true)
-        waitFor("设备总览")
+        waitFor("书房")
         move(true)
-        waitFor("个人内容与常用服务")
+        waitFor("未固定到底部的模块")
         move(false)
-        waitFor("设备总览")
+        waitFor("书房")
         ui.runOnUiThread{ui.activity.onBackPressedDispatcher.onBackPressed()}
-        waitFor("添加设备",true)
+        waitFor("打开设置",true)
     }
     private fun waitFor(label:String,desc:Boolean){
         if(!desc) waitFor(label) else ui.waitUntil(14000){

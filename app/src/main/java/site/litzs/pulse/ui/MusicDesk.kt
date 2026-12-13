@@ -694,13 +694,16 @@ internal fun PlayerPanel(t: Track, p: Pairing?) {
     var lrc by remember { mutableStateOf<String?>(null) }
     var words by remember { mutableStateOf(false) }
     val player = remember(t.key) { MediaPlayer() }
+    val meter = remember(t.key) {
+        ListeningMeter { elapsed -> ActivityTime.heard(context.applicationContext,elapsed) }
+    }
     val audioStyle = remember {
         AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build()
     }
-    val request = remember {
+    val request = remember(t.key) {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(audioStyle)
             .setOnAudioFocusChangeListener {
@@ -770,11 +773,14 @@ internal fun PlayerPanel(t: Track, p: Pairing?) {
             desired = false
         }
     }
-    LaunchedEffect(playing) {
-        while (playing) {
-            position = player.currentPosition
-            delay(400)
-        }
+    LaunchedEffect(playing,player) {
+        try {
+            while (playing) {
+                position = player.currentPosition
+                meter.tick(android.os.SystemClock.elapsedRealtime(),position,player.isPlaying)
+                delay(400)
+            }
+        } finally { meter.stop() }
     }
     LaunchedEffect(words) {
         if (words && lrc == null)
@@ -805,6 +811,7 @@ internal fun PlayerPanel(t: Track, p: Pairing?) {
                 position.toFloat().coerceIn(0f, duration.toFloat()),
                 {
                     position = it.toInt()
+                    meter.stop()
                     player.seekTo(position)
                 },
                 Modifier.weight(1f),

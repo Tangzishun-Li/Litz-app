@@ -62,7 +62,7 @@ class RemoteWidgetActions : ActionCallback {
 
         var snapshot = previous.copy(updatedAt = System.currentTimeMillis(), stationMessage = false)
         if (action == "fleet" || action == "rss") {
-            val profile = settings.pairing ?: return
+            val profile = repository.networkPairing() ?: return
             val message =
                 try {
                     if (action == "fleet") {

@@ -2,6 +2,8 @@ package site.litzs.pulse.reader
 
 import android.content.Context
 import com.google.re2j.Pattern
+import io.legado.app.model.analyzeRule.AnalyzeByJSoup
+import io.legado.app.model.analyzeRule.RuleAnalyzer
 import java.net.URLEncoder
 import kotlinx.coroutines.*
 import org.json.*
@@ -57,47 +59,53 @@ internal object WebRules {
         }
     }
 
+    private fun String.parts(separator: String): List<String> =
+        if (separator !in this) listOf(this)
+        else RuleAnalyzer(this).splitRule(separator).also { require(it.size <= 128) { "书源规则组合过长" } }
+
+    private fun <T> interleave(rows: List<List<T>>): List<T> {
+        if (rows.size<=1) return rows.firstOrNull().orEmpty()
+        return buildList {
+            for (i in 0 until (rows.maxOfOrNull { it.size } ?: 0))
+                rows.forEach { row -> if (i<row.size) add(row[i]) }
+        }
+    }
+
     private fun elements(parent: Element, parts: List<String>): List<Element> {
         var found = listOf(parent)
         for (part in parts) {
             val key = part.trim()
             if (key.isBlank() || key == "." || key == "this") continue
-            val legacy =
-                Regex("^(class|id|tag|text)\\.([^\\.]+)(?:\\.(-?\\d+))?$", RegexOption.IGNORE_CASE)
-                    .matchEntire(key)
-            val (selector, at) =
-                if (legacy != null) {
-                    val (prefix, name, pos) = legacy.destructured
-                    (when (prefix.lowercase()) {
-                        "class" -> "." + name
-                        "id" -> "#" + name
-                        "text" -> ":containsOwn(" + name + ")"
-                        else -> name
-                    }) to pos.toIntOrNull()
-                } else {
-                    val indexed = Regex("^(.*)\\[(-?\\d+)\\]$").matchEntire(key)
-                    (indexed?.groupValues?.get(1) ?: key) to
-                        indexed?.groupValues?.get(2)?.toIntOrNull()
-                }
-            found =
-                found
-                    .flatMap { el ->
-                        val nodes = el.select(selector)
-                        if (at == null) nodes.toList()
-                        else listOfNotNull(nodes.getOrNull(if (at >= 0) at else nodes.size + at))
-                    }
-                    .take(20000)
+            val next = ArrayList<Element>()
+            for (node in found) {
+                val matches=AnalyzeByJSoup.ElementsSingle().getElementsSingle(node,key)
+                require(matches.size+next.size<=30_000) { "书源返回的条目过多" }
+                next.addAll(matches)
+            }
+            found=next
         }
         return found
     }
 
     private fun nodes(root: Any, rule: String): List<Any> {
         check(rule)
-        if (root !is Element) return json(root, rule)
-        val r = rule.trim().replace(Regex("(?i)^@?css:"), "")
-        if (r.startsWith("//") || r.startsWith("@xpath:", true))
-            return root.selectXpath(r.substringAfter("@xpath:", r))
-        return elements(root, r.split('@'))
+        for (alt in rule.parts("||")) {
+            val results=alt.parts("&&").flatMap { block ->
+                interleave(block.parts("%%").map { item ->
+                    val r=item.trim().replace(Regex("(?i)^@?css:"), "")
+                    when {
+                        r.isEmpty() -> emptyList()
+                        root !is Element -> json(root,r)
+                        r.startsWith("//") || r.startsWith("@xpath:",true) ->
+                            root.selectXpath(r.replace(Regex("(?i)^@xpath:"),"")).toList()
+                        else -> elements(root,r.parts("@"))
+                    }
+                })
+            }
+            require(results.size<=30_000) { "书源返回的条目过多" }
+            if (results.isNotEmpty()) return results
+        }
+        return emptyList()
     }
 
     private fun replaced(value: String, pattern: String): String {
@@ -124,9 +132,9 @@ internal object WebRules {
     private fun values(root: Any, rule: String, html: Boolean = false): List<String> {
         if (rule.isBlank()) return emptyList()
         check(rule)
-        for (alt in rule.split("||")) {
-            val output =
-                alt.split("&&").flatMap { item ->
+        for (alt in rule.parts("||")) {
+            val output = interleave(alt.parts("%%").map { group ->
+                group.parts("&&").flatMap { item ->
                     val core = item.substringBefore("##").trim()
                     val re = item.substringAfter("##", "")
                     val values =
@@ -150,7 +158,7 @@ internal object WebRules {
                                             else simple.take(suffix.range.first)
                                         )
                                 } else {
-                                    val parts = simple.split('@')
+                                    val parts = simple.parts("@")
                                     val tail = parts.last()
                                     val explicit =
                                         tail in
@@ -194,6 +202,7 @@ internal object WebRules {
                         .map { replaced(it, re).trim() }
                         .filter { it.isNotBlank() && it != "null" }
                 }
+            })
             if (output.isNotEmpty()) return output
         }
         return emptyList()
@@ -252,6 +261,19 @@ internal object WebRules {
             .take(80)
     }
 
+    // GPL-3.0-only. Adapted 2026-12-14 from AnalyzeUrl.kt in HapeLee/legado-with-MD3
+    // c42f954830ab2c36ca411dc75d88ccf590ab8ce1. Handle static per-page alternatives after expansion.
+    private val pagePattern=Regex("<([^<>]*,[^<>]*)>")
+    internal fun expand(template:String,key:String,page:Int,charset:String,base:String):String {
+        require(page>=1)
+        val material=template.replace("{{key}}",URLEncoder.encode(key,charset).replace("+","%20"))
+            .replace("{{page}}",page.toString()).replace("{{baseUrl}}",base.trimEnd('/'))
+        return pagePattern.replace(material) { match ->
+            val choices=match.groupValues[1].split(',')
+            choices[minOf(choices.lastIndex,page-1)].trim()
+        }
+    }
+
     suspend fun search(
         c: Context,
         site: ReadingSource,
@@ -275,24 +297,23 @@ internal object WebRules {
         require(charset.uppercase() in setOf("UTF-8", "UTF8", "GBK", "GB18030", "GB2312")) {
             "搜索编码暂不支持"
         }
-        fun apply(s: String) =
-            s.replace("{{key}}", URLEncoder.encode(key, charset).replace("+", "%20"))
-                .replace("{{page}}", page.toString())
-                .replace("{{baseUrl}}", site.url.trimEnd('/'))
+        fun apply(s: String): String = expand(s,key,page,charset,site.url)
         val link = apply(if (split == null) template else template.take(split.range.first))
         require(!link.contains("{{")) { "此搜索模板需要动态规则" }
+        val data=if (request.field("method").equals("POST",true)) apply(request.field("body")) else null
+        require(data?.contains("{{")!=true) { "此搜索模板需要动态规则" }
         val result =
             BookNet.document(
                 c,
                 site,
                 absolute(site.url, link),
-                if (request.field("method").equals("POST", true)) apply(request.field("body"))
-                else null,
+                data,
             )
         val found = searchResults(result, site, choice.isNotEmpty())
         return Listing(
             found,
-            next = if (found.isNotEmpty() && template.contains("{{page}}")) "page" else "",
+            next = if (found.isNotEmpty() && (template.contains("{{page}}") ||
+                pagePattern.findAll(template).any { it.groupValues[1].count { ch -> ch==',' } >= page })) "page" else "",
             caption = site.name,
         )
     }
@@ -314,7 +335,7 @@ internal object WebRules {
             absolute(page.url, values(root, rule.field("nextTocUrl")).firstOrNull().orEmpty())
     }
 
-    suspend fun chapters(c: Context, site: ReadingSource, book: String): List<WebChapter> {
+    suspend fun chapters(c: Context, site: ReadingSource, book: String): List<WebChapter> = withContext(Dispatchers.IO) {
         val info = BookNet.document(c, site, book)
         val from = values(parse(info), site.ruleInfo.field("tocUrl")).firstOrNull()
         var page =
@@ -331,7 +352,7 @@ internal object WebRules {
             page = BookNet.document(c, site, next)
         }
         require(output.isNotEmpty()) { "未能解析章节，请检查目录规则" }
-        return output
+        output
             .distinctBy { it.url }
             .let { if (site.ruleToc.field("chapterList").startsWith("-")) it.reversed() else it }
     }
@@ -380,7 +401,7 @@ internal object WebRules {
         site: ReadingSource,
         chapter: WebChapter,
         stop: Set<String>,
-    ): Segment {
+    ): Segment = withContext(Dispatchers.IO) {
         val visited = mutableSetOf<String>()
         val text = StringBuilder()
         val images = mutableListOf<String>()
@@ -396,6 +417,6 @@ internal object WebRules {
         require(if (site.comic) images.isNotEmpty() else text.isNotBlank()) {
             "未解析到正文。请检查书源，或确认本章是否需要登录。"
         }
-        return Segment(text.toString().trim(), images.distinct())
+        Segment(text.toString().trim(), images.distinct())
     }
 }

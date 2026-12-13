@@ -22,6 +22,41 @@ class ArchiveAndStudioTest {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && Build.HARDWARE in setOf("goldfish","ranchu"))
         check(TrafficVault(ctx).load().all{it.address.startsWith("https://example.invalid/")})
     }
+    @Test fun totalsAreOptInAndIdempotent():Unit=runBlocking {
+        val p=ActivityTime.music(ctx)
+        val key="ms-2025-09-10"
+        val before=p.all[key] as? Long
+        val password="test archive only".toCharArray()
+        try{
+            p.edit().putLong(key,56_000L).commit()
+            fun bytes()=ByteArrayOutputStream()
+            val ordinary=bytes()
+            LocalArchive.write(ctx,ordinary,password,ArchiveOptions(books=false))
+            LocalArchive.inspect(ctx,ordinary.toByteArray().inputStream(),password).use {
+                assertFalse(it.index.has("timeTotals"))
+            }
+            val withTime=bytes()
+            val options=ArchiveOptions(books=false,totals=true)
+            LocalArchive.write(ctx,withTime,password,options)
+            p.edit().putLong(key,18_000L).commit()
+            LocalArchive.inspect(ctx,withTime.toByteArray().inputStream(),password).use {
+                val data=it.index.getJSONObject("timeTotals")
+                assertEquals(56_000L,data.getJSONObject("listening").getLong("2025-09-10"))
+                assertTrue(data.keys().asSequence().all { key -> key in setOf("reading","listening") })
+                LocalArchive.apply(ctx,it,options)
+                ActivityTime.merge(ctx,data)
+                assertEquals(56_000L,p.getLong(key,0L))
+                p.edit().putLong(key,59_000L).commit()
+                ActivityTime.merge(ctx,data)
+                assertEquals(59_000L,p.getLong(key,0L))
+                assertTrue(runCatching { ActivityTime.merge(ctx,JSONObject().put("listening",
+                    JSONObject().put("2025-09-10",100_000_000L))) }.isFailure)
+            }
+        } finally {
+            if (before==null) p.edit().remove(key).commit() else p.edit().putLong(key,before).commit()
+            password.fill(' ')
+        }
+    }
     @Test fun settingDefaultsCanBeRecovered():Unit=runBlocking {
         check(PhoneIdentity.HUB=="https://test.invalid/pulse")
         val pref=ctx.getSharedPreferences("appearance",0)
@@ -39,7 +74,7 @@ class ArchiveAndStudioTest {
             refresh.setRss(ctx,0,false,false)
             LibrarySettings.apply(ctx,origin,true)
             assertTrue(pref.getBoolean("wenkai",false))
-            assertEquals("DEVICES,LIBRARY,WIDGETS",dock.getString("dock",null))
+            assertEquals("BOOKS,LIBRARY,MUSIC",dock.getString("dock",null))
             assertEquals(47,refresh.minutes(ctx))
             assertTrue(refresh.rssOption(ctx,"background"))
         } finally { LibrarySettings.apply(ctx,saved,true) }

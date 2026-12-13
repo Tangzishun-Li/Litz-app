@@ -213,7 +213,7 @@ internal fun ColumnScope.ImportSources(
             mutableStateOf(list.filter { it.problem.isEmpty() && it.enabled }.map { it.id }.toSet())
         }
     var query by remember { mutableStateOf("") }
-    val filtered = list.filter { (it.name + it.group + it.host).contains(query, true) }
+    val filtered = matchingSources(list,query)
     OutlinedTextField(
         query,
         { query = it },

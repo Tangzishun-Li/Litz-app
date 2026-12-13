@@ -110,7 +110,7 @@ class FleetRefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
         )
             return Result.success()
         val repo = SettingsRepository(ctx)
-        val p = repo.current().pairing ?: return Result.success()
+        val p = repo.networkPairing() ?: return Result.success()
         return try {
             val raw = PulseService.nodes(p)
             if (!Part.DEVICES.enabled(ctx)) return Result.success()
@@ -144,7 +144,7 @@ class ShelfWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
                 TrafficStore.poll(ctx)
                 return Result.success()
             }
-            val p = SettingsRepository(ctx).current().pairing ?: return Result.success()
+            val p = SettingsRepository(ctx).networkPairing() ?: return Result.success()
             if(part==Part.RSS){
                 val requested=inputData.getBoolean("manual",false)
                 var index=PulseService.feeds(p,ctx)

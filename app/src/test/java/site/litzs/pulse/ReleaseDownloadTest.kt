@@ -119,4 +119,87 @@ class ReleaseDownloadTest {
         assertEquals(0L,newer.present())
         assertArrayEquals(changed,newer.fetch({},{}).readBytes())
     }
+
+    @Test fun signedDownloadCannotRedirectAndKeepsPrefix() {
+        stopEarly(1705)
+        val routes=mutableListOf<UpdateSource>()
+        val mirror = "private.example"
+        val client=engine { request ->
+            assertEquals("bytes=1705-",request.header("Range"))
+            if (request.url.host==mirror) {
+                assertEquals("temporary",request.header("X-Pulse-Sig"))
+                reply(request,byteArrayOf(),302).newBuilder().header("Location","https://elsewhere.example/").build()
+            } else {
+                assertEquals("example.invalid",request.url.host)
+                assertNull(request.header("X-Pulse-Sig"))
+                reply(request,content.copyOfRange(1705,content.size),206,"bytes 1705-203400/203401")
+            }
+        }
+        val download=ReleaseDownload(tmp.root,release(),client,
+            server={Request.Builder().url("https://private.example/asset").header("X-Pulse-Sig","temporary").build()},
+            onRoute={route,_,_->routes+=route})
+        valid(download.fetch({},::valid))
+        assertEquals(listOf(UpdateSource.SERVER,UpdateSource.RELEASE),routes)
+    }
+
+    @Test fun firstByteDeadlineSwitchesAndDoesNotLeakProof() {
+        var calls=0
+        val client=OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            calls++
+            if (calls==1) {
+                val start=System.nanoTime()
+                while (!chain.call().isCanceled() && System.nanoTime()-start<2_000_000_000) Thread.sleep(10)
+                assertTrue(chain.call().isCanceled())
+                throw IOException("no bytes")
+            }
+            assertNull(request.header("X-Pulse-Sig"))
+            if (calls==2) throw IOException("unreachable")
+            assertEquals("api.github.com",request.url.host)
+            assertEquals("application/octet-stream",request.header("Accept"))
+            reply(request,content)
+        }.build()
+        val dl=ReleaseDownload(tmp.root,release().copy(asset=123),client,server={
+            Request.Builder().url("https://private.example/asset").header("X-Pulse-Sig","temporary").build()
+        },firstByteMs=250)
+        valid(dl.fetch({},::valid))
+        assertEquals(3,calls)
+    }
+
+    @Test fun userPauseDoesNotFallThroughToAnotherChannel() {
+        var calls=0
+        val client=engine { calls++;reply(it,content) }
+        val dl=ReleaseDownload(tmp.root,release().copy(asset=124),client,server={
+            Request.Builder().url("https://private.example/asset").build()
+        })
+        assertTrue(runCatching { dl.fetch({ if (it>0) dl.pause() },::valid) }.isFailure)
+        assertEquals(1,calls)
+        assertTrue(dl.present() in 1 until content.size.toLong())
+    }
+
+    @Test fun stalledFullResponseDoesNotDiscardPreviousProgress() {
+        stopEarly(13197)
+        val calls=mutableListOf<String>()
+        val dl=ReleaseDownload(tmp.root,release().copy(asset=10),engine {
+            assertEquals("bytes=13197-",it.header("Range"))
+            calls += it.url.host
+            if(calls.size==1) reply(it,byteArrayOf(),unknown=true)
+            else reply(it,content.copyOfRange(13197,content.size),206,"bytes 13197-203400/203401")
+        })
+        valid(dl.fetch({},::valid))
+        assertEquals(listOf("example.invalid","api.github.com"),calls)
+    }
+
+    @Test fun signingFailureAndBadDigestFallBackToCleanSource() {
+        var publicAttempts=0
+        val dl=ReleaseDownload(tmp.root,release().copy(asset=10),engine {
+            assertNull(it.header("Range"))
+            assertNull(it.header("X-Pulse-Sig"))
+            publicAttempts++
+            if(publicAttempts==1) reply(it,content.copyOf().also { data -> data[3]=0 })
+            else reply(it,content)
+        },server={ throw java.security.KeyStoreException() })
+        valid(dl.fetch({},::valid))
+        assertEquals(2,publicAttempts)
+    }
 }

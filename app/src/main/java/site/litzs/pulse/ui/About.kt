@@ -65,7 +65,7 @@ internal fun visit(c: Context, url: String) {
                 Small("本机保留书库、设置、节点、缓存和设备私钥。手机只向你选择的服务发送请求。监控、FreshRSS、AI 用量及音乐服务可能使用你配置的第三方接口。节点查询可单独选仅手机。",lines=9)
                 Spacer(Modifier.height(12.dp))
                 Strong("外部连接",17)
-                Small("书库、博客、WebDAV 备份连接你填写的站点。上传前在本机加密备份。阅读目录可访问 Gutendex。RustDesk 通过系统打开已安装的客户端。检查更新从 GitHub 获取公开发行信息。相关服务可以看到网络来源地址。",lines=9)
+                Small("书库、博客、WebDAV 备份连接你填写的站点。上传前在本机加密备份。阅读目录可访问 Gutendex。RustDesk 通过系统打开已安装的客户端。更新会访问 GitHub 与已绑定的服务器。相关服务可以看到网络来源地址。",lines=9)
                 TextButton(onClick={open(Destination.CONNECTION)}) { Text("管理连接") }
             }
         }
@@ -79,7 +79,8 @@ internal fun visit(c: Context, url: String) {
         }
         item{ Section("开源组件与字体") }
         item{ PanelBox {
-            Small("阅读模块采用「阅读」的排版与手势组件。EPUB 由 Readium 解析，foliate-js 负责书页显示与原有定位。霞鹜文楷提供常规和中等字重。",lines=5)
+            Small("阅读模块沿用「阅读」的排版、手势、规则订阅、选择器和搜索定位。EPUB 由 Readium 解析，foliate-js 负责书页显示与原有定位。霞鹜文楷提供常规和中等字重。",lines=5)
+            TextButton(onClick={visit(c,Releases.PROJECT+"/blob/main/docs/open-source.md")}){Text("代码来源与修改说明")}
             TextButton(onClick={visit(c,"https://github.com/HapeLee/legado-with-MD3")}){Text("阅读 · Legado with MD3")}
             TextButton(onClick={visit(c,"https://github.com/readium/kotlin-toolkit/releases/tag/3.3.0")}){Text("Readium Kotlin · EPUB")}
             TextButton(onClick={visit(c,"https://github.com/johnfactotum/foliate-js")}){Text("foliate-js · 文档显示与定位")}
@@ -92,6 +93,15 @@ internal fun visit(c: Context, url: String) {
         AlertDialog(onDismissRequest={license=null},title={Text(name.removeSuffix(".txt"))},text={
             SelectionContainer{Text(text,Modifier.verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)}
         },confirmButton={TextButton(onClick={license=null}){Text("关闭")}})
+    }
+}
+
+@Composable
+internal fun UpdatesPage() {
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item { Heading("应用更新","当前版本  "+BuildConfig.VERSION_NAME) }
+        item { UpdatePanel() }
+        item { Small("优先从已绑定服务器读取正式包。没有缓存时自动尝试 GitHub，下载和安装前均不需要打开浏览器。",lines=5) }
     }
 }
 
@@ -121,9 +131,12 @@ internal fun UpdatePanel() {
             Spacer(Modifier.height(6.dp))
             Strong("Litz " + r.name + "　·　" + mib(r.bytes) + " MiB")
             if(status.fetching || (status.file == null && status.bytes > 0L)) {
-                LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
+                if (status.fetching && status.bytes == 0L && !status.connected)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                else LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Small(mib(status.bytes)+" / "+mib(r.bytes)+" MiB",Tide)
+                    Small(if(status.bytes in 1..1048575) ((status.bytes+1023)/1024).toString()+" KiB / "+mib(r.bytes)+" MiB"
+                        else mib(status.bytes)+" / "+mib(r.bytes)+" MiB",Tide)
                     Spacer(Modifier.weight(1f))
                     Strong((status.bytes*100/r.bytes).toString()+"%",15,Tide)
                 }
@@ -141,8 +154,18 @@ internal fun UpdatePanel() {
                 }
                 status.fetching -> {
                     if(status.bytes < r.bytes) {
-                        Small("可以离开本页。系统中断后，重新检查更新可继续下载。",lines=3)
-                        OutlinedButton(onClick={AppUpdate.pause()}){Text("暂停下载")}
+                        if (!status.connected) {
+                            val waited by produceState(initialValue=0, status.route) {
+                                value=0
+                                while (true) { delay(1000); value++ }
+                            }
+                            val next=if (status.canSwitch) "，10 秒未收到数据会自动切换" else ""
+                            Small("正在等待数据 · " + waited + " 秒" + next,lines=3)
+                        } else Small("可以离开本页。系统中断后，重新检查更新可继续下载。",lines=3)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick={AppUpdate.pause()}){Text("暂停下载")}
+                            if(status.canSwitch)TextButton(onClick={AppUpdate.switchRoute()}) { Text("切换线路") }
+                        }
                     } else Small("正在校验安装包并保存设置…",Tide)
                 }
                 else -> Button(onClick={AppUpdate.download(c)}) {

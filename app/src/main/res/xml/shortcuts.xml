@@ -1,5 +1,5 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
-    <shortcut android:shortcutId="ai" android:icon="@drawable/ic_ai_dial" android:shortcutShortLabel="@string/entry_ai">
+    <shortcut android:shortcutId="ai" android:shortcutShortLabel="@string/entry_ai">
         <intent android:action="site.litzs.pulse.OPEN_AI" android:targetPackage="site.litzs.pulse" android:targetClass="site.litzs.pulse.MainActivity"/>
     </shortcut>
     <shortcut android:shortcutId="devices" android:icon="@drawable/widget_tools" android:shortcutShortLabel="@string/entry_devices">

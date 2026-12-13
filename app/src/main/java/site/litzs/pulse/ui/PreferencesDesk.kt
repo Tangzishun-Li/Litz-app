@@ -19,7 +19,7 @@ internal val Part.mark
     get() =
         when (this) {
             Part.DEVICES -> Mark.DEVICE
-            Part.AI -> Mark.AI
+            Part.AI -> null
             Part.MUSIC -> Mark.MUSIC
             Part.READER -> Mark.READ
             Part.RSS -> Mark.RSS
@@ -29,17 +29,95 @@ internal val Part.mark
         }
 
 @Composable
-internal fun PreferencesDesk(open: (Destination) -> Unit) {
+internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Destination)->Unit) {
+    val active=LocalParts.current
+    val updated by AppUpdate.state.collectAsState()
+    val version=site.litzs.pulse.BuildConfig.VERSION_NAME
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item { Heading("设置","Litz  $version") }
+        item {
+            PanelBox(color=Navy,pad=18,click={open(Destination.CONNECTION)}) {
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Badge(Mark.CLOUD,Navy,Foam,42.dp)
+                    Column(Modifier.weight(1f)) {
+                        Strong("连接设置",19,Ink)
+                        Small(when {
+                            settings.localOnly -> "仅本机使用  ·  连接自己的服务器"
+                            settings.servicesReady -> "手机已绑定  ·  测试连接与电脑通道"
+                            else -> "手机绑定与配置恢复"
+                        },Cloud)
+                    }
+                    Glyph(Mark.NEXT,Foam,18.dp)
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                if(Part.DEVICES in active) {
+                    PanelBox(Modifier.weight(1f),SoftSea,15,{open(Destination.DEVICES)}) {
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Glyph(Mark.DEVICE,Tide,22.dp)
+                            Spacer(Modifier.weight(1f))
+                            Glyph(Mark.NEXT,Tide,15.dp)
+                        }
+                        Spacer(Modifier.height(13.dp))
+                        Strong("设备总览",17)
+                        Small("状态、趋势与负载",Tide)
+                    }
+                }
+                PanelBox(Modifier.weight(1f),SoftPlum,15,{open(Destination.WIDGETS)}) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Glyph(Mark.WIDGET,Plum,22.dp)
+                        Spacer(Modifier.weight(1f))
+                        Glyph(Mark.NEXT,Plum,15.dp)
+                    }
+                    Spacer(Modifier.height(13.dp))
+                    Strong("桌面小组件",17)
+                    Small("添加、编辑与摆放",Plum)
+                }
+            }
+        }
+        item { Section("管理") }
+        item {
+            PanelBox(pad=7) {
+                if(Part.DEVICES in active) {
+                    SettingRow(Mark.SERVER,"设备管理","添加主机、修改名称、分组和排序"){open(Destination.MANAGE)}
+                    HorizontalDivider(color=Line)
+                }
+                SettingRow(Mark.GRID,"模块与底部导航","已启用 "+active.size+" 项  ·  排列常用入口"){open(Destination.MODULES)}
+                HorizontalDivider(color=Line)
+                SettingRow(Mark.CLOCK,"刷新与提醒","小组件更新、采样计划与负载阈值"){open(Destination.SCHEDULE)}
+            }
+        }
+        item { Section("数据与版本") }
+        item { ArchiveEntry() }
+        item {
+            Shortcut(Mark.REFRESH,"应用更新",updated.release?.let { "新版本  "+it.name } ?: "当前版本  "+version,
+                Tide,SoftSea,"查看") { open(Destination.UPDATES) }
+        }
+        item { Section("外观与说明") }
+        item { FontOption() }
+        item { Shortcut(Mark.NOTE,"关于 Litz","开发者、服务与隐私、证书和开源组件",Tide,SoftSea) {open(Destination.ABOUT)} }
+    }
+}
+
+@Composable
+private fun SettingRow(icon:Mark,title:String,sub:String,action:()->Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick=action).padding(11.dp),
+        horizontalArrangement=Arrangement.spacedBy(13.dp),verticalAlignment=Alignment.CenterVertically) {
+        Glyph(icon,Tide,22.dp)
+        Column(Modifier.weight(1f)) { Strong(title,16); Small(sub) }
+        Glyph(Mark.NEXT,Quiet,17.dp)
+    }
+}
+
+@Composable
+internal fun ModulePreferences(open:(Destination)->Unit) {
     val c = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val active = LocalParts.current
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = screenPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item { Heading("设置", "Litz  " + site.litzs.pulse.BuildConfig.VERSION_NAME) }
-        item { Shortcut(Mark.SETTINGS, "连接设置", "手机绑定、监控服务和电脑通道") { open(Destination.CONNECTION) } }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item { Heading("模块与底部导航","点名称进入，开关控制模块是否运行") }
         item { DockSettings() }
         item { Section("功能模块") }
         item {
@@ -52,8 +130,8 @@ internal fun PreferencesDesk(open: (Destination) -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(11.dp),
                     ) {
-                        Badge(p.mark, if (on) Lime else Quiet, if (on) SoftBlue else Paper, 37.dp)
-                        Column(Modifier.weight(1f)) {
+                        p.mark?.let { Badge(it, if (on) Lime else Quiet, if (on) SoftBlue else Paper, 37.dp) }
+                        Column(Modifier.weight(1f).clickable(enabled=on){open(p.landing)}) {
                             Strong(p.title)
                             Small(p.explanation, lines = 3)
                         }
@@ -68,22 +146,23 @@ internal fun PreferencesDesk(open: (Destination) -> Unit) {
             }
         }
         item { Small("关闭后隐藏入口，停止手机上的轮询和对应卡片刷新。保留已有配置与本地书籍。服务器定时抓取和已提交的飞牛任务独立运行。", lines = 5) }
-        if (Part.DEVICES in active) {
-            item { Section("监控") }
-            item { MonitoringOptions() }
-            item { Shortcut(Mark.SERVER, "管理设备", "添加、分组与提醒阈值") { open(Destination.MANAGE) } }
-        }
+    }
+}
+
+@Composable
+internal fun SchedulePreferences() {
+    val active=LocalParts.current
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item { Heading("刷新与提醒","手机上的自动更新与监控通知") }
         if (active.any { it in listOf(Part.AI, Part.RSS, Part.MUSIC, Part.DEVICES, Part.TRAFFIC) })
             item { RefreshSettings() }
-        item {
-            Shortcut(Mark.WIDGET, "管理桌面卡片", "新增卡片或调整已添加的卡片", Plum, SoftPlum) {
-                open(Destination.WIDGETS)
-            }
+        else item { Notice("没有启用需要定时刷新的模块。可以在模块与底部导航中打开。") }
+        if (Part.DEVICES in active) {
+            item { Section("设备监控") }
+            item { MonitoringOptions() }
         }
-        item { ArchiveEntry() }
-        item { Section("外观与应用") }
-        item { FontOption() }
-        item { Shortcut(Mark.NOTE,"关于 Litz 与更新","版本、开发者、证书与开源组件",Tide,SoftSea){open(Destination.ABOUT)} }
+        if (Part.READER in active)
+            item { Small("连载和书源的更新可在书房的「书源」和「订阅」中分别设置。",lines=3) }
     }
 }
 
@@ -94,10 +173,10 @@ internal fun Sleeping(dest: Destination, open: (Destination) -> Unit) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Badge(dest.part?.mark ?: Mark.SETTINGS, size = 65.dp)
+        dest.dockMark?.let { Badge(it, size = 65.dp) }
         Spacer(Modifier.height(18.dp))
         Strong((dest.part?.title ?: dest.title) + "已关闭", 21)
         Spacer(Modifier.height(14.dp))
-        Button(onClick = { open(Destination.SETTINGS) }) { Text("管理功能模块") }
+        Button(onClick = { open(Destination.MODULES) }) { Text("管理功能模块") }
     }
 }

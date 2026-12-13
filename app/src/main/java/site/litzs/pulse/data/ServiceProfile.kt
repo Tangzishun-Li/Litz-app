@@ -31,6 +31,12 @@ internal data class ServiceRoutes(val hub: String, val edge: String) {
 
 /** Installation-local state. The distribution never needs the owner's endpoints. */
 internal object ServiceProfile {
+    val revision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val labels get() = listOf("pc","linux","windows","seoul").mapNotNull { id ->
+        previous("label_" + id).ifBlank {
+            if (id in listOf("linux","windows")) previous(id) else ""
+        }.takeIf { it.isNotBlank() }?.let { id to it }
+    }.toMap()
     private const val NAME = "litz_local_routes_v1"
     @Volatile private var prefs: SharedPreferences? = null
     @Volatile var routes = ServiceRoutes("", "")
@@ -56,10 +62,38 @@ internal object ServiceProfile {
             .getOrElse { ServiceRoutes("", "") }
     }
 
+    @Synchronized fun recover(profile: RecoveredProfile) {
+        val service = profile.routes
+        require(service == ServiceRoutes.from(service.hub, service.edge))
+        if (routes.ready) {
+            check(routes == service)
+            return
+        }
+        val local = checkNotNull(prefs)
+        check(previous("hub").let { it.isBlank() || it == service.hub })
+        val editor = local.edit().putString("hub", service.hub).putString("edge", service.edge)
+            .putBoolean("seeded", true)
+        profile.defaults.forEach { (key, value) -> if (!local.contains(key)) editor.putString(key, value) }
+        profile.labels.forEach { (key, value) -> editor.putString("label_" + key, value) }
+        check(editor.commit())
+        routes = service
+        revision.value++
+    }
+
+    @Synchronized fun updateLabels(labels: Map<String,String>) {
+        val changes = labels.filter { (k,v) -> v != previous("label_" + k) }
+        if (changes.isEmpty()) return
+        val editor = checkNotNull(prefs).edit()
+        changes.forEach { (k,v) -> editor.putString("label_" + k, v) }
+        editor.apply()
+        revision.value++
+    }
+
     @Synchronized fun install(value: ServiceRoutes) {
         require(value == ServiceRoutes.from(value.hub, value.edge))
         val local = checkNotNull(prefs)
         check(local.edit().putString("hub", value.hub).putString("edge", value.edge).commit())
         routes = value
+        revision.value++
     }
 }

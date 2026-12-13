@@ -14,7 +14,9 @@ internal data class Chapter(
     val depth: Int = 0,
 )
 
-internal data class Found(val dest: Pointer, val content: String)
+internal data class Found(val dest: Pointer, val content: String, val excerpt: String = "",
+    val anchor: io.legado.app.feature.reader.core.selection.ReaderSearchRequest? = null,
+    val expression: Boolean = false)
 
 internal enum class ReaderSheet {
     CONTENTS,
@@ -134,6 +136,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     var searchStatus by mutableStateOf("")
     var searchHere by mutableStateOf(false)
     var matchCase by mutableStateOf(false)
+    var regexSearch by mutableStateOf(false)
     var viewingPicture by mutableStateOf(false)
     var pendingSection by mutableIntStateOf(-1)
     private var token = 0
@@ -359,6 +362,21 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         if (!book.fixed && !native) port.send("stop")
     }
 
+    fun openResult(row: Found) {
+        stopSearch()
+        if (!native || row.anchor == null) { jump(row.dest, hit=true); return }
+        val captured=book
+        val stamp=token
+        searchJob=scope.launch {
+            val result=try {
+                withContext(Dispatchers.IO) { locateResult(ChapterText.read(context,captured,row.dest.section),row) }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            if (book.id==captured.id && token==stamp && page==ReaderSheet.LOOKUP) {
+                if (result!=null) jump(result,hit=true) else searchStatus="正文有变化，请重新查找"
+            }
+        }
+    }
+
     fun search() {
         val needle = query.trim().take(120)
         if (needle.isEmpty()) return
@@ -371,9 +389,10 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             val range=if(searchHere)position.section..position.section else book.pages.indices
             searchJob=scope.launch {
                 try{
-                    findText(context,book,range,needle,matchCase) { hits -> results.addAll(hits) }
+                    findText(context,book,range,needle,matchCase,regexSearch) { hits -> results.addAll(hits) }
                     searchStatus=if(results.size>=1000)"已显示前 1000 处" else "找到 ${results.size} 处"
                 } catch(e:CancellationException){throw e}
+                catch(_:com.google.re2j.PatternSyntaxException){searchStatus="请检查正则表达式，使用 RE2 语法"}
                 catch(_:Exception){searchStatus="无法读取本地章节"}
                 finally {if(stamp==token)matching=false}
             }

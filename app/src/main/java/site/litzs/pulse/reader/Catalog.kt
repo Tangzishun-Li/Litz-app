@@ -4,9 +4,7 @@ import android.content.Context
 import android.net.Uri
 import java.io.File
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import org.json.*
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -281,34 +279,34 @@ internal object Catalog {
         term: String,
         onResult: (ReadingSource, Listing?, Exception?) -> Unit,
     ) = coroutineScope {
-        val use =
-            sites
-                .distinctBy { it.id }
-                .filter {
-                    it.enabled &&
-                        it.problem.isBlank() &&
-                        (it.mode != "legado" || it.search.isNotEmpty())
-                }
+        val use = withContext(Dispatchers.Default) {
+            sites.distinctBy { it.id }.filter {
+                it.enabled && it.problem.isBlank() &&
+                    (it.mode != "legado" || it.search.isNotEmpty())
+            }
+        }
         require(term.isNotBlank() && use.isNotEmpty()) { "请填写关键词并选择可搜索的书源" }
-        val permits = Semaphore(3)
+        // A full subscription can contain thousands of sources. Keep only three live jobs,
+        // including queued work, and serialize result delivery on the caller's dispatcher.
+        val next = java.util.concurrent.atomic.AtomicInteger(0)
         val deliver = kotlinx.coroutines.sync.Mutex()
-        use.map { site ->
-                launch {
-                    val outcome =
-                        permits.withPermit {
-                            try {
-                                find(c, site, term) to null
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                null to e
-                            }
-                        }
+        repeat(minOf(3,use.size)) {
+            launch {
+                while (isActive) {
+                    val site = use.getOrNull(next.getAndIncrement()) ?: break
+                    val outcome = try {
+                        find(c,site,term) to null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null to e
+                    }
                     ensureActive()
-                    deliver.withLock { onResult(site, outcome.first, outcome.second) }
+                    deliver.withLock { onResult(site,outcome.first,outcome.second) }
                 }
             }
-            .joinAll()
+        }
+        Unit
     }
 
     suspend fun download(c: Context, site: ReadingSource, hit: ShelfHit): String =

@@ -251,7 +251,7 @@ internal class QuotaService(private val ctx: Context) {
     suspend fun codex() =
         withContext(Dispatchers.IO) {
             if (!Part.AI.enabled(ctx)) return@withContext
-            val pairing = repo.current().pairing
+            val pairing = repo.networkPairing()
             val raw = Seoul.read(pairing, "/codex")
             if (Part.AI.enabled(ctx) && repo.current().pairing == pairing)
                 repo.saveProviderReading(
@@ -319,7 +319,7 @@ internal class QuotaService(private val ctx: Context) {
 
     private suspend fun fetch(p: AiProvider, key: String): Subscription {
         require(p.requiresKey)
-        val profile = repo.current().pairing
+        val profile = repo.networkPairing()
         val body = Seoul.read(profile, "/quota/" + p.id, key)
         check(repo.current().pairing == profile) { "配对已更改，请重新查询" }
         return providerReading(p, JSONObject(body), System.currentTimeMillis() / 1000)

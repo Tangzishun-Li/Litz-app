@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.*
 import java.time.*
 import kotlin.math.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.conflate
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
@@ -87,10 +88,7 @@ internal fun ColumnScope.SearchLibraries(
     }
     if (state.choosing) {
         val filter = state.filter.trim()
-        val shown =
-            available.filter {
-                (it.name + " " + it.group + " " + it.host + " " + it.kind).contains(filter, true)
-            }
+        val shown = matchingSources(available,filter)
         OutlinedTextField(
             state.terms,
             { state.terms = it.take(120) },
@@ -160,19 +158,30 @@ internal fun ColumnScope.SearchLibraries(
     val all = state.results.toList()
     val active = state.running != null
     val selected = state.selectedSite
-    val found =
-        remember(all, state.sent, selected) {
-            all.filter { selected.isBlank() || it.site.id == selected }
-                .flatMap { row -> row.listing?.items.orEmpty().map { row to it } }
-                .sortedBy { (_, e) ->
-                    when {
-                        e.title.equals(state.sent, true) -> 0
-                        e.title.startsWith(state.sent, true) -> 1
-                        e.title.contains(state.sent, true) -> 2
-                        else -> 3
+    val term=state.sent
+    // Stable four-way ranking in a single pass. Conflate updates from concurrent searches so
+    // slow devices can draw intermediate results without queuing every partial sort.
+    val found by produceState<List<Pair<Matches,ShelfHit>>>(emptyList(),term,selected) {
+        value=emptyList()
+        snapshotFlow { state.results.toList() }.conflate().collect { ready ->
+            value=withContext(Dispatchers.Default) {
+                val ranks=List(4) { ArrayList<Pair<Matches,ShelfHit>>() }
+                for (row in ready) {
+                    if (selected.isNotEmpty() && row.site.id!=selected) continue
+                    for (item in row.listing?.items.orEmpty()) {
+                        val rank=when {
+                            item.title.equals(term,true) -> 0
+                            item.title.startsWith(term,true) -> 1
+                            item.title.contains(term,true) -> 2
+                            else -> 3
+                        }
+                        ranks[rank].add(row to item)
                     }
                 }
+                ranks.flatten()
+            }
         }
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Strong(state.sent, 19, lines = 1)

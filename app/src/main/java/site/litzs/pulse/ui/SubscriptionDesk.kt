@@ -37,7 +37,7 @@ internal fun SubscriptionDesk(
     var status by rememberSaveable { mutableStateOf("") }
 
     var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
-    LaunchedEffect(settings.loaded, settings.pairing, active) {
+    LaunchedEffect(settings.loaded, settings.pairing, settings.servicesReady, active) {
         if (!active) return@LaunchedEffect
         val minutes = site.litzs.pulse.widget.RefreshPlan.QUOTA.minutes(context)
         if (
@@ -74,12 +74,6 @@ internal fun SubscriptionDesk(
     ) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.foundation.Image(
-                    androidx.compose.ui.res.painterResource(site.litzs.pulse.R.drawable.ic_ai_dial),
-                    null,
-                    Modifier.size(32.dp),
-                )
-                Spacer(Modifier.width(8.dp))
                 Text(
                     "AI 订阅",
                     Modifier.weight(1f),

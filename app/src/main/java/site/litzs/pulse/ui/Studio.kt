@@ -50,7 +50,6 @@ internal enum class Mark {
     MUSIC,
     LIBRARY,
     READ,
-    AI,
     WIDGET,
     SETTINGS,
     RSS,
@@ -190,12 +189,6 @@ internal fun Glyph(
                         20,
                     )
                     ln(12, 6, 12, 20)
-                }
-                Mark.AI -> {
-                    for (i in 0..5) rotate(i * 60f, Offset(12f, 12f)) {
-                        path(9, 4, 12, 2, 16, 5, 16, 10)
-                    }
-                    cir(12, 12, 3.3)
                 }
                 Mark.WIDGET -> {
                     rect(3, 3, 8, 18, 2.5f)
