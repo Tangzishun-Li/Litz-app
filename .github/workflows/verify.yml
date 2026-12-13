@@ -71,6 +71,10 @@ jobs:
             !~/.gradle/caches/modules-2/*.lock
             !~/.gradle/caches/modules-2/gc.properties
           key: litz-gradle-v1-linux-x64-jdk21-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml', '**/*.gradle.kts', 'gradle.properties') }}
+          # Version bumps edit build.gradle.kts. Let Gradle resolve the delta
+          # from a previous trusted main run instead of a completely cold build.
+          restore-keys: |
+            litz-gradle-v1-linux-x64-jdk21-
       - name: Build the test pair and the unsigned public app
         run: |
           bash .github/scripts/compile.sh
