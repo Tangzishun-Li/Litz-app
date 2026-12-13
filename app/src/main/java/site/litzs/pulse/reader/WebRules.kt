@@ -10,7 +10,8 @@ import org.json.*
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
-/** Declarative subset of Legado rules. Unknown scripting is rejected instead of being evaluated. */
+/** Legado selectors remain native. Only explicit script blocks in an approved source
+ * are passed to an isolated, bounded interpreter. Never evaluate page text as code. */
 internal object WebRules {
     private fun check(rule: String) {
         require(
@@ -87,7 +88,44 @@ internal object WebRules {
         return found
     }
 
-    private fun nodes(root: Any, rule: String): List<Any> {
+    private val marker = Regex("(?i)@js:|<js>")
+    private val expression = Regex("\\{\\{([^{}]+)\\}\\}")
+    private data class Code(val prefix:String, val body:String, val suffix:String)
+    private fun script(rule:String):Code? {
+        val match=marker.find(rule) ?: return null
+        val prefix=rule.take(match.range.first).trim()
+        val text=rule.drop(match.range.last+1)
+        if (match.value.startsWith("@")) return Code(prefix,text,"")
+        val end=text.indexOf("</js>",ignoreCase=true)
+        require(end>=0) { "脚本缺少结束标签" }
+        return Code(prefix,text.take(end),text.drop(end+5).trim())
+    }
+
+    private fun fragment(root:Any):String = (root as? Element)?.outerHtml() ?: root.toString()
+    private fun engine(js:RuleScript?) = requireNotNull(js) { "请在书源管理中授权隔离脚本" }
+    private fun sequenceOfValues(value:Any?):List<Any> = when(value) {
+        null,JSONObject.NULL -> emptyList()
+        is JSONArray -> {
+            require(value.length() <= 30_000) { "脚本结果过多" }
+            List(value.length()) { value.get(it) }.filter { it != JSONObject.NULL }
+        }
+        else -> listOf(value)
+    }
+
+    private fun nodes(root: Any, rule: String, js:RuleScript?=null): List<Any> {
+        script(rule)?.let { block ->
+            val input = if (block.prefix.isEmpty()) fragment(root)
+                else JSONArray(nodes(root,block.prefix).map(::fragment)).toString()
+            val out=engine(js).run(block.body,input)
+            val list = if(out is String && out.trimStart().startsWith("[")) JSONArray(out) else out
+            val converted = sequenceOfValues(list).map { row ->
+                if (row is String && row.trimStart().startsWith("<")) Jsoup.parseBodyFragment(row)
+                else row
+            }
+            if (block.suffix.isBlank()) return converted
+            require(marker.find(block.suffix)==null) { "列表只支持一个脚本步骤" }
+            return converted.flatMap { nodes(it,block.suffix) }
+        }
         check(rule)
         for (alt in rule.parts("||")) {
             val results=alt.parts("&&").flatMap { block ->
@@ -129,8 +167,31 @@ internal object WebRules {
         return text
     }
 
-    private fun values(root: Any, rule: String, html: Boolean = false): List<String> {
+    private fun values(root: Any, rule: String, html: Boolean = false, js:RuleScript?=null): List<String> {
         if (rule.isBlank()) return emptyList()
+        script(rule)?.let { block ->
+            val input = if (block.prefix.isEmpty()) fragment(root)
+                else values(root,block.prefix,html).joinToString("\n")
+            var output=sequenceOfValues(engine(js).run(block.body,input)).map { it.toString() }
+            var suffix=block.suffix
+            var limit=4
+            while (suffix.isNotBlank()) {
+                require(--limit>=0) { "脚本步骤过多" }
+                if (suffix.startsWith("##")) {
+                    output=output.map { replaced(it,suffix) }
+                    break
+                }
+                val rest=script(suffix)
+                if (rest!=null && rest.prefix.isEmpty()) {
+                    output=sequenceOfValues(engine(js).run(rest.body,output.joinToString("\n"))).map { it.toString() }
+                    suffix=rest.suffix
+                } else {
+                    require(rest==null) { "请拆分脚本后的选择器" }
+                    return output.flatMap { text -> values(parse(DocumentPage("",text)), suffix, html) }
+                }
+            }
+            return output.map { it.trim() }.filter { it.isNotBlank() }
+        }
         check(rule)
         for (alt in rule.parts("||")) {
             val output = interleave(alt.parts("%%").map { group ->
@@ -212,17 +273,18 @@ internal object WebRules {
         page: DocumentPage,
         site: ReadingSource,
         explore: Boolean = false,
+        js: RuleScript? = null,
     ): List<ShelfHit> {
         val rules =
             if (explore && site.raw.obj("ruleExplore").length() > 0) site.raw.obj("ruleExplore")
             else site.ruleSearch
         val r = rules.field("bookList")
         require(r.isNotBlank()) { "找不到列表规则" }
-        val list = nodes(parse(page), r.removePrefix("-"))
+        val list = nodes(parse(page), r.removePrefix("-"),js)
         return (if (r.startsWith('-')) list.reversed() else list)
             .take(350)
             .mapNotNull { row ->
-                fun read(key: String) = values(row, rules.field(key)).firstOrNull().orEmpty()
+                fun read(key: String) = values(row, rules.field(key),js=js).firstOrNull().orEmpty()
                 val title = read("name")
                 val ref =
                     absolute(
@@ -281,8 +343,25 @@ internal object WebRules {
         page: Int,
         choice: String,
     ): Listing {
-        val template = choice.ifEmpty { site.search }
-        require(template.isNotEmpty()) { "请先选择发现分类，或添加搜索入口" }
+        val source = choice.ifEmpty { site.search }
+        require(source.isNotEmpty()) { "请先选择发现分类，或添加搜索入口" }
+        // A next-page URL may come from a website. Only the original, saved template
+        // or a saved discovery entry can contain executable instructions.
+        val template = RuleScript.use(c,site,site.url,key,page) { js ->
+            if (js==null) source else {
+                require(choice.isBlank() || explore(site).any { it.second==choice } ||
+                    (!marker.containsMatchIn(choice) && "{{" !in choice)) { "页面地址不能包含脚本" }
+                val code=script(source)
+                if (code!=null) {
+                    val input=expand(code.prefix,key,page,"UTF-8",site.url)
+                    js.run(code.body,input)?.toString().orEmpty()+code.suffix
+                } else expression.replace(source) { token ->
+                    val body=token.groupValues[1].trim()
+                    if (body in setOf("key","page","baseUrl")) "{{"+body+"}}"
+                    else js.run(body,"")?.toString().orEmpty()
+                }
+            }
+        }
         check(template)
         val split =
             Regex(
@@ -309,35 +388,40 @@ internal object WebRules {
                 absolute(site.url, link),
                 data,
             )
-        val found = searchResults(result, site, choice.isNotEmpty())
+        val found = RuleScript.use(c,site,result.url,key,page) { js ->
+            searchResults(result, site, choice.isNotEmpty(),js)
+        }
         return Listing(
             found,
-            next = if (found.isNotEmpty() && (template.contains("{{page}}") ||
+            next = if (found.isNotEmpty() && (source.contains("{{page}}") || (site.needsScript && source.contains("page")) ||
                 pagePattern.findAll(template).any { it.groupValues[1].count { ch -> ch==',' } >= page })) "page" else "",
             caption = site.name,
         )
     }
 
-    fun toc(page: DocumentPage, site: ReadingSource): Pair<List<WebChapter>, String> {
+    fun toc(page: DocumentPage, site: ReadingSource, js:RuleScript?=null): Pair<List<WebChapter>, String> {
         val root = parse(page)
         val rule = site.ruleToc
-        val list = nodes(root, rule.field("chapterList").removePrefix("-"))
+        val list = nodes(root, rule.field("chapterList").removePrefix("-"),js)
         val chapters =
             list.mapNotNull { row ->
                 val title =
-                    values(row, rule.field("chapterName")).firstOrNull() ?: return@mapNotNull null
+                    values(row, rule.field("chapterName"),js=js).firstOrNull() ?: return@mapNotNull null
                 val path =
-                    values(row, rule.field("chapterUrl")).firstOrNull() ?: return@mapNotNull null
+                    values(row, rule.field("chapterUrl"),js=js).firstOrNull() ?: return@mapNotNull null
                 val url = absolute(page.url, path)
                 if (url.isBlank()) null else WebChapter(title.take(160), url)
             }
         return chapters to
-            absolute(page.url, values(root, rule.field("nextTocUrl")).firstOrNull().orEmpty())
+            absolute(page.url, values(root, rule.field("nextTocUrl"),js=js).firstOrNull().orEmpty())
     }
 
     suspend fun chapters(c: Context, site: ReadingSource, book: String): List<WebChapter> = withContext(Dispatchers.IO) {
+        if (site.needsScript) RuleAccess.requireScript(c,site)
         val info = BookNet.document(c, site, book)
-        val from = values(parse(info), site.ruleInfo.field("tocUrl")).firstOrNull()
+        val from = RuleScript.use(c,site,info.url) { js ->
+            values(parse(info), site.ruleInfo.field("tocUrl"),js=js).firstOrNull()
+        }
         var page =
             if (from.isNullOrBlank() || absolute(info.url, from) == info.url) info
             else BookNet.document(c, site, absolute(info.url, from))
@@ -345,7 +429,7 @@ internal object WebRules {
         val output = mutableListOf<WebChapter>()
         while (visited.add(page.url)) {
             require(visited.size <= 100 && output.size < 30000) { "目录过长，请缩小书源返回范围" }
-            val (items, next) = toc(page, site)
+            val (items, next) = RuleScript.use(c,site,page.url) { js -> toc(page, site, js) }
             output.addAll(items)
             if (next.isEmpty() || next in visited) break
             delay(420)
@@ -357,10 +441,10 @@ internal object WebRules {
             .let { if (site.ruleToc.field("chapterList").startsWith("-")) it.reversed() else it }
     }
 
-    fun segment(page: DocumentPage, site: ReadingSource): Segment {
+    fun segment(page: DocumentPage, site: ReadingSource, js:RuleScript?=null): Segment {
         val root = parse(page)
         val rule = site.ruleContent
-        val raw = values(root, rule.field("content"), true)
+        val raw = values(root, rule.field("content"), true,js)
         var text = raw.joinToString("\n")
         if (text.contains(Regex("<(?:p|div|br|span|body)\\b", RegexOption.IGNORE_CASE))) {
             val doc = Jsoup.parse(text)
@@ -392,7 +476,7 @@ internal object WebRules {
         return Segment(
             text,
             images,
-            absolute(page.url, values(root, rule.field("nextContentUrl")).firstOrNull().orEmpty()),
+            absolute(page.url, values(root, rule.field("nextContentUrl"),js=js).firstOrNull().orEmpty()),
         )
     }
 
@@ -408,7 +492,9 @@ internal object WebRules {
         var next = chapter.url
         while (next.isNotBlank() && visited.add(next)) {
             require(visited.size <= 60 && text.length <= 2000000 && images.size < 4000) { "单章分页过多" }
-            val part = segment(BookNet.document(c, site, next), site)
+            if (site.needsScript) RuleAccess.requireScript(c,site)
+            val document = BookNet.document(c, site, next)
+            val part = RuleScript.use(c,site,document.url) { js -> segment(document,site,js) }
             if (site.comic) images += part.images else text.appendLine(part.body)
             next = part.next
             if (next in stop || next.isBlank()) break

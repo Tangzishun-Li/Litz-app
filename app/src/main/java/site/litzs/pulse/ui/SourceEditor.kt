@@ -138,7 +138,7 @@ internal fun ColumnScope.SourceEditor(
             j.put("bookSourceType", if (comic) 2 else 0)
         }
         val site = ReadingSource(j)
-        if (site.problem.isNotBlank() && existing == null) reason = site.problem else save(site)
+        if (site.structuralProblem.isNotBlank() && existing == null) reason = site.structuralProblem else save(site)
     }
     Column(
         Modifier.weight(1f)
@@ -147,8 +147,8 @@ internal fun ColumnScope.SourceEditor(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (mode == 1) {
-            Small("支持阅读书源对象、数组和 HTTPS 订阅地址。导入前可勾选来源。不会执行书源提供的脚本。", lines = 4)
-            field("json", if (existing == null) "粘贴书源 JSON 或 HTTPS 地址" else "书源 JSON", lines = 7)
+            Small("支持阅读书源对象、数组和订阅地址。导入后可逐个授权隔离脚本。", lines = 4)
+            field("json", if (existing == null) "粘贴书源 JSON 或订阅地址" else "书源 JSON", lines = 7)
         } else {
             field("name", "书源名称")
             field(

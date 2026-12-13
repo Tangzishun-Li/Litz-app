@@ -96,6 +96,76 @@ class RuleSubscriptionTest {
         RuleScheduler.schedule(c)
     }
 
+    @Test fun scriptConsentIsPerRevisionAndAnIsolateCanTimeOut():Unit = runBlocking {
+        val site=ReadingSource(fixtureBook("https://script.example/","脚本书屋")
+            .put("searchUrl","@js:'/find?q='+encodeURIComponent(key)")
+            .put("ruleContent",JSONObject().put("content","article p@text@js:result.replace('海','山')")))
+        assertTrue(site.needsScript)
+        assertFalse(SourceIndex(listOf(site),c).canRun(site))
+        val page=DocumentPage(site.url,"<article><p>海上明月</p></article>")
+        suspend fun parse(s:ReadingSource)=RuleScript.use(c,s,page.url) { js -> WebRules.segment(page,s,js).body }
+        assertTrue(runCatching { parse(site) }.isFailure)
+        try {
+            RuleAccess.save(c,site,true,emptySet())
+            assertTrue(SourceIndex(listOf(site),c).canRun(site))
+            assertEquals("山上明月",parse(site))
+            val renamed=site.modified { put("bookSourceGroup","书单") }
+            assertTrue(RuleAccess.granted(c,renamed))
+            val changed=site.modified { put("ruleContent",JSONObject().put("content","@js:'其他'")) }
+            assertFalse(RuleAccess.granted(c,changed))
+            assertTrue(runCatching { parse(changed) }.isFailure)
+            assertEquals("undefined/undefined/undefined/undefined", RuleScript.use(c,site,page.url) { js ->
+                js!!.run("[typeof fetch,typeof document,typeof java.ajax,typeof Android].join('/')","")
+            })
+            val time=android.os.SystemClock.elapsedRealtime()
+            val timeout=runCatching {
+                RuleScript.use(c,site,page.url) { it!!.run("while(true){}","") }
+            }.exceptionOrNull()
+            assertTrue(timeout?.message.orEmpty().contains("超时"))
+            assertTrue(android.os.SystemClock.elapsedRealtime()-time < 10_000)
+            assertEquals("山上明月",parse(site))
+        } finally { RuleAccess.revoke(c,site.id) }
+        assertFalse(RuleAccess.granted(c,site))
+    }
+
+    @Test fun approvedRulesDriveSearchTocAndTextWithoutJavaBridge():Unit = runBlocking {
+        ShelfFixture().use { local ->
+            val site=ReadingSource(fixtureBook(local.origin+"/","试验")
+                .put("searchUrl","@js:'/find?q='+encodeURIComponent(key)+'&page='+page")
+                .put("ruleSearch",JSONObject().put("bookList",".book")
+                    .put("name","a@text<js>result + '·集'</js>").put("bookUrl","a@href"))
+                .put("ruleToc",JSONObject().put("chapterList","@css:#toc a")
+                    .put("chapterName","text@js:result.trim()").put("chapterUrl","href"))
+                .put("ruleContent",JSONObject().put("content","article p@text@js:result.replace('初夏','仲夏')")))
+            try {
+                RuleAccess.save(c,site,true,emptySet())
+                val hit=WebRules.search(c,site,"山风",1,"").items.single()
+                assertEquals("远山来信·集",hit.title)
+                val toc=WebRules.chapters(c,site,hit.url)
+                assertEquals("第一章 初夏",toc.first().name)
+                assertEquals("仲夏的风从山谷穿过。",WebRules.read(c,site,toc.first(),emptySet()).body)
+            } finally { RuleAccess.revoke(c,site.id) }
+        }
+    }
+
+    @Test fun additionalCleartextPermissionMatchesOneOriginAndRuleRevision() {
+        val site=ReadingSource(fixtureBook("https://pages.example/","云中"))
+        val extra="http://stories.example:8080"
+        assertTrue(runCatching { RuleAccess.check(c,site,extra+"/one") }.exceptionOrNull() is ExtraOrigin)
+        try {
+            RuleAccess.save(c,site,false,setOf(extra))
+            assertTrue(RuleAccess.check(c,site,extra+"/two"))
+            assertFalse(CatalogAccess.allowed(site,extra+"/two"))
+            assertTrue(runCatching { RuleAccess.check(c,site,"http://stories.example/two") }.isFailure)
+            assertTrue(runCatching { RuleAccess.check(c,site,"file:///bad") }.isFailure)
+            assertTrue(runCatching { RuleAccess.check(c,site,"http://other.example/") }.isFailure)
+            assertTrue(runCatching { RuleAccess.publicDns.lookup("127.0.0.1") }.isFailure)
+            assertNull(RuleAccess.address("http://nickname@stories.example"))
+            val changed=site.modified { put("searchUrl","/other") }
+            assertTrue(RuleAccess.extras(c,changed).isEmpty())
+        } finally { RuleAccess.revoke(c,site.id) }
+    }
+
     @Test fun arbitraryJsonCountsWithoutTestingHosts():Unit = runBlocking {
         val raw = JSONArray()
             .put(fixtureBook("https://alpha.example/","甲",1))

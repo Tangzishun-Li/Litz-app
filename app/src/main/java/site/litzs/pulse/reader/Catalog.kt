@@ -281,7 +281,7 @@ internal object Catalog {
     ) = coroutineScope {
         val use = withContext(Dispatchers.Default) {
             sites.distinctBy { it.id }.filter {
-                it.enabled && it.problem.isBlank() &&
+                it.enabled && RuleAccess.ready(c,it) &&
                     (it.mode != "legado" || it.search.isNotEmpty())
             }
         }

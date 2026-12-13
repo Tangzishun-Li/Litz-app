@@ -40,6 +40,7 @@ internal fun ColumnScope.SourceManagement(
     pick: ()->Unit,
     export: (Set<String>?)->Unit,
     account: (ReadingSource)->Unit,
+    permission: (ReadingSource)->Unit,
     test: (ReadingSource)->Unit,
     change: (SourceChanges, Set<String>)->Unit,
 ) {
@@ -116,7 +117,7 @@ internal fun ColumnScope.SourceManagement(
             Section(scope,if (order==SiteOrder.SAVED) "筛选与排序" else order.title){options=true}
         }
         if (index.sites.isEmpty()) item {
-            Notice("从订阅、文件或网址导入阅读书源，也可接入自己的 OPDS 书库。私人书库可在保存后设置账号。书源中的脚本不会在本机执行。")
+            Notice("从订阅、文件或网址导入阅读书源，也可接入自己的 OPDS 书库。私人书库可在保存后设置账号。导入不会自动授权脚本。")
         } else if (visible.isEmpty()) item {
             Notice("没有符合条件的书源")
             TextButton({group=null;kind=SiteFilter.ALL;onQuery("")}) { Text("清除筛选") }
@@ -143,14 +144,28 @@ internal fun ColumnScope.SourceManagement(
                             DropdownMenu(menu,{menu=false}) {
                                 if (site.mode=="opds") DropdownMenuItem(text={Text("账号")},onClick={menu=false;account(site)})
                                 DropdownMenuItem(text={Text(if (site.mode=="opds") "浏览" else "测试")},
-                                    enabled=site.enabled && site.problem.isEmpty(),onClick={menu=false;test(site)})
+                                    enabled=site.enabled && index.canRun(site),onClick={menu=false;test(site)})
+                                DropdownMenuItem(text={Text("访问权限")},onClick={menu=false;permission(site)})
                                 DropdownMenuItem(text={Text("编辑")},onClick={menu=false;edit(site)})
                                 DropdownMenuItem(text={Text("移除",color=Copper)},onClick={menu=false;removal=setOf(site.id)})
                             }
                         }
                     }
                 }
-                if (site.problem.isNotBlank()) Small(site.problem,Copper,lines=1)
+                if (site.structuralProblem.isNotBlank()) Small(site.structuralProblem,Copper,lines=1)
+                else if (!multi && site.needsScript) {
+                    val allowed=index.canRun(site)
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(if (allowed) SoftSea else SoftOrange)
+                        .clickable(enabled=active) { permission(site) }
+                        .padding(horizontal=10.dp,vertical=7.dp),
+                        verticalAlignment=Alignment.CenterVertically) {
+                        Small(if (allowed) "已允许隔离脚本" else "此书源含脚本",
+                            if (allowed) Tide else Copper,Modifier.weight(1f))
+                        Strong(if (allowed) "管理权限" else "授权脚本",14,Tide)
+                        Glyph(Mark.NEXT,Tide,16.dp)
+                    }
+                }
             }
         }
     }

@@ -13,8 +13,10 @@ internal enum class SiteOrder(val title: String) {
     SAVED("保存顺序"), NAME("按名称"), LAST("最近更新")
 }
 
-internal class SourceIndex(val sites: List<ReadingSource> = emptyList()) {
-    val enabled = sites.filter { it.enabled && it.problem.isEmpty() }
+internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Context? = null) {
+    private val runnable = sites.filter { RuleAccess.ready(c,it) }.mapTo(hashSetOf()) { it.id }
+    val enabled = sites.filter { it.enabled && it.id in runnable }
+    fun canRun(site: ReadingSource) = site.id in runnable
     val libraries = (enabled + Catalog.guten).distinctBy { it.id }
     val groups = sites.flatMap { it.groups }.distinct()
     val ungrouped = sites.any { it.groups.isEmpty() }
@@ -26,9 +28,9 @@ internal class SourceIndex(val sites: List<ReadingSource> = emptyList()) {
                 (group == null || (if (group.isEmpty()) site.groups.isEmpty() else group in site.groups)) &&
                     site.matchesQuery(query) && when(kind) {
                         SiteFilter.ALL -> true
-                        SiteFilter.AVAILABLE -> site.enabled && site.problem.isEmpty()
+                        SiteFilter.AVAILABLE -> site.enabled && canRun(site)
                         SiteFilter.OFF -> !site.enabled
-                        SiteFilter.ISSUE -> site.problem.isNotEmpty()
+                        SiteFilter.ISSUE -> !canRun(site)
                         SiteFilter.COMIC -> site.comic
                         SiteFilter.OPDS -> site.mode == "opds"
                     }
@@ -82,6 +84,6 @@ internal data class SourceChanges(
             }
             Sources.change(c,next,if (remove) selection else emptySet())
         }
-        SourceIndex(list)
+        SourceIndex(list,c)
     }
 }

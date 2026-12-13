@@ -107,6 +107,8 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     var message by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
     var account by remember { mutableStateOf<ReadingSource?>(null) }
+    var permission by remember { mutableStateOf<Pair<ReadingSource,String>?>(null) }
+    var retry by remember { mutableStateOf<Pair<String, suspend () -> Unit>?>(null) }
 
     var editorKey by remember { mutableIntStateOf(0) }
     var originManage by remember { mutableStateOf(startManage) }
@@ -118,7 +120,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     LaunchedEffect(c,showSubscriptions,rulesRevision) {
         if (!showSubscriptions) {
             try {
-                index=withContext(Dispatchers.IO) { SourceIndex(Sources.list(c)) }
+                index=withContext(Dispatchers.IO) { SourceIndex(Sources.list(c),c) }
                 loaded=true
             } catch (e:CancellationException) { throw e }
             catch (_:Exception) { message="无法读取本机书源，已保留文件。请检查存储后重试。" }
@@ -138,6 +140,9 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     task()
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: ExtraOrigin) {
+                    permission = e.site to e.origin
+                    retry = title to task
                 } catch (e: Exception) {
                     message = sourceError(e)
                 } finally {
@@ -200,7 +205,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     }
     fun add(incoming: List<ReadingSource>) {
         go("保存书源") {
-            index = withContext(Dispatchers.IO) { SourceIndex(Sources.change(c, incoming)) }
+            index = withContext(Dispatchers.IO) { SourceIndex(Sources.change(c, incoming),c) }
             selected = index.enabled.firstOrNull()
             page = PageKind.SOURCES
             message = "已保存 " + incoming.size + " 个书源"
@@ -380,6 +385,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     export.launch(if(ids==null) "书源.json" else "所选书源.json")
                 },
                 account={account=it},
+                permission={ permission=it to ""; retry=null },
                 test={site ->
                     originManage=true
                     load(site, if (site.mode=="legado") "春" else "")
@@ -574,5 +580,17 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
         }
     }
     account?.let { site -> CatalogLogin(site) { account = null } }
+    permission?.let { (site, origin) ->
+        RulePermissionDialog(site,origin,close={permission=null; retry=null}) { approved ->
+            permission=null
+            val repeat = retry
+            retry=null
+            go("更新访问权限") {
+                index = withContext(Dispatchers.IO) { SourceIndex(Sources.list(c),c) }
+                if (approved && repeat!=null) repeat.second()
+                else message = "已保存这条书源的权限"
+            }
+        }
+    }
 
 }
