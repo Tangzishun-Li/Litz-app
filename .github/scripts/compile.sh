@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Hosted CI only. A flaky repository should not hide a real test failure.
+set -euo pipefail
+[[ "$GITHUB_ACTIONS" == true && "$RUNNER_OS" == Linux ]]
+export JAVA_HOME="$JAVA_HOME_21_X64"
+export PATH="$JAVA_HOME/bin:$PATH"
+for attempt in 1 2 3; do
+    log="$RUNNER_TEMP/compile-$attempt.txt"
+    if ./gradlew --no-daemon --max-workers=2 -PlitzHostedFixture=1 \
+        :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest \
+        :app:assembleRelease :app:lintRelease 2>&1 | tee "$log"; then
+        exit 0
+    fi
+    # Retry fetching dependencies only. In particular do not retry a flaky
+    # unit test, a compilation error or a lint finding into a green build.
+    if ((attempt == 3)) ||
+        grep -Eq 'There were failing tests|^e: |[Cc]ompilation error|Lint found errors|:app:testDebugUnitTest FAILED' "$log" ||
+        ! grep -Eiq 'could not resolve plugin artifact|Could not (GET|HEAD) .https://|Could not download .* from https://|Could not get resource .https://|UnknownHostException|Connection timed out.*gradle|Received status code (429|5[[:digit:]]{2}) from server' "$log"; then
+        exit 1
+    fi
+    echo "::warning::Gradle dependency download failed on attempt $attempt. Retrying."
+    echo "- 第 $attempt 次下载构建依赖失败，自动重试。" >> "$GITHUB_STEP_SUMMARY"
+    sleep $((attempt * 12))
+done
+exit 1
