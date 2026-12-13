@@ -11,7 +11,7 @@
 下载 [Release](https://github.com/Tangzishun-Li/Litz-app/releases) 里的 **Source code (zip)** 并解压，进入其中的 `selfhost` 目录。熟悉 Git 的用户可以这样取得相同的目录。
 
 ```sh
-git clone --branch v5.0 --depth 1 https://github.com/Tangzishun-Li/Litz-app.git
+git clone --branch v5.0.1 --depth 1 https://github.com/Tangzishun-Li/Litz-app.git
 cd Litz-app/selfhost
 docker compose version
 ```

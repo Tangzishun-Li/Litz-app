@@ -16,7 +16,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import java.io.File
 import kotlinx.coroutines.*
 import site.litzs.pulse.BuildConfig
 import site.litzs.pulse.R
@@ -99,14 +98,11 @@ internal fun visit(c: Context, url: String) {
 @Composable
 internal fun UpdatePanel() {
     val c=LocalContext.current
-    val scope=rememberCoroutineScope()
     val settings=remember{ c.getSharedPreferences("litz_updates",0) }
     var auto by remember{mutableStateOf(settings.getBoolean("check",false))}
-    var progress by remember{mutableFloatStateOf(-1f)}
-    var note by remember{mutableStateOf("")}
-    var loading by remember { mutableStateOf(false) }
-    var release by remember { mutableStateOf<Release?>(null) }
-    var file by remember { mutableStateOf<File?>(null) }
+    val status by AppUpdate.state.collectAsState()
+    val r = status.release
+    var installError by remember(status.file) { mutableStateOf("") }
     PanelBox {
         Strong("应用更新",18)
         if(BuildConfig.VERSION_CODE==18) Small(
@@ -117,42 +113,50 @@ internal fun UpdatePanel() {
             Text("每天首次启动时检查", modifier=Modifier.weight(1f))
             Switch(auto,{ auto=it;settings.edit().putBoolean("check",it).apply() })
         }
-        val r=release
-        if(loading){
-            if(progress<0f) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
-        }
-        if(note.isNotBlank()) Small(note,Tide,lines=5)
-        if(r!=null) {
+        if(status.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(status.note.isNotBlank()) Small(status.note,Tide,lines=5)
+        if(r != null) {
+            val progress = (status.bytes.toDouble() / r.bytes).coerceIn(0.0,1.0).toFloat()
+            fun mib(n:Long) = String.format(java.util.Locale.ROOT, "%.1f", n/1048576.0)
             Spacer(Modifier.height(6.dp))
-            Strong("Litz "+r.name+"　·　"+(r.bytes/1048576)+" MiB")
-            if(file!=null) {
-                Small("校验通过。系统若需要授权，请允许 Litz 安装应用，返回后再点安装。",lines=4)
-                Button(onClick={runCatching { Releases.install(c,checkNotNull(file)) }.onFailure{note="系统无法打开安装器，请检查安装权限。"}}){Text("安装更新")}
-            }else if(!loading)Button(onClick={
-                loading=true;note="正在下载公开发行包…";progress=0f
-                scope.launch{
-                    try{
-                        file=Releases.download(c,r){progress=it}
-                        note=if(runCatching{UpdatePoints.save(c)}.isSuccess)"验证通过，已保存更新前的设置" else "验证通过，未能建立设置恢复点，请先导出备份"
-                    } catch(e:CancellationException){ throw e }
-                    catch(_:Exception){note="下载中断或校验失败，未安装。请稍后重试。"}
-                    finally{loading=false;progress=-1f}
+            Strong("Litz " + r.name + "　·　" + mib(r.bytes) + " MiB")
+            if(status.fetching || (status.file == null && status.bytes > 0L)) {
+                LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Small(mib(status.bytes)+" / "+mib(r.bytes)+" MiB",Tide)
+                    Spacer(Modifier.weight(1f))
+                    Strong((status.bytes*100/r.bytes).toString()+"%",15,Tide)
                 }
-            }){Text("下载并校验")}
+            }
+            val file=status.file
+            when {
+                file != null -> {
+                    Small("系统若需要授权，请允许 Litz 安装应用，返回后再点安装。",lines=4)
+                    if(installError.isNotBlank()) Small(installError,Copper,lines=4)
+                    Button(onClick={
+                        if(file.isFile) runCatching { Releases.install(c,file) }.onFailure {
+                            installError="系统无法打开安装器，请检查安装权限。"
+                        } else AppUpdate.check(c)
+                    }){Text("安装更新")}
+                }
+                status.fetching -> {
+                    if(status.bytes < r.bytes) {
+                        Small("可以离开本页。系统中断后，重新检查更新可继续下载。",lines=3)
+                        OutlinedButton(onClick={AppUpdate.pause()}){Text("暂停下载")}
+                    } else Small("正在校验安装包并保存设置…",Tide)
+                }
+                else -> Button(onClick={AppUpdate.download(c)}) {
+                    Text(when(status.bytes) {
+                        r.bytes -> "校验安装包"
+                        0L -> "下载并校验"
+                        else -> "继续下载"
+                    })
+                }
+            }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            FilledTonalButton(enabled=!loading,onClick={
-                loading=true;note="";file=null;release=null
-                scope.launch{
-                    try{
-                        release=Releases.latest()
-                        note=if(release==null)"暂未发现更高的正式版本" else "发现可用版本"
-                    }catch(e:CancellationException){throw e}
-                    catch(_:Exception){note="暂时无法获取正式版本，请检查 GitHub 连接。"}
-                    finally{loading=false}
-                }
-            }){Text("检查更新")}
+            FilledTonalButton(enabled=!status.checking && !status.fetching,
+                onClick={ AppUpdate.check(c) }){ Text("检查更新") }
             TextButton(onClick={visit(c,Releases.PAGE)}){Text("版本记录")}
         }
     }

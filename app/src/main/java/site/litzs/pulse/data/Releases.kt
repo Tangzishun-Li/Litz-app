@@ -12,8 +12,6 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -26,8 +24,7 @@ internal object Releases {
     const val PAGE = "$PROJECT/releases"
     const val GUIDE = "$PROJECT/blob/main/docs/server.md"
     private const val API = "https://api.github.com/repos/Tangzishun-Li/Litz-app/releases/latest"
-    private val net by lazy { OkHttpClient.Builder().followSslRedirects(false).callTimeout(180,TimeUnit.SECONDS).build() }
-    private val lock = Mutex()
+    private val net by lazy { OkHttpClient.Builder().followSslRedirects(false).callTimeout(18,TimeUnit.SECONDS).build() }
 
     private fun sha(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
     @Suppress("DEPRECATION")
@@ -74,49 +71,12 @@ internal object Releases {
     }
     suspend fun latest():Release?=withContext(Dispatchers.IO){
         val call=net.newCall(Request.Builder().url(API).header("Accept","application/vnd.github+json").build())
-        call.timeout().timeout(18,TimeUnit.SECONDS)
         call.execute().use { response ->
             if(response.code==404) return@withContext null
             if(!response.isSuccessful)throw IOException()
             val src=checkNotNull(response.body).source()
             require(!src.request(1024L*1024+1))
             parse(JSONObject(src.readUtf8()))
-        }
-    }
-    suspend fun download(c:Context,r:Release,progress:(Float)->Unit):File=withContext(Dispatchers.IO){
-        lock.withLock {
-            val dir=File(c.cacheDir,"install").apply{mkdirs()}
-            val apk=File(dir,"Litz-${r.name}.apk")
-            val part=File.createTempFile("fetch",".apk",dir)
-            val md=MessageDigest.getInstance("SHA-256")
-            try {
-                net.newCall(Request.Builder().url(r.download).build()).execute().use { response ->
-                    require(response.isSuccessful && response.request.url.isHttps)
-                    var size=0L
-                    checkNotNull(response.body).byteStream().use { src ->
-                        part.outputStream().buffered().use { dst ->
-                            var pct=-1
-                            val buf=ByteArray(65536)
-                            while(true){
-                                currentCoroutineContext().ensureActive()
-                                val n=src.read(buf)
-                                if(n<0)break
-                                size+=n
-                                require(size<=r.bytes)
-                                md.update(buf,0,n)
-                                dst.write(buf,0,n)
-                                val p=(size*100/r.bytes).toInt()
-                                if(p!=pct){pct=p; progress(p/100f)}
-                            }
-                        }
-                    }
-                    check(size==r.bytes && sha(md.digest())==r.digest)
-                }
-                verify(c,part,r.name)
-                check(part.renameTo(apk))
-                dir.listFiles()?.filter{it!=apk && it.name.matches(Regex("Litz-[0-9.]+\\.apk"))}?.forEach{it.delete()}
-                apk
-            } finally {part.delete()}
         }
     }
     fun install(c:Context, file:File) {

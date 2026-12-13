@@ -73,7 +73,7 @@ sequenceDiagram
     App->>GH: 获取最新正式版
     GH-->>App: 标签、文件地址、大小与摘要
     User->>App: 下载并校验
-    App->>GH: 下载正式版本 APK
+    App->>GH: 下载正式版本 APK 或续传同一发行包的剩余内容
     App->>App: 校验长度、摘要、版本、包名与签名
     App->>App: 保存本机设置恢复点
     User->>App: 安装更新
@@ -81,7 +81,7 @@ sequenceDiagram
     OS-->>User: 授权及覆盖安装确认
 ```
 
-版本标签使用 `v主版本.次版本` 或 `v主版本.次版本.修订号`，资产名为 `Litz-版本号.apk`。[更新实现](../app/src/main/java/site/litzs/pulse/data/Releases.kt) 不接受草稿、预发行版、异常来源、无摘要或签名不一致的文件。CI 只构建未签名安装包。发布签名与用户部署配置始终独立保管。
+版本标签使用 `v主版本.次版本` 或 `v主版本.次版本.修订号`，资产名为 `Litz-版本号.apk`。[更新实现](../app/src/main/java/site/litzs/pulse/data/Releases.kt) 不接受草稿、预发行版、异常来源、无摘要或签名不一致的文件。[下载器](../app/src/main/java/site/litzs/pulse/data/ReleaseDownload.kt) 将未完成文件保存在安装目录以外。分段响应必须与请求区间、总长度一致，完整响应覆盖已有前缀。每次传输最长 30 分钟，超时后用户可以继续下载。CI 只构建未签名安装包。发布签名与用户部署配置始终独立保管。
 
 ## 开发验证
 

@@ -100,7 +100,7 @@ class UpgradePathTest {
             )).use { src-> candidate.outputStream().use { src.copyTo(it) } }
             assertTrue(candidate.length()>10000000)
             assertTrue(runCatching{Releases.verify(c,candidate,"9.8")}.isFailure)
-            Releases.verify(c,candidate,"5.0")
+            Releases.verify(c,candidate,"5.0.1")
             val point=UpdatePoints.save(c)
             assertTrue(point.isFile)
             assertTrue(probe.edit().putString("point",point.name).commit())
@@ -108,7 +108,7 @@ class UpgradePathTest {
     }
 
     @Test fun final50():Unit=runBlocking {
-        gate("public",19)
+        gate("public",20)
         verifyData()
         val point=UpdatePoints.available(c).single{it.name==probe.getString("point",null)}
         UpdatePoints.recover(c,point)
