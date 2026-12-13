@@ -1,10 +1,5 @@
 package site.litzs.pulse.data
 
-import android.content.Context
-import java.io.File
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.*
-import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,6 +15,7 @@ internal data class Track(
     val detail: String,
     val bytes: Long,
     val cover: String,
+    val document: String = "",
 ) {
     val song
         get() = kind == "song"
@@ -106,45 +102,4 @@ internal object MusicApi {
         return Station.call(p, "/music/control", data).optInt("count")
     }
 
-    private val http =
-        OkHttpClient.Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .callTimeout(75, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
-            .build()
-
-    suspend fun preview(c: Context, track: Track): File =
-        withContext(Dispatchers.IO) {
-            require(track.key.matches(Regex("[a-f0-9]{24}")) && Part.MUSIC.enabled(c))
-            val request = PhoneIdentity.request(PhoneIdentity.EDGE, "/music/preview/" + track.key)
-            val call = http.newCall(request)
-            val file = File.createTempFile("listen-", ".audio", c.cacheDir)
-            try {
-                call.execute().use { r ->
-                    if (!r.isSuccessful) throw PulseServiceError("此来源暂时无法试听，请尝试其他版本")
-                    val b = r.body ?: throw PulseServiceError("没有取得音频")
-                    var total = 0
-                    file.outputStream().use { out ->
-                        val bytes = ByteArray(32768)
-                        val input = b.byteStream()
-                        while (true) {
-                            ensureActive()
-                            if (!Part.MUSIC.enabled(c)) throw CancellationException()
-                            val n = input.read(bytes)
-                            if (n < 0) break
-                            total += n
-                            require(total <= 32 * 1024 * 1024) { "超出试听大小限制" }
-                            out.write(bytes, 0, n)
-                        }
-                    }
-                    require(total > 512) { "没有可用的音频" }
-                }
-                file
-            } catch (e: Exception) {
-                file.delete()
-                throw e
-            }
-        }
 }

@@ -27,8 +27,8 @@ android {
         applicationId = "site.litzs.pulse"
         minSdk = 26
         targetSdk = 36
-        versionCode = if (migrationFile == null) 26 else 18
-        versionName = if (migrationFile == null) "5.1.3" else "4.1"
+        versionCode = if (migrationFile == null) 27 else 18
+        versionName = if (migrationFile == null) "5.1.4" else "4.1"
         for (key in listOf("HUB","EDGE","RELAY","PC_NAME","LINUX","WINDOWS","BLOG")) {
             val value = migration.getProperty(key, "")
             require(value.none { it == '"' || it == '\\' || it.code < 32 })
@@ -86,6 +86,10 @@ dependencies {
     implementation(libs.okhttp)
     implementation("org.readium.kotlin-toolkit:readium-streamer:3.3.0")
     implementation("org.readium.kotlin-toolkit:readium-shared:3.3.0")
+    val media = "1.11.1"
+    implementation("androidx.media3:media3-exoplayer:" + media)
+    implementation("androidx.media3:media3-session:" + media)
+    implementation("androidx.media3:media3-datasource-okhttp:" + media)
     implementation("androidx.javascriptengine:javascriptengine:1.1.1")
     implementation("org.jsoup:jsoup:1.24.1")
     implementation("com.google.re2j:re2j:1.8")

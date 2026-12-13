@@ -13,7 +13,7 @@ enum class Part(val title: String, val explanation: String) {
     DEVICES("设备监控", "主机状态、历史趋势和负载提醒"),
     AI("AI 订阅", "服务用量、余额和刷新计划"),
     RSS("订阅维护", "服务器抓取、翻译与视频订阅"),
-    MUSIC("音乐库", "选曲、试听和飞牛下载队列"),
+    MUSIC("音乐库", "歌曲播放、歌单和飞牛曲库"),
     READER("阅读", "书库、书源、漫画与读书笔记"),
     TOOLS("电脑工具", "电脑采样、远程桌面与可选中转"),
     TRAFFIC("节点管理", "订阅流量、快速复制与到期提醒"),
@@ -39,6 +39,9 @@ enum class Part(val title: String, val explanation: String) {
                 dismissChannel(app, TrafficAlerts.CHANNEL)
             }
             if (this == BLOG) BlogStudio.forget()
+            if (this == MUSIC) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                LitzPlayer.stop(app)
+            }
             if (this == RSS) RssIntegration.stop()
             if (this == READER) site.litzs.pulse.reader.BookNet.cancel()
             if (this == DEVICES) dismissChannel(app, "load")

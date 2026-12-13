@@ -1,6 +1,7 @@
 package site.litzs.pulse.ui
 
-import android.media.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -83,6 +84,22 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var confirmUnlink by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf<LinkCode?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
+    var fullPlayer by rememberSaveable { mutableStateOf(false) }
+    fun play(tracks: List<Track>, start: Track? = null) {
+        LitzPlayer.play(c,tracks,start)
+        expanded = null
+        shelf = ""
+        selection = emptySet()
+        fullPlayer = true
+    }
+    val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            val tracks = localSongs(c,uris)
+            if (tracks.isEmpty()) issue = "无法打开所选音频，请确认文件可读"
+            else play(tracks)
+        }
+    }
+    LaunchedEffect(active) { if(active) LitzPlayer.restore(c) }
     val nas = queue.optJSONObject("nas")
     val paused = queue.optBoolean("paused")
     val counts = queue.optJSONObject("counts")
@@ -221,6 +238,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
         ) {
             item {
                 Heading("音乐库", "服务器选曲  ·  飞牛入库") {
+                    Tool(Mark.ADD, "打开本地音频", Tide, SoftSea) { localPicker.launch(arrayOf("audio/*")) }
+                    Spacer(Modifier.width(7.dp))
                     Tool(Mark.SERVER, "连接飞牛", Color.White, Navy) { nasOpen = true }
                 }
             }
@@ -356,7 +375,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                         Spacer(Modifier.height(7.dp))
                         Small(
                             when (tab) {
-                                0 -> "点击曲目可试听、查看歌词、收藏或交给飞牛。来源可用性和试听范围取决于平台。请仅下载有权保存的作品。"
+                                0 -> "点曲目播放，点菜单收藏、加入歌单或交给飞牛。加号可选本地音频。在线可播放范围由来源决定。"
                                 1 -> "在单曲、专辑或歌单的菜单中选择收藏。"
                                 2 -> "飞牛离线时服务器保留任务，重新连接后继续。"
                                 else -> "这里显示接收端确认写入本地曲库的记录。"
@@ -377,6 +396,18 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                             else emptySet()
                     }
                 }
+            if (displayed.any { it.song }) item {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    FilledTonalButton(onClick={
+                        play(if(selection.isEmpty()) displayed else displayed.filter { it.key in selection })
+                    }) {
+                        Glyph(Mark.PLAY,Tide,17.dp)
+                        Text(if (selection.isEmpty()) "  播放本页" else "  播放所选")
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Small("点歌名播放，点右侧菜单管理")
+                }
+            }
             items(displayed, key = { it.key }) { t ->
                 val on = t.key in selection
                 val multi = selection.isNotEmpty() && t.song
@@ -392,7 +423,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                         .clickable {
                             when {
                                 multi -> toggle()
-                                t.song -> expanded = t
+                                t.song -> play(displayed,t)
                                 else -> {
                                     if (tab != 0) selectTab(0)
                                     loadSearch(t)
@@ -468,6 +499,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     Text("交给飞牛  ·  " + selection.size + " 首")
                 }
             }
+        if (selection.isEmpty()) PlayerStrip { fullPlayer=true }
     }
     if (shelf.isNotEmpty()) {
         fun close() {
@@ -505,7 +537,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                         selectTab(2)
                         operation("queue", keys)
                     },
-                    { findOther(it) },
+                        { findOther(it) },
+                        play = { songs, track -> play(songs,track) },
                 )
         }
     }
@@ -600,7 +633,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     }
                 }
                 if (t.song) {
-                    key(t.key) { PlayerPanel(t, p) }
+                    PlayActions(t, { play(displayed.ifEmpty { listOf(t) },t) }) { expanded=null }
                     FilledTonalButton(
                         onClick = {
                             expanded = null
@@ -678,159 +711,11 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
             }
         }
     }
+    if (fullPlayer && active) PlayerRoom(p) { fullPlayer=false }
 }
 
 @Composable
-internal fun PlayerPanel(t: Track, p: Pairing?) {
-    val context = LocalContext.current
-    val owner = LocalLifecycleOwner.current
-    val manager = remember { context.getSystemService(AudioManager::class.java) }
-    var desired by remember { mutableStateOf(false) }
-    var ready by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(false) }
-    var position by remember { mutableIntStateOf(0) }
-    var duration by remember { mutableIntStateOf(0) }
-    var error by remember { mutableStateOf("") }
-    var lrc by remember { mutableStateOf<String?>(null) }
-    var words by remember { mutableStateOf(false) }
-    val player = remember(t.key) { MediaPlayer() }
-    val meter = remember(t.key) {
-        ListeningMeter { elapsed -> ActivityTime.heard(context.applicationContext,elapsed) }
-    }
-    val audioStyle = remember {
-        AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
-    }
-    val request = remember(t.key) {
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(audioStyle)
-            .setOnAudioFocusChangeListener {
-                if (it < 0 && playing) {
-                    runCatching { player.pause() }
-                    playing = false
-                }
-            }
-            .build()
-    }
-    fun pause() {
-        if (playing) runCatching { player.pause() }
-        playing = false
-        manager.abandonAudioFocusRequest(request)
-    }
-    fun start() {
-        if (!owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-        if (manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            player.start()
-            playing = true
-        } else error = "当前无法获得音频焦点"
-    }
-    DisposableEffect(t.key, owner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) pause()
-        }
-        owner.lifecycle.addObserver(observer)
-        onDispose {
-            owner.lifecycle.removeObserver(observer)
-            pause()
-            player.release()
-        }
-    }
-    LaunchedEffect(desired) {
-        if (!desired) return@LaunchedEffect
-        try {
-            val file = MusicApi.preview(context, t)
-            try {
-                player.reset()
-                player.setAudioAttributes(audioStyle)
-                player.setOnPreparedListener {
-                    duration = it.duration.coerceAtLeast(1)
-                    ready = true
-                    start()
-                }
-                player.setOnCompletionListener {
-                    playing = false
-                    position = duration
-                    manager.abandonAudioFocusRequest(request)
-                }
-                player.setOnErrorListener { _, _, _ ->
-                    error = "音频无法播放"
-                    playing = false
-                    ready = false
-                    desired = false
-                    true
-                }
-                player.setDataSource(file.absolutePath)
-                player.prepareAsync()
-            } finally {
-                file.delete()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = connectionMessage(e)
-            desired = false
-        }
-    }
-    LaunchedEffect(playing,player) {
-        try {
-            while (playing) {
-                position = player.currentPosition
-                meter.tick(android.os.SystemClock.elapsedRealtime(),position,player.isPlaying)
-                delay(400)
-            }
-        } finally { meter.stop() }
-    }
-    LaunchedEffect(words) {
-        if (words && lrc == null)
-            try {
-                lrc =
-                    Station.call(p, "/music/lyric/" + t.key).optString("lyric").trim().ifBlank {
-                        "暂无歌词"
-                    }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                lrc = "暂无歌词"
-            }
-    }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        Tool(if (playing) Mark.PAUSE else Mark.PLAY, "试听", Color.White, Navy) {
-            error = ""
-            if (!desired) desired = true
-            else if (ready) {
-                if (playing) pause() else start()
-            }
-        }
-        if (ready) {
-            Slider(
-                position.toFloat().coerceIn(0f, duration.toFloat()),
-                {
-                    position = it.toInt()
-                    meter.stop()
-                    player.seekTo(position)
-                },
-                Modifier.weight(1f),
-                valueRange = 0f..duration.toFloat(),
-            )
-            Small("%d:%02d".format(position / 60000, position / 1000 % 60))
-        } else Small(if (desired) "正在准备试听…" else "试听  " + t.length, modifier = Modifier.weight(1f))
-        TextButton(onClick = { words = !words }) { Text(if (words) "收起" else "歌词") }
-    }
-    if (error.isNotEmpty()) Small(error, Copper)
-    if (words)
-        TimedLyrics(lrc, position, ready) { time ->
-            position = time.coerceIn(0, duration)
-            player.seekTo(position)
-        }
-}
-
-@Composable
-internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, seek: (Int) -> Unit) {
+internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Boolean = false, seek: (Int) -> Unit) {
     val lines = remember(raw) { LyricTimeline.parse(raw.orEmpty()) }
     val active = if (ready) LyricTimeline.index(lines, position) else -1
     val state = rememberLazyListState()
@@ -839,7 +724,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, seek: (Int
     }
     Box(
         Modifier.fillMaxWidth()
-            .heightIn(max = 230.dp)
+            .heightIn(max = if(large) 490.dp else 230.dp)
             .background(Paper, RoundedCornerShape(16.dp))
             .padding(13.dp)
     ) {
@@ -854,7 +739,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, seek: (Int
         else
             LazyColumn(
                 state = state,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 198.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = if(large) 455.dp else 198.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 itemsIndexed(lines) { index, line ->
@@ -867,8 +752,8 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, seek: (Int
                             .clickable(enabled = ready) { seek(line.at) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         color = if (current) Tide else Print,
-                        fontSize = if (current) 16.sp else 14.sp,
-                        lineHeight = 23.sp,
+                        fontSize = if(large) { if(current) 21.sp else 17.sp } else if (current) 16.sp else 14.sp,
+                        lineHeight = if(large) 31.sp else 23.sp,
                     )
                 }
             }

@@ -347,7 +347,12 @@ internal fun PlaylistsPanel(
     saved: (String) -> Unit,
     queue: (List<String>) -> Unit,
     search: (String) -> Unit,
+    play: ((List<Track>,Track?)->Unit)? = null,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    fun start(songs:List<Track>,track:Track?) {
+        if(play!=null) play(songs,track) else LitzPlayer.play(context,songs,track)
+    }
     val scope = rememberCoroutineScope()
     val scroll = rememberLazyListState()
     var current by rememberSaveable { mutableStateOf("") }
@@ -489,12 +494,26 @@ internal fun PlaylistsPanel(
                         }
                         if (tracks.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
-                            FilledTonalButton(
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled=!busy,onClick = {
+                            busy=true
+                            scope.launch {
+                                try {
+                                    val songs=api.wholePlaylist(selected,response,page)
+                                    start(songs,null)
+                                } catch(e: CancellationException) { throw e }
+                                  catch(_: Exception) { issue="未能读完整张歌单，请刷新重试" }
+                                finally { busy=false }
+                            }
+                        }) { Text("播放全部") }
+                        FilledTonalButton(
                                 onClick = { editing = "send" },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(if (selected.count > tracks.size) "本页交给飞牛" else "整张歌单交给飞牛")
-                            }
+                        )
+                        }
                         }
                     }
                 }
@@ -517,7 +536,7 @@ internal fun PlaylistsPanel(
                         }
                         if (open == t.key) {
                             Spacer(Modifier.height(12.dp))
-                            key(t.key) { PlayerPanel(t, p) }
+                            PlayActions(t,{ start(tracks,t) }) { open="" }
                             Row(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,

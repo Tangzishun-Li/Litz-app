@@ -143,3 +143,22 @@ internal suspend fun ShelfRequest.lists(
             .put("keys", JSONArray(keys))
     return SongGroups.parse(send("/music/playlists", data))
 }
+
+/** A playlist is paginated on the wire. Never silently play only the first page. */
+internal suspend fun ShelfRequest.wholePlaylist(list:SongGroup, initial:SongGroups?, page:Int):List<Track> {
+    val tracks=linkedMapOf<String,Track>()
+    var cursor=0
+    require(list.count in 1..1000)
+    while (cursor < 100) {
+        val part=if(cursor==page && initial?.selected==list.id) initial else
+            lists("list",list.id,"",cursor,emptyList())
+        require(part.selected==list.id && part.current?.count==list.count) { "歌单已改变，请刷新重试" }
+        val before=tracks.size
+        part.tracks.filter { it.song }.forEach { tracks[it.key]=it }
+        if (!part.more) break
+        require(tracks.size>before) { "未能读取整张歌单" }
+        cursor++
+    }
+    require(tracks.size==list.count) { "歌单已改变，请刷新重试" }
+    return tracks.values.toList()
+}
