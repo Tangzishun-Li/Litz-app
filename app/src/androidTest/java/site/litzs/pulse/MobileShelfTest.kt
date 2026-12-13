@@ -13,6 +13,30 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.videoId
 import site.litzs.pulse.widget.*
 
+/** Two out-of-order spine items, also used when the renderer tests run on their own. */
+internal suspend fun seasonsFixture(c: android.content.Context): Volume {
+    val epub = File(c.cacheDir, "seasons.epub")
+    ZipOutputStream(epub.outputStream()).use { zip ->
+        fun xml(name:String, text:String) {
+            zip.putNextEntry(ZipEntry(name))
+            zip.write(text.toByteArray())
+            zip.closeEntry()
+        }
+        xml(
+            "META-INF/container.xml",
+            "<container><rootfiles><rootfile full-path=\"OPS/book.opf\"/></rootfiles></container>",
+        )
+        xml(
+            "OPS/book.opf",
+            """<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>山间四季</dc:title><dc:creator>林溪</dc:creator></metadata><manifest><item id="b" href="text/winter.xhtml"/><item id="a" href="text/spring.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>""",
+        )
+        xml("OPS/text/winter.xhtml", "<html><body><h1>初雪</h1><p>山里安静了。</p></body></html>")
+        xml("OPS/text/spring.xhtml", "<html><body><h1>初春</h1><p>屋檐下有一只燕子。</p></body></html>")
+    }
+    ReaderStore.importBook(c, Uri.fromFile(epub),epub.name,true)
+    return requireNotNull(ReaderStore.current(c))
+}
+
 class MobileShelfTest {
     private val c = InstrumentationRegistry.getInstrumentation().targetContext
     private val safe
@@ -29,8 +53,6 @@ class MobileShelfTest {
         write(data)
         closeEntry()
     }
-
-    private fun ZipOutputStream.xml(name: String, text: String) = entry(name, text.toByteArray())
 
     @Test
     fun mediaImport() = runBlocking {
@@ -57,20 +79,7 @@ class MobileShelfTest {
         ReaderStore.remember(c, txt, 3, 70)
         assertEquals(setOf(3), ReaderStore.current(c)!!.marks)
         assertEquals(70, ReaderStore.current(c)!!.offset)
-        val epub = File(root, "seasons.epub")
-        write(epub) {
-            xml(
-                "META-INF/container.xml",
-                "<container><rootfiles><rootfile full-path=\"OPS/book.opf\"/></rootfiles></container>",
-            )
-            xml(
-                "OPS/book.opf",
-                """<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>山间四季</dc:title><dc:creator>林溪</dc:creator></metadata><manifest><item id="b" href="text/winter.xhtml"/><item id="a" href="text/spring.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>""",
-            )
-            xml("OPS/text/winter.xhtml", "<html><body><h1>初雪</h1><p>山里安静了。</p></body></html>")
-            xml("OPS/text/spring.xhtml", "<html><body><h1>初春</h1><p>屋檐下有一只燕子。</p></body></html>")
-        }
-        ReaderStore.importBook(c, Uri.fromFile(epub))
+        seasonsFixture(c)
         val first = ReaderStore.current(c)!!
         assertEquals("山间四季", first.title)
         assertEquals("初春", first.pages.first().title)

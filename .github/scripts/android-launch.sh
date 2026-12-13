@@ -1,85 +1,190 @@
 #!/usr/bin/env bash
-# Only run on the disposable GitHub-hosted Ubuntu runner. No production key or service.
+# Safe only on a disposable VM. All account state is local to the new AVD.
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$HOSTED_RUNNER" == github-hosted && "$RUNNER_OS" == Linux ]]
+case "$SUITE" in reader|workspace|startup|upgrade) ;; *) exit 2;; esac
 test -c /dev/kvm
-if [[ ! -w /dev/kvm ]]; then
-    sudo chown "$(id -un)" /dev/kvm
-fi
-work=$(mktemp -d "$RUNNER_TEMP/litz-launch.XXXXXXXX")
-export ANDROID_AVD_HOME="$work/avd"
-export ANDROID_SERIAL=emulator-5582
-mkdir -p "$ANDROID_AVD_HOME"
-export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
+if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
+work=$(mktemp -d "$RUNNER_TEMP/litz-tests.XXXXXXXX")
+report="$PWD/out/report"
+mkdir -p "$report" "$work/avd"
+export ANDROID_AVD_HOME="$work/avd" ANDROID_SERIAL=emulator-5582
+export JAVA_HOME="$JAVA_HOME_21_X64"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
 tools=$ANDROID_HOME/build-tools/36.0.0
 image='system-images;android-35;default;x86_64'
-sdkmanager "platform-tools" "emulator" "$image" >/dev/null
-echo no | avdmanager create avd --name LitzLaunch --package "$image" >/dev/null
-
-# Use a fresh test certificate for the app and the instrumentation. Keep both
-# APKs inside the temporary runner. Neither the key nor the packages are uploaded.
+pkg=site.litzs.pulse
+(cd out/test && sha256sum -c SHA256SUMS)
+sdkmanager "platform-tools" "emulator" "build-tools;36.0.0" "$image" >/dev/null
+echo no | avdmanager create avd --name LitzTest --package "$image" >/dev/null
+"$tools/aapt" dump badging out/test/release.apk > "$work/info"
+code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
+version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
+[[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ ]]
+# Re-sign the two test APKs and the unmodified release with the same fresh local
+# certificate. The key, installable packages and AVD never leave this VM.
 export LAUNCH_PASS
 LAUNCH_PASS=$(openssl rand -hex 24)
 keytool -genkeypair -storetype PKCS12 -keystore "$work/lab.p12" -storepass:env LAUNCH_PASS \
-    -keyalg RSA -keysize 2048 -alias lab -validity 2 -dname "CN=Launch Test" -noprompt
-"$tools/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$work/aligned.apk"
+    -keyalg RSA -keysize 2048 -alias lab -validity 2 -dname "CN=Litz Regression Lab" -noprompt
+"$tools/zipalign" -P 16 -f 4 out/test/release.apk "$work/aligned.apk"
 sign_lab() {
     "$tools/apksigner" sign --ks "$work/lab.p12" --ks-pass env:LAUNCH_PASS \
         --v4-signing-enabled false --out "$work/$1.apk" "$2"
 }
-sign_lab app "$work/aligned.apk"
-sign_lab tests app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+sign_lab "Litz-$version" "$work/aligned.apk"
+sign_lab tests out/test/tests.apk
+sign_lab debug out/test/debug.apk
 unset LAUNCH_PASS
+release="$work/Litz-$version.apk"
+sha=$(sha256sum "$release" | cut -d' ' -f1)
 adb start-server
-emulator -avd LitzLaunch -port 5582 -no-window -no-snapshot -no-boot-anim -no-audio \
-    -gpu swangle -feature -Vulkan -cores 2 -memory 2600 -accel on -no-metrics > "$work/boot.log" 2>&1 &
+emulator -avd LitzTest -port 5582 -no-window -no-snapshot -no-boot-anim -no-audio \
+    -gpu swangle -feature -Vulkan -cores 2 -memory 3000 -accel on -no-metrics > "$work/boot.log" 2>&1 &
 emulator_pid=$!
-trap 'timeout 10 adb emu kill >/dev/null 2>&1 || true' EXIT
+cleanup() {
+    rc=$?
+    if ((rc)); then
+        echo "::error::$SUITE failed. See the group log and report-$SUITE."
+        tail -n 16 "$work/boot.log" || true
+        timeout 5 adb logcat -d -b crash > "$report/crash.txt" 2>/dev/null || true
+        timeout 5 adb exec-out screencap -p > "$report/last-screen.png" 2>/dev/null || true
+    fi
+    if [[ -n "${gateway_pid:-}" ]]; then kill "$gateway_pid" 2>/dev/null || true; fi
+    timeout 10 adb emu kill >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 for attempt in {1..120}; do
-    if ! kill -0 "$emulator_pid" 2>/dev/null; then
-        tail -n 10 "$work/boot.log"
-        exit 1
-    fi
-    if [[ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
-        break
-    fi
+    kill -0 "$emulator_pid"
+    if [[ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
     sleep 2
 done
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
 adb emu avd name > "$work/avd-name"
-grep -q '^LitzLaunch' "$work/avd-name"
+grep -q '^LitzTest' "$work/avd-name"
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell wm dismiss-keyguard
 adb shell wm size 864x1840
 adb shell wm density 320
-adb shell getprop ro.build.fingerprint
-adb install "$work/app.apk"
+adb shell settings put system screen_off_timeout 1800000
+adb shell input keyevent 82
+[[ "$(adb shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
+if [[ "$SUITE" == startup ]]; then adb install "$release"; else adb install -t "$work/debug.apk"; fi
 adb install -t "$work/tests.apk"
-pkg=site.litzs.pulse
-adb shell am instrument -w -e newLaunchLab 1 -e class "$pkg.LaunchFixtureTest" \
-    "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$work/fixture.txt"
-grep -Fq 'OK (1 test)' "$work/fixture.txt"
+printf '## %s · Litz %s\n\n| 测试组 | 结果 | 耗时 |\n| --- | --- | --- |\n' "$SUITE" "$version" >> "$GITHUB_STEP_SUMMARY"
 
-for n in {1..32}; do
-    action=android.intent.action.MAIN
-    if (( n % 16 == 0 )); then
-        action=$pkg.OPEN_READING
+run_tests() {
+    local group=$1 log="$report/$1.log" classes result seconds
+    shift
+    classes=$(python3 .github/scripts/test-plan.py "$group")
+    echo "::group::$group • $classes"
+    # ADB exits 0 for assertion failures, ignored methods and some test crashes.
+    if ! timeout 480 adb shell am instrument -w -r -e sandbox 1 "$@" -e class "$classes" \
+        "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > "$log" ||
+        ! grep -Eq 'OK \([1-9][0-9]* tests?\)' "$log" ||
+        grep -Eq 'INSTRUMENTATION_STATUS_CODE: -|FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|shortMsg=' "$log"; then
+        tail -n 90 "$log"
+        echo "::endgroup::"
+        echo "::error::$group on $SUITE — missing, skipped, timed out or failed instrumentation"
+        echo "| $group | 失败 | 见 $group.log |" >> "$GITHUB_STEP_SUMMARY"
+        exit 1
     fi
-    adb shell am force-stop "$pkg"
-    sleep 0.45
-    adb shell am start -W -n "$pkg/.MainActivity" -a "$action" > "$work/launch"
-    grep -q 'Status: ok' "$work/launch"
-    first=$(adb shell pidof "$pkg")
-    [[ -n "$first" ]]
-    sleep 4
-    [[ "$(adb shell pidof "$pkg")" == "$first" ]]
-    adb shell dumpsys activity activities > "$work/top"
-    grep -Eq '(topResumedActivity|mResumedActivity).*site[.]litzs[.]pulse/.MainActivity' "$work/top"
-    echo "Cold launch $n passed ($action)"
-done
+    result=$(grep -Eo 'OK \([1-9][0-9]* tests?\)' "$log" | tail -n 1)
+    seconds=$(sed -n 's/^Time: \([0-9.]*\).*/\1/p' "$log" | tail -n 1)
+    grep -E 'STATUS: test=|stream=(sources|routes|epub)|^Time: |OK \(' "$log" | uniq
+    printf '| %s | %s | %s s |\n' "$group" "$result" "$seconds" >> "$GITHUB_STEP_SUMMARY"
+    echo "::endgroup::"
+}
+seed() {
+    adb shell pm clear "$pkg" | grep -q Success
+    run_tests identity -e emptyEmulator 1
+}
+scenario() {
+    run_tests "$1" -e hosted 1 -e upgrade "$1" -e targetCode "$code"
+}
+case "$SUITE" in
+    reader)
+        seed
+        run_tests reader
+        run_tests pagination
+        grep -q 'stream=epub medianMs=' "$report/pagination.log"
+        grep -q 'stream=sources=1800 ' "$report/reader.log"
+        ;;
+    workspace)
+        seed
+        run_tests navigation
+        run_tests tools
+        adb shell appwidget grantbind --package "$pkg" --user 0
+        run_tests widgets -e bookWidgets 1
+        adb shell appwidget revokebind --package "$pkg" --user 0
+        run_tests features -e gallery 1
+        adb pull "/sdcard/Android/data/$pkg/files/gallery/rule-preview.png" "$report/rule-preview.png"
+        seed
+        run_tests screens -e gallery 1
+        adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/gallery"
+        for name in home devices library widgets settings feeds books traffic book-sources book-subscriptions; do
+            test -s "$report/gallery/$name.png"
+        done
+        ;;
+    upgrade)
+        adb push "$release" /data/local/tmp/litz-test-next.apk
+        run_tests download -e assetFixture 1 -e targetVersion "$version" -e targetDigest "$sha"
+        grep -q 'stream=routes=3 resumedAt=' "$report/download.log"
+        seed
+        "$RUNNER_TEMP/venv/bin/python" -B selfhost/qa/roundtrip.py "$release" > "$work/host.log" 2>&1 &
+        gateway_pid=$!
+        for attempt in {1..60}; do
+            if grep -q 'offline fixture ready' "$work/host.log"; then break; fi
+            if ! kill -0 "$gateway_pid" 2>/dev/null; then cat "$work/host.log"; exit 1; fi
+            sleep 0.25
+        done
+        grep -q 'offline fixture ready' "$work/host.log"
+        adb reverse tcp:19838 tcp:19838
+        run_tests gateway -e roundtrip 1 -e targetDigest "$sha"
+        adb reverse --remove tcp:19838
+        wait "$gateway_pid"
+        unset gateway_pid
+        adb shell pm clear "$pkg" | grep -q Success
+        scenario prepare
+        adb shell am start -W -n "$pkg/.MainActivity" -a "$pkg.OPEN_READING"
+        sleep 10
+        scenario capture
+        adb install -r -t "$release"
+        scenario recover
+        scenario recovered
+        ;;
+    startup)
+        run_tests startup -e newLaunchLab 1
+        for n in {1..32}; do
+            action=android.intent.action.MAIN
+            if (( n % 16 == 0 )); then action=$pkg.OPEN_READING; fi
+            adb shell am force-stop "$pkg"
+            sleep 0.45
+            adb shell am start -W -n "$pkg/.MainActivity" -a "$action" > "$work/launch"
+            grep -q 'Status: ok' "$work/launch"
+            first=$(adb shell pidof "$pkg")
+            [[ -n "$first" ]]
+            sleep 4
+            [[ "$(adb shell pidof "$pkg")" == "$first" ]]
+            adb shell dumpsys activity activities > "$work/top"
+            grep -Eq '(topResumedActivity|mResumedActivity).*site[.]litzs[.]pulse/.MainActivity' "$work/top"
+            printf 'Cold launch %d passed (%s) %s\n' "$n" "$action" "$(grep 'TotalTime:' "$work/launch" || true)" | tee -a "$report/launches.txt"
+        done
+        echo '| 冷启动 | 32 / 32 | 含两次从阅读入口启动 |' >> "$GITHUB_STEP_SUMMARY"
+        ;;
+esac
 adb logcat -d -b crash > "$work/crashes"
 if grep -Fq "$pkg" "$work/crashes"; then
-    echo "::error::The emulator recorded an application crash"
+    echo "::error::Application crash in $SUITE"
     exit 1
+fi
+for group in $(python3 .github/scripts/test-plan.py groups); do
+    if [[ -f "$report/$group.log" ]]; then
+        sed -n -E 's/^INSTRUMENTATION_STATUS: stream=((epub |sources=|routes=).*)/\1/p' "$report/$group.log" >> "$report/measurements.txt"
+    fi
+done
+if [[ -s "$report/measurements.txt" ]]; then
+    printf '\n### 性能和下载记录\n\n' >> "$GITHUB_STEP_SUMMARY"
+    sed 's/^/    /' "$report/measurements.txt" >> "$GITHUB_STEP_SUMMARY"
 fi

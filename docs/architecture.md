@@ -118,4 +118,6 @@ Android 仪器测试覆盖导入与翻页、批注、桌面卡片、多份订阅
 
 [网关联调](../selfhost/qa/roundtrip.py)只供离线测试，使用独立临时目录与本机回环端口 19838。先在空白、飞行模式的 Android 模拟器运行 StartupAndCardsTest 生成测试身份，再在主机运行 `python selfhost/qa/roundtrip.py <官方APK路径>`。通过 `adb reverse tcp:19838 tcp:19838` 映射回环，向 [GatewayRoundTripTest](../app/src/androidTest/java/site/litzs/pulse/GatewayRoundTripTest.kt) 传入 `-e roundtrip 1 -e targetDigest <小写SHA256>`。测试会检查未绑定拒绝、激活、防重放、配置恢复、模拟负载及额度、实际 APK 截断后按区间续传。结束后移除该端口映射。不要使用真实账户或手机资料。
 
-在主分支推送或手动运行 Verify Litz 时，还会在临时 Linux 运行器的 Android 15 模拟器上做[冷启动测试](../.github/scripts/android-launch.sh)。运行器用临时新建的测试证书签署临时副本，断网后写入内置 EPUB 样书，随后冷启动 32 次。其中两次通过阅读快捷入口打开。每轮核对进程和前台页面，最后检查崩溃记录。工作流不会使用正式签名密钥，也不会发布 APK。
+[自动回归测试](testing.md)在 GitHub 托管运行器上编译一次，分给四组临时 Android 15 模拟器。工作流使用合成资料和临时证书，在隔离环境中完成阅读、小组件、跨版本覆盖、升级续传、网关联调和 32 次冷启动。正式构建的未签名包单独保存，项目维护者核对提交并离线签名。正式发布后另行核对公开包。测试运行器接触不到正式私钥和私人配置。
+
+本地 EPUB 阅读会在空闲时尝试准备受大小限制的下一章。切章期间保留已显示的正文，新章节就绪后再交换。连续翻页时丢弃重复的位置回传，避免旧位置覆盖当前进度。阅读测试会记录样书换章耗时和位置回传次数。

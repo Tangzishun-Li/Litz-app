@@ -79,9 +79,37 @@ function flatBook() {
 async function makeEPUB(){
     const map=new Map(index.zip.map(([name,size],i)=>[name,{i,size}]))
     const entry=path=>map.get(path)??map.get(path?.normalize?.('NFC'))
+    // A publication is immutable while open. Keep small, unmodified ZIP entries only in
+    // this document, including a single shared read if prefetch and navigation coincide.
+    // Blobs, signed locations and live documents remain owned by their original loaders.
+    const resident=new Map()
+    let size=0
     const read=async path=>{
         const ref=entry(path)
-        return ref ? (await get('/entry/'+ref.i)).arrayBuffer() : null
+        if(!ref)return null
+        const load=async()=>(await get('/entry/'+ref.i)).arrayBuffer()
+        if(!(ref.size>0&&ref.size<=1024*1024))return load()
+        const previous=resident.get(ref.i)
+        if(previous){
+            resident.delete(ref.i)
+            resident.set(ref.i,previous)
+            return previous
+        }
+        while(resident.size>=32||size+ref.size>4*1024*1024){
+            const oldest=resident.keys().next().value
+            resident.delete(oldest)
+            size-=index.zip[oldest][1]
+        }
+        const pending=load().catch(error=>{
+            if(resident.get(ref.i)===pending){
+                resident.delete(ref.i)
+                size-=ref.size
+            }
+            throw error
+        })
+        size+=ref.size
+        resident.set(ref.i,pending)
+        return pending
     }
     const loader={
         loadText:async path=>{
@@ -107,6 +135,15 @@ async function makeEPUB(){
         getSize:path=>entry(path)?.size??0
     }
     const result=await new EPUB(loader).init(index.publication)
+    // Prepare at most one sandboxed chapter. Large or image-heavy publications
+    // keep on-demand layout. These bytes are local ZIP entries, never remote URLs.
+    const light=index.zip.reduce((sum,[file,n])=>sum+(/\.x?html?$/i.test(file)?0:Math.max(0,n)),0)<8*1024*1024
+    for(const section of result.sections){
+        if(section.linear!=='no'&&section.size>0&&section.size<512*1024){
+            section.preparable=light&&section.size<192*1024&&/\.x?html?$/i.test(section.id)
+            if(!section.preparable)section.warm=()=>read(section.id).catch(()=>{})
+        }
+    }
     // Headings without an author ID have a tag and ordinal. Resolve these only in memory:
     // changing the book's nodes/IDs would change existing EPUB CFI anchors.
     const virtual=new Map(), fragments=new Map()

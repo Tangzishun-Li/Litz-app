@@ -27,8 +27,8 @@ android {
         applicationId = "site.litzs.pulse"
         minSdk = 26
         targetSdk = 36
-        versionCode = if (migrationFile == null) 23 else 18
-        versionName = if (migrationFile == null) "5.1" else "4.1"
+        versionCode = if (migrationFile == null) 24 else 18
+        versionName = if (migrationFile == null) "5.1.1" else "4.1"
         for (key in listOf("HUB","EDGE","RELAY","PC_NAME","LINUX","WINDOWS","BLOG")) {
             val value = migration.getProperty(key, "")
             require(value.none { it == '"' || it == '\\' || it.code < 32 })
@@ -53,6 +53,15 @@ android {
         release {
             isMinifyEnabled = false
         }
+    }
+}
+
+// Only the hosted upgrade fixture gets a lower debug version code. Use real
+// current code on both sides, without bringing an old owner's APK into CI.
+if (providers.gradleProperty("litzHostedFixture").orNull == "1") {
+    require(providers.environmentVariable("GITHUB_ACTIONS").orNull == "true" && migrationFile == null)
+    androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+        variant.outputs.forEach { it.versionCode.set(1) }
     }
 }
 

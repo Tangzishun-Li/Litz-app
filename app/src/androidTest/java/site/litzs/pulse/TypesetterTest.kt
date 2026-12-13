@@ -102,6 +102,73 @@ class TypesetterTest {
     }
 
     @Test
+    fun epubCrossingContinuity() {
+        // Use a real publication with a local cover and four independent spine items.
+        val book=runBlocking { site.litzs.pulse.ui.sample(ctx) }
+        launch(book)
+        Thread.sleep(500)
+        val initial = last("position")!!.getString("cfi")
+        val timings = mutableListOf<Long>()
+        val eventsPerChange = mutableListOf<Int>()
+        val interesting = listOf(1,2,3,2,1,0)
+        repeat(3) {
+            for (destination in interesting) {
+                val t=android.os.SystemClock.elapsedRealtime()
+                val index=send("go","section" to destination)
+                val p=await("position",index){
+                    it.optInt("section")==destination && it.optString("excerpt").isNotBlank()
+                }
+                timings.add(android.os.SystemClock.elapsedRealtime()-t)
+                assertTrue(p.getString("cfi").startsWith("epubcfi("))
+                Thread.sleep(275)
+                assertEquals(destination,last("position")!!.getInt("section"))
+                eventsPerChange.add(events.drop(index).count { it.optString("type")=="position" })
+            }
+        }
+        val mark=send("go","cfi" to initial)
+        await("position",mark){ it.getString("cfi")==initial }
+        // Hosted runners have variable CPU speed. Fail on duplicated anchors or
+        // pronounced stalls, and report the sample distribution for smaller changes.
+        assertTrue("Repeated positions "+eventsPerChange,eventsPerChange.sum() <= timings.size*2)
+        assertTrue("Chapter switch stalled "+timings,timings.sorted()[timings.size/2] < 800)
+        val info=android.os.Bundle()
+        info.putString("stream","epub medianMs="+timings.sorted()[timings.size/2]+
+            " p90Ms="+timings.sorted()[timings.size*9/10]+" events="+eventsPerChange.sum()+
+            " transitions="+timings.size+" timings="+timings)
+        InstrumentationRegistry.getInstrumentation().sendStatus(2,info)
+    }
+
+    @Test
+    fun rapidEpubJumpsKeepOnlyTheCurrentChapterActive() {
+        val book = runBlocking { site.litzs.pulse.ui.sample(ctx) }
+        launch(book)
+        // Start with a prepared neighbour, then choose a different destination.
+        Thread.sleep(440)
+        val here = last("position")!!.getString("cfi")
+        val n = events.size
+        val path = listOf(3,1,2,0,1,3,2)
+        ui.runOnUiThread { path.forEach { port.send("go", "section" to it) } }
+        ui.waitUntil(18_000) {
+            events.drop(n).filter { it.optString("type")=="position" }
+                .map { it.optInt("section") }.distinctUntilChanged() == path
+        }
+        Thread.sleep(350)
+        assertEquals(2,last("position")!!.getInt("section"))
+        val reset = send("go","cfi" to here)
+        await("position",reset) { it.optString("cfi")==here && it.optInt("section")==0 }
+        val changed = send("style","style" to ReadingStyle(size=25,scrolling=true).json())
+        await("position",changed) { it.optString("counter").endsWith("%") }
+        val next = send("go","section" to 1)
+        await("position",next) { it.optInt("section")==1 && it.optString("excerpt").isNotBlank() }
+        val paged = send("style","style" to ReadingStyle(size=21,scrolling=false).json())
+        await("position",paged) { it.optString("counter").contains(" / ") }
+        assertEquals(1,last("position")!!.getInt("section"))
+        assertNull(last("error"))
+    }
+
+    private fun List<Int>.distinctUntilChanged() = filterIndexed { i,value -> i==0 || this[i-1]!=value }
+
+    @Test
     fun readiumCatalogAndCfi() {
         val book = runBlocking { site.litzs.pulse.ui.sample(ctx) }
         val result=runBlocking { EpubLibrary.catalog(ctx,ReaderStore.file(ctx,book.id),book.id,"Sample",book.at) }
@@ -155,7 +222,7 @@ class TypesetterTest {
 
     @Test
     fun existingEpub() {
-        val v = runBlocking { ReaderStore.books(ctx).first { it.title == "山间四季" } }
+        val v = runBlocking { ReaderStore.books(ctx).firstOrNull { it.title == "山间四季" } ?: seasonsFixture(ctx) }
         launch(v)
         assertTrue(
             last("position").toString(),

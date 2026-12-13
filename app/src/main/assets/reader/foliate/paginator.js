@@ -206,6 +206,7 @@ const setStylesImportant = (el, styles) => {
 class View {
     // Android WebView may fire the outer ResizeObserver while the frame still has no body.
     ready = false
+    anchored = false
     #observer = new ResizeObserver(() => this.expand())
     #element = document.createElement('div')
     #iframe = document.createElement('iframe')
@@ -248,38 +249,37 @@ class View {
     get document() {
         return this.#iframe.contentDocument
     }
-    async load(src, afterLoad, beforeRender) {
-        if (typeof src !== 'string') throw new Error(`${src} is not string`)
-        return new Promise(resolve => {
-            this.#iframe.addEventListener('load', () => {
-                const doc = this.document
-                afterLoad?.(doc)
-
-                // it needs to be visible for Firefox to get computed style
-                this.#iframe.style.display = 'block'
-                const { vertical, rtl } = getDirection(doc)
-                const background = getBackground(doc)
-                this.#iframe.style.display = 'none'
-
-                this.#vertical = vertical
-                this.#rtl = rtl
-
-                this.ready = true
-                this.#contentRange.selectNodeContents(doc.body)
-                const layout = beforeRender?.({ vertical, rtl, background })
-                this.#iframe.style.display = 'block'
-                this.render(layout)
-                this.#observer.observe(doc.body)
-
-                // the resize observer above doesn't work in Firefox
-                // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
-                // until the bug is fixed we can at least account for font load
-                doc.fonts.ready.then(() => this.expand())
-
-                resolve()
-            }, { once: true })
+    async prepare(src) {
+        if (typeof src !== 'string' || !src) throw new Error('Missing local section')
+        await new Promise((resolve, reject) => {
+            this.#iframe.addEventListener('load', resolve, { once: true })
+            this.#iframe.addEventListener('error', reject, { once: true })
             this.#iframe.src = src
         })
+        if (!this.document?.body) throw new Error('Missing chapter body')
+    }
+    present(afterLoad, beforeRender) {
+        const doc = this.document
+        if (!doc?.body) throw new Error('Missing chapter body')
+        afterLoad?.(doc)
+
+        // it needs to be visible for Firefox to get computed style
+        this.#iframe.style.display = 'block'
+        const { vertical, rtl } = getDirection(doc)
+        const background = getBackground(doc)
+        this.#iframe.style.display = 'none'
+
+        this.#vertical = vertical
+        this.#rtl = rtl
+
+        this.ready = true
+        this.#contentRange.selectNodeContents(doc.body)
+        const layout = beforeRender?.({ vertical, rtl, background })
+        this.#iframe.style.display = 'block'
+        this.render(layout)
+        this.#observer.observe(doc.body)
+        if (doc.fonts.status === 'loading')
+            doc.fonts.ready.then(() => this.expand())
     }
     render(layout) {
         if (!layout) return
@@ -629,6 +629,7 @@ export class Paginator extends HTMLElement {
     attributeChangedCallback(name, _, value) {
         switch (name) {
             case 'flow':
+                if (value === 'scrolled') this.#releaseSpare()
                 this.render()
                 break
             case 'gap':
@@ -664,17 +665,63 @@ export class Paginator extends HTMLElement {
                     `break-${x}: ${y ?? ''}column`))
         })
     }
-    #createView() {
-        if (this.#view) {
-            this.#view.destroy()
-            this.#container.removeChild(this.#view.element)
+    #spare
+    #advanceTimer
+    #disposed = false
+    #releaseSpare() {
+        clearTimeout(this.#advanceTimer)
+        const spare = this.#spare
+        this.#spare = null
+        if (!spare) return
+        spare.opening.then(view => {
+            view.destroy()
+            view.element.remove()
+            this.sections[spare.index]?.unload?.()
+        }, () => {})
+    }
+    async #prepare(index) {
+        const section = this.sections[index]
+        const src = await section.load()
+        let view
+        try {
+            if (this.#disposed) throw new Error('Closed publication')
+            view = this.#createView()
+            await view.prepare(src)
+            if (this.#disposed) throw new Error('Closed publication')
+            return view
+        } catch (e) {
+            view?.destroy()
+            view?.element.remove()
+            section.unload?.()
+            throw e
         }
-        this.#view = new View({
+    }
+    #anticipate(backwards) {
+        const dir = backwards ? -1 : 1
+        const index = this.#adjacentIndex(dir) ?? this.#adjacentIndex(-dir)
+        if (this.scrolled || !this.sections[index]?.preparable ||
+            this.sections[index].id === this.sections[this.#index]?.id) return
+        this.#advanceTimer = setTimeout(() => {
+            if (this.#disposed || this.scrolled || this.#spare || document.hidden) return
+            const opening = this.#prepare(index)
+            this.#spare = { index, opening }
+            opening.catch(() => {
+                if (this.#spare?.opening === opening) this.#spare = null
+            })
+        }, 135)
+    }
+    #createView() {
+        // Keep the outgoing document visible until the incoming frame has actually
+        // loaded. Moving an iframe to a different parent would trigger a second load.
+        const view = new View({
             container: this,
-            onExpand: () => this.#scrollToAnchor(this.#anchor),
+            onExpand: () => {
+                if (view === this.#view && view.anchored) this.#scrollToAnchor(this.#anchor)
+            },
         })
-        this.#container.append(this.#view.element)
-        return this.#view
+        Object.assign(view.element.style, { position: 'absolute', inset: '0', visibility: 'hidden' })
+        this.#container.append(view.element)
+        return view
     }
     #beforeRender({ vertical, rtl, background }) {
         this.#vertical = vertical
@@ -754,11 +801,11 @@ export class Paginator extends HTMLElement {
     }
     render() {
         if (!this.#view?.ready || !this.#view.document?.body) return
+        // View.render expands once and restores its anchor through onExpand.
         this.#view.render(this.#beforeRender({
             vertical: this.#vertical,
             rtl: this.#rtl,
         }))
-        this.#scrollToAnchor(this.#anchor)
     }
     get scrolled() {
         return this.getAttribute('flow') === 'scrolled'
@@ -813,13 +860,14 @@ export class Paginator extends HTMLElement {
             Math.max(min, Math.min(max, (start + end) / 2
                 + (isNaN(d) ? 0 : d))) / size)
 
-        this.#scrollToPage(page, 'snap').then(() => {
-            const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : null
-            if (dir) return this.#goTo({
-                index: this.#adjacentIndex(dir),
-                anchor: dir < 0 ? () => 1 : () => 0,
-            })
-        })
+        const dir = page <= 0 ? -1 : page >= pages - 1 ? 1 : 0
+        if (!dir) return this.#serialize(() => this.#scrollToPage(page, 'snap'))
+        // The two outer columns are blank gesture targets. Never animate to one
+        // and report it as reading progress while the new chapter is opening.
+        const boundary = dir < 0 ? 1 : pages - 2
+        this.#container[this.scrollProp] = boundary * (this.#rtl ? -size : size)
+        const index = this.#adjacentIndex(dir)
+        if (index != null) return this.goTo({ index, anchor: dir < 0 ? () => 1 : () => 0 })
     }
     #onTouchStart(e) {
         const touch = e.changedTouches[0]
@@ -962,8 +1010,10 @@ export class Paginator extends HTMLElement {
         return getVisibleRange(this.#view.document,
             this.start - size, this.end - size, this.#getRectMapper())
     }
+    #lastReport
     #afterScroll(reason) {
         const range = this.#getVisibleRange()
+        const previous = this.#lastVisibleRange
         this.#lastVisibleRange = range
         // don't set new anchor if relocation was to scroll to anchor
         if (reason !== 'selection' && reason !== 'navigation' && reason !== 'anchor')
@@ -979,21 +1029,39 @@ export class Paginator extends HTMLElement {
             detail.fraction = (page - 1) / (pages - 2)
             detail.size = 1 / (pages - 2)
         }
+        // Font completion and ResizeObserver often report the exact same visible
+        // range. Retain all user-initiated events and truly changed pagination.
+        const last = this.#lastReport
+        if (reason === 'anchor' && previous && last?.index === index &&
+            last.fraction === detail.fraction && last.size === detail.size &&
+            previous.startContainer === range.startContainer &&
+            previous.startOffset === range.startOffset &&
+            previous.endContainer === range.endContainer &&
+            previous.endOffset === range.endOffset) return
+        this.#lastReport = detail
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
     }
     async #display(promise) {
-        const { index, src, anchor, onLoad, select } = await promise
+        const { index, view, anchor, onLoad, select } = await promise
+        if (this.#disposed) return
         // A serial chapter may still be offline. Keep the old view and its current index intact.
         if (index == null) {
             if (this.#view && !this.scrolled && (this.page === 0 || this.page >= this.pages - 1))
                 await this.#scrollToPage(this.page === 0 ? 1 : this.pages - 2, 'page')
             return
         }
-        this.#index = index
         const hasFocus = this.#view?.document?.hasFocus()
-        if (src) {
-            const view = this.#createView()
+        if (view) {
             const afterLoad = doc => {
+                if (this.#view) {
+                    this.#view.destroy()
+                    this.#view.element.remove()
+                }
+                this.#index = index
+                this.#view = view
+                this.#lastVisibleRange = null
+                this.#lastReport = null
+                Object.assign(view.element.style, { position: 'relative', inset: '', visibility: '' })
                 if (doc.head) {
                     const $styleBefore = doc.createElement('style')
                     doc.head.prepend($styleBefore)
@@ -1004,14 +1072,14 @@ export class Paginator extends HTMLElement {
                 onLoad?.({ doc, index })
             }
             const beforeRender = this.#beforeRender.bind(this)
-            await view.load(src, afterLoad, beforeRender)
+            view.present(afterLoad, beforeRender)
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
                     doc: view.document, index,
                     attach: overlayer => view.overlayer = overlayer,
                 },
             }))
-            this.#view = view
+            view.anchored = true
         }
         await this.scrollToAnchor((typeof anchor === 'function'
             ? anchor(this.#view.document) : anchor) ?? 0, select)
@@ -1021,6 +1089,7 @@ export class Paginator extends HTMLElement {
         return index >= 0 && index <= this.sections.length - 1
     }
     async #goTo({ index, anchor, select}) {
+        if (!this.#canGoToIndex(index) || this.#disposed) return
         if (index === this.#index) await this.#display({ index, anchor, select })
         else {
             const oldIndex = this.#index
@@ -1029,20 +1098,25 @@ export class Paginator extends HTMLElement {
                 this.setStyles(this.#styles)
                 this.dispatchEvent(new CustomEvent('load', { detail }))
             }
-            await this.#display(Promise.resolve(this.sections[index].load())
-                .then(src => ({ index, src, anchor, onLoad, select }))
+            const spare = this.#spare?.index === index ? this.#spare.opening : null
+            if (spare) this.#spare = null
+            this.#releaseSpare()
+            const ready = spare ? spare.catch(() => this.#prepare(index)) : this.#prepare(index)
+            await this.#display(ready
+                .then(view => ({ index, view, anchor, onLoad, select }))
                 .catch(e => {
                     console.warn(e)
                     console.warn(new Error(`Failed to load section ${index}`))
                     return {}
                 }))
+            if (this.#index === index && !this.#disposed) this.#anticipate(oldIndex > index)
         }
     }
     async goTo(target) {
         // Explicit navigation (including the retry after a missing chapter) must not be dropped during a turn.
-        await this.#queue
         const resolved = await target
-        if (this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
+        if (this.#canGoToIndex(resolved.index))
+            return this.#serialize(() => this.#goTo(resolved))
     }
     #scrollPrev(distance) {
         if (!this.#view) return true
@@ -1077,23 +1151,24 @@ export class Paginator extends HTMLElement {
         for (let index = this.#index + dir; this.#canGoToIndex(index); index += dir)
             if (this.sections[index]?.linear !== 'no') return index
     }
-    async #turnPage(dir, distance) {
-        this.#locked = true
-        try {
+    #queue = Promise.resolve()
+    #serialize(action) {
+        const task = this.#queue.then(async () => {
+            if (this.#disposed) return
+            this.#locked = true
+            try { await action() }
+            finally { this.#locked = false }
+        })
+        this.#queue = task.catch(() => {})
+        return task
+    }
+    #enqueue(dir, distance) {
+        return this.#serialize(async () => {
             const prev = dir === -1
             const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
             const index = this.#adjacentIndex(dir)
             if (shouldGo && index != null) await this.#goTo({ index, anchor: prev ? () => 1 : () => 0 })
-
-        } finally {
-            this.#locked = false
-        }
-    }
-    #queue = Promise.resolve()
-    #enqueue(dir, distance) {
-        const turn = this.#queue.then(() => this.#turnPage(dir, distance))
-        this.#queue = turn.catch(() => {})
-        return turn
+        })
     }
     prev(distance) {
         return this.#enqueue(-1, distance)
@@ -1148,8 +1223,10 @@ export class Paginator extends HTMLElement {
         this.#view.document.defaultView.focus()
     }
     destroy() {
-        this.#observer.unobserve(this)
-        this.#view.destroy()
+        this.#disposed = true
+        this.#releaseSpare()
+        this.#observer.disconnect()
+        this.#view?.destroy()
         this.#view = null
         this.sections[this.#index]?.unload?.()
         this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)

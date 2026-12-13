@@ -19,7 +19,7 @@ import org.junit.Test
 import site.litzs.pulse.data.*
 
 /** Opt-in local integration. The host supplies a newer signed release to a disposable offline emulator.
- * Use the same application code compiled with a blank external migration file (versionCode 18).
+ * The hosted debug variant is deliberately older than the unsigned release (both use a disposable key).
  */
 class PackageStreamTest {
     @Test fun offlineReleaseSwitchAndVerify() {
@@ -29,7 +29,9 @@ class PackageStreamTest {
         val c = driver.targetContext
         check(Build.HARDWARE in setOf("goldfish","ranchu"))
         check(android.provider.Settings.Global.getInt(c.contentResolver,"airplane_mode_on")==1)
-        check(BuildConfig.VERSION_CODE == 18 && !ServiceProfile.routes.ready)
+        @Suppress("DEPRECATION")
+        val installed = c.packageManager.getPackageInfo(c.packageName,0).versionCode
+        check(installed in setOf(1,18) && !ServiceProfile.routes.ready)
         val fixture = File(c.cacheDir, "fixture-for-upgrade.apk")
         val target = checkNotNull(args.getString("targetVersion"))
         val sha = MessageDigest.getInstance("SHA-256")
@@ -115,7 +117,7 @@ class PackageStreamTest {
             assertTrue(point.isFile)
             val stats=android.os.Bundle()
             stats.putString("stream","routes="+routes.size+" resumedAt="+prefix+" bytes="+last+" uiProgress="+steps)
-            driver.sendStatus(0,stats)
+            driver.sendStatus(2,stats)
         } finally {
             server.close()
             fixture.delete()

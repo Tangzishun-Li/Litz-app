@@ -242,7 +242,9 @@ class RuleSubscriptionTest {
         val reloaded=Sources.list(c)
         repeat(50) { assertSame(reloaded,Sources.list(c)) }
         val stats=android.os.Bundle()
+        assertTrue("Subscription preview stalled", parsed-start < 15_000)
+        assertTrue("Subscription import stalled", loaded-parsed < 15_000)
         stats.putString("stream","sources=$n previewMs="+(parsed-start)+" importMs="+(loaded-parsed)+" batchMs="+(android.os.SystemClock.elapsedRealtime()-loaded))
-        InstrumentationRegistry.getInstrumentation().sendStatus(0,stats)
+        InstrumentationRegistry.getInstrumentation().sendStatus(2,stats)
     }
 }

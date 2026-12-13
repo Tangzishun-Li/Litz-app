@@ -92,6 +92,12 @@ flowchart TB
 
 正式版只携带程序、字体、图标和示例书。个人连接、设备密钥、书库及设置在本机单独存放。换机前请在 **设置 → 本机资料与备份** 导出加密 ZIP。详见[目录与数据模型](docs/architecture.md)和[恢复范围](docs/privacy.md)。
 
+## 自动回归测试
+
+向主分支推送或发起拉取请求后，由 GitHub 托管运行器编译，并行检查阅读与书源、设置与小组件、应用更新与网关、冷启动。正式发布后再从公开下载地址校验安装包及续传。所有账户和阅读记录均为临时测试数据。
+
+[测试目录与操作说明](docs/testing.md) · [自动检查](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/verify.yml) · [发布核验](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/check-release.yml)
+
 ## 更新和自行构建
 
 - **正式版**可从 **设置 → 应用更新** 检查 GitHub Releases。下载优先使用已绑定服务器上的正式包缓存，未连接或线路不可用时尝试 GitHub 下载地址和资源接口。10 秒没有收到首批数据会尝试下一条线路，也可手动切换。下载可暂停或离开本页，在同一版本继续。下载后校验长度、SHA-256、包名、版本与签名，安装由 Android 确认。更新同签名版本请直接覆盖，避免卸载导致设备密钥丢失。
