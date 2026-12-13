@@ -92,7 +92,7 @@ sequenceDiagram
 cd selfhost
 docker compose --profile '*' config --quiet
 docker compose build litz
-docker compose run --rm --no-deps -v "$PWD:/suite:ro" -w /suite litz python -B -m unittest discover
+docker compose run --rm --no-deps -e TMPDIR=/data -v "$PWD:/suite:ro" -w /suite litz python -B -m unittest discover
 ```
 
 Android 仪器测试覆盖导入与翻页、批注、桌面卡片、多份订阅、备份篡改、站点冲突和设置恢复。测试含会重置资料的演示场景，只使用全新的隔离模拟器。需要旧版安装状态的升级测试默认跳过，不能在个人手机上执行。自建服务的测试使用临时目录和模拟响应，实际订阅权利、远端服务可达性以及各厂商的桌面行为需要分别验证。
