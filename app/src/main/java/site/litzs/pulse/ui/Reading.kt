@@ -31,6 +31,7 @@ import site.litzs.pulse.ui.theme.WenKai
 
 private enum class ShelfPanel {
     ADD,
+    ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
     ORDER,
     HISTORY,
     ENTRY,
@@ -65,8 +66,9 @@ internal fun Bookshelf(read: () -> Unit) {
     var busy by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
-    val groups = remember(all) { all.map { it.shelf }.filter { it.isNotBlank() }.distinct().sorted() }
-    val tabs = remember(groups) { listOf("全部", "在读", "收藏", "未读", "读完", "连载", "漫画", "文档") + groups.map { "架 · " + it } }
+    val groups = remember(all,rev) { ShelfFolders.list(c,all) }
+    val tabs = remember(groups) { listOf("全部", "在读", "收藏", "未读", "读完", "连载", "漫画", "文档", "未归档") +
+        groups.map { "架 · " + it } }
     val term=query.trim()
     val category=filter.takeIf { it in tabs } ?: "全部"
     val order=sort
@@ -100,6 +102,7 @@ internal fun Bookshelf(read: () -> Unit) {
                         "连载" -> v.online
                         "漫画" -> v.comic
                         "文档" -> v.kind=="PDF" || v.kind=="MD" || v.kind=="HTML"
+                                "未归档" -> v.shelf.isBlank()
                         else -> category=="全部" || category=="架 · "+v.shelf
                     }
                 }
@@ -290,7 +293,7 @@ internal fun Bookshelf(read: () -> Unit) {
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Heading("书房", all.size.toString() + " 本  ·  " + groups.size + " 个分组") {
+                    Heading("书房", all.size.toString() + " 本  ·  " + groups.size + " 个文件夹") {
                         IconButton(
                             onClick = {
                                 keywords = !keywords
@@ -314,12 +317,10 @@ internal fun Bookshelf(read: () -> Unit) {
                         )
                         TextButton(onClick = { panel = ShelfPanel.SEARCH }) { Text("在本地书籍正文中查找") }
                     } else if (selected.isEmpty()) {
-                        if (recent != null) ContinueReading(recent) { start(recent) }
-                        else if (books != null) EmptyLibrary { panel = ShelfPanel.ADD }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
+                        Column(Modifier.fillMaxWidth().clip(Corners).background(Panel)) {
+                            if (recent != null) ContinueReading(recent) { start(recent) }
+                            else if (books != null) EmptyLibrary { panel = ShelfPanel.ADD }
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                             listOf(
                                     Triple(Mark.ADD, "导入", ShelfPanel.ADD),
                                     Triple(Mark.SEARCH, "找书", ShelfPanel.REMOTE),
@@ -330,17 +331,17 @@ internal fun Bookshelf(read: () -> Unit) {
                                 .forEachIndexed { i, (icon, title, dest) ->
                                     Column(
                                         Modifier.weight(1f)
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(Panel)
+                                            .clip(RoundedCornerShape(12.dp))
                                             .clickable { panel = dest }
-                                            .padding(vertical = 12.dp),
+                                            .padding(vertical = 9.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Glyph(icon, listOf(Tide, Copper, Lime, Plum, Tide)[i], 23.dp)
-                                        Strong(title, 14)
+                                        Glyph(icon, listOf(Tide, Copper, Lime, Plum, Tide)[i], 21.dp)
+                                        Strong(title, 13)
                                     }
                                 }
+                            }
                         }
                     }
                     if (msg.isNotBlank())
@@ -355,6 +356,9 @@ internal fun Bookshelf(read: () -> Unit) {
                         }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Strong("藏书", 21, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { panel = ShelfPanel.FOLDERS }) {
+                            Glyph(Mark.FOLDER, Tide, 22.dp, "管理文件夹")
+                        }
                         TextButton(onClick = { panel = ShelfPanel.ORDER }) {
                             Glyph(Mark.SORT, Quiet, 17.dp)
                             Spacer(Modifier.width(4.dp))
@@ -392,12 +396,13 @@ internal fun Bookshelf(read: () -> Unit) {
             }
             if (show.isEmpty() && all.isNotEmpty())
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        "没有符合条件的书",
-                        Modifier.fillMaxWidth().padding(vertical = 36.dp),
-                        color = Quiet,
-                        textAlign = TextAlign.Center,
-                    )
+                Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (category.startsWith("架 · ") && query.isBlank()) {
+                        Strong(category.removePrefix("架 · "), 18)
+                        Small("这个文件夹还是空的")
+                        TextButton({ panel = ShelfPanel.FOLDERS }) { Text("从藏书中添加") }
+                    } else Text("没有符合条件的书", color = Quiet)
+                }
                 }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -411,13 +416,30 @@ internal fun Bookshelf(read: () -> Unit) {
         }
     }
     when (panel) {
+        ShelfPanel.CREATE_FOLDER, ShelfPanel.FOLDERS ->
+            FolderManager(all, groups, panel == ShelfPanel.CREATE_FOLDER, category.removePrefix("架 · "), ::close) { name ->
+                filter = if (name.isBlank()) "全部" else "架 · " + name
+                selected = emptyList()
+                keywords = false
+                query = ""
+                close()
+            }
         ShelfPanel.ADD ->
-            LibrarySheet("添加书籍", ::close) {
+            LibrarySheet("添加到书房", ::close) {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Shortcut(Mark.ADD, "选择文件", "一次导入多本书，自动跳过重复项") { pick.launch(arrayOf("*/*")) }
+                    Shortcut(Mark.CLOUD, "添加书源", "粘贴链接、JSON 或填写自建书库", Tide, SoftSea) {
+                        panel = ShelfPanel.ADD_SOURCE
+                    }
+                    Shortcut(Mark.BOOKMARK, "添加订阅", "保存订阅地址，按需更新规则", Plum, SoftPlum) {
+                        panel = ShelfPanel.ADD_RULE
+                    }
+                    Shortcut(Mark.FOLDER, "新建文件夹", "分类整理本地藏书和连载", Copper, SoftOrange) {
+                        panel = ShelfPanel.CREATE_FOLDER
+                    }
                     Shortcut(Mark.LIBRARY, "扫描文件夹", "包含子文件夹，扫描后勾选导入", Tide, SoftSea) {
                         tree.launch(null)
                     }
@@ -430,6 +452,13 @@ internal fun Bookshelf(read: () -> Unit) {
                     Shortcut(Mark.COPY, "导入或导出备份", "保存本地书、阅读位置和批注", Copper, SoftOrange) {
                         panel = ShelfPanel.BACKUP
                     }
+                    TextButton(onClick = {
+                        work("准备试读") {
+                            val v = sample(c)
+                            start(v)
+                            ""
+                        }
+                    }) { Text("离线试读  ·  北岬来信") }
                     Notice(BookFiles.supported + "。请选择无 DRM 保护的文件。导入后书籍保存在本机，原文件可自行保留。")
                 }
             }
@@ -487,7 +516,7 @@ internal fun Bookshelf(read: () -> Unit) {
             )
         ShelfPanel.GROUP ->
             GroupChooser(groups, targets.firstOrNull()?.shelf.orEmpty(), ::close) { new ->
-                targets.forEach { Notebook.update(c, it, group = new) }
+                ShelfFolders.move(c, targets, new)
                 selected = emptyList()
                 filter = if (new.isEmpty()) "全部" else "架 · " + new
                 close()
@@ -532,9 +561,11 @@ internal fun Bookshelf(read: () -> Unit) {
                 close()
                 read()
             }
-        ShelfPanel.RULES -> RuleSubscriptions { close() }
-        ShelfPanel.SOURCES,
-        ShelfPanel.REMOTE -> OnlineLibrary(panel == ShelfPanel.SOURCES, ::close, ::start)
+        ShelfPanel.RULES, ShelfPanel.ADD_RULE ->
+            RuleSubscriptions(addImmediately = panel == ShelfPanel.ADD_RULE) { close() }
+        ShelfPanel.SOURCES, ShelfPanel.ADD_SOURCE,
+        ShelfPanel.REMOTE -> OnlineLibrary(panel != ShelfPanel.REMOTE, ::close, ::start,
+            newSource = panel == ShelfPanel.ADD_SOURCE)
         else -> Unit
     }
 }
@@ -547,64 +578,33 @@ private val bookSort = listOf("最近阅读", "书名", "作者", "阅读进度"
 
 @Composable
 private fun ContinueReading(v: Volume, read: () -> Unit) {
-    val bg = Color(0xff193a3b)
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(25.dp))
-            .background(bg)
-            .clickable(onClick = read)
-            .padding(17.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        CoverBook(v, Modifier.width(89.dp).height(126.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(
-                if (v.opened > 0 || v.progress > 0) "继续阅读" else "开始阅读",
-                color = Color(0xffbed8c4),
-                fontSize = 13.sp,
-                letterSpacing = 2.sp,
-            )
-            Text(
-                v.title,
-                color = Color(0xfffff7e7),
-                fontSize = 23.sp,
-                lineHeight = 29.sp,
-                fontFamily = WenKai,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Small(v.pages[v.page].title, Color(0xffd1deda), lines = 1)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Box(
-                    Modifier.weight(1f).height(4.dp).background(Color.White.copy(.19f), CircleShape)
-                ) {
-                    Box(
-                        Modifier.fillMaxWidth(v.progress / 100f)
-                            .fillMaxHeight()
-                            .background(Color(0xffebc894), CircleShape)
-                    )
-                }
-                Text(
-                    v.progress.toString() + "%",
-                    fontFamily = FontFamily.SansSerif,
-                    color = Color(0xffebc894),
-                    fontSize = 12.sp,
-                )
+    Row(Modifier.fillMaxWidth().clip(Corners).background(Color(0xff193a3b))
+        .clickable(onClick = read).padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CoverBook(v, Modifier.width(46.dp).height(67.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Small(if (v.opened > 0 || v.progress > 0) "继续阅读" else "开始阅读",
+                    Color(0xffbed8c4), Modifier.weight(1f))
+                Small(v.progress.toString() + "%", Color(0xffebc894))
+            }
+            Text(v.title, color = Color(0xfffff7e7), fontSize = 19.sp, lineHeight = 24.sp,
+                fontFamily = WenKai, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Small(v.pages.getOrNull(v.page)?.title.orEmpty(), Color(0xffd1deda), lines = 1)
+            Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(.18f), CircleShape)) {
+                Box(Modifier.fillMaxWidth((v.progress / 100f).coerceIn(0f,1f))
+                    .fillMaxHeight().background(Color(0xffebc894), CircleShape))
             }
         }
+        Glyph(Mark.NEXT, Color(0xffebc894), 18.dp)
     }
 }
 
 @Composable
 private fun EmptyLibrary(add: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(168.dp).clip(Corners).clickable(onClick = add)) {
+    Box(Modifier.fillMaxWidth().height(96.dp).clip(Corners).clickable(onClick = add)) {
         BookLandscape(15, Modifier.matchParentSize())
-        Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("打开第一本书", fontSize = 25.sp, fontFamily = WenKai, color = Color.White)
             Small("从文件、文件夹或在线书库开始", Color.White)
         }

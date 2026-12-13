@@ -205,9 +205,10 @@ internal fun ColumnScope.SourceEditor(
 
 @Composable
 internal fun ColumnScope.ImportSources(
-    list: List<ReadingSource>,
+    document: RuleDocument,
     confirm: (List<ReadingSource>) -> Unit,
 ) {
+    val list = remember(document) { document.items.mapNotNull { it.site } }
     var picks by
         remember(list) {
             mutableStateOf(list.filter { it.problem.isEmpty() && it.enabled }.map { it.id }.toSet())
@@ -222,23 +223,26 @@ internal fun ColumnScope.ImportSources(
         singleLine = true,
         shape = RoundedCornerShape(16.dp),
     )
+    ImportMeter(document, filtered.size, picks.size)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(
-            onClick = { picks = picks + filtered.filter { it.problem.isBlank() }.map { it.id } }
-        ) {
-            Text("选择兼容项")
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+            TextButton(onClick = { picks = picks + filtered.map { it.id } }) { Text("全选当前") }
+            TextButton(onClick = {
+                val ids = filtered.map { it.id }.toSet()
+                picks = (picks - ids) + (ids - picks)
+            }) { Text("反选") }
+            TextButton(onClick = { picks = emptySet() }) { Text("清空") }
+            TextButton(onClick = {
+                picks = filtered.filter { it.problem.isBlank() }.map { it.id }.toSet()
+            }) { Text("仅兼容项") }
         }
-        TextButton(onClick = { picks = emptySet() }) { Text("清空") }
-        Spacer(Modifier.weight(1f))
-        Button(
-            onClick = { confirm(list.filter { it.id in picks }) },
-            enabled = picks.isNotEmpty(),
-        ) {
+        Button(onClick = { confirm(list.filter { it.id in picks }) }, enabled = picks.isNotEmpty()) {
             Text("导入 " + picks.size)
         }
     }
-    Small("共 " + list.size + " 个。相同地址的规则会更新。兼容性判断只检查字段，保存后可在线测试。", lines = 3)
     LazyColumn(Modifier.weight(1f)) {
+        item { Small("相同地址会更新。导入只保存规则，不代表同意脚本运行。", lines = 3) }
+        if (filtered.isEmpty()) item { Notice("没有匹配的书源") }
         items(filtered, key = { it.id }) { s ->
             Row(
                 Modifier.fillMaxWidth()

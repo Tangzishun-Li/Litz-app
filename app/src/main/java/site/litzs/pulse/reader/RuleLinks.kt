@@ -59,6 +59,8 @@ internal object RuleLinks {
             val found = linkedMapOf<String,RuleItem>()
             var budget = LIMIT
             var skipped = 0
+            var duplicates = 0
+            var totalRows = 0
             var resolved = type
             suspend fun visit(raw: String, depth: Int, parent: String?) {
                 ensureActive()
@@ -94,7 +96,8 @@ internal object RuleLinks {
                     return
                 }
                 val array = if (one != null) JSONArray().put(one) else JSONArray(text)
-                require(array.length() <= 10_000) { "一份文件最多解析一万条规则" }
+                totalRows += array.length()
+                require(array.length() <= 10_000 && totalRows <= 32_000) { "一份文件最多解析一万条规则" }
                 for (i in 0 until array.length()) {
                     ensureActive()
                     val row = array.optJSONObject(i)
@@ -110,19 +113,19 @@ internal object RuleLinks {
                     if (kind != resolved) { skipped++; continue }
                     if (kind == RuleSubType.BOOK_SOURCE) {
                         row.remove("pulseId")
-                        row.remove("pulseType")
+                        if (depth > 0 || row.field("pulseType") !in listOf("opds", "guten")) row.remove("pulseType")
                     }
                     val item = runCatching { RuleItem.from(row,ruleKey(kind)) }.getOrNull()
                     if (item == null) { skipped++; continue }
                     val old = found[item.id]
-                    if (old != null) skipped++
+                    if (old != null) { skipped++; duplicates++ }
                     if (old == null || item.stamp > old.stamp) found[item.id] = item
                     require(found.size <= 10_000) { "订阅中的规则过多" }
                 }
             }
             visit(input,0,null)
             require(found.isNotEmpty()) { "未找到对应类型的有效规则，可尝试自动识别" }
-            RuleDocument(resolved,found.values.toList(),skipped)
+            RuleDocument(resolved,found.values.toList(),skipped,duplicates)
         }
 }
 
@@ -133,7 +136,14 @@ internal fun ruleKey(kind: Int) = when(kind) {
     RuleSubType.REPLACE_RULE -> "replace"
     else -> error("未知规则类型")
 }
-internal class RuleDocument(val type: Int, val items: List<RuleItem>, val skipped: Int = 0)
+internal class RuleDocument(
+    val type: Int, val items: List<RuleItem>, val skipped: Int = 0, val duplicates: Int = 0,
+) {
+    val rawCount get() = items.size + skipped
+    val excluded get() = skipped - duplicates
+    fun fraction(selected: Int) = if (items.isEmpty()) 0f else
+        (selected.toFloat() / items.size).coerceIn(0f, 1f)
+}
 internal class RuleItem private constructor(
     val kind: String, val id: String, val name: String, val group: String, val raw: JSONObject,
     val site: ReadingSource? = null

@@ -49,6 +49,7 @@ internal enum class Mark {
     DEVICE,
     MUSIC,
     LIBRARY,
+    FOLDER,
     READ,
     WIDGET,
     SETTINGS,
@@ -151,6 +152,10 @@ internal fun Glyph(
                     rect(2, 4, 20, 14, 3f)
                     path(5, 12, 8, 12, 10, 8, 13, 15, 16, 10, 19, 10)
                     ln(9, 21, 15, 21)
+                }
+                Mark.FOLDER -> {
+                    path(2.5, 8, 2.5, 5, 9.5, 5, 12, 7.5, 21.5, 7.5, 21.5, 19, 2.5, 19, 2.5, 8)
+                    ln(3, 10.5, 21, 10.5)
                 }
                 Mark.LIBRARY -> {
                     rect(3, 4, 5, 16, 1.4f)

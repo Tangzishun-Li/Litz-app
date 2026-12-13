@@ -40,6 +40,7 @@ private enum class RulePage(val title: String) {
 @Composable
 internal fun RuleSubscriptions(
     seed: String? = null,
+    addImmediately: Boolean = false,
     close: () -> Unit,
 ) {
     val c=LocalContext.current
@@ -111,7 +112,8 @@ internal fun RuleSubscriptions(
             }
         }.onSuccess { (log,items) -> history=log; extras=items }
     }
-    LaunchedEffect(seed) {
+    LaunchedEffect(seed,addImmediately) {
+        if (addImmediately && seed == null) dispatch(RuleSubIntent.Add)
         if (seed!=null) {
             val link=runCatching { RuleLinks.parse(seed) }.getOrNull()
             if (link!=null) {
@@ -420,6 +422,7 @@ private fun ColumnScope.RulePreview(
         OutlinedTextField(term,{term=it},Modifier.weight(1f),placeholder={Text("名称、分组或域名")},singleLine=true,shape=RoundedCornerShape(16.dp))
         TextButton({settings=true}) { Text("导入选项") }
     }
+    ImportMeter(plan.document, visible.size, picked.size)
     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
         FilterChip(status==null,{status=null},label={Text("全部 "+plan.choices.size)})
         RuleStatus.entries.forEach { filter ->
@@ -435,7 +438,6 @@ private fun ColumnScope.RulePreview(
     }
     LazyColumn(Modifier.weight(1f)) {
         if (plan.missing>0) item { Small("原订阅减少了 "+plan.missing+" 条，本机保留已有内容。",Copper,lines=3) }
-        if (plan.document.skipped>0) item { Small("已跳过 "+plan.document.skipped+" 条重复、无效或其他类型的规则。",lines=3) }
         if (visible.isEmpty()) item { Notice("没有匹配的规则") }
         items(visible,key={it.item.id}) { row ->
             val item=row.item

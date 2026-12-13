@@ -96,6 +96,48 @@ class RuleSubscriptionTest {
         RuleScheduler.schedule(c)
     }
 
+    @Test fun arbitraryJsonCountsWithoutTestingHosts():Unit = runBlocking {
+        val raw = JSONArray()
+            .put(fixtureBook("https://alpha.example/","甲",1))
+            .put(fixtureBook("https://alpha.example/","新甲",2))
+            .put(fixtureBook("https://beta.example/","乙"))
+            .put(ReadingSource.opds("丙","https://books.example/catalog").raw)
+            .put(JSONObject().put("name","其他").put("pattern","x"))
+            .put(JSONObject.NULL)
+        val doc = RuleLinks.read(c,raw.toString()) { _,_ -> error("本地预览不应请求任何网站") }
+        assertEquals(6,doc.rawCount)
+        assertEquals(1,doc.duplicates)
+        assertEquals(2,doc.excluded)
+        assertEquals(3,doc.items.size)
+        assertEquals("新甲",doc.items.first().name)
+        assertEquals("opds",doc.items.last().site?.mode)
+        assertEquals(2f/3f,doc.fraction(2),0.001f)
+        assertEquals(0f,doc.fraction(0),0.0f)
+    }
+
+    @Test fun emptyFoldersAndMovesPreserveProgressAndStars():Unit = runBlocking {
+        val before=ShelfFolders.names(c)
+        val v=Volume(digest("shelf-only"),"练习","作者","TXT",1L,listOf(Leaf("卷一","a")))
+        val p=ReaderStore.prefs(c)
+        try {
+            p.edit().putBoolean(v.id+"favorite",true).putInt(v.id+"percent",47).apply()
+            ShelfFolders.move(c,emptyList(),"待整理")
+            assertTrue("待整理" in ShelfFolders.list(c,emptyList()))
+            ShelfFolders.move(c,listOf(v),"待整理")
+            assertEquals("待整理",ReaderStore.progress(c,v).shelf)
+            ShelfFolders.move(c,listOf(ReaderStore.progress(c,v)),"短篇","待整理")
+            assertFalse("待整理" in ShelfFolders.names(c))
+            ShelfFolders.move(c,listOf(ReaderStore.progress(c,v)),"","短篇")
+            val after=ReaderStore.progress(c,v)
+            assertTrue(after.favorite)
+            assertEquals("",after.shelf)
+            assertEquals(47,p.getInt(v.id+"percent",0))
+        } finally {
+            p.edit().remove(v.id+"shelf").remove(v.id+"favorite").remove(v.id+"percent").apply()
+            ShelfFolders.save(c,before)
+        }
+    }
+
     @Test fun subscribedBookThroughSearchShelfOfflineAndRecheck(): Unit = runBlocking {
         ShelfFixture().use { fixture ->
             val item=RuleSub(name="山间藏书",url=fixture.subscription)

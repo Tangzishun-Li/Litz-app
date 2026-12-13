@@ -65,19 +65,6 @@ internal fun ColumnScope.SourceManagement(
     fun toggle(id:String) {
         select(if (id in picked) picked-id else picked+id)
     }
-    if (!multi) {
-        PanelBox(color=SoftSea,pad=14,click={if(active) subscriptions()}) {
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                Glyph(Mark.BOOKMARK,Tide,22.dp)
-                Column(Modifier.weight(1f)) {
-                    Strong("书源订阅",17)
-                    Small("订阅链接、选择更新与导入选项",Tide)
-                }
-                Glyph(Mark.NEXT,Tide,18.dp,"打开书源订阅")
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-    }
     Row(verticalAlignment=Alignment.CenterVertically) {
         OutlinedTextField(query,{onQuery(it.take(128))},Modifier.weight(1f),singleLine=true,
             shape=RoundedCornerShape(16.dp),placeholder={Text("名称、域名或分组")},
@@ -113,6 +100,7 @@ internal fun ColumnScope.SourceManagement(
             TextButton({removal=picked},enabled=batch){Text("移除",color=Copper)}
         }
     } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+        TextButton(subscriptions,enabled=active) { Text("书源订阅") }
         TextButton({edit(null)},enabled=active){Text("新建 / 粘贴")}
         TextButton(pick,enabled=active){Text("导入文件")}
         TextButton({select(emptySet())},enabled=active && index.sites.isNotEmpty()){Text("批量")}
@@ -120,15 +108,11 @@ internal fun ColumnScope.SourceManagement(
     }
     val listState=rememberLazyListState()
     LaunchedEffect(term,filter,groupFilter,order) { listState.scrollToItem(0) }
-    LazyColumn(Modifier.weight(1f),state=listState,verticalArrangement=Arrangement.spacedBy(9.dp),
+    LazyColumn(Modifier.weight(1f),state=listState,verticalArrangement=Arrangement.spacedBy(5.dp),
         contentPadding=PaddingValues(bottom=18.dp)) {
         if (!multi) item {
-            BookSwitch("检查连载更新",watch,"约每 8 小时检查未读完的书，只更新目录") {
-                watch=it
-                Serials.schedule(c,it)
-            }
             val scope=if (group!=null || filter!=SiteFilter.ALL || term.isNotEmpty())
-                "当前 "+visible.size+"  ·  "+filter.title else "可用 "+index.enabled.size+" / "+index.sites.size
+                "当前 "+visible.size+"  ·  "+filter.title else "已启用 "+index.sites.count { it.enabled }+" / "+index.sites.size
             Section(scope,if (order==SiteOrder.SAVED) "筛选与排序" else order.title){options=true}
         }
         if (index.sites.isEmpty()) item {
@@ -143,31 +127,40 @@ internal fun ColumnScope.SourceManagement(
                 .background(if(on) SoftSea else Paper)
                 .combinedClickable(enabled=active,
                     onClick={if(multi) toggle(site.id) else edit(site)},onLongClick={toggle(site.id)})
-                .padding(horizontal=13.dp,vertical=9.dp)) {
+                .padding(start=12.dp,end=4.dp,top=5.dp,bottom=5.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     if(multi) Checkbox(on,{toggle(site.id)},enabled=active)
                     Column(Modifier.weight(1f)) {
                         Strong(site.name)
-                        Small(listOf(site.kind,site.host,site.group).filter { it.isNotBlank() }.joinToString(" · "),lines=2)
+                        Small(listOf(site.kind,site.host,site.group).filter { it.isNotBlank() }.joinToString(" · "),lines=1)
                     }
                     if (multi) Small(if(site.enabled)"已启用" else "已停用",if(site.enabled)Tide else Quiet)
-                    else Switch(site.enabled,{change(SourceChanges(enabled=it),setOf(site.id))},enabled=active)
-                }
-                if (site.problem.isNotBlank()) Small(site.problem,Copper,lines=2)
-                if (!multi) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    if (site.mode=="opds") TextButton({account(site)},enabled=active){Text("账号")}
-                    TextButton({test(site)},enabled=active && site.enabled && site.problem.isEmpty()){
-                        Text(if (site.mode=="opds") "浏览" else "测试")
+                    else {
+                        Switch(site.enabled,{change(SourceChanges(enabled=it),setOf(site.id))},enabled=active)
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton({menu=true},enabled=active) { Glyph(Mark.MORE,Quiet,21.dp,site.name+" 操作") }
+                            DropdownMenu(menu,{menu=false}) {
+                                if (site.mode=="opds") DropdownMenuItem(text={Text("账号")},onClick={menu=false;account(site)})
+                                DropdownMenuItem(text={Text(if (site.mode=="opds") "浏览" else "测试")},
+                                    enabled=site.enabled && site.problem.isEmpty(),onClick={menu=false;test(site)})
+                                DropdownMenuItem(text={Text("编辑")},onClick={menu=false;edit(site)})
+                                DropdownMenuItem(text={Text("移除",color=Copper)},onClick={menu=false;removal=setOf(site.id)})
+                            }
+                        }
                     }
-                    TextButton({edit(site)},enabled=active){Text("编辑")}
-                    TextButton({removal=setOf(site.id)},enabled=active){Text("移除",color=Copper)}
                 }
+                if (site.problem.isNotBlank()) Small(site.problem,Copper,lines=1)
             }
         }
     }
     if (options) {
         AlertDialog(onDismissRequest={options=false},title={Text("筛选与排序")},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                BookSwitch("检查连载更新",watch,"约每 8 小时检查未读完的书，只更新目录") {
+                    watch=it
+                    Serials.schedule(c,it)
+                }
                 Strong("书源状态")
                 SiteFilter.entries.forEach { item ->
                     Row(Modifier.fillMaxWidth().clickable {kind=item},verticalAlignment=Alignment.CenterVertically) {

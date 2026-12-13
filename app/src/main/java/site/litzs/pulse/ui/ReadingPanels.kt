@@ -5,6 +5,18 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.*
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -32,7 +44,8 @@ import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+// Only a deliberate upward drag expands the panel. A full-screen list owns every
+// subsequent vertical gesture, including an over-scroll from its first row.
 @Composable
 internal fun LibrarySheet(
     title: String,
@@ -40,24 +53,76 @@ internal fun LibrarySheet(
     sub: String = "",
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = close,
-        containerColor = Panel,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        dragHandle = {
-            Box(Modifier.padding(vertical = 10.dp).size(38.dp, 4.dp).background(Line, CircleShape))
-        },
-    ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.84f).padding(horizontal = 19.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Strong(title, 23, lines = 1)
-                    if (sub.isNotBlank()) Small(sub, lines = 1)
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val full = expanded || LocalConfiguration.current.screenHeightDp < 560
+    val threshold = with(LocalDensity.current) { 30.dp.toPx() }
+    var travel by remember { mutableFloatStateOf(0f) }
+    val extent by animateFloatAsState(if (full) 1f else .84f, tween(230), label = "阅读面板")
+    val gesture = remember(full, threshold) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!full && source == NestedScrollSource.UserInput) {
+                    travel = if (available.y < 0) travel - available.y else 0f
+                    if (travel >= threshold) expanded = true
                 }
-                IconButton(onClick = close) { Glyph(Mark.CLOSE, Quiet, 21.dp, "关闭面板") }
+                return Offset.Zero
             }
-            Spacer(Modifier.height(12.dp))
-            content()
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                travel = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+    Dialog(
+        onDismissRequest = close,
+        properties = DialogProperties(usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false, dismissOnClickOutside = false),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            if (!full) Box(Modifier.fillMaxSize().clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null, onClick = close).clearAndSetSemantics {})
+            val radius = if (full) 0.dp else 26.dp
+            Surface(
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(extent)
+                    .nestedScroll(gesture).semantics { paneTitle = title },
+                shape = RoundedCornerShape(topStart = radius, topEnd = radius),
+                color = Panel,
+            ) {
+                Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding().padding(horizontal = 16.dp)) {
+                    Column(Modifier.fillMaxWidth().draggable(
+                        state = rememberDraggableState { dy ->
+                            travel = (travel - dy).coerceAtLeast(0f)
+                            if (travel >= threshold) expanded = true
+                        },
+                        enabled = !full, orientation = Orientation.Vertical,
+                        onDragStarted = { travel = 0f },
+                        onDragStopped = { travel = 0f },
+                    )) {
+                        if (!full) Box(Modifier.align(Alignment.CenterHorizontally)
+                            .padding(top = 9.dp).size(38.dp, 4.dp).background(Line, CircleShape))
+                        Row(Modifier.heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (full) IconButton(onClick = close) {
+                                Glyph(Mark.BACK, Tide, 23.dp, "返回上一级")
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Strong(title, if (full) 21 else 22, lines = 1)
+                                if (sub.isNotBlank()) Small(sub, lines = 1)
+                            }
+                            if (!full) {
+                                TextButton({ expanded = true }) {
+                                    Glyph(Mark.DOWN, Tide, 16.dp, modifier = Modifier.rotate(180f))
+                                    Text("全屏")
+                                }
+                                IconButton(onClick = close) { Glyph(Mark.CLOSE, Quiet, 21.dp, "关闭面板") }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    content()
+                }
+            }
         }
     }
 }

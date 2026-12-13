@@ -1,7 +1,6 @@
 package site.litzs.pulse.ui
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,7 +17,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
@@ -84,10 +82,13 @@ internal suspend fun sample(c: Context): Volume =
     }
 
 @Composable
-internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volume) -> Unit) {
+internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volume) -> Unit,
+                           newSource: Boolean = false) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
-    var page by remember { mutableStateOf(if (startManage) PageKind.SOURCES else PageKind.HUB) }
+    var page by remember { mutableStateOf(when { newSource -> PageKind.EDIT
+        startManage -> PageKind.SOURCES
+        else -> PageKind.HUB }) }
     var showSubscriptions by remember { mutableStateOf(false) }
     var index by remember { mutableStateOf(SourceIndex()) }
     var loaded by remember { mutableStateOf(false) }
@@ -96,7 +97,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     var view by remember { mutableStateOf<CatalogView?>(null) }
     val stack = remember { mutableStateListOf<CatalogView>() }
     var editing by remember { mutableStateOf<ReadingSource?>(null) }
-    var incoming by remember { mutableStateOf(emptyList<ReadingSource>()) }
+    var incoming by remember { mutableStateOf<RuleDocument?>(null) }
     var selected by remember { mutableStateOf<ReadingSource?>(null) }
     var hit by remember { mutableStateOf<ShelfHit?>(null) }
     var chapters by remember { mutableStateOf(emptyList<WebChapter>()) }
@@ -205,9 +206,13 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             message = "已保存 " + incoming.size + " 个书源"
         }
     }
-    suspend fun preview(list: List<ReadingSource>) {
-        withContext(Dispatchers.Default) { list.forEach { it.problem } }
-        incoming = list
+    suspend fun preview(raw: String) {
+        incoming = withContext(Dispatchers.IO) {
+            RuleLinks.read(c,raw).also { doc ->
+                require(doc.items.any { it.site != null }) { "请在书源订阅中导入其他规则" }
+                doc.items.forEach { it.problem }
+            }
+        }
         page = PageKind.IMPORT
     }
     val pick =
@@ -216,11 +221,9 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 go("读取书源文件") {
                     preview(
                         withContext(Dispatchers.IO) {
-                            val text=requireNotNull(c.contentResolver.openInputStream(uri)).use {
+                            requireNotNull(c.contentResolver.openInputStream(uri)).use {
                                 ReaderStore.decodeText(it.readLimited(16 shl 20))
                             }
-                            if (text.contains("\"sourceUrls\"")) RuleLinks.read(c,text).items.mapNotNull { it.site }
-                            else Sources.fromText(text)
                         }
                     )
                 }
@@ -257,8 +260,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 view?.list?.caption?.takeIf { it.isNotBlank() } ?: view?.site?.name.orEmpty()
             PageKind.BOOK -> "书籍与章节"
         }
-    val root = page == PageKind.HUB || page == PageKind.SOURCES && startManage
-    LibrarySheet(caption, ::back, if (root) "" else "关闭此页可回到上一级") {
+    LibrarySheet(caption, ::back) {
         if (busy.isNotBlank())
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -358,8 +360,6 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                         }
                     }
                     item { Shortcut(Mark.BOOKMARK, "书源订阅", "保存阅读订阅链接，预览并选择要更新的书源",Tide,SoftSea) { showSubscriptions=true } }
-                    item { Section("离线试读") }
-                    item { SampleCard { go("加入书架") { open(sample(c)) } } }
                     item {
                         Shortcut(Mark.CLOUD, "接入自己的书库", "OPDS、阅读 JSON 或自建小说与漫画规则", Tide, SoftSea) {
                             editing = null
@@ -399,13 +399,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                         editing,
                         save = { add(listOf(it)) },
                         parse = { raw ->
-                            go("检查书源") {
-                                if (raw.trim().startsWith("https://",true) || raw.trim().startsWith("http://",true) ||
-                                    raw.trim().startsWith("legado://",true) || raw.contains("\"sourceUrls\"")) {
-                                    val doc=RuleLinks.read(c,raw)
-                                    preview(doc.items.mapNotNull { it.site }.also { require(it.isNotEmpty()) { "请在书源订阅中导入其他规则" } })
-                                } else preview(withContext(Dispatchers.IO) { Sources.fromText(raw) })
-                            }
+                        go("读取书源") { preview(raw) }
                         },
                     )
                 }
@@ -431,7 +425,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                             go("正在获取目录") { chapters = WebRules.chapters(c, row.site, entry.url) }
                     },
                 )
-            PageKind.IMPORT -> ImportSources(incoming, ::add)
+            PageKind.IMPORT -> incoming?.let { ImportSources(it, ::add) }
             PageKind.RESULTS ->
                 view?.let { screen ->
                     val listing = screen.list
@@ -581,55 +575,4 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     }
     account?.let { site -> CatalogLogin(site) { account = null } }
 
-}
-
-@Composable
-private fun SampleCard(click: () -> Unit) {
-    val c = LocalContext.current
-    val cover by
-        produceState<android.graphics.Bitmap?>(null) {
-            value =
-                withContext(Dispatchers.IO) {
-                    java.util.zip
-                        .ZipInputStream(c.assets.open("library/north.epub").buffered())
-                        .use { zip ->
-                            var bitmap: android.graphics.Bitmap? = null
-                            while (bitmap == null) {
-                                val entry = zip.nextEntry ?: break
-                                if (entry.name == "OPS/cover.png")
-                                    bitmap =
-                                        BitmapFactory.decodeStream(
-                                            zip,
-                                            null,
-                                            BitmapFactory.Options().apply { inSampleSize = 4 },
-                                        )
-                            }
-                            bitmap
-                        }
-                }
-        }
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(Corners)
-            .background(Color(0xff183c3c))
-            .clickable(onClick = click)
-            .padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        cover?.let {
-            Image(
-                it.asImageBitmap(),
-                "北岬来信封面",
-                Modifier.size(92.dp, 138.dp).clip(RoundedCornerShape(5.dp)),
-                contentScale = ContentScale.Crop,
-            )
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Strong("北岬来信", 23, Color(0xfffff3d8))
-            Small("接手邮局的第一天，林江收到一封写给自己的旧信。", Color(0xffd4e5dd), lines = 3)
-            Small("图文 EPUB  ·  四章", Color(0xfff3c18d))
-            Strong("加入书架并阅读", 15, Color.White)
-        }
-    }
 }

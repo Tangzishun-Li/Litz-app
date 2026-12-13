@@ -94,6 +94,34 @@ class FeatureJourneyTest {
         tap("博客工作室")
         waitText("博客",true)
     }
+    @Test fun drawerExpandsThenIgnoresDownwardSwipes() {
+        ui.onAllNodesWithText("阅读").onLast().performClick()
+        waitText("书房")
+        ui.onNodeWithContentDescription("添加书籍").performClick()
+        waitText("添加书源")
+        waitText("添加订阅")
+        waitText("新建文件夹")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        tap("书源")
+        waitText("书源管理")
+        ui.onNodeWithText("书源管理").performTouchInput {
+            swipe(center,center.copy(y=center.y-180f),350)
+        }
+        ui.waitUntil(4000) { ui.onAllNodesWithContentDescription("返回上一级").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("书源管理").performTouchInput {
+            swipe(center,center.copy(y=center.y+500f),350)
+        }
+        ui.onNodeWithText("书源管理").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        tap("找书")
+        tap("全屏")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        tap("订阅")
+        tap("全屏")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        ui.onNodeWithText("书房").assertIsDisplayed()
+    }
+
     @Test fun addPreviewSearchAndBatchEdit(){
         val store=RuleStore(c)
         val before=Sources.list(c)
@@ -111,6 +139,8 @@ class FeatureJourneyTest {
                 waitText("待适配的书源")
                 tap("仅兼容项")
                 waitText("导入所选  2")
+                waitText("已选 2 / 3  ·  66.7%")
+                waitText("原始 4  ·  重复 1",true)
                 shot("rule-preview")
                 ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("云上")
                 waitText("云上书房")
