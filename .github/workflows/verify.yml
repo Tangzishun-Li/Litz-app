@@ -1,0 +1,52 @@
+name: Verify Litz
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gateway:
+    name: Self-hosted service
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: selfhost
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Compose profiles
+        run: |
+          docker compose --profile '*' config --quiet
+          LITZ_SERVER=https://server.invalid docker compose -f fnos/compose.yaml config --quiet
+          sh -n start-node.sh
+      - name: Build and test the gateway in its deployment image
+        run: |
+          docker compose build litz
+          docker compose run --rm --no-deps -v "$PWD:/suite:ro" -w /suite litz python -B -m unittest discover
+      - name: Verify the read-only container and its real HTTP listener
+        run: |
+          docker compose up -d --wait --wait-timeout 60 litz
+          docker compose exec -T litz python -c 'import os; assert os.getuid() == 10001'
+          python -B smoke.py http://127.0.0.1:17841
+      - name: Remove the ephemeral test stack
+        if: always()
+        run: docker compose down -v
+  android:
+    name: Android build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build unsigned app from the public source
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdkmanager "platforms;android-37" "build-tools;36.0.0" >/dev/null
+          ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
+          test -s app/build/outputs/apk/release/app-release-unsigned.apk

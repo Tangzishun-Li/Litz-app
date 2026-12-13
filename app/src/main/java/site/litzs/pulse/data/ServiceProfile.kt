@@ -1,0 +1,65 @@
+package site.litzs.pulse.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import site.litzs.pulse.BuildConfig
+
+internal data class ServiceRoutes(val hub: String, val edge: String) {
+    val ready get() = hub.isNotBlank() && edge.isNotBlank()
+
+    companion object {
+        fun endpoint(raw: String): String {
+            val text = raw.trim()
+            require(text.length in 9..1024 && text.none { it.isWhitespace() || it == '\\' }) { "请检查服务器地址" }
+            val url = text.toHttpUrlOrNull()
+            require(url != null && url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
+                url.fragment == null && url.query == null && "@" !in text.substringAfter("://").substringBefore("/")) {
+                "请填写 HTTPS 地址，不包含账号、密码和查询参数"
+            }
+            return url.toString().trimEnd('/')
+        }
+        fun from(base: String, edge: String = ""): ServiceRoutes {
+            val address = endpoint(base)
+            val hub = if (edge.isBlank()) address.removeSuffix("/pulse") + "/pulse" else address
+            val service = if (edge.isBlank()) hub.removeSuffix("/pulse") + "/pulse-edge" else endpoint(edge)
+            require(hub != service) { "监控与服务路径不能相同" }
+            return ServiceRoutes(hub, service)
+        }
+    }
+}
+
+/** Installation-local state. The distribution never needs the owner's endpoints. */
+internal object ServiceProfile {
+    private const val NAME = "litz_local_routes_v1"
+    @Volatile private var prefs: SharedPreferences? = null
+    @Volatile var routes = ServiceRoutes("", "")
+        private set
+    fun previous(key: String) = prefs?.getString(key, "")?.orEmpty().orEmpty()
+    val migrated get() = prefs?.getBoolean("seeded", false) == true
+
+    @Synchronized fun initialize(ctx: Context) {
+        val local = ctx.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+        prefs = local
+        if (BuildConfig.PREVIOUS_HUB.isNotBlank() && !local.contains("hub") && !local.contains("seeded")) {
+            val initial = runCatching { ServiceRoutes.from(BuildConfig.PREVIOUS_HUB, BuildConfig.PREVIOUS_EDGE) }.getOrNull()
+            if (initial != null) {
+                // Persist before offering the successor package, even if first launched by a widget.
+                local.edit()
+                    .putString("hub", initial.hub).putString("edge", initial.edge)
+                    .putString("relay", BuildConfig.PREVIOUS_RELAY).putString("pc", BuildConfig.PREVIOUS_PC_NAME)
+                    .putString("linux", BuildConfig.PREVIOUS_LINUX).putString("windows", BuildConfig.PREVIOUS_WINDOWS)
+                    .putString("blog", BuildConfig.PREVIOUS_BLOG).putBoolean("seeded", true).commit()
+            }
+        }
+        routes = runCatching { ServiceRoutes.from(previous("hub"), previous("edge")) }
+            .getOrElse { ServiceRoutes("", "") }
+    }
+
+    @Synchronized fun install(value: ServiceRoutes) {
+        require(value == ServiceRoutes.from(value.hub, value.edge))
+        val local = checkNotNull(prefs)
+        check(local.edit().putString("hub", value.hub).putString("edge", value.edge).commit())
+        routes = value
+    }
+}

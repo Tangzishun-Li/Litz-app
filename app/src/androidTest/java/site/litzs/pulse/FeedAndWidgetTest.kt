@@ -1,0 +1,87 @@
+package site.litzs.pulse
+
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.feedMatches
+import site.litzs.pulse.widget.*
+
+class FeedAndWidgetTest {
+    @Test fun optionalFreshRssActions() {
+        val obj = org.json.JSONObject().put("feeds",org.json.JSONArray())
+        assertTrue(site.litzs.pulse.data.PulseService.parseFeeds(obj).supports("pause"))
+        val limited=site.litzs.pulse.data.PulseService.parseFeeds(
+            obj.put("capabilities",org.json.JSONArray().put("youtube").put("move"))
+        )
+        assertFalse(limited.supports("refresh"))
+        assertTrue(limited.supports("youtube"))
+        assertFalse(limited.supports("pause"))
+    }
+
+    @Test
+    fun youtubeHandleAndHealthFailure() {
+        assertEquals(
+            "Channel-01",
+            site.litzs.pulse.ui.youtubeHandle("https://m.youtube.com/@Channel-01/videos?si=test"),
+        )
+        assertEquals(
+            "音乐",
+            site.litzs.pulse.ui.youtubeHandle("https://www.youtube.com/@%E9%9F%B3%E4%B9%90"),
+        )
+        assertNull(site.litzs.pulse.ui.youtubeHandle("https://example.com/@example"))
+        assertNull(site.litzs.pulse.ui.youtubeHandle("@example%2Fbad"))
+        val data =
+            PulseService.parseFeeds(
+                JSONObject(
+                    """{"feedUnavailable":true,"feeds":[],"services":[{"id":"freshrss","status":"exited"}]}"""
+                )
+            )
+        assertTrue(data.feedUnavailable)
+        assertFalse(data.layers.single().running)
+    }
+
+    @Test
+    fun parsesCategoriesAndReport() {
+        val d =
+            PulseService.parseFeeds(
+                JSONObject(
+                    """{"categories":[{"id":3,"title":"Tech"},{"id":4,"title":"Uncategorized"}],"feeds":[{"id":21,"categoryId":3,"title":"A","entries":10,"unread":2},{"id":32,"categoryId":4,"title":"B","errors":1}],"result":{"updated":2,"added":3,"target":"category/3","at":123}}"""
+                )
+            )
+        assertEquals("未分类", d.categories.last().title)
+        assertEquals(3L, d.feeds.last().categoryId)
+        assertEquals(2, d.feeds.last().unread)
+        assertEquals(3, d.report?.added)
+        assertTrue(feedMatches(d.feeds.last(), "Tech", "tec", "有未读"))
+        assertTrue(feedMatches(d.feeds.first(), "未分类", "B", "异常"))
+        assertFalse(feedMatches(d.feeds.first().copy(disabled = true), "未分类", "", "异常"))
+    }
+
+    @Test
+    fun supportsLegacyAndOrphans() {
+        val d =
+            PulseService.parseFeeds(
+                JSONObject("""{"feeds":[{"id":91,"title":"A","categoryId":42}],"busy":true}""")
+            )
+        assertTrue(d.busy)
+        assertEquals(d.categories.single().id, d.feeds.single().categoryId)
+        assertNull(d.feeds.single().unread)
+    }
+
+    @Test
+    fun largePlateUsesDisplayDensityWithinSharedBudget() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dm = context.resources.displayMetrics
+        val budget = widgetPixels(context, 2)
+        assertTrue(2L * budget <= dm.widthPixels.toLong() * dm.heightPixels)
+        val row = DeviceReading(Device.PC, 3.0, 45.0, 100L, emptyList())
+        for (face in Face.entries) {
+            val b = WidgetPlate.render(context, face, listOf(row), 350f, 190f, budget = budget)
+            val expected = minOf(dm.density, kotlin.math.sqrt(budget / (350f * 190f)))
+            assertEquals(350 * expected, b.width.toFloat(), 1f)
+            b.recycle()
+        }
+    }
+}

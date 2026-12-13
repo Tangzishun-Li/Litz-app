@@ -1,0 +1,5 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/shelf_widget" android:previewLayout="@layout/quota_widget_preview" android:previewImage="@drawable/widget_ai_preview"
+    android:description="@string/quota_description" android:minWidth="180dp" android:minHeight="90dp"
+    android:targetCellWidth="4" android:targetCellHeight="2" android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0" android:widgetCategory="home_screen"/>

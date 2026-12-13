@@ -1,0 +1,234 @@
+"""Litz single-owner gateway. WSGI behind HTTPS. No shell or Docker control interface."""
+from email.message import Message
+from http import HTTPStatus
+from http.client import HTTPException
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.request import Request
+import hmac
+import json
+import math
+import os
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+from collection_service import Library, Problem, check
+from device_access import DeviceAccess
+from manage import state_dir, digest
+from sampler import samples, http
+from traffic_usage import query
+from feeds import Feeds
+
+URLS = {
+    "deepseek": "https://api.deepseek.com/user/balance",
+    "opencode-go": "https://opencode.ai/inference/go/v1/usage",
+    "glm": "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
+    "mimo": "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan",
+    "minimax": "https://www.minimaxi.com/v1/token_plan/remains",
+}
+WORKER = {"/agent/join", "/agent/report", "/agent/claim", "/agent/finish", "/agent/catalog"}
+BACKUP_LIMIT = 4 * 1024**3
+NO_CACHE = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")]
+
+
+def result(start, status, obj=None, mime="application/json"):
+    raw = b"" if obj is None else obj if isinstance(obj,bytes) else json.dumps(obj, ensure_ascii=False).encode()
+    start(str(status)+" "+HTTPStatus(status).phrase, NO_CACHE+[("Content-Type", mime), ("Content-Length",str(len(raw)))])
+    return [raw]
+
+
+def headers(env):
+    out = Message()
+    for key,value in env.items():
+        if key.startswith("HTTP_"):
+            out[key[5:].replace("_","-")] = value
+    if env.get("CONTENT_LENGTH"):
+        out["Content-Length"] = env["CONTENT_LENGTH"]
+    return out
+
+
+def quota(provider, body):
+    check(provider in URLS, 404)
+    token = body.decode("ascii")
+    check(re.fullmatch("[!-~]{1,4096}",token))
+    auth = token if provider == "glm" else "Bearer "+token
+    request = Request(URLS[provider], headers={"User-Agent":"Litz/5.0", "Authorization":auth,
+                      "Accept":"application/json","Content-Type":"application/json"})
+    with http.open(request,timeout=7) as res:
+        doc = res.read(262145)
+        check(len(doc)<=262144,502)
+        return json.loads(doc)
+
+
+def codex(root):
+    # Never serve a whole Codex profile, CLI output or arbitrary JSON.
+    source = root/"codex.json"
+    check(source.is_file() and source.stat().st_size<=65536, 503)
+    return codex_record(json.loads(source.read_bytes()))
+
+
+def codex_record(value):
+    row = next((s for s in value["subscriptions"] if s.get("id")=="codex-local"),None)
+    check(row and row.get("windows") and time.time()-120*60 <= row["measuredAt"] <= time.time()+60,503)
+    windows=[]
+    for window in row["windows"][:6]:
+        label=window["label"]
+        left=float(window["remaining"])
+        check((re.fullmatch(r"\d{1,6}(?:min|h|d|w)",label) or label in ("主周期","次周期")) and math.isfinite(left) and 0<=left<=100,503)
+        out={"label":label,"remaining":left}
+        if isinstance(window.get("resetsAt"),int):
+            out["resetsAt"]=window["resetsAt"]
+        windows.append(out)
+    return {"id":"codex-local","name":"Codex","measuredAt":int(row["measuredAt"]),"windows":windows}
+
+
+def read_blocks(stream,size):
+    while size>0:
+        block=stream.read(min(size,128*1024))
+        if not block:
+            raise OSError("short body")
+        size-=len(block)
+        yield block
+
+
+class Gateway:
+    def __init__(self, root, monitor=True):
+        self.root=Path(root)
+        self.reading=None
+        self.db=Library(self.root/"collection.sqlite3")
+        self.phone={k:DeviceAccess(self.root,self.root,k) for k in ("hub","seoul")}
+        self.feeds=Feeds(self.root)
+        self.upload=threading.Lock()
+        if monitor:
+            threading.Thread(target=self.monitor,daemon=True).start()
+
+    def monitor(self):
+        while True:
+            try:
+                for sample in samples():
+                    self.accept(sample)
+            except (ValueError, OSError, RuntimeError, Problem, ArithmeticError):
+                time.sleep(15)
+
+    def accept(self,sample):
+        prior=json.dumps(self.reading) if self.reading else None
+        self.reading=json.loads(self.db.telemetry(sample,prior,int(time.time())))
+
+    def backup(self,env,start):
+        path=self.root/"Litz-backup.zip"
+        secret=self.root/"backup.sha256"
+        given=env.get("HTTP_AUTHORIZATION","")
+        check(secret.is_file() and re.fullmatch(r"Bearer [a-zA-Z0-9_-]{48}",given) and
+              hmac.compare_digest(secret.read_text("ascii"),digest(given[7:])),401)
+        if env["REQUEST_METHOD"]=="GET":
+            check(path.is_file(),404)
+            stream=path.open("rb")
+            size=os.fstat(stream.fileno()).st_size
+            start("200 OK",NO_CACHE+[("Content-Type","application/zip"),("Content-Length",str(size))])
+            def send():
+                with stream:
+                    yield from read_blocks(stream,size)
+            return send()
+        check(env["REQUEST_METHOD"]=="PUT",405)
+        size=int(env.get("CONTENT_LENGTH") or 0)
+        check(128<=size<=BACKUP_LIMIT,413)
+        check(self.upload.acquire(False),409)
+        temp=None
+        try:
+            check(not(path.exists() and env.get("HTTP_IF_NONE_MATCH")=="*"),412)
+            with tempfile.NamedTemporaryFile(dir=self.root,delete=False) as stream:
+                temp=Path(stream.name)
+                for block in read_blocks(env["wsgi.input"],size):
+                    stream.write(block)
+                stream.flush()
+                os.fsync(stream.fileno())
+            try:
+                with zipfile.ZipFile(temp) as z:
+                    check(z.namelist()==["litz-v1.enc"],400)
+                    with z.open("litz-v1.enc") as content:
+                        check(content.read(8)==b"LITZBAK1",400)
+            except (zipfile.BadZipFile,RuntimeError):
+                raise Problem(400)
+            os.replace(temp,path)
+            return result(start,201,{"ok":True})
+        finally:
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+            self.upload.release()
+
+    def __call__(self,env,start):
+        try:
+            return self.route(env,start)
+        except Problem as e:
+            return result(start,e.status,None if e.status in (401,403) else {"code":e.code})
+        except HTTPError as e:
+            return result(start,e.code if e.code in (400,403,429) else 502)
+        except (ValueError,KeyError,TypeError,IndexError,AttributeError,OSError,HTTPException,sqlite3.Error,RecursionError,ArithmeticError):
+            return result(start,502,{"code":"unavailable"})
+
+    def route(self,env,start):
+        method=env["REQUEST_METHOD"]
+        uri=env["PATH_INFO"]
+        check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING"),400)
+        if uri=="/healthz" and method=="GET":
+            return result(start,204)
+        if uri=="/backup/Litz-backup.zip":
+            return self.backup(env,start)
+        check(method in ("POST","GET"),405)
+        prefix,slash,suffix=uri[1:].partition("/")
+        check(slash and prefix in ("pulse","pulse-edge") and len(suffix)<=260,404)
+        audience="hub" if prefix=="pulse" else "seoul"
+        path="/"+suffix
+        handler=SimpleNamespace(headers=headers(env),command=method,path=path,rfile=env["wsgi.input"])
+        if audience=="seoul" and path in WORKER and method=="POST":
+            size=int(env.get("CONTENT_LENGTH") or 0)
+            check(0<size<=4096,413)
+            body=handler.rfile.read(size)
+            check(len(body)==size)
+            return result(start,200,self.db.worker(path,handler.headers.get("Authorization",""),body))
+        check(self.phone[audience].verify(handler),401)
+        if (method,path) in (("GET","/device/check"),("POST","/device/activate")):
+            return result(start,204)
+        body=handler.verified_body if method=="POST" else None
+        if audience=="hub":
+            if method=="GET" and path=="/nodes":
+                links=self.db.nodes()
+                nodes={key:item.pop("sample") for key,item in links.items()}
+                nodes["seoul"]=self.reading
+                return result(start,200,dict(now=int(time.time()),nodes=nodes,linked=links))
+            if path.startswith("/pc/"):
+                return result(start,409,{"code":"monitor_unconfigured"})
+            raise Problem(404)
+        if path=="/node" and method=="GET":
+            check(self.reading,503)
+            return result(start,200,dict(self.reading,linked=self.db.nodes()))
+        if path=="/traffic/query" and body is not None:
+            return result(start,200,query(body))
+        if path=="/codex" and method=="GET":
+            return result(start,200,codex(self.root))
+        if path.startswith("/quota/") and body is not None:
+            return result(start,200,quota(path[7:],body))
+        if path=="/rss" or path.startswith("/rss/"):
+            status,reply=self.feeds.route(path,body)
+            return result(start,status,reply)
+        if method=="GET" and (m:=re.fullmatch(r"/music/(preview|lyric)/([a-f0-9]{24})",path)):
+            lyric=m[1]=="lyric"
+            with self.db.preview(m[2],lyric) as feed:
+                if lyric:
+                    return result(start,200,{"lyric":feed.read(60000).decode("utf8","replace")})
+                mime=feed.headers.get_content_type()
+                check(mime.startswith("audio/") or mime in ("application/octet-stream","video/mp4"),502)
+                data=feed.read((32<<20)+1)
+                check(len(data)<=32<<20,413)
+                return result(start,200,data,mime)
+        return result(start,200,self.db.phone(path,body))
+
+
+def create():
+    os.umask(0o077)
+    return Gateway(state_dir())

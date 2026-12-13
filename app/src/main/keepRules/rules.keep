@@ -1,0 +1,19 @@
+# Project specific R8 keep rules (AGP 会合并 src/main/keepRules 下所有规则文件)
+# release 目前关闭 R8（isMinifyEnabled=false）；以后打开优化前，先确保以下规则存在。
+
+# Glance 的小组件 ActionCallback 由系统按类名反射实例化，必须保留无参构造
+-keep class * implements androidx.glance.appwidget.action.ActionCallback {
+    <init>();
+}
+
+# Glance Widget Receiver / AppWidget 提供者同样走反射实例化
+-keep class * extends androidx.glance.appwidget.GlanceAppWidgetReceiver { <init>(); }
+-keep class * extends androidx.glance.appwidget.GlanceAppWidget { <init>(); }
+
+# kotlinx.serialization（JSON 持久化）保留序列化器
+-keepclassmembers class * {
+    *** Companion;
+}
+-keepclasseswithmembers class * {
+    kotlinx.serialization.KSerializer serializer(...);
+}

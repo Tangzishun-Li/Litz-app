@@ -1,0 +1,145 @@
+package site.litzs.pulse.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class NasSong(
+    val number: Int,
+    val name: String,
+    val artist: String,
+    val album: String,
+    val format: String,
+    val bytes: Long,
+) {
+    val description
+        get() = listOf(artist, album).filter { it.isNotBlank() }.joinToString(" · ")
+
+    val keyword
+        get() = listOf(name, artist).joinToString(" ").trim().take(72)
+}
+
+internal data class NasInventory(
+    val paired: Boolean,
+    val capable: Boolean,
+    val seen: Long,
+    val updated: Long,
+    val state: String,
+    val issue: String,
+    val total: Int,
+    val size: Long,
+    val received: Int,
+    val skipped: Int,
+    val partial: Boolean,
+    val matches: Int,
+    val more: Boolean,
+    val songs: List<NasSong>,
+) {
+    val running
+        get() = state == "pending" || state == "scanning"
+
+    val message
+        get() =
+            when {
+                !paired -> "请先在音乐库连接飞牛接收端。"
+                !capable -> "接收端尚未就绪。请使用 3.1 接收端，允许手动扫描，等待一次连接。"
+                state == "pending" -> "等待飞牛领取扫描请求，通常在一分钟内开始。"
+                state == "scanning" -> "扫描中，已收到 " + received + " 首。扫描完成前仍显示上次的曲库。"
+                issue == "empty" -> "这次没有找到音频，已保留旧目录。请检查挂载。"
+                issue == "source" -> "未能完成扫描，请检查 NAS 目录和网络。"
+                issue == "timeout" -> "上次扫描已超时，检查飞牛是否在线后再试。"
+                updated == 0L -> "尚未扫描。仅按你的操作读取已挂载的音乐目录。"
+                total == 0 -> "没有找到音频。请检查 library 和 existing 的挂载。"
+                partial -> "本次只同步前 20,000 首。"
+                skipped > 0 -> "已跳过 " + skipped + " 个无法读取的条目。"
+                else -> ""
+            }
+
+    companion object {
+        fun parse(d: JSONObject): NasInventory {
+            val items = d.optJSONArray("items") ?: JSONArray()
+            return NasInventory(
+                d.optBoolean("paired"),
+                d.optBoolean("capable"),
+                d.optLong("seen"),
+                d.optLong("updated"),
+                d.optString("state"),
+                d.optString("detail"),
+                d.optInt("count"),
+                d.optLong("size"),
+                d.optInt("received"),
+                d.optInt("skipped"),
+                d.optBoolean("truncated"),
+                d.optInt("matches"),
+                d.optBoolean("more"),
+                List(items.length()) { i ->
+                    val song = items.getJSONObject(i)
+                    NasSong(
+                        song.getInt("pos"),
+                        song.getString("name"),
+                        song.optString("artist"),
+                        song.optString("album"),
+                        song.getString("format"),
+                        song.getLong("bytes"),
+                    )
+                },
+            )
+        }
+    }
+}
+
+internal data class SongGroup(val id: String, val title: String, val count: Int)
+
+internal data class SongGroups(
+    val lists: List<SongGroup>,
+    val selected: String,
+    val added: Int,
+    val more: Boolean,
+    val tracks: List<Track>,
+) {
+    val current
+        get() = lists.firstOrNull { it.id == selected }
+
+    companion object {
+        fun parse(d: JSONObject): SongGroups {
+            val groups = d.optJSONArray("lists") ?: JSONArray()
+            return SongGroups(
+                List(groups.length()) { i ->
+                    val g = groups.getJSONObject(i)
+                    SongGroup(g.getString("id"), g.getString("title"), g.getInt("count"))
+                },
+                d.optString("selected"),
+                d.optInt("added"),
+                d.optBoolean("more"),
+                Track.parse(d),
+            )
+        }
+    }
+}
+
+internal fun interface ShelfRequest {
+    suspend fun send(path: String, body: JSONObject): JSONObject
+}
+
+internal suspend fun ShelfRequest.nas(op: String, q: String, order: Int, page: Int): NasInventory {
+    val by = listOf("title", "artist", "album", "size")
+    val data =
+        JSONObject().put("op", op).put("q", q.take(80)).put("sort", by[order]).put("page", page)
+    return NasInventory.parse(send("/music/catalog", data))
+}
+
+internal suspend fun ShelfRequest.lists(
+    op: String,
+    list: String,
+    title: String,
+    page: Int,
+    keys: List<String>,
+): SongGroups {
+    val data =
+        JSONObject()
+            .put("op", op)
+            .put("list", list)
+            .put("title", title)
+            .put("page", page)
+            .put("keys", JSONArray(keys))
+    return SongGroups.parse(send("/music/playlists", data))
+}

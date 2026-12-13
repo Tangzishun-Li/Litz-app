@@ -1,0 +1,170 @@
+package site.litzs.pulse.data
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class QuotaWindow(val label: String, val remaining: Double, val resetsAt: Long? = null)
+
+val quotaDateFormat: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT)
+        .withResolverStyle(ResolverStyle.STRICT)
+
+fun parseQuotaTime(value: String): Long =
+    LocalDateTime.parse(value, quotaDateFormat).atZone(ZoneId.systemDefault()).toEpochSecond()
+
+fun quotaTime(epoch: Long): String =
+    Instant.ofEpochSecond(epoch).atZone(ZoneId.systemDefault()).format(quotaDateFormat)
+
+fun conciseTime(epoch: Long): String = quotaTime(epoch).substring(5)
+
+fun validBalance(value: String) = value.matches(Regex("-?[0-9]{1,18}(\\.[0-9]{1,18})?"))
+
+fun quotaPercent(value: Double) =
+    java.math.BigDecimal.valueOf(value)
+        .setScale(1, java.math.RoundingMode.HALF_UP)
+        .stripTrailingZeros()
+        .toPlainString() + "%"
+
+fun resetHint(epoch: Long?, now: Long): String {
+    if (epoch == null) return ""
+    val delta = epoch - now
+    if (delta <= 0) return "已到重置时间"
+    val minutes = (delta + 59) / 60
+    return when {
+        minutes >= 1440 -> "${minutes/1440}天${minutes/60%24}小时后重置"
+        minutes >= 60 -> "${minutes/60}小时${minutes%60}分后重置"
+        else -> "${minutes}分钟后重置"
+    }
+}
+
+private fun JSONObject.record(fallback: String): Subscription {
+    val list = optJSONArray("windows") ?: JSONArray()
+    require(list.length() <= 12) { "每项服务最多支持 12 个额度周期" }
+    val windows =
+        (0 until list.length()).map { i ->
+            val obj = list.getJSONObject(i)
+            val value = obj.getDouble("remaining")
+            require(value.isFinite() && value in 0.0..100.0) { "剩余额度须在 0 到 100 之间" }
+            val label = obj.getString("label").trim()
+            require(label.isNotEmpty() && label.length <= 30) { "请填写额度周期" }
+            val reset =
+                if (obj.isNull("resetsAt")) null
+                else obj.getLong("resetsAt").also { require(it in 1..253402300799L) { "重置时间无效" } }
+            QuotaWindow(label, value, reset)
+        }
+    val balance = optString("balance", "").trim()
+    val currency = optString("currency", "").trim().uppercase(Locale.ROOT)
+    require(balance.isEmpty() || (validBalance(balance) && currency.matches(Regex("[A-Z]{3}")))) {
+        "余额需要有效的金额和三位币种"
+    }
+    val name = getString("name").trim()
+    val id = optString("id", fallback).trim()
+    require(name.isNotEmpty() && id.isNotEmpty()) { "服务名称或 ID 为空" }
+    val measured =
+        if (isNull("measuredAt")) null
+        else getLong("measuredAt").also { require(it in 1..253402300799L) { "采样时间无效" } }
+    return Subscription(
+        id,
+        name,
+        optString("expireDate", ""),
+        optString("note", ""),
+        windows,
+        balance,
+        currency,
+        measured,
+        optString("source", ""),
+        optString("providerDetail", ""),
+    )
+}
+
+internal fun decodeSubscriptions(raw: String?): List<Subscription> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+    return (0 until array.length()).mapNotNull { i ->
+        runCatching { array.getJSONObject(i).record("sub-$i") }.getOrNull()
+    }
+}
+
+internal fun encodeSubscriptions(list: List<Subscription>): String =
+    JSONArray()
+        .apply {
+            list.forEach { s ->
+                put(
+                    JSONObject().apply {
+                        put("id", s.id)
+                        put("name", s.name)
+                        put("expireDate", s.expireDate)
+                        put("note", s.note)
+                        put("balance", s.balance)
+                        put("currency", s.currency)
+                        put("measuredAt", s.measuredAt)
+                        put("source", s.source)
+                        put("providerDetail", s.providerDetail)
+                        put(
+                            "windows",
+                            JSONArray().apply {
+                                s.windows.forEach { w ->
+                                    put(
+                                        JSONObject().apply {
+                                            put("label", w.label)
+                                            put("remaining", w.remaining)
+                                            put("resetsAt", w.resetsAt)
+                                        }
+                                    )
+                                }
+                            },
+                        )
+                    }
+                )
+            }
+        }
+        .toString()
+
+fun importQuotaSnapshot(raw: String): List<Subscription> {
+    val doc = JSONObject(raw)
+    require(doc.getInt("version") == 1) { "不支持此文件版本" }
+    val array = doc.getJSONArray("subscriptions")
+    require(array.length() in 1..100) { "请提供 1 至 100 项服务" }
+    val result =
+        (0 until array.length()).map { i ->
+            val item = array.getJSONObject(i)
+            require(!item.isNull("id")) { "每项服务需要固定 ID" }
+            val s = item.record("").copy(source = "文件导入")
+            require(
+                s.expireDate.isBlank() || runCatching { LocalDate.parse(s.expireDate) }.isSuccess
+            ) {
+                "到期日期无效"
+            }
+            require((s.windows.isEmpty() && s.balance.isEmpty()) || s.measuredAt != null) {
+                "额度或余额需要采样时间 measuredAt"
+            }
+            s
+        }
+    require(result.distinctBy { it.id }.size == result.size) { "文件中有重复的服务 ID" }
+    return result
+}
+
+fun quotaPeriod(raw: String): String =
+    when (raw) {
+        "7d" -> "每周额度（7 天）"
+        "5h" -> "5 小时额度"
+        "月度" -> "每月额度"
+        "周期" -> "本期积分"
+        else ->
+            when {
+                raw.endsWith("min") && raw.dropLast(3).toIntOrNull() != null ->
+                    raw.dropLast(3) + " 分钟额度"
+                raw.endsWith("h") && raw.dropLast(1).toIntOrNull() != null ->
+                    raw.dropLast(1) + " 小时额度"
+                raw.endsWith("d") && raw.dropLast(1).toIntOrNull() != null ->
+                    raw.dropLast(1) + " 天额度"
+                else -> raw
+            }
+    }

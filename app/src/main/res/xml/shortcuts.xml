@@ -1,0 +1,14 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="ai" android:icon="@drawable/ic_ai_dial" android:shortcutShortLabel="@string/entry_ai">
+        <intent android:action="site.litzs.pulse.OPEN_AI" android:targetPackage="site.litzs.pulse" android:targetClass="site.litzs.pulse.MainActivity"/>
+    </shortcut>
+    <shortcut android:shortcutId="devices" android:icon="@drawable/widget_tools" android:shortcutShortLabel="@string/entry_devices">
+        <intent android:action="site.litzs.pulse.OPEN_DEVICES" android:targetPackage="site.litzs.pulse" android:targetClass="site.litzs.pulse.MainActivity"/>
+    </shortcut>
+    <shortcut android:shortcutId="widgets" android:icon="@drawable/ic_widgets" android:shortcutShortLabel="@string/entry_widgets">
+        <intent android:action="site.litzs.pulse.OPEN_WIDGETS" android:targetPackage="site.litzs.pulse" android:targetClass="site.litzs.pulse.MainActivity"/>
+    </shortcut>
+    <shortcut android:shortcutId="rss" android:icon="@drawable/widget_rss" android:shortcutShortLabel="@string/entry_rss">
+        <intent android:action="site.litzs.pulse.OPEN_RSS" android:targetPackage="site.litzs.pulse" android:targetClass="site.litzs.pulse.MainActivity"/>
+    </shortcut>
+</shortcuts>

@@ -1,0 +1,189 @@
+package site.litzs.pulse.widget
+
+import android.content.Context
+import androidx.glance.GlanceId
+import androidx.glance.action.ActionParameters
+import androidx.glance.appwidget.action.ActionCallback
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.flow.first
+import org.json.JSONObject
+import site.litzs.pulse.data.AppDefaults
+import site.litzs.pulse.data.RemoteClient
+import site.litzs.pulse.data.SettingsRepository
+import site.litzs.pulse.data.SettingsState
+import site.litzs.pulse.data.SystemStatus
+import site.litzs.pulse.data.WidgetState
+import site.litzs.pulse.data.nearestSubscription
+
+/** 小组件按钮动作： 读 DataStore 配置 -> 短连接（8s 内）request -> 写回快照 -> 触发 Widget update。 */
+class RemoteWidgetActions : ActionCallback {
+
+    companion object {
+        val ACTION_KEY = ActionParameters.Key<String>("action")
+
+        // ActionCallback 的 goAsync 预算约 10s：连接 3s + 请求 6.5s，留出写快照/刷新的余量
+        private const val CONNECT_TIMEOUT_MS = 3_000L
+        private const val REQUEST_TIMEOUT_MS = 6_500L
+    }
+
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters,
+    ) {
+        val action = parameters[ACTION_KEY] ?: return
+        val part =
+            when (action) {
+                "fleet",
+                "sample" -> site.litzs.pulse.data.Part.DEVICES
+                "rss" -> site.litzs.pulse.data.Part.RSS
+                else -> site.litzs.pulse.data.Part.TOOLS
+            }
+        if (!part.enabled(context)) return
+        val repository = SettingsRepository(context)
+        val settings =
+            try {
+                repository.settings.first()
+            } catch (e: Exception) {
+                SettingsState()
+            }
+        if (action == "sample") {
+            settings.pairing?.let { PcSampleWorker.enqueue(context, it) }
+            return
+        }
+        val previous =
+            try {
+                repository.widgetSnapshot.first()
+            } catch (e: Exception) {
+                WidgetState()
+            }
+
+        var snapshot = previous.copy(updatedAt = System.currentTimeMillis(), stationMessage = false)
+        if (action == "fleet" || action == "rss") {
+            val profile = settings.pairing ?: return
+            val message =
+                try {
+                    if (action == "fleet") {
+                        val raw = site.litzs.pulse.data.PulseService.nodes(profile)
+                        site.litzs.pulse.data.Fleet.parse(raw)
+                        repository.saveFleet(profile, raw)
+                        "VPS 已刷新  " + clock()
+                    } else {
+                        val service = site.litzs.pulse.data.PulseService
+                        val index = service.feeds(profile, context)
+                        site.litzs.pulse.data.Highlights.rss(context, index)
+                        if (index.feedUnavailable) "FreshRSS 暂时不可用"
+                        else if (!index.supports("refresh")) "订阅状态已刷新  " + clock()
+                        else if (index.busy) "FreshRSS 正在更新"
+                        else {
+                            service.refresh(profile, null)
+                            "RSS 抓取已提交  " + clock()
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "请求失败 · " + (e.localizedMessage ?: "网络不可达")
+                }
+            repository.saveWidgetSnapshot(snapshot.copy(message = message, stationMessage = true))
+            RemoteWidget().update(context, glanceId)
+            return
+        }
+        // An old launcher PendingIntent may survive the package upgrade.
+        if (!settings.legacyEnabled) {
+            RemoteWidget().update(context, glanceId)
+            return
+        }
+        val client = RemoteClient(settings.serverUrl, settings.token, settings.deviceId)
+        try {
+            val ready = client.awaitReady(CONNECT_TIMEOUT_MS)
+            if (!ready) {
+                snapshot = snapshot.copy(online = false, message = "连接超时，检查设置里的服务器地址")
+            } else {
+                when (action) {
+                    "screenshot" -> {
+                        val data =
+                            client.request(
+                                "screenshot",
+                                JSONObject().put("quality", 70),
+                                REQUEST_TIMEOUT_MS,
+                            )
+                        snapshot =
+                            snapshot.copy(
+                                online = true,
+                                message =
+                                    "截图完成（" +
+                                        data.optInt("width") +
+                                        "x" +
+                                        data.optInt("height") +
+                                        "）",
+                            )
+                    }
+                    "lock_screen" -> {
+                        client.request("lock_screen", JSONObject(), REQUEST_TIMEOUT_MS)
+                        snapshot = snapshot.copy(online = true, message = "已请求锁屏")
+                    }
+                    "refresh" -> {
+                        val data = client.request("system_info", JSONObject(), REQUEST_TIMEOUT_MS)
+                        val status = SystemStatus.fromJson(data)
+                        snapshot =
+                            snapshot.copy(
+                                online = true,
+                                hostname = status.hostname,
+                                cpuPercent = status.cpuPercent,
+                                memoryPercent = status.memoryPercent,
+                                diskPercent = status.diskPercent,
+                                message = "已刷新 " + clock(),
+                            )
+                    }
+                    "preset" -> {
+                        val commandName =
+                            settings.defaultCommand.ifBlank { AppDefaults.DEFAULT_COMMAND }
+                        client.request(
+                            "command",
+                            JSONObject().put("name", commandName),
+                            REQUEST_TIMEOUT_MS,
+                        )
+                        snapshot = snapshot.copy(online = true, message = "已执行 " + commandName)
+                    }
+                    else -> {
+                        snapshot = snapshot.copy(message = "未知动作：" + action)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            snapshot = snapshot.copy(online = false, message = e.message ?: "请求失败")
+        } finally {
+            client.close()
+        }
+
+        val nearest = nearestSubscription(settings.subscriptions)
+        val firstReminder = settings.reminders.sortedBy { it.time }.firstOrNull()
+        snapshot =
+            snapshot.copy(
+                subscriptionName = nearest?.first?.name ?: "",
+                subscriptionDaysLeft = nearest?.second ?: WidgetState.NO_SUBSCRIPTION,
+                reminderText = firstReminder?.let { it.title + "（" + it.time + "）" } ?: "",
+            )
+
+        try {
+            repository.saveWidgetSnapshot(snapshot)
+        } catch (e: Exception) {
+            // 写快照失败不影响动作本身
+        }
+        try {
+            RemoteWidget().update(context, glanceId)
+        } catch (e: Exception) {
+            // 更新失败时系统仍保留上一帧
+        }
+    }
+
+    private fun clock(): String =
+        try {
+            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        } catch (e: Exception) {
+            "now"
+        }
+}

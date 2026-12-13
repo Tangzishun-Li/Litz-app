@@ -1,0 +1,169 @@
+# 在自己的服务器上运行 Litz
+
+[回到首页](../README.md) · [备份与隐私](privacy.md) · [应用架构](architecture.md)
+
+本页用 `litz.example.org` 举例。请换成你的实际域名。只想读本地书、记笔记或在手机上查看订阅流量，可以直接选 **仅本机使用**。这份服务端面向一位所有者和一台已绑定的手机。多位用户请各自部署独立的实例与数据卷。
+
+## 一、启动服务
+
+需要一台装有 Docker Engine 和 Compose 插件的 Linux 主机。也可以在支持 Compose 的 NAS 上部署。以下命令在该服务器执行。运行网关无需在宿主机安装 Python。
+
+下载 [Release](https://github.com/Tangzishun-Li/Litz-app/releases) 里的 **Source code (zip)** 并解压，进入其中的 `selfhost` 目录。熟悉 Git 的用户可以这样取得相同的目录。
+
+```sh
+git clone --branch v5.0 --depth 1 https://github.com/Tangzishun-Li/Litz-app.git
+cd Litz-app/selfhost
+docker compose version
+```
+
+### 没有现成的 HTTPS 入口
+
+把域名解析到这台服务器，确认 80 和 443 端口可用。用文本编辑器在 `selfhost` 里建立名为 `.env` 的文件，填入下面一行。已经有这个文件就编辑对应的行。
+
+```dotenv
+LITZ_DOMAIN=litz.example.org
+```
+
+运行网关和 Caddy。首次拉取镜像、安装依赖与签发证书可能需要几分钟。
+
+```sh
+docker compose --profile https up -d --build litz https
+docker compose ps
+curl -i https://litz.example.org/healthz
+```
+
+### 已经有 HTTPS 入口
+
+```sh
+docker compose up -d --build litz
+curl -i http://127.0.0.1:17841/healthz
+```
+
+同机反向代理请把这个独立域名的请求转发到 `http://127.0.0.1:17841`，原样保留 `/pulse/`、`/pulse-edge/`、`/backup/` 路径、方法、请求体、长度、Authorization 和签名头。代理运行在另一个容器时请共用受控 Docker 网络，容器里的回环地址指向它自己。网关端口默认只绑定宿主机回环。限制上传大小时记得为自己的加密备份留出空间。不要记录请求体、授权头或完整订阅地址。
+
+### 检查结果
+
+`/healthz` 应返回 HTTP 204，没有正文。用浏览器直接访问 `/pulse/nodes` 会返回空的 401。手机通过 HTTPS 签名读取数据。服务没有开放网页管理面板。出现证书错误请检查 DNS、端口占用、反代配置与系统时间。
+
+## 二、把手机绑定到网关
+
+```sh
+docker compose exec litz python manage.py pair
+```
+
+1. 在服务器终端复制新生成的 **24 位一次性令牌**。有效期 15 分钟，分隔短横线可以保留。
+2. 打开 Litz，在首次使用页或 **设置 → 连接设置** 中填入 `https://litz.example.org` 和令牌，点 **验证并绑定**。一台服务器使用默认的同一地址即可。
+3. 回到工作台，确认有最新时间。安卓设备私钥留在手机上。服务器只会接受与已绑定公钥对应的签名请求。
+4. 已有旧手机时，`pair` 会拒绝意外覆盖。请在确实准备换机时才用下面的换机命令。执行后旧手机授权立即失效，即使新手机尚未绑定。
+
+| 操作 | 命令 |
+| --- | --- |
+| 查看按事件汇总的核验次数与最后时间 | `docker compose exec litz python manage.py audit` |
+| 换机并签发新令牌 | `docker compose exec litz python manage.py pair --replace` |
+| 停用手机访问 | `docker compose exec litz python manage.py revoke` |
+| 更换备份专用令牌 | `docker compose exec litz python manage.py backup-token` |
+| 关闭备份入口 | `docker compose exec litz python manage.py backup-revoke` |
+
+设备上报凭证、手机签名和备份令牌各有独立作用。停用手机后，已发给主机或 NAS 的凭证仍然有效，需要时请在设备管理中单独解除。不要向别人发送令牌或终端截图。
+
+## 三、添加 Windows 或 Linux 主机
+
+**设置 → 管理设备 → 添加监控设备**。起一个容易辨认的名字。手机会显示采集器用的服务器地址和 **20 位主机配对码**。这和刚才手机使用的令牌用途不同。每台主机单独申请，过期后重新生成。
+
+网关自身有一份采样。容器可见的 CPU、网络、磁盘和宿主机可能不同。需要准确的宿主机视角，请直接在被监控的系统上运行下面的采集器。采集器主动上传系统指标，不需要在被监控电脑上开放入站端口，也不会安装系统服务或开机任务。
+
+### Windows，不熟悉 Python 也可以用
+
+1. 在要监控的电脑上安装 [Python 3.10 或更新版本](https://www.python.org/downloads/windows/)。安装器提供 Python Launcher 或加入 PATH 的选项时，保留至少一项。
+2. 把源码 ZIP 解压到自己的文件夹。双击 `selfhost/start-node.cmd`。首次运行会创建独立环境并安装 psutil。
+3. 按提示粘贴服务器地址，按回车。再粘贴手机上生成的 20 位配对码，按回车。第二次输入不会回显。
+4. 看到开始采集后，回到手机刷新。按 Ctrl+C 停止。下次双击会沿用本机凭证。如果电脑只偶尔在线，停止后会保留之前的读数与时间。
+5. 想只报一次，在该目录打开 PowerShell，运行 `.\start-node.cmd --once`。换服务器时先在手机上解除该设备，再运行 `.\start-node.cmd --forget` 清除当前电脑的上报凭证。
+
+### Linux
+
+安装 Python 3.10+ 和 venv。Debian、Ubuntu 通常需要 `python3-venv`。从源码的 `selfhost` 目录运行以下命令。
+
+```sh
+sh start-node.sh --once
+sh start-node.sh
+```
+
+第一条完成配对并上报一次。第二条持续上报，按 Ctrl+C 停止。默认凭据在当前用户的 `~/.litz-node/node.json`，不要复制到其他主机。重置时用 `sh start-node.sh --forget`。如需常驻，可由你现有的服务管理器以已配对的普通用户启动第二条命令，保持相同的 HOME。
+
+### 只想用 Docker
+
+在被监控机器上的 `selfhost` 目录运行。首次交互完成后，配对信息保存在该机器的 `node_state` 数据卷。此模式展示容器可见范围。
+
+```sh
+docker compose --profile node build node
+docker compose --profile node run --rm node --once
+docker compose --profile node up -d node
+```
+
+停止用 `docker compose --profile node stop node`。不需要挂载 Docker Socket。RustDesk 与监控独立。需要远程操作时在手机安装对应客户端，在 **连接设置** 开启电脑通道，填入设备 ID。使用自己的中继时再配置地址、公钥和中继选项。关闭通道不影响主机采样。
+
+## 四、可选服务
+
+### FreshRSS、分类和视频订阅
+
+在自己的 FreshRSS 打开兼容 Google Reader 的 API，并在用户配置中设置 **API 密码**。先在 FreshRSS 中建立分类。Litz 复用这些分类，正文阅读可以继续使用已有的阅读器。
+
+在服务器项目以外建立仅自己可读的 `rss.json`，使用 UTF-8。将占位内容换成实际值。`base` 填 FreshRSS 的根地址，可以含安装子目录，末尾无需加 `/api/greader.php`。
+
+```json
+{
+  "base": "https://reader.example.org",
+  "user": "your-user",
+  "password": "your-api-password"
+}
+```
+
+在 `selfhost` 执行，路径可替换成实际文件位置。配置写入网关私有数据卷，下一次查询生效。服务需要使用 API 密码连接 FreshRSS，请保护数据卷和服务器备份。
+
+```sh
+chmod 600 "$HOME/rss.json"
+docker compose exec -T litz python manage.py import-rss < "$HOME/rss.json"
+```
+
+- **订阅维护**支持读取分类、未读数、接口状态，以及改名、移动和按分类添加视频。YouTube 支持频道 ID，解析公开账号名还需要服务器可访问对应频道页。
+- 哔哩哔哩可以增加 `"bili": "https://rsshub.example.org/bilibili/user/video"`。需要你自己可用的 RSSHub 地址，FreshRSS 将从该地址抓取。
+- 自有的抓取服务可以配置 `refresh` 为固定 HTTPS POST 地址，按需增加 `refreshToken` 作为 Bearer 令牌。请求体为空，不接受手机指定任意目标。未设置时维持 FreshRSS 自己的抓取计划。
+- **刷新计划**有 15 分钟、30 分钟、1 小时、2 小时、6 小时、12 小时、每天、手动，也能选 15 至 10080 分钟。状态同步和触发服务器抓取分开控制。Android 后台调度可能延迟。
+
+### AI 用量
+
+在 **AI 订阅** 添加服务，按需决定显示项。DeepSeek 读取余额，OpenCode Go、GLM、MiniMax、MiMo Token Plan 按服务商响应展示。只有控制台入口的服务（如 Qwen）需在控制台查看。不同地区、账号和套餐的接口可用性可能不同。
+
+**OpenCode Go** 在 OpenCode 的 Go 套餐管理页取得该套餐可用的 API Key，回到 Litz 选 OpenCode Go，在密钥框粘贴并连接。手机把密钥加密保存在本机，查询时发往你绑定的服务器，由服务器请求固定的 OpenCode 用量接口。不要把账号密码、浏览器 Cookie 或密钥放入仓库。
+
+**Codex** 的采集在一台已安装并登录官方 Codex 客户端的常在线服务器上执行。以下示例假定该用户在运行网关的主机上，且有运行 Compose 的权限。只导入额度窗口与时间，不要复制客户端的登录文件。
+
+```sh
+umask 077
+python3 export_codex_quota.py "$HOME/litz-quota.json" &&
+  docker compose exec -T litz python manage.py import-codex < "$HOME/litz-quota.json"
+```
+
+首次确认有数据后，可以把这两行放入服务器自己的定时任务，每 30 分钟执行一次，工作目录设为 `selfhost`。服务会拒绝超过两小时的旧快照。Docker 镜像不附带官方客户端和登录凭证。
+
+### 音乐库与飞牛 fnOS
+
+服务器需要检索、试听时，在 `selfhost` 运行 `docker compose --profile music up -d music-dl`。音乐后端只面向 Compose 内部网络。已有 HTTPS 服务可保持运行。
+
+1. 在手机 **音乐库 → 连接飞牛** 生成 NAS 专用的 20 位配对码。
+2. 将 `selfhost/fnos` 整个目录复制到 NAS 的项目目录。进入这个目录，创建 `config`、`library`、`existing` 三个子目录。`library` 是入库位置，`existing` 是可选的只读曲库入口。可以修改 Compose 左侧路径，指向自己的共享文件夹。
+3. 在含有 `compose.yaml` 的目录建立 `.env`，写入 `LITZ_SERVER=https://litz.example.org`。把配对码单独写入 `config/pair.txt`。在飞牛 Docker 的 Compose 中建立项目，使用该目录启动。
+4. 接收端主动连接服务器。手机显示在线后移除 `pair.txt`。保留 `identity` 数据卷。可在手机发起索引，索引会向服务器发送曲库元数据。新增文件落在 `library`，已有文件夹以只读方式挂载。
+5. 先用一首自己有权保存的作品测试。检索、试听和下载取决于来源平台。NAS 无需向公网开放接收端口。
+
+### 加密备份
+
+先在服务器运行 `docker compose exec litz python manage.py backup-token`。手机进入 **设置 → 本机资料与备份 → 服务器**，填 `https://litz.example.org/backup`，用户名留空，粘贴备份令牌。另设一个备份密码。网关只接收 `Litz-backup.zip`，单文件上限 4 GiB。需要多版历史时请另存本地 ZIP 或使用支持历史版本的 WebDAV。
+
+## 五、维护与排查
+
+- 网关数据放在 `state` 命名卷。升级前请先备份该卷。保留相同的 Compose 项目名，运行原来的启动命令并带 `--build`。`down -v` 会移除数据卷，日常更新不要使用。
+- 手机配对失败时检查系统时间、域名、令牌用途和有效期。服务对未授权请求使用相同的空响应，不会返回要求绑定的设备型号。
+- 若订阅查询要排除自己服务器的公网地址，可将 `LITZ_BLOCK_NETWORKS` 设为用逗号分隔的 CIDR 列表并重建网关容器。该项只作用于节点用量代查。请在服务器同时限制不需要的出站访问。
+- 请勿向问题区提交 `.env`、`pair.txt`、`rss.json`、任何数据库、私钥、订阅链接或带授权头的调试记录。

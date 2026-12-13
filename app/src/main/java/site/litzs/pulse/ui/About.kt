@@ -1,0 +1,185 @@
+package site.litzs.pulse.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlinx.coroutines.*
+import site.litzs.pulse.BuildConfig
+import site.litzs.pulse.R
+import site.litzs.pulse.data.*
+
+internal fun visit(c: Context, url: String) {
+    if(!url.startsWith("https://")) return
+    runCatching{ c.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }.onFailure{
+        android.widget.Toast.makeText(c,"没有可用的浏览器",android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+@Composable internal fun ProjectGuideLink() {
+    val c = LocalContext.current
+    TextButton(onClick={visit(c, Releases.GUIDE)}){ Text("查看服务器安装指南") }
+}
+
+@Composable internal fun About(open: (Destination)->Unit) {
+    val c=LocalContext.current
+    val fingerprint=remember { runCatching { Releases.certificate(c) }.getOrDefault("暂无签名信息") }
+    var cert by remember { mutableStateOf(false) }
+    val licenses=remember{ c.assets.list("licenses").orEmpty().sorted() }
+    var license by remember {mutableStateOf<String?>(null)}
+    LazyColumn(Modifier.fillMaxSize(), contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item {
+            PanelBox(color=ColorLitz) {
+                Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                    Image(painterResource(R.drawable.ic_launcher_foreground),null,Modifier.size(80.dp))
+                    Column{
+                        Strong("Litz",32,Color.White)
+                        Small("Android　"+BuildConfig.VERSION_NAME+"　/　"+BuildConfig.VERSION_CODE, Foam)
+                        Small("开发者　Tangzishun-Li",Cloud)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Small("书房、音乐、订阅和自己的服务器，放在同一个工作台。",Color.White, lines=3)
+            }
+        }
+        item {UpdatePanel()}
+        item { Section("开发与支持") }
+        item {Shortcut(Mark.EDIT,"Litz 项目","GitHub · 源码、架构与使用指南"){visit(c,Releases.PROJECT)}}
+        item {Shortcut(Mark.NOTE,"反馈问题","提交前请遮盖地址、令牌和个人内容"){visit(c,Releases.PROJECT+"/issues")}}
+        item {Shortcut(Mark.SERVER,"部署自己的服务","Docker 与添加主机说明"){visit(c, Releases.GUIDE)}}
+        item { Section("服务与数据") }
+        item {
+            PanelBox {
+                Strong("手机与服务器",17)
+                Small("本机保留书库、设置、节点、缓存和设备私钥。手机只向你选择的服务发送请求。监控、FreshRSS、AI 用量及音乐服务可能使用你配置的第三方接口。节点查询可单独选仅手机。",lines=9)
+                Spacer(Modifier.height(12.dp))
+                Strong("外部连接",17)
+                Small("书库、博客、WebDAV 备份连接你填写的站点。上传前在本机加密备份。阅读目录可访问 Gutendex。RustDesk 通过系统打开已安装的客户端。检查更新从 GitHub 获取公开发行信息。相关服务可以看到网络来源地址。",lines=9)
+                TextButton(onClick={open(Destination.CONNECTION)}) { Text("管理连接") }
+            }
+        }
+        item {
+            PanelBox {
+                Strong("应用签名与设备证书",17)
+                Small("连接验证使用系统信任的 HTTPS 证书。设备私钥由 Android Keystore 管理，与安装包签名相互独立。更新包必须与当前签名相同。",lines=6)
+                TextButton(onClick={cert=!cert}){ Text(if(cert)"收起签名" else "查看本机安装包签名") }
+                if(cert) SelectionContainer { Column { Small(c.packageName); Small("SHA-256"); Text(fingerprint,style=MaterialTheme.typography.bodySmall) } }
+            }
+        }
+        item{ Section("开源组件与字体") }
+        item{ PanelBox {
+            Small("阅读模块采用「阅读」的排版与手势组件。EPUB 由 Readium 解析，foliate-js 负责书页显示与原有定位。霞鹜文楷提供常规和中等字重。",lines=5)
+            TextButton(onClick={visit(c,"https://github.com/HapeLee/legado-with-MD3")}){Text("阅读 · Legado with MD3")}
+            TextButton(onClick={visit(c,"https://github.com/readium/kotlin-toolkit/releases/tag/3.3.0")}){Text("Readium Kotlin · EPUB")}
+            TextButton(onClick={visit(c,"https://github.com/johnfactotum/foliate-js")}){Text("foliate-js · 文档显示与定位")}
+            TextButton(onClick={visit(c,"https://github.com/lxgw/LxgwWenKai")}){Text("霞鹜文楷")}
+            licenses.forEach { name-> TextButton(onClick={license=name}){Text(name.removeSuffix(".txt"))} }
+        }}
+    }
+    license?.let { name ->
+        val text = remember(name){c.assets.open("licenses/"+name).bufferedReader().use{it.readText()}}
+        AlertDialog(onDismissRequest={license=null},title={Text(name.removeSuffix(".txt"))},text={
+            SelectionContainer{Text(text,Modifier.verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)}
+        },confirmButton={TextButton(onClick={license=null}){Text("关闭")}})
+    }
+}
+
+@Composable
+internal fun UpdatePanel() {
+    val c=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val settings=remember{ c.getSharedPreferences("litz_updates",0) }
+    var auto by remember{mutableStateOf(settings.getBoolean("check",false))}
+    var progress by remember{mutableFloatStateOf(-1f)}
+    var note by remember{mutableStateOf("")}
+    var loading by remember { mutableStateOf(false) }
+    var release by remember { mutableStateOf<Release?>(null) }
+    var file by remember { mutableStateOf<File?>(null) }
+    PanelBox {
+        Strong("应用更新",18)
+        if(BuildConfig.VERSION_CODE==18) Small(
+            if(ServiceProfile.migrated)"本机服务地址已保留。可继续覆盖更新，切勿卸载。"
+            else "本机地址还未保存，请先检查连接设置。",Tide,lines=3)
+        Small("安装前会校验 SHA-256、包名、版本和签名。更新保留本机数据。",lines=4)
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Text("每天首次启动时检查", modifier=Modifier.weight(1f))
+            Switch(auto,{ auto=it;settings.edit().putBoolean("check",it).apply() })
+        }
+        val r=release
+        if(loading){
+            if(progress<0f) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
+        }
+        if(note.isNotBlank()) Small(note,Tide,lines=5)
+        if(r!=null) {
+            Spacer(Modifier.height(6.dp))
+            Strong("Litz "+r.name+"　·　"+(r.bytes/1048576)+" MiB")
+            if(file!=null) {
+                Small("校验通过。系统若需要授权，请允许 Litz 安装应用，返回后再点安装。",lines=4)
+                Button(onClick={runCatching { Releases.install(c,checkNotNull(file)) }.onFailure{note="系统无法打开安装器，请检查安装权限。"}}){Text("安装更新")}
+            }else if(!loading)Button(onClick={
+                loading=true;note="正在下载公开发行包…";progress=0f
+                scope.launch{
+                    try{
+                        file=Releases.download(c,r){progress=it}
+                        note=if(runCatching{UpdatePoints.save(c)}.isSuccess)"验证通过，已保存更新前的设置" else "验证通过，未能建立设置恢复点，请先导出备份"
+                    } catch(e:CancellationException){ throw e }
+                    catch(_:Exception){note="下载中断或校验失败，未安装。请稍后重试。"}
+                    finally{loading=false;progress=-1f}
+                }
+            }){Text("下载并校验")}
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            FilledTonalButton(enabled=!loading,onClick={
+                loading=true;note="";file=null;release=null
+                scope.launch{
+                    try{
+                        release=Releases.latest()
+                        note=if(release==null)"暂未发现更高的正式版本" else "发现可用版本"
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){note="暂时无法获取正式版本，请检查 GitHub 连接。"}
+                    finally{loading=false}
+                }
+            }){Text("检查更新")}
+            TextButton(onClick={visit(c,Releases.PAGE)}){Text("版本记录")}
+        }
+    }
+}
+
+@Composable
+internal fun UpdateNotice(open:(Destination)->Unit) {
+    val c=LocalContext.current
+    val prefs=remember{c.getSharedPreferences("litz_updates",0)}
+    var next by remember{ mutableStateOf("") }
+    LaunchedEffect(Unit){
+        if(!prefs.getBoolean("check",false))return@LaunchedEffect
+        val time=System.currentTimeMillis()
+        if(time-prefs.getLong("at",0)>86400000){
+            try {
+                val v=Releases.latest()?.name.orEmpty()
+                prefs.edit().putLong("at",time).putString("latest",v).apply()
+            } catch(e:CancellationException){throw e}
+            catch(_:Exception){}
+        }
+        next=prefs.getString("latest","").orEmpty()
+    }
+    if(Releases.newer(next) && prefs.getString("seen","")!=next)AlertDialog(
+        onDismissRequest={next=""},
+        title={Text("Litz $next 已发布")},
+        text={Text("打开版本页查看下载与安装选项。应用不会自行安装更新。")},
+        confirmButton={TextButton(onClick={next="";open(Destination.ABOUT)}){Text("查看")}},
+        dismissButton={TextButton(onClick={prefs.edit().putString("seen",next).apply();next=""}){Text("忽略此版本")}}
+    )
+}

@@ -1,0 +1,205 @@
+package site.litzs.pulse.reader
+
+import android.content.Context
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.TextPaint
+import androidx.core.content.res.ResourcesCompat
+import io.legado.app.feature.reader.core.gesture.ReaderTapActionGrid
+import io.legado.app.feature.reader.core.layout.*
+import io.legado.app.feature.reader.core.model.*
+import java.io.File
+import kotlinx.coroutines.*
+import site.litzs.pulse.R
+import site.litzs.pulse.data.*
+
+internal const val DEFAULT_GRID = "2,10,1,2,0,1,2,7,1"
+internal val tapNames = linkedMapOf(1 to "下一页",2 to "上一页",0 to "菜单",7 to "书签",10 to "目录",
+    3 to "下一章",4 to "上一章",11 to "搜索",-1 to "无动作")
+internal fun gridValues(raw:String):List<Int> {
+    val v=raw.split(',').mapNotNull { it.toIntOrNull() }
+    return v.takeIf { it.size==9 && 0 in it && it.all(tapNames::containsKey) }
+        ?: DEFAULT_GRID.split(',').map(String::toInt)
+}
+internal fun actionGrid(raw:String):ReaderTapActionGrid = gridValues(raw).let{
+    ReaderTapActionGrid.fromLegacyValues(it[0],it[1],it[2],it[3],it[4],it[5],it[6],it[7],it[8])
+}
+
+internal sealed interface NativeMove {
+    data class To(val point:Pointer,val hit:Boolean=false):NativeMove
+    data class By(val delta:Int):NativeMove
+    data class Fraction(val index:Int,val part:Float):NativeMove
+}
+
+/**
+ * Use precisely the h2, p and br sequence used by BookFiles.html. Keep offsets in UTF-16,
+ * matching DOM Range. A CFI remains valid after switching between Android and reflow layout.
+ */
+internal class ChapterText(val index:Int, val paragraphs:List<String>) {
+    val body=paragraphs.joinToString("\n")
+    private val starts=IntArray(paragraphs.size).apply {
+        for(i in 1 until size)this[i]=this[i-1]+paragraphs[i-1].length+1
+    }
+    fun start(line:Int)=starts[line]
+    fun line(offset:Int):Int = starts.binarySearch(offset.coerceIn(0,body.length)).let{if(it<0)-it-2 else it}
+    private fun segment(value:Int):String {
+        val offset=value.coerceIn(0,body.length)
+        val i=line(offset)
+        return "/"+(2*(i+1))+"/1:"+(offset-starts[i])
+    }
+    fun cfi(from:Int,end:Int=from):String {
+        val path="/6/"+(2*(index+1))+"!/4"
+        return "epubcfi("+path+(if(end<=from)segment(from) else ","+segment(from)+","+segment(end))+")"
+    }
+    fun range(cfi:String):IntRange? {
+        if(!cfi.startsWith("epubcfi(")||'!' !in cfi)return null
+        val parts=cfi.substringAfter('!').removeSuffix(")").split(',')
+        fun position(path:String):Int? {
+            val m=ref.find(path)?:return null
+            val i=((m.groupValues[1].toIntOrNull()?:return null)/2-1).coerceIn(0,paragraphs.lastIndex)
+            return starts[i]+(m.groupValues[2].toIntOrNull()?:0).coerceIn(0,paragraphs[i].length)
+        }
+        if(parts.size==3){
+            val a=position(parts[0]+parts[1])?:return null
+            val b=position(parts[0]+parts[2])?:a+1
+            return a until b.coerceAtLeast(a+1)
+        }
+        val a=position(parts.first())?:return null
+        return a..a
+    }
+    companion object {
+        private val ref=Regex("""^/4/(\d+)(?:/1)?(?::(\d+))?""")
+        fun read(ctx:Context,v:Volume,i:Int):ChapterText {
+            val leaf=v.pages[i]
+            require(leaf.src.matches(Regex("(?:part-|web-)[0-9a-f]+")))
+            val file=File(ReaderStore.folder(ctx,v.id),leaf.src)
+            require(file.length()<=2_000_000)
+            val raw=file.readText()
+            val text=if(raw.substringBefore('\n').trim()==leaf.title)raw.substringAfter('\n',"") else raw
+            return ChapterText(i,listOf(leaf.title)+text.lineSequence().map{it.trim()}.toList())
+        }
+    }
+}
+
+internal suspend fun findText(ctx:Context,v:Volume,range:IntRange,needle:String,exact:Boolean,
+                              onHits:(List<Found>)->Unit)=withContext(Dispatchers.IO){
+    var total=0
+    val pending=ArrayList<Found>()
+    for(i in range){
+        ensureActive()
+        if(v.online && !File(ReaderStore.folder(ctx,v.id),v.pages[i].src).isFile)continue
+        val s=ChapterText.read(ctx,v,i)
+        var p=s.body.indexOf(needle,ignoreCase=!exact)
+        while(p>=0 && total<1000){
+            val quote=s.body.substring((p-28).coerceAtLeast(0),(p+needle.length+45).coerceAtMost(s.body.length))
+            pending.add(Found(Pointer(i,s.cfi(p,p+needle.length),i*100/v.pages.size,v.pages[i].title,quote),quote))
+            total++
+            p=s.body.indexOf(needle,p+needle.length,ignoreCase=!exact)
+        }
+        if(pending.size>=20){
+            val hits=pending.toList()
+            withContext(Dispatchers.Main){onHits(hits)}
+            pending.clear()
+        }
+        if(total>=1000)break
+    }
+    if(pending.isNotEmpty())withContext(Dispatchers.Main){onHits(pending)}
+}
+
+internal class NativePage(val text:ChapterText, val number:Int,val count:Int,
+                               val glyphs:List<ReaderElement.Text>,val first:Int,val end:Int){
+    val span get()=first until end
+    fun pointer(total:Int,range:IntRange?=null):Pointer{
+        val at=range?.first?:first
+        val cfi=if(range==null)text.cfi(at) else text.cfi(at,range.last+1)
+        val percent=if(number==count-1 && text.index==total-1)100 else
+            ((text.index+at.toFloat()/text.body.length.coerceAtLeast(1))*100/total).toInt()
+        return Pointer(text.index,cfi,percent,text.paragraphs[0],
+            text.body.substring(at.coerceAtMost(text.body.length),(at+96).coerceAtMost(text.body.length)).trim(),
+            0,""+(number+1)+" / "+count)
+    }
+    fun nearest(x:Float,y:Float)=glyphs.minByOrNull{g->
+        val b=g.bounds
+        val dx=x-x.coerceIn(b.left,b.right.coerceAtLeast(b.left))
+        val dy=y-y.coerceIn(b.top,b.bottom.coerceAtLeast(b.top))
+        dx*dx+dy*dy*5
+    }
+}
+
+internal class NativeLayout(val context: Context, val book:Volume, val style:ReadingStyle,
+                           val width:Int,val height:Int,val density:Float){
+    private val font by lazy{
+        when(style.family){
+            0->ResourcesCompat.getFont(context,R.font.lxgw_wenkai_regular)
+            1->ResourcesCompat.getFont(context,R.font.lxgw_wenkai_medium)
+            3->Typeface.SERIF
+            5->runCatching{Typeface.createFromFile(File(context.filesDir,"reader-font"))}.getOrNull()
+            else->Typeface.SANS_SERIF
+        } ?: Typeface.DEFAULT
+    }
+    val paint by lazy { TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply{
+        typeface=font
+        isFakeBoldText=this@NativeLayout.style.bold
+        density=this@NativeLayout.density
+        textSize=this@NativeLayout.style.size*density
+        color=android.graphics.Color.parseColor(this@NativeLayout.style.stock.ink)
+    } }
+    val titlePaint by lazy { TextPaint(paint).apply{textSize*=1.24f;isFakeBoldText=true} }
+    private val cache=android.util.LruCache<Int,List<NativePage>>(3)
+    private val locks=List(3){kotlinx.coroutines.sync.Mutex()}
+    suspend fun pages(index:Int):List<NativePage> = withContext(Dispatchers.Default) {
+        val mutex=locks[index%3]
+        mutex.lock()
+        try {
+            cache[index] ?: measure(ChapterText.read(context,book,index)).also{cache.put(index,it)}
+        } finally {mutex.unlock()}
+    }
+    private suspend fun measure(src:ChapterText):List<NativePage>{
+        val columns=if(width/density>=560)style.columns else 1
+        val side=(style.side*density).coerceAtMost(width/columns*.23f)
+        val top=(style.margin*density).coerceAtMost(height*.12f)
+        val px=paint.textSize
+        val line=px*style.line/100f
+        val fm=paint.fontMetrics
+        val baseline=(line-fm.ascent-fm.descent)*.5f
+        val cfg=ReaderPaginationConfig(src.index,src.paragraphs.first(),width,height,side,top,side,top,
+            line,baseline,px*style.gap/100f,px*style.spacing/25f,
+            titleTopSpacingPx=px*.36f,titleBottomSpacingPx=px*1.25f,columnCount=columns)
+        val spans=ArrayList<ReaderMeasuredBlock>()
+        val normal=ReaderTextStyle(paint.color,px)
+        val heading=ReaderTextStyle(titlePaint.color,titlePaint.textSize,fontWeight=600)
+        require(src.body.length<=80_000 && src.paragraphs.size<=12000)
+        src.paragraphs.forEachIndexed { i,text->
+            currentCoroutineContext().ensureActive()
+            if(text.isBlank()){
+                spans.add(ReaderMeasuredBlock.BlankLine(src.start(i),line*.65f,1f))
+            } else {
+                val title=i==0
+                val brush=if(title)titlePaint else paint
+                val data=FloatArray(text.length)
+                brush.getTextWidths(text,data)
+                val clusters=clusterGlyphs(text,data)
+                var offset=src.start(i)
+                val glyphs=clusters.text.mapIndexed { j,word->
+                    ReaderMeasuredInlineItem.Text(word,clusters.widthsPx[j],if(title)heading else normal,
+                        offset).also{offset+=word.length}
+                }
+                val spacing=if(title)line*1.16f else line
+                val metrics=brush.fontMetrics
+                val align=if(style.align&&!title)ReaderTextAlignment.JUSTIFY else ReaderTextAlignment.START
+                spans.add(ReaderMeasuredBlock.InlineParagraph(glyphs,if(title)0 else style.indent,align,
+                    spacing,(spacing-metrics.ascent-metrics.descent)*.5f,brush.textSize,emphasized=title,
+                    indentWidthPx=if(title)0f else (style.indent*px).coerceAtMost(cfg.contentWidthPx*.45f),
+                    justifyAtWordBoundaries=text.count{it==' '}>3))
+            }
+        }
+        val raw=ReaderPaginator.paginateBlocks(spans,cfg)
+        currentCoroutineContext().ensureActive()
+        val pages=raw.map{it.elements.filterIsInstance<ReaderElement.Text>()}.filter{it.isNotEmpty()}
+        require(pages.isNotEmpty())
+        return pages.mapIndexed { n,glyphs->
+            val last=pages.getOrNull(n+1)?.first()?.chapterPosition?:src.body.length
+            NativePage(src,n,pages.size,glyphs,if(n==0)0 else glyphs.first().chapterPosition,last)
+        }
+    }
+}

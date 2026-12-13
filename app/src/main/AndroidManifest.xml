@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".LitzApplication"
+        android:enableOnBackInvokedCallback="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Chajian"
+        android:usesCleartextTraffic="true"
+        tools:targetApi="26">
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.install" android:grantUriPermissions="true" android:exported="false">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/litz_install"/>
+        </provider>
+        <activity
+            android:name=".MainActivity"
+            android:enableOnBackInvokedCallback="true"
+            android:launchMode="singleTop"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.Chajian"
+            android:windowSoftInputMode="adjustResize">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter android:label="存入 Litz 书房">
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/epub+zip"/>
+            </intent-filter>
+            <intent-filter android:label="用 Litz 阅读">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:mimeType="application/epub+zip"/>
+                <data android:mimeType="text/plain"/>
+                <data android:mimeType="text/markdown"/>
+                <data android:mimeType="text/html"/>
+                <data android:mimeType="application/pdf"/>
+                <data android:mimeType="application/x-fictionbook+xml"/>
+                <data android:mimeType="application/x-mobipocket-ebook"/>
+                <data android:mimeType="application/vnd.amazon.ebook"/>
+                <data android:mimeType="application/x-cbz"/>
+                <data android:mimeType="application/vnd.comicbook+zip"/>
+            </intent-filter>
+        </activity>
+
+        <activity android:name=".widget.WidgetOptions" android:enableOnBackInvokedCallback="true" android:exported="true" android:excludeFromRecents="true" android:taskAffinity="site.litzs.pulse.widget.options" android:label="小组件设置">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver android:name=".widget.ReadingPin" android:exported="false" />
+        <receiver android:name=".widget.QuotaRefreshReceiver" android:exported="false"/>
+        <receiver android:name=".widget.QuotaWidgetProvider" android:label="@string/quota_widget" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_quota_info"/>
+        </receiver>
+        <receiver android:name=".widget.PinnedFaceReceiver" android:exported="false" />
+        <receiver
+            android:name=".widget.RemoteWidgetReceiver"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_remote_info" />
+        </receiver>
+        <receiver android:name=".widget.TrafficGroupCard" android:label="套餐余量 · 多订阅" android:exported="false">
+          <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+          <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_traffic_group"/>
+        </receiver>
+        <receiver android:name=".widget.TrafficCard" android:label="节点流量" android:exported="false">
+          <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+          <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_traffic"/>
+        </receiver>
+        <receiver android:name=".widget.RssCard" android:label="订阅动态" android:exported="false">
+          <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+          <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_rss"/>
+        </receiver>
+        <receiver android:name=".widget.MusicCard" android:label="音乐入库" android:exported="false">
+          <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+          <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_music"/>
+        </receiver>
+        <receiver android:name=".widget.ReadingCard" android:label="继续阅读" android:exported="false">
+          <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+          <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_reading"/>
+        </receiver>
+        <receiver android:name=".widget.ShelfTouch" android:exported="false"/>
+    </application>
+
+</manifest>

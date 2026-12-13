@@ -1,0 +1,353 @@
+package site.litzs.pulse.reader
+
+import android.content.Context
+import android.net.Uri
+import androidx.work.*
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.zip.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.*
+import site.litzs.pulse.data.*
+
+internal object Serials {
+    private val locks = ConcurrentHashMap<String, Mutex>()
+
+    private fun lock(id: String) = locks.computeIfAbsent(id) { Mutex() }
+
+    suspend fun <T> exclusive(id: String, block: suspend () -> T): T = lock(id).withLock { block() }
+
+    private fun file(c: Context, id: String) = File(ReaderStore.folder(c, id), "serial.json")
+
+    private fun meta(c: Context, id: String) = JSONObject(file(c, id).readText())
+
+    private fun write(c: Context, id: String, metadata: JSONObject) =
+        BookFiles.atomic(file(c, id), metadata.toString().toByteArray())
+
+    private fun source(c: Context, info: JSONObject) =
+        Sources.list(c).firstOrNull { it.id == info.field("site") && it.enabled }
+            ?: error("此书源已停用或移除，已缓存内容仍可阅读")
+
+    private fun parts(info: JSONObject) = info.getJSONArray("chapters").objects()
+
+    private fun indexed(info: JSONObject, comic: Boolean): List<Leaf> =
+        parts(info).flatMap { chapter ->
+            val label = chapter.field("title")
+            val images = chapter.optJSONArray("images")
+            if (comic && images != null && images.length() > 0)
+                List(images.length()) { i ->
+                    Leaf(label + " · " + (i + 1), "web-" + digest(images.getString(i)), true)
+                }
+            else listOf(Leaf(label, "web-" + digest(chapter.field("url")), comic))
+        }
+
+    private fun record(ch: WebChapter) = JSONObject().put("title", ch.name).put("url", ch.url)
+
+    private fun indexOf(info: JSONObject, key: String) =
+        parts(info).indexOfFirst { ch ->
+            val images = ch.optJSONArray("images")
+            key == "web-" + digest(ch.field("url")) ||
+                images != null &&
+                    (0 until images.length()).any { key == "web-" + digest(images.getString(it)) }
+        }
+
+    private fun place(v: Volume, pages: List<Leaf>, key: String) =
+        pages.indexOfFirst { it.src == key }.takeIf { it >= 0 } ?: v.page.coerceIn(pages.indices)
+
+    private fun commit(c: Context, v: Volume, info: JSONObject) {
+        val current = ReaderStore.progress(c, v)
+        val pages = indexed(info, v.comic)
+        require(pages.isNotEmpty() && pages.size <= 30000) { "目录为空或页数超过 3 万" }
+        if (pages != v.pages) {
+            val positions = pages.withIndex().associate { it.value.src to it.index }
+            val notes = Notebook.all(c, v)
+            if (notes.isNotEmpty())
+                Notebook.save(
+                    c,
+                    v,
+                    notes.map { entry ->
+                        val original = v.pages.getOrNull(entry.point.section)?.src
+                        val new = positions[original]
+                        if (new != null && new != entry.point.section)
+                            entry.copy(point = entry.point.copy(section = new, cfi = ""))
+                        else entry
+                    },
+                )
+            val slot = place(current, pages, v.pages[current.page].src)
+            ReaderStore.prefs(c)
+                .edit()
+                .apply {
+                    putInt(v.id + "page", slot)
+                    if (slot != current.page) remove(v.id + "location")
+                    if (slot != current.page || pages.size != v.pages.size) remove(v.id + "percent")
+                }
+                .apply()
+            ReaderStore.write(c, v.copy(pages = pages))
+        }
+        write(c, v.id, info)
+        ReaderStore.rev.value++
+    }
+
+    suspend fun add(
+        c: Context,
+        site: ReadingSource,
+        hit: ShelfHit,
+        chapters: List<WebChapter>,
+        start: Int,
+    ): Volume =
+        withContext(Dispatchers.IO) {
+            require(start in chapters.indices && chapters.size <= 30000) { "目录为空或章节太多" }
+            val id = digest("serial:" + site.id + "|" + hit.url)
+            lock(id).withLock {
+                if (ReaderStore.meta(c, id).exists()) return@withLock ReaderStore.load(c, id)
+                val dir = ReaderStore.folder(c, id)
+                require(dir.mkdirs() || dir.isDirectory)
+                val info =
+                    JSONObject()
+                        .put("site", site.id)
+                        .put("name", site.name)
+                        .put("book", hit.url)
+                        .put("chapters", JSONArray().apply { chapters.forEach { put(record(it)) } })
+                val v =
+                    Volume(
+                        id,
+                        hit.title.take(120),
+                        hit.author.take(90),
+                        if (site.comic) "图漫" else "连载",
+                        System.currentTimeMillis() / 1000,
+                        indexed(info, site.comic),
+                    )
+                // Keep the catalog even if the first page is not currently available.
+                write(c, id, info)
+                ReaderStore.write(c, v)
+                ReaderStore.prefs(c)
+                    .edit()
+                    .putInt(id + "page", start)
+                    .putString("current", id)
+                    .apply()
+                ReaderStore.updated(c)
+                val ready = ReaderStore.progress(c, v)
+                cacheChapter(c, ready, info, site, start, true)
+                if (hit.cover.isNotEmpty() && BookNet.mayUse(site, hit.cover)) {
+                    try {
+                        BookNet.download(c, site, hit.cover, File(dir, "poster"), true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {}
+                }
+                ReaderStore.rev.value++
+                ReaderStore.load(c, id)
+            }
+        }
+
+    suspend fun update(c: Context, id: String): Int =
+        withContext(Dispatchers.IO) {
+            lock(id).withLock {
+                val v = ReaderStore.load(c, id)
+                val info = meta(c, id)
+                val site = source(c, info)
+                val old = parts(info).associateBy { it.field("url") }
+                val current = WebRules.chapters(c, site, info.field("book"))
+                val added = current.filterNot { it.url in old }
+                // Missing chapters can be transient. Do not discard previously downloaded material.
+                val fresh = current.associateBy { it.url }
+                val rows = JSONArray()
+                old.forEach { (url, entry) ->
+                    fresh[url]?.let { entry.put("title", it.name) }
+                    rows.put(entry)
+                }
+                added.forEach { rows.put(record(it)) }
+                info.put("chapters", rows).put("checked", System.currentTimeMillis())
+                ReaderStore.prefs(c).edit().putInt(id + "new", v.newChapters + added.size).apply()
+                commit(c, v, info)
+                added.size
+            }
+        }
+
+    private suspend fun cacheChapter(
+        c: Context,
+        v: Volume,
+        info: JSONObject,
+        site: ReadingSource,
+        i: Int,
+        firstOnly: Boolean,
+        entries: List<JSONObject> = parts(info),
+        chapterUrls: Set<String> = entries.map { it.field("url") }.toSet(),
+    ) {
+        val dir = ReaderStore.folder(c, v.id)
+        val entry = entries[i]
+        val ch = WebChapter(entry.field("title"), entry.field("url"))
+        val target = File(dir, "web-" + digest(ch.url))
+        if (!v.comic && target.isFile) return
+        var images = entry.optJSONArray("images")
+        if (images == null) {
+            val segment = WebRules.read(c, site, ch, chapterUrls)
+            if (!v.comic) {
+                BookFiles.atomic(target, segment.body.toByteArray())
+                return
+            }
+            images = JSONArray(segment.images)
+            entry.put("images", images)
+            commit(c, v, info)
+        }
+        for (k in 0 until if (firstOnly) 1 else images.length()) {
+            currentCoroutineContext().ensureActive()
+            val href = images.getString(k)
+            val local = File(dir, "web-" + digest(href))
+            if (!local.isFile) {
+                BookNet.download(c, site, href, local, true)
+                if (!firstOnly) delay(280)
+            }
+        }
+    }
+
+    suspend fun page(c: Context, v: Volume, i: Int): Volume =
+        withContext(Dispatchers.IO) {
+            lock(v.id).withLock {
+                val info = meta(c, v.id)
+                val source = source(c, info)
+                val key = v.pages[i].src
+                val current = ReaderStore.load(c, v.id)
+                if (!v.comic) cacheChapter(c, current, info, source, i, true)
+                else {
+                    val k = indexOf(info, key)
+                    require(k >= 0) { "请更新目录后重试" }
+                    val entry = parts(info)[k]
+                    val images = entry.optJSONArray("images")
+                    if (images == null) cacheChapter(c, current, info, source, k, true)
+                    else {
+                        val url =
+                            (0 until images.length())
+                                .map { images.getString(it) }
+                                .first { "web-" + digest(it) == key }
+                        BookNet.download(
+                            c,
+                            source,
+                            url,
+                            File(ReaderStore.folder(c, v.id), key),
+                            true,
+                        )
+                    }
+                }
+                ReaderStore.load(c, v.id)
+            }
+        }
+
+    suspend fun cache(c: Context, v: Volume, n: Int, progress: (String) -> Unit): String =
+        withContext(Dispatchers.IO) {
+            lock(v.id).withLock {
+                val info = meta(c, v.id)
+                val site = source(c, info)
+                val entries = parts(info)
+                val urls = entries.map { it.field("url") }.toSet()
+                val count = entries.size
+                var current = ReaderStore.load(c, v.id)
+                val start = if (n < 0) 0 else indexOf(info, v.pages[v.page].src).coerceAtLeast(0)
+                val end = if (n < 0) count else minOf(count, start + n)
+                for (i in start until end) {
+                    ensureActive()
+                    val needsIndex = v.comic && entries[i].optJSONArray("images") == null
+                    val cached =
+                        !v.comic &&
+                            File(
+                                    ReaderStore.folder(c, v.id),
+                                    "web-" + digest(entries[i].field("url")),
+                                )
+                                .isFile
+                    if (!cached || i % 40 == 0 || i + 1 == end)
+                        withContext(Dispatchers.Main) {
+                            progress("正在缓存 " + (i - start + 1) + " / " + (end - start))
+                        }
+                    if (!cached) {
+                        cacheChapter(c, current, info, site, i, false, entries, urls)
+                        if (needsIndex) current = ReaderStore.load(c, v.id)
+                        if (i + 1 < end) delay(430)
+                    }
+                }
+                ReaderStore.rev.value++
+                "已缓存选定的 " + (end - start) + " 章"
+            }
+        }
+
+    suspend fun status(c: Context, v: Volume): String =
+        withContext(Dispatchers.IO) {
+            val info = meta(c, v.id)
+            val dir = ReaderStore.folder(c, v.id)
+            val cached = v.pages.count { File(dir, it.src).isFile }
+            info.field("name") +
+                "  ·  已缓存 " +
+                cached +
+                " / " +
+                v.pages.size +
+                if (v.comic) " 页" else " 章"
+        }
+
+    suspend fun export(c: Context, v: Volume, uri: Uri) =
+        withContext(Dispatchers.IO) {
+            val dir = ReaderStore.folder(c, v.id)
+            require(v.pages.all { File(dir, it.src).isFile }) { "请先缓存全本再导出" }
+            val stream = requireNotNull(c.contentResolver.openOutputStream(uri, "wt"))
+            if (!v.comic) stream.use { BookTransfer.original(c, v, it) }
+            else
+                ZipOutputStream(stream.buffered()).use { z ->
+                    for ((i, leaf) in v.pages.withIndex()) {
+                        ensureActive()
+                        val file = File(dir, leaf.src)
+                        val options =
+                            android.graphics.BitmapFactory.Options().apply {
+                                inJustDecodeBounds = true
+                            }
+                        android.graphics.BitmapFactory.decodeFile(file.path, options)
+                        val ext =
+                            options.outMimeType?.substringAfter('/')?.takeIf {
+                                it.matches(Regex("[a-z]{3,5}"))
+                            } ?: "jpg"
+                        z.putNextEntry(ZipEntry((i + 1).toString().padStart(6, '0') + "." + ext))
+                        file.inputStream().use { it.copyTo(z) }
+                        z.closeEntry()
+                    }
+                }
+        }
+
+    fun monitoring(c: Context) = ReaderStore.prefs(c).getBoolean("subscriptions", false)
+
+    fun schedule(c: Context, enable: Boolean = monitoring(c)) {
+        ReaderStore.prefs(c).edit().putBoolean("subscriptions", enable).apply()
+        val manager = WorkManager.getInstance(c)
+        if (!enable || !Part.READER.enabled(c)) manager.cancelUniqueWork("book_updates")
+        else
+            manager.enqueueUniquePeriodicWork(
+                "book_updates",
+                ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<ChapterWatch>(8, TimeUnit.HOURS)
+                    .setConstraints(
+                        Constraints.Builder()
+                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                            .setRequiresBatteryNotLow(true)
+                            .build()
+                    )
+                    .addTag("part-READER")
+                    .build(),
+            )
+    }
+}
+
+class ChapterWatch(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
+    override suspend fun doWork(): Result {
+        val c = applicationContext
+        if (!Part.READER.enabled(c) || !Serials.monitoring(c)) return Result.success()
+        for (v in ReaderStore.books(c).filter { it.online && !it.finished }) {
+            if (isStopped || !Part.READER.enabled(c) || !Serials.monitoring(c)) break
+            try {
+                Serials.update(c, v.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
+            delay(900)
+        }
+        return Result.success()
+    }
+}

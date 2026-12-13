@@ -1,0 +1,456 @@
+"""Signed phone API + write-only reporters and a narrowly scoped NAS job consumer.
+All storage is private to pulse-edge. No caller-supplied files, shell, or URLs.
+"""
+import base64
+import os
+import hashlib
+import json
+import math
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from html.parser import HTMLParser
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.request import Request
+
+from sampler import http
+import music_shelf
+from music_shelf import Problem, check
+
+ORIGIN = os.environ.get("LITZ_MUSIC_ENDPOINT","http://music-dl:8080/music/").rstrip("/") + "/"
+SOURCES = ("netease", "qq", "kuwo", "kugou", "migu", "bilibili", "qishui", "apple", "spotify")
+EXTRA = set(("album_audio_id album_id audio_id bvid cid content_id copyright_id file_hash "
+             "format_type hash hq_hash is_vip level netease_level ogg_128_hash ogg_320_hash "
+             "only_vip_download privilege quality res_hash resource_type rid song_id songid "
+             "songmid songtype sq_hash track_id tsid").split())
+COVER_SUFFIXES = ("music.126.net", "qpic.cn", "gtimg.cn", "kugou.com", "kuwo.cn", "mzstatic.com",
+                  "migu.cn", "hdslb.com", "scdn.co", "qq.com")
+
+
+def digest(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def decode(body):
+    try:
+        data = json.loads(body or b"{}")
+        check(isinstance(data, dict))
+        return data
+    except (TypeError, ValueError, RecursionError):
+        raise Problem()
+
+
+def clean(text, size):
+    return " ".join(str(text or "").split())[:size]
+
+
+def safe_cover(url):
+    try:
+        parts = urlsplit(url or "")
+        if (parts.scheme in ("https", "http") and not parts.username and not parts.password
+                and not parts.port and parts.hostname and len(url) < 350 and "\\" not in url
+                and any(parts.hostname.endswith("." + s) for s in COVER_SUFFIXES)):
+            return "https://" + parts.hostname + parts.path
+    except ValueError:
+        pass
+    return ""
+
+
+def public_track(item):
+    return {k: v for k, v in item.items() if k != "extra"}
+
+
+def valid_id(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9_=.\-:]{1,128}", value))
+
+
+class Catalog(HTMLParser):
+    """go-music-dl renders cards as HTML. Consume attributes only, never execute JS."""
+    def __init__(self):
+        super().__init__()
+        self.items = {}
+
+    def handle_starttag(self, tag, attrs):
+        if len(self.items) >= 300:
+            return
+        a = dict(attrs)
+        cls = a.get("class")
+        try:
+            if tag == "li" and cls == "song-card":
+                meta = {k[5:]: v for k, v in attrs if k.startswith("data-")}
+                kind = "song"
+            elif cls in ("playlist-card", "toplist-card"):
+                if cls == "playlist-card":
+                    match = re.fullmatch(r"navigateTo\('(.*?)'\)", a.get("onclick", ""))
+                    if not match:
+                        return
+                    url = json.loads('"' + match[1] + '"')
+                else:
+                    url = a["href"]
+                parts = urlsplit(url)
+                kind = parts.path.rsplit("/", 1)[-1]
+                if kind not in ("playlist", "album", "toplist_songs"):
+                    return
+                meta = dict(parse_qsl(parts.query, max_num_fields=30))
+                if kind == "toplist_songs":
+                    meta["id"] = meta.get("toplist_id")
+                meta["artist"] = meta.get("creator", "")
+                meta["duration"] = meta.get("track_count", 0)
+            else:
+                return
+            sid = meta["id"]
+            src = meta["source"]
+            if not valid_id(sid) or src not in SOURCES:
+                return
+            key = digest(kind + "|" + src + "|" + sid)[:24]
+            raw = json.loads(meta.get("extra") or "{}") or {}
+            extra = {k: str(v) for k, v in raw.items()
+                     if k in EXTRA and valid_id(str(v))}
+            name = clean(meta.get("name"), 96)
+            if not name:
+                return
+            self.items[key] = dict(key=key, kind=kind, id=sid, source=src, name=name,
+                                   album=clean(meta.get("album"), 80), artist=clean(meta.get("artist"), 80),
+                                   duration=max(0, min(864000, int(meta.get("duration") or 0))),
+                                   cover=safe_cover(meta.get("cover")), extra=extra)
+        except (KeyError, ValueError, AttributeError, TypeError):
+            return
+
+
+class MusicEngine:
+    def __init__(self, helper):
+        self.helper = helper
+        self.lock = threading.Lock()
+        self.limit = threading.BoundedSemaphore(3)
+
+    def ready(self):
+        try:
+            with http.open(ORIGIN + "healthz", timeout=.6) as response:
+                return json.loads(response.read(512)).get("app") == "go-music-dl"
+        except (ValueError, OSError):
+            return False
+
+    def start(self):
+        with self.lock:
+            if self.ready():
+                return
+            if not self.helper:
+                raise Problem(503, "engine")
+            self.helper("music", 9)
+            for _ in range(15):
+                time.sleep(.18)
+                if self.ready():
+                    return
+        raise Problem(503, "engine")
+
+    def query(self, path, params):
+        check(self.limit.acquire(False), 429, "busy")
+        try:
+            self.start()
+            url = ORIGIN + path + "?" + urlencode(params, doseq=True)
+            with http.open(url, timeout=14) as r:
+                raw = r.read(12 * 1024 * 1024)
+            catalog = Catalog()
+            catalog.feed(raw.decode("utf-8", "replace"))
+            return list(catalog.items.values())
+        finally:
+            self.limit.release()
+
+
+class Library:
+    def __init__(self, db, helper=None):
+        self.db = str(db)
+        self.engine = MusicEngine(helper)
+        with self.connect() as conn:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS clients(
+                  id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
+                  code TEXT UNIQUE, expiry INTEGER NOT NULL, token TEXT UNIQUE,
+                  seen INTEGER DEFAULT 0, sample TEXT);
+                CREATE TABLE IF NOT EXISTS tracks(
+                  id TEXT PRIMARY KEY, item TEXT NOT NULL, saved INTEGER DEFAULT 0,
+                  accessed INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS jobs(
+                  id TEXT PRIMARY KEY, track TEXT UNIQUE NOT NULL,
+                  state TEXT NOT NULL, changed INTEGER NOT NULL, lease TEXT,
+                  tries INTEGER DEFAULT 0, detail TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
+                  FOREIGN KEY(track) REFERENCES tracks(id));
+                CREATE TABLE IF NOT EXISTS options(k TEXT PRIMARY KEY, value TEXT);
+                CREATE INDEX IF NOT EXISTS updated ON jobs(changed);
+            """)
+            music_shelf.install(conn)
+
+    @contextmanager
+    def connect(self):
+        conn = sqlite3.connect(self.db, timeout=3)
+        conn.row_factory = sqlite3.Row
+        try:
+            with conn:
+                conn.execute("PRAGMA foreign_keys=ON")
+                yield conn
+        finally:
+            conn.close()
+
+    def nodes(self):
+        with self.connect() as c:
+            return {r["id"]: dict(name=r["name"], pending=not r["token"], expires=r["expiry"],
+                                  sample=json.loads(r["sample"]) if r["sample"] else None)
+                    for r in c.execute("SELECT * FROM clients WHERE kind='node' ORDER BY rowid")}
+
+    @staticmethod
+    def unlease(c, now):
+        c.execute("""UPDATE jobs SET state=CASE WHEN tries>=3 THEN 'failed' ELSE 'waiting' END,
+                  detail='timeout', lease=NULL, changed=? WHERE state='working' AND changed<?""",
+                  (now, now-600))
+
+    def pair(self, data):
+        kind, name = data.get("kind"), clean(data.get("name"), 32)
+        check(kind in ("nas", "node") and name)
+        key = "n" + secrets.token_hex(8)
+        code = base64.b32encode(secrets.token_bytes(12)).decode().rstrip("=")
+        until = int(time.time()) + 900
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("DELETE FROM clients WHERE token IS NULL AND expiry<?", (until-900,))
+            if kind == "nas":
+                check(not c.execute("SELECT 1 FROM clients WHERE kind='nas' AND token IS NOT NULL").fetchone(),
+                      409, "already_bound")
+                c.execute("DELETE FROM clients WHERE kind='nas' AND token IS NULL")
+            check(c.execute("SELECT count(*) FROM clients WHERE kind='node'").fetchone()[0] < 32
+                  or kind == "nas", 409, "limit")
+            c.execute("INSERT INTO clients(id, kind, name, code, expiry) VALUES(?,?,?,?,?)",
+                      (key, kind, name, digest(code), until))
+        return dict(id=key, code=code, expires=until)
+
+    def manage(self, action, data):
+        key = data.get("id")
+        check(valid_id(key))
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            r = c.execute("SELECT * FROM clients WHERE id=?", (key,)).fetchone()
+            check(r, 404, "missing")
+            if action == "remove":
+                if r["kind"] == "nas":
+                    music_shelf.forget_inventory(c)
+                    c.execute("UPDATE jobs SET state='failed',lease=NULL,detail='revoked' WHERE state IN ('working','waiting')")
+                c.execute("DELETE FROM clients WHERE id=?", (key,))
+            else:
+                name = clean(data.get("name"), 32)
+                check(name)
+                c.execute("UPDATE clients SET name=? WHERE id=?", (name, key))
+        return {"ok": True}
+
+    @staticmethod
+    def telemetry(data, old, now):
+        sample = {}
+        for k, high in (("cpu", 100), ("memory", 100), ("disk", 100), ("rx", 1e12), ("tx", 1e12),
+                        ("memory_gb", 1e7), ("disk_gb", 1e10), ("cores", 100000), ("uptime", 1e12)):
+            val = data.get(k)
+            check(type(val) in (int, float) and 0 <= val <= high and math.isfinite(val))
+            sample[k] = int(val) if k in ("cores", "uptime") else round(val, 2)
+        check(sample["cores"] > 0)
+        h = json.loads(old)["history"] if old else []
+        sample.update(seen=now, history=(h + [[now, sample["cpu"]]])[-72:])
+        return json.dumps(sample)
+
+    def worker(self, path, auth, body):
+        """Workers can only report a sample OR lease/acknowledge one NAS job."""
+        now = int(time.time())
+        with self.connect() as c:
+            if path == "/agent/join":
+                data = decode(body)
+                code = str(data.get("code", "")).upper().replace("-", "")
+                kind = data.get("kind")
+                check(kind in ("nas", "node") and re.fullmatch("[A-Z2-7]{20}", code), 401)
+                token = secrets.token_hex(32)
+                changed = c.execute("UPDATE clients SET token=?,code=NULL WHERE code=? AND kind=? "
+                                    "AND token IS NULL AND expiry>?", (digest(token), digest(code), kind, now))
+                check(changed.rowcount == 1, 401)
+                return {"token": token}
+            check(re.fullmatch(r"Bearer [0-9a-f]{64}", auth), 401)
+            token = digest(auth[7:])
+            c.execute("BEGIN IMMEDIATE")
+            user = c.execute("SELECT * FROM clients WHERE token=?", (token,)).fetchone()
+            check(user, 401)
+            data = decode(body)
+            if path == "/agent/report" and user["kind"] == "node":
+                check(now-user["seen"] >= 4, 429)
+                value = self.telemetry(data, user["sample"], now)
+                c.execute("UPDATE clients SET seen=?,sample=? WHERE token=?", (now, value, token))
+                return {"ok": True}
+            check(user["kind"] == "nas" and path in ("/agent/claim", "/agent/finish", "/agent/catalog"), 401)
+            c.execute("UPDATE clients SET seen=? WHERE token=?", (now, token))
+            if path == "/agent/catalog":
+                return music_shelf.upload(c, data, now)
+            if path == "/agent/finish":
+                size = data.get("bytes", 0)
+                check(type(size) is int and 0 <= size <= 1024**3)
+                detail = data.get("detail")
+                check(detail in ("saved", "exists", "unavailable", "storage", "invalid", "timeout", "engine"))
+                check(valid_id(data.get("job")) and valid_id(data.get("lease")))
+                ok = detail in ("saved", "exists")
+                check(not ok or size > 0)
+                change = c.execute("UPDATE jobs SET state=?, detail=?, bytes=?, changed=?,lease=NULL "
+                                   "WHERE id=? AND state='working' AND lease=?",
+                                   ("done" if ok else "failed", detail, size, now, data["job"], data["lease"]))
+                check(change.rowcount == 1, 409)
+                return {"ok": True}
+            self.unlease(c, now)
+            scan = music_shelf.claim(c, user["id"], data.get("catalog") is True, now)
+            if scan:
+                return scan
+            if self.paused(c) or c.execute("SELECT 1 FROM jobs WHERE state='working'").fetchone():
+                return {"wait": 60}
+            r = c.execute("SELECT j.id,t.item FROM jobs j JOIN tracks t ON t.id=j.track WHERE "
+                          "j.state='waiting' ORDER BY j.changed,j.rowid LIMIT 1").fetchone()
+            if not r:
+                return {"wait": 30}
+            lease = secrets.token_hex(16)
+            c.execute("UPDATE jobs SET state='working', lease=?, changed=?,tries=tries+1 WHERE id=?",
+                      (lease, now, r["id"]))
+            return {"job": r["id"], "lease": lease, "track": json.loads(r["item"])}
+
+    @staticmethod
+    def paused(c):
+        return bool(c.execute("SELECT 1 FROM options WHERE k='paused' AND value='1'").fetchone())
+
+    def track(self, key):
+        check(valid_id(key))
+        with self.connect() as c:
+            r = c.execute("SELECT item FROM tracks WHERE id=?", (key,)).fetchone()
+            check(r, 404, "expired")
+            return json.loads(r[0])
+
+    def find(self, data):
+        detail = data.get("key")
+        if detail:
+            item = self.track(detail)
+            path = item["kind"]
+            check(path in ("album", "playlist", "toplist_songs"))
+            params = {"source": item["source"]}
+            if path == "toplist_songs":
+                params.update(toplist_id=item["id"], toplist_name=item["name"])
+            else:
+                params["id"] = item["id"]
+        elif data.get("kind") == "charts":
+            path, params = "toplists", {}
+        else:
+            kind = data.get("kind", "song")
+            q = clean(data.get("q"), 72)
+            src = data.get("source")
+            check(kind in ("song", "album", "playlist") and q and not q.lower().startswith("http")
+                  and "://" not in q and (src in SOURCES or src == "mix"))
+            path = "search"
+            params = dict(q=q, type=kind, sources=["netease", "kuwo", "qq"] if src == "mix" else [src])
+        items = self.engine.query(path, params)
+        now = int(time.time())
+        with self.connect() as c:
+            c.executemany("INSERT INTO tracks(id,item,accessed) VALUES(?,?,?) ON CONFLICT(id) "
+                          "DO UPDATE SET item=excluded.item,accessed=excluded.accessed",
+                          [(i["key"], json.dumps(i, ensure_ascii=False), now) for i in items])
+            c.execute("DELETE FROM tracks WHERE id IN (SELECT id FROM tracks WHERE saved=0 AND "
+                      "id NOT IN (SELECT track FROM jobs) AND id NOT IN (SELECT track FROM song_list_items) "
+                      "ORDER BY accessed DESC,rowid DESC LIMIT -1 OFFSET 3000)")
+        return {"items": [public_track(i) for i in items]}
+
+    def control(self, data):
+        now = int(time.time())
+        op = data.get("op")
+        keys = data.get("keys", [])
+        check(op in ("queue", "cancel", "retry", "save", "forget", "pause", "resume"))
+        check(isinstance(keys, list) and len(keys) <= 100 and all(valid_id(i) for i in keys))
+        count = 0
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if op in ("pause", "resume"):
+                c.execute("INSERT OR REPLACE INTO options VALUES('paused',?)", ("1" if op == "pause" else "0",))
+                return {"count": 1}
+            check(keys)
+            for key in dict.fromkeys(keys):
+                r = c.execute("SELECT item FROM tracks WHERE id=?", (key,)).fetchone()
+                check(r, 404, "expired")
+                if op == "queue":
+                    check(json.loads(r[0])["kind"] == "song")
+                    changed = c.execute("INSERT OR IGNORE INTO jobs(id,track,state,changed) VALUES(?,?,'waiting',?)",
+                                        (secrets.token_hex(12), key, now))
+                elif op in ("save", "forget"):
+                    changed = c.execute("UPDATE tracks SET saved=? WHERE id=?", (now if op == "save" else 0, key))
+                elif op == "cancel":
+                    changed = c.execute("DELETE FROM jobs WHERE track=? AND state IN ('waiting','failed')", (key,))
+                else:
+                    changed = c.execute("UPDATE jobs SET state='waiting', tries=0,detail='',changed=? "
+                                        "WHERE track=? AND state='failed'", (now, key))
+                count += changed.rowcount
+            if op == "queue":
+                check(c.execute("SELECT count(*) FROM jobs WHERE state IN ('waiting','working')").fetchone()[0]
+                      <= 500, 409, "queue_full")
+        return {"count": count}
+
+    def status(self, data=None):
+        data = data or {}
+        page = data.get("page", 0)
+        group = data.get("group", "queue")
+        check(type(page) is int and 0 <= page <= 100000 and group in ("queue", "saved", "done"))
+        with self.connect() as c:
+            self.unlease(c, int(time.time()))
+            nas = c.execute("SELECT id,name,seen FROM clients WHERE kind='nas' AND token IS NOT NULL").fetchone()
+            counts = dict(c.execute("SELECT state,COUNT(*) FROM jobs GROUP BY state"))
+            counts["saved"] = c.execute("SELECT COUNT(*) FROM tracks WHERE saved>0").fetchone()[0]
+            if group == "saved":
+                sql = ("SELECT t.item,'saved' state,t.saved changed,'' detail,0 bytes FROM tracks t WHERE "
+                       "t.saved>0 ORDER BY t.saved DESC,t.rowid DESC")
+            else:
+                sql = ("SELECT t.item,j.state,j.changed,j.detail,j.bytes FROM jobs j JOIN tracks t ON j.track=t.id "
+                       + ("WHERE j.state='done' " if group == "done" else "WHERE j.state!='done' ")
+                       + "ORDER BY (j.state='working') DESC,j.changed DESC,j.rowid DESC")
+            rows = c.execute(sql + " LIMIT 81 OFFSET ?", (page*80,)).fetchall()
+            items = [dict(public_track(json.loads(r["item"])), state=r["state"], at=r["changed"],
+                          detail=r["detail"], size=r["bytes"]) for r in rows[:80]]
+            return {"items": items, "nas": dict(nas) if nas else None, "counts": counts,
+                    "more": len(rows) > 80, "paused": self.paused(c), "at": int(time.time())}
+
+    def phone(self, path, body=None):
+        if body is None:
+            if path == "/music/status":
+                return self.status()
+            raise Problem(404)
+        data = decode(body)
+        if path == "/links/pair":
+            return self.pair(data)
+        if path in ("/links/remove", "/links/rename"):
+            return self.manage(path.split("/")[-1], data)
+        if path in ("/music/catalog", "/music/playlists"):
+            with self.connect() as c:
+                c.execute("BEGIN IMMEDIATE")
+                if path == "/music/catalog":
+                    return music_shelf.inventory(c, data)
+                return music_shelf.playlists(c, data)
+        if path == "/music/search":
+            return self.find(data)
+        if path == "/music/control":
+            return self.control(data)
+        if path == "/music/library":
+            return self.status(data)
+        raise Problem(404)
+
+    @contextmanager
+    def preview(self, key, lyric=False):
+        item = self.track(key)
+        check(item["kind"] == "song")
+        check(self.engine.limit.acquire(False), 429, "busy")
+        try:
+            self.engine.start()
+            params = {k: item[k] for k in ("id", "source", "artist", "name", "album")}
+            params["extra"] = json.dumps(item["extra"])
+            if lyric:
+                url = ORIGIN + "lyric?"
+            else:
+                params["stream"] = "1"
+                url = ORIGIN + "download?"
+            with http.open(Request(url + urlencode(params)), timeout=13) as response:
+                yield response
+        finally:
+            self.engine.limit.release()

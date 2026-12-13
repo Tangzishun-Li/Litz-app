@@ -1,0 +1,658 @@
+package site.litzs.pulse.widget
+
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.*
+
+internal object WidgetListChanges {
+    val revision = MutableStateFlow(0L)
+
+    fun invalidate() = revision.update { it + 1 }
+}
+
+private data class DesktopCard(
+    val id: Int,
+    val face: Face,
+    val devices: List<Device>,
+    val style: PlateStyle,
+)
+
+private suspend fun readCard(context: Context, id: Int): DesktopCard? {
+    val sys = AppWidgetManager.getInstance(context)
+    if (
+        sys.getAppWidgetInfo(id)?.provider !=
+            ComponentName(context, RemoteWidgetReceiver::class.java)
+    )
+        return null
+    val prefs = widgetPreferences(context, GlanceAppWidgetManager(context).getGlanceIdBy(id), id)
+    return DesktopCard(
+        id,
+        faceOf(prefs),
+        devicesOf(prefs, site.litzs.pulse.data.SettingsRepository(context).current()),
+        PlateStyle.read(prefs),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun WidgetLibrary(
+    settings: SettingsState,
+    onSubscriptions: () -> Unit,
+    edit: (Int, Boolean, Face) -> Unit,
+    incomingWidget: Int,
+    consumed: () -> Unit,
+) {
+    val context = LocalContext.current
+    val system = remember(context) { AppWidgetManager.getInstance(context) }
+    val owner = LocalLifecycleOwner.current
+    var cards by remember { mutableStateOf<List<DesktopCard>?>(null) }
+    var counts by remember { mutableStateOf(emptyMap<Part, Int>()) }
+    var choice by rememberSaveable { mutableIntStateOf(0) }
+    var loadError by remember { mutableStateOf(false) }
+    var help by rememberSaveable { mutableStateOf("") }
+    var showMenu by rememberSaveable { mutableStateOf(false) }
+    var adjusting by rememberSaveable { mutableIntStateOf(0) }
+    var readingId by rememberSaveable { mutableIntStateOf(-1) }
+    var readingIds by remember { mutableStateOf(emptyList<Int>()) }
+    var trafficIds by remember { mutableStateOf(emptyList<Int>()) }
+    val traffic = rememberHighlight(Part.TRAFFIC)
+    var adding by rememberSaveable { mutableStateOf("") }
+    var previousCount by rememberSaveable { mutableIntStateOf(0) }
+    val active = LocalParts.current
+    val hosts = Device.visible(settings)
+    val routes = listOf("样式库", "已在桌面", "刷新计划")
+    val parts = (listOf(Part.AI) + ShelfCards.parts).filter { it in active }
+    LaunchedEffect(incomingWidget) {
+        if (incomingWidget > 0) {
+            if (Part.TRAFFIC in active && ShelfCards.hasTrafficCard(context, incomingWidget)) {
+                choice = 1
+                adjusting = incomingWidget
+            }
+            consumed()
+        }
+    }
+    LaunchedEffect(owner, context, active, settings.nodeOptions, settings.fleet?.linked) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            WidgetListChanges.revision.collectLatest {
+                try {
+                    val ids =
+                        system.getAppWidgetIds(
+                            ComponentName(context, RemoteWidgetReceiver::class.java)
+                        )
+                    cards = ids.sorted().mapNotNull { readCard(context, it) }
+                    readingIds =
+                        system.getAppWidgetIds(ShelfCards.provider(context, Part.READER)).sorted()
+                    trafficIds =
+                        ShelfCards.ids(context, Part.TRAFFIC).sorted()
+                    counts =
+                        parts.associateWith {
+                            if (it == Part.AI)
+                                system.getAppWidgetIds(QuotaWidgetProvider.component(context)).size
+                            else ShelfCards.count(context, it)
+                        }
+                    counts.entries
+                        .firstOrNull { it.key.name == adding && it.value > previousCount }
+                        ?.let {
+                            help = it.key.title + "已添加到桌面"
+                            adding = ""
+                        }
+                    loadError = false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    loadError = true
+                }
+            }
+        }
+    }
+    fun pin(p: Part, reading: ReadingFace? = null, group:Boolean=false) {
+        if (p == Part.READER && reading == null) {
+            readingId = 0
+            return
+        }
+        previousCount = counts[p] ?: 0
+        adding = p.name
+        val sent =
+            runCatching {
+                    if (p == Part.AI) QuotaWidgetProvider.pin(context, settings)
+                    else ShelfCards.pin(context, p, reading ?: ReadingFace(),group)
+                }
+                .getOrDefault(false)
+        help = if (sent) "请在桌面确认添加" else "长按桌面空白处，在「小组件 → Litz」里找到这张卡。"
+    }
+    if (readingId >= 0)
+        EditReadingWidget(readingId, { readingId = -1 }) { face ->
+            if (readingId == 0) pin(Part.READER, face)
+            else BookWidgets.save(context, readingId, face)
+            readingId = -1
+        }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = screenPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Heading(
+                "小组件",
+                ((if (Part.DEVICES in active) Face.entries.size else 0) +
+                        parts.size +
+                        (if (Part.READER in active) 2 else 0))
+                    .toString() +
+                    " 款样式  ·  " +
+                    (cards.orEmpty().size + counts.values.sum()) +
+                    " 张已添加",
+            ) {
+                if (parts.isNotEmpty() || Part.DEVICES in active)
+                    Tool(Mark.ADD, "新增小组件", Color.White, Navy) {
+                        showMenu = true
+                        help = ""
+                    }
+            }
+        }
+        item {
+            Options(routes, choice) {
+                choice = it
+                help = ""
+            }
+        }
+        if (help.isNotEmpty()) item { Notice(help) }
+        if (loadError) item { Notice("读取桌面列表失败，请返回重试。", true) }
+        if (choice == 0) {
+            item { Small("点卡片打开对应功能，点右上角时间更新数据。设备卡和流量卡的左上角可以编辑。", lines = 3) }
+            if (parts.isNotEmpty()) {
+                item { Section("日常速览") }
+                items(parts, key = { it.name }) { p ->
+                    FeatureCard(p, settings, counts[p] ?: 0, { pin(p) }, onSubscriptions)
+                    if(p==Part.TRAFFIC){
+                        Spacer(Modifier.height(12.dp))
+                        FeatureCard(p,settings,trafficIds.count{ShelfCards.isGroup(context,it)}, {pin(p,group=true)},onSubscriptions,true)
+                    }
+                }
+            }
+            if (Part.DEVICES in active) {
+                item { Section("设备监控") }
+                if (hosts.isEmpty()) item { Notice("在设备管理中恢复或添加主机后即可制作设备卡。") }
+                else
+                    items(
+                        listOf(
+                            Face.GRAPH,
+                            Face.BLOCKS,
+                            Face.ORBIT,
+                            Face.TERMINAL,
+                            Face.PAPER,
+                            Face.TABLE,
+                        ),
+                        key = { it.name },
+                    ) { face ->
+                        val max =
+                            when (face) {
+                                Face.GRAPH -> 3
+                                Face.ORBIT -> 1
+                                Face.PAPER,
+                                Face.TERMINAL -> 2
+                                else -> 4
+                            }
+                        val selection = hosts.sortedBy { it.node == "pc" }.take(max)
+                        PanelBox(pad = 12, click = { edit(0, false, face) }) {
+                            PlatePreview(
+                                face,
+                                widgetReadings(settings, selection),
+                                Modifier.fillMaxWidth()
+                                    .height(
+                                        if (face == Face.GRAPH || face == Face.TABLE) 165.dp
+                                        else 143.dp
+                                    )
+                                    .clip(RoundedCornerShape(20.dp)),
+                                PlateStyle(),
+                            )
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Strong(face.title, 16)
+                                    Small(face.subtitle)
+                                }
+                                FilledTonalButton(onClick = { edit(0, false, face) }) {
+                                    Text("自定义")
+                                }
+                            }
+                        }
+                    }
+            }
+            if (parts.isEmpty() && Part.DEVICES !in active) item { Notice("请先在设置中启用想放到桌面的模块。") }
+        } else if (choice == 1) {
+            item { Section("管理桌面卡片", "刷新列表") { WidgetListChanges.invalidate() } }
+            if (cards?.isEmpty() == true && counts.values.sum() == 0)
+                item { Shortcut(Mark.ADD, "还没有卡片", "浏览样式库，添加第一张") { choice = 0 } }
+            if (Part.DEVICES in active)
+                items(cards.orEmpty(), key = { it.id }) { card ->
+                    PanelBox(pad = 12) {
+                        if (card.devices.isNotEmpty())
+                            PlatePreview(
+                                card.face,
+                                widgetReadings(settings, card.devices),
+                                Modifier.fillMaxWidth().height(156.dp),
+                                card.style,
+                            )
+                        else Notice("这张卡的设备已隐藏，可重新选择。")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Strong(
+                                card.style.title(card.face).ifEmpty { card.face.title },
+                                15,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { edit(card.id, false, card.face) }) {
+                                Text("编辑这张")
+                            }
+                            FilledTonalButton(onClick = { edit(card.id, true, card.face) }) {
+                                Text("再加一张")
+                            }
+                        }
+                    }
+                }
+            if (Part.TRAFFIC in active)
+                items(trafficIds, key = { "traffic" + it }) { id ->
+                    val rev by WidgetListChanges.revision.collectAsState()
+                    val snapshot =
+                        remember(rev, traffic, id) { ShelfCards.current(context, id, traffic) }
+                    val fixed = ShelfCards.selection(context, id) != null
+                    val art =
+                        remember(snapshot) {
+                            Board.render(context, 320f, 136f, 620000) {
+                                shelf(Part.TRAFFIC, snapshot)
+                            }
+                        }
+                    PanelBox(pad = 12) {
+                        Image(
+                            art.asImageBitmap(),
+                            "节点流量",
+                            Modifier.fillMaxWidth().aspectRatio(320f/136f),
+                            contentScale = ContentScale.Fit,
+                        )
+                        Row(
+                            Modifier.padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Small(if(snapshot.d==1)"多订阅 · "+snapshot.a+" 项" else if (fixed) "固定套餐" else "跟随首选", modifier = Modifier.weight(1f))
+                            TextButton(onClick = { adjusting = id }) { Text("选择套餐") }
+                            FilledTonalButton(onClick = { pin(Part.TRAFFIC,group=snapshot.d==1) }) { Text("再加一张") }
+                        }
+                    }
+                }
+            if (Part.READER in active)
+                items(readingIds, key = { "read" + it }) { id ->
+                    val rev by WidgetListChanges.revision.collectAsState()
+                    val face = remember(id, rev) { BookWidgets.face(context, id) }
+                    PanelBox(pad = 12) {
+                        ReadingPreview(face)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Strong(face.label, 16, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { readingId = id }) { Text("编辑这张") }
+                            FilledTonalButton(onClick = { readingId = 0 }) { Text("再加一张") }
+                        }
+                    }
+                }
+            items(
+                parts.filter { it != Part.TRAFFIC && it != Part.READER && (counts[it] ?: 0) > 0 },
+                key = { it.name },
+            ) { p ->
+                FeatureCard(p, settings, counts[p] ?: 0, { pin(p) }, onSubscriptions)
+            }
+            item {
+                OutlinedButton(onClick = { choice = 0 }, modifier = Modifier.fillMaxWidth()) {
+                    Text("添加其他样式")
+                }
+            }
+        } else item { RefreshSettings() }
+    }
+    if (showMenu)
+        ModalBottomSheet(
+            onDismissRequest = { showMenu = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Paper,
+        ) {
+            LazyColumn(
+                Modifier.fillMaxWidth(),
+                contentPadding = screenPadding,
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                item { Strong("新增小组件", 22) }
+                items(parts, key = { it.name }) { p ->
+                    Shortcut(p.mark, p.title, p.explanation, trailing = "添加") {
+                        showMenu = false
+                        pin(p)
+                    }
+                }
+                if (Part.DEVICES in active && hosts.isNotEmpty()) {
+                    item { Section("自定义设备卡") }
+                    items(Face.entries.toList(), key = { it.name }) { f ->
+                        Shortcut(Mark.WIDGET, f.title, f.subtitle, f.accent, f.bg) {
+                            showMenu = false
+                            edit(0, false, f)
+                        }
+                    }
+                }
+                if (parts.isEmpty() && hosts.isEmpty()) item { Notice("请先在设备管理中恢复要显示的设备。") }
+            }
+        }
+    if (adjusting>0) key(adjusting) {
+        val group=remember {ShelfCards.isGroup(context,adjusting)}
+        val all=traffic.traffic
+        var selected by remember {mutableStateOf(ShelfCards.selection(context,adjusting)?.split(',').orEmpty().filter { id->all.any { it.id==id } })}
+        AlertDialog(
+            onDismissRequest={adjusting=0},
+            title={Strong(if(group)"选择显示的套餐" else "这张卡优先显示",19)},
+            text={
+                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(7.dp)){
+                    if(group)Small("按勾选顺序显示，最多 6 项。未勾选时跟随列表，尺寸不足时会标出其余数量。",lines=4)
+                    Row(Modifier.fillMaxWidth().clickable{selected=emptyList()}.padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
+                        Strong(if(group)"自动跟随全部订阅" else "跟随桌面首选",16,Lime,Modifier.weight(1f))
+                        if(selected.isEmpty())Glyph(Mark.DONE,Lime,18.dp)
+                    }
+                    all.forEach{pkg->
+                        val rank=selected.indexOf(pkg.id)
+                        val enabled=!group||selected.size<6||rank>=0
+                        Row(Modifier.fillMaxWidth().clickable(enabled=enabled){
+                            selected=if(!group) listOf(pkg.id) else if(rank>=0)selected-pkg.id else selected+pkg.id
+                        }.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                            Column(Modifier.weight(1f)){
+                                Strong(pkg.label,16,if(enabled)Print else Quiet)
+                                Small(pkg.left+"  ·  "+expiryLabel(pkg.expires,System.currentTimeMillis()/1000))
+                            }
+                            if(rank>=0)Tag(if(group)(rank+1).toString() else "首选",Iris,SoftSea)
+                            else if(group)Checkbox(false,null,enabled=enabled)
+                        }
+                    }
+                }
+            },
+            dismissButton={TextButton({adjusting=0}){Text("取消")}},
+            confirmButton={Button({
+                if(ShelfCards.hasTrafficCard(context,adjusting))ShelfCards.choose(context,adjusting,selected.joinToString(",").ifEmpty{null})
+                adjusting=0
+            }){Text("应用到这张卡")}},
+        )
+    }
+}
+
+@Composable
+private fun FeatureCard(
+    p: Part,
+    s: SettingsState,
+    installed: Int,
+    add: () -> Unit,
+    ai: () -> Unit,
+    group:Boolean=false,
+) {
+    val c = LocalContext.current
+    val source=rememberHighlight(p)
+    val g=if(!group)source else if(source.traffic.isNotEmpty())source.copy(d=1)
+        else Glimpse(d=1,traffic=listOf(
+            TrafficSummary("套餐 A","42 GiB",.42f,null,"100 GiB",0,false,"a"),
+            TrafficSummary("套餐 B","78 GiB",.78f,null,"100 GiB",0,false,"b")
+        ))
+    val list = s.visibleSubscriptions
+    val ratio = 320f / (if (p == Part.AI) 137f else 132f)
+    PanelBox(pad = 12) {
+        BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(ratio)
+            .clip(RoundedCornerShape(19.dp)).background(if (p==Part.AI) Color(0xff29324b) else Paper)) {
+            val w=maxWidth.value
+            val h=maxHeight.value
+            val bmp=remember(g,p,list,w,h) {
+                Board.render(c,w,h,950000) {
+                    when(p){
+                        Part.AI -> quota(list, list.any { it.id != "qwen" })
+                        Part.READER -> reading(c,ReadingFace(),g)
+                        else -> shelf(p,g)
+                    }
+                }
+            }
+            Image(bmp.asImageBitmap(),p.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 7.dp, start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Strong(if(group)"套餐余量 · 多订阅" else p.title, 16)
+                Small(
+                    if(group && source.traffic.isEmpty())"示例数据 · 可同时选择多项"
+                    else if(group)"单卡最多显示六项"
+                    else if (installed > 0) "已添加 " + installed + " 张"
+                    else
+                        when (p) {
+                            Part.AI -> "额度与重置时间"
+                            Part.READER -> "续读、摘录与七日足迹"
+                            Part.RSS -> "分类未读与服务健康"
+                            Part.TRAFFIC -> "剩余流量与到期日期"
+                            else -> "飞牛入库状态"
+                        }
+                )
+            }
+            if (p == Part.AI) TextButton(onClick = ai) { Text("选服务") }
+            FilledTonalButton(onClick = add) { Text(if (installed > 0) "再加一张" else "添加") }
+        }
+    }
+}
+
+@Composable
+internal fun CardEditor(
+    settings: SettingsState,
+    source: Int,
+    duplicate: Boolean,
+    template: Face,
+    done: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val editing = source > 0 && !duplicate
+    var original by remember(source) { mutableStateOf<DesktopCard?>(null) }
+    var missing by remember(source) { mutableStateOf(false) }
+    LaunchedEffect(source) {
+        if (source > 0) {
+            original =
+                try {
+                    readCard(context, source)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            missing = original == null
+        }
+    }
+    if (source > 0 && original == null) {
+        if (missing) Text("桌面上找不到这张卡片，请返回刷新列表。", Modifier.padding(20.dp))
+        else LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
+    }
+    var faceName by rememberSaveable { mutableStateOf((original?.face ?: template).name) }
+    val face = Face.valueOf(faceName)
+    var devices by rememberSaveable {
+        mutableStateOf<List<String>>(
+            ArrayList(
+                (original?.devices?.takeIf { it.isNotEmpty() }
+                        ?: Device.visible(settings)
+                            .sortedBy { it.node == "pc" }
+                            .take(
+                                when (template) {
+                                    Face.ORBIT -> 1
+                                    Face.PAPER,
+                                    Face.TERMINAL -> 2
+                                    Face.GRAPH -> 3
+                                    else -> 4
+                                }
+                            ))
+                    .map { it.name }
+            )
+        )
+    }
+    var style by
+        rememberSaveable(stateSaver = PlateStyle.saver) {
+            mutableStateOf(original?.style ?: PlateStyle())
+        }
+    var saving by remember { mutableStateOf(false) }
+    var message by rememberSaveable { mutableStateOf("") }
+    var idsBefore by rememberSaveable { mutableStateOf<IntArray?>(null) }
+    fun installedIds() =
+        AppWidgetManager.getInstance(context)
+            .getAppWidgetIds(ComponentName(context, RemoteWidgetReceiver::class.java))
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(idsBefore, owner) {
+        val before = idsBefore ?: return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            WidgetListChanges.revision.collect {
+                if (installedIds().any { it !in before }) {
+                    message = "已添加到桌面。点卡片左上角可以继续编辑。"
+                    idsBefore = null
+                }
+            }
+        }
+    }
+    val rows = widgetReadings(settings, Device.visible(settings).filter { it.name in devices })
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 6.dp)) {
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                if (editing) "编辑这张卡片" else if (duplicate) "再加一张" else "新增设备卡片",
+                fontWeight = FontWeight.Bold,
+                fontSize = 26.sp,
+                color = Print,
+            )
+            if (duplicate) Text("已复制原卡片的样式和设备，修改只影响新卡片。", color = Quiet)
+            PlatePreview(
+                face,
+                rows,
+                Modifier.fillMaxWidth().height(154.dp).clip(RoundedCornerShape(18.dp)),
+                style,
+            )
+            Text("显示设备  ·  ${devices.size} / 6", fontWeight = FontWeight.Bold)
+            Column {
+                Device.visible(settings).chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { d ->
+                            val checked = d.name in devices
+                            FilterChip(
+                                checked,
+                                {
+                                    devices =
+                                        ArrayList(
+                                            if (checked) devices - d.name else devices + d.name
+                                        )
+                                },
+                                label = { Text((if (checked) "✓  " else "") + d.short) },
+                                enabled = if (checked) devices.size > 1 else devices.size < 6,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+            Text("卡片样式", fontWeight = FontWeight.Bold)
+            Column {
+                Face.entries.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { f ->
+                            FilterChip(
+                                face == f,
+                                { faceName = f.name },
+                                label = { Text((if (face == f) "✓  " else "") + f.title) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+            StyleControls(style, face in listOf(Face.PAPER, Face.ORBIT, Face.TERMINAL)) {
+                style = it
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        if (message.isNotBlank())
+            Text(message, Modifier.padding(vertical = 7.dp), fontSize = 14.sp, color = Quiet)
+        Button(
+            enabled = !saving && rows.isNotEmpty(),
+            onClick = {
+                if (editing) {
+                    saving = true
+                    scope.launch {
+                        try {
+                            val id = GlanceAppWidgetManager(context).getGlanceIdBy(source)
+                            require(
+                                AppWidgetManager.getInstance(context)
+                                    .getAppWidgetInfo(source)
+                                    ?.provider ==
+                                    ComponentName(context, RemoteWidgetReceiver::class.java)
+                            )
+                            updateAppWidgetState(context, id) { p ->
+                                style.save(p)
+                                p[faceKey] = faceName
+                                p[devicesKey] = devices.toSet()
+                                p[manuallyConfigured] = true
+                            }
+                            RemoteWidget().update(context, id)
+                            WidgetListChanges.invalidate()
+                            done()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            message = "无法更新，请返回刷新桌面列表。"
+                        } finally {
+                            saving = false
+                        }
+                    }
+                } else {
+                    idsBefore = installedIds()
+                    val sent =
+                        runCatching { addToDesktop(context, face, rows, style) }.getOrDefault(false)
+                    message =
+                        if (sent) "请在系统窗口确认。若未弹窗，可点下方「手动添加」。"
+                        else manualCard(context, face, rows, style)
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+        ) {
+            Text(if (editing) "保存到这张卡片" else "添加到桌面")
+        }
+        if (!editing)
+            TextButton(
+                onClick = {
+                    idsBefore = installedIds()
+                    message = manualCard(context, face, rows, style)
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("手动添加")
+            }
+    }
+}

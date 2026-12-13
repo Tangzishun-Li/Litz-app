@@ -1,0 +1,3 @@
+{$LITZ_DOMAIN} {
+    reverse_proxy litz:17841
+}

@@ -1,0 +1,487 @@
+package site.litzs.pulse.data
+
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+
+data class Pairing(
+    val url: String,
+    val token: String,
+    val rustdesk: String,
+    val rustdeskServer: String = "",
+    val rustdeskKey: String = "",
+) {
+    fun encoded(): String =
+        JSONObject()
+            .put("url", url)
+            .put("token", token)
+            .put("rustdesk", rustdesk)
+            .put("rustdesk_server", rustdeskServer)
+            .put("rustdesk_key", rustdeskKey)
+            .toString()
+
+    companion object {
+        fun fromFields(
+            address: String,
+            enteredToken: String,
+            device: String,
+            server: String,
+            publicKey: String,
+            previous: Pairing? = null,
+        ): Pairing {
+            val url = runCatching { address.trim().toHttpUrl() }.getOrNull()
+            require(
+                url != null &&
+                    url.isHttps &&
+                    url.username.isEmpty() &&
+                    url.password.isEmpty() &&
+                    url.query == null &&
+                    url.fragment == null
+            ) {
+                "请输入完整的 HTTPS 监控服务地址"
+            }
+            val old = previous?.url?.toHttpUrl()
+            val same =
+                old != null &&
+                    old.scheme == url.scheme &&
+                    old.host == url.host &&
+                    old.port == url.port
+            val token = enteredToken.trim().ifEmpty { if (same) previous?.token.orEmpty() else "" }
+            require(token.isNotBlank() && token.length <= 512 && token.all { it.code in 33..126 }) {
+                "请输入这个监控服务的访问令牌"
+            }
+            val (id, host, key) = desktopFields(device, server, publicKey)
+            return Pairing(url.toString().trimEnd('/'), token, id, host, key)
+        }
+
+        internal fun desktopFields(device: String, server: String, publicKey: String): Triple<String,String,String> {
+            val id = device.trim().replace(" ", "")
+            require(id.isEmpty() || id.matches(Regex("[0-9]{6,16}"))) { "RustDesk ID 应为 6–16 位数字" }
+            val host = server.trim()
+            val key = publicKey.trim()
+            require(host.isEmpty() == key.isEmpty()) { "自定义 RustDesk 服务器和公钥需一起填写" }
+            if (host.isNotEmpty()) {
+                require(
+                    host.matches(Regex("[A-Za-z0-9.-]+(:[0-9]{1,5})?")) &&
+                        (':' !in host || host.substringAfter(':').toInt() in 1..65535)
+                ) {
+                    "RustDesk 服务器格式无效"
+                }
+                require(
+                    runCatching { java.util.Base64.getDecoder().decode(key).size }.getOrNull() == 32
+                ) {
+                    "RustDesk 公钥格式无效"
+                }
+            }
+            return Triple(id,host,key)
+        }
+
+        fun parse(raw: String): Pairing {
+            val j = JSONObject(raw)
+            return fromFields(
+                j.getString("url"),
+                j.getString("token"),
+                j.optString("rustdesk"),
+                j.optString("rustdesk_server"),
+                j.optString("rustdesk_key"),
+            )
+        }
+    }
+}
+
+data class PcMetrics(
+    val id: String,
+    val at: Long,
+    val cpu: Double,
+    val used: Long,
+    val total: Long,
+) {
+    val memoryPercent: Int
+        get() = kotlin.math.round(100.0 * used / total).toInt()
+
+    companion object {
+        fun parse(j: JSONObject): PcMetrics? {
+            val id = j.optString("id")
+            val at = j.optLong("measured_at")
+            val cpu = j.optDouble("cpu")
+            val used = j.optLong("used_bytes", -1)
+            val total = j.optLong("total_bytes")
+            if (
+                !id.matches(Regex("[0-9]{6,16}")) ||
+                    at <= 0 ||
+                    cpu !in 0.0..100.0 ||
+                    total <= 0 ||
+                    used !in 0..total
+            )
+                return null
+            return PcMetrics(id, at, cpu, used, total)
+        }
+    }
+}
+
+data class NodeSample(
+    val seen: Long,
+    val cpu: Double,
+    val cores: Int,
+    val memory: Double,
+    val memoryGb: Double,
+    val disk: Double,
+    val diskGb: Double,
+    val rx: Double,
+    val tx: Double,
+    val uptime: Long,
+    val history: List<Float>,
+) {
+    companion object {
+        fun parse(j: JSONObject): NodeSample {
+            val h = j.getJSONArray("history")
+            return NodeSample(
+                j.getLong("seen"),
+                j.getDouble("cpu"),
+                j.getInt("cores"),
+                j.getDouble("memory"),
+                j.getDouble("memory_gb"),
+                j.getDouble("disk"),
+                j.getDouble("disk_gb"),
+                j.getDouble("rx"),
+                j.getDouble("tx"),
+                j.getLong("uptime"),
+                (0 until h.length()).map { h.getJSONArray(it).getDouble(1).toFloat() },
+            )
+        }
+    }
+}
+
+data class DesktopRoute(
+    val id: String,
+    val server: String,
+    val key: String,
+    val online: Boolean?,
+    val checked: Long,
+    val lastOnline: Long,
+) {
+    fun statusAt(now: Long): Boolean? = online.takeIf { checked > 0 && now - checked in 0..35 }
+
+    companion object {
+        fun parse(json: JSONObject): DesktopRoute? {
+            val id = json.optString("id")
+            val server = json.optString("server")
+            val key = json.optString("key")
+            if (
+                !id.matches(Regex("[0-9]{6,16}")) ||
+                    !server.matches(Regex("[A-Za-z0-9.-]+(:[0-9]{1,5})?")) ||
+                    runCatching { java.util.Base64.getDecoder().decode(key).size }.getOrNull() != 32
+            )
+                return null
+            return DesktopRoute(
+                id,
+                server,
+                key,
+                json.opt("online") as? Boolean,
+                json.optLong("checked"),
+                json.optLong("last_online"),
+            )
+        }
+    }
+}
+
+data class Fleet(
+    val now: Long,
+    val nodes: Map<String, NodeSample?>,
+    val desktop: DesktopRoute? = null,
+    val pcMetrics: PcMetrics? = null,
+    val linked: Map<String, LinkedNode> = emptyMap(),
+) {
+    fun live(node: NodeSample?) = node != null && now - node.seen in 0..35
+
+    companion object {
+        fun parse(raw: String): Fleet {
+            val j = JSONObject(raw)
+            val nodes = j.getJSONObject("nodes")
+            return Fleet(
+                j.getLong("now"),
+                (listOf("pc", "windows", "linux", "seoul") +
+                        parseLinks(j.optJSONObject("linked")).keys)
+                    .associateWith { nodes.optJSONObject(it)?.let(NodeSample::parse) },
+                j.optJSONObject("desktop")?.let(DesktopRoute::parse),
+                j.optJSONObject("pc_metrics")?.let(PcMetrics::parse),
+                parseLinks(j.optJSONObject("linked")),
+            )
+        }
+    }
+}
+
+data class Feed(
+    val id: Long,
+    val title: String,
+    val checked: String,
+    val errors: Int,
+    val disabled: Boolean,
+    val categoryId: Long = 0,
+    val unread: Int? = null,
+    val entries: Int? = null,
+    val kind: String = "rss",
+    val period: Int = 3600,
+)
+
+data class FeedCategory(val id: Long, val title: String)
+
+data class FeedReport(
+    val at: Long,
+    val target: String,
+    val updated: Int?,
+    val added: Int,
+    val failed: Int,
+    val error: Boolean,
+    val duplicate: Boolean = false,
+    val changed: Boolean = false,
+)
+
+data class FeedIndex(
+    val feeds: List<Feed>,
+    val categories: List<FeedCategory>,
+    val busy: Boolean,
+    val report: FeedReport?,
+    val layers: List<ServiceLayer> = emptyList(),
+    val pipeline: Pipeline? = null,
+    val feedUnavailable: Boolean = false,
+    val capabilities: Set<String>? = null,
+) {
+    // Hosts from before capability negotiation implement all maintenance actions.
+    fun supports(feature: String) = capabilities?.contains(feature) ?: true
+}
+
+data class FeedAction(val path: String, val label: String, val title: String = "")
+
+class PulseServiceError(message: String) : IOException(message)
+
+internal fun connectionMessage(e: Exception): String =
+    when (e) {
+        is PulseServiceError,
+        is IllegalArgumentException -> e.localizedMessage ?: "连接失败"
+        is java.net.UnknownHostException -> "无法解析服务地址，请检查网络"
+        is java.net.SocketTimeoutException -> "服务响应超时"
+        is java.net.ConnectException -> "暂时连不上监控服务"
+        is javax.net.ssl.SSLException -> "无法建立安全连接，请检查服务地址与证书"
+        is IOException -> "连接已中断，请稍后重试"
+        else -> "服务响应格式异常"
+    }
+
+object PulseService {
+    private val http =
+        OkHttpClient.Builder()
+            .callTimeout(7, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
+            .build()
+
+    private val actionHttp =
+        http
+            .newBuilder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(false)
+            .build()
+
+    private suspend fun call(profile: Pairing, path: String, post: Boolean = false): String =
+        withContext(Dispatchers.IO) {
+            require(profile.url == PhoneIdentity.HUB)
+            val signed =
+                PhoneIdentity.request(PhoneIdentity.HUB, path, if (post) byteArrayOf() else null)
+            val client = if (post) actionHttp else http
+            client.newCall(signed).execute().use {
+                if (!it.isSuccessful) {
+                    val code =
+                        runCatching { JSONObject(it.body?.string().orEmpty()).optString("code") }
+                            .getOrNull()
+                    throw PulseServiceError(
+                        when (code) {
+                            "pc_unreachable",
+                            "pc_timeout" -> "电脑未在时限内返回采样"
+                            "invalid_metrics" -> "电脑未返回可用的 CPU 或内存计数器"
+                            "monitor_unconfigured",
+                            "target_mismatch" -> "服务器采样通道尚未绑定这个设备 ID"
+                            "worker_unavailable" -> "服务器采样服务暂未响应"
+                            else ->
+                                when (it.code) {
+                                    401,
+                                    403 -> "请求未通过验证，请检查系统时间或在连接设置中重新绑定"
+                                    409 -> "已有抓取请求正在提交"
+                                    502 -> "上游服务暂时无法响应"
+                                    else -> "服务返回 HTTP ${it.code}"
+                                }
+                        }
+                    )
+                }
+                it.body?.string().orEmpty()
+            }
+        }
+
+    suspend fun requestSample(profile: Pairing, id: String): String {
+        require(id.matches(Regex("[0-9]{6,16}"))) { "尚未取得已绑定的电脑 ID" }
+        val job = JSONObject(call(profile, "/pc/refresh/$id", post = true)).getString("id")
+        require(job.matches(Regex("[a-f0-9]{32}"))) { "采样服务返回无效请求编号" }
+        return job
+    }
+
+    suspend fun sampleStatus(profile: Pairing, job: String): String =
+        JSONObject(call(profile, "/pc/requests/$job")).getString("status")
+
+    suspend fun nodes(profile: Pairing, allowPartial: Boolean = true): String = coroutineScope {
+        if (!Seoul.supports(profile)) return@coroutineScope call(profile, "/nodes")
+        val local =
+            async(Dispatchers.IO) {
+                try {
+                    JSONObject(Seoul.read(profile, "/node")).also { NodeSample.parse(it) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        val result =
+            try {
+                JSONObject(call(profile, "/nodes"))
+            } catch (e: IOException) {
+                if (!allowPartial || e is PulseServiceError || local.await() == null) throw e
+                JSONObject()
+                    .put("now", System.currentTimeMillis() / 1000)
+                    .put("nodes", JSONObject())
+                    .put("hub_missing", true)
+            }
+        local.await()?.let { seoul ->
+            val nodes = result.getJSONObject("nodes")
+            val linked = seoul.remove("linked") as? JSONObject ?: JSONObject()
+            parseLinks(linked).keys.forEach { id ->
+                val value = linked.optJSONObject(id)?.remove("sample")
+                if (value is JSONObject) nodes.put(id, value)
+            }
+            result.put("linked", linked)
+            nodes.put("seoul", seoul)
+        }
+        result.toString()
+    }
+
+    private suspend fun rssCall(profile: Pairing, path: String, post: Boolean = false): String =
+        if (Seoul.supports(profile))
+            withContext(Dispatchers.IO) { Seoul.read(profile, path, if (post) "" else null) }
+        else call(profile, path, post)
+
+    suspend fun feeds(profile: Pairing, ctx: android.content.Context? = null): FeedIndex {
+        val data = JSONObject(rssCall(profile, "/rss"))
+        val index = parseFeeds(data)
+        if (index.feedUnavailable) {
+            val saved = ctx?.let { cachedFeeds(it) }
+            return index.copy(
+                feeds = saved?.feeds.orEmpty(),
+                categories = saved?.categories.orEmpty(),
+            )
+        }
+        if (ctx != null && Part.RSS.enabled(ctx))
+            ctx.getSharedPreferences("highlights", 0)
+                .edit()
+                .putString("feed_state", data.put("busy", false).toString())
+                .apply()
+        return index
+    }
+
+    internal fun cachedFeeds(c: android.content.Context): FeedIndex? {
+        if (!Part.RSS.enabled(c)) return null
+        return runCatching {
+                parseFeeds(
+                    JSONObject(
+                        c.getSharedPreferences("highlights", 0).getString("feed_state", null)
+                            ?: return null
+                    )
+                )
+            }
+            .getOrNull()
+    }
+
+    internal fun parseFeeds(data: JSONObject): FeedIndex {
+        val rows = data.getJSONArray("feeds")
+        val categories = data.optJSONArray("categories")
+        val groups =
+            List(categories?.length() ?: 0) { i ->
+                    val c = categories!!.getJSONObject(i)
+                    val title = c.getString("title")
+                    FeedCategory(
+                        c.getLong("id"),
+                        if (title == "Uncategorized" || title.isBlank()) "未分类" else title,
+                    )
+                }
+                .distinctBy { it.id }
+        val ids = groups.map { it.id }.toSet()
+        val feeds =
+            List(rows.length()) { i ->
+                    val f = rows.getJSONObject(i)
+                    Feed(
+                        f.getLong("id"),
+                        f.getString("title"),
+                        f.optString("checked"),
+                        f.optInt("errors"),
+                        f.optBoolean("disabled"),
+                        f.optLong("categoryId").takeIf { it in ids } ?: 0L,
+                        f.optInt("unread", -1).takeIf { it >= 0 },
+                        f.optInt("entries", -1).takeIf { it >= 0 },
+                        f.optString("kind", "rss"),
+                        f.optInt("period", 3600),
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<Feed> { it.errors > 0 }
+                        .thenByDescending { it.unread ?: 0 }
+                        .thenBy { it.title }
+                )
+        val result =
+            data.optJSONObject("result")?.let {
+                FeedReport(
+                    it.optLong("at"),
+                    it.optString("target"),
+                    it.optInt("checked", it.optInt("updated", -1)).takeIf { n -> n >= 0 },
+                    it.optInt("added"),
+                    it.optInt("failed"),
+                    it.optBoolean("error"),
+                    it.optBoolean("duplicate"),
+                    it.optBoolean("changed"),
+                )
+            }
+        return FeedIndex(
+            feeds,
+            if (feeds.any { it.categoryId == 0L } && 0L !in ids) groups + FeedCategory(0, "未分类")
+            else groups,
+            data.optBoolean("busy"),
+            result,
+            parseLayers(data),
+            parsePipeline(data),
+            data.optBoolean("feedUnavailable"),
+            data.optJSONArray("capabilities")?.let { a ->
+                (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.toSet()
+            },
+        )
+    }
+
+    suspend fun refresh(profile: Pairing, target: String?, title: String = "") {
+        if (
+            target != null &&
+                target.matches(
+                    Regex(
+                        "(pause|resume|rename)/[1-9][0-9]{0,12}|move/[1-9][0-9]{0,12}/[1-9][0-9]{0,12}|add/(youtube/UC[A-Za-z0-9_-]{22}|bili/[1-9][0-9]{0,18})/[1-9][0-9]{0,12}"
+                    )
+                )
+        ) {
+            if (title.isNotBlank() && (target.startsWith("rename/") || target.startsWith("add/"))) {
+                Station.callWithNoReply(profile, "/rss/$target", JSONObject().put("title", title))
+            } else rssCall(profile, "/rss/$target", post = true)
+            return
+        }
+        val suffix = target?.takeUnless { it == "all" }
+        require(suffix == null || Regex("errors|(?:category/)?[1-9][0-9]{0,12}").matches(suffix))
+        rssCall(profile, "/rss/refresh" + (suffix?.let { "/$it" } ?: ""), post = true)
+    }
+}

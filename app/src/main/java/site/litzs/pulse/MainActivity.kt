@@ -1,0 +1,576 @@
+package site.litzs.pulse
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.BackEventCompat
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.*
+import site.litzs.pulse.ui.theme.ChajianTheme
+import site.litzs.pulse.widget.CardEditor
+import site.litzs.pulse.widget.Face
+import site.litzs.pulse.widget.WidgetLibrary
+
+private data class Launch(
+    val target: Destination,
+    val widgetId: Int,
+    val serial: Long,
+    val book: android.net.Uri? = null,
+)
+
+class MainActivity : ComponentActivity() {
+    companion object {
+        const val ACTION_TOOLS = "site.litzs.pulse.OPEN_COMPUTER_TOOLS"
+    }
+
+    private var launchTarget by mutableStateOf<Launch?>(null)
+
+    internal var pageKey: ((Boolean) -> Unit)? = null
+
+    private var consumedVolume = -1
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        val page = pageKey
+        if (
+            page != null &&
+                (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
+                    keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP)
+        ) {
+            consumedVolume = keyCode
+            if (event.repeatCount == 0) page(keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (keyCode == consumedVolume) {
+            consumedVolume = -1
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle =
+                SystemBarStyle.light(
+                    android.graphics.Color.TRANSPARENT,
+                    android.graphics.Color.TRANSPARENT,
+                )
+        )
+        site.litzs.pulse.widget.RefreshPlan.entries.forEach { it.schedule(this) }
+        if (savedInstanceState == null) accept(intent)
+        setContent { ChajianTheme { PhoneGate { RemoteControlApp(launchTarget = launchTarget) } } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        accept(intent)
+    }
+
+    private fun accept(intent: Intent) {
+        val source = runCatching {
+            when (intent.action) {
+                Intent.ACTION_VIEW -> intent.data
+                Intent.ACTION_SEND -> if (intent.type == "application/epub+zip")
+                    (androidx.core.content.IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                        ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri)
+                    else null
+                else -> null
+            }?.takeIf {
+                it.scheme == "content" && !it.authority.isNullOrBlank() &&
+                    it.authority?.substringAfterLast('@')?.startsWith(packageName) == false
+            }
+        }.getOrNull()
+        val target =
+            if (source != null) Destination.BOOKS else Destination.fromAction(intent.action)
+        if (target != Destination.HOME)
+            launchTarget =
+                Launch(
+                    target,
+                    intent.getIntExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, 0),
+                    android.os.SystemClock.elapsedRealtimeNanos(),
+                    source,
+                )
+    }
+}
+
+@Composable
+private fun RemoteControlApp(
+    appViewModel: AppViewModel = viewModel(),
+    pulse: PulseViewModel = viewModel(),
+    launchTarget: Launch?,
+) {
+    val context = LocalContext.current
+    val revision by Part.revision.collectAsStateWithLifecycle()
+    val activeParts = remember(revision) { Part.active(context) }
+    val roots = remember(activeParts,revision){ ModuleLayout.visible(context,activeParts) }
+    var node by rememberSaveable { mutableStateOf("") }
+    var selectedProvider by rememberSaveable { mutableStateOf<String?>(null) }
+    var path by rememberSaveable {
+        mutableStateOf<List<String>>(arrayListOf(Destination.HOME.name))
+    }
+    val tab = Destination.valueOf(path.last())
+    var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var bookWidget by rememberSaveable { mutableIntStateOf(0) }
+    var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
+    val open: (Destination) -> Unit = { dest ->
+        if (dest == Destination.READING) {
+            bookWidget = 0
+            bookEntry++
+        }
+        val index = path.indexOf(dest.name)
+        path =
+            when {
+                dest == Destination.HOME -> arrayListOf(dest.name)
+                dest in roots -> arrayListOf(Destination.HOME.name, dest.name)
+                else -> ArrayList(if (index >= 0) path.take(index + 1) else path + dest.name)
+            }
+    }
+    val savedScreens = rememberSaveableStateHolder()
+    var trafficWidget by rememberSaveable { mutableIntStateOf(0) }
+    var cardId by rememberSaveable { mutableIntStateOf(0) }
+    var duplicate by rememberSaveable { mutableStateOf(false) }
+    var template by rememberSaveable { mutableStateOf(Face.ORBIT.name) }
+    var editorKey by rememberSaveable { mutableLongStateOf(0L) }
+    val editCard: (Int, Boolean, Face) -> Unit = { id, copy, face ->
+        savedScreens.removeState("CARD-$editorKey")
+        editorKey++
+        cardId = id
+        duplicate = copy
+        template = face.name
+        open(Destination.CARD)
+    }
+    val progress = remember { Animatable(0f) }
+    var direction by remember { mutableFloatStateOf(1f) }
+    val scope = rememberCoroutineScope()
+    val slide=remember { TabMotion(scope) }
+    val rootTab=if(tab in listOf(Destination.VIDEOS,Destination.HEALTH) && Destination.RSS in roots && path.size==2)Destination.RSS else tab
+    val rootActive=rootTab in roots
+    val slideTarget=slide.preview
+    LaunchedEffect(tab,roots){slide.reset()}
+    var finishing by remember { mutableStateOf(false) }
+    suspend fun finishBack(expected: List<String>) {
+        if (finishing || expected.size <= 1 || path != expected) return
+        finishing = true
+        try {
+            val start = progress.value
+            if (start == 0f) direction = 1f
+            progress.animateTo(
+                1f,
+                tween(if (start == 0f) 220 else ((1f - start) * 170).toInt().coerceAtLeast(45)),
+            )
+            if (path == expected) path = ArrayList(expected.dropLast(1))
+        } finally {
+            finishing = false
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                progress.snapTo(0f)
+            }
+        }
+    }
+    val back: () -> Unit = {
+        val expected = path
+        scope.launch { finishBack(expected) }
+        Unit
+    }
+    LaunchedEffect(launchTarget) {
+        launchTarget?.let {
+            incomingBook = it.book?.takeIf { Part.READER in activeParts }
+            if (it.target == Destination.READING) {
+                bookWidget = it.widgetId
+                bookEntry = it.serial
+            }
+            trafficWidget = if (it.target == Destination.WIDGETS) it.widgetId else 0
+            if (it.target == Destination.CARD) {
+                cardId = it.widgetId
+                template = Face.ORBIT.name
+                duplicate = false
+                editorKey = it.serial
+                path =
+                    arrayListOf(
+                        Destination.HOME.name,
+                        Destination.WIDGETS.name,
+                        Destination.CARD.name,
+                    )
+            } else path = arrayListOf(Destination.HOME.name, it.target.name)
+        }
+    }
+    incomingBook?.let { uri ->
+        if (Part.READER in activeParts && tab == Destination.BOOKS)
+            key(uri) {
+                ReceiveBook(uri, { incomingBook = null }) {
+                    incomingBook = null
+                    open(Destination.READING)
+                }
+            }
+    }
+    PredictiveBackHandler(enabled = path.size > 1 && slideTarget==null) { events ->
+        val initial = path
+        try {
+            events.collect { e ->
+                if (!finishing) {
+                    direction = if (e.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                    progress.snapTo(e.progress.coerceIn(0f, 1f))
+                }
+            }
+            finishBack(initial)
+        } catch (e: CancellationException) {
+            scope.launch { if (!finishing) progress.animateTo(0f, tween(155)) }
+            throw e
+        }
+    }
+    var tool by rememberSaveable { mutableIntStateOf(0) }
+    val ui by appViewModel.ui.collectAsStateWithLifecycle()
+    val settings by appViewModel.settings.collectAsStateWithLifecycle()
+    val status by pulse.ui.collectAsStateWithLifecycle()
+    val owner = LocalLifecycleOwner.current
+    val profile = settings.pairing
+    if (!settings.loaded) {
+        StartingPanel()
+        return
+    }
+    val rssRevision by site.litzs.pulse.widget.RefreshPlan.changed.collectAsStateWithLifecycle()
+    LaunchedEffect(owner, tab, profile, activeParts,rssRevision) {
+        val rssMinutes=site.litzs.pulse.widget.RefreshPlan.RSS.minutes(context)
+        if (profile != null && activeParts.accessible(tab))
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    if (tab in listOf(Destination.HOME, Destination.LIBRARY)) {
+                        val now = System.currentTimeMillis() / 1000
+                        if (
+                            Part.RSS in activeParts &&
+                                rssMinutes>0 && now - Highlights.get(context, Part.RSS).at >= rssMinutes*60L
+                        )
+                            launch { pulse.loadFeeds(profile) }
+                        if (
+                            Part.MUSIC in activeParts &&
+                                now - Highlights.get(context, Part.MUSIC).at > 300
+                        )
+                            launch {
+                                try {
+                                    Highlights.music(
+                                        context,
+                                        Station.call(profile, "/music/status"),
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {}
+                            }
+                    }
+                    if (
+                        Part.DEVICES in activeParts &&
+                            tab in
+                                listOf(
+                                    Destination.HOME,
+                                    Destination.DEVICES,
+                                    Destination.MANAGE,
+                                    Destination.DETAIL,
+                                    Destination.TOOLS,
+                                    Destination.CONNECTION,
+                                )
+                    ) {
+                        do {
+                            pulse.loadNodes(profile)
+                            if (tab == Destination.CONNECTION) break
+                            delay(if (tab == Destination.HOME) 20000L else 10000L)
+                        } while (true)
+                    } else if (tab.part == Part.RSS) {
+                        pulse.useSavedFeeds()
+                        while (rssMinutes>0) {
+                            val then=Highlights.get(context,Part.RSS).at
+                            val age=System.currentTimeMillis()/1000-then
+                            if(age>=rssMinutes*60L || age<0) {
+                                pulse.loadFeeds(profile)
+                                delay(rssMinutes*60_000L)
+                            }else delay((rssMinutes*60L-age)*1000L)
+                            pulse.useSavedFeeds()
+                        }
+                    }
+                } finally {
+                    pulse.markCached()
+                }
+            }
+    }
+    UpdateNotice(open)
+    CompositionLocalProvider(LocalParts provides activeParts, LocalDock provides roots) {
+        val previewing by remember { derivedStateOf { progress.value > 0f } }
+        Column(Modifier.fillMaxSize().background(Paper)){
+        Box(Modifier.weight(1f).fillMaxWidth().background(Paper)
+            .then(if(rootActive&&!previewing&&!finishing)Modifier.tabMotion(rootTab,roots,slide,open) else Modifier)) {
+            val visible = if (rootActive&&slideTarget!=null&&slideTarget!=tab) listOf(slideTarget.name,tab.name)
+                else if (previewing && path.size>1) path.takeLast(2) else path.takeLast(1)
+            visible.forEach { route ->
+                key(route) {
+                    val tab = Destination.valueOf(route)
+                    val behind = route != path.last()
+                    val layer =
+                        Modifier.fillMaxSize().graphicsLayer {
+                            if(slideTarget!=null && rootActive) {
+                                val f=slide.distance
+                                translationX=size.width * slide.side * (if(behind)f-1f else f)
+                                alpha=if(behind).78f+.22f*f else 1f-.22f*f
+                                clip=true
+                                shape=androidx.compose.ui.graphics.RectangleShape
+                                shadowElevation=0f
+                                scaleX=1f
+                                scaleY=1f
+                            } else {
+                                val t=progress.value
+                                val ease=1f-(1f-t)*(1f-t)
+                                val zoom=if(behind) .955f+.045f*ease else 1f-.065f*ease
+                                scaleX=zoom
+                                scaleY=zoom
+                                translationX=direction*size.width*(if(behind)-.16f*(1f-ease) else .38f*t+.68f*t*t*t)
+                                alpha=if(behind).72f+.28f*ease else 1f
+                                shape=RoundedCornerShape((if(behind)18f*(1f-ease) else 28f*ease).dp)
+                                clip=t>0f
+                                shadowElevation=if(!behind) 9.dp.toPx()*ease else 0f
+                            }
+                        }
+                    Column(
+                        layer
+                            .background(Paper)
+                            .then(
+                                if (tab == Destination.READING) Modifier
+                                else if(rootActive)Modifier.windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top+WindowInsetsSides.Horizontal))
+                                else Modifier.systemBarsPadding()
+                            )
+                            .imePadding()
+                    ) {
+                        if (tab !in roots && !(rootActive && rootTab==Destination.RSS && !behind) && tab != Destination.READING) {
+                            Row(
+                                Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(
+                                    onClick = back,
+                                    colors = ButtonDefaults.textButtonColors(contentColor = Print),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "返回",
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        path
+                                            .getOrNull(path.indexOf(route) - 1)
+                                            ?.let { Destination.valueOf(it).title }
+                                            .orEmpty()
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (tab != Destination.CONNECTION)
+                                    IconButton(onClick = { open(Destination.SETTINGS) }) {
+                                        Icon(Icons.Default.Settings, "设置", tint = Print)
+                                    }
+                            }
+                        }
+                        Surface(Modifier.weight(1f).fillMaxWidth(), color = Ink) {
+                            savedScreens.SaveableStateProvider(
+                                if (tab == Destination.CARD) "CARD-$editorKey" else tab.name
+                            ) {
+                                if (!activeParts.accessible(tab)) Sleeping(tab, open)
+                                else
+                                    when (tab) {
+                                        Destination.ABOUT -> About(open)
+                                        Destination.BLOG -> BlogDesk(!behind)
+                                        Destination.HOME -> Workspace(settings, status, open)
+                                        Destination.LIBRARY ->
+                                            Workspace(settings, status, open, true)
+                                        Destination.TRAFFIC -> TrafficDesk(active = !behind)
+                                        Destination.MUSIC -> MusicDesk(settings, active = !behind)
+                                        Destination.BOOKS -> Bookshelf { open(Destination.READING) }
+                                        Destination.READING ->
+                                            key(bookEntry) { ReadingRoom(back, bookWidget) }
+                                        Destination.SETTINGS -> PreferencesDesk(open)
+                                        Destination.DETAIL -> DeviceDetail(settings, node, open)
+                                        Destination.MANAGE ->
+                                            ManageDevices(settings, {open(Destination.CONNECTION)}) {
+                                                scope.launch {
+                                                    profile?.let { pulse.loadNodes(it) }
+                                                }
+                                            }
+                                        Destination.AI ->
+                                            SubscriptionDesk(
+                                                settings,
+                                                { id ->
+                                                    selectedProvider = id
+                                                    open(Destination.PROVIDERS)
+                                                },
+                                                active = !behind,
+                                            )
+                                        Destination.PROVIDERS ->
+                                            ProviderManager(
+                                                settings,
+                                                initialProvider = selectedProvider,
+                                                close = back,
+                                            )
+                                        Destination.DEVICES ->
+                                            Monitors(settings, status, open) { id ->
+                                                node = id
+                                                open(Destination.DETAIL)
+                                            }
+                                        Destination.WIDGETS ->
+                                            WidgetLibrary(
+                                                settings,
+                                                { open(Destination.AI) },
+                                                editCard,
+                                                trafficWidget,
+                                            ) {
+                                                trafficWidget = 0
+                                            }
+                                        Destination.CARD ->
+                                            CardEditor(
+                                                settings,
+                                                cardId,
+                                                duplicate,
+                                                Face.valueOf(template),
+                                                back,
+                                            )
+                                        Destination.RSS,
+                                        Destination.HEALTH,
+                                        Destination.VIDEOS ->
+                                            FeedsScreen(
+                                                profile,
+                                                status,
+                                                listOf(
+                                                        Destination.RSS,
+                                                        Destination.HEALTH,
+                                                        Destination.VIDEOS,
+                                                    )
+                                                    .indexOf(tab),
+                                                { index ->
+                                                    path =
+                                                        ArrayList(
+                                                            path.dropLast(1) +
+                                                                listOf(
+                                                                        Destination.RSS,
+                                                                        Destination.HEALTH,
+                                                                        Destination.VIDEOS,
+                                                                    )[index]
+                                                                    .name
+                                                        )
+                                                },
+                                                { open(Destination.CONNECTION) },
+                                                { profile?.let(pulse::reloadFeeds) },
+                                            ) { feed ->
+                                                profile?.let { pulse.refreshFeeds(it, feed) }
+                                            }
+                                        Destination.CONNECTION ->
+                                            SettingsScreen(
+                                                ui,
+                                                settings,
+                                                appViewModel::saveConnection,
+                                                appViewModel::saveDefaultCommand,
+                                                appViewModel::testConnection,
+                                                status,
+                                                appViewModel::setLegacyEnabled,
+                                            )
+                                        Destination.TOOLS ->
+                                            Column {
+                                                if (settings.legacyEnabled)
+                                                    Row(
+                                                        Modifier.fillMaxWidth()
+                                                            .padding(horizontal = 12.dp),
+                                                        horizontalArrangement =
+                                                            Arrangement.SpaceEvenly,
+                                                    ) {
+                                                        listOf("本机", "截图", "文件", "剪贴板")
+                                                            .forEachIndexed { index, text ->
+                                                                FilterChip(
+                                                                    selected = tool == index,
+                                                                    onClick = { tool = index },
+                                                                    label = { Text(text) },
+                                                                )
+                                                            }
+                                                    }
+                                                when (if (settings.legacyEnabled) tool else 0) {
+                                                    0 ->
+                                                        DashboardScreen(
+                                                            ui,
+                                                            settings,
+                                                            appViewModel::refreshStatus,
+                                                            appViewModel::reconnect,
+                                                            { open(Destination.AI) },
+                                                            appViewModel::addReminder,
+                                                            appViewModel::removeReminder,
+                                                            appViewModel::syncWidgetSnapshot,
+                                                            cloudPanel =
+                                                                if (settings.legacyEnabled) null
+                                                                else {
+                                                                    {
+                                                                        DesktopTools(
+                                                                            settings,
+                                                                            status,
+                                                                        ) {
+                                                                            open(Destination.CONNECTION)
+                                                                        }
+                                                                    }
+                                                                },
+                                                        )
+                                                    1 ->
+                                                        ScreenshotScreen(
+                                                            ui,
+                                                            appViewModel::takeScreenshot,
+                                                        )
+                                                    2 -> FilesScreen(ui, appViewModel::uploadFile)
+                                                    3 ->
+                                                        ClipboardScreen(
+                                                            ui,
+                                                            appViewModel::fetchClipboard,
+                                                            appViewModel::sendClipboard,
+                                                        )
+                                                }
+                                            }
+                                    }
+                            }
+                        }
+                        if (!rootActive && tab in roots) Dock(tab, open)
+                    }
+                }
+            }
+        }
+        if(rootActive) Box(Modifier.navigationBarsPadding().background(Panel)){
+            Dock(rootTab){ dest ->
+                if(slideTarget==null && !finishing) {
+                    slide.drag(dest, if(roots.indexOf(dest)>roots.indexOf(rootTab))-1 else 1,0f)
+                    slide.finish(true,open)
+                }
+            }
+        }
+        }
+    }
+}

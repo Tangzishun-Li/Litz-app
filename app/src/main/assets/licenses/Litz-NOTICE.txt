@@ -1,0 +1,19 @@
+Litz for Android
+Copyright © 2026 Tangzishun-Li and contributors
+SPDX-License-Identifier: GPL-3.0-only
+https://github.com/Tangzishun-Li/Litz-app
+
+Litz 是自由软件，按 GNU 通用公共许可证第 3 版发布，不附带任何担保。完整条款见同目录的 Legado-GPL-3.0.txt。与发行版对应的源码、构建脚本和修改说明可从项目的 Releases 页按版本下载。
+
+Litz is free software distributed under version 3 of the GNU General Public License, without any warranty. See Legado-GPL-3.0.txt for the complete terms. Corresponding source and build instructions are in the repository and in the source archive for each release.
+
+Includes reader components from Legado with MD3 (comic), copyright their respective authors, licensed under GPLv3. Source revision c42f954830ab2c36ca411dc75d88ccf590ab8ce1.
+https://github.com/HapeLee/legado-with-MD3
+Adapted for Litz on 2026-12-13. The paragraph decoration model is extracted from its original file. The layout, character style, page models and gesture code are connected to a separate native rendering and storage implementation.
+
+EPUB package parsing uses Readium Kotlin Toolkit 3.3.0 (BSD-3-Clause). Publication display, CFI locations and annotations use components of foliate-js (MIT), adapted for the offline publication index and prefetching. See the separate notices for these components, fflate, OpenCC, jsoup, RE2/J, CommonMark and LXGW WenKai. Each retains its own license.
+
+This distribution also uses AndroidX and Jetpack Compose (The Android Open Source Project), Kotlin and kotlinx (JetBrains and contributors), OkHttp and Okio (Square and contributors) and Coil (Coil Contributors). The Apache License 2.0 is reproduced in OpenCC-Apache.txt. Additional component license files are included under META-INF.
+
+完整来源、版本与修改记录
+https://github.com/Tangzishun-Li/Litz-app/blob/main/docs/open-source.md

@@ -1,0 +1,39 @@
+services:
+  receiver:
+    image: python@sha256:bc21b0346f531d55bcf3759f1f03df668fa0f0ba6bb1f5fa50f395f9dd680ea7
+    command: ["python", "-I", "-u", "/opt/receiver.py"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 80m
+    pids_limit: 24
+    depends_on: [music-dl]
+    environment:
+      PULSE_ALLOW_MANUAL_INDEX: "1"
+      LITZ_SERVER: "${LITZ_SERVER:?Fill in .env}"
+    volumes:
+      - ./receiver.py:/opt/receiver.py:ro
+      - ./inventory.py:/opt/inventory.py:ro
+      - ./existing:/collection:ro
+      - ./config:/config:ro
+      - ./library:/library
+      - identity:/state
+  music-dl:
+    image: guohuiyuan/go-music-dl@sha256:bdd0a037dc47d99c19edaf3a6061c4b43bae13f4f8082ecb65c06e7121047a98
+    restart: unless-stopped
+    entrypoint: ["./music-dl"]
+    command: ["web", "--port", "8080", "--no-browser"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 96
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+      - /home/appuser/data:size=24m,uid=1000,gid=1000
+    logging:
+      driver: none
+volumes:
+  identity:

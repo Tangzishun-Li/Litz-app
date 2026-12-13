@@ -1,0 +1,69 @@
+name: litz
+x-app: &app
+  build: .
+  init: true
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:size=32m,mode=1777
+  pids_limit: 48
+  mem_limit: 320m
+services:
+  litz:
+    <<: *app
+    ports: ["127.0.0.1:17841:17841"]
+    environment:
+      LITZ_BLOCK_NETWORKS: "${LITZ_BLOCK_NETWORKS:-}"
+    volumes:
+      - state:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:17841/healthz', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+  https:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      LITZ_DOMAIN: "${LITZ_DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certs:/data
+      - caddy_config:/config
+    depends_on: [litz]
+  node:
+    <<: *app
+    profiles: [node]
+    volumes:
+      - node_state:/node
+    environment:
+      LITZ_NODE: /node
+    entrypoint: ["python", "monitor_node.py"]
+    command: []
+  music-dl:
+    image: guohuiyuan/go-music-dl@sha256:bdd0a037dc47d99c19edaf3a6061c4b43bae13f4f8082ecb65c06e7121047a98
+    profiles: [music]
+    restart: unless-stopped
+    entrypoint: ["./music-dl"]
+    command: ["web", "--port", "8080", "--no-browser"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 96
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+      - /home/appuser/data:size=24m,uid=1000,gid=1000
+    logging:
+      driver: none
+volumes:
+  state:
+  node_state:
+  certs:
+  caddy_config:

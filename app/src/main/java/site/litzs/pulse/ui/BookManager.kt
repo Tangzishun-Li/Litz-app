@@ -1,0 +1,418 @@
+package site.litzs.pulse.ui
+
+import android.net.Uri
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import java.time.*
+import java.time.format.DateTimeFormatter
+import kotlin.math.*
+import kotlinx.coroutines.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.*
+
+@Composable
+internal fun ScanList(
+    data: List<Pair<String, Uri>>,
+    close: () -> Unit,
+    add: (List<Pair<String, Uri>>) -> Unit,
+) {
+    var skipped by remember { mutableStateOf(setOf<Uri>()) }
+    LibrarySheet("选择图书", close, "找到 " + data.size + " 本") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = {
+                    skipped = if (skipped.isEmpty()) data.map { it.second }.toSet() else emptySet()
+                }
+            ) {
+                Text(if (skipped.isEmpty()) "全不选" else "全选")
+            }
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = { add(data.filterNot { it.second in skipped }) },
+                enabled = skipped.size < data.size,
+            ) {
+                Text("导入 " + (data.size - skipped.size) + " 本")
+            }
+        }
+        LazyColumn(Modifier.weight(1f)) {
+            items(data, key = { it.second.toString() }) { (name, uri) ->
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        skipped = if (uri in skipped) skipped - uri else skipped + uri
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = uri !in skipped,
+                        onCheckedChange = { skipped = if (it) skipped - uri else skipped + uri },
+                    )
+                    Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GroupChooser(
+    groups: List<String>,
+    current: String,
+    close: () -> Unit,
+    confirm: (String) -> Unit,
+) {
+    var text by rememberSaveable { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("移入分组") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    text,
+                    { text = it.take(40) },
+                    Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(15.dp),
+                    label = { Text("新分组名，留空移出分组") },
+                )
+                groups.forEach { g -> TextButton(onClick = { text = g }) { Text(g) } }
+            }
+        },
+        confirmButton = { TextButton(onClick = { confirm(text.trim()) }) { Text("确定") } },
+        dismissButton = { TextButton(onClick = close) { Text("取消") } },
+    )
+}
+
+@Composable
+internal fun ManageBook(
+    v: Volume,
+    close: () -> Unit,
+    onRead: () -> Unit,
+    group: () -> Unit,
+    report: () -> Unit,
+    cover: () -> Unit,
+    delete: () -> Unit,
+    export: () -> Unit,
+    edit: (String, String) -> Unit,
+) {
+    val c = LocalContext.current
+    var editing by remember { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf(v.title) }
+    var author by rememberSaveable { mutableStateOf(v.author) }
+    var division by remember { mutableStateOf(false) }
+    var clean by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val bytes by
+        produceState(0L, v.id) {
+            value =
+                withContext(Dispatchers.IO) {
+                    ReaderStore.folder(c, v.id).walk().filter { it.isFile }.sumOf { it.length() }
+                }
+        }
+    LibrarySheet("书籍详情", close) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(bottom = 25.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(15.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoverBook(v, Modifier.size(94.dp, 132.dp).clickable(onClick = cover))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Strong(v.title, 19, lines = 3)
+                    Small(v.author.ifBlank { "未填写作者" })
+                    Small(v.kind + "  ·  " + v.pages.size + if (v.fixed) " 页" else " 节")
+                    Small(
+                        if (bytes > 1048576) "%.1f MB".format(bytes / 1048576f)
+                        else (bytes / 1024).toString() + " KB",
+                        Tide,
+                    )
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onRead, modifier = Modifier.weight(1f)) { Text("阅读") }
+                TextButton(onClick = cover) { Text("换封面") }
+                TextButton(onClick = { editing = !editing }) { Text("改书名") }
+            }
+            if (editing) {
+                OutlinedTextField(
+                    name,
+                    { name = it.take(150) },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("书名") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    author,
+                    { author = it.take(120) },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("作者") },
+                    singleLine = true,
+                )
+                Button(
+                    onClick = { edit(name.trim(), author.trim()) },
+                    enabled = name.isNotBlank(),
+                ) {
+                    Text("保存修改")
+                }
+            }
+            HorizontalDivider(color = Line)
+            BookSwitch("加入收藏", v.favorite) { Notebook.update(c, v, fav = it) }
+            BookSwitch("标为读完", v.finished) { Notebook.update(c, v, done = it) }
+            if (v.online) SerialActions(v)
+            if (v.kind == "TXT")
+                Shortcut(Mark.SORT, "编码与分章", "修正乱码、选择标题规则和预览新目录") { division = true }
+            Shortcut(Mark.LIBRARY, "管理分组", v.shelf.ifBlank { "未分组" }, Iris, SoftSea, click = group)
+            Shortcut(
+                Mark.CHART,
+                "阅读记录",
+                Notebook.duration(v.seconds) + "  ·  " + Notebook.all(c, v).size + " 条标记",
+                Plum,
+                SoftPlum,
+                click = report,
+            )
+            if (!v.online)
+                Shortcut(
+                    Mark.SEND,
+                    "导出书籍",
+                    if (v.kind == "TXT" && !ReaderStore.file(c, v.id).exists()) "旧版 TXT 将按章节还原"
+                    else "保存原件到指定位置",
+                    click = export,
+                )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { clean = true }) { Text("重置进度") }
+                TextButton(onClick = delete) { Text("移除本书", color = Copper) }
+            }
+        }
+    }
+    if (division) TextOptions(v) { division = false }
+    if (clean)
+        AlertDialog(
+            onDismissRequest = { clean = false },
+            title = { Text("回到书的开头？") },
+            text = { Text("阅读时长、书签和笔记会保留。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clean = false
+                        val p = ReaderStore.prefs(c)
+                        p.edit()
+                            .remove(v.id + "opened")
+                            .putInt(v.id + "percent", -1)
+                            .remove(v.id + "offset")
+                            .remove(v.id + "location")
+                            .remove(v.id + "page")
+                            .remove(v.id + "finished")
+                            .apply()
+                        scope.launch { ReaderStore.updated(c) }
+                    }
+                ) {
+                    Text("重置")
+                }
+            },
+            dismissButton = { TextButton(onClick = { clean = false }) { Text("取消") } },
+        )
+}
+
+@Composable
+internal fun ReadingHistory(all: List<Volume>, close: () -> Unit, read: (Volume) -> Unit) {
+    val c = LocalContext.current
+    val list = all.filter { it.opened > 0 }.sortedByDescending { it.opened }
+    var tab by remember { mutableIntStateOf(0) }
+    var search by rememberSaveable { mutableStateOf("") }
+    val notes by
+        produceState<List<Pair<Volume, Jot>>>(emptyList(), all, tab) {
+            if (tab == 1)
+                value =
+                    withContext(Dispatchers.IO) {
+                        all.flatMap { v -> Notebook.all(c, v).map { v to it } }
+                            .sortedByDescending { it.second.created }
+                    }
+        }
+    val matching =
+        remember(notes, search) {
+            notes.filter { (v, n) ->
+                listOf(v.title, v.author, n.text, n.note, n.point.title).any {
+                    it.contains(search.trim(), true)
+                }
+            }
+        }
+    LibrarySheet("阅读足迹", close) {
+        ChoiceRow(listOf("最近", "笔记散页", "阅读排行", "日历"), tab) { tab = it }
+        if (tab == 1)
+            OutlinedTextField(
+                search,
+                { search = it.take(120) },
+                Modifier.fillMaxWidth(),
+                placeholder = { Text("搜所有摘录、笔记和书签") },
+                singleLine = true,
+                shape = RoundedCornerShape(17.dp),
+            )
+        LazyColumn(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(vertical = 10.dp),
+        ) {
+            if (tab == 0) item { WeekChart() }
+            if (tab == 3) item { Column { ReadingCalendar(all, read) } }
+            else if (tab != 1) {
+                if (list.isEmpty()) item { Small("第一次阅读后，这里会记录你读过的书。") }
+                items(if (tab == 0) list else list.sortedByDescending { it.seconds }) { v ->
+                    val date =
+                        Instant.ofEpochSecond(v.opened)
+                            .atZone(ZoneId.systemDefault())
+                            .format(DateTimeFormatter.ofPattern("MM-dd  HH:mm"))
+                    Shortcut(
+                        Mark.READ,
+                        v.title,
+                        "$date  ·  " + Notebook.duration(v.seconds),
+                        Tide,
+                        SoftSea,
+                        v.progress.toString() + "%",
+                    ) {
+                        read(v)
+                    }
+                }
+            } else {
+                if (notes.isEmpty()) item { Small("各本书的书签与笔记会按时间排列。") }
+                if (notes.isNotEmpty() && matching.isEmpty()) item { Small("没有匹配的标记。") }
+                items(matching) { (v, n) ->
+                    PanelBox(
+                        color = Paper,
+                        click = {
+                            ReaderStore.rememberAt(
+                                c,
+                                v,
+                                n.point.section,
+                                n.point.offset,
+                                location = n.point.cfi,
+                                percent = n.point.percent,
+                            )
+                            read(v)
+                        },
+                    ) {
+                        Small(v.title + " · " + n.point.title, Tide)
+                        Spacer(Modifier.height(6.dp))
+                        if (n.text.isNotBlank()) Strong(n.text, 16, lines = 6)
+                        if (n.note.isNotBlank()) Small(n.note, lines = 5)
+                        if (n.text.isEmpty() && n.note.isEmpty())
+                            Small("书签 · " + n.point.percent + "%")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LibrarySearch(
+    books: List<Volume>,
+    initial: String,
+    close: () -> Unit,
+    read: (Volume, Int, String) -> Unit,
+) {
+    val c = LocalContext.current
+    var term by rememberSaveable { mutableStateOf(initial) }
+    var query by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("") }
+    val hits = remember { mutableStateListOf<Triple<Volume, Int, String>>() }
+    val valid =
+        books.filter {
+            !it.comic &&
+                it.kind !in BookFiles.reflow &&
+                (it.kind != "PDF" || android.os.Build.VERSION.SDK_INT >= 35)
+        }
+    LaunchedEffect(query) {
+        if (query.isEmpty()) return@LaunchedEffect
+        hits.clear()
+        var skipped = 0
+        outer@ for (v in valid) {
+            status = "正在搜索《" + v.title + "》"
+            for (i in v.pages.indices) {
+                ensureActive()
+                if (v.pages[i].picture && v.kind != "PDF") continue
+                val text =
+                    try {
+                        ReaderStore.content(c, v, i)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        skipped++
+                        continue
+                    }
+                val n = text.indexOf(query, ignoreCase = true)
+                if (n >= 0) {
+                    hits.add(
+                        Triple(
+                            v,
+                            i,
+                            text.substring(
+                                (n - 28).coerceAtLeast(0),
+                                minOf(text.length, n + query.length + 45),
+                            ),
+                        )
+                    )
+                    if (hits.size >= 300) break@outer
+                }
+            }
+        }
+        status =
+            "命中 " +
+                hits.size +
+                " 节" +
+                (if (hits.size >= 300) "，仅显示前 300 节" else "") +
+                if (skipped > 0) "，跳过未缓存或不可读 " + skipped + " 节" else ""
+    }
+    LibrarySheet("跨书搜索", close, "查找本地文字、EPUB、已缓存连载和支持的 PDF") {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            OutlinedTextField(
+                term,
+                { term = it.take(100) },
+                Modifier.weight(1f),
+                singleLine = true,
+                placeholder = { Text("输入原文片段") },
+                keyboardActions = KeyboardActions(onSearch = { query = term.trim() }),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            )
+            Button(onClick = { query = term.trim() }, enabled = term.isNotBlank()) { Text("查找") }
+        }
+        Small(
+            status.ifBlank { "可检索 " + valid.size + " 本。Kindle 与 FB2 请打开书后搜索。" },
+            modifier = Modifier.padding(vertical = 9.dp),
+        )
+        LazyColumn(Modifier.weight(1f)) {
+            items(hits) { (v, i, txt) ->
+                Column(
+                    Modifier.fillMaxWidth()
+                        .clickable { read(v, i, query) }
+                        .padding(vertical = 12.dp)
+                ) {
+                    Small(v.title + " · " + v.pages[i].title, Tide)
+                    Text(txt, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 16.sp)
+                }
+                HorizontalDivider(color = Line)
+            }
+        }
+    }
+}

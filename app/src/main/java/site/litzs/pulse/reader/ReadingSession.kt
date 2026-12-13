@@ -1,0 +1,498 @@
+package site.litzs.pulse.reader
+
+import android.content.Context
+import androidx.compose.runtime.*
+import kotlin.math.*
+import kotlinx.coroutines.*
+import org.json.*
+import site.litzs.pulse.data.*
+
+internal data class Chapter(
+    val index: Int,
+    val title: String,
+    val href: String = "",
+    val depth: Int = 0,
+)
+
+internal data class Found(val dest: Pointer, val content: String)
+
+internal enum class ReaderSheet {
+    CONTENTS,
+    NOTES,
+    LOOKUP,
+    SETTINGS,
+    TOOLS,
+    INFO,
+}
+
+internal class ReadingSession(val context: Context, initial: Volume, val scope: CoroutineScope) {
+    var book by mutableStateOf(initial)
+    // Session-scoped and byte-bounded. Never keep a previous book in a process-wide cache.
+    private val images = object : android.util.LruCache<String, android.graphics.Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 8).coerceIn(8L shl 20, 48L shl 20).toInt()
+    ) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.allocationByteCount
+    }
+    suspend fun image(src: String, width: Int): android.graphics.Bitmap? {
+        val key = "$version/$width/$src"
+        return images.get(key) ?: ReaderStore.image(context, book, src, width)?.also { images.put(key, it) }
+    }
+    fun clearImages() { images.evictAll() }
+
+    private val general =
+        if (initial.kind == "PDF") "pdf" else if (initial.comic) "comic" else "main"
+    var individual by mutableStateOf(ReadingStyle.hasBook(context, initial.id))
+        private set
+
+    private val profile
+        get() = if (individual) book.id else general
+
+    private fun readStyle() =
+        ReadingStyle.load(context, profile).let {
+            if (book.kind in listOf("TXT", "连载")) it.copy(original = false) else it
+        }
+
+    var style by mutableStateOf(readStyle())
+        private set
+
+    val native get()=book.kind in setOf("TXT","连载") && style.nativePages &&
+        !style.scrolling && !style.vertical && !style.original && style.convert==0 && style.clean.isBlank()
+    val moves = kotlinx.coroutines.channels.Channel<NativeMove>(48)
+    var nativeMark by mutableStateOf<String?>(null)
+    private val jumpStack = ArrayDeque<Pointer>()
+    fun previousLocation() {
+        if(!native)port.send("history")
+        else jumpStack.removeLastOrNull()?.let{
+            moves.trySend(NativeMove.To(it))
+            history=jumpStack.isNotEmpty()
+        }
+    }
+    var port by mutableStateOf(ReaderPort())
+    var position by
+        mutableStateOf(
+            Pointer(
+                initial.page,
+                initial.location,
+                initial.progress,
+                initial.pages[initial.page].title,
+                offset = initial.offset,
+            )
+        )
+    var visible by mutableStateOf(false)
+    var page by mutableStateOf<ReaderSheet?>(null)
+    var busy by mutableStateOf(!initial.fixed)
+    var error by mutableStateOf("")
+    var notice by mutableStateOf("")
+    var version by mutableIntStateOf(0)
+    var fallback by mutableStateOf(false)
+    var chapters by mutableStateOf(initial.pages.mapIndexed { i, leaf -> Chapter(i, leaf.title) })
+    var count by mutableIntStateOf(initial.pages.size)
+    var notes by mutableStateOf(Notebook.all(context, initial))
+    var draft by mutableStateOf<Jot?>(null)
+    var selection by mutableStateOf<Jot?>(null)
+    var footnote by mutableStateOf<Pair<String, String>?>(null)
+    var external by mutableStateOf("")
+    var history by mutableStateOf(false)
+    var auto by mutableStateOf(false)
+    var jumping by mutableStateOf<Pointer?>(null)
+    var query by mutableStateOf("")
+    var matching by mutableStateOf(false)
+    var results = mutableStateListOf<Found>()
+    var searchStatus by mutableStateOf("")
+    var searchHere by mutableStateOf(false)
+    var matchCase by mutableStateOf(false)
+    var viewingPicture by mutableStateOf(false)
+    var pendingSection by mutableIntStateOf(-1)
+    private var token = 0
+    private var searchJob: Job? = null
+    private var oldCfi = ""
+    val currentMark
+        get() =
+            notes.firstOrNull {
+                it.bookmark &&
+                    (it.point.same(position) || (native&&nativeMark==it.id) ||
+                        (it.id.startsWith("legacy-") && it.point.section == position.section))
+            }
+
+    val foreground
+        get() = if (book.fixed) androidx.compose.ui.graphics.Color.White else style.stock.foreground
+
+    val background
+        get() =
+            if (book.fixed) androidx.compose.ui.graphics.Color(0xff17191d)
+            else style.stock.background
+
+    private fun paintNotes() =
+        JSONArray().apply { notes.filterNot { it.bookmark }.forEach { put(it.json()) } }
+
+    fun config() =
+        packet(
+            "init",
+            "section" to position.section,
+            "location" to position.cfi,
+            "offset" to position.offset,
+            "style" to style.json(),
+            "notes" to paintNotes(),
+            "paint" to JSONArray(Notebook.paint),
+            "fallback" to fallback,
+        )
+
+    fun set(s: ReadingStyle) {
+        if (s == style) return
+        val wasNative=native
+        val rotate = style.vertical != s.vertical || style.original != s.original
+        style = s
+        style.save(context, profile)
+        if (!book.fixed) {
+            if (rotate || wasNative!=native) reload(fallback) else if(!native)port.send("style", "style" to style.json())
+        }
+    }
+
+    fun reset(s: ReadingStyle) {
+        set(s)
+    }
+
+    fun isolate(enable: Boolean) {
+        if (enable == individual) return
+        individual = enable
+        if (enable) style.save(context, book.id)
+        else {
+            ReadingStyle.remove(context, book.id)
+            val previous = style
+            val wasNative=native
+            style = readStyle()
+            if (!book.fixed) {
+                if (wasNative!=native || style.vertical != previous.vertical || style.original != previous.original)
+                    reload(fallback)
+                else if(!native)port.send("style", "style" to style.json())
+            }
+        }
+    }
+
+    fun reload(plain: Boolean = false) {
+        stopSearch()
+        history=false
+        jumpStack.clear()
+        while(moves.tryReceive().isSuccess) { }
+        fallback = plain
+        error = ""
+        busy = true
+        port = ReaderPort()
+        version++
+    }
+
+    fun message(text: String) {
+        notice = text
+    }
+
+    fun persist(final: Boolean) {
+        val p = position
+        if (book.pages.isEmpty()) return
+        ReaderStore.rememberAt(
+            context,
+            book,
+            p.section,
+            p.offset,
+            notify = final,
+            location = p.cfi,
+            percent = p.percent,
+            opened = true,
+        )
+    }
+
+    fun save(list: List<Jot>) {
+        notes = list
+        Notebook.save(context, book, notes)
+        if (!book.fixed && !native) port.send("notes", "notes" to paintNotes())
+        endSelection()
+    }
+
+    fun endSelection() {
+        selection = null
+        if (!book.fixed && !native) port.send("deselect")
+    }
+
+    fun mark() {
+        val now = currentMark
+        save(
+            if (now != null) notes - now
+            else notes + Jot(position, position.excerpt, bookmark = true)
+        )
+        message(if (now == null) "已添加书签" else "已移除书签")
+    }
+
+    fun jump(p: Pointer, href: String = "", hit: Boolean = false) {
+        auto = false
+        visible = false
+        page = null
+        if (
+            book.online &&
+                p.section in book.pages.indices &&
+                !java.io
+                    .File(ReaderStore.folder(context, book.id), book.pages[p.section].src)
+                    .isFile
+        ) {
+            pendingSection = p.section
+            return
+        }
+        if (native) {
+            if(jumpStack.size >= 40)jumpStack.removeFirst()
+            jumpStack.addLast(position)
+            history=true
+            moves.trySend(NativeMove.To(p,hit))
+        } else if (book.fixed) jumping = p.copy(section = p.section.coerceIn(0, count - 1))
+        else
+            port.send(
+                "go",
+                "section" to p.section.coerceIn(0, count - 1),
+                "cfi" to p.cfi,
+                "href" to href,
+                "hit" to hit,
+            )
+    }
+
+    fun seek(value: Int) {
+        if (book.fixed) jump(Pointer(((count - 1) * value / 100f).roundToInt()))
+        else if(native) {
+            val fraction=value.coerceIn(0,100)*count/100f
+            val i=fraction.toInt().coerceIn(0,count-1)
+            moves.trySend(NativeMove.Fraction(i,fraction-i))
+        } else port.send("percent", "value" to value)
+    }
+
+    fun turn(forward: Boolean) {
+        if (
+            page != null ||
+                draft != null ||
+                busy ||
+                viewingPicture ||
+                pendingSection >= 0 ||
+                error.isNotEmpty()
+        )
+            return
+        if (book.fixed) {
+            val step = if (style.pair && !style.strip) 2 else 1
+            val next = position.section + if (forward) step else -step
+            if (next in 0 until count) jumping = Pointer(next)
+            else {
+                auto = false
+                message(if (forward) "已经到末页" else "已经在首页")
+            }
+        } else if(native)moves.trySend(NativeMove.By(if(forward)1 else -1))
+        else port.send("turn", "next" to forward)
+    }
+
+    fun tap(x: Float, y: Float) {
+        if (selection != null) {
+            endSelection()
+            return
+        }
+        if (auto) {
+            auto = false
+            visible = true
+            return
+        }
+        if (visible) {
+            visible = false
+            return
+        }
+        if(style.tap==3){
+            when(actionGrid(style.tapZones).actionAt(x,y,1f,1f).legacyValue){
+                0 -> visible=true
+                1 -> turn(true)
+                2 -> turn(false)
+                3,4 -> {
+                    val next=position.section + if(actionGrid(style.tapZones).actionAt(x,y,1f,1f).legacyValue==3)1 else -1
+                    if(next in 0 until count)jump(Pointer(next))
+                    else message("已到书籍边界")
+                }
+                7 -> mark()
+                10 -> page=ReaderSheet.CONTENTS
+                11 -> page=ReaderSheet.LOOKUP
+            }
+            return
+        }
+        val fraction = if (style.tap == 1) y else x
+        if (style.tap == 2 || fraction in 0.30f..0.70f || (book.fixed && style.strip))
+            visible = true
+        else {
+            val reversed = if (book.fixed) style.reverse else style.vertical && !style.original
+            turn((fraction > 0.5f) xor (style.tap == 0 && reversed))
+        }
+    }
+
+    fun stopSearch() {
+        token++
+        matching = false
+        searchJob?.cancel()
+        if (!book.fixed && !native) port.send("stop")
+    }
+
+    fun search() {
+        val needle = query.trim().take(120)
+        if (needle.isEmpty()) return
+        stopSearch()
+        results.clear()
+        matching = true
+        searchStatus = "正在搜索…"
+        if(native) {
+            val stamp=token
+            val range=if(searchHere)position.section..position.section else book.pages.indices
+            searchJob=scope.launch {
+                try{
+                    findText(context,book,range,needle,matchCase) { hits -> results.addAll(hits) }
+                    searchStatus=if(results.size>=1000)"已显示前 1000 处" else "找到 ${results.size} 处"
+                } catch(e:CancellationException){throw e}
+                catch(_:Exception){searchStatus="无法读取本地章节"}
+                finally {if(stamp==token)matching=false}
+            }
+            return
+        }
+        if (!book.fixed) {
+            port.send(
+                "search",
+                "query" to needle,
+                "here" to searchHere,
+                "exact" to matchCase,
+                "token" to token,
+            )
+            return
+        }
+        val exact = matchCase
+        val stamp = token
+        searchJob =
+            scope.launch {
+                try {
+                    val range =
+                        if (searchHere) position.section..position.section else book.pages.indices
+                    BookFiles.pdfPages(context, book, range).collect { (i, text) ->
+                        ensureActive()
+                        val loc = text.indexOf(needle, ignoreCase = !exact)
+                        if (loc >= 0)
+                            results.add(
+                                Found(
+                                    Pointer(i, title = book.pages[i].title),
+                                    text.substring(
+                                        max(0, loc - 42),
+                                        min(text.length, loc + needle.length + 55),
+                                    ),
+                                )
+                            )
+                        searchStatus = "正在检查第 " + (i + 1) + " 页"
+                    }
+                    searchStatus = "找到 " + results.size + " 页"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    searchStatus = "无法读取此 PDF 的文字层"
+                } finally {
+                    if (stamp == token) matching = false
+                }
+            }
+    }
+
+    fun event(j: JSONObject) {
+        fun s(k: String) = j.optString(k)
+        fun point() =
+            Pointer(
+                j.optInt("section").coerceIn(0, max(0, count - 1)),
+                s("cfi"),
+                j.optInt("percent").coerceIn(0, 100),
+                s("title"),
+                s("excerpt"),
+                0,
+                s("counter"),
+            )
+        when (s("type")) {
+            "toc" -> {
+                val arr = j.optJSONArray("items") ?: return
+                count = j.optInt("count", count).coerceIn(1, 30000)
+                val new =
+                    List(arr.length()) { i ->
+                        val row = arr.getJSONObject(i)
+                        Chapter(
+                            row.optInt("i"),
+                            row.optString("label"),
+                            row.optString("href"),
+                            row.optInt("depth"),
+                        )
+                    }
+                if (new.isNotEmpty()) chapters = new
+                if (book.kind in BookFiles.reflow && book.pages.size != count) {
+                    val label = chapters.associateBy { it.index }
+                    val loaded =
+                        book.copy(
+                            title =
+                                if (book.pages.size == 1)
+                                    s("title").ifBlank { book.title }.take(150)
+                                else book.title,
+                            author = book.author.ifEmpty { s("author").take(100) },
+                            pages =
+                                List(count) {
+                                    Leaf(label[it]?.title ?: "第 " + (it + 1) + " 节", it.toString())
+                                },
+                        )
+                    book = loaded
+                    scope.launch(Dispatchers.IO) { ReaderStore.write(context, loaded) }
+                }
+            }
+            "position" -> {
+                position = point()
+                history = j.optBoolean("canBack")
+            }
+            "selection" -> selection = Jot(point(), s("quote"))
+            "unselect" -> selection = null
+            "edit" -> draft = notes.find { !it.bookmark && it.point.cfi == s("cfi") }
+            "footnote" -> footnote = s("text") to s("href")
+            "external" -> external = s("href")
+            "picture" -> {
+                viewingPicture = j.optBoolean("active")
+                visible = false
+                auto = false
+            }
+            "tap" -> tap(j.optDouble("x", .5).toFloat(), j.optDouble("y", .5).toFloat())
+            "ready" -> {
+                busy = false
+                error = ""
+            }
+            "error" -> {
+                viewingPicture = false
+                error = s("message")
+                busy = false
+            }
+            "notice" -> message(s("message"))
+            "missing" -> pendingSection = j.optInt("i")
+            "matches" ->
+                if (j.optInt("token") == token) {
+                    val rows = j.optJSONArray("rows") ?: return
+                    results.addAll(
+                        List(rows.length()) { i ->
+                            val row = rows.getJSONObject(i)
+                            Found(
+                                Pointer(
+                                    row.optInt("i"),
+                                    row.optString("cfi"),
+                                    title = row.optString("label"),
+                                ),
+                                row.optString("text"),
+                            )
+                        }
+                    )
+                    searchStatus = "已查 " + j.optInt("progress") + "%  ·  " + results.size + " 处"
+                }
+            "searched" ->
+                if (j.optInt("token") == token) {
+                    matching = false
+                    searchStatus =
+                        if (results.size >= 600) "仅展示前 600 处，请缩小范围"
+                        else
+                            "找到 " +
+                                results.size +
+                                " 处" +
+                                if (j.optInt("skipped") > 0)
+                                    "，" + j.optInt("skipped") + " 节未缓存或无法检索"
+                                else ""
+                }
+        }
+    }
+}

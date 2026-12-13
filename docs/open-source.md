@@ -1,0 +1,37 @@
+# 代码来源与许可
+
+[回到首页](../README.md) · [构建说明](architecture.md#开发验证) · [APK 内的许可原文](../app/src/main/assets/licenses)
+
+Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者为 [Tangzishun-Li](https://github.com/Tangzishun-Li)。每个公开版本附带指向对应 Git 标签下源码的链接，包含应用源文件、修改后的组件、Gradle Wrapper、依赖版本与构建说明。软件按许可证提供，不附带担保。再发布修改版本时请保留原有版权与许可声明，注明修改和日期，依照许可证向接收者提供相应源码。第三方独立作品保留各自条款。
+
+## 中文排版与交互
+
+来源为 [HapeLee/legado-with-MD3 的 comic 分支固定修订](https://github.com/HapeLee/legado-with-MD3/tree/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/feature/reader/core)，感谢「阅读」及衍生项目的开发者。授权原文见 [Legado GPLv3](../app/src/main/assets/licenses/Legado-GPL-3.0.txt)。
+
+2026-12-13 引入的文件保留原包路径 [io/legado/app/feature/reader/core](../app/src/main/java/io/legado/app/feature/reader/core)。以下 11 个文件在原内容前加了 3 行来源、许可与日期注释，算法实现未改动。
+
+| 模块 | 上游文件 |
+| --- | --- |
+| 分页与断行 | `ReaderPaginator.kt`、`ChineseLineBreaker.kt`、`ReaderLayoutMath.kt` |
+| 页面模型 | `ReaderPage.kt`、`ReaderBookmarkBadge.kt`、`ReaderEmphasisUnderlineRun.kt`、`ReaderTextBackgroundRun.kt`、`ReaderUnderlineRun.kt` |
+| 样式 | `ReaderCharacterStyle.kt` |
+| 交互 | `ReaderTapAction.kt`、`PullBookmarkGesture.kt` |
+
+`ReaderParagraphDecoration.kt` 中的两个声明从上游 `ReaderChapterBlockMeasurer.kt` 提取。Litz 的 [排版适配](../app/src/main/java/site/litzs/pulse/reader/LegadoText.kt) 和 [原生页面](../app/src/main/java/site/litzs/pulse/ui/NativePaper.kt) 连接书库、章节缓存、手势和绘制。
+
+## EPUB 与其他格式
+
+| 组件 | 使用与修改 | 许可 |
+| --- | --- | --- |
+| [Readium Kotlin Toolkit 3.3.0](https://github.com/readium/kotlin-toolkit/releases/tag/3.3.0) | 直接依赖 shared 和 streamer，以离线 HTTP 实现解析 EPUB 的出版物结构、元数据、目录、封面引用和阅读顺序。接入点为 [EpubLibrary.kt](../app/src/main/java/site/litzs/pulse/reader/EpubLibrary.kt) | [BSD 3-Clause](../app/src/main/assets/licenses/Readium-BSD-3-Clause.txt) |
+| [foliate-js 固定修订](https://github.com/johnfactotum/foliate-js/tree/78914aef4466eb960965702401634c2cb348e9b1) | 内置[本机显示模块](../app/src/main/assets/reader/foliate)，保留 CFI、固定布局、检索、批注、FB2 与 MOBI 支持。适配本机资源、Readium 导航数据及翻页时序，整合代码见 [paper.js](../app/src/main/assets/reader/paper.js) | [MIT](../app/src/main/assets/licenses/Foliate-js-MIT.txt) |
+| [fflate](https://github.com/101arrowz/fflate) | 书籍压缩数据 | [MIT](../app/src/main/assets/licenses/fflate-MIT.txt) |
+| [霞鹜文楷 v1.530](https://github.com/lxgw/LxgwWenKai/releases/tag/v1.530) | Regular、Medium 原始字库，资源文件名适配 Android | [SIL OFL 1.1](../app/src/main/assets/licenses/LXGWWenKai-OFL.txt) |
+| [OpenCC-JS 1.4.2](https://www.npmjs.com/package/opencc-js/v/1.4.2) 与 [OpenCC](https://github.com/BYVoid/OpenCC) | 离线简繁转换 | [MIT](../app/src/main/assets/licenses/OpenCC-JS-MIT.txt)、[Apache 2.0](../app/src/main/assets/licenses/OpenCC-Apache.txt)、[其他声明](../app/src/main/assets/licenses/OpenCC-notices.txt) |
+| [jsoup](https://jsoup.org/)、[RE2/J](https://github.com/google/re2j)、[CommonMark Java](https://github.com/commonmark/commonmark-java) | HTML、文本规则与 Markdown | [jsoup](../app/src/main/assets/licenses/Jsoup.txt) · [RE2/J](../app/src/main/assets/licenses/RE2J.txt) · [CommonMark](../app/src/main/assets/licenses/CommonMark.txt) |
+
+AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖参见 [版本目录](../gradle/libs.versions.toml)、[模块构建文件](../app/build.gradle.kts) 和 [NOTICE](../app/src/main/assets/licenses/Litz-NOTICE.txt)。关于页提供离线许可原文和项目链接。应用图标的[设计与资源](brand/图标说明.md)和内置试读书的[生成材料](../tools/reading/north)在仓库中提供。
+
+## 外部程序
+
+服务端镜像的 Python 依赖列在 [requirements.txt](../selfhost/requirements.txt)。可选的 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) 通过单独的容器运行。RustDesk、FreshRSS、RSSHub、Codex 客户端与各用量服务由用户自行配置。请遵守其许可、账号条件和内容授权范围。

@@ -1,0 +1,466 @@
+package site.litzs.pulse.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.settingsDataStore: DataStore<Preferences> by
+    preferencesDataStore(name = "remote_settings")
+
+/** 应用设置 + 本地订阅 / 提醒 + 小组件快照。 */
+data class SettingsState(
+    val nodeOptions: Map<String, NodeOptions> = emptyMap(),
+    val pairing: Pairing? = null,
+    val fleet: Fleet? = null,
+    val serverUrl: String = AppDefaults.SERVER_URL,
+    val token: String = AppDefaults.TOKEN,
+    val deviceId: String = AppDefaults.DEVICE_ID,
+    val defaultCommand: String = AppDefaults.DEFAULT_COMMAND,
+    val subscriptions: List<Subscription> = emptyList(),
+    val reminders: List<Reminder> = emptyList(),
+    val quotaDocument: String = "",
+    val hiddenSubscriptions: Set<String> = emptySet(),
+    val sampleNote: String = "",
+    val loaded: Boolean = false,
+    val hasRelay: Boolean = false,
+    val legacyEnabled: Boolean = false,
+    val rustEnabled: Boolean = false,
+    val forceRelay: Boolean = true,
+    val allowFiles: Boolean = true,
+    val localOnly: Boolean = false,
+    val localDesktop: DesktopRoute? = null,
+)
+
+val SettingsState.deviceToMeasure: String
+    get() = fleet?.desktop?.id.orEmpty().ifEmpty { pairing?.rustdesk.orEmpty() }
+
+val SettingsState.savedPcMetrics: PcMetrics?
+    get() = fleet?.pcMetrics?.takeIf { it.id == deviceToMeasure }
+
+val SettingsState.desktopRoute: DesktopRoute?
+    get() {
+        if (!rustEnabled) return null
+        val profile = pairing ?: return localDesktop
+        val known = fleet?.desktop
+        val id =
+            profile.rustdesk.ifBlank { deviceToMeasure }.ifEmpty {
+                return null
+            }
+        val server = profile.rustdeskServer.ifEmpty { known?.server.orEmpty() }
+        val key = profile.rustdeskKey.ifEmpty { known?.key.orEmpty() }
+        if (known?.id == id && known.server == server && known.key == key) return known
+        return DesktopRoute(id, server, key, null, 0, 0)
+    }
+
+class SettingsRepository(context: Context) {
+
+    private val app = context.applicationContext
+    private val store = app.settingsDataStore
+    private val displayKey = stringPreferencesKey("nodes_v3")
+
+    suspend fun setNode(id: String, options: NodeOptions?) {
+        store.edit { prefs ->
+            val obj = JSONObject(prefs[displayKey] ?: "{}")
+            if (options == null) obj.remove(id) else obj.put(id, options.encode())
+            prefs[displayKey] = obj.toString()
+        }
+    }
+
+    suspend fun setSampleNoteForStop() {
+        store.edit { it.remove(keySampleNote) }
+    }
+
+    private val keyServerUrl = stringPreferencesKey("server_url")
+    private val keySampleNote = stringPreferencesKey("sample_note")
+    private val keyLocal = booleanPreferencesKey("standalone")
+    private val keyRust = booleanPreferencesKey("rustdesk_enabled")
+    private val keyLocalRust = stringPreferencesKey("rustdesk_local")
+    private fun localDesktop(prefs: Preferences): DesktopRoute? = prefs[keyLocalRust]?.let { raw ->
+        runCatching {
+            val o=JSONObject(raw)
+            val (id,host,key)=Pairing.desktopFields(o.getString("id"),o.optString("server"),o.optString("key"))
+            if(id.isBlank())null else DesktopRoute(id,host,key,null,0,0)
+        }.getOrNull()
+    }
+    private val keyRelay = booleanPreferencesKey("rustdesk_relay")
+    private val keyFiles = booleanPreferencesKey("rustdesk_transfer")
+    private val keyPhone = stringPreferencesKey("authorized_installation")
+    private val keyPairing = stringPreferencesKey("pulse_pairing")
+    private val keyLegacyEnabled = booleanPreferencesKey("enable_legacy_relay")
+    private val keyFleet = stringPreferencesKey("pulse_fleet")
+    private val keyToken = stringPreferencesKey("token")
+    private val keyDeviceId = stringPreferencesKey("device_id")
+    private val keyDefaultCommand = stringPreferencesKey("default_command")
+    private val keyInvisible =
+        androidx.datastore.preferences.core.stringSetPreferencesKey("quota_invisible")
+    private val keyQuotaDocument = stringPreferencesKey("quota_document")
+    private val keyHiddenQuotaIds =
+        androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_quota_ids")
+    private val keySubscriptions = stringPreferencesKey("subscriptions")
+    private val keyReminders = stringPreferencesKey("reminders")
+    private val keyWidgetState = stringPreferencesKey("widget_state")
+
+    private val safeData: Flow<Preferences> =
+        store.data.catch { throwable ->
+            if (throwable is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw throwable
+            }
+        }
+
+    /** Explicit, credential-free allowlist. New settings are device-only until reviewed. */
+    internal suspend fun portable():JSONObject {
+        val prefs=safeData.first()
+        return JSONObject().apply {
+            for(key in listOf(displayKey,keySubscriptions,keyReminders)) prefs[key]?.let{put(key.name,it)}
+            if (!has(displayKey.name)) put(displayKey.name,"{}")
+            for(key in listOf(keyInvisible,keyHiddenQuotaIds)) put(key.name,JSONArray(prefs[key].orEmpty().toList()))
+        }
+    }
+    internal suspend fun restorePortable(data:JSONObject,local:Boolean=false) {
+        store.edit { prefs->
+            data.optString(displayKey.name).takeIf{it.isNotBlank()}?.let{raw->
+                val add=JSONObject(raw)
+                val existing=if(local) JSONObject() else JSONObject(prefs[displayKey]?:"{}")
+                for(id in add.keys())if(!existing.has(id) && id.matches(Regex("[a-zA-Z0-9_-]{1,50}")))
+                    existing.put(id,NodeOptions.parse(add.getJSONObject(id)).encode())
+                prefs[displayKey]=existing.toString()
+            }
+            if(data.has(keySubscriptions.name)){
+                val rows=decodeSubscriptions(prefs[keySubscriptions])+decodeSubscriptions(data.getString(keySubscriptions.name))
+                prefs[keySubscriptions]=encodeSubscriptions(rows.distinctBy{it.id})
+            }
+            if(data.has(keyReminders.name)){
+                val rows=decodeReminders(prefs[keyReminders])+decodeReminders(data.getString(keyReminders.name))
+                prefs[keyReminders]=encodeReminders(rows.distinctBy{it.id})
+            }
+            for(key in listOf(keyInvisible,keyHiddenQuotaIds)) data.optJSONArray(key.name)?.let{values->
+                val hidden = List(values.length()){values.getString(it)}.toSet()
+                prefs[key] = if (local) hidden else prefs[key].orEmpty() + hidden
+            }
+        }
+    }
+
+    internal suspend fun registered() =
+        safeData.first()[keyPhone]?.let { it == PhoneIdentity.fingerprint() } == true
+
+    internal suspend fun hasBinding() = safeData.first()[keyPhone] != null
+    internal suspend fun canEnter(): Boolean {
+        val prefs = safeData.first()
+        return prefs[keyPhone]?.let { it == PhoneIdentity.fingerprint() } ?: (prefs[keyLocal] == true)
+    }
+
+    internal suspend fun useLocally() {
+        store.edit { require(it[keyPhone] == null); it[keyLocal] = true }
+    }
+
+    internal suspend fun desktop(enabled: Boolean, relay: Boolean, files: Boolean, id: String? = null,
+                                 server: String = "", key: String = "") {
+        store.edit { prefs ->
+            val prior = prefs[keyPairing]?.let(Pairing::parse)
+            if (id != null) {
+                if (prior!=null) prefs[keyPairing] = Pairing.fromFields(prior.url, prior.token, id, server, key, prior).encoded()
+                else {
+                    require(prefs[keyLocal] == true)
+                    val (device,host,pub)=Pairing.desktopFields(id,server,key)
+                    if(device.isBlank())prefs.remove(keyLocalRust)
+                    else prefs[keyLocalRust]=JSONObject().put("id",device).put("server",host).put("key",pub).toString()
+                }
+            }
+            prefs[keyRust] = enabled
+            prefs[keyRelay] = relay
+            prefs[keyFiles] = files
+        }
+    }
+
+    internal suspend fun lockPhone() {
+        store.edit {
+            it.remove(keyLocal)
+            it.remove(keyPhone)
+            it.remove(keyPairing)
+        }
+    }
+
+    internal suspend fun authorizePhone(fingerprint: String) {
+        store.edit { prefs ->
+            if (prefs[keyPhone] != fingerprint) prefs[keyLegacyEnabled] = false
+            val known = prefs[keyPairing]?.let { runCatching { Pairing.parse(it) }.getOrNull() }
+            val custom=localDesktop(prefs)
+            prefs.remove(keyLocalRust)
+            prefs.remove(keyLocal)
+            prefs[keyPhone] = fingerprint
+            // Keep the route marker for existing widgets, never persist the one-time code.
+            prefs[keyPairing] = (known?.takeIf { it.url == PhoneIdentity.HUB }
+                ?: Pairing(PhoneIdentity.HUB, "device-signature", custom?.id.orEmpty(),custom?.server.orEmpty(),custom?.key.orEmpty())).encoded()
+        }
+    }
+
+    val settings: Flow<SettingsState> =
+        safeData.map { prefs ->
+            if (prefs[keyPhone] == null && prefs[keyLocal] != true) return@map SettingsState(loaded = true)
+            SettingsState(
+                nodeOptions =
+                    runCatching {
+                            val opts = JSONObject(prefs[displayKey] ?: "{}")
+                            opts.keys().asSequence().associateWith {
+                                NodeOptions.parse(opts.getJSONObject(it))
+                            }
+                        }
+                        .getOrDefault(emptyMap()),
+                pairing = prefs[keyPairing]?.let { runCatching { Pairing.parse(it) }.getOrNull() },
+                fleet = prefs[keyFleet]?.let { runCatching { Fleet.parse(it) }.getOrNull() },
+                serverUrl = prefs[keyServerUrl] ?: AppDefaults.SERVER_URL,
+                token = prefs[keyToken] ?: AppDefaults.TOKEN,
+                deviceId = prefs[keyDeviceId] ?: AppDefaults.DEVICE_ID,
+                defaultCommand = prefs[keyDefaultCommand] ?: AppDefaults.DEFAULT_COMMAND,
+                subscriptions = decodeSubscriptions(prefs[keySubscriptions]),
+                quotaDocument = prefs[keyQuotaDocument].orEmpty(),
+                hiddenSubscriptions = prefs[keyInvisible].orEmpty(),
+                reminders = decodeReminders(prefs[keyReminders]),
+                sampleNote = prefs[keySampleNote].orEmpty(),
+                loaded = true,
+                localOnly = prefs[keyPhone] == null,
+                localDesktop = localDesktop(prefs),
+                rustEnabled = prefs[keyRust] ?: (ServiceProfile.migrated && prefs[keyPhone] != null),
+                forceRelay = prefs[keyRelay] ?: true,
+                allowFiles = prefs[keyFiles] ?: true,
+                hasRelay = prefs[keyServerUrl] != null,
+                legacyEnabled = prefs[keyLegacyEnabled] == true && Part.TOOLS.enabled(app),
+            )
+        }
+
+    val widgetSnapshot: Flow<WidgetState> =
+        safeData.map { prefs ->
+            WidgetState.fromJsonString(if (prefs[keyPhone] == null) null else prefs[keyWidgetState])
+        }
+
+    suspend fun current(): SettingsState = settings.first()
+
+    suspend fun saveFleet(profile: Pairing, raw: String) {
+        store.edit {
+            if (it[keyPairing]?.let(Pairing::parse) != profile) return@edit
+            val incoming = JSONObject(raw)
+            val previous = it[keyFleet]?.let(::JSONObject)
+            if (incoming.getLong("now") < (previous?.optLong("now") ?: 0L)) return@edit
+            val nodes = incoming.getJSONObject("nodes")
+            val prior = previous?.optJSONObject("nodes")
+            if (!incoming.has("linked"))
+                previous?.optJSONObject("linked")?.let { v -> incoming.put("linked", v) }
+            for (key in
+                listOf("linux", "windows", "seoul") +
+                    parseLinks(incoming.optJSONObject("linked")).keys) {
+                val old = prior?.optJSONObject(key) ?: continue
+                if (old.optLong("seen") > (nodes.optJSONObject(key)?.optLong("seen") ?: 0))
+                    nodes.put(key, old)
+            }
+            if (incoming.optBoolean("hub_missing"))
+                previous?.optJSONObject("desktop")?.let { incoming.put("desktop", it) }
+            val last = previous?.optJSONObject("pc_metrics")
+            if (
+                last != null &&
+                    last.optString("id") == incoming.optJSONObject("desktop")?.optString("id") &&
+                    last.optLong("measured_at") >
+                        (incoming.optJSONObject("pc_metrics")?.optLong("measured_at") ?: 0L)
+            ) {
+                incoming.put("pc_metrics", last)
+            }
+            it[keyFleet] = incoming.toString()
+        }
+        if (Part.DEVICES.enabled(app)) {
+            val state = current()
+            if (state.pairing == profile) state.fleet?.let { logSamples(app, state, it) }
+        }
+    }
+
+    suspend fun sampleNote(profile: Pairing, message: String) {
+        store.edit {
+            if (it[keyPairing]?.let(Pairing::parse) == profile) it[keySampleNote] = message
+        }
+    }
+
+    suspend fun setLegacyEnabled(enabled: Boolean) {
+        store.edit { it[keyLegacyEnabled] = enabled }
+    }
+
+    suspend fun saveConnection(serverUrl: String, token: String, deviceId: String) {
+        store.edit { prefs ->
+            prefs[keyServerUrl] = serverUrl.trim()
+            prefs[keyToken] = token.trim()
+            prefs[keyDeviceId] = deviceId.trim()
+        }
+    }
+
+    suspend fun saveDefaultCommand(commandName: String) {
+        store.edit { prefs -> prefs[keyDefaultCommand] = commandName.trim() }
+    }
+
+    suspend fun addSubscription(name: String, expireDate: String, note: String) {
+        if (name.isBlank()) return
+        store.edit { prefs ->
+            val list = decodeSubscriptions(prefs[keySubscriptions]).toMutableList()
+            list.add(
+                Subscription(
+                    id = "sub-" + UUID.randomUUID().toString().take(8),
+                    name = name.trim(),
+                    expireDate = expireDate.trim(),
+                    note = note.trim(),
+                )
+            )
+            prefs[keySubscriptions] = encodeSubscriptions(list)
+        }
+    }
+
+    suspend fun saveSubscriptions(incoming: List<Subscription>) {
+        store.edit { prefs ->
+            val merged =
+                decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
+            for (record in incoming) merged[record.id] = record
+            prefs[keySubscriptions] = encodeSubscriptions(merged.values.toList())
+        }
+    }
+
+    suspend fun importSubscriptions(
+        records: List<Subscription>,
+        document: String,
+        reconnect: Boolean,
+    ) {
+        store.edit { prefs ->
+            val merged =
+                decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
+            if (!reconnect && prefs[keyQuotaDocument] != document) return@edit
+            val hidden = if (reconnect) emptySet() else prefs[keyHiddenQuotaIds].orEmpty()
+            if (reconnect) {
+                prefs[keyQuotaDocument] = document
+                prefs.remove(keyHiddenQuotaIds)
+            }
+            for (s in records) {
+                if (s.id in hidden) continue
+                val old = merged[s.id]
+                if (old?.measuredAt != null && (s.measuredAt ?: 0) < old.measuredAt) continue
+                merged[s.id] =
+                    s.copy(
+                        expireDate = s.expireDate.ifBlank { old?.expireDate.orEmpty() },
+                        note = s.note.ifBlank { old?.note.orEmpty() },
+                    )
+            }
+            prefs[keySubscriptions] = encodeSubscriptions(merged.values.toList())
+        }
+    }
+
+    suspend fun setQuotaVisibility(id: String, name: String, show: Boolean) {
+        store.edit { prefs ->
+            val hidden = prefs[keyInvisible].orEmpty()
+            prefs[keyInvisible] = if (show) hidden - id else hidden + id
+            if (show) {
+                val rows = decodeSubscriptions(prefs[keySubscriptions])
+                if (rows.none { it.id == id })
+                    prefs[keySubscriptions] = encodeSubscriptions(rows + Subscription(id, name, ""))
+            }
+        }
+    }
+
+    suspend fun saveProviderReading(record: Subscription) {
+        store.edit { prefs ->
+            val rows =
+                decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
+            val old = rows[record.id]
+            if ((old?.measuredAt ?: 0) > (record.measuredAt ?: 0)) return@edit
+            rows[record.id] =
+                record.copy(expireDate = old?.expireDate.orEmpty(), note = old?.note.orEmpty())
+            prefs[keySubscriptions] = encodeSubscriptions(rows.values.toList())
+        }
+    }
+
+    suspend fun unlinkQuotaDocument() {
+        store.edit {
+            it.remove(keyQuotaDocument)
+            it.remove(keyHiddenQuotaIds)
+        }
+    }
+
+    suspend fun removeSubscription(id: String) {
+        store.edit { prefs ->
+            if (!prefs[keyQuotaDocument].isNullOrBlank())
+                prefs[keyHiddenQuotaIds] = prefs[keyHiddenQuotaIds].orEmpty() + id
+            val list = decodeSubscriptions(prefs[keySubscriptions]).filterNot { it.id == id }
+            prefs[keySubscriptions] = encodeSubscriptions(list)
+        }
+    }
+
+    suspend fun addReminder(title: String, time: String) {
+        if (title.isBlank()) return
+        store.edit { prefs ->
+            val list = decodeReminders(prefs[keyReminders]).toMutableList()
+            list.add(
+                Reminder(
+                    id = "rem-" + UUID.randomUUID().toString().take(8),
+                    title = title.trim(),
+                    time = time.trim(),
+                )
+            )
+            prefs[keyReminders] = encodeReminders(list)
+        }
+    }
+
+    suspend fun removeReminder(id: String) {
+        store.edit { prefs ->
+            val list = decodeReminders(prefs[keyReminders]).filterNot { it.id == id }
+            prefs[keyReminders] = encodeReminders(list)
+        }
+    }
+
+    suspend fun saveWidgetSnapshot(state: WidgetState) {
+        store.edit { prefs -> prefs[keyWidgetState] = state.toJsonString() }
+    }
+}
+
+private fun decodeReminders(raw: String?): List<Reminder> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val result = mutableListOf<Reminder>()
+    try {
+        val array = JSONArray(raw)
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val title = item.optString("title", "")
+            if (title.isBlank()) continue
+            result.add(
+                Reminder(
+                    id = item.optString("id", "rem-" + index),
+                    title = title,
+                    time = item.optString("time", ""),
+                )
+            )
+        }
+    } catch (e: Exception) {
+        return emptyList()
+    }
+    return result
+}
+
+private fun encodeReminders(list: List<Reminder>): String {
+    val array = JSONArray()
+    for (reminder in list) {
+        array.put(
+            JSONObject().apply {
+                put("id", reminder.id)
+                put("title", reminder.title)
+                put("time", reminder.time)
+            }
+        )
+    }
+    return array.toString()
+}

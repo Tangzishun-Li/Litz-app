@@ -1,0 +1,341 @@
+package site.litzs.pulse.reader
+
+import android.content.Context
+import java.io.File
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.*
+import site.litzs.pulse.data.Part
+import site.litzs.pulse.data.ReaderStore
+import site.litzs.pulse.reader.BookFiles.readLimited
+
+private const val HEX = "0123456789abcdef"
+
+internal fun digest(s: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
+    return buildString(32) {
+        for (i in 0 until 16) {
+            val byte = bytes[i].toInt()
+            append(HEX[(byte ushr 4) and 15])
+            append(HEX[byte and 15])
+        }
+    }
+}
+
+internal fun JSONObject.field(key: String) = if (isNull(key)) "" else optString(key).trim()
+
+internal fun JSONObject.obj(key: String): JSONObject =
+    optJSONObject(key) ?: runCatching { JSONObject(field(key)) }.getOrElse { JSONObject() }
+
+internal fun JSONArray.objects() = (0 until length()).mapNotNull { optJSONObject(it) }
+
+internal fun encode(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+internal fun absolute(base: String, href: String): String {
+    if (href.isBlank()) return ""
+    return base.toHttpUrlOrNull()?.resolve(href)?.toString().orEmpty()
+}
+
+internal class ReadingSource(val raw: JSONObject) {
+    val name = raw.field("bookSourceName").take(100)
+    val url = raw.field("bookSourceUrl")
+    val host = url.toHttpUrlOrNull()?.host.orEmpty()
+    val mode = raw.field("pulseType").ifBlank { "legado" }
+    val id = raw.field("pulseId").takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: digest(mode + url)
+    val enabled = raw.optBoolean("enabled", true)
+    val comic = raw.optInt("bookSourceType") == 2
+    val search = raw.field("searchUrl")
+    val group = raw.field("bookSourceGroup").take(90)
+    val ruleSearch = raw.obj("ruleSearch")
+    val ruleToc = raw.obj("ruleToc")
+    val ruleInfo = raw.obj("ruleBookInfo")
+    val ruleContent = raw.obj("ruleContent")
+    val discover = raw.field("exploreUrl")
+    val problem: String by lazy {
+        when {
+            host.isEmpty() ||
+                url.toHttpUrlOrNull()?.let {
+                    it.username.isNotEmpty() || it.password.isNotEmpty()
+                } == true -> "地址无效或含登录信息"
+            mode in setOf("opds", "guten") -> ""
+            raw.optInt("bookSourceType") !in setOf(0, 2) -> "仅支持小说或漫画规则"
+            search.isEmpty() && discover.isEmpty() -> "缺少搜索或发现入口"
+            ruleSearch.field("bookList").isEmpty() && raw.obj("ruleExplore").length() == 0 ->
+                "缺少搜索列表规则"
+            ruleToc.field("chapterList").isBlank() -> "缺少目录规则"
+            ruleContent.field("content").isBlank() -> "缺少正文规则"
+            listOf(
+                    search,
+                    ruleSearch.field("bookList"),
+                    ruleSearch.field("bookUrl"),
+                    ruleToc.field("chapterList"),
+                    ruleToc.field("chapterUrl"),
+                    ruleContent.field("content"),
+                )
+                .any {
+                    it.contains("@js:", true) || it.contains("<js>", true) || it.contains("java.")
+                } -> "关键步骤需要脚本，本机不执行第三方脚本"
+            else -> ""
+        }
+    }
+    val kind
+        get() =
+            if (mode == "guten") "公共书目"
+            else if (mode == "opds") "OPDS" else if (comic) "漫画" else "小说"
+
+    fun modified(block: JSONObject.() -> Unit) =
+        ReadingSource(JSONObject(raw.toString()).put("pulseId", id).apply(block))
+
+    companion object {
+        fun opds(name: String, url: String, search: String = "") =
+            ReadingSource(
+                JSONObject()
+                    .put("bookSourceName", name)
+                    .put("bookSourceUrl", url)
+                    .put("searchUrl", search)
+                    .put("pulseType", "opds")
+            )
+    }
+}
+
+internal object Sources {
+    private fun file(c: Context) = File(c.filesDir, "reading-sites.json")
+
+    fun fromText(text: String): List<ReadingSource> {
+        val json = text.trim().removePrefix("\uFEFF").trim()
+        require(json.toByteArray().size <= 16 shl 20) { "单次导入限 16 MB" }
+        val arr = if (json.startsWith("[")) JSONArray(json) else JSONArray().put(JSONObject(json))
+        val list =
+            arr.objects()
+                .map { ReadingSource(it) }
+                .filter { it.name.isNotEmpty() && it.host.isNotEmpty() }
+                .distinctBy { it.id }
+        require(list.isNotEmpty()) { "没有找到有效的阅读书源" }
+        return list
+    }
+
+    @Synchronized
+    fun list(c: Context): List<ReadingSource> {
+        val f = file(c)
+        if (!f.isFile) return emptyList()
+        return JSONArray(android.util.AtomicFile(f).readFully().toString(Charsets.UTF_8))
+            .objects()
+            .map { ReadingSource(it) }
+    }
+
+    @Synchronized
+    fun change(
+        c: Context,
+        add: List<ReadingSource>,
+        remove: Set<String> = emptySet(),
+    ): List<ReadingSource> {
+        val previous = list(c)
+        val all = (add + previous.filterNot { it.id in remove }).distinctBy { it.id }
+        val arr = JSONArray()
+        all.forEach { arr.put(it.raw) }
+        BookFiles.atomic(file(c), arr.toString().toByteArray())
+        val keep = all.filter { it.mode == "opds" }.associateBy { it.id }
+        previous
+            .filter { it.mode == "opds" && keep[it.id]?.url != it.url }
+            .forEach { CatalogAccess.clear(c, it) }
+        return all
+    }
+}
+
+internal data class DocumentPage(val url: String, val text: String)
+
+internal data class ShelfHit(
+    val title: String,
+    val author: String = "",
+    val url: String = "",
+    val info: String = "",
+    val file: String = "",
+    val cover: String = "",
+    val sub: Boolean = false,
+    val latest: String = "",
+)
+
+internal data class Listing(
+    val items: List<ShelfHit>,
+    val next: String = "",
+    val search: String = "",
+    val caption: String = "",
+)
+
+internal data class WebChapter(val name: String, val url: String)
+
+internal data class Segment(val body: String, val images: List<String>, val next: String = "")
+
+/** Separate cookie-free client. A remote redirect never receives another service's credentials. */
+internal object BookNet {
+    private val active = ConcurrentHashMap.newKeySet<Call>()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(9, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun cancel() {
+        active.forEach { it.cancel() }
+    }
+
+    fun mayUse(site: ReadingSource?, href: String): Boolean {
+        val u = href.toHttpUrlOrNull() ?: return false
+        if (u.username.isNotEmpty() || u.password.isNotEmpty()) return false
+        val home = site?.url?.toHttpUrlOrNull()
+        return u.isHttps ||
+            (home != null && !home.isHttps && home.host == u.host && home.port == u.port)
+    }
+
+    private suspend fun <T> request(
+        c: Context,
+        site: ReadingSource?,
+        href: String,
+        post: String? = null,
+        block: suspend (Response) -> T,
+    ): T =
+        withContext(Dispatchers.IO) {
+            var current = href
+            var body = post
+            var useAccount = site != null && CatalogAccess.allowed(site, href) && post == null
+            repeat(6) {
+                ensureActive()
+                require(Part.READER.enabled(c)) { "阅读模块已关闭" }
+                require(mayUse(site, current)) { "仅允许 HTTPS 或所填本机书库的同主机 HTTP 地址" }
+                val headers = site?.raw?.obj("header")
+                val agent =
+                    headers?.field("User-Agent").orEmpty().takeIf {
+                        it.isNotBlank() && it.all { ch -> ch.code in 32..126 }
+                    } ?: "Pulse-Reader/4.0 (Android; on-demand)"
+                val req = Request.Builder().url(current).header("User-Agent", agent)
+                val base = site?.url?.toHttpUrlOrNull()
+                val dest = current.toHttpUrlOrNull()!!
+                if (
+                    base != null &&
+                        base.host == dest.host &&
+                        base.port == dest.port &&
+                        base.scheme == dest.scheme
+                ) {
+                    req.header(
+                        "Referer",
+                        base.newBuilder().query(null).fragment(null).build().toString(),
+                    )
+                }
+                if (useAccount && site != null) {
+                    useAccount = CatalogAccess.allowed(site, current)
+                    if (useAccount)
+                        CatalogAccess.header(c, site, current)?.let {
+                            req.header("Authorization", it)
+                        }
+                }
+                body?.let {
+                    req.post(
+                        it.toRequestBody(
+                            (if (it.trimStart().startsWith("{")) "application/json"
+                                else "application/x-www-form-urlencoded")
+                                .toMediaType()
+                        )
+                    )
+                }
+                val call = client.newCall(req.build())
+                active.add(call)
+                // A child waiting for cancellation is signalled immediately even while the parent
+                // is blocked in OkHttp.
+                val stop =
+                    launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            awaitCancellation()
+                        } finally {
+                            call.cancel()
+                        }
+                    }
+                try {
+                    val response = call.execute()
+                    response.use { res ->
+                        ensureActive()
+                        if (res.code in setOf(301, 302, 303, 307, 308)) {
+                            val next = absolute(current, res.header("Location").orEmpty())
+                            if (res.code in setOf(301, 302, 303)) body = null
+                            require(
+                                body == null ||
+                                    next.toHttpUrlOrNull()?.host == current.toHttpUrlOrNull()?.host
+                            ) {
+                                "跨站重定向已停止"
+                            }
+                            current = next
+                        } else {
+                            if (res.code == 401 && site?.mode == "opds")
+                                error("书库需要登录或账号已失效，请在书源管理中设置账号")
+                            require(res.isSuccessful) { "书源返回 HTTP " + res.code }
+                            return@withContext block(res)
+                        }
+                    }
+                } finally {
+                    stop.cancel()
+                    active.remove(call)
+                }
+            }
+            error("书源重定向过多")
+        }
+
+    suspend fun document(
+        c: Context,
+        site: ReadingSource?,
+        url: String,
+        post: String? = null,
+        cap: Int = 6 shl 20,
+    ): DocumentPage =
+        request(c, site, url, post) { r ->
+            val bytes = r.body.byteStream().readLimited(cap)
+            val charset = runCatching { r.body.contentType()?.charset() }.getOrNull()
+            val text =
+                if (charset == null) ReaderStore.decodeText(bytes) else bytes.toString(charset)
+            DocumentPage(r.request.url.toString(), text.removePrefix("\uFEFF"))
+        }
+
+    suspend fun download(
+        c: Context,
+        site: ReadingSource,
+        url: String,
+        to: File,
+        image: Boolean = false,
+    ) =
+        request(c, site, url) { res ->
+            val tmp = File.createTempFile("publication-", ".part", to.parentFile)
+            try {
+                val max = if (image) 32L shl 20 else 640L shl 20
+                require(res.body.contentLength() <= max) { "文件过大" }
+                val stream = res.body.byteStream()
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(65536)
+                    var total = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = stream.read(buf)
+                        if (read < 0) break
+                        total += read
+                        require(total <= max) { "文件过大" }
+                        out.write(buf, 0, read)
+                    }
+                    require(total > 0) { "书源没有返回内容" }
+                }
+                if (image) require(BookFiles.bitmap(tmp, 120) != null) { "书源没有返回可读图片" }
+                require(tmp.renameTo(to)) { "无法保存文件" }
+                Unit
+            } finally {
+                tmp.delete()
+            }
+        }
+}

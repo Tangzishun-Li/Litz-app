@@ -1,0 +1,573 @@
+package site.litzs.pulse.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import java.io.File
+import java.time.*
+import kotlin.math.*
+import kotlinx.coroutines.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.*
+import site.litzs.pulse.ui.theme.WenKai
+
+@Composable
+internal fun BookSwitch(
+    label: String,
+    on: Boolean,
+    explain: String = "",
+    changed: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(15.dp))
+            .clickable { changed(!on) }
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Strong(label, 16)
+            if (explain.isNotBlank()) Small(explain, lines = 3)
+        }
+        Switch(on, changed)
+    }
+}
+
+@Composable
+internal fun StepSetting(
+    label: String,
+    value: Int,
+    range: IntRange,
+    unit: String = "",
+    step: Int = 1,
+    change: (Int) -> Unit,
+) {
+    var sliding by remember(value) { mutableFloatStateOf(value.toFloat()) }
+    val num = sliding.roundToInt().coerceIn(range)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.widthIn(min = 70.dp)) {
+            Strong(label, 15)
+            Caption(if (num < 0) "跟随系统" else num.toString() + unit, Tide)
+        }
+        TextButton(
+            onClick = { change((value - step).coerceIn(range)) },
+            modifier = Modifier.size(40.dp),
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            Text("−", fontSize = 22.sp)
+        }
+        Slider(
+            value = sliding,
+            onValueChange = { sliding = it },
+            onValueChangeFinished = { change(num) },
+            modifier = Modifier.weight(1f),
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+        )
+        TextButton(
+            onClick = { change((value + step).coerceIn(range)) },
+            modifier = Modifier.size(40.dp),
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            Text("+", fontSize = 21.sp)
+        }
+    }
+}
+
+@Composable
+private fun Palette(r: ReadingSession) {
+    val s = r.style
+    var choose by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        stocks.forEachIndexed { i, p ->
+            val selected = s.stock == p
+            Column(
+                Modifier.width(63.dp).clip(RoundedCornerShape(15.dp)).clickable {
+                    r.set(s.copy(paper = i, paperColor = "", inkColor = ""))
+                },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier.size(61.dp, 57.dp)
+                        .background(p.background, RoundedCornerShape(15.dp))
+                        .border(
+                            if (selected) 2.dp else 1.dp,
+                            if (selected) Tide else Line,
+                            RoundedCornerShape(15.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("文", color = p.foreground, fontFamily = WenKai, fontSize = 24.sp)
+                }
+                Small(p.title, if (selected) Tide else Quiet)
+            }
+        }
+    }
+    Section("纸张与文字", "自定义颜色") { choose = true }
+    if (choose) {
+        var paper by remember { mutableStateOf(s.stock.color) }
+        var ink by remember { mutableStateOf(s.stock.ink) }
+        val valid = paper.matches(Regex("#[0-9a-fA-F]{6}")) && ink.matches(Regex("#[0-9a-fA-F]{6}"))
+        AlertDialog(
+            onDismissRequest = { choose = false },
+            title = { Text("自定义配色") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        paper,
+                        { paper = it.take(7) },
+                        singleLine = true,
+                        label = { Text("纸张 · #RRGGBB") },
+                    )
+                    OutlinedTextField(
+                        ink,
+                        { ink = it.take(7) },
+                        singleLine = true,
+                        label = { Text("文字 · #RRGGBB") },
+                    )
+                    if (valid) {
+                        val demo = PaperStock("", paper, ink)
+                        Text(
+                            "山色空蒙雨亦奇。",
+                            Modifier.fillMaxWidth().background(demo.background).padding(14.dp),
+                            color = demo.foreground,
+                            fontSize = 20.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        r.set(s.copy(paperColor = paper, inkColor = ink))
+                        choose = false
+                    },
+                    enabled = valid && paper != ink,
+                ) {
+                    Text("应用")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DisplaySettings(r: ReadingSession) {
+    val s = r.style
+    StepSetting("亮度", s.brightness, -1..100, "%", 5) { r.set(s.copy(brightness = it)) }
+    if (s.brightness >= 0)
+        TextButton(onClick = { r.set(s.copy(brightness = -1)) }) { Text("恢复系统亮度") }
+    BookSwitch("保持亮屏", s.awake, "只在阅读页生效") { r.set(s.copy(awake = it)) }
+    BookSwitch("隐藏状态栏和导航栏", s.hideBars) { r.set(s.copy(hideBars = it)) }
+    BookSwitch("锁定竖屏", s.portrait) { r.set(s.copy(portrait = it)) }
+    BookSwitch("显示章节与页脚", s.footer) { r.set(s.copy(footer = it)) }
+    if (!r.book.fixed) BookSwitch("阅读尺", s.ruler, "在正文上拖动色带定位当前行") { r.set(s.copy(ruler = it)) }
+}
+
+@Composable
+private fun TapGrid(r:ReadingSession){
+    var selected by rememberSaveable {mutableIntStateOf(-1)}
+    val grid=gridValues(r.style.tapZones)
+    Section("轻点格子更换操作","重置"){r.set(r.style.copy(tapZones=DEFAULT_GRID))}
+    Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
+        for(row in 0..2)Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
+            for(x in 0..2){
+                val i=row*3+x
+                Box(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if(grid[i]==0)SoftSea else Paper).clickable{selected=i},contentAlignment=Alignment.Center){
+                    Strong(tapNames.getValue(grid[i]),14,if(grid[i]==0)Tide else Print)
+                }
+            }
+        }
+    }
+    if(selected in grid.indices){
+        val locked=grid[selected]==0 && grid.count{it==0}==1
+        AlertDialog(onDismissRequest={selected=-1},title={Text("设置点按操作")},text={
+            Column(Modifier.verticalScroll(rememberScrollState())){
+                if(locked)Small("至少保留一个菜单入口。先把其他格子设为菜单，就能修改这里。",lines=3)
+                tapNames.forEach{(id,label)->
+                    Row(Modifier.fillMaxWidth().clickable(enabled=!locked||id==0) {
+                        val next=grid.toMutableList()
+                        next[selected]=id
+                        r.set(r.style.copy(tapZones=next.joinToString(",")))
+                        selected=-1
+                    },verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(id==grid[selected],null,enabled=!locked||id==0,modifier=Modifier.padding(12.dp))
+                        Text(label,color=if(!locked||id==0)Print else Quiet)
+                    }
+                }
+            }
+        },confirmButton={TextButton({selected=-1}){Text("取消")}})
+    }
+}
+
+@Composable
+private fun PageSettings(r: ReadingSession) {
+    val s = r.style
+    if (r.book.fixed) {
+        Section("阅读方向")
+        ChoiceRow(listOf("从左到右", "从右到左", "纵向长条"), if (s.strip) 2 else if (s.reverse) 1 else 0) {
+            r.set(s.copy(strip = it == 2, reverse = it == 1))
+        }
+        if (!s.strip) BookSwitch("并排双页", s.pair, "适合横屏和平板") { r.set(s.copy(pair = it)) }
+    } else {
+        Section("翻页方式")
+        ChoiceRow(listOf("横向分页", "纵向滚动"), if (s.scrolling) 1 else 0) {
+            r.set(s.copy(scrolling = it == 1))
+        }
+        BookSwitch("纵向排字", s.vertical && !s.original, "从右至左，适合古籍和繁体文本") {
+            r.set(s.copy(vertical = it, original = false))
+        }
+    }
+    Section("点按区域")
+    ChoiceRow(listOf("左右", "上下", "仅菜单", "九宫格"), s.tap) { r.set(s.copy(tap = it)) }
+    if(s.tap==3) TapGrid(r)
+    if(!r.book.fixed && !s.scrolling) BookSwitch("下拉书签",s.pullMark,"向下拉动正文，松手添加或移除书签"){r.set(s.copy(pullMark=it))}
+    if(r.book.kind in setOf("TXT","连载")){
+        BookSwitch("原生分页",s.nativePages,if(s.nativePages&&!r.native)"滚动、竖排、简繁转换和净化规则使用兼容排版" else "使用「阅读」的中文断行与分页引擎"){r.set(s.copy(nativePages=it))}
+        if(r.native){
+            ChoiceRow(listOf("单栏","宽屏双栏"),s.columns-1){r.set(s.copy(columns=it+1))}
+        }
+    }
+    BookSwitch("翻页动画", s.animate) { r.set(s.copy(animate = it)) }
+    if (s.animate && !s.strip) {
+        ChoiceRow(listOf("轻快", "平滑", "舒缓"), when { s.turnMs <= 100 -> 0; s.turnMs <= 200 -> 1; else -> 2 }) {
+            r.set(s.copy(turnMs = listOf(70, 110, 220)[it]))
+        }
+    }
+    BookSwitch("音量键翻页", s.volume, "音量减向后翻，音量加向前翻") { r.set(s.copy(volume = it)) }
+    StepSetting("自动间隔", s.rate, 5..180, " 秒", 5) { r.set(s.copy(rate = it)) }
+    Button(
+        onClick = {
+            r.auto = !r.auto
+            r.visible = false
+            r.page = null
+        }
+    ) {
+        Text(if (r.auto) "停止自动翻页" else "开始自动翻页")
+    }
+}
+
+@Composable
+internal fun ReadingSettings(r: ReadingSession) {
+    val s = r.style
+    val c = r.context
+    var index by rememberSaveable { mutableIntStateOf(0) }
+    var warning by remember { mutableStateOf("") }
+    val pick =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null)
+                r.scope.launch {
+                    try {
+                        BookFiles.font(c, uri)
+                        r.set(r.style.copy(family = 5, original = false))
+                        r.reload(r.fallback)
+                        warning = "已应用自选字体"
+                    } catch (e: Exception) {
+                        warning = e.message?.take(90) ?: "字体导入失败"
+                    }
+                }
+        }
+    val fixed = r.book.fixed
+    val groups = if (fixed) listOf("图片", "翻页", "屏幕") else listOf("字体", "间距", "纸张", "翻页", "屏幕")
+    BookSwitch(
+        "本书单独设置",
+        r.individual,
+        if (r.individual) "关闭后恢复通用设置" else "开启后，更改只对《" + r.book.title.take(12) + "》生效",
+    ) {
+        r.isolate(it)
+    }
+    ChoiceRow(groups, index) { index = it }
+    key(index) {
+        Column(
+            Modifier.fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(top = 7.dp, bottom = 25.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            val tab = groups[index]
+            if (!fixed && index < 3) {
+                Text(
+                    "清风徐来，水波不兴。\n白露横江，水光接天。",
+                    Modifier.fillMaxWidth()
+                        .background(s.stock.background, RoundedCornerShape(19.dp))
+                        .border(1.dp, Line, RoundedCornerShape(19.dp))
+                        .padding(16.dp),
+                    color = s.stock.foreground,
+                    fontSize = s.size.sp,
+                    lineHeight = (s.size * s.line / 100f).sp,
+                    letterSpacing = (s.spacing / 25f).em,
+                    fontFamily =
+                        when (s.family) {
+                            0,
+                            1 -> WenKai
+                            3 -> FontFamily.Serif
+                            5 ->
+                                remember(s.family, warning) {
+                                    runCatching {
+                                            FontFamily(
+                                                android.graphics.Typeface.createFromFile(
+                                                    File(c.filesDir, "reader-font")
+                                                )
+                                            )
+                                        }
+                                        .getOrDefault(FontFamily.Default)
+                                }
+                            else -> FontFamily.SansSerif
+                        },
+                    fontWeight =
+                        if (s.bold) FontWeight.Bold
+                        else if (s.family == 1) FontWeight.Medium else FontWeight.Normal,
+                )
+            }
+            when (tab) {
+                "图片" -> {
+                    if (!s.strip) {
+                        Section("适配方式")
+                        ChoiceRow(listOf("完整页面", "适合宽度", "适合高度"), s.fit) { r.set(s.copy(fit = it)) }
+                    }
+                    StepSetting("裁边", s.crop, 0..20, "%") { r.set(s.copy(crop = it)) }
+                    BookSwitch("反色", s.invert, "适合夜间查看白底 PDF") { r.set(s.copy(invert = it)) }
+                    BookSwitch("灰度", s.mono) { r.set(s.copy(mono = it)) }
+                    Notice("双击放大或还原，双指缩放后拖动查看细节。长按可为当前页写笔记。")
+                }
+                "字体" -> {
+                    if (r.book.kind !in listOf("TXT", "连载"))
+                        BookSwitch("沿用书内排版", s.original, "开启时优先采用原书的字体、字号和间距") {
+                            r.set(s.copy(original = it))
+                        }
+                    StepSetting("字号", s.size, 12..44) { r.set(s.copy(size = it, original = false)) }
+                    Section("正文字体", "导入 TTF / OTF") { pick.launch(arrayOf("*/*")) }
+                    val self = File(c.filesDir, "reader-font").isFile
+                    fonts.chunked(2).forEachIndexed { j, pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEachIndexed { k, t ->
+                                val i = j * 2 + k
+                                val current = i == s.family && !s.original
+                                Row(
+                                    Modifier.weight(1f)
+                                        .heightIn(min = 47.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (current) SoftSea else Paper)
+                                        .clickable {
+                                            if (i == 5 && !self) pick.launch(arrayOf("*/*"))
+                                            else r.set(s.copy(family = i, original = false))
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        t,
+                                        Modifier.weight(1f),
+                                        fontFamily =
+                                            when (i) {
+                                                0,
+                                                1 -> WenKai
+                                                3 -> FontFamily.Serif
+                                                else -> FontFamily.SansSerif
+                                            },
+                                        fontWeight =
+                                            if (i == 1) FontWeight.Medium else FontWeight.Normal,
+                                        fontSize = 15.sp,
+                                        color = if (current) Tide else Print,
+                                    )
+                                    if (current) Glyph(Mark.DONE, Tide, 16.dp)
+                                }
+                            }
+                        }
+                    }
+                    if (warning != "") Small(warning)
+                    BookSwitch("加粗正文", s.bold) { r.set(s.copy(bold = it, original = false)) }
+                    Section("简繁转换")
+                    ChoiceRow(listOf("保留原文", "转简体", "转繁体"), s.convert) {
+                        r.set(s.copy(convert = it))
+                    }
+                }
+                "间距" -> {
+                    StepSetting("行高", s.line, 110..260, "%", 5) {
+                        r.set(s.copy(line = it, original = false))
+                    }
+                    StepSetting("段后", s.gap, 0..200, "%", 5) {
+                        r.set(s.copy(gap = it, original = false))
+                    }
+                    StepSetting("字距", s.spacing, -4..14) {
+                        r.set(s.copy(spacing = it, original = false))
+                    }
+                    StepSetting("首行", s.indent, 0..4, " 字") {
+                        r.set(s.copy(indent = it, original = false))
+                    }
+                    StepSetting("左右", s.side, 4..60, " dp", 2) { r.set(s.copy(side = it)) }
+                    StepSetting("上下", s.margin, 0..48, " dp", 2) { r.set(s.copy(margin = it)) }
+                    BookSwitch("两端对齐", s.align) { r.set(s.copy(align = it, original = false)) }
+                }
+                "翻页" -> PageSettings(r)
+                "纸张" -> Palette(r)
+                "屏幕" -> DisplaySettings(r)
+            }
+            HorizontalDivider(color = Line)
+            TextButton(onClick = { r.reset(ReadingStyle()) }) {
+                Text(if (r.individual) "恢复本书默认设置" else if (fixed) "恢复此类画面默认设置" else "恢复阅读默认设置")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReadingTools(r: ReadingSession) {
+    var page by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(r.style.clean) }
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(bottom = 26.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        val unit = if (r.book.fixed) "页" else "节"
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                page,
+                { page = it.filter(Char::isDigit).take(5) },
+                Modifier.weight(1f),
+                label = { Text("跳至第几" + unit + " · 共 " + r.count + unit) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                shape = RoundedCornerShape(15.dp),
+            )
+            Button(
+                onClick = { r.jump(Pointer(page.toInt() - 1)) },
+                enabled = (page.toIntOrNull() ?: 0) in 1..r.count,
+            ) {
+                Text("前往")
+            }
+        }
+        if (r.book.kind == "PDF" && android.os.Build.VERSION.SDK_INT >= 35) PdfExtract(r)
+        Shortcut(Mark.CLOCK, "阅读统计", "最近七天与章节用时") { r.page = ReaderSheet.INFO }
+        Shortcut(Mark.PLAY, if (r.auto) "暂停自动翻页" else "自动翻页", "每 " + r.style.rate + " 秒翻一屏，点按暂停") {
+            r.auto = !r.auto
+            r.page = null
+            r.visible = false
+        }
+        if (!r.book.fixed) {
+            BookSwitch("阅读尺", r.style.ruler, "拖动绿色横条，逐行定位") { r.set(r.style.copy(ruler = it)) }
+            Section("正文替换")
+            Small("每行一条，使用 原词=>新词。右侧留空可隐藏重复文案。仅影响本机文字书的显示和检索，保留原件。", lines = 4)
+            OutlinedTextField(
+                text,
+                { text = it.take(8000) },
+                Modifier.fillMaxWidth(),
+                placeholder = { Text("错别字=>正确写法") },
+                minLines = 3,
+                maxLines = 7,
+                shape = RoundedCornerShape(16.dp),
+            )
+            Button(
+                onClick = {
+                    r.set(r.style.copy(clean = text))
+                    r.page = null
+                    r.visible = false
+                },
+                enabled =
+                    text
+                        .lines()
+                        .filter { it.isNotBlank() }
+                        .let { it.size <= 100 && it.all { l -> l.indexOf("=>") > 0 } },
+            ) {
+                Text("应用替换")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfExtract(r: ReadingSession) {
+    var open by remember { mutableStateOf(false) }
+    var selected by remember { mutableIntStateOf(r.position.section) }
+    Shortcut(Mark.NOTE, "提取本页文字", "长按选择片段，复制或存入摘记") {
+        selected = r.position.section
+        open = true
+    }
+    if (!open) return
+    val raw by
+        produceState<String?>(null, selected) {
+            value = null
+            value =
+                try {
+                    ReaderStore.content(r.context, r.book, selected)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ""
+                }
+        }
+    var field by remember(raw, selected) { mutableStateOf(TextFieldValue(raw.orEmpty())) }
+    val p = selected
+    val content =
+        field.text.substring(field.selection.min, field.selection.max).ifBlank { field.text }
+    AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("PDF 文字 · 第 " + (p + 1) + " 页") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (r.style.pair && !r.style.strip && r.position.section + 1 < r.count) {
+                    ChoiceRow(listOf("前一页", "后一页"), selected - r.position.section) {
+                        selected = r.position.section + it
+                    }
+                }
+                when {
+                    raw == null -> CircularProgressIndicator(Modifier.size(24.dp))
+                    raw.isNullOrBlank() -> Small("本页未提取到文字。扫描图片或没有文字层的 PDF 仍可按页记笔记。", lines = 5)
+                    else -> {
+                        Small("可长按选择片段，未选择时摘录本页文字。")
+                        OutlinedTextField(
+                            field,
+                            { field = it },
+                            readOnly = true,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 300.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    open = false
+                    r.draft =
+                        Jot(
+                            Pointer(
+                                p,
+                                title = r.book.pages[p].title,
+                                percent = (p + 1) * 100 / r.count,
+                            ),
+                            content.trim(),
+                        )
+                },
+                enabled = content.isNotBlank(),
+            ) {
+                Text(if (field.selection.collapsed) "摘录本页" else "摘录选区")
+            }
+        },
+        dismissButton = { TextButton(onClick = { open = false }) { Text("关闭") } },
+    )
+}

@@ -1,0 +1,98 @@
+# Litz 的模块与存档
+
+[回到首页](../README.md) · [部署](server.md) · [备份范围](privacy.md) · [组件来源](open-source.md)
+
+Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内按需启用。网关、主机上报程序和 NAS 接收端可以分别部署。没有服务器也可以使用本地书房。
+
+## 模块怎样接入
+
+| 位置 | 职责 |
+| --- | --- |
+| [Sections.kt](../app/src/main/java/site/litzs/pulse/data/Sections.kt) | 稳定的模块名称、启停状态、后台任务与卡片生命周期 |
+| [Modules.kt](../app/src/main/java/site/litzs/pulse/ui/Modules.kt) · [MainActivity.kt](../app/src/main/java/site/litzs/pulse/MainActivity.kt) | 入口、底栏、横滑交互与预测性返回。工作台和设置常驻，中间可选三个位置 |
+| [RefreshPlan.kt](../app/src/main/java/site/litzs/pulse/widget/RefreshPlan.kt) | 各模块的间隔、工作名称、WorkManager 调度与取消 |
+| [widget](../app/src/main/java/site/litzs/pulse/widget) | 卡片绘制、选择器、预览和独立的桌面实例设置 |
+| [ServiceProfile.kt](../app/src/main/java/site/litzs/pulse/data/ServiceProfile.kt) · [PhoneIdentity.kt](../app/src/main/java/site/litzs/pulse/data/PhoneIdentity.kt) | 本机服务地址、设备密钥与已签名请求 |
+| [RssReaderPort.kt](../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) | 给以后独立的文章阅读模块预留的版本化接口，包含分类、分页、已读和收藏更新、增量同步和停止。当前未接入外部阅读器 |
+| [BlogStudio.kt](../app/src/main/java/site/litzs/pulse/data/BlogStudio.kt) | 本机草稿、兼容 `/api/studio` 的站点会话、文章、版本记录与提交。遇到写入冲突要求重新核对 |
+| [gateway.py](../selfhost/gateway.py) | 可选 HTTPS 反代后的单用户 WSGI 服务，分开处理手机、采集器、NAS 和备份访问 |
+
+新增模块时，在 `Part` 注册固定 ID，给出入口与设置项，并为停用、已固定但不可用、重新启用三种场景写测试。保留原 ID 可避免升级后丢失底栏选择。周期工作使用独立名称，写入缓存前复核启用状态和服务身份。涉及新敏感字段时，应先更新[备份清单](privacy.md)，只导出明确允许的字段。
+
+## 阅读路径
+
+```mermaid
+flowchart LR
+    F["系统文件选择器或分享"] --> S["书库保存原件与书籍 ID"]
+    S -->|EPUB| P["压缩包检查与 Readium"]
+    P --> I["本地出版物索引"]
+    I --> V["本地书页 · foliate-js"]
+    S -->|纯文本| T["分章和中文分页"]
+    T --> C["原生画布 · 相邻章节缓存"]
+    S -->|PDF 或漫画| G["PDF 渲染与图片页"]
+    V --> B["进度 · 批注 · 书签"]
+    C --> B
+    G --> B
+    B --> W["书房与桌面续读"]
+```
+
+- [EpubLibrary.kt](../app/src/main/java/site/litzs/pulse/reader/EpubLibrary.kt) 先检查条目与展开上限，再用 Readium 的 `AssetRetriever`、`EpubParser` 和 `PublicationOpener` 读取 EPUB。书籍解析器没有网络请求能力。阅读顺序、目录与资源引用写入可重建索引。
+- [显示层](../app/src/main/assets/reader) 使用本地资源，保留原书中的 spine 标识和 EPUB CFI。旧记录可以按原文位置恢复。个别结构不规范的书保留兼容路径。复杂版式仍依赖 Android System WebView。
+- [LegadoText.kt](../app/src/main/java/site/litzs/pulse/reader/LegadoText.kt) 在后台分页，原生模式按可见区域绘制，按需准备相邻章节。简繁转换、特殊书写方向等模式根据实际能力选用兼容显示。具体来源与修改见[开源组件](open-source.md)。
+- 阅读进度和批注属于书籍 ID。目录缓存、排版结果和桌面缩略图均可重新生成。示例书的元数据改变时保留旧书库的原始 ID，避免重复入架。
+
+## Archive v1
+
+安装包更新、设置恢复点和跨手机迁移互相独立。下面的树表示逻辑关系，`workspace.json` 等文件只有在验证并解密后才可见。
+
+```text
+Litz-<日期>.zip
+└── litz-v1.enc
+    ├── LITZBAK1 + salt + nonce prefix
+    ├── authenticated chunks + authenticated terminator
+    └── decrypted ZIP
+        ├── workspace.json       schema, release, settings, drafts
+        ├── library.zip          optional local books, covers and notes
+        └── reader.ttf           optional imported font
+```
+
+1. [LocalArchive.kt](../app/src/main/java/site/litzs/pulse/data/LocalArchive.kt) 只从已知键和允许的资料类型生成清单。服务连接、授权私钥与登录凭据留在原设备。导出书源或订阅地址需要显式选择。
+2. [ArchiveCipher.kt](../app/src/main/java/site/litzs/pulse/data/ArchiveCipher.kt) 使用 PBKDF2-HMAC-SHA256、随机盐和 600000 次迭代派生 AES-256 密钥。GCM 分块验证头部、顺序和长度，并验证结束块。错误密码、截断或改写均阻止进入合并步骤。
+3. 合并前只在应用私有缓存检查清单、条目、类型和大小。用户确认后先创建本机恢复点。书库跳过已有 ID，草稿冲突保留独立副本，设备配置按本机已有项优先。导入的订阅链接恢复为仅手机模式。
+4. 本机设置恢复点使用独立的 Android Keystore 密钥，最多保留 4 份。它不包含整套书库，不能用于换机。服务器备份通过 [ArchiveServer.kt](../app/src/main/java/site/litzs/pulse/data/ArchiveServer.kt) 对单一 HTTPS 文件执行 PUT 与 GET。
+
+## 校验与分发
+
+```mermaid
+sequenceDiagram
+    actor User as 用户
+    participant App as Litz
+    participant GH as GitHub Releases
+    participant OS as Android
+    User->>App: 检查更新
+    App->>GH: 获取最新正式版
+    GH-->>App: 标签、文件地址、大小与摘要
+    User->>App: 下载并校验
+    App->>GH: 下载正式版本 APK
+    App->>App: 校验长度、摘要、版本、包名与签名
+    App->>App: 保存本机设置恢复点
+    User->>App: 安装更新
+    App->>OS: 通过 FileProvider 交给安装器
+    OS-->>User: 授权及覆盖安装确认
+```
+
+版本标签使用 `v主版本.次版本` 或 `v主版本.次版本.修订号`，资产名为 `Litz-版本号.apk`。[更新实现](../app/src/main/java/site/litzs/pulse/data/Releases.kt) 不接受草稿、预发行版、异常来源、无摘要或签名不一致的文件。CI 只构建未签名安装包。发布签名与用户部署配置始终独立保管。
+
+## 开发验证
+
+用 JDK 21 和 Android SDK Platform 37，在项目根目录执行以下命令。CI 工作流见 [verify.yml](../.github/workflows/verify.yml)。
+
+```sh
+./gradlew :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
+cd selfhost
+docker compose --profile '*' config --quiet
+docker compose build litz
+docker compose run --rm --no-deps -v "$PWD:/suite:ro" -w /suite litz python -B -m unittest discover
+```
+
+Android 仪器测试覆盖导入与翻页、批注、桌面卡片、多份订阅、备份篡改、站点冲突和设置恢复。测试含会重置资料的演示场景，只使用全新的隔离模拟器。需要旧版安装状态的升级测试默认跳过，不能在个人手机上执行。自建服务的测试使用临时目录和模拟响应，实际订阅权利、远端服务可达性以及各厂商的桌面行为需要分别验证。

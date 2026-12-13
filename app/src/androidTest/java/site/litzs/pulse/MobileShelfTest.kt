@@ -1,0 +1,226 @@
+package site.litzs.pulse
+
+import android.graphics.*
+import android.net.Uri
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.*
+import java.util.zip.*
+import kotlinx.coroutines.runBlocking
+import org.json.*
+import org.junit.Assert.*
+import org.junit.Test
+import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.videoId
+import site.litzs.pulse.widget.*
+
+class MobileShelfTest {
+    private val c = InstrumentationRegistry.getInstrumentation().targetContext
+    private val safe
+        get() =
+            InstrumentationRegistry.getArguments().getString("sandbox") == "1" &&
+                android.os.Build.HARDWARE in listOf("goldfish", "ranchu")
+
+    private fun write(file: File, fn: ZipOutputStream.() -> Unit) {
+        ZipOutputStream(FileOutputStream(file)).use { it.fn() }
+    }
+
+    private fun ZipOutputStream.entry(name: String, data: ByteArray) {
+        putNextEntry(ZipEntry(name))
+        write(data)
+        closeEntry()
+    }
+
+    private fun ZipOutputStream.xml(name: String, text: String) = entry(name, text.toByteArray())
+
+    @Test
+    fun mediaImport() = runBlocking {
+        if (!safe) return@runBlocking
+        val root = c.cacheDir
+        ReaderStore.books(c)
+            .filter { it.title in listOf("山间四季", "夜航", "潮汐观测") }
+            .forEach { ReaderStore.remove(c, it) }
+        val file = File(root, "潮汐观测.txt")
+        file.writeText(
+            (1..8).joinToString("\n") { i ->
+                "第" +
+                    i +
+                    "章 海边的清晨\n" +
+                    "海浪沿着堤岸慢慢地靠近，阳光照亮远处的船帆。记录员翻到笔记的空白处，把今天的天气和潮汐写在纸上。\n".repeat(14)
+            },
+            charset("GB18030"),
+        )
+        ReaderStore.importBook(c, Uri.fromFile(file))
+        val txt = ReaderStore.current(c)!!
+        assertEquals(8, txt.pages.size)
+        assertTrue(ReaderStore.content(c, txt, 1).contains("记录员"))
+        ReaderStore.bookmark(c, txt, 3)
+        ReaderStore.remember(c, txt, 3, 70)
+        assertEquals(setOf(3), ReaderStore.current(c)!!.marks)
+        assertEquals(70, ReaderStore.current(c)!!.offset)
+        val epub = File(root, "seasons.epub")
+        write(epub) {
+            xml(
+                "META-INF/container.xml",
+                "<container><rootfiles><rootfile full-path=\"OPS/book.opf\"/></rootfiles></container>",
+            )
+            xml(
+                "OPS/book.opf",
+                """<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>山间四季</dc:title><dc:creator>林溪</dc:creator></metadata><manifest><item id="b" href="text/winter.xhtml"/><item id="a" href="text/spring.xhtml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>""",
+            )
+            xml("OPS/text/winter.xhtml", "<html><body><h1>初雪</h1><p>山里安静了。</p></body></html>")
+            xml("OPS/text/spring.xhtml", "<html><body><h1>初春</h1><p>屋檐下有一只燕子。</p></body></html>")
+        }
+        ReaderStore.importBook(c, Uri.fromFile(epub))
+        val first = ReaderStore.current(c)!!
+        assertEquals("山间四季", first.title)
+        assertEquals("初春", first.pages.first().title)
+        assertTrue(ReaderStore.content(c, first, 1).contains("安静"))
+        val comic = File(root, "夜航.cbz")
+        write(comic) {
+            for (i in listOf(10, 2, 1)) {
+                val pic = Bitmap.createBitmap(500, 760, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(pic)
+                canvas.drawColor(0xff19293e.toInt())
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                paint.color = 0xffe7eda2.toInt()
+                canvas.drawCircle(320f - i * 6, 198f + i * 2, 88f, paint)
+                paint.color = 0xff758fc6.toInt()
+                canvas.drawRect(0f, 438f, 500f, 760f, paint)
+                paint.color = Color.WHITE
+                paint.textSize = 62f
+                canvas.drawText("夜航", 44f, 570f, paint)
+                paint.textSize = 28f
+                canvas.drawText("第 " + i + " 页", 46f, 640f, paint)
+                val buf = ByteArrayOutputStream()
+                pic.compress(Bitmap.CompressFormat.PNG, 100, buf)
+                entry("page" + i + ".png", buf.toByteArray())
+                pic.recycle()
+            }
+        }
+        val invalid = File(root, "invalid.cbz")
+        write(invalid) { entry("../outside.sql", byteArrayOf(7)) }
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            assertTrue(runCatching { ReaderStore.importBook(c, Uri.fromFile(invalid)) }.isFailure)
+        }
+        ReaderStore.importBook(c, Uri.fromFile(comic))
+        val v = ReaderStore.current(c)!!
+        assertEquals("page2.png", v.pages[1].src)
+        assertEquals("page10.png", v.pages.last().src)
+        assertFalse(File(c.filesDir, "outside.sql").exists())
+        assertNotNull(ReaderStore.image(c, v, v.pages.first().src, 500))
+        ReaderStore.remember(c, txt, 3, 70)
+    }
+
+    @Test
+    fun remoteFormat() {
+        assertEquals("123", videoId("https://space.bilibili.com/123/video", true))
+        assertNull(videoId("http://bad/123", true))
+        assertNull(videoId("https://www.youtube.com/@abc", false))
+        assertEquals(
+            "UC_x5XG1OV2P6uZZ5FSM9Ttw",
+            videoId("https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw", false),
+        )
+    }
+
+    @Test
+    fun dashboard() = runBlocking {
+        if (!safe) return@runBlocking
+        val repo = SettingsRepository(c)
+        check(repo.registered())
+        val p = repo.current().pairing!!
+        val now = System.currentTimeMillis() / 1000
+        val nodes = JSONObject()
+        val fake = listOf("linux", "windows", "seoul", "n0123456789123456", "n5432109876543210")
+        val links = JSONObject()
+        for ((i, id) in fake.withIndex()) {
+            val d =
+                JSONObject()
+                    .put("cpu", listOf(13, 27, 41, 17, 16)[i])
+                    .put("cores", 2)
+                    .put("memory", listOf(31, 93, 46, 37, 64)[i])
+                    .put("memory_gb", 2.0)
+                    .put("disk", 29 + 6 * i)
+                    .put("disk_gb", 40.0)
+                    .put("rx", 42 + i * 88)
+                    .put("tx", 210 + i * 261)
+                    .put("uptime", 839432)
+                    .put("seen", now - 2)
+                    .put(
+                        "history",
+                        JSONArray(
+                            List(24) { j ->
+                                JSONArray(
+                                    listOf(
+                                        now - 240 + 10 * j,
+                                        7 + ((i * 36 + j * j * 5 + j * i * 12) % 34),
+                                    )
+                                )
+                            }
+                        ),
+                    )
+            nodes.put(id, d)
+            if (id.startsWith("n"))
+                links.put(
+                    id,
+                    JSONObject().put("name", if (i == 3) "家庭存储" else "测试机").put("pending", false),
+                )
+        }
+        val desk =
+            JSONObject()
+                .put("id", "99999999")
+                .put("server", "example.invalid")
+                .put("key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+                .put("online", false)
+                .put("last_online", now - 2400)
+                .put("checked", now)
+        val stats =
+            JSONObject()
+                .put("id", "99999999")
+                .put("cpu", 12)
+                .put("total_bytes", 16000000)
+                .put("used_bytes", 12345678)
+                .put("measured_at", now - 5400)
+        for (i in 0..16) {
+            val t = now - (16 - i) * 25
+            nodes.getJSONObject("seoul").put("seen", t).put("cpu", 12 + ((i * 3 + i * i) % 36))
+            repo.saveFleet(
+                p,
+                JSONObject()
+                    .put("now", t)
+                    .put("nodes", nodes)
+                    .put("linked", links)
+                    .put("desktop", desk)
+                    .put("pc_metrics", stats)
+                    .toString(),
+            )
+        }
+        val feeds =
+            JSONObject(
+                """{"categories":[{"id":2,"title":"科技与数码"},{"id":3,"title":"新闻与随笔"},{"id":4,"title":"视频更新"},{"id":5,"title":"中文译文"}],"feeds":[{"id":1,"title":"技术周刊","unread":32,"categoryId":2,"entries":136},{"id":2,"title":"少数派","unread":15,"categoryId":2,"entries":64},{"id":3,"title":"每日速读","unread":28,"categoryId":3,"entries":118},{"id":4,"title":"开发者频道","unread":7,"categoryId":4,"kind":"youtube","entries":35},{"id":5,"title":"哔哩哔哩 · 公开投稿","unread":4,"categoryId":4,"kind":"bili","entries":12},{"id":6,"title":"技术译文","unread":9,"categoryId":5,"entries":37}],"services":[{"id":"freshrss","status":"running"},{"id":"rssbox","status":"running"},{"id":"translate","status":"running"},{"id":"redis","status":"running"}],"pipeline":{"feeds":4,"ready":4,"fetched":4,"entries":95,"translated":91}}"""
+            )
+        for (i in 0..5) feeds
+            .getJSONArray("feeds")
+            .getJSONObject(i)
+            .put("checked", java.time.Instant.ofEpochSecond(now - i * 470).toString())
+        for (i in 0..3) feeds
+            .getJSONArray("services")
+            .getJSONObject(i)
+            .put("started", java.time.Instant.ofEpochSecond(now - 20000).toString())
+        feeds.getJSONObject("pipeline").put("fetchAt", now - 260).put("translateAt", now - 238)
+        c.getSharedPreferences("highlights", 0)
+            .edit()
+            .putString("feed_state", feeds.toString())
+            .commit()
+        Highlights.rss(c, PulseService.parseFeeds(feeds))
+        Highlights.music(
+            c,
+            JSONObject(
+                    """{"items":[],"counts":{"done":42,"waiting":5,"working":1},"nas":{"name":"飞牛 NAS","id":"fake"}}"""
+                )
+                .put("at", now),
+        )
+        assertEquals(6, Device.visible(repo.current()).size)
+        assertTrue(Trends.get(c).history("seoul", 3600, now).size >= 10)
+        assertTrue(repo.current().fleet!!.linked.size == 2)
+    }
+}
