@@ -1,0 +1,218 @@
+package site.litzs.pulse
+
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.activity.BackEventCompat
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Assume
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import site.litzs.pulse.data.*
+import site.litzs.pulse.widget.*
+
+/** Exercise the actual screens which previously lost state, bounced or had no way in. */
+class InteractionRegressionTest {
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Before fun checkSandbox() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("bookWidgets") == "1")
+        check(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        check(Settings.Global.getInt(c.contentResolver, Settings.Global.AIRPLANE_MODE_ON) == 1)
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        check(runBlocking { SettingsRepository(c).registered() })
+        see("今日时光")
+    }
+
+    private fun see(text: String, partial: Boolean = false) {
+        try {
+            ui.waitUntil(15_000) {
+                ui.onAllNodesWithText(text, substring = partial).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitForIdle()
+        } catch (error: Throwable) {
+            throw AssertionError("Missing screen content $text", error)
+        }
+    }
+
+    private fun tap(text: String) {
+        see(text)
+        ui.onAllNodesWithText(text).onFirst().performClick()
+        ui.waitForIdle()
+    }
+
+    private fun reveal(text: String) {
+        ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText(text))
+        ui.waitForIdle()
+        ui.onAllNodesWithText(text).onFirst().assertIsDisplayed()
+    }
+
+    private fun setting(label: String) {
+        ui.onNodeWithContentDescription("打开设置").performClick()
+        see("连接设置")
+        reveal(label)
+        tap(label)
+    }
+
+    @Test fun providerListSettlesAndAbandonedKeyIsNotRetained() {
+        reveal("AI 订阅")
+        tap("AI 订阅")
+        tap("＋ 添加订阅")
+        see("Codex")
+        // Reproduce dragging to the bottom then back. After each drag the list
+        // should settle without jumping to the top or showing a second picker.
+        val list = ui.onAllNodes(hasScrollToIndexAction()).onFirst()
+        repeat(3) {
+            list.performTouchInput { swipeUp() }
+            reveal("MiMo Token Plan")
+            val bottom = ui.onNodeWithText("MiMo Token Plan")
+            val position = bottom.fetchSemanticsNode().boundsInRoot.top
+            SystemClock.sleep(300)
+            ui.waitForIdle()
+            bottom.assertIsDisplayed()
+            assertEquals(position, bottom.fetchSemanticsNode().boundsInRoot.top, 1f)
+            list.performTouchInput { swipeDown() }
+            reveal("Codex")
+        }
+        ui.onAllNodesWithText("连接").onFirst().assertIsEnabled().performClick()
+        see("连接 DeepSeek")
+        ui.onNodeWithText("验证并保存").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextReplacement("offline-dummy")
+        ui.onNodeWithText("验证并保存").assertIsEnabled()
+        tap("取消")
+        ui.onAllNodesWithText("连接").onFirst().performClick()
+        see("连接 DeepSeek")
+        ui.onNodeWithText("验证并保存").assertIsNotEnabled()
+        tap("取消")
+        tap("完成")
+        see("＋ 添加订阅")
+        assertEquals(listOf(AiProvider.CODEX.id),
+            runBlocking { SettingsRepository(c).current().visibleSubscriptions.map { it.id } })
+    }
+
+    @Test fun offlineResumeAndBackCancellationKeepTheCurrentPage() {
+        val key = PhoneIdentity.fingerprint()
+        setting("连接设置")
+        see("已绑定这台手机")
+        val scenario = ui.activityRule.scenario
+        repeat(3) {
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            see("已绑定这台手机")
+            ui.onNodeWithText("测试连接").assertIsEnabled()
+            ui.onNodeWithText("重新绑定这台手机").assertDoesNotExist()
+        }
+        scenario.recreate()
+        see("已绑定这台手机")
+        fun gesture(right: Boolean, cancel: Boolean) {
+            val edge = if (right) BackEventCompat.EDGE_RIGHT else BackEventCompat.EDGE_LEFT
+            fun event(progress: Float) = BackEventCompat(
+                if (right) 850f - progress * 280 else progress * 280, 440f, progress, edge, SystemClock.uptimeMillis()
+            )
+            ui.runOnIdle { ui.activity.onBackPressedDispatcher.dispatchOnBackStarted(event(0f)) }
+            for (value in listOf(.15f, .35f, .62f)) {
+                ui.runOnIdle { ui.activity.onBackPressedDispatcher.dispatchOnBackProgressed(event(value)) }
+            }
+            ui.runOnIdle {
+                val back = ui.activity.onBackPressedDispatcher
+                if (cancel) back.dispatchOnBackCancelled() else back.onBackPressed()
+            }
+            ui.waitForIdle()
+        }
+        gesture(right = false, cancel = true)
+        see("已绑定这台手机")
+        gesture(right = true, cancel = true)
+        see("已绑定这台手机")
+        gesture(right = false, cancel = false)
+        see("Litz  " + BuildConfig.VERSION_NAME)
+        ui.onNodeWithText("已绑定这台手机").assertDoesNotExist()
+        check(PhoneIdentity.fingerprint() == key)
+        assertTrue(runBlocking { SettingsRepository(c).registered() })
+    }
+
+    @Test fun rssPresetsCustomIntervalAndManualModePersist() {
+        val plan = RefreshPlan.RSS
+        val before = plan.minutes(c)
+        val background = plan.rssOption(c, "background")
+        val grab = plan.rssOption(c, "grab")
+        try {
+            setting("刷新与提醒")
+            see("自动刷新")
+            tap("订阅维护")
+            see("RSS 刷新计划")
+            // Use explicit expected captions rather than the UI's own formatter.
+            for (choice in listOf("15 分钟", "30 分钟", "1 小时", "2 小时", "6 小时",
+                "12 小时", "每天", "手动")) {
+                tap(choice)
+                val expected = when (choice) {
+                    "手动" -> "仅手动"
+                    "每天" -> choice
+                    else -> "每 $choice"
+                }
+                ui.onNodeWithText("保存 · $expected").assertIsEnabled()
+            }
+            val field = ui.onNode(hasSetTextAction())
+            for (bad in listOf("14", "10081")) {
+                field.performTextReplacement(bad)
+                ui.onNodeWithText("保存").assertIsNotEnabled()
+            }
+            field.performTextReplacement("95")
+            ui.onNodeWithText("保存 · 每 1 小时 35 分钟").performScrollTo().assertIsEnabled().performClick()
+            ui.waitUntil(5000) { plan.minutes(c) == 95 }
+            see("每 1 小时 35 分钟  ›")
+            ui.activityRule.scenario.recreate()
+            see("每 1 小时 35 分钟  ›")
+            tap("订阅维护")
+            see("RSS 刷新计划")
+            tap("手动")
+            tap("保存 · 仅手动")
+            ui.waitUntil(5000) { plan.minutes(c) == 0 }
+            see("仅手动  ›")
+            assertFalse(plan.rssOption(c, "background"))
+            assertFalse(plan.rssOption(c, "grab"))
+        } finally {
+            plan.setRss(c, before, background, grab)
+        }
+    }
+
+    @Test fun anotherCardCanBeStartedWithoutEditingTheFirstOne() {
+        val host = AppWidgetHost(c, 4093)
+        val id = host.allocateAppWidgetId()
+        val manager = AppWidgetManager.getInstance(c)
+        val provider = ShelfCards.provider(c, Part.READER)
+        try {
+            assertTrue(manager.bindAppWidgetIdIfAllowed(id, provider))
+            BookWidgets.save(c, id, ReadingFace(2))
+            setting("桌面小组件")
+            see("1 张已添加", partial = true)
+            tap("已在桌面")
+            see("管理桌面卡片")
+            ui.onNodeWithContentDescription("新增小组件").performClick()
+            see("新增小组件")
+            val addReading = hasText(Part.READER.title) and hasText("添加") and hasClickAction()
+            ui.onNode(addReading).performClick()
+            see("添加阅读卡")
+            ui.onNodeWithText("添加到桌面").assertIsEnabled()
+            ui.onNodeWithText("保存这张卡").assertDoesNotExist()
+            // Stop before asking the launcher to pin. Verify the original ID
+            // and the existing weekly reading face survive cancelling the new one.
+            ui.onNodeWithContentDescription("关闭面板").performClick()
+            see("管理桌面卡片")
+            assertEquals(listOf(id), manager.getAppWidgetIds(provider).toList())
+            assertEquals(2, BookWidgets.face(c, id).kind)
+        } finally {
+            BookWidgets.forget(c, id)
+            host.deleteAppWidgetId(id)
+            host.deleteHost()
+        }
+    }
+}

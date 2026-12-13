@@ -82,6 +82,7 @@ run_tests() {
     # ADB exits 0 for assertion failures, ignored methods and some test crashes.
     if ! timeout 480 adb shell am instrument -w -r -e sandbox 1 "$@" -e class "$classes" \
         "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > "$log" ||
+        ! python3 .github/scripts/test-plan.py verify "$group" "$log" ||
         ! grep -Eq 'OK \([1-9][0-9]* tests?\)' "$log" ||
         grep -Eq 'INSTRUMENTATION_STATUS_CODE: -|FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed|shortMsg=' "$log"; then
         tail -n 90 "$log"
@@ -116,11 +117,18 @@ case "$SUITE" in
         run_tests navigation
         run_tests tools
         adb shell appwidget grantbind --package "$pkg" --user 0
+        run_tests data
         run_tests widgets -e bookWidgets 1
         adb shell appwidget revokebind --package "$pkg" --user 0
+        seed
+        adb shell appwidget grantbind --package "$pkg" --user 0
+        run_tests interactions -e bookWidgets 1
+        adb shell appwidget revokebind --package "$pkg" --user 0
+        seed
         run_tests features -e gallery 1
         adb pull "/sdcard/Android/data/$pkg/files/gallery/rule-preview.png" "$report/rule-preview.png"
         seed
+        run_tests screenFixtures
         run_tests screens -e gallery 1
         adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/gallery"
         for name in home devices library widgets settings feeds books traffic book-sources book-subscriptions; do

@@ -1,5 +1,6 @@
-"""Register every instrumentation class. Never silently lose coverage to a rename."""
+"""Match the Kotlin tests to the methods the Android runner actually executed."""
 from pathlib import Path
+import re
 import sys
 
 groups = {
@@ -8,9 +9,12 @@ groups = {
     "pagination": "TypesetterTest",
     "navigation": "NavigationTest PhoneStudioTest",
     "features": "FeatureJourneyTest",
-    "tools": "PhoneProofTest ExampleInstrumentedTest FeedAndWidgetTest QuotaProvidersTest QuotaStorageTest MobileShelfTest MusicShelfUiTest TrafficDeviceTest ArchiveAndStudioTest",
-    "widgets": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples ReadingWidgetTest VisualChecks",
-    "screens": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples GalleryTest",
+    "interactions": "InteractionRegressionTest",
+    "tools": "PhoneProofTest DistributionTest FeedAndWidgetTest QuotaProvidersTest QuotaStorageTest MobileShelfTest MusicShelfUiTest TrafficDeviceTest ArchiveAndStudioTest",
+    "data": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
+    "widgets": "ReadingWidgetTest VisualChecks",
+    "screenFixtures": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
+    "screens": "GalleryTest",
     "download": "PackageStreamTest",
     "gateway": "GatewayRoundTripTest",
     "startup": "LaunchFixtureTest",
@@ -19,17 +23,62 @@ groups = {
     "recover": "UpgradePathTest#repairWithoutBridge",
     "recovered": "UpgradePathTest#persistedRepair",
 }
-# These two exercises require a private historical installation. The migration and book
-# scenarios above cover the public contracts using only synthetic state.
-manual = {"ReaderMigrationTest", "LegacyShelfCapture"}
-base=Path("app/src/androidTest/java/site/litzs/pulse")
-found={p.stem for p in base.rglob("*.kt") if "@Test" in p.read_text()}
-registered={item.partition("#")[0] for items in groups.values() for item in items.split()} | manual
-if found != registered:
-    raise SystemExit("Unregistered or missing test classes: "+str(sorted(found ^ registered)))
-if len(sys.argv)==1:
-    print(f"Hosted test classes: {len(found-manual)}. Historical-only fixtures: {len(manual)}.")
-elif sys.argv[1]=="groups":
+# These private historical installations are never shared with a hosted runner.
+manual = {
+    "ReaderMigrationTest#originalStateSurvivesInPlaceInstall",
+    "LegacyShelfCapture#snapshotLastId",
+    "UpgradePathTest#persisted40",
+    "UpgradePathTest#bridge41",
+    "UpgradePathTest#skippedBridge503",
+    "UpgradePathTest#final50",
+}
+
+base = Path("app/src/androidTest/java/site/litzs/pulse")
+found = set()
+for path in base.rglob("*.kt"):
+    content = path.read_text(encoding="utf-8")
+    methods = re.findall(r"@Test\s+(?:@\S+\s+)*fun\s+(\w+)\s*\(", content)
+    if len(methods) != len(re.findall(r"@Test\b", content)):
+        raise SystemExit(f"Check manual or parameterized cases in {path.name}")
+    found.update(f"{path.stem}#{method}" for method in methods)
+
+def selected(name):
+    tests = set()
+    for key in groups[name].split():
+        matches = {s for s in found if s == key or s.startswith(key+"#")}
+        if not matches:
+            raise SystemExit("No tests matched " + key)
+        tests.update(matches)
+    return tests
+
+hosted = set().union(*(selected(group) for group in groups))
+if found != hosted | manual or hosted & manual:
+    raise SystemExit(f"Unregistered or conflicting tests: {sorted((found ^ (hosted | manual)) | (hosted & manual))}")
+
+if len(sys.argv) == 1:
+    print(f"Hosted device methods: {len(hosted)}. Historical-only methods: {len(manual)}.")
+elif sys.argv[1] == "groups":
     print(" ".join(groups))
+elif sys.argv[1] == "verify":
+    group, log = sys.argv[2:]
+    expected = selected(group)
+    results = []
+    data = Path(log).read_text(encoding="utf-8", errors="replace")
+    # An instrumentation success exit can hide a missing class, an assumption
+    # failure or a method which AndroidJUnitRunner never discovered.
+    fields = {}
+    for line in data.splitlines():
+        if line.startswith("INSTRUMENTATION_STATUS: "):
+            key, _, value = line.removeprefix("INSTRUMENTATION_STATUS: ").partition("=")
+            fields[key] = value
+        elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
+            code = int(line.split(": ",1)[1])
+            if code < 0:
+                raise SystemExit(f"{group} reported a skipped or failed test")
+            if code == 0 and "test" in fields:
+                results.append(fields["class"].split(".")[-1] + "#" + fields["test"])
+            fields.clear()
+    if sorted(results) != sorted(expected):
+        raise SystemExit(f"{group}: expected {len(expected)}, ran {len(results)}, differences {sorted(expected ^ set(results))}")
 else:
     print(",".join("site.litzs.pulse."+name for name in groups[sys.argv[1]].split()))

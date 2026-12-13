@@ -58,8 +58,11 @@ internal object ServiceProfile {
                     .putString("blog", BuildConfig.PREVIOUS_BLOG).putBoolean("seeded", true).commit()
             }
         }
-        routes = runCatching { ServiceRoutes.from(previous("hub"), previous("edge")) }
-            .getOrElse { ServiceRoutes("", "") }
+        // Both routes are written atomically on enrollment. A partial saved pair
+        // must be recovered from the registered monitor, not guessed from its path.
+        routes = runCatching {
+            ServiceRoutes.from(previous("hub"), previous("edge").also { require(it.isNotBlank()) })
+        }.getOrElse { ServiceRoutes("", "") }
     }
 
     @Synchronized fun recover(profile: RecoveredProfile) {
