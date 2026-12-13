@@ -21,6 +21,7 @@ from collection_service import Library, Problem, check
 from device_access import DeviceAccess
 from device_profile import profile
 import update_cache
+import library_store
 from manage import state_dir, digest
 from sampler import samples, http
 from traffic_usage import query
@@ -193,7 +194,16 @@ class Gateway:
             body=handler.rfile.read(size)
             check(len(body)==size)
             return result(start,200,self.db.worker(path,handler.headers.get("Authorization",""),body))
+        if audience=="seoul" and path.startswith("/library/copy/"):
+            size=int(env.get("CONTENT_LENGTH") or 0)
+            check(0<=size<=128 and (method=="POST" or not size),413)
+            code,data=library_store.route(self.root,path.replace("/copy/","/",1),method,
+                handler.rfile.read(size),handler.headers.get("Authorization",""))
+            return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
         check(self.phone[audience].verify(handler),401)
+        if audience=="seoul" and path.startswith("/library/"):
+            code,data=library_store.route(self.root,path,method,handler.verified_body)
+            return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
         if (method,path) in (("GET","/device/check"),("POST","/device/activate")):
             return result(start,204)
         if method=="GET" and path=="/device/profile":

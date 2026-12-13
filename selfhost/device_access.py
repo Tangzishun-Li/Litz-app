@@ -49,7 +49,11 @@ class DeviceAccess:
             if headers.get("Transfer-Encoding") or len(headers.get_all("Content-Length", [])) > 1:
                 raise ValueError()
             size = int(headers.get("Content-Length", "0"))
-            if not 0 <= size <= 4096 or (method == "GET" and size):
+            # Only signed, bounded library writes have a larger body. Authentication,
+            # including the digest and nonce, is unchanged on each individual block.
+            library = self.audience == "seoul" and method == "POST" and re.fullmatch(
+                r"/library/(?:put/[0-9a-f]{64}/[0-9]{1,4}|publish)", path)
+            if not 0 <= size <= (524288 if library else 4096) or (method == "GET" and size):
                 raise ValueError()
             issued = headers.get("X-Pulse-Time", "")
             nonce = headers.get("X-Pulse-Nonce", "")

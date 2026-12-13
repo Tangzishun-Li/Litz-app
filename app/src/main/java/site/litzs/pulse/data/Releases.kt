@@ -24,7 +24,7 @@ internal object Releases {
     const val PAGE = "$PROJECT/releases"
     const val GUIDE = "$PROJECT/blob/main/docs/server.md"
     private const val API = "https://api.github.com/repos/Tangzishun-Li/Litz-app/releases/latest"
-    private val net by lazy { OkHttpClient.Builder().followSslRedirects(false).callTimeout(10,TimeUnit.SECONDS).build() }
+    private val net by lazy { OkHttpClient.Builder().followSslRedirects(false).connectTimeout(4,TimeUnit.SECONDS).callTimeout(6,TimeUnit.SECONDS).build() }
 
     private fun sha(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
     @Suppress("DEPRECATION")

@@ -52,6 +52,52 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((204,b""), self.api("/device/check"))
         return code
 
+    def test_library_requires_phone_and_seals_only_complete_revisions(self):
+        import hashlib
+        import secrets
+        self.activate()
+        self.assertEqual(401,self.send("/pulse-edge/library/status")[0])
+        self.assertEqual(404,self.api("/library/status",hub=True)[0])
+        self.assertEqual(401,self.api("/device/activate",b"x"*4097)[0])
+        self.assertEqual(401,self.api("/library/put/bad/0",b"x"*4097)[0])
+        self.assertEqual(401,self.api("/library/publish",b"x"*524289)[0])
+        def put(data):
+            key=hashlib.sha256(data).hexdigest()
+            meta=dict(id=key,size=len(data))
+            self.assertEqual(0,json.loads(self.api("/library/begin",meta)[1])["offset"])
+            self.assertEqual(404,self.api("/library/get/"+key+"/0")[0])
+            for i in range(0,len(data),524288):
+                self.assertEqual(i,json.loads(self.api("/library/begin",meta)[1])["offset"])
+                code,out=self.api("/library/put/"+key+"/"+str(i//524288),data[i:i+524288])
+                self.assertEqual(200,code)
+                self.assertEqual(min(len(data),i+524288),json.loads(out)["offset"])
+            self.assertTrue(json.loads(self.api("/library/begin",meta)[1])["complete"])
+            return key
+        content=b"a"*524288+b"complete"
+        book=put(content)
+        head=put(b"protected index")
+        self.assertEqual(404,self.api("/library/get/"+head+"/0")[0])
+        self.assertEqual(409,self.api("/library/publish",dict(base="",head=head,files=["f"*64]))[0])
+        revision=dict(base="",head=head,files=[book])
+        self.assertEqual(200,self.api("/library/publish",revision)[0])
+        self.assertEqual(409,self.api("/library/publish",revision)[0])
+        self.assertEqual((200,b"complete"),self.api("/library/get/"+book+"/1"))
+        self.assertEqual(404,self.api("/library/get/"+book+"/2")[0])
+        self.assertEqual(400,self.api("/library/begin",dict(id="../bad",size=1))[0])
+        self.assertEqual(200,self.api("/library/begin",dict(id="e"*64,size=3))[0])
+        self.assertEqual(422,self.api("/library/put/"+"e"*64+"/0",b"bad")[0])
+        self.assertEqual(401,self.send("/pulse-edge/library/copy/manifest")[0])
+        secret=secrets.token_hex(32)
+        (self.root/"library-copy.sha256").write_text(hashlib.sha256(secret.encode()).hexdigest())
+        h={"Authorization":"Bearer "+secret}
+        prefix="/pulse-edge/library/copy/"
+        self.assertEqual(200,self.send(prefix+"manifest",headers=h)[0])
+        self.assertEqual(404,self.send(prefix+"publish","POST",b"{}",h)[0])
+        self.assertEqual(401,self.send("/pulse-edge/library/status",headers=h)[0])
+        self.assertEqual((200,b"complete"),self.send(prefix+"get/"+book+"/1",headers=h))
+        self.assertEqual(200,self.send(prefix+"ack","POST",json.dumps(dict(head=head)).encode(),h)[0])
+        self.assertEqual(head,json.loads(self.api("/library/status")[1])["copies"])
+
     def test_existing_phone_recovers_only_allowlisted_fields(self):
         root = self.root / "device-profile.json"
         self.activate()

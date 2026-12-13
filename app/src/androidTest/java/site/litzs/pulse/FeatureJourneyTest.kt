@@ -75,6 +75,10 @@ class FeatureJourneyTest {
         enter("应用更新","检查更新")
         tap("检查更新")
         waitText("暂时无法获取",true)
+        Assert.assertFalse(AppUpdate.state.value.checking)
+        Assert.assertFalse(AppUpdate.state.value.fetching)
+        tap("检查更新")
+        waitText("暂时无法获取",true)
         up()
         enter("关于 Litz","开发者　",true)
     }

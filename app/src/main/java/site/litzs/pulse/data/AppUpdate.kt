@@ -31,9 +31,16 @@ internal object AppUpdate {
     @Synchronized fun check(context: Context) {
         if (mutable.value.fetching || mutable.value.checking) return
         val cache = context.applicationContext.cacheDir
+        val connectivity = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
         mutable.value = UpdateStatus(checking = true)
         scope.launch {
             mutable.value = try {
+                // A VPN or a private route may be working without Android's validated
+                // Internet flag. Only skip the two remote attempts if there is no route.
+                if (connectivity != null && connectivity.activeNetwork == null) {
+                    mutable.value = UpdateStatus(note = "暂时无法获取正式版本，当前没有网络连接。")
+                    return@launch
+                }
                 val r = Releases.latest()
                 if (r == null) UpdateStatus(note = "暂未发现更高的正式版本")
                 else {
