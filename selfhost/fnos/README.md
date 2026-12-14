@@ -27,7 +27,7 @@
 
 1. 只把 `relay/` 装到中转机。在该目录运行 `sh setup.sh` 后再运行 `docker compose up -d`。脚本会拒绝覆盖已有材料。放行 TCP 17441 供飞牛主动连接。代理的 17443 只监听容器内回环，过滤后的 17845 只映射宿主机回环。不要把这两个端口直接公开。
 2. 在 VPS 的 HTTPS 管理面板建独立域名，例如 `music.example.org`，目标填 `http://127.0.0.1:17845`。面板运行在容器里时，须让它能在隔离网络内访问目标。代理保留 POST、请求体、Range、Content-Type、X-Litz-Gate 和响应的 Content-Range，关闭缓存。不要直接转发到原始音乐端口。中转侧只处理播放、专辑、搜索、封面和歌词等指定只读接口。
-3. 只把 `to-nas` 内的 `server.crt` 和 `link.token` 安全传到飞牛的 `bridge/`。私钥和 `private/` 整个目录都留在中转机。证书有效期 825 天，轮换时同步更新飞牛的证书。妥善保管和备份这些文件。
+3. 只把 `to-nas` 内的 `server.crt` 和 `link.token` 安全传到飞牛的 `bridge/`。给运行播放容器的用户读取此目录和这两个文件的权限。中转机的 `.env` 默认由脚本按当前 UID 和 GID 创建，如已有文件请确认 UID 和 GID 与 `private/` 所有者相符。私钥和 `private/` 整个目录都留在中转机。证书有效期 825 天，轮换时同步更新飞牛的证书。妥善保管和备份这些文件。
 4. 在 NAS 的 `.env` 追加 `LITZ_TUNNEL_HOST=music.example.org`，域名要直接指向该 VPS，能连接 17441。运行 `docker compose -f listen.yaml --profile relay up -d`。默认不会启动中转。使用图形面板时需要启用 relay 配置或设置 `COMPOSE_PROFILES=relay`。
 5. 在中转机上查看 `private/gate.env`，将等号后的中转访问码填入 **飞牛播放 → 服务器中转**。地址填 `https://music.example.org`。另填 Navidrome 的 API 密钥或普通音乐账号。NAS 的配对码、手机的绑定码、音乐访问码和隧道令牌各有用途。
 6. 测试成功后关闭手机 Wi-Fi，用流量播放一首自己的歌并拖动进度。若报 404，检查访问码和 HTTPS 路由。若报 502，检查飞牛的 outbound 容器和 17441。关闭中转可在飞牛执行 `docker compose -f listen.yaml --profile relay stop outbound`。家庭直连仍可使用。

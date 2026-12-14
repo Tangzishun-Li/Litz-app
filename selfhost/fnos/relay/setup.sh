@@ -9,6 +9,9 @@ if [ -e private ] || [ -e to-nas ]; then
 fi
 command -v openssl >/dev/null
 mkdir private to-nas
+if [ ! -e .env ]; then
+    printf 'LITZ_UID=%s\nLITZ_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+fi
 openssl req -x509 -newkey rsa:3072 -nodes -days 825 \
     -subj '/CN=litz-music-bridge' -addext 'subjectAltName=DNS:litz-music-bridge' \
     -keyout private/server.key -out private/server.crt 2>/dev/null

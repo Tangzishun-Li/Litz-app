@@ -26,6 +26,7 @@ services:
   outbound:
     image: ghcr.io/fatedier/frpc:v0.72.1
     profiles: [relay]
+    user: "${LITZ_UID:-1000}:${LITZ_GID:-1000}"
     restart: unless-stopped
     depends_on: [radio]
     command: ["-c", "/etc/frp/client.toml"]

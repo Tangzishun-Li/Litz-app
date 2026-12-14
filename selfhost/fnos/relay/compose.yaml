@@ -2,6 +2,7 @@ name: litz-music-relay
 services:
   bridge:
     image: ghcr.io/fatedier/frps:v0.72.1
+    user: "${LITZ_UID:-0}:${LITZ_GID:-0}"
     command: ["-c", "/etc/frp/server.toml"]
     volumes:
       - ./server.toml:/etc/frp/server.toml:ro
