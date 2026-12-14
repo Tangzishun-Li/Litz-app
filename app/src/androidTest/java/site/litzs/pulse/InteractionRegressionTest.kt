@@ -166,7 +166,7 @@ class InteractionRegressionTest {
                 ui.onNodeWithText("保存").assertIsNotEnabled()
             }
             field.performTextReplacement("95")
-            ui.onNodeWithText("保存 · 每 1 小时 35 分钟").performScrollTo().assertIsEnabled().performClick()
+            ui.onNodeWithText("保存 · 每 1 小时 35 分钟").assertIsDisplayed().assertIsEnabled().performClick()
             ui.waitUntil(5000) { plan.minutes(c) == 95 }
             see("每 1 小时 35 分钟  ›")
             ui.activityRule.scenario.recreate()
