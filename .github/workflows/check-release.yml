@@ -40,7 +40,7 @@ jobs:
           done
           echo "::error::Missing GitHub release metadata or final APK digest."
           exit 1
-      - name: Download the APK anonymously and simulate cache resumption
+      - name: Download release files anonymously and simulate APK cache resumption
         run: |
           set -euo pipefail
           bt="$ANDROID_HOME/build-tools/36.0.0"

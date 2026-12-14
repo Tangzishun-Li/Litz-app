@@ -67,3 +67,37 @@ with tempfile.TemporaryDirectory() as work:
         raise RuntimeError("Resumed download differs from official release")
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
         print(f"## {tag}\n\n{asset['name']} · {asset['size']} 字节\n\n公开下载、文件长度、摘要、包名、版本、签名和缓存续传已核对。\n\nSHA-256\n\n    {sha}",file=summary)
+
+# Earlier releases contain only the Android application. Validate the starter
+# kit separately so an extra ZIP can never be mistaken for an application.
+kit_name = f"Litz-{tag[1:]}-fnOS.zip"
+kits = [row for row in json.loads(metadata.read_bytes())["assets"] if row["name"] == kit_name]
+if kits:
+    import io
+    import runpy
+    import zipfile
+    name = kit_name
+    item, = kits
+    url = f"https://github.com/{update_cache.PROJECT}/releases/download/{tag}/{name}"
+    if item["browser_download_url"] != url or not 0 < item["size"] <= 1048576:
+        raise ValueError("Unexpected starter kit asset")
+    for attempt in range(4):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent":"Litz-release-check"})
+            with http.open(request, timeout=25) as response:
+                raw = response.read(1048577)
+            if len(raw) != item["size"] or "sha256:" + hashlib.sha256(raw).hexdigest() != item["digest"]:
+                raise ValueError("Starter kit digest mismatch")
+            break
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            if attempt == 3:
+                raise
+            time.sleep(8 * (attempt + 1))
+    allow = runpy.run_path(str(Path(__file__).with_name("package-fnos.py")))["FILES"]
+    with zipfile.ZipFile(io.BytesIO(raw)) as kit:
+        if sorted(kit.namelist()) != sorted("Litz-fnOS/" + p for p in allow):
+            raise ValueError("Unexpected files in starter kit")
+        if sum(member.file_size for member in kit.infolist()) > 4194304 or kit.testzip() is not None:
+            raise ValueError("Invalid starter kit")
+    with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
+        print(f"\n{name} · 已核对公开下载、摘要和 {len(allow)} 份模板及许可文件。", file=summary)

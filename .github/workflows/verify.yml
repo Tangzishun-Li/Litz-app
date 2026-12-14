@@ -58,6 +58,24 @@ jobs:
           HOSTED_RUNNER: ${{ runner.environment }}
         working-directory: selfhost
         run: bash qa/listen.sh
+      - name: Verify the public fnOS kit independently from local settings
+        run: |
+          python3 .github/scripts/package-fnos.py
+          (cd out/fnos && sha256sum -c SHA256SUMS)
+          unzip -q out/fnos/Litz-*-fnOS.zip -d "$RUNNER_TEMP/kit"
+          cd "$RUNNER_TEMP/kit/Litz-fnOS"
+          docker compose --env-file env.example -f compose.yaml config --quiet
+          docker compose --env-file env.example -f listen.yaml --profile relay config --quiet
+          sh -n relay/setup.sh
+      - name: Publish the verified Docker templates
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: litz-fnos
+          path: out/fnos/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
   build:
     name: Android · compile once, unit tests and lint
     runs-on: ubuntu-24.04

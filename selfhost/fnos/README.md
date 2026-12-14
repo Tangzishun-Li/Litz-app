@@ -2,6 +2,8 @@
 
 手机的 **音乐库** 有两条独立通道。可以只装播放服务，已有歌曲无需重新入库。
 
+第一次使用，下载 [Releases](https://github.com/Tangzishun-Li/Litz-app/releases/latest) 中以 `-fnOS.zip` 结尾的文件，解压到新建文件夹。**不要把解压目录直接覆盖到已有的音乐目录。** 已部署的用户只更新 Compose、接收端脚本和模板，保留原先的 `.env`、身份卷、配对信息和播放器数据库。
+
 | 需要做的事 | 手机入口 | NAS 一侧 |
 | --- | --- | --- |
 | 服务器搜歌，交给飞牛保存 | 连接飞牛、任务、飞牛曲库 | `compose.yaml` 接收端主动领任务。按[安装步骤](../../docs/server.md)配对 |
@@ -10,8 +12,8 @@
 
 ## 第一步　只在家里试播
 
-1. 把整个目录复制到 fnOS。保留现有的 `library` 和 `existing`，没有时再创建。前者用于接收端下载，后者可挂已有曲库。在 `listen.yaml` 里替换左侧路径，右侧保持 `/music/…:ro`。播放服务只扫描和读取音乐。
-2. 新建 `player-data`，在飞牛文件权限里给运行容器的账号读写权限，同时给两个音乐目录读取权限。在该目录的 `.env` 中**追加**下面三行，按实际情况替换。保留原有接收端变量。UID 和 GID 是能访问这些文件的普通用户编号，可在 NAS 终端用 `id` 查看。
+1. 把解压出的 `Litz-fnOS` 目录复制到 fnOS。从源码安装时，对应 `selfhost/fnos`。保留现有的 `library` 和 `existing`，没有时再创建。前者用于接收端下载，后者可挂已有曲库。在 `listen.yaml` 里替换左侧路径，右侧保持 `/music/…:ro`。播放服务只扫描和读取音乐。
+2. 新建 `player-data`，在飞牛文件权限里给运行容器的账号读写权限，同时给两个音乐目录读取权限。在 `listen.yaml` 旁边将 `env.example` 复制为 `.env`。在飞牛中启用显示隐藏文件，核对文件名没有多出的 .txt。按实际情况替换下面三行。保留原有接收端变量。UID 和 GID 是能访问这些文件的普通用户编号，可在 NAS 终端用 `id` 查看。
    ```dotenv
    LITZ_LAN_IP=192.168.1.20
    LITZ_UID=1000
@@ -20,6 +22,13 @@
 3. 在飞牛 Docker 的 Compose 页面从 `listen.yaml` 建立单独的播放项目，也可在本目录运行 `docker compose -f listen.yaml up -d`。示例中用浏览器访问 `http://192.168.1.20:4533`。只在可信家庭网络初始化，第一时间创建管理账号，再新建一个没有管理权的听歌用户。请勿在路由器上对外转发 4533。
 4. 在 Litz **音乐库 → 飞牛播放 → 家庭直连** 填写该根地址和普通音乐用户名、密码。如需用 HTTP，请确认内网选项。HTTP 内容未加密，建议配置 HTTPS。有 HTTPS 时还可以使用 Navidrome 的 API 密钥。应用只在连接测试通过后用本机密钥加密保存凭据。
 5. 在「最近入库」打开专辑，或在「歌单」「喜欢」「找歌」里选曲。点歌曲从该首开始，点加号插到下一首。播放器支持切歌、拖进度、队列、顺序、循环、随机和定时停止。歌词随曲库提供，带时间的歌词可点行跳转。大歌单超过一千首时分页。账户的歌单和喜欢在 Navidrome 管理。原来的服务器「我的歌单」继续独立工作。
+
+## 可选　把新歌存入飞牛
+
+1. 在手机 **音乐库 → 连接飞牛** 获取专用配对码，确认已连接自己控制的内容服务器。只想播放已有的歌时无需配对接收端。
+2. 在项目目录建立 `config`、`existing` 和 `library`。把配对码单独保存到 `config/pair.txt`。在 `.env` 的 `LITZ_SERVER` 一行填入手机所连内容服务器的 HTTPS 根地址，省略末尾的 `/pulse-edge`。中转域名只用于播放。
+3. 在飞牛 Docker 里另建一个 Compose 项目，选 `compose.yaml`。保留 `identity` 数据卷，等手机显示在线后移除 `pair.txt`。想让播放器看到刚下载的歌，请确认接收端和播放服务指向同一个 `library` 目录。
+4. 用一首有权保存的歌曲试单。接收端主动领任务，曲库元数据只在你发起索引时提交。音乐文件留在家里。新文件需要播放器扫描后才出现在歌单和专辑列表，可在 Navidrome 手动扫描。
 
 ## 第二步　可选的异地播放
 
@@ -31,5 +40,15 @@
 4. 在 NAS 的 `.env` 追加 `LITZ_TUNNEL_HOST=music.example.org`，域名要直接指向该 VPS，能连接 17441。运行 `docker compose -f listen.yaml --profile relay up -d`。默认不会启动中转。使用图形面板时需要启用 relay 配置或设置 `COMPOSE_PROFILES=relay`。
 5. 在中转机上查看 `private/gate.env`，将等号后的中转访问码填入 **飞牛播放 → 服务器中转**。地址填 `https://music.example.org`。另填 Navidrome 的 API 密钥或普通音乐账号。NAS 的配对码、手机的绑定码、音乐访问码和隧道令牌各有用途。
 6. 测试成功后关闭手机 Wi-Fi，用流量播放一首自己的歌并拖动进度。若报 404，检查访问码和 HTTPS 路由。若报 502，检查飞牛的 outbound 容器和 17441。关闭中转可在飞牛执行 `docker compose -f listen.yaml --profile relay stop outbound`。家庭直连仍可使用。
+
+## 遇到问题
+
+| 现象 | 先检查这里 |
+| --- | --- |
+| 家里连不上 | 手机先连家中 Wi-Fi。确认填的是 NAS 地址，`127.0.0.1` 只允许 NAS 本机访问。「家庭直连」填普通音乐账号 |
+| 能登录但没有歌曲 | 查看卷左侧路径、目录读取权限和扫描状态。保留右侧 `:ro`。手动索引只更新 Litz 服务端清单 |
+| 飞牛接收端一直离线 | 检查内容服务器的域名、配对码时效和文件名。不要把播放器密码写入配对文件 |
+| 在家能听，外出无法播放 | 检查中转域名的 HTTPS、单独的音乐访问码、隧道运行状态和服务器时钟。播放列表按连接保存，切换通道后从新通道选一首歌 |
+| 只想暂停 | 在 Docker 中停止对应的项目。不要删除挂载目录或身份卷。恢复时沿用原配置 |
 
 实现依据包括 [Navidrome Docker 安装说明](https://www.navidrome.org/docs/installation/docker/)、[Navidrome 的 OpenSubsonic 支持范围](https://www.navidrome.org/docs/developers/subsonic-api/)、[Subsonic 兼容认证](https://www.subsonic.org/pages/api.jsp)和[逐行歌词接口](https://opensubsonic.netlify.app/docs/endpoints/getlyricsbysongid/)。只接入你有权保存和播放的音源。媒体服务与 Litz 独立部署。
