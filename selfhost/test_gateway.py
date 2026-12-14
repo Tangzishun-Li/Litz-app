@@ -201,6 +201,43 @@ class ServerTest(unittest.TestCase):
         asset["browser_download_url"]="https://example.org/different"
         self.assertRaises(ValueError,update_cache.manifest,data)
 
+    def test_process_costs_are_read_only_after_binding_and_agent_consent(self):
+        path="/processes/seoul"
+        self.assertEqual(401,self.send("/pulse-edge"+path)[0])
+        self.activate()
+        self.assertEqual(200,self.api(path)[0])
+        self.assertTrue(json.loads(self.api(path)[1])["cached"])
+        self.assertEqual(404,self.api("/processes/pc")[0])
+        self.assertEqual(404,self.api(path,dict(cmd="ignored"))[0])
+        invite=json.loads(self.api("/links/pair",dict(name="Lab",kind="node"))[1])
+        p="/processes/"+invite["id"]
+        edge="/pulse-edge/agent/"
+        data=json.dumps(dict(kind="node",code=invite["code"])).encode()
+        token=json.loads(self.send(edge+"join","POST",data)[1])["token"]
+        hdr={"Authorization":"Bearer "+token}
+        def post(action,obj):
+            return self.send(edge+action,"POST",json.dumps(obj).encode(),hdr)
+        self.assertEqual(200,post("report",SAMPLE)[0])
+        self.assertEqual(409,self.api(p)[0])
+        self.assertEqual(403,post("process",{})[0])
+        def advance():
+            with self.app.db.connect() as c:
+                c.execute("UPDATE clients SET seen=0")
+        advance()
+        payload=dict(SAMPLE,manualProcesses=True)
+        self.assertNotIn("processRequest",json.loads(post("report",payload)[1]))
+        self.assertTrue(json.loads(self.api(p)[1])["waiting"])
+        advance()
+        request=json.loads(post("report",payload)[1])["processRequest"]
+        row=dict(name="Index",cpu=7.5,count=3,ram=4096)
+        job=dict(request=request,report=dict(rows=[row],total=1,ms=350,skipped=0))
+        self.assertEqual(200,post("process",job)[0])
+        self.assertEqual(409,post("process",job)[0])
+        self.assertEqual([row],json.loads(self.api(p)[1])["rows"])
+        self.assertNotIn(b"Index",self.api("/nodes",hub=True)[1])
+        self.assertEqual(200,self.api("/links/remove",dict(id=invite["id"]))[0])
+        self.assertEqual(404,self.api(p)[0])
+
     def test_node_lifecycle(self):
         self.activate()
         self.app.accept(SAMPLE)

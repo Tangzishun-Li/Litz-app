@@ -19,6 +19,7 @@ from urllib.request import Request
 from sampler import http
 import music_shelf
 from music_shelf import Problem, check
+from process_stats import Snapshots
 
 ORIGIN = os.environ.get("LITZ_MUSIC_ENDPOINT","http://music-dl:8080/music/").rstrip("/") + "/"
 SOURCES = ("netease", "qq", "kuwo", "kugou", "migu", "bilibili", "qishui", "apple", "spotify")
@@ -164,6 +165,7 @@ class Library:
     def __init__(self, db, helper=None):
         self.db = str(db)
         self.engine = MusicEngine(helper)
+        self.costs = Snapshots()
         with self.connect() as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS clients(
@@ -252,6 +254,8 @@ class Library:
             check(type(val) in (int, float) and 0 <= val <= high and math.isfinite(val))
             sample[k] = int(val) if k in ("cores", "uptime") else round(val, 2)
         check(sample["cores"] > 0)
+        if data.get("manualProcesses") is True:
+            sample["manualProcesses"]=True
         h = json.loads(old)["history"] if old else []
         sample.update(seen=now, history=(h + [[now, sample["cpu"]]])[-72:])
         return json.dumps(sample)
@@ -276,10 +280,17 @@ class Library:
             user = c.execute("SELECT * FROM clients WHERE token=?", (token,)).fetchone()
             check(user, 401)
             data = decode(body)
+            if path == "/agent/process" and user["kind"] == "node":
+                check(user["sample"] and json.loads(user["sample"]).get("manualProcesses"),403)
+                check(self.costs.submit(user["id"],data),409)
+                return {"ok":True}
             if path == "/agent/report" and user["kind"] == "node":
                 check(now-user["seen"] >= 4, 429)
                 value = self.telemetry(data, user["sample"], now)
                 c.execute("UPDATE clients SET seen=?,sample=? WHERE token=?", (now, value, token))
+                ticket=self.costs.ticket(user["id"])
+                if ticket and data.get("manualProcesses") is True:
+                    return {"ok":True,"processRequest":ticket}
                 return {"ok": True}
             check(user["kind"] == "nas" and path in ("/agent/claim", "/agent/finish", "/agent/catalog"), 401)
             c.execute("UPDATE clients SET seen=? WHERE token=?", (now, token))
@@ -414,6 +425,16 @@ class Library:
 
     def phone(self, path, body=None):
         if body is None:
+            if path=="/processes/seoul":
+                return self.costs.read("service",local=True)
+            detail=re.fullmatch(r"/processes/(n[a-f0-9]{16})",path)
+            if detail:
+                item=self.nodes().get(detail[1])
+                check(item and not item["pending"],404)
+                sample=item.get("sample") or {}
+                check(sample.get("manualProcesses") is True,409,"manual_disabled")
+                check(time.time()-sample["seen"]<=60,503)
+                return self.costs.read(detail[1])
             if path == "/music/status":
                 return self.status()
             raise Problem(404)

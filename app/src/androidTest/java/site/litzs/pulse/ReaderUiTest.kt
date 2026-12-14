@@ -42,6 +42,31 @@ class ReaderUiTest {
         ui.setContent { ChajianTheme { Box(Modifier.fillMaxSize()) { ReadingRoom({}) } } }
     }
 
+    @Test fun processPanelOnlySamplesOnOpenOrManualRequest() {
+        var calls=0
+        val data = HostCosts(1700000000,false,2,0,283,listOf(ProgramCost("Archive",3.2,1400000,1),
+            ProgramCost("Audio",9.9,880000,2)))
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.fillMaxSize()) {
+                    val open=androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                    ProcessCard { open.value=true }
+                    if (open.value) ProcessDesk("测试服务",{ calls++;data }) { open.value=false }
+                }
+            }
+        }
+        ui.waitForIdle()
+        assertEquals(0,calls)
+        ui.onNodeWithText("查看占用").performClick()
+        visible(hasText("Archive"))
+        ui.onNodeWithText("CPU").performClick()
+        ui.waitForIdle()
+        assertEquals(1,calls)
+        ui.onNodeWithText("再取一次").performClick()
+        ui.waitForIdle()
+        assertEquals(2,calls)
+    }
+
     @Test
     fun pdfToolbarSearchVisitSecondPageAndExtract() {
         Assume.assumeTrue(Build.VERSION.SDK_INT >= 35)

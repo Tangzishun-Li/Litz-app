@@ -7,6 +7,7 @@
 !collection_service.py
 !music_shelf.py
 !music_stream.py
+!process_stats.py
 !traffic_usage.py
 !sampler.py
 !monitor_node.py

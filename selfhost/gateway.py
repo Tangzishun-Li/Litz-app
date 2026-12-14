@@ -35,7 +35,7 @@ URLS = {
     "mimo": "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan",
     "minimax": "https://www.minimaxi.com/v1/token_plan/remains",
 }
-WORKER = {"/agent/join", "/agent/report", "/agent/claim", "/agent/finish", "/agent/catalog"}
+WORKER = {"/agent/join", "/agent/report", "/agent/process", "/agent/claim", "/agent/finish", "/agent/catalog"}
 BACKUP_LIMIT = 4 * 1024**3
 NO_CACHE = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")]
 

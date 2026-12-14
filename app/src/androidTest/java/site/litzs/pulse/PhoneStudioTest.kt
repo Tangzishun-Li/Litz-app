@@ -16,6 +16,22 @@ import org.junit.Assert.*
 import site.litzs.pulse.data.*
 
 class PhoneStudioTest {
+    @Test fun groupedProcessesStayReadOnlyAndSortWithoutFurtherRequests() {
+        val data=JSONObject().put("at",1700000000).put("total",2).put("ms",305).put("skipped",1)
+        val music=JSONObject().put("name","Music").put("count",3).put("ram",21000000).put("cpu",5.1)
+        val studio=JSONObject().put("name","Studio").put("count",1).put("ram",11000000).put("cpu",19.8)
+        data.put("rows",org.json.JSONArray().put(music).put(studio))
+        val view=HostCosts.parse(data)
+        assertEquals("Music",view.ordered(false).first().name)
+        assertEquals("Studio",view.ordered(true).first().name)
+        assertEquals(PhoneIdentity.HUB,ProcessCosts.route("windows"))
+        assertEquals(PhoneIdentity.EDGE,ProcessCosts.route("seoul"))
+        assertTrue(runCatching { ProcessCosts.route("pc") }.isFailure)
+        assertTrue(runCatching { ProcessCosts.route("n/other") }.isFailure)
+        studio.put("name","bad/path")
+        assertTrue(runCatching { HostCosts.parse(data) }.isFailure)
+    }
+
     @Test fun signedPerRequestAndScopedToOriginalSite(): Unit = runBlocking {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
         check(Build.HARDWARE in setOf("goldfish","ranchu"))

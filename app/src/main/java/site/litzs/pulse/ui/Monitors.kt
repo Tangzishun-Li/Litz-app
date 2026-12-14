@@ -701,6 +701,11 @@ internal fun DeviceDetail(s: SettingsState, id: String, open: (Destination) -> U
     val now = System.currentTimeMillis() / 1000
     val row = HostView(target, s, now)
     val n = row.host
+    var details by remember(id) { mutableStateOf(false) }
+    val allowCosts = !row.pc && row.entry?.pending!=true && Part.DEVICES in activeParts
+    if (details && allowCosts) ProcessDesk(target.title, {
+        ProcessCosts.read(s.pairing,id) { Part.DEVICES.enabled(c) }
+    }) { details=false }
     var range by rememberSaveable(id) { mutableIntStateOf(0) }
     var graph by rememberSaveable(id) { mutableIntStateOf(0) }
     val intervals = listOf(900, 3600, 86400, 604800)
@@ -798,6 +803,7 @@ internal fun DeviceDetail(s: SettingsState, id: String, open: (Destination) -> U
         if (row.warnings.isNotEmpty())
             item { Notice(row.warnings.joinToString("   ") + "，已达到提醒阈值。", true) }
         item { ServerCard(row) { open(Destination.MANAGE) } }
+        if (allowCosts) item { ProcessCard { details=true } }
         if (n != null)
             item {
                 PanelBox {

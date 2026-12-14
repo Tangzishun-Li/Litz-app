@@ -68,6 +68,7 @@ def main():
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--once", action="store_true", help="只上传一次")
     options.add_argument("--forget", action="store_true", help="移除本机上报凭据，手机上仍需解除设备")
+    parser.add_argument("--processes",action="store_true",help="仅在绑定手机请求时统计程序名、内存和 CPU")
     args = parser.parse_args()
     os.umask(0o077)
     ROOT.mkdir(exist_ok=True, parents=True, mode=0o700)
@@ -82,8 +83,18 @@ def main():
     retry = 0
     for sample in samples():
         try:
-            if call(target+"report", sample, token).get("ok") is not True:
+            if args.processes:
+                sample["manualProcesses"]=True
+            receipt=call(target+"report",sample,token)
+            if receipt.get("ok") is not True:
                 raise ValueError("服务器未确认")
+            key=receipt.get("processRequest","")
+            if args.processes and isinstance(key,str) and re.fullmatch("[a-f0-9]{32}",key):
+                try:
+                    from process_stats import probe
+                    call(target+"process",dict(request=key,report=probe()),token)
+                except Exception:
+                    print("本次进程摘要未发送，常规采样将继续。")
             if args.once:
                 print("已上报一次，采集器退出。")
                 return
