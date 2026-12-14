@@ -10,7 +10,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import java.util.Locale
+import androidx.compose.ui.platform.LocalConfiguration
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 
@@ -37,6 +37,7 @@ internal fun ProcessDesk(name: String, query: suspend () -> HostCosts, close: ()
     var busy by remember { mutableStateOf(false) }
     var task by remember { mutableStateOf<Job?>(null) }
     val c=LocalContext.current
+    val locale = LocalConfiguration.current.locales[0]
     fun reload() {
         if (task?.isActive==true) return
         issue=""; busy=true
@@ -74,7 +75,7 @@ internal fun ProcessDesk(name: String, query: suspend () -> HostCosts, close: ()
                 if (rows.isEmpty()) Notice("当前采集器没有可读取的进程")
                 for ((i,row) in rows.withIndex()) {
                     val bytes=android.text.format.Formatter.formatShortFileSize(c,row.bytes)
-                    val rate=String.format(Locale.getDefault(),"%.1f%%",row.cpu)
+                    val rate=String.format(locale,"%.1f%%",row.cpu)
                     val weight=if (cpu) row.cpu/100 else row.bytes.toDouble()/maxOf(1L,rows.first().bytes)
                     Column(Modifier.fillMaxWidth()) {
                         Row(verticalAlignment=Alignment.CenterVertically) {
