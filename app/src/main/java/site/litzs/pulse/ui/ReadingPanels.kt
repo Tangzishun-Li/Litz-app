@@ -44,6 +44,24 @@ import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
+/** Edge-to-edge dialogs own their status bar. Leave the activity and reading theme alone. */
+@Composable
+internal fun PanelSystemBars(lightTop: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return
+    DisposableEffect(window, lightTop) {
+        val control = androidx.core.view.WindowCompat.getInsetsController(window,window.decorView)
+        val top = control.isAppearanceLightStatusBars
+        val bottom = control.isAppearanceLightNavigationBars
+        control.isAppearanceLightStatusBars = lightTop
+        control.isAppearanceLightNavigationBars = true
+        onDispose {
+            control.isAppearanceLightStatusBars = top
+            control.isAppearanceLightNavigationBars = bottom
+        }
+    }
+}
+
 // Only a deliberate upward drag expands the panel. A full-screen list owns every
 // subsequent vertical gesture, including an over-scroll from its first row.
 @Composable
@@ -79,6 +97,7 @@ internal fun LibrarySheet(
         properties = DialogProperties(usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
+        PanelSystemBars(lightTop = full)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             if (!full) Box(Modifier.fillMaxSize().clickable(
                 interactionSource = remember { MutableInteractionSource() },

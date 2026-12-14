@@ -169,6 +169,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
     val pos = (drag?.toLong() ?: deck.position).coerceIn(0, deck.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
     fun up() { if (page==0) close() else page=0 }
     Dialog(onDismissRequest=::up,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
+        PanelSystemBars(lightTop = true)
         BoxWithConstraints(Modifier.fillMaxSize().background(
             Brush.verticalGradient(listOf(Color(0xffe4efe9),Paper,Color(0xfff8f3ed))))
             .windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -224,9 +225,21 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
             }
             Column(Modifier.fillMaxSize().padding(horizontal=18.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    IconButton(onClick=::up) { Glyph(if(page==0)Mark.DOWN else Mark.BACK,Print,22.dp,"收起播放器") }
+                    IconButton(onClick=::up) {
+                        Glyph(if(page==0)Mark.DOWN else Mark.BACK,Print,22.dp,
+                            if(page==0)"收起播放器" else "返回封面")
+                    }
                     Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
-                        Strong(when(page) {1->"歌词";2->"播放队列";else->"正在播放"},16)
+                        Strong(when {
+                            page == 1 -> "歌词"
+                            page == 2 -> "播放队列"
+                            deck.error.isNotBlank() -> "播放中断"
+                            deck.loading -> "正在加载"
+                            deck.playing -> "正在播放"
+                            deck.duration > 0 && deck.position >= deck.duration -> "已播完"
+                            deck.position > 0 -> "已暂停"
+                            else -> "准备播放"
+                        },16)
                         Small((deck.index+1).toString()+"  /  "+deck.songs.size,Tide)
                     }
                     Box {

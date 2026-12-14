@@ -71,6 +71,7 @@ class GalleryTest {
         val images=linkedMapOf("home" to Destination.HOME,"devices" to Destination.DEVICES,
             "library" to Destination.LIBRARY,"widgets" to Destination.WIDGETS,"settings" to Destination.SETTINGS,
             "feeds" to Destination.RSS,"books" to Destination.BOOKS,"traffic" to Destination.TRAFFIC)
+        val refreshTaps = java.util.concurrent.atomic.AtomicInteger()
         var target by mutableStateOf(Destination.HOME)
         var start by mutableStateOf(false)
         var player by mutableStateOf(false)
@@ -84,7 +85,7 @@ class GalleryTest {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             when (target) {
                                 Destination.HOME, Destination.LIBRARY -> Workspace(state,status,{},target==Destination.LIBRARY)
-                                Destination.DEVICES -> Monitors(state,status,{},{})
+                                Destination.DEVICES -> Monitors(state,status,{},{ refreshTaps.incrementAndGet() },{})
                                 Destination.RSS -> FeedsScreen(state.pairing,status,0,{},{},{},{})
                                 Destination.WIDGETS -> WidgetLibrary(state,{},{_,_,_->},0,{})
                                 Destination.BOOKS -> Bookshelf{}
@@ -104,6 +105,22 @@ class GalleryTest {
                 ui.activity.hasWindowFocus() && ui.activity.window.decorView.isShown
             }
             ui.waitForIdle()
+            // Bright edge-to-edge dialogs must keep the clock and system icons legible.
+            val bar = ui.runOnIdle {
+                if (name in setOf("time","schedule","player") && Build.VERSION.SDK_INT >= 30)
+                    ui.activity.window.decorView.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.statusBars())?.top ?: 0
+                else 0
+            }
+            fun readableStatus(image: Bitmap): Boolean {
+                if (bar == 0) return true
+                var ink = 0
+                for (y in 0 until minOf(bar,image.height) step 2) {
+                    for (x in 0 until image.width step 2) {
+                        if (android.graphics.Color.luminance(image.getPixel(x,y)) < .23f && ++ink >= 16) return true
+                    }
+                }
+                return false
+            }
             // Some emulators still display the system launch surface while Compose is idle.
             repeat(12) {
                 android.os.SystemClock.sleep(if(it==0) 850 else 280)
@@ -111,17 +128,33 @@ class GalleryTest {
                 try {
                     val colors=mutableSetOf<Int>()
                     for(y in 1..22) for(x in 1..14) colors+=bmp.getPixel(bmp.width*x/15,bmp.height*y/23)
-                    if (colors.size>=6) {
+                    if (colors.size>=6 && readableStatus(bmp)) {
                         File(output,"$name.png").outputStream().use{bmp.compress(Bitmap.CompressFormat.PNG,100,it)}
                         return
                     }
                 } finally { bmp.recycle() }
             }
-            error("Empty capture of $name")
+            error("Blank capture or unreadable status bar on $name")
         }
         for((name,screen) in images){
             ui.runOnIdle{target=screen}
             capture(name)
+            if (screen == Destination.DEVICES) {
+                val plan = RefreshPlan.DEVICES
+                val original = plan.clock(c)
+                val detached = plan.detached(c)
+                try {
+                    plan.save(c, Schedule(0), false)
+                    ui.waitUntil(5_000) { ui.onAllNodesWithText("仅手动  ·  ",substring=true).fetchSemanticsNodes().isNotEmpty() }
+                    ui.onNodeWithContentDescription("刷新设备读数").performClick()
+                    ui.waitUntil(5_000) { refreshTaps.get() == 1 }
+                    plan.save(c, Schedule(30,priority=Priority.LIVE,seconds=27),false)
+                    ui.waitUntil(5_000) { ui.onAllNodesWithText("前台每 27 秒",substring=true).fetchSemanticsNodes().isNotEmpty() }
+                    Assert.assertEquals(1,refreshTaps.get())
+                } finally {
+                    plan.save(c,original,detached)
+                }
+            }
         }
         ui.runOnIdle { start = true }
         capture("sunrise")

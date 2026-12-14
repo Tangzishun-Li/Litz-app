@@ -27,6 +27,26 @@ config=next(p for p in matches if "site/litzs/pulse" in p.as_posix()).read_text(
 fields=re.findall(r'PREVIOUS_([A-Z_]+)\s*=\s*"";',config)
 if set(fields) != {"HUB","EDGE","RELAY","PC_NAME","LINUX","WINDOWS","BLOG"}:
     raise SystemExit("Nonempty or missing previous installation fields")
+# Check what will be uploaded as well as what was generated. Assets copied by a
+# plugin need not pass through BuildConfig. Never echo private filenames or data.
+from zipfile import ZipFile
+from pathlib import PurePosixPath
+sensitive = {".keystore", ".jks", ".p12", ".pfx", ".pem", ".key", ".ppk", ".kdbx"}
+private_names = {"device-profile.json", "hub.json", "reporter.json", "pair.txt",
+                 "auth.json", "signing.properties", "keystore.properties", "local.properties",
+                 "id_ed25519", "id_rsa", "id_ecdsa"}
+def local_state(entry):
+    item = PurePosixPath(entry.replace("\\", "/").lower())
+    return (item.suffix in sensitive or item.name in private_names or
+            item.name == ".env" or item.name.startswith(".env.") or
+            bool(set(item.parts) & {"phone-state", "shared_prefs", ".ssh", "library-v1"}))
+if not all(map(local_state, ["assets/nas/pair.txt", "res/raw/server.P12", "assets/.env.local",
+                             "assets/phone-state/backup.json", "assets/.ssh/config"])) or local_state("assets/library/north.epub"):
+    raise SystemExit("Package privacy rule is broken")
+for package in ("release", "debug", "tests"):
+    with ZipFile(f"out/test/{package}.apk") as archive:
+        if any(map(local_state, archive.namelist())):
+            raise SystemExit("Unexpected local state or private key file in " + package + " APK")
 PY
 printf '%s\n' "$GITHUB_SHA" > out/release/commit.txt
 (cd out/release && sha256sum app-release-unsigned.apk > SHA256SUMS)

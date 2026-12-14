@@ -156,6 +156,8 @@ class MusicShelfUiTest {
         try {
             ui.runOnUiThread { LitzPlayer.publish(c,restored,true) }
             ui.setContent { ChajianTheme { PlayerRoom(null){} } }
+            ui.onNodeWithText("已暂停").assertIsDisplayed()
+            ui.onNodeWithText("正在播放").assertDoesNotExist()
             ui.onNodeWithContentDescription("播放进度").assertIsEnabled().performTouchInput {
                 swipe(center.copy(x=width*.15f),center.copy(x=width*.68f),350)
             }

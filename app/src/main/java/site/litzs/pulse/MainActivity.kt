@@ -480,7 +480,10 @@ private fun RemoteControlApp(
                                                 close = back,
                                             )
                                         Destination.DEVICES ->
-                                            Monitors(settings, status, open) { id ->
+                                            Monitors(settings, status, open, refresh = {
+                                                if (profile != null && settings.servicesReady) pulse.loadNodes(profile)
+                                                else open(Destination.CONNECTION)
+                                            }) { id ->
                                                 node = id
                                                 open(Destination.DETAIL)
                                             }

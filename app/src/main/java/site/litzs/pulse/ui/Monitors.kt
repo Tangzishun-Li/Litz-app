@@ -161,6 +161,7 @@ internal fun Monitors(
     s: SettingsState,
     ui: PulseUi,
     open: (Destination) -> Unit,
+    refresh: suspend () -> Unit,
     detail: (String) -> Unit,
 ) {
     if(s.localOnly){
@@ -174,7 +175,24 @@ internal fun Monitors(
         }
         return
     }
-    val stamp = System.currentTimeMillis() / 1000
+    val context = LocalContext.current
+    val jobs = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    val revision by RefreshPlan.changed.collectAsState()
+    val rule = remember(context,revision) { RefreshPlan.DEVICES.clock(context) }
+    // A single expiry invalidation keeps a manual snapshot from looking live all day.
+    // It does not request a sample, wake a server or start a periodic timer.
+    val sample = s.fleet?.now
+    var stamp by remember(sample, ui.fleetError) { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(sample, ui.fleetError) {
+        if (sample != null && ui.fleetError == null) {
+            val left = (sample + 61 - stamp).coerceIn(0, 73)
+            if (left > 0) {
+                kotlinx.coroutines.delay(left * 1000)
+                stamp = System.currentTimeMillis() / 1000
+            }
+        }
+    }
     val stale = ui.fleetError != null || s.fleet == null || stamp - s.fleet.now > 60
     val hosts = Device.visible(s).map { HostView(it, s, stamp, stale) }
     var position by rememberSaveable { mutableIntStateOf(0) }
@@ -216,7 +234,7 @@ internal fun Monitors(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Heading("设备总览", "前台每 10 秒采样  ·  " + minuteTime(s.fleet?.now)) {
+            Heading("设备总览", rule.caption() + "  ·  " + minuteTime(sample)) {
                 Tool(Mark.SEARCH, "查找设备") { search = !search }
                 Tool(Mark.SETTINGS, "管理设备", Color.White, Navy) { open(Destination.MANAGE) }
             }
@@ -268,16 +286,26 @@ internal fun Monitors(
                 val down = hosts.filter { it.live }.sumOf { it.host?.rx ?: 0.0 }
                 Spacer(Modifier.height(13.dp))
                 HorizontalDivider(color = Color.White.copy(alpha = .15f))
-                Spacer(Modifier.height(12.dp))
                 Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Small(if (stale) "网络速率待更新" else "总下行  " + formatTraffic(down), Foam)
-                    Small(
-                        if (stale) minuteTime(s.fleet?.now) else "总上行  " + formatTraffic(up),
-                        Lilac,
-                    )
+                    Small(if (stale) "网络速率待更新" else "总下行  " + formatTraffic(down), Foam,
+                        modifier = Modifier.weight(1f), lines = 2)
+                    Small(if (stale) minuteTime(sample) else "总上行  " + formatTraffic(up), Lilac,
+                        modifier = Modifier.weight(1f), lines = 2)
+                    IconButton({
+                        if (!refreshing) {
+                            refreshing = true
+                            jobs.launch {
+                                try { refresh() } finally { refreshing = false }
+                            }
+                        }
+                    }, enabled = !refreshing) {
+                        if (refreshing) CircularProgressIndicator(Modifier.size(19.dp),color=Foam,strokeWidth=2.dp)
+                        else Glyph(Mark.REFRESH,Ink,20.dp,"刷新设备读数")
+                    }
                 }
             }
         }
