@@ -202,11 +202,26 @@ internal fun TimeLedger(parts: Set<Part>, revision: Int, today: LocalDate, close
     var mode by rememberSaveable { mutableIntStateOf(1) }
     val range = DateWindow(LocalDate.ofEpochDay(start), LocalDate.ofEpochDay(end))
     val visible = DateWindow(range.first, minOf(today,range.last).coerceAtLeast(range.first))
-    val report by produceState<TimeReport?>(null, visible, parts, revision) {
-        value = ActivityTime.report(c, visible, parts)
-    }
     fun set(value: DateWindow) { start = value.first.toEpochDay(); end = value.last.toEpochDay() }
     LibrarySheet("时光统计", close, "本机记录 · 不含暂停与拖动进度") {
+        // Keep the read and its result in the same window. The dashboard item can be
+        // temporarily detached while a different panel is finishing its transition.
+        var retry by remember { mutableIntStateOf(0) }
+        var report by remember(visible, parts) { mutableStateOf<TimeReport?>(null) }
+        var failed by remember(visible, parts) { mutableStateOf(false) }
+        LaunchedEffect(visible, parts, revision, retry) {
+            failed = false
+            val loaded = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(5_000L) { ActivityTime.report(c, visible, parts) }
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: RuntimeException) {
+                null
+            }
+            if (loaded == null) failed = true else report = loaded
+        }
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement=Arrangement.spacedBy(9.dp)) {
             ChoiceRow(TimeSpan.entries.map { it.label },span.ordinal) {
@@ -215,6 +230,10 @@ internal fun TimeLedger(parts: Set<Part>, revision: Int, today: LocalDate, close
                 set(DateWindow.calendar(span,today))
             }
             PeriodRow(range, span, today) { set(it) }
+            if (failed) {
+                Notice(if (report == null) "暂时读不到本机时长，记录仍保留。" else "更新失败，当前仍显示上次统计。")
+                OutlinedButton({ retry++ }) { Text("重试读取") }
+            }
             report?.takeIf { it.window == visible }?.let { value ->
                 Totals(value,parts)
                 if (range.last > today) Small("当前周期统计至今天，未来日期不参与日均值。")
@@ -227,7 +246,8 @@ internal fun TimeLedger(parts: Set<Part>, revision: Int, today: LocalDate, close
                     "旧记录中有 " + lengthText(value.unplaced.all) + " 只有日总量，未分配到小时图。")
                 if (value.total.all == 0L) Small("所选周期内还没有时长记录。")
                 Small("阅读按阅读页的前台时间统计，听歌只记录实际播放的时间。两项可以重叠，累计值是两项相加。",lines=4)
-            } ?: LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            if (report == null && !failed) LinearProgressIndicator(Modifier.fillMaxWidth())
             Spacer(Modifier.height(20.dp))
         }
     }

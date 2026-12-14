@@ -57,6 +57,9 @@ cleanup() {
         timeout 5 adb exec-out screencap -p > "$report/last-screen.png" 2>/dev/null || true
         if [[ "$SUITE" == reader || "$SUITE" == workspace ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/test-failures" "$report/failed-pages" >/dev/null 2>&1 || true
+        if [[ "$SUITE" == workspace && ! -d "$report/gallery" ]]; then
+            timeout 8 adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/partial-gallery" >/dev/null 2>&1 || true
+        fi
         fi
     fi
     if [[ -n "${gateway_pid:-}" ]]; then kill "$gateway_pid" 2>/dev/null || true; fi

@@ -136,11 +136,29 @@ class GalleryTest {
         ui.runOnIdle { player=false; LitzPlayer.publish(c,Deck()) }
         ui.runOnIdle { target = Destination.HOME }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("时光统计").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("时光统计").performClick()
+        ui.onNodeWithText("时光统计").performScrollTo().performClick()
+        ui.waitForIdle()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("每小时").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("1 小时 27 分").assertExists()
         ui.onNodeWithText("全屏").performClick()
         capture("time")
         ui.onNodeWithContentDescription("返回上一级").performClick()
+        ui.waitForIdle()
+        // Simulate an unreadable hourly entry, then verify retry without relaunching.
+        val prefs = ReaderStore.prefs(c)
+        val bucket = "activity-hour-" + today
+        val original = checkNotNull(prefs.getString(bucket, null))
+        try {
+            check(prefs.edit().putInt(bucket, 1).commit())
+            ui.onNodeWithText("时光统计").performClick()
+            ui.waitUntil(10_000) { ui.onAllNodesWithText("重试读取").fetchSemanticsNodes().isNotEmpty() }
+        } finally {
+            check(prefs.edit().putString(bucket, original).commit())
+        }
+        ui.onNodeWithText("重试读取").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("每小时").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("1 小时 27 分").assertExists()
+        ui.onNodeWithContentDescription("关闭面板").performClick()
         ui.waitForIdle()
         ui.runOnIdle { target = Destination.RSS }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("刷新计划").fetchSemanticsNodes().isNotEmpty() }
