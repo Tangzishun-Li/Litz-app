@@ -26,6 +26,7 @@ import site.litzs.pulse.widget.*
 
 /** Capture actual Compose screens using the test fixtures, never a real phone profile. */
 class GalleryTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui=createAndroidComposeRule<ComponentActivity>()
     private val c=InstrumentationRegistry.getInstrumentation().targetContext
     @Test fun renderGallery(){

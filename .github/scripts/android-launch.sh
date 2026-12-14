@@ -55,6 +55,9 @@ cleanup() {
         tail -n 16 "$work/boot.log" || true
         timeout 5 adb logcat -d -b crash > "$report/crash.txt" 2>/dev/null || true
         timeout 5 adb exec-out screencap -p > "$report/last-screen.png" 2>/dev/null || true
+        if [[ "$SUITE" == reader || "$SUITE" == workspace ]]; then
+            timeout 8 adb pull "/sdcard/Android/data/$pkg/files/test-failures" "$report/failed-pages" >/dev/null 2>&1 || true
+        fi
     fi
     if [[ -n "${gateway_pid:-}" ]]; then kill "$gateway_pid" 2>/dev/null || true; fi
     timeout 10 adb emu kill >/dev/null 2>&1 || true
@@ -86,7 +89,7 @@ run_tests() {
     classes=$(python3 .github/scripts/test-plan.py "$group")
     echo "::group::$group • $classes"
     # ADB exits 0 for assertion failures, ignored methods and some test crashes.
-    if ! timeout 480 adb shell am instrument -w -r -e sandbox 1 "$@" -e class "$classes" \
+    if ! timeout 480 adb shell am instrument -w -r -e sandbox 1 -e fixtureFrames 1 "$@" -e class "$classes" \
         "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > "$log" ||
         ! python3 .github/scripts/test-plan.py verify "$group" "$log" ||
         ! grep -Eq 'OK \([1-9][0-9]* tests?\)' "$log" ||
@@ -117,6 +120,12 @@ case "$SUITE" in
         run_tests pagination
         grep -q 'stream=epub medianMs=' "$report/pagination.log"
         grep -q 'stream=sources=1800 ' "$report/reader.log"
+        # The feed and reading journeys start with a clean installation, independent
+        # of the media service tests on the workspace VM.
+        seed
+        run_tests feeds
+        run_tests features -e gallery 1
+        adb pull "/sdcard/Android/data/$pkg/files/gallery/rule-preview.png" "$report/rule-preview.png"
         ;;
     workspace)
         seed
@@ -130,10 +139,6 @@ case "$SUITE" in
         adb shell appwidget grantbind --package "$pkg" --user 0
         run_tests interactions -e bookWidgets 1
         adb shell appwidget revokebind --package "$pkg" --user 0
-        seed
-        run_tests feeds
-        run_tests features -e gallery 1
-        adb pull "/sdcard/Android/data/$pkg/files/gallery/rule-preview.png" "$report/rule-preview.png"
         seed
         run_tests screenFixtures
         run_tests screens -e gallery 1

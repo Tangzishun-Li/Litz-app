@@ -21,6 +21,7 @@ import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 
 class ReaderUiTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui = createComposeRule()
     private val c = InstrumentationRegistry.getInstrumentation().targetContext
 

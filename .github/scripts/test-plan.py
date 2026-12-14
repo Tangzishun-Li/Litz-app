@@ -27,9 +27,9 @@ groups = {
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.
 suites = {
-    "reader": {"identity", "reader", "pagination"},
+    "reader": {"identity", "reader", "pagination", "feeds", "features"},
     "workspace": {"identity", "navigation", "tools", "data", "widgets", "interactions",
-                  "feeds", "features", "screenFixtures", "screens"},
+                  "screenFixtures", "screens"},
     "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered"},
     "startup": {"startup"},
 }

@@ -18,6 +18,7 @@ import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 
 class MusicShelfUiTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui = createComposeRule()
     private val key = "a".repeat(24)
     private val list = "b".repeat(24)
@@ -136,6 +137,39 @@ class MusicShelfUiTest {
         assertEquals(2,pages)
     }
 
+    @Test fun restoredQueueSeeksBeforePlaybackWithoutStartingAService() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1" && PhoneIdentity.HUB == "https://test.invalid/pulse")
+        assertNull(LitzPlayer.service)
+        val old = LitzPlayer.state.value
+        val a = Track(key,"晚风","树影","窗外","本机",0,"song","","",0,"","content://example.invalid/test")
+        val b = a.copy(key="e".repeat(24),name="湖畔",duration=73)
+        val deck = Deck(songs=listOf(a,b),duration=90_057L,position=12_000L,playing=true,mode=QueueMode.ALL)
+        val record = LitzPlayer.savedQueue(deck)
+        val restored = LitzPlayer.readQueue(record)
+        assertFalse(restored.playing)
+        assertEquals(90_057L,restored.duration)
+        assertEquals(12_000L,restored.position)
+        assertEquals(QueueMode.ALL,restored.mode)
+        record.remove("durationMs")
+        assertEquals(73_000L,LitzPlayer.readQueue(record.put("index",1)).duration)
+        try {
+            ui.runOnUiThread { LitzPlayer.publish(c,restored,true) }
+            ui.setContent { ChajianTheme { PlayerRoom(null){} } }
+            ui.onNodeWithContentDescription("播放进度").assertIsEnabled().performTouchInput {
+                swipe(center.copy(x=width*.15f),center.copy(x=width*.68f),350)
+            }
+            ui.waitUntil(5_000) { LitzPlayer.state.value.position in 45_000L..78_000L }
+            val newState = LitzPlayer.state.value
+            assertEquals(newState.position, LitzPlayer.readQueue(LitzPlayer.savedQueue(newState)).position)
+            ui.runOnIdle { LitzPlayer.remove(c,0) }
+            assertEquals(0L,LitzPlayer.state.value.position)
+            assertEquals(73_000L,LitzPlayer.state.value.duration)
+            assertFalse(LitzPlayer.state.value.playing)
+            assertNull(LitzPlayer.service)
+        } finally { ui.runOnIdle { LitzPlayer.publish(c,old,true) } }
+    }
+
     @Test fun musicServiceSeeksPausesAndStopsWithModule() {
         val driver=InstrumentationRegistry.getInstrumentation()
         check(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
@@ -161,7 +195,7 @@ class MusicShelfUiTest {
             ui.runOnIdle { LitzPlayer.play(c,listOf(one,two)) }
             ui.waitUntil(15000){ LitzPlayer.state.value.duration==30000L && LitzPlayer.state.value.playing }
             ui.onNodeWithText("听潮").assertIsDisplayed()
-            ui.runOnIdle { LitzPlayer.toggle(c);LitzPlayer.seek(11200);LitzPlayer.changeMode(c) }
+            ui.runOnIdle { LitzPlayer.toggle(c);LitzPlayer.seek(c,11200);LitzPlayer.changeMode(c) }
             ui.waitUntil(6000){ LitzPlayer.state.value.position in 11100L..11400L }
             assertFalse(LitzPlayer.state.value.playing)
             assertEquals(QueueMode.ALL,LitzPlayer.state.value.mode)

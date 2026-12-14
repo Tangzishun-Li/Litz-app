@@ -21,6 +21,7 @@ import site.litzs.pulse.widget.*
 
 /** Exercise the actual screens which previously lost state, bounced or had no way in. */
 class InteractionRegressionTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
 
@@ -158,6 +159,10 @@ class InteractionRegressionTest {
         val before = plan.minutes(c)
         val background = plan.rssOption(c, "background")
         val grab = plan.rssOption(c, "grab")
+        fun expectRss(value: String) {
+            see(value)
+            ui.onNode(hasText("订阅维护") and hasText(value)).assertIsDisplayed()
+        }
         try {
             setting("刷新与提醒")
             see("自动刷新")
@@ -182,15 +187,15 @@ class InteractionRegressionTest {
             field.performTextReplacement("95")
             ui.onNodeWithText("保存 · 每 1 小时 35 分钟").assertIsDisplayed().assertIsEnabled().performClick()
             ui.waitUntil(5000) { plan.minutes(c) == 95 }
-            see("每 1 小时 35 分钟  ›")
+            expectRss("每 1 小时 35 分钟")
             ui.activityRule.scenario.recreate()
-            see("每 1 小时 35 分钟  ›")
+            expectRss("每 1 小时 35 分钟")
             tap("订阅维护")
             see("RSS 刷新计划")
             tap("手动")
             tap("保存 · 仅手动")
             ui.waitUntil(5000) { plan.minutes(c) == 0 }
-            see("仅手动  ›")
+            expectRss("仅手动")
             assertFalse(plan.rssOption(c, "background"))
             assertFalse(plan.rssOption(c, "grab"))
         } finally {

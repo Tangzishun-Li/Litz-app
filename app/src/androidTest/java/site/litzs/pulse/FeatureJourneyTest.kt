@@ -11,6 +11,7 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
 class FeatureJourneyTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui=createAndroidComposeRule<MainActivity>()
     private val driver=InstrumentationRegistry.getInstrumentation()
     private val c get() = driver.targetContext

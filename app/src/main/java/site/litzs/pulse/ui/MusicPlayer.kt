@@ -85,7 +85,7 @@ internal fun PlayerStrip(open:()->Unit) {
             Tool(Mark.NEXT,"下一首",Color.White,Navy) { LitzPlayer.next(c,1) }
         }
         Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(.12f))) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth((deck.position.toFloat()/deck.duration.coerceAtLeast(1))
+            Box(Modifier.fillMaxHeight().fillMaxWidth((if(deck.duration>0) deck.position.toFloat()/deck.duration else 0f)
                 .coerceIn(0f,1f)).background(Foam))
         }
     }
@@ -105,7 +105,7 @@ private fun Sleeve(t:Track,playing:Boolean) {
         }
     }
     val spin=remember(t.key) { Animatable(0f) }
-    LaunchedEffect(playing) {
+    LaunchedEffect(t.key,playing) {
         if(playing) while (isActive) {
             spin.animateTo(360f,tween(((360f-spin.value)*50).toInt().coerceAtLeast(1),easing=LinearEasing))
             spin.snapTo(0f)
@@ -166,7 +166,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
     var drag by remember(t.key) { mutableStateOf<Float?>(null) }
     val playing=deck.playing || deck.loading
     val total=deck.duration.coerceAtLeast(1)
-    val pos=(drag?.toLong() ?: deck.position).coerceIn(0,total)
+    val pos = (drag?.toLong() ?: deck.position).coerceIn(0, deck.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
     fun up() { if (page==0) close() else page=0 }
     Dialog(onDismissRequest=::up,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
         BoxWithConstraints(Modifier.fillMaxSize().background(
@@ -195,10 +195,10 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     else if (deck.loading) Small("正在缓冲",Tide)
                     Spacer(Modifier.height(if(compact) 1.dp else 10.dp))
                     Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
-                        Slider(value=pos.toFloat(),onValueChange={drag=it},
+                        Slider(value=pos.coerceAtMost(total).toFloat(),onValueChange={drag=it},
                             modifier=Modifier.fillMaxWidth().semantics { contentDescription="播放进度" },
                             enabled=deck.duration>0, valueRange=0f..total.toFloat(),
-                            onValueChangeFinished={ drag?.let { LitzPlayer.seek(it.toLong()) };drag=null },
+                            onValueChangeFinished={ drag?.let { LitzPlayer.seek(c,it.toLong()) };drag=null },
                             colors=SliderDefaults.colors(thumbColor=Tide,activeTrackColor=Tide,inactiveTrackColor=Line))
                     }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
@@ -298,7 +298,7 @@ private fun SongWords(t:Track,p:Pairing?,position:Long) {
     }
     Column(horizontalAlignment=Alignment.CenterHorizontally) {
         TimedLyrics(lyric,position.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),true,
-            large=true) { LitzPlayer.seek(it.toLong()) }
+            large=true) { LitzPlayer.seek(c,it.toLong()) }
         if(failed) TextButton({retry++}) { Text("重试") }
     }
 }

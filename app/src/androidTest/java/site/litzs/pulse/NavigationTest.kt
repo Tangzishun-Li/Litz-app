@@ -10,6 +10,7 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 
 class NavigationTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui=createAndroidComposeRule<MainActivity>()
     private fun present(label:String) = ui.onAllNodesWithText(label,substring=true).fetchSemanticsNodes().isNotEmpty()
     private fun waitFor(label:String) = ui.waitUntil(14000){present(label)}

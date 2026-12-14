@@ -28,6 +28,7 @@ import site.litzs.pulse.widget.*
 
 /** Capture commands at the UI boundary. Nothing is sent to an actual feed account. */
 class RssWorkflowTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui = createComposeRule()
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val actions = mutableListOf<FeedAction>()

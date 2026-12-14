@@ -72,8 +72,8 @@ internal object LitzPlayer {
 
     private fun queue(c:Context)=AtomicFile(File(c.filesDir,"last_music_queue.json"))
 
-    private fun save(c:Context,deck:Deck) {
-        if (deck.track==null) { queue(c).delete(); return }
+    internal fun savedQueue(deck: Deck): JSONObject {
+        requireNotNull(deck.track)
         val tracks=JSONArray()
         deck.songs.forEach { t ->
             tracks.put(JSONObject().put("key",t.key).put("name",t.name.take(240))
@@ -82,8 +82,28 @@ internal object LitzPlayer {
                 .put("kind","song").put("cover",t.cover.take(800)).put("document",t.document)
                 .put("nasCover",t.nasCover))
         }
-        val data=JSONObject().put("items",tracks).put("mode",deck.mode.name)
+        return JSONObject().put("items",tracks).put("mode",deck.mode.name)
             .put("index",deck.index).put("position",if (deck.ended) 0L else deck.position)
+            .put("durationMs", deck.duration)
+    }
+
+    internal fun readQueue(j: JSONObject): Deck {
+        val items = j.getJSONArray("items")
+        require(items.length() in 1..1000)
+        val songs = Track.parse(j).mapIndexed { i,t ->
+            t.copy(document = items.getJSONObject(i).optString("document"),
+                nasCover = items.getJSONObject(i).optString("nasCover"))
+        }
+        val selected = j.getInt("index").coerceIn(songs.indices)
+        val duration = j.optLong("durationMs").takeIf { it > 0 }
+            ?: songs[selected].duration.coerceAtLeast(0) * 1000L
+        val position = j.optLong("position").coerceIn(0, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        return Deck(songs,selected,position,duration, mode=QueueMode.valueOf(j.getString("mode")))
+    }
+
+    private fun save(c:Context,deck:Deck) {
+        if (deck.track==null) { queue(c).delete(); return }
+        val data = savedQueue(deck)
         val file=queue(c)
         val stream=file.startWrite()
         try {
@@ -95,15 +115,7 @@ internal object LitzPlayer {
     suspend fun restore(c:Context) {
         if (loaded || !Part.MUSIC.enabled(c)) return
         val saved=withContext(Dispatchers.IO) {
-            runCatching {
-                val j=JSONObject(queue(c).readFully().toString(Charsets.UTF_8))
-                val items=j.getJSONArray("items")
-                val songs=Track.parse(j).mapIndexed { i,t -> t.copy(document=items.getJSONObject(i).optString("document"),
-                    nasCover=items.getJSONObject(i).optString("nasCover")) }
-                require(songs.size in 1..1000)
-                Deck(songs,j.getInt("index").coerceIn(songs.indices),j.optLong("position").coerceAtLeast(0),
-                    mode=QueueMode.valueOf(j.getString("mode")))
-            }.getOrNull()
+            runCatching { readQueue(JSONObject(queue(c).readFully().toString(Charsets.UTF_8))) }.getOrNull()
         }
         if (!loaded && saved!=null && Part.MUSIC.enabled(c)) updates.value=saved
         loaded=true
@@ -126,7 +138,9 @@ internal object LitzPlayer {
         val items=choices.filter { it.song }.distinctBy { it.key }.take(1000)
         if (items.isEmpty()) return
         val position=items.indexOfFirst { it.key==start?.key }.coerceAtLeast(0)
-        val deck=Deck(items,position,offset.coerceAtLeast(0),mode=state.value.mode,
+        val duration = state.value.takeIf { it.track?.key == items[position].key && it.duration > 0 }?.duration
+            ?: items[position].duration.coerceAtLeast(0) * 1000L
+        val deck=Deck(items,position,offset.coerceAtLeast(0),duration=duration,mode=state.value.mode,
             stopAt=state.value.stopAt,loading=true)
         val active=service
         if (active!=null) { active.load(deck); return }
@@ -165,7 +179,7 @@ internal object LitzPlayer {
         val songs=d.withNext(t)
         if(songs.size>1000) return
         val next=d.copy(songs=songs,index=songs.indexOfFirst { it.key==d.track?.key })
-        service?.replace(next) ?: publish(c,next,true)
+        service?.replace(next) ?: editPaused(c,next)
     }
 
     fun remove(c:Context,index:Int) {
@@ -174,17 +188,29 @@ internal object LitzPlayer {
         if (d.songs.size==1) { stop(c,true);return }
         val songs=d.songs.toMutableList().apply { removeAt(index) }
         val next=songs.indexOfFirst { it.key==d.track?.key }.takeIf { it>=0 } ?: index.coerceAtMost(songs.lastIndex)
-        val updated=d.copy(songs=songs,index=next,position=if (index==d.index) 0 else d.position)
-        service?.replace(updated) ?: publish(c,updated,true)
+        val updated = if (index == d.index) d.copy(songs=songs,index=next,position=0,buffered=0,
+            duration = songs[next].duration.coerceAtLeast(0) * 1000L, ended=false,error="")
+            else d.copy(songs=songs,index=next)
+        service?.replace(updated) ?: editPaused(c,updated)
     }
 
     fun changeMode(c:Context) {
         val d=state.value
         val mode=QueueMode.entries[(d.mode.ordinal+1)%QueueMode.entries.size]
-        service?.mode(mode) ?: publish(c,d.copy(mode=mode))
+        service?.mode(mode) ?: editPaused(c,d.copy(mode=mode))
     }
 
-    fun seek(ms:Long) { service?.seek(ms) }
+    private fun editPaused(c: Context, d: Deck) {
+        if (pending != null) pending = d
+        publish(c,d,true)
+    }
+
+    fun seek(c: Context, ms: Long) {
+        val d = state.value
+        if (d.track == null || !Part.MUSIC.enabled(c)) return
+        val target = ms.coerceIn(0, d.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        service?.seek(target) ?: editPaused(c,d.copy(position=target,ended=false))
+    }
     fun sleep(minutes:Int) { service?.sleep(minutes) }
 
     fun stop(c:Context,forget:Boolean=false) {

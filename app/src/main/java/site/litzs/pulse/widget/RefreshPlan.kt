@@ -230,7 +230,8 @@ internal fun RefreshSettings() {
                         Spacer(Modifier.width(12.dp))
                         Text(current.caption(), Modifier.weight(1f),
                             textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                        Text("  ›")
+                        Spacer(Modifier.width(6.dp))
+                        Glyph(Mark.NEXT, Quiet, 15.dp)
                     }
                 }
             Text(
