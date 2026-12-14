@@ -353,21 +353,21 @@ private fun RemoteControlApp(
                             }
                     } else if (settings.servicesReady && tab.part == Part.RSS) {
                         pulse.useSavedFeeds()
-                            val sources = SourceSchedule.all(context)
-                            while (true) {
-                                val seconds = SourceSchedule.foregroundSeconds(context, rssClock, sources)
-                                if (seconds == 0) {
-                                    if (rssClock.periodSeconds == 0 && sources.none { it.clock.periodSeconds > 0 }) break
-                                    delay(60_000L)
-                                    continue
-                                }
-                                val age = System.currentTimeMillis() / 1000 - Highlights.get(context, Part.RSS).at
-                                if (age >= seconds || age < 0) {
-                                    pulse.loadFeeds(profile)
-                                    delay(seconds * 1000L)
-                                } else delay((seconds - age) * 1000L)
-                                pulse.useSavedFeeds()
+                        launch { pulse.followScheduledFeeds() }
+                        val sources = SourceSchedule.all(context)
+                        while (true) {
+                            val seconds = SourceSchedule.foregroundSeconds(context, rssClock, sources)
+                            if (seconds == 0) {
+                                if (rssClock.periodSeconds == 0 && sources.none { it.clock.periodSeconds > 0 }) break
+                                delay(60_000L)
+                                continue
                             }
+                            val age = System.currentTimeMillis() / 1000 - Highlights.get(context, Part.RSS).at
+                            if (age >= seconds || age < 0) {
+                                pulse.loadFeeds(profile)
+                                delay(seconds * 1000L)
+                            } else delay((seconds - age) * 1000L)
+                        }
                     }
                 } finally {
                     pulse.markCached()

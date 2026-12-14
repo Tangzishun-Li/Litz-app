@@ -198,7 +198,10 @@ internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedInd
     var entry by rememberSaveable { mutableStateOf(original.minutes.toString()) }
     var priority by rememberSaveable { mutableIntStateOf(original.priority.ordinal) }
     var seconds by rememberSaveable { mutableIntStateOf(original.seconds) }
-    var background by rememberSaveable { mutableStateOf(plan.detached(c) || feed != null) }
+    // An explicitly chosen time should fire even without a widget. Preserve a previous
+    // widget-only choice on edit, including when toggling modes or rotating the device.
+    var backgroundChoice by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val background = backgroundChoice ?: (feed != null || plan.detached(c) || (fixed && !original.fixed))
     var grab by rememberSaveable { mutableStateOf(canGrab && if (feed != null) source?.grab == true else plan.rssOption(c,"grab")) }
     var notify by rememberSaveable { mutableStateOf(source?.notify == true) }
     var reminder by rememberSaveable { mutableIntStateOf(TrafficAlerts.minute(c)) }
@@ -227,10 +230,12 @@ internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedInd
                 if (feed == null && plan != RefreshPlan.TRAFFIC) {
                     BookSwitch("没有桌面卡也刷新", background || grab,
                         if (rss) "读取分类、未读和服务健康" else "未添加小组件时也按此计划执行") {
-                        background = it
+                            backgroundChoice = it
                         if (!it) grab = false
                     }
                 }
+                if (fixed && !background && !grab && feed == null && plan != RefreshPlan.TRAFFIC)
+                    Small("仅在已添加对应桌面卡或另有后台任务时执行。", Copper, lines = 3)
                 if (canGrab) BookSwitch(if (feed == null) "同时请求抓取全部订阅" else "同时请求抓取此源", grab,
                     if (feed == null) "全量抓取包含设有单源计划的订阅。只想定时抓取个别源时请关闭。"
                     else "只向服务器派发此源的任务。默认只读状态。") { grab = it }

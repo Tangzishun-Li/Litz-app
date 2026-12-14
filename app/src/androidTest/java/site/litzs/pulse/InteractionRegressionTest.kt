@@ -203,6 +203,7 @@ class InteractionRegressionTest {
         val bg = plan.detached(c)
         val grab = plan.rssOption(c,"grab")
         try {
+            plan.setRss(c, 30, false, false)
             setting("刷新与提醒")
             tap("订阅维护")
             tap("定时")
@@ -218,6 +219,9 @@ class InteractionRegressionTest {
             ui.waitUntil(5_000) { plan.clock(c).fixed }
             assertEquals(15,plan.clock(c).days)
             assertEquals(540,plan.clock(c).at)
+            assertTrue("A new weekday plan must also run without a widget", plan.detached(c))
+            assertTrue(plan.installed(c))
+            assertFalse(plan.rssOption(c,"grab"))
         } finally { plan.save(c, original, bg, grab) }
     }
 

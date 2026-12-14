@@ -226,9 +226,11 @@ internal fun RefreshSettings() {
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(0.dp),
                     ) {
-                        Text(plan.title)
-                        Spacer(Modifier.weight(1f))
-                        Text(current.caption() + "  ›")
+                        Text(plan.title, maxLines = 1)
+                        Spacer(Modifier.width(12.dp))
+                        Text(current.caption(), Modifier.weight(1f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                        Text("  ›")
                     }
                 }
             Text(
@@ -248,6 +250,8 @@ internal fun RssPlanRow(){
     val rule=remember(revision){p.clock(c)}
     var open by remember {mutableStateOf(false)}
     val explain=if(rule.manual)"仅手动 · 单源计划单独生效" else if(p.rssOption(c,"grab"))"含抓取全部订阅" else "读取状态与未读统计"
-    Shortcut(Mark.CLOCK,"刷新计划",explain,Tide,SoftSea,rule.caption()){open=true}
+    if (rule.fixed || rule.caption().length > 9)
+        Shortcut(Mark.CLOCK,"刷新计划",rule.caption() + "  ·  " + explain,Tide,SoftSea){open=true}
+    else Shortcut(Mark.CLOCK,"刷新计划",explain,Tide,SoftSea,rule.caption()){open=true}
     if(open)PlanEditor(p){open=false}
 }

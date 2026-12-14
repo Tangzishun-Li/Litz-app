@@ -10,6 +10,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume
@@ -227,6 +232,25 @@ class RssWorkflowTest {
             for (f in listOf(a,b)) SourceSchedule.save(c,f,null,false,false)
             ui.waitUntil(10_000) { active() == 0 }
         }
+    }
+
+    @Test fun timedResultsReachTheOpenPageWithoutAnotherRequestAndStopOnExit() = runBlocking {
+        val vm = PulseViewModel(c.applicationContext as android.app.Application)
+        val before = vm.ui.value.index
+        val next = index.value.copy(feeds = index.value.feeds.map { it.copy(unread = 713) })
+        val scope = SourceSchedule.scope()
+        assertTrue(scope.isNotBlank())
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { vm.followScheduledFeeds() }
+        try {
+            SourceSchedule.deliver("wrong-scope", next)
+            kotlinx.coroutines.yield()
+            assertEquals(before, vm.ui.value.index)
+            SourceSchedule.deliver(scope, next)
+            withTimeout(5_000) { vm.ui.first { it.index == next } }
+        } finally { collector.cancelAndJoin() }
+        SourceSchedule.deliver(scope, index.value)
+        kotlinx.coroutines.yield()
+        assertEquals(next, vm.ui.value.index)
     }
 
     @Test fun setsAndRemovesAnIndividualScheduleFromAFeedWithoutMutatingTheServer() {

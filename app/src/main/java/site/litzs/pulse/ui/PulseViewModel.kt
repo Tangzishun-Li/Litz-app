@@ -13,6 +13,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.RemoteWidget
+import site.litzs.pulse.widget.SourceSchedule
+import kotlinx.coroutines.flow.collect
 
 data class PulseUi(
     val fleetError: String? = null,
@@ -35,6 +37,17 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
     fun useSavedFeeds(){
         val cached=PulseService.cachedFeeds(getApplication())?:return
         state.update{if(it.sending||it.index?.busy==true) it else it.copy(index=cached)}
+    }
+
+    internal suspend fun followScheduledFeeds() {
+        SourceSchedule.updates.collect { (scope, index) ->
+            if (scope != SourceSchedule.scope() || !Part.RSS.enabled(getApplication())) return@collect
+            state.update {
+                if (it.sending || feedsLock.isLocked) it
+                else it.copy(index = index, feedError = null,
+                    submitted = if (!index.busy && index.report != null) null else it.submitted)
+            }
+        }
     }
 
     private suspend fun watchFeedJob(profile:Pairing){

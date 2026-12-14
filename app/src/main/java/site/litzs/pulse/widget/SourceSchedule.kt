@@ -12,6 +12,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.update
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
@@ -58,6 +61,14 @@ internal object SourceSchedule {
     const val CHANNEL = "feed-changes"
     private const val PART = "part-RSS"
     private val network = Mutex()
+    // While the RSS page is open, reuse a worker's accepted response without polling or
+    // retaining any user's feed list after the collector is gone. The disk cache covers resume.
+    private val received = MutableSharedFlow<Pair<String,FeedIndex>>(
+        extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val updates = received.asSharedFlow()
+    fun deliver(expected: String, index: FeedIndex) {
+        if (expected.isNotEmpty() && expected == scope()) received.tryEmit(expected to index)
+    }
     private fun prefs(c: Context) = c.getSharedPreferences("feed-clocks-v1", 0)
     private fun now() = System.currentTimeMillis() / 1000
     fun scope(routes: ServiceRoutes = ServiceProfile.routes): String {
@@ -118,7 +129,7 @@ internal object SourceSchedule {
                 .setConstraints(first.clock.constraints())
                 .setInitialDelay((first.next - time).coerceAtLeast(0), TimeUnit.SECONDS)
                 .build()
-            wm.enqueueUniqueWork(name + "-" + first.next, ExistingWorkPolicy.KEEP, request)
+            wm.enqueueUniqueWork(name + "-" + scope() + first.next, ExistingWorkPolicy.KEEP, request)
         }
     }
 
@@ -162,6 +173,7 @@ internal object SourceSchedule {
         var index = PulseService.feeds(pair, c)
         if (!connected()) return@withLock
         Highlights.rss(c, index)
+        deliver(expected, index)
         for (target in targets(index, full, due)) {
             if (!connected() || index.busy || index.feedUnavailable) break
             if (target == "all") {
@@ -177,7 +189,10 @@ internal object SourceSchedule {
                 index = PulseService.feeds(pair, c)
                 if (!index.busy && i >= 2) break
             }
-            if (connected()) Highlights.rss(c, index)
+            if (connected()) {
+                Highlights.rss(c, index)
+                deliver(expected, index)
+            }
         }
     }
 
