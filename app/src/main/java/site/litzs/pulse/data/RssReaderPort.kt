@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
  */
 internal interface RssReaderPort {
     val api: Int get() = 1
+    val extension: ArticleTools? get() = null
     fun observe(account: String): Flow<RssSnapshot>
     suspend fun entries(account: String, query: RssQuery): RssBatch
     suspend fun update(account: String, changes: List<RssMutation>): Set<String>
@@ -42,6 +43,13 @@ internal object RssIntegration {
     @Synchronized fun install(ctx:Context,implementation:RssReaderPort){
         require(implementation.api==1 && Part.RSS.enabled(ctx))
         if(reader!==implementation){reader?.stop();reader=implementation}
+    }
+    suspend fun process(ctx: Context, preferences: ArticlePolicy, request: ArticleRequest): ArticleOutput {
+        val bound = checkNotNull(installed(ctx)) { "尚未接入文章阅读模块" }
+        val api = checkNotNull(bound.extension) { "当前阅读模块不支持这项操作" }
+        val result = preferences.execute(request, api)
+        check(installed(ctx) === bound && bound.extension === api) { "阅读模块已切换" }
+        return result
     }
     @Synchronized fun stop(){reader?.stop();reader=null}
 }

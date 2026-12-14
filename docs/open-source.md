@@ -42,6 +42,11 @@ Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者�
 
 AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖参见 [版本目录](../gradle/libs.versions.toml)、[模块构建文件](../app/build.gradle.kts) 和 [NOTICE](../app/src/main/assets/licenses/Litz-NOTICE.txt)。关于页提供离线许可原文和项目链接。应用图标的[设计与资源](brand/图标说明.md)和内置试读书的[生成材料](../tools/reading/north)在仓库中提供。
 
+- [Media3 / ExoPlayer 与 MediaSession](https://developer.android.com/media/media3/session/background-playback) 负责播放、音频焦点和系统媒体控制。AndroidX 库按 Apache 2.0 许可提供。
+- [AndroidX JavaScriptEngine](https://developer.android.com/develop/ui/views/layout/webapps/jsengine) 在支持的设备上隔离执行已授权的规则片段。AndroidX 运行库版本见模块构建文件。
+
 ## 外部程序
 
 服务端镜像的 Python 依赖列在 [requirements.txt](../selfhost/requirements.txt)。可选的 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) 通过单独的容器运行。RustDesk、FreshRSS、RSSHub、Codex 客户端与各用量服务由用户自行配置。请遵守其许可、账号条件和内容授权范围。
+
+[Navidrome](https://www.navidrome.org/docs/installation/docker/)、[frp](https://gofrp.org/en/docs/features/common/network/network-tls/) 和 [Caddy](https://caddyserver.com/) 由部署者自行从各自项目取得并单独运行。飞牛配置包只包含接入脚本、配置模板和文档。应用通过 [Subsonic 协议](https://www.subsonic.org/pages/api.jsp)及其[歌词扩展](https://opensubsonic.netlify.app/docs/endpoints/getlyricsbysongid/)访问兼容服务。

@@ -15,7 +15,7 @@ Adapted for Litz on 2026-12-13. The paragraph decoration model is extracted from
 
 EPUB package parsing uses Readium Kotlin Toolkit 3.3.0 (BSD-3-Clause). Publication display, CFI locations and annotations use components of foliate-js (MIT), adapted for the offline publication index, recovered EPUB headings, chapter page numbers and prefetching. See the separate notices for these components, fflate, OpenCC, jsoup, RE2/J, CommonMark and LXGW WenKai. Each retains its own license.
 
-This distribution also uses AndroidX and Jetpack Compose (The Android Open Source Project), Kotlin and kotlinx (JetBrains and contributors), OkHttp and Okio (Square and contributors) and Coil (Coil Contributors). The Apache License 2.0 is reproduced in OpenCC-Apache.txt. Additional component license files are included under META-INF.
+This distribution also uses AndroidX (including Media3 ExoPlayer, Media3 Session and JavaScriptEngine) and Jetpack Compose (The Android Open Source Project), Kotlin and kotlinx (JetBrains and contributors), OkHttp and Okio (Square and contributors) and Coil (Coil Contributors). The Apache License 2.0 is reproduced in OpenCC-Apache.txt. Additional component license files are included under META-INF.
 
 完整来源、版本与修改记录
 https://github.com/Tangzishun-Li/Litz-app/blob/main/docs/open-source.md

@@ -8,8 +8,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -188,37 +189,25 @@ private fun RemoteControlApp(
         template = face.name
         open(Destination.CARD)
     }
-    val progress = remember { Animatable(0f) }
-    var direction by remember { mutableFloatStateOf(1f) }
     val scope = rememberCoroutineScope()
+    val motion = remember(path) { ReturnMotion(scope) }
+    DisposableEffect(motion) { onDispose { motion.reset() } }
+    val haptics = LocalHapticFeedback.current
+    val changeTab: (Destination) -> Unit = { dest ->
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        open(dest)
+    }
     val slide=remember { TabMotion(scope) }
     val rootTab=if(tab in listOf(Destination.VIDEOS,Destination.HEALTH) && Destination.RSS in roots && path.size==2)Destination.RSS else tab
     val rootActive=rootTab in roots
     val slideTarget=slide.preview
     LaunchedEffect(tab,roots){slide.reset()}
-    var finishing by remember { mutableStateOf(false) }
-    suspend fun finishBack(expected: List<String>) {
-        if (finishing || expected.size <= 1 || path != expected) return
-        finishing = true
-        try {
-            val start = progress.value
-            if (start == 0f) direction = 1f
-            progress.animateTo(
-                1f,
-                tween(if (start == 0f) 220 else ((1f - start) * 170).toInt().coerceAtLeast(45)),
-            )
-            if (path == expected) path = ArrayList(expected.dropLast(1))
-        } finally {
-            finishing = false
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                progress.snapTo(0f)
-            }
-        }
+    fun pop(expected: List<String>) {
+        if (expected.size > 1 && path == expected) path = ArrayList(expected.dropLast(1))
     }
     val back: () -> Unit = {
         val expected = path
-        scope.launch { finishBack(expected) }
-        Unit
+        if (expected.size > 1) motion.complete { pop(expected) }
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
@@ -241,7 +230,8 @@ private fun RemoteControlApp(
                         Destination.WIDGETS.name,
                         Destination.CARD.name,
                     )
-            } else path = arrayListOf(Destination.HOME.name, it.target.name)
+            } else if (it.target == Destination.HOME) path = arrayListOf(Destination.HOME.name)
+            else path = arrayListOf(Destination.HOME.name, it.target.name)
         }
     }
     incomingRule?.takeIf { Part.READER in activeParts && tab == Destination.BOOKS }?.let { link ->
@@ -256,19 +246,17 @@ private fun RemoteControlApp(
                 }
             }
     }
-    PredictiveBackHandler(enabled = path.size > 1 && slideTarget==null) { events ->
-        val initial = path
+    PredictiveBackHandler(enabled = path.size > 1) { events ->
+        val expected = path
+        if (slide.preview != null) slide.reset()
         try {
             events.collect { e ->
-                if (!finishing) {
-                    direction = if (e.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
-                    progress.snapTo(e.progress.coerceIn(0f, 1f))
-                }
+                if (path == expected) motion.drag(e.swipeEdge == BackEventCompat.EDGE_RIGHT, e.progress)
             }
-            finishBack(initial)
-        } catch (e: CancellationException) {
-            scope.launch { if (!finishing) progress.animateTo(0f, tween(155)) }
-            throw e
+            if (path == expected) motion.complete { pop(expected) }
+        } catch (cancelled: CancellationException) {
+            if (path == expected) motion.cancel()
+            throw cancelled
         }
     }
     var tool by rememberSaveable { mutableIntStateOf(0) }
@@ -388,40 +376,28 @@ private fun RemoteControlApp(
     }
     UpdateNotice(open)
     CompositionLocalProvider(LocalParts provides activeParts, LocalDock provides roots) {
-        val previewing by remember { derivedStateOf { progress.value > 0f } }
+        val previewing = motion.active
         Column(Modifier.fillMaxSize().background(Paper)){
         Box(Modifier.weight(1f).fillMaxWidth().background(Paper)
-            .then(if(rootActive&&!previewing&&!finishing)Modifier.tabMotion(rootTab,roots,slide,open) else Modifier)) {
+            .then(if (rootActive && !previewing) Modifier.tabMotion(rootTab,roots,slide,changeTab) else Modifier)) {
             val visible = if (rootActive&&slideTarget!=null&&slideTarget!=tab) listOf(slideTarget.name,tab.name)
                 else if (previewing && path.size>1) path.takeLast(2) else path.takeLast(1)
             visible.forEach { route ->
                 key(route) {
                     val tab = Destination.valueOf(route)
                     val behind = route != path.last()
-                    val layer =
-                        Modifier.fillMaxSize().graphicsLayer {
-                            if(slideTarget!=null && rootActive) {
-                                val f=slide.distance
-                                translationX=size.width * slide.side * (if(behind)f-1f else f)
-                                alpha=if(behind).78f+.22f*f else 1f-.22f*f
-                                clip=true
-                                shape=androidx.compose.ui.graphics.RectangleShape
-                                shadowElevation=0f
-                                scaleX=1f
-                                scaleY=1f
-                            } else {
-                                val t=progress.value
-                                val ease=1f-(1f-t)*(1f-t)
-                                val zoom=if(behind) .955f+.045f*ease else 1f-.065f*ease
-                                scaleX=zoom
-                                scaleY=zoom
-                                translationX=direction*size.width*(if(behind)-.16f*(1f-ease) else .38f*t+.68f*t*t*t)
-                                alpha=if(behind).72f+.28f*ease else 1f
-                                shape=RoundedCornerShape((if(behind)18f*(1f-ease) else 28f*ease).dp)
-                                clip=t>0f
-                                shadowElevation=if(!behind) 9.dp.toPx()*ease else 0f
-                            }
-                        }
+                    val layer = Modifier.fillMaxSize().graphicsLayer {
+                        val frame = if (slideTarget != null && rootActive) slideFrame(slide.distance,slide.side,behind)
+                            else returnFrame(motion.fraction, motion.edge, behind)
+                        translationX = size.width * frame.x
+                        translationY = size.height * frame.y
+                        scaleX = frame.scale
+                        scaleY = frame.scale
+                        alpha = frame.opacity
+                        clip = frame.corners > 0f
+                        shape = if (clip) RoundedCornerShape(frame.corners.dp) else androidx.compose.ui.graphics.RectangleShape
+                        shadowElevation = frame.shadow.dp.toPx()
+                    }.testTag(if (behind) "litz-return-destination" else "litz-current-page")
                     Column(
                         layer
                             .background(Paper)
@@ -629,10 +605,10 @@ private fun RemoteControlApp(
             }
         }
         if(rootActive) Box(Modifier.navigationBarsPadding().background(Panel)){
-            Dock(rootTab){ dest ->
-                if(slideTarget==null && !finishing) {
-                    slide.drag(dest, if(roots.indexOf(dest)>roots.indexOf(rootTab))-1 else 1,0f)
-                    slide.finish(true,open)
+            Dock(rootTab, slide, motion) { dest ->
+                if (slideTarget == null && !motion.active) {
+                    slide.drag(dest, if (roots.indexOf(dest)>roots.indexOf(rootTab)) -1 else 1,0f)
+                    slide.finish(true,changeTab)
                 }
             }
         }

@@ -12,6 +12,11 @@ Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内
 | [Modules.kt](../app/src/main/java/site/litzs/pulse/ui/Modules.kt) · [MainActivity.kt](../app/src/main/java/site/litzs/pulse/MainActivity.kt) | 入口、底栏、横滑交互与预测性返回。工作台和设置常驻，中间可选三个位置 |
 | [PreferencesDesk.kt](../app/src/main/java/site/litzs/pulse/ui/PreferencesDesk.kt) | 连接与独立检测、设备、桌面小组件、底栏及模块管理、刷新、恢复和更新 |
 | [ActivityTime.kt](../app/src/main/java/site/litzs/pulse/data/ActivityTime.kt) | 工作台复用本机阅读时长，听歌按实际播放进度累计，暂停和拖动进度条不计入 |
+| [TimeSlices.kt](../app/src/main/java/site/litzs/pulse/data/TimeSlices.kt) | 将当次有效时长拆到本地日期和整点，按日历、小时和星期聚合。只存日总数的旧记录独立显示 |
+| [SourceSchedule.kt](../app/src/main/java/site/litzs/pulse/widget/SourceSchedule.kt) | 单源计划按服务器隔离，同类到期的订阅共用一次状态读取。文章 API、AI 路由和桌面内容边界见[后续接入设计](reader-integration.md) |
+| [MusicPlayback.kt](../app/src/main/java/site/litzs/pulse/data/MusicPlayback.kt) | 手机发起播放，Media3 会话维护队列。与服务器入库队列、飞牛下载进程分离 |
+| [云端书库](library.md) | 加密原件按内容复用，索引保存订阅、文件夹与进度，按版本合并。独立副本只取密文 |
+| [进程摘要](../selfhost/process_stats.py) | 手动请求、短期缓存。远端主机利用常规采样回执领取一次性任务 |
 | [ConnectionRecovery.kt](../app/src/main/java/site/litzs/pulse/data/ConnectionRecovery.kt) | 缺少原服务配置时，依次向原监控端和服务端发送独立签名请求。仅在两个方向相符后写入本机 |
 | [RuleImport.kt](../app/src/main/java/site/litzs/pulse/reader/RuleImport.kt) · [RuleStore.kt](../app/src/main/java/site/litzs/pulse/reader/RuleStore.kt) | [书源订阅](reading.md)的预览、本地修改检测、选择合并与加密保存。独立的可选每日任务随阅读模块停用而取消 |
 | [RefreshPlan.kt](../app/src/main/java/site/litzs/pulse/widget/RefreshPlan.kt) | 各模块的间隔、工作名称、WorkManager 调度与取消 |
@@ -66,7 +71,7 @@ Litz-<日期>.zip
 
 1. [LocalArchive.kt](../app/src/main/java/site/litzs/pulse/data/LocalArchive.kt) 只从已知键和允许的资料类型生成清单。服务连接、授权私钥与登录凭据留在原设备。导出书源或订阅地址需要显式选择。
 2. [ArchiveCipher.kt](../app/src/main/java/site/litzs/pulse/data/ArchiveCipher.kt) 使用 PBKDF2-HMAC-SHA256、随机盐和 600000 次迭代派生 AES-256 密钥。GCM 分块验证头部、顺序和长度，并验证结束块。错误密码、截断或改写均阻止进入合并步骤。
-3. 合并前只在应用私有缓存检查清单、条目、类型和大小。用户确认后先创建本机恢复点。书库跳过已有 ID，草稿冲突保留独立副本，设备配置按本机已有项优先。导入的节点订阅链接恢复为仅手机模式。可选的阅读和听歌每日汇总按日期取较大值，重复导入不会相加。旧备份缺少此字段时保留本机统计。
+3. 合并前只在应用私有缓存检查清单、条目、类型和大小。用户确认后先创建本机恢复点。书库跳过已有 ID，草稿冲突保留独立副本，设备配置按本机已有项优先。导入的节点订阅链接恢复为仅手机模式。可选的阅读和听歌每日汇总按日期取较大值，重复导入不会相加。旧备份缺少此字段时保留本机统计。另选小时分布时，按渠道和日期保留记录更完整的一份，拒绝小时合计超过日总量的备份。
 4. 本机设置恢复点使用独立的 Android Keystore 密钥，最多保留 4 份。它不包含整套书库，不能用于换机。服务器备份通过 [ArchiveServer.kt](../app/src/main/java/site/litzs/pulse/data/ArchiveServer.kt) 对单一 HTTPS 文件执行 PUT 与 GET。
 
 ## 校验与分发

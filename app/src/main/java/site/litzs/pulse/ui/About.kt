@@ -58,6 +58,8 @@ internal fun visit(c: Context, url: String) {
         item {Shortcut(Mark.EDIT,"Litz 项目","GitHub · 源码、架构与使用指南"){visit(c,Releases.PROJECT)}}
         item {Shortcut(Mark.NOTE,"反馈问题","提交前请遮盖地址、令牌和个人内容"){visit(c,Releases.PROJECT+"/issues")}}
         item {Shortcut(Mark.SERVER,"部署自己的服务","Docker 与添加主机说明"){visit(c, Releases.GUIDE)}}
+        item { Shortcut(Mark.CLOUD,"云端书库指南","同步范围、口令与版本合并") { visit(c, Releases.PROJECT+"/blob/main/docs/library.md") } }
+        item { Shortcut(Mark.HEADSET,"飞牛播放指南","家庭直连和服务器中转") { visit(c, Releases.PROJECT+"/blob/main/selfhost/fnos/README.md") } }
         item { Section("服务与数据") }
         item {
             PanelBox {
@@ -66,6 +68,9 @@ internal fun visit(c: Context, url: String) {
                 Spacer(Modifier.height(12.dp))
                 Strong("外部连接",17)
                 Small("书库、博客、WebDAV 备份连接你填写的站点。上传前在本机加密备份。阅读目录可访问 Gutendex。RustDesk 通过系统打开已安装的客户端。更新会访问 GitHub 与已绑定的服务器。相关服务可以看到网络来源地址。",lines=9)
+                Spacer(Modifier.height(12.dp))
+                Strong("按需访问",17)
+                Small("进程占用只在打开面板或再次采样时查询。云端书库在本机加密后同步。飞牛播放使用你选的音乐服务，直连 HTTP 只适合可信内网。单源提醒和小时统计保存在本机。",lines=8)
                 TextButton(onClick={open(Destination.CONNECTION)}) { Text("管理连接") }
             }
         }
@@ -80,6 +85,10 @@ internal fun visit(c: Context, url: String) {
         item{ Section("开源组件与字体") }
         item{ PanelBox {
             Small("阅读模块沿用「阅读」的排版、手势、规则订阅、选择器和搜索定位。EPUB 由 Readium 解析，foliate-js 负责书页显示与原有定位。霞鹜文楷提供常规和中等字重。",lines=5)
+            Spacer(Modifier.height(8.dp))
+            Small("音频播放与系统媒体控件使用 AndroidX Media3。经用户授权的书源脚本由 AndroidX JavaScriptEngine 隔离处理。",lines=5)
+            TextButton(onClick={visit(c,"https://developer.android.com/media/media3")}){Text("AndroidX Media3 · 音乐播放")}
+            TextButton(onClick={visit(c,"https://developer.android.com/develop/ui/views/layout/webapps/jsengine")}){Text("AndroidX JavaScriptEngine · 脚本隔离")}
             TextButton(onClick={visit(c,Releases.PROJECT+"/blob/main/docs/open-source.md")}){Text("代码来源与修改说明")}
             TextButton(onClick={visit(c,"https://github.com/HapeLee/legado-with-MD3")}){Text("阅读 · Legado with MD3")}
             TextButton(onClick={visit(c,"https://github.com/readium/kotlin-toolkit/releases/tag/3.3.0")}){Text("Readium Kotlin · EPUB")}

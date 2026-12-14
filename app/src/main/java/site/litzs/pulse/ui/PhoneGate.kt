@@ -22,6 +22,12 @@ import kotlinx.coroutines.*
 import site.litzs.pulse.R
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 
 @Composable
 internal fun PhoneGate(content: @Composable () -> Unit) {
@@ -91,17 +97,48 @@ internal fun PhoneGate(content: @Composable () -> Unit) {
 internal val ColorLitz = androidx.compose.ui.graphics.Color(0xFF053C3F)
 @Composable
 internal fun StartingPanel() {
-    Column(
-        Modifier.fillMaxSize().background(Paper),
-        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Image(
-            painterResource(R.drawable.ic_launcher_foreground),
-            null,
-            Modifier.size(100.dp).clip(CircleShape).background(ColorLitz),
-        )
-        Spacer(Modifier.height(12.dp))
-        Strong("Litz", 24)
+    // Draw only while local state is opening. No artificial minimum launch duration.
+    val sun = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(sun) { sun.animateTo(1f, androidx.compose.animation.core.tween(630)) }
+    Box(Modifier.fillMaxSize().background(Paper), contentAlignment = androidx.compose.ui.Alignment.Center) {
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            val light = sun.value
+            drawRect(Brush.verticalGradient(listOf(Paper, Color(0xfff6f3eb),Color(0xffe1efed)),
+                startY = h*.40f, endY = h))
+            fun ridge(ink: Color, start: Float, sink: Float, peak: Float, far: Float, finish: Float) {
+                val path = Path().apply {
+                    moveTo(0f,h*start)
+                    cubicTo(w*.22f,h*sink,w*.37f,h*peak,w*.57f,h*far)
+                    cubicTo(w*.74f,h*(far+.08f),w*.82f,h*(finish-.02f),w,h*finish)
+                    lineTo(w,h)
+                    lineTo(0f,h)
+                    close()
+                }
+                drawPath(path, ink)
+            }
+            drawCircle(Color(0xffffce91), size.minDimension*.087f, Offset(w*.72f,h*(.83f-.055f*light)))
+            ridge(Color(0xffdce9e4),.84f,.85f,.697f,.775f,.80f)
+            ridge(Color(0xffbacfcf),.91f,.793f,.903f,.842f,.77f)
+            ridge(Color(0xff7eaba9),.81f,.81f,.841f,.90f,.86f)
+            ridge(Color(0xff326d70),.91f,.90f,.96f,.936f,.88f)
+            repeat(3) { i ->
+                val x = w * (.21f + i*.059f + .02f*light)
+                val y = h * (.722f - (i%2)*.02f - i*.011f)
+                val arm = size.minDimension * (.012f + .002f*i)
+                for (sign in listOf(-1,1)) drawLine(Tide,Offset(x,y),Offset(x+arm*sign,y-arm*.52f),
+                    strokeWidth=1.4.dp.toPx(),cap=StrokeCap.Round)
+            }
+        }
+        Column(Modifier.systemBarsPadding().offset(y=(-28).dp),
+            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+            Image(painterResource(R.drawable.ic_launcher_foreground),null,
+                Modifier.size(100.dp).clip(CircleShape).background(ColorLitz))
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.graphicsLayer { alpha=.50f+.50f*sun.value; translationY=(1f-sun.value)*7.dp.toPx() }) {
+                Strong("Litz", 30, Navy)
+            }
+        }
     }
 }

@@ -142,7 +142,7 @@ internal fun DockSettings() {
         motion=scope.launch {
             try{
                 val to=if(commit)1f else 0f
-                animate(distance,to,animationSpec=tween((85+135*abs(distance-to)).roundToInt())){v,_->distance=v}
+                animate(distance,to,animationSpec=tween((90+190*abs(distance-to)).roundToInt())){v,_->distance=v}
                 if(commit)open(next)
             } finally{preview=null;distance=0f}
         }
@@ -156,7 +156,7 @@ internal fun Modifier.tabMotion(current: Destination,tabs:List<Destination>,slid
     if(home<0)return@pointerInput
     awaitEachGesture {
         val down=awaitFirstDown(requireUnconsumed=false)
-        val edge=24.dp.toPx()
+        val edge=28.dp.toPx()
         if(slide.moving||down.position.x<edge||down.position.x>size.width-edge)return@awaitEachGesture
         val velocity=VelocityTracker()
         velocity.addPosition(down.uptimeMillis,down.position)

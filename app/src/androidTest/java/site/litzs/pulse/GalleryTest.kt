@@ -71,10 +71,14 @@ class GalleryTest {
             "library" to Destination.LIBRARY,"widgets" to Destination.WIDGETS,"settings" to Destination.SETTINGS,
             "feeds" to Destination.RSS,"books" to Destination.BOOKS,"traffic" to Destination.TRAFFIC)
         var target by mutableStateOf(Destination.HOME)
+        var start by mutableStateOf(false)
+        var player by mutableStateOf(false)
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0,0)) }
         ui.setContent {
             ChajianTheme {
-                key(target) {
+                if (start) StartingPanel()
+                else if (player) PlayerRoom(null) { player=false }
+                else key(target) {
                     Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             when (target) {
@@ -118,6 +122,17 @@ class GalleryTest {
             ui.runOnIdle{target=screen}
             capture(name)
         }
+        ui.runOnIdle { start = true }
+        capture("sunrise")
+        val track = Track("123456789012345678901234", "潮汐信笺", "十二月的回声", "海边三重奏", "本机", 0, "song", "", "", 0, "", "")
+        ui.runOnIdle {
+            start = false
+            LitzPlayer.publish(c, Deck(songs=listOf(track),position=91_000L, duration=245_000L, buffered=179_000L))
+            player = true
+        }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
+        capture("player")
+        ui.runOnIdle { player=false; LitzPlayer.publish(c,Deck()) }
         ui.runOnIdle { target = Destination.HOME }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("时光统计").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("时光统计").performClick()

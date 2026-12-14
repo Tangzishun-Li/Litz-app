@@ -118,15 +118,29 @@ class InteractionRegressionTest {
             fun event(progress: Float) = BackEventCompat(
                 if (right) 850f - progress * 280 else progress * 280, 440f, progress, edge, SystemClock.uptimeMillis()
             )
+            val current = ui.onNodeWithTag("litz-current-page")
+            val before = current.getUnclippedBoundsInRoot()
             ui.runOnIdle { ui.activity.onBackPressedDispatcher.dispatchOnBackStarted(event(0f)) }
             for (value in listOf(.15f, .35f, .62f)) {
                 ui.runOnIdle { ui.activity.onBackPressedDispatcher.dispatchOnBackProgressed(event(value)) }
             }
+            ui.waitUntil(5_000) { ui.onAllNodesWithTag("litz-return-destination").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("litz-return-destination").assertExists()
+            val during = current.getUnclippedBoundsInRoot()
+            assertTrue("The current page should move down", during.top > before.top)
+            if (right) assertTrue("Right edge should reveal the right side", during.left < before.left)
+            else assertTrue("Left edge should reveal the left side", during.left > before.left)
             ui.runOnIdle {
                 val back = ui.activity.onBackPressedDispatcher
                 if (cancel) back.dispatchOnBackCancelled() else back.onBackPressed()
             }
             ui.waitForIdle()
+            ui.onNodeWithTag("litz-return-destination").assertDoesNotExist()
+            if (cancel) {
+                val after = current.getUnclippedBoundsInRoot()
+                assertEquals(before.left.value,after.left.value,1f)
+                assertEquals(before.top.value,after.top.value,1f)
+            }
         }
         gesture(right = false, cancel = true)
         see("已绑定这台手机")

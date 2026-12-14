@@ -21,6 +21,11 @@ import java.util.Locale
 import kotlin.math.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.*
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import kotlinx.coroutines.launch
@@ -68,44 +73,56 @@ internal fun Set<Part>.accessible(dest: Destination): Boolean =
     }
 
 @Composable
-internal fun Dock(selected: Destination, open: (Destination) -> Unit) {
+internal fun Dock(selected: Destination, open: (Destination) -> Unit) = Dock(selected, null, null, open)
+
+@Composable
+internal fun Dock(current: Destination, slide: TabMotion?, back: ReturnMotion?, open: (Destination) -> Unit) {
     val roots = LocalDock.current
+    val from = roots.indexOf(current).coerceAtLeast(0)
+    val dragTarget = slide?.preview?.let { roots.indexOf(it) }?.takeIf { it >= 0 }
+    val returning = back?.active == true
+    val target = if (returning) 0 else dragTarget ?: from
+    val t = when {
+        returning -> back?.fraction ?: 0f
+        dragTarget != null -> slide?.distance ?: 0f
+        else -> 0f
+    }.coerceIn(0f,1f)
+    val position = from + (target - from) * t
     Surface(color = Panel, shadowElevation = 3.dp) {
-        Row(Modifier.fillMaxWidth().height(70.dp).padding(horizontal = 6.dp)) {
-            roots
-                .forEach { dest ->
-                    val on = dest == selected
-                    val tint = if (on) Lime else Quiet
-                    val mark = dest.dockMark
-                    val selection by androidx.compose.animation.core.animateFloatAsState(
-                        if (on) 1f else 0f, label = "dock-weight")
-                    Column(
-                        Modifier.weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable { if (!on) open(dest) },
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(
-                            Modifier.size((34+20*selection).dp, 32.dp)
-                                .background(SoftSea.copy(alpha=selection), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (mark != null) Glyph(mark, tint, 22.dp)
-                            else Text("AI", color=tint, fontSize=19.sp, fontWeight=FontWeight.Bold)
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            if (dest == Destination.AI) "订阅" else dest.dockName,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                            color = tint,
-                            maxLines = 1,
-                        )
+        Row(Modifier.fillMaxWidth().height(72.dp).padding(horizontal=6.dp).drawBehind {
+            val cell = size.width / roots.size
+            val center = (position + .5f) * cell
+            val width = minOf(56.dp.toPx(), cell * .80f) * (1f + t * (1f-t) * .72f)
+            drawRoundRect(SoftSea, Offset(center-width/2,9.dp.toPx()),
+                Size(width,32.dp.toPx()), CornerRadius(16.dp.toPx()))
+            val trace = minOf(width * .39f,24.dp.toPx())
+            drawRoundRect(Tide, Offset(center-trace/2,0f), Size(trace,2.5.dp.toPx()), CornerRadius(3.dp.toPx()))
+        }) {
+            roots.forEachIndexed { index, dest ->
+                val on = dest == current
+                val focus = (1f-abs(index-position)).coerceIn(0f,1f)
+                val tint = lerp(Quiet, if (dest == Destination.HOME) Lime else Tide, focus)
+                val mark = dest.dockMark
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(17.dp))
+                        .semantics { selected = on }
+                        .clickable(role=Role.Tab) { if (!on) open(dest) },
+                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.size(48.dp,32.dp).graphicsLayer {
+                        val scale = .95f + .10f*focus
+                        scaleX = scale
+                        scaleY = scale
+                        translationY = -1.5.dp.toPx()*focus
+                    }, contentAlignment = Alignment.Center) {
+                        if (mark != null) Glyph(mark,tint,22.dp)
+                        else Text("AI", color=tint, fontSize=18.sp, fontWeight=FontWeight.Bold)
                     }
+                    Spacer(Modifier.height(3.dp))
+                    Text(if (dest == Destination.AI) "订阅" else dest.dockName, fontSize=11.sp, lineHeight=15.sp,
+                        fontWeight=if (on) FontWeight.Bold else FontWeight.Medium, color=tint, maxLines=1)
                 }
+            }
         }
     }
 }

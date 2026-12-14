@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-
-    <style name="Theme.Chajian" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#101019</item>
-        <item name="android:colorAccent">#D6FC8B</item>
+    <style name="Theme.LitzBase" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/litz_window</item>
+        <item name="android:colorAccent">#087865</item>
+        <item name="android:statusBarColor">#F2F4F8</item>
+        <item name="android:navigationBarColor">#F2F4F8</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
+    <style name="Theme.Chajian" parent="Theme.LitzBase" />
 </resources>

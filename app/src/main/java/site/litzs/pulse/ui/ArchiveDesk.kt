@@ -157,10 +157,12 @@ private fun ArchiveDesk(close:()->Unit){
                 Strong("Litz "+a.index.getString("release")+" · "+date.format(Instant.ofEpochMilli(a.index.getLong("at"))),15)
                 Small("已校验 "+a.books+" 本书、"+a.drafts+" 份草稿、"+a.accounts+" 项节点订阅和 "+a.sources+" 个书源、"+a.rules+" 条阅读规则及订阅。模块和阅读偏好将以备份为准。",lines=6)
                 if(a.books>0)BookSwitch("合并本地书库",books,"跳过本机已有书籍"){books=it}
-                if(a.index.optJSONObject("timeTotals")?.length()?.let { it>0 } == true)
-                BookSwitch("合并每日时长",totals,"同一天取较大值，重复恢复不会累加。"){totals=it}
-                if (totals && a.index.has("timeHours"))
-                    BookSwitch("恢复小时分布",hours,"每一天保留统计更完整的那份小时分布。"){hours=it}
+                if ((a.index.optJSONObject("timeTotals")?.length() ?: 0) > 0) {
+                    BookSwitch("合并每日时长",totals,"同一天取较大值，重复恢复不会累加。"){totals=it}
+                    if (totals && a.index.has("timeHours")) {
+                        BookSwitch("恢复小时分布",hours,"每一天保留统计更完整的那份小时分布。"){hours=it}
+                    }
+                }
                 if(a.accounts+a.sources+a.rules>0)BookSwitch("恢复订阅链接和书源",links,"新增书源订阅默认手动更新，已有订阅不会被覆盖。"){links=it}
                 if(busy)LinearProgressIndicator()
             }
