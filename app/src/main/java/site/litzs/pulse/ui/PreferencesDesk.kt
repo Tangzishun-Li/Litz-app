@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -35,7 +36,7 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
     if (library && Part.READER in active) CloudLibrary { library=false }
     val updated by AppUpdate.state.collectAsState()
     val version=site.litzs.pulse.BuildConfig.VERSION_NAME
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    LazyColumn(Modifier.fillMaxSize().testTag("litz-settings-list"),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
         item { Heading("设置","Litz  $version") }
         item {
             PanelBox(color=Navy,pad=18,click={open(Destination.CONNECTION)}) {

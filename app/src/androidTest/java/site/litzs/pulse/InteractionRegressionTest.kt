@@ -211,6 +211,22 @@ class InteractionRegressionTest {
             ui.onNodeWithContentDescription("星期五").performClick()
             tap("点按调时")
             see("选择时刻")
+            fun dialTime() = ui.onNodeWithTag("clock-dial").fetchSemanticsNode()
+                .config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+            assertEquals("09:00", dialTime())
+            // The vertical M3 picker places its circular dial in the lower square.
+            // A horizontal drag inside the circle avoids the parent's vertical scroll.
+            ui.onNodeWithTag("clock-dial").performTouchInput {
+                val y = height - width * .5f
+                swipe(androidx.compose.ui.geometry.Offset(width * .12f,y),
+                    androidx.compose.ui.geometry.Offset(width * .89f,y), 480)
+            }
+            ui.waitUntil(5_000) { dialTime() != "09:00" }
+            ui.onNodeWithTag("dial-cancel").performClick()
+            ui.waitUntil(5_000) { ui.onAllNodesWithTag("clock-dial").fetchSemanticsNodes().isEmpty() }
+            tap("点按调时")
+            see("选择时刻")
+            assertEquals("09:00", dialTime())
             tap("键盘输入")
             see("拖动表盘")
             tap("拖动表盘")

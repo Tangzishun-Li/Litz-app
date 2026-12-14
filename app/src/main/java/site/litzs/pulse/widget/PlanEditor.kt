@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,11 +46,13 @@ private fun Dial(start: Int, dismiss: () -> Unit, choose: (Int) -> Unit) {
                     TextButton({ dial = !dial }) { Text(if (dial) "键盘输入" else "拖动表盘") }
                 }
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
-                    if (dial) TimePicker(state, layoutType = TimePickerLayoutType.Vertical)
+                    if (dial) TimePicker(state, modifier = Modifier.testTag("clock-dial").semantics {
+                        stateDescription = clockText(state.hour * 60 + state.minute)
+                    }, layoutType = TimePickerLayoutType.Vertical)
                     else TimeInput(state)
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(dismiss) { Text("取消") }
+                    TextButton(dismiss, Modifier.testTag("dial-cancel")) { Text("取消") }
                     Button({ choose(state.hour * 60 + state.minute) }) { Text("使用此时刻") }
                 }
             }

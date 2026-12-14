@@ -46,7 +46,12 @@ enum class Part(val title: String, val explanation: String) {
                 RssIntegration.stop()
                 dismissChannel(app, SourceSchedule.CHANNEL)
             }
-            if (this == READER) site.litzs.pulse.reader.BookNet.cancel()
+            if (this == READER) {
+                site.litzs.pulse.reader.BookNet.cancel()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    (app as site.litzs.pulse.LitzApplication).ruleEngine.stop()
+                }
+            }
             if (this == DEVICES) dismissChannel(app, "load")
             if (this == AI) wm.cancelUniqueWork("quota_document_refresh")
             if (this == DEVICES || this == TOOLS) {

@@ -128,6 +128,28 @@ class RuleSubscriptionTest {
         assertFalse(RuleAccess.granted(c,site))
     }
 
+    @Test fun disablingReadingDropsTheScriptProcessAndKeepsTheSavedChoice(): Unit = runBlocking {
+        val engine = (c.applicationContext as LitzApplication).ruleEngine
+        val site = ReadingSource(fixtureBook("https://idle.example/", "空闲测试")
+            .put("searchUrl", "@js:'/search'"))
+        suspend fun applyRule() = RuleScript.use(c, site, site.url) { it!!.run("result.trim()", " 测试 ") }
+        try {
+            RuleAccess.save(c,site,true, emptySet())
+            assertEquals("测试",applyRule())
+            assertTrue(engine.connected())
+            Part.READER.change(c,false)
+            assertFalse(engine.connected())
+            assertTrue(runCatching { applyRule() }.isFailure)
+            assertFalse(engine.connected())
+            Part.READER.change(c,true)
+            assertTrue(RuleAccess.granted(c,site))
+            assertEquals("测试",applyRule())
+        } finally {
+            if (!Part.READER.enabled(c)) Part.READER.change(c,true)
+            RuleAccess.revoke(c,site.id)
+        }
+    }
+
     @Test fun approvedRulesDriveSearchTocAndTextWithoutJavaBridge():Unit = runBlocking {
         ShelfFixture().use { local ->
             val site=ReadingSource(fixtureBook(local.origin+"/","试验")

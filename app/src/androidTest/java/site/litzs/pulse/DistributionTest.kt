@@ -21,6 +21,13 @@ class DistributionTest {
     private fun manifest(vararg files: JSONObject) = JSONObject().put("tag_name", "v5.1.1")
         .put("assets", JSONArray(files.toList()))
 
+    @Test fun twoDigitPatchIsNewerThanNine() {
+        assertTrue(Releases.newer("5.1.10", "5.1.9"))
+        assertTrue(Releases.newer("5.1.10", "5.1.1"))
+        assertFalse(Releases.newer("5.1.9", "5.1.10"))
+        assertFalse(Releases.newer("5.1.10", "5.1.10"))
+    }
+
     @Test fun selectsOneStablePackageAndKeepsTheAlternateDownloadId() {
         val info = manifest(JSONObject().put("name", "source.zip"), asset())
         val r = requireNotNull(Releases.parse(info, "5.1"))

@@ -12,23 +12,26 @@ import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import site.litzs.pulse.LitzApplication
+import site.litzs.pulse.data.Part
 
 /** One process connection, one new JS isolate per parsed page. Do not install message
  * ports, a WebView, Java objects, a console callback, a cookie jar or a fetch API.
  * Only the code, its page fragment, search text, page number and base URL enter V8. */
-private object ScriptEngine {
+internal class ScriptEngine(private val app: LitzApplication) {
     private var process: JavaScriptSandbox? = null
-    private var leases = 0
+    private val leases = mutableSetOf<JavaScriptIsolate>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var idle: Job? = null
 
     @Synchronized
-    fun open(c: Context): JavaScriptIsolate {
+    fun open(): JavaScriptIsolate {
+        check(Part.READER.enabled(app)) { "阅读模块已关闭" }
         check(Looper.myLooper() != Looper.getMainLooper())
         require(JavaScriptSandbox.isSupported()) { "系统暂不支持隔离脚本，请更新 Android System WebView" }
         idle?.cancel()
         try {
-            val sandbox = process ?: JavaScriptSandbox.createConnectedInstanceAsync(c.applicationContext)
+            val sandbox = process ?: JavaScriptSandbox.createConnectedInstanceAsync(app)
                 .let { pending ->
                     try { pending.get(6, TimeUnit.SECONDS) }
                     catch (e: Exception) { pending.cancel(true); throw e }
@@ -40,12 +43,24 @@ private object ScriptEngine {
                 params.setMaxHeapSizeBytes(16L shl 20)
                 params.setMaxEvaluationReturnSizeBytes(768 shl 10)
             } else error("当前 WebView 不支持资源限制，请更新后再试")
-            return sandbox.createIsolate(params).also { leases++ }
+            check(Part.READER.enabled(app)) { "阅读模块已关闭" }
+            return sandbox.createIsolate(params).also { leases.add(it) }
         } catch (e: Exception) {
-            if (leases == 0) disconnect()
+            if (leases.isEmpty()) disconnect()
             if (e is IllegalStateException && e.message?.startsWith("当前 WebView") == true) throw e
             error("隔离进程连接失败，请更新 Android System WebView 后重试")
         }
+    }
+
+    @Synchronized fun connected() = process != null
+
+    /** Called off the main thread. Late finally blocks cannot release a new page's lease. */
+    @Synchronized fun stop() {
+        idle?.cancel()
+        idle = null
+        leases.forEach { runCatching { it.close() } }
+        leases.clear()
+        disconnect()
     }
 
     private fun disconnect() {
@@ -55,12 +70,13 @@ private object ScriptEngine {
 
     @Synchronized
     fun release(isolate: JavaScriptIsolate, failed: Boolean) {
+        if (!leases.remove(isolate)) return
         runCatching { isolate.close() }
-        if (--leases == 0) {
+        if (leases.isEmpty()) {
             if (failed) disconnect()
             else idle = scope.launch {
                 delay(30_000L)
-                synchronized(this@ScriptEngine) { if (leases == 0 && isActive) disconnect() }
+                synchronized(this@ScriptEngine) { if (leases.isEmpty() && isActive) disconnect() }
             }
         }
     }
@@ -70,6 +86,7 @@ internal class RuleScript private constructor(
     private val c: Context, private val site: ReadingSource, private val base: String,
     private val key: String, private val page: Int, private val job: Job?,
 ) {
+    private val engine = (c.applicationContext as LitzApplication).ruleEngine
     private var isolate: JavaScriptIsolate? = null
     private var expires = 0L
     private var calls = 0
@@ -78,6 +95,7 @@ internal class RuleScript private constructor(
 
     private fun execute(source: String): String {
         job?.ensureActive()
+        check(Part.READER.enabled(c)) { "阅读模块已关闭" }
         require(source.length <= 1_200_000) { "单次脚本输入过大" }
         bytesLeft -= source.toByteArray().size
         require(bytesLeft >= 0 && ++calls <= 2048) { "脚本处理的内容过多" }
@@ -103,7 +121,7 @@ internal class RuleScript private constructor(
         require(code.isNotBlank() && code.length <= 48_000) { "脚本为空或过长" }
         RuleAccess.requireScript(c,site)
         if (isolate == null) {
-            isolate = ScriptEngine.open(c)
+            isolate = engine.open()
             expires = SystemClock.elapsedRealtime() + 5_000L
             val lib = site.raw.field("jsLib")
             if (lib.isNotBlank()) {
@@ -135,7 +153,7 @@ internal class RuleScript private constructor(
     }
 
     private fun close() {
-        isolate?.let { ScriptEngine.release(it, failed) }
+        isolate?.let { engine.release(it, failed) }
         isolate = null
     }
 

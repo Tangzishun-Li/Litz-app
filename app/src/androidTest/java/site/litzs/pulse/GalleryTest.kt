@@ -148,6 +148,11 @@ class GalleryTest {
         ui.onNodeWithText("工作日").performClick()
         ui.onNodeWithText("全屏").performClick()
         capture("schedule")
+        ui.onNodeWithText("点按调时").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("clock-dial").fetchSemanticsNodes().isNotEmpty() }
+        capture("dial")
+        ui.onNodeWithTag("dial-cancel").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("clock-dial").fetchSemanticsNodes().isEmpty() }
         ui.onNodeWithContentDescription("返回上一级").performClick()
         ui.waitForIdle()
         ui.runOnIdle{ target=Destination.BOOKS }

@@ -48,14 +48,24 @@ class FeatureJourneyTest {
     @Test fun settingsAndDiagnosticsAreReachable(){
         ui.onNodeWithContentDescription("打开设置").performClick()
         waitText("连接设置")
+        waitText("Litz  "+BuildConfig.VERSION_NAME)
+        var origin = ""
         fun enter(label:String,result:String,part:Boolean=false) {
-            ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText(label))
+            origin = label
+            ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText(label))
             tap(label)
             waitText(result,part)
         }
         fun up() {
             leave()
-            waitText("Litz  "+BuildConfig.VERSION_NAME)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("litz-settings-list").fetchSemanticsNodes().size == 1 &&
+                    ui.onAllNodesWithTag("litz-return-destination").fetchSemanticsNodes().isEmpty()
+            }
+            // The list restores its position. Its heading may not even be composed
+            // when we return from destinations near the bottom, such as Updates.
+            ui.onNodeWithTag("litz-settings-list").assertIsDisplayed()
+            ui.onNode(hasText(origin) and hasAnyAncestor(hasTestTag("litz-settings-list"))).assertIsDisplayed()
         }
         enter("连接设置","已绑定这台手机")
         tap("测试连接")

@@ -13,7 +13,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.*
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -54,7 +54,8 @@ internal fun LibrarySheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val full = expanded || LocalConfiguration.current.screenHeightDp < 560
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    val full = expanded || windowHeight in 1 until with(LocalDensity.current) { 560.dp.roundToPx() }
     val threshold = with(LocalDensity.current) { 30.dp.toPx() }
     var travel by remember { mutableFloatStateOf(0f) }
     val extent by animateFloatAsState(if (full) 1f else .84f, tween(230), label = "阅读面板")
