@@ -42,6 +42,7 @@ private fun ArchiveDesk(close:()->Unit){
     var books by remember { mutableStateOf(true) }
     var links by remember { mutableStateOf(false) }
     var totals by remember { mutableStateOf(false) }
+    var hours by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var danger by remember { mutableStateOf(false) }
@@ -49,7 +50,7 @@ private fun ArchiveDesk(close:()->Unit){
     var point by remember {mutableStateOf<File?>(null)}
     var points by remember{mutableStateOf(UpdatePoints.available(c))}
     var replace by remember{mutableStateOf(false)}
-    val opt=ArchiveOptions(books,links,totals)
+    val opt=ArchiveOptions(books,links,totals,totals && hours)
     val ready=password.length in 10..256 && !busy && (tab==0 || url.isNotBlank()&&credential.isNotBlank())
     val save=ready && password==second
     fun execute(action:suspend (CharArray)->String){
@@ -135,6 +136,7 @@ private fun ArchiveDesk(close:()->Unit){
                     if(second.isNotEmpty()&&password!=second)Small("两次输入的备份密码不一致",Copper)
                     BookSwitch("本地书籍、批注和自选字体",books,"包括本地原件与阅读进度。在线连载缓存和服务器音乐库保留在原处。"){if(!busy)books=it}
                     BookSwitch("时光卡片的每日统计",totals,"单独保存阅读与听歌的每日时长，不附加书名和歌名。"){if(!busy)totals=it}
+            if (totals) BookSwitch("包含小时分布",hours,"会保存每天各时段的阅读与听歌时长。默认只备份日总量。"){if(!busy)hours=it}
                     BookSwitch("包含节点、书源和规则订阅",links,"这些地址可能带有私人令牌，请仅在信任的设备上恢复。"){if(!busy)links=it}
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         Button({if(tab==0)create.launch("Litz-"+LocalDate.now()+".zip") else upload(false)},
@@ -156,7 +158,9 @@ private fun ArchiveDesk(close:()->Unit){
                 Small("已校验 "+a.books+" 本书、"+a.drafts+" 份草稿、"+a.accounts+" 项节点订阅和 "+a.sources+" 个书源、"+a.rules+" 条阅读规则及订阅。模块和阅读偏好将以备份为准。",lines=6)
                 if(a.books>0)BookSwitch("合并本地书库",books,"跳过本机已有书籍"){books=it}
                 if(a.index.optJSONObject("timeTotals")?.length()?.let { it>0 } == true)
-                    BookSwitch("合并每日时长",totals,"同一天取较大值，重复恢复不会累加。"){totals=it}
+                BookSwitch("合并每日时长",totals,"同一天取较大值，重复恢复不会累加。"){totals=it}
+                if (totals && a.index.has("timeHours"))
+                    BookSwitch("恢复小时分布",hours,"每一天保留统计更完整的那份小时分布。"){hours=it}
                 if(a.accounts+a.sources+a.rules>0)BookSwitch("恢复订阅链接和书源",links,"新增书源订阅默认手动更新，已有订阅不会被覆盖。"){links=it}
                 if(busy)LinearProgressIndicator()
             }

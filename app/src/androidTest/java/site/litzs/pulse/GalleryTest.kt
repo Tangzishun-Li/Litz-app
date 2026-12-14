@@ -49,6 +49,14 @@ class GalleryTest {
         val play=ActivityTime.music(c).edit()
         listOf(22,12,43,56,17,46,38).forEachIndexed { i,t -> read.putLong("day-"+today.minusDays(6L-i),t*60L) }
         listOf(14,24,21,10,38,34,49).forEachIndexed { i,t -> play.putLong("ms-"+today.minusDays(6L-i),t*60_000L) }
+        val bookHours = listOf(5,7,4,8,14)
+        val songHours = listOf(8,10,13,7,11)
+        read.putString("activity-hour-" + today, List(24) { h ->
+            (bookHours.getOrNull(h-8) ?: 0) * 60_000L
+        }.joinToString(","))
+        play.putString("activity-hour-" + today, List(24) { h ->
+            (songHours.getOrNull(h-10) ?: 0) * 60_000L
+        }.joinToString(","))
         read.commit()
         play.commit()
         Sources.change(c,library.mapIndexed { i,name ->
@@ -110,6 +118,23 @@ class GalleryTest {
             ui.runOnIdle{target=screen}
             capture(name)
         }
+        ui.runOnIdle { target = Destination.HOME }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("时光统计").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("时光统计").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("每小时").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("全屏").performClick()
+        capture("time")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        ui.waitForIdle()
+        ui.runOnIdle { target = Destination.RSS }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("刷新计划").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("刷新计划").performClick()
+        ui.onNodeWithText("定时").performClick()
+        ui.onNodeWithText("工作日").performClick()
+        ui.onNodeWithText("全屏").performClick()
+        capture("schedule")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        ui.waitForIdle()
         ui.runOnIdle{ target=Destination.BOOKS }
         ui.waitUntil(10000){ui.onAllNodesWithText("书源").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("书源").performClick()

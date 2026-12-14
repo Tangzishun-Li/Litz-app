@@ -101,6 +101,27 @@ class FeatureJourneyTest {
         tap("博客工作室")
         waitText("博客",true)
     }
+    @Test fun timeDetailsCanMoveAcrossPeriodsAndScrubWithoutChangingTheTab() {
+        tap("时光统计")
+        waitText("每小时")
+        tap("全屏")
+        ui.onNodeWithContentDescription("时长分布图，左右划动选择时段").performTouchInput { swipeLeft() }
+        tap("周")
+        tap("星期分布")
+        ui.onNodeWithContentDescription("上一周期").performClick()
+        waitText("星期分布")
+        tap("月")
+        tap("按小时")
+        tap("年")
+        tap("自定")
+        waitText("起始日期")
+        waitText("结束日期")
+        tap("展开时段明细")
+        waitText("收起明细")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        waitText("今日时光")
+    }
+
     @Test fun drawerExpandsThenIgnoresDownwardSwipes() {
         ui.onAllNodesWithText("阅读").onLast().performClick()
         waitText("书房")

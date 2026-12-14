@@ -179,7 +179,7 @@ internal object UpdatePoints {
     }
 }
 
-internal data class ArchiveOptions(val books:Boolean=true,val links:Boolean=false,val totals:Boolean=false)
+internal data class ArchiveOptions(val books:Boolean=true,val links:Boolean=false,val totals:Boolean=false,val hours:Boolean=false)
 internal class OpenArchive(val file:File,val index:JSONObject):Closeable {
     override fun close(){file.delete()}
     val books get()=index.optInt("books")
@@ -204,7 +204,10 @@ internal object LocalArchive {
             val manifest=JSONObject().put("schema",1).put("release",BuildConfig.VERSION_NAME)
                 .put("at",System.currentTimeMillis()).put("settings",LibrarySettings.snapshot(c))
                 .put("books",inventory.size).put("drafts",JSONArray(drafts.map{it.packet()}))
-            if(opt.totals) manifest.put("timeTotals",ActivityTime.export(c))
+            if (opt.totals) synchronized(ActivityTime) {
+                manifest.put("timeTotals", ActivityTime.export(c))
+                if (opt.hours) manifest.put("timeHours", ActivityTime.hours(c))
+            }
             if(opt.links){
                 manifest.put("traffic",TrafficStore.backup(c))
                 manifest.put("sites",JSONArray(Sources.list(c).map{it.raw}))
@@ -251,6 +254,7 @@ internal object LocalArchive {
                 obj.optJSONArray("traffic")?.objects()?.forEach{TrafficStore.validateTransfer(it)}
                 obj.optJSONObject("readingRules")?.let { RuleStore.validateTransfer(it) }
                 obj.optJSONObject("timeTotals")?.let { ActivityTime.validate(it) }
+                if (obj.has("timeHours")) ActivityTime.validateHours(obj.getJSONObject("timeHours"), obj.getJSONObject("timeTotals"))
                 if((obj.optJSONArray("sites")?.length()?:0)>0)Sources.fromText(obj.getJSONArray("sites").toString())
                 OpenArchive(target,obj)
             }
@@ -285,7 +289,10 @@ internal object LocalArchive {
                 if(old==null)Drafts.save(c,d)
                 else if(old.copy(stamp=d.stamp)!=d)Drafts.save(c,d.copy(local=UUID.randomUUID().toString()))
             }
-            if(opt.totals) obj.optJSONObject("timeTotals")?.let { ActivityTime.merge(c,it) }
+            if (opt.totals) obj.optJSONObject("timeTotals")?.let { totals ->
+                ActivityTime.merge(c, totals)
+                if (opt.hours) obj.optJSONObject("timeHours")?.let { ActivityTime.mergeHours(c, it, totals) }
+            }
             if(opt.links && archive.rules>0)obj.optJSONObject("readingRules")?.let { RuleStore(c).restore(it) }
             if(sites.isNotEmpty()){
                 val known=Sources.list(c).map{it.id}.toSet()

@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import site.litzs.pulse.data.*
+import androidx.lifecycle.repeatOnLifecycle
 
 @Composable
 internal fun ActivityTimeCard(open: (Destination)->Unit) {
@@ -24,6 +25,18 @@ internal fun ActivityTimeCard(open: (Destination)->Unit) {
     val parts=LocalParts.current.filter { it==Part.MUSIC || it==Part.READER }.sortedBy { if(it==Part.READER)0 else 1 }
     if(parts.isEmpty()) return
     var weekly by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var today by remember { mutableStateOf(java.time.LocalDate.now()) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                today = java.time.LocalDate.now()
+                val next = today.plusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                kotlinx.coroutines.delay((next - System.currentTimeMillis()).coerceIn(1_000L, 3_600_000L))
+            }
+        }
+    }
     var tick by remember { mutableIntStateOf(0) }
     DisposableEffect(parts,c) {
         val stores=parts.map { if(it==Part.MUSIC) ActivityTime.music(c) else ReaderStore.prefs(c) }
@@ -33,11 +46,17 @@ internal fun ActivityTimeCard(open: (Destination)->Unit) {
         stores.forEach { it.registerOnSharedPreferenceChangeListener(listener) }
         onDispose { stores.forEach { it.unregisterOnSharedPreferenceChangeListener(listener) } }
     }
-    val data=remember(parts,tick,java.time.LocalDate.now()) { parts.associateWith { ActivityTime.seven(c,it) } }
+    val data=remember(parts,tick,today) { parts.associateWith { ActivityTime.seven(c,it,today) } }
+    if (expanded) TimeLedger(parts.toSet(), tick, today) { expanded = false }
     val scale=data.values.maxOf { it.maxOrNull() ?: 0L }.coerceAtLeast(60)
     PanelBox(pad=16) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Strong(if (weekly) "近七天" else "今日时光",18,modifier=Modifier.weight(1f))
+            TextButton({ expanded = true }, Modifier.height(38.dp)) {
+                Glyph(Mark.CHART, Tide, 16.dp)
+                Spacer(Modifier.width(4.dp))
+                Strong("时光统计", 13, Tide)
+            }
             TextButton({weekly=!weekly},modifier=Modifier.height(38.dp)) {
                 Small(if (weekly)"查看今天" else "近七天",Tide)
                 Glyph(Mark.NEXT,Tide,14.dp)
@@ -83,7 +102,7 @@ internal fun ActivityTimeCard(open: (Destination)->Unit) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        Small(if (Part.MUSIC in parts) "近七天，最右为今天。听歌仅统计 Litz 内实际播放时间。"
-            else "近七天，最右为今天。离开阅读页后保存时长。",lines=2)
+        Small(if (Part.MUSIC in parts) "右侧为今天。点时光统计查看每小时、每周和自选日期。"
+            else "每根柱代表一天，最右为今天。点时光统计查看详情。",lines=2)
     }
 }

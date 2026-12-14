@@ -21,6 +21,9 @@ import java.util.Locale
 import kotlin.math.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import kotlinx.coroutines.launch
 
 internal enum class Destination(
     val title: String,
@@ -460,7 +463,11 @@ internal fun Workspace(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Strong("AI 订阅", modifier = Modifier.weight(1f))
-                        Small(if (subs.isNotEmpty()) "剩余额度" else "选择服务")
+                        Small(when {
+                            subs.isEmpty() -> "选择服务"
+                            subs.size == 1 -> "剩余额度"
+                            else -> "共 " + subs.size + " 项"
+                        })
                         Glyph(Mark.NEXT, Quiet, 15.dp)
                     }
                     if (subs.size == 1 && subs[0].windows.isNotEmpty()) {
@@ -520,40 +527,7 @@ internal fun Workspace(
                             }
                         }
                     } else if (subs.isNotEmpty()) {
-                        Spacer(Modifier.height(15.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                            subs.take(3).forEachIndexed { i, sub ->
-                                val w = sub.windows.firstOrNull()
-                                Column(Modifier.weight(1f)) {
-                                    Small(sub.name, lines = 1)
-                                    Strong(
-                                        if (w != null) value(w.remaining)
-                                        else sub.balance.ifBlank { "—" },
-                                        19,
-                                    )
-                                    if (w != null) {
-                                        val accent = listOf(Lime, Tide, Plum)[i]
-                                        Box(
-                                            Modifier.fillMaxWidth()
-                                                .height(5.dp)
-                                                .clip(CircleShape)
-                                                .background(Line)
-                                        ) {
-                                            Box(
-                                                Modifier.fillMaxWidth(
-                                                        (w.remaining.toFloat() / 100).coerceIn(
-                                                            0f,
-                                                            1f,
-                                                        )
-                                                    )
-                                                    .fillMaxHeight()
-                                                    .background(accent, CircleShape)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        SubscriptionPages(subs)
                     }
                 }
             }
@@ -656,5 +630,72 @@ internal fun Workspace(
         if (!library && active.none { it in listOf(Part.DEVICES,Part.AI,Part.TRAFFIC,Part.READER,Part.MUSIC) } &&
             active.isNotEmpty() && Destination.LIBRARY in docks)
             item { Shortcut(Mark.LIBRARY, "前往收藏馆", "打开已启用的内容和工具") { open(Destination.LIBRARY) } }
+    }
+}
+
+/** A bounded-height overview. Buttons also work for people who do not use horizontal gestures. */
+@Composable
+internal fun SubscriptionPages(subscriptions: List<Subscription>) {
+    if (subscriptions.isEmpty()) return
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val count = when {
+            maxWidth.value / scale >= 452f -> 4
+            maxWidth.value / scale >= 318f -> 3
+            else -> 2
+        }.coerceAtMost(subscriptions.size)
+        val groups = subscriptions.chunked(count)
+        val state = rememberPagerState(pageCount = { groups.size })
+        val scope = rememberCoroutineScope()
+        val accents = listOf(Tide, Lime, Plum, Iris)
+        val fills = listOf(SoftSea, SoftBlue, SoftPlum, Paper)
+        Column(Modifier.fillMaxWidth()) {
+            Spacer(Modifier.height(12.dp))
+            HorizontalPager(state, Modifier.fillMaxWidth(), pageSpacing=10.dp) { page ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    for (i in 0 until count) {
+                        val item = groups.getOrNull(page)?.getOrNull(i)
+                        if (item == null) {
+                            Spacer(Modifier.weight(1f))
+                            continue
+                        }
+                        val slot = item.windows.firstOrNull()
+                        val color = if (slot != null && slot.remaining < 15) Copper else accents[i]
+                        val old = slot?.resetsAt?.let { it <= System.currentTimeMillis()/1000 } == true
+                        Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                            .background(fills[i]).padding(horizontal = 10.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Strong(item.name, 13, Print)
+                            val amount = slot?.let { quotaPercent(it.remaining) } ?: item.balance.ifBlank { "—" }
+                            Strong(amount, if (amount.length > 6) 15 else 20, color)
+                            if (slot != null) {
+                                Box(Modifier.fillMaxWidth().height(5.dp).background(Navy.copy(.10f), CircleShape)) {
+                                    Box(Modifier.fillMaxWidth((slot.remaining.toFloat()/100f).coerceIn(0f,1f))
+                                        .fillMaxHeight().background(color, CircleShape))
+                                }
+                            } else Spacer(Modifier.height(5.dp))
+                            Small(when {
+                                old -> "上次读数"
+                                slot != null -> slot.label + "剩余"
+                                item.balance.isNotBlank() -> "余额 " + item.currency
+                                else -> "尚无读数"
+                            }, color, lines=1)
+                        }
+                    }
+                }
+            }
+            if (groups.size > 1) {
+                val current = state.currentPage.coerceIn(groups.indices)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Small("左右滑动  ·  第 " + (current+1) + " / " + groups.size + " 页", modifier = Modifier.weight(1f))
+                    IconButton({ scope.launch { state.animateScrollToPage(current-1) } }, enabled = current > 0) {
+                        Glyph(Mark.BACK, if (current == 0) Line else Tide, 19.dp, "上一组订阅")
+                    }
+                    IconButton({ scope.launch { state.animateScrollToPage(current+1) } }, enabled = current < groups.lastIndex) {
+                        Glyph(Mark.NEXT, if (current == groups.lastIndex) Line else Tide, 19.dp, "下一组订阅")
+                    }
+                }
+            }
+        }
     }
 }

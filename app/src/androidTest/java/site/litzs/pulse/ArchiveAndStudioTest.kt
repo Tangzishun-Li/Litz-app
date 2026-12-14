@@ -57,6 +57,52 @@ class ArchiveAndStudioTest {
             password.fill(' ')
         }
     }
+    @Test fun hourlyTimeRequiresSeparateConsentAndMergesOnlyOnce(): Unit = runBlocking {
+        val date = java.time.LocalDate.of(2025,7,14)
+        val end = date.atTime(12,0,5).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val day = "ms-" + date
+        val hours = "activity-hour-" + date
+        val p = ActivityTime.music(ctx)
+        val saved = p.getString(hours, null)
+        val total = p.all[day] as? Long
+        val password = "time only fixture".toCharArray()
+        try {
+            p.edit().remove(hours).putLong(day, 5000L).commit()
+            ActivityTime.heard(ctx, 12000L, end)
+            val opt = ArchiveOptions(books=false, totals=true)
+            val output = ByteArrayOutputStream()
+            LocalArchive.write(ctx, output, password, opt)
+            LocalArchive.inspect(ctx,output.toByteArray().inputStream(),password).use {
+                assertFalse(it.index.has("timeHours"))
+            }
+            val chosen = opt.copy(hours=true)
+            output.reset()
+            LocalArchive.write(ctx, output, password, chosen)
+            p.edit().remove(hours).commit()
+            LocalArchive.inspect(ctx,output.toByteArray().inputStream(),password).use {
+                assertTrue(it.index.has("timeHours"))
+                LocalArchive.apply(ctx,it,opt)
+                assertFalse(p.contains(hours))
+                LocalArchive.apply(ctx,it,chosen)
+                LocalArchive.apply(ctx,it,chosen)
+            }
+            val result = ActivityTime.report(ctx, DateWindow(date,date),setOf(Part.MUSIC))
+            assertEquals(17000L, result.total.music)
+            assertEquals(7000L, result.hourly[11].value.music)
+            assertEquals(5000L, result.hourly[12].value.music)
+            assertEquals(5000L, result.unplaced.music)
+            val invalid = JSONObject().put("listening",JSONObject().put(date.toString(),"1,2,3"))
+            assertThrows(IllegalArgumentException::class.java) { ActivityTime.validateHours(invalid,ActivityTime.export(ctx)) }
+        } finally {
+            val editor = p.edit()
+            if (total == null) editor.remove(day) else editor.putLong(day,total)
+            if (saved == null) editor.remove(hours) else editor.putString(hours,saved)
+            editor.commit()
+            password.fill(' ')
+        }
+    }
+
+
     @Test fun settingDefaultsCanBeRecovered():Unit=runBlocking {
         check(PhoneIdentity.HUB=="https://test.invalid/pulse")
         val pref=ctx.getSharedPreferences("appearance",0)

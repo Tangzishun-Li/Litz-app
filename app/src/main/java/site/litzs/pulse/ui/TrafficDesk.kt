@@ -46,43 +46,41 @@ private fun TermDate(label:String,value:LocalDate,change:(LocalDate)->Unit){
     }
 }
 
-private val Cream = Color(0xfff8efd8)
-private val Olive = Color(0xff504631)
 
 @Composable
 internal fun TrafficEntry(open: () -> Unit) {
     val g = rememberHighlight(Part.TRAFFIC)
     val t = g.traffic.firstOrNull()
     if (t == null) {
-        Shortcut(Mark.TRAFFIC, "节点管理", "订阅流量、复制链接与到期提醒", Olive, Cream, click = open)
+        Shortcut(Mark.TRAFFIC, "节点管理", "订阅流量、复制链接与到期提醒", Tide, SoftSea, click = open)
         return
     }
-    PanelBox(color = Cream, pad = 15, click = open) {
+    PanelBox(color = Panel, pad = 16, click = open) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Badge(Mark.TRAFFIC, Olive, Color.White.copy(alpha = .8f), 36.dp)
+            Badge(Mark.TRAFFIC, Tide, SoftSea, 36.dp)
             Column(Modifier.weight(1f)) {
-                Strong("节点管理", 16, Olive)
-                Small(t.label + if (g.a > 1) "  ·  共 " + g.a + " 份" else "", Olive, lines = 1)
+                Strong("节点管理", 16, Print)
+                Small(t.label + if (g.a > 1) "  ·  共 " + g.a + " 份" else "", Quiet, lines = 1)
             }
             Column(horizontalAlignment = Alignment.End) {
                 Strong(t.left, 17, if (t.failed) Copper else Tide)
                 Small(
                     if (t.failed) "上次记录"
                     else expiryLabel(t.expires, System.currentTimeMillis() / 1000),
-                    Olive,
+                    Quiet,
                 )
             }
-            Glyph(Mark.NEXT, Olive, 14.dp)
+            Glyph(Mark.NEXT, Quiet, 14.dp)
         }
         t.fraction?.let { fraction ->
             Spacer(Modifier.height(12.dp))
             Box(
                 Modifier.fillMaxWidth()
                     .height(5.dp)
-                    .background(Olive.copy(alpha = .11f), CircleShape)
+                    .background(Line, CircleShape)
             ) {
                 Box(
                     Modifier.fillMaxWidth(fraction)
@@ -104,7 +102,7 @@ private fun Meter(fraction: Float?, modifier: Modifier) {
                 val v = Offset((cos(a) * r).toFloat(), (sin(a) * r).toFloat())
                 val tint =
                     when {
-                        fraction == null || i >= fraction * 36 -> Olive.copy(alpha = .16f)
+                        fraction == null || i >= fraction * 36 -> Navy.copy(alpha = .13f)
                         fraction < .15f -> Copper
                         else -> Tide
                     }
@@ -121,8 +119,8 @@ private fun Meter(fraction: Float?, modifier: Modifier) {
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.padding(top = 12.dp),
         ) {
-            Strong(fraction?.let { (it * 100).roundToInt().toString() + "%" } ?: "—", 19, Olive)
-            Small("剩余", Olive)
+            Strong(fraction?.let { (it * 100).roundToInt().toString() + "%" } ?: "—", 19, Navy)
+            Small("剩余", Quiet)
         }
     }
 }
@@ -141,10 +139,10 @@ private fun UsageTile(
 ) {
     val u = v.usage
     val expired = v.expires?.let { it in 1..now } == true
-    val background = if (first) Cream else Panel
-    val ink = if (first) Olive else Print
-    val minor = if (first) Color(0xff776b55) else Quiet
-    val track = if (first) Color(0xffe4dbc5) else Line
+    val background = if (first) SoftBlue else Panel
+    val ink = if (first) Navy else Print
+    val minor = Quiet
+    val track = if (first) Navy.copy(alpha = .11f) else Line
     PanelBox(color = background, pad = 16) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -153,7 +151,7 @@ private fun UsageTile(
             if (first) Glyph(Mark.PIN, ink, 16.dp, "桌面首选")
             Strong(v.label, 18, ink, Modifier.weight(1f))
             val tint = if (v.due(now)) Copper else Tide
-            Tag(expiryLabel(v.expires, now), tint, if (v.due(now)) Color(0xffffdfce) else SoftSea)
+            Tag(expiryLabel(v.expires, now), tint, if (v.due(now)) SoftOrange else if (first) Panel else SoftSea)
             if (waiting)
                 Box(Modifier.size(39.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(
@@ -578,13 +576,13 @@ internal fun TrafficDesk(active: Boolean) {
             item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (accounts != null && entries.isEmpty() && issue.isBlank())
             item {
-                PanelBox(color = Cream, pad = 20) {
+                PanelBox(color = SoftBlue, pad = 20) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Glyph(Mark.TRAFFIC, Olive, 31.dp)
+                            Glyph(Mark.TRAFFIC, Navy, 31.dp)
                             Spacer(Modifier.height(13.dp))
-                            Strong("还没有订阅", 21, Olive)
-                            Small("按套餐查看剩余流量", Olive)
+                            Strong("还没有订阅", 21, Navy)
+                            Small("按套餐查看剩余流量", Navy)
                         }
                         Meter(null, Modifier.size(101.dp))
                     }

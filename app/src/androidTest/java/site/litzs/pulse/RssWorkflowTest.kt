@@ -63,6 +63,25 @@ class RssWorkflowTest {
         ui.onNodeWithText(text).assertIsDisplayed()
     }
 
+    @Test fun subscriptionOverviewPaginatesBeyondTheThirdProvider() {
+        val items = List(11) { i -> Subscription("item-" + i,"服务 " + i,"",
+            windows = listOf(QuotaWindow("周", 10.0 + i))) }
+        ui.setContent { ChajianTheme { SubscriptionPages(items) } }
+        ui.onNodeWithText("服务 0").assertIsDisplayed()
+        repeat(8) {
+            val next = ui.onNodeWithContentDescription("下一组订阅")
+            if (ui.onAllNodes(hasContentDescription("下一组订阅") and isEnabled()).fetchSemanticsNodes().isEmpty()) return@repeat
+            next.performClick()
+            ui.waitForIdle()
+        }
+        ui.onNodeWithText("服务 10").assertIsDisplayed()
+        ui.onNodeWithContentDescription("下一组订阅").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("上一组订阅").assertIsEnabled().performClick()
+        ui.waitForIdle()
+        ui.onNodeWithContentDescription("下一组订阅").assertIsEnabled()
+    }
+
+
     @Test fun sendsOnlyTheSelectedSourceGroupAndMove() {
         open()
         tap("异常")

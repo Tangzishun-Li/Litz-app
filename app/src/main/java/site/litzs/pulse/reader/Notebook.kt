@@ -153,22 +153,7 @@ internal object Notebook {
 
     @Synchronized
     fun log(c: Context, v: Volume, section: Int, elapsed: Long) {
-        if (elapsed !in 1..300) return
-        val p = ReaderStore.prefs(c)
-        val day = LocalDate.now().toString()
-        val page = section.coerceAtLeast(0)
-        p.edit()
-            .apply {
-                listOf(
-                        v.id + "seconds",
-                        "day-" + day,
-                        v.id + "day-" + day,
-                        v.id + "chapter-" + page,
-                    )
-                    .forEach { key -> putLong(key, p.getLong(key, 0) + elapsed) }
-                putLong(v.id + "opened", System.currentTimeMillis() / 1000)
-            }
-            .apply()
+        ActivityTime.read(c, v.id, section, elapsed)
     }
 
     fun update(
