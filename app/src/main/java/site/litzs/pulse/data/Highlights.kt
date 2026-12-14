@@ -93,6 +93,7 @@ internal object Highlights {
             )
             return
         }
+        site.litzs.pulse.widget.SourceSchedule.observe(c, index)
         val active = index.feeds.filterNot { it.disabled }
         val top = active.maxByOrNull { it.unread ?: 0 }?.takeIf { (it.unread ?: 0) > 0 }
         val unread =

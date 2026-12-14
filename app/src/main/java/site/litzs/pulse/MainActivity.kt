@@ -41,6 +41,9 @@ import site.litzs.pulse.ui.theme.ChajianTheme
 import site.litzs.pulse.widget.CardEditor
 import site.litzs.pulse.widget.Face
 import site.litzs.pulse.widget.WidgetLibrary
+import site.litzs.pulse.widget.RefreshPlan
+import site.litzs.pulse.widget.SourceSchedule
+import site.litzs.pulse.widget.canPoll
 
 private data class Launch(
     val target: Destination,
@@ -295,10 +298,11 @@ private fun RemoteControlApp(
         }
     }
     LaunchedEffect(profile, settings.servicesReady) {
+        SourceSchedule.reconcile(context)
         if (awaitingProfile && settings.servicesReady) {
             awaitingProfile = false
             if (Part.AI in activeParts && tab != Destination.AI &&
-                site.litzs.pulse.widget.RefreshPlan.QUOTA.minutes(context) > 0) {
+                RefreshPlan.QUOTA.clock(context).let { it.periodSeconds > 0 && it.canPoll(context) }) {
                 try {
                     QuotaService(context).refreshVisible()
                     site.litzs.pulse.widget.QuotaWidgetProvider.update(context)
@@ -308,7 +312,9 @@ private fun RemoteControlApp(
         }
     }
     LaunchedEffect(owner, tab, profile, activeParts, rssRevision, settings.servicesReady) {
-        val rssMinutes=site.litzs.pulse.widget.RefreshPlan.RSS.minutes(context)
+        val rssClock = RefreshPlan.RSS.clock(context)
+        val deviceClock = RefreshPlan.DEVICES.clock(context)
+        val queueClock = RefreshPlan.MUSIC.clock(context)
         if (profile != null && activeParts.accessible(tab))
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {
@@ -316,12 +322,14 @@ private fun RemoteControlApp(
                         val now = System.currentTimeMillis() / 1000
                         if (
                             Part.RSS in activeParts &&
-                                rssMinutes>0 && now - Highlights.get(context, Part.RSS).at >= rssMinutes*60L
+                                    rssClock.periodSeconds > 0 && rssClock.canPoll(context) &&
+                                    now - Highlights.get(context, Part.RSS).at >= rssClock.periodSeconds
                         )
                             launch { pulse.loadFeeds(profile) }
                         if (
                             Part.MUSIC in activeParts &&
-                                now - Highlights.get(context, Part.MUSIC).at > 300
+                                    queueClock.periodSeconds > 0 && queueClock.canPoll(context) &&
+                                    now - Highlights.get(context, Part.MUSIC).at >= queueClock.periodSeconds
                         )
                             launch {
                                 try {
@@ -346,22 +354,32 @@ private fun RemoteControlApp(
                                     Destination.CONNECTION,
                                 )
                     ) {
-                        do {
-                            pulse.loadNodes(profile)
-                            if (tab == Destination.CONNECTION) break
-                            delay(if (tab == Destination.HOME) 20000L else 10000L)
-                        } while (true)
+                            val prior = !context.getSharedPreferences("refresh", 0).contains("clock-DEVICES")
+                            val seconds = if (prior && !deviceClock.manual) {
+                                if (tab == Destination.HOME) 20 else 10
+                            } else deviceClock.periodSeconds
+                            while (seconds > 0) {
+                                if (deviceClock.canPoll(context)) pulse.loadNodes(profile)
+                                if (tab == Destination.CONNECTION) break
+                                delay(seconds * 1000L)
+                            }
                     } else if (settings.servicesReady && tab.part == Part.RSS) {
                         pulse.useSavedFeeds()
-                        while (rssMinutes>0) {
-                            val then=Highlights.get(context,Part.RSS).at
-                            val age=System.currentTimeMillis()/1000-then
-                            if(age>=rssMinutes*60L || age<0) {
-                                pulse.loadFeeds(profile)
-                                delay(rssMinutes*60_000L)
-                            }else delay((rssMinutes*60L-age)*1000L)
-                            pulse.useSavedFeeds()
-                        }
+                            val sources = SourceSchedule.all(context)
+                            while (true) {
+                                val seconds = SourceSchedule.foregroundSeconds(context, rssClock, sources)
+                                if (seconds == 0) {
+                                    if (rssClock.periodSeconds == 0 && sources.none { it.clock.periodSeconds > 0 }) break
+                                    delay(60_000L)
+                                    continue
+                                }
+                                val age = System.currentTimeMillis() / 1000 - Highlights.get(context, Part.RSS).at
+                                if (age >= seconds || age < 0) {
+                                    pulse.loadFeeds(profile)
+                                    delay(seconds * 1000L)
+                                } else delay((seconds - age) * 1000L)
+                                pulse.useSavedFeeds()
+                            }
                     }
                 } finally {
                     pulse.markCached()

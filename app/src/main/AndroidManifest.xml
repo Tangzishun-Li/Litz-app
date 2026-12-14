@@ -93,6 +93,12 @@
             </intent-filter>
         </activity>
 
+        <receiver android:name=".widget.ClockChanged" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".widget.ReadingPin" android:exported="false" />
         <receiver android:name=".widget.QuotaRefreshReceiver" android:exported="false"/>
         <receiver android:name=".widget.QuotaWidgetProvider" android:label="@string/quota_widget" android:exported="true">

@@ -1,5 +1,6 @@
 package site.litzs.pulse.ui
 
+import site.litzs.pulse.widget.canPoll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,10 +40,11 @@ internal fun SubscriptionDesk(
     var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     LaunchedEffect(settings.loaded, settings.pairing, settings.servicesReady, active) {
         if (!active) return@LaunchedEffect
-        val minutes = site.litzs.pulse.widget.RefreshPlan.QUOTA.minutes(context)
+        val clock = site.litzs.pulse.widget.RefreshPlan.QUOTA.clock(context)
+        val minutes = clock.minutes
         if (
             settings.loaded &&
-                minutes > 0 &&
+            clock.periodSeconds > 0 && clock.canPoll(context) &&
                 list.any { row ->
                     val online =
                         connected.any { it.id == row.id } ||

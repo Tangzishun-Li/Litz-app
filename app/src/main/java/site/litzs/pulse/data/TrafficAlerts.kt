@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
 import site.litzs.pulse.ui.Destination
+import site.litzs.pulse.widget.advanceAt
 
 internal fun dismissChannel(c: Context, channel: String) {
     val manager = c.getSystemService(NotificationManager::class.java)
@@ -22,6 +23,22 @@ internal fun dismissChannel(c: Context, channel: String) {
 
 internal object TrafficAlerts {
     const val CHANNEL = "subscription_renewal"
+
+    fun minute(c: Context) = c.getSharedPreferences("refresh",0).getInt("alert_time",-1).coerceIn(-1,1439)
+
+    fun setMinute(c: Context, value: Int) {
+        require(value in -1..1439)
+        if (value == minute(c)) return
+        c.getSharedPreferences("refresh",0).edit().putInt("alert_time", value).apply()
+        // A durable local task keeps the change effective even if the editor is closed.
+        WorkManager.getInstance(c).enqueueUniqueWork("traffic-notice-clock",
+            ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<ReminderClockWorker>().addTag("part-TRAFFIC").build())
+    }
+
+    suspend fun rearm(c: Context) {
+        if (!Part.TRAFFIC.enabled(c) || !TrafficStore.installed(c)) return
+        TrafficStore.rescheduleAlerts(c)
+    }
 
     fun allowed(c: Context): Boolean {
         if (
@@ -51,7 +68,10 @@ internal object TrafficAlerts {
         if (expiry <= 0L || line.leadDays == 0 || !Part.TRAFFIC.enabled(c) || !allowed(c)) return
         val now = System.currentTimeMillis() / 1000
         val last = history(c).getString(line.id, null)
-        for (trigger in reminderAt(expiry, line.leadDays, now)) {
+        val minute = minute(c)
+        val early = advanceAt(expiry, line.leadDays, minute)
+        val targets = if (expiry <= now) listOf(expiry) else listOf(early.coerceAtLeast(now), expiry)
+        for (trigger in targets) {
             val mark = if (trigger == expiry) "expired" else "soon"
             if (last == expiry.toString() + "-" + mark || last == expiry.toString() + "-expired")
                 continue
@@ -65,11 +85,12 @@ internal object TrafficAlerts {
                             "expires" to expiry,
                             "lead" to line.leadDays,
                             "mark" to mark,
+                        "minute" to minute,
                         )
                     )
                     .setInitialDelay((trigger - now).coerceAtLeast(0), TimeUnit.SECONDS)
                     .build()
-            val key = tag(line.id) + "-" + expiry + "-" + line.leadDays + "-" + mark
+            val key = tag(line.id) + "-" + expiry + "-" + line.leadDays + "-" + mark + "-" + minute
             WorkManager.getInstance(c).enqueueUniqueWork(key, ExistingWorkPolicy.KEEP, req)
         }
     }
@@ -111,6 +132,14 @@ internal object TrafficAlerts {
     }
 }
 
+class ReminderClockWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
+    override suspend fun doWork(): Result = try {
+        TrafficAlerts.rearm(applicationContext)
+        Result.success()
+    } catch (e: CancellationException) { throw e }
+      catch (_: Exception) { if (runAttemptCount < 2) Result.retry() else Result.failure() }
+}
+
 class TrafficNoticeWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result {
         val c = applicationContext
@@ -123,7 +152,9 @@ class TrafficNoticeWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, 
             val row = TrafficStore.forAlert(c, id) ?: return Result.success()
             if (row.expires != expiry || row.leadDays != lead || lead == 0)
                 return Result.success()
-            val target = if (mark == "expired") expiry else expiry - lead * 86400L
+            val minute = inputData.getInt("minute", -1)
+            if (minute != TrafficAlerts.minute(c)) return Result.success()
+            val target = if (mark == "expired") expiry else advanceAt(expiry, lead, minute)
             if (System.currentTimeMillis() / 1000 < target) return Result.retry()
             TrafficAlerts.show(c, row, mark)
             Result.success()

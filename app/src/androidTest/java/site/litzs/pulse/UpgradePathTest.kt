@@ -115,7 +115,7 @@ class UpgradePathTest {
             )).use { src-> candidate.outputStream().use { src.copyTo(it) } }
             assertTrue(candidate.length()>10000000)
             assertTrue(runCatching{Releases.verify(c,candidate,"9.8")}.isFailure)
-            Releases.verify(c,candidate,"5.1.7")
+            Releases.verify(c,candidate,"5.1.8")
             val point=UpdatePoints.save(c)
             assertTrue(point.isFile)
             assertTrue(probe.edit().putString("point",point.name).commit())
@@ -133,7 +133,7 @@ class UpgradePathTest {
     }
 
     @Test fun repairWithoutBridge():Unit=runBlocking {
-        gate("recover",30)
+        gate("recover",31)
         val repo=SettingsRepository(c)
         val original=repo.current()
         assertTrue(repo.registered() && repo.canEnter())
@@ -182,14 +182,14 @@ class UpgradePathTest {
     }
 
     @Test fun persistedRepair():Unit=runBlocking {
-        gate("recovered",30)
+        gate("recovered",31)
         verifyData()
         assertTrue(SettingsRepository(c).current().servicesReady)
         assertEquals("海岸",ServiceProfile.labels["seoul"])
     }
 
     @Test fun final50():Unit=runBlocking {
-        gate("public",30)
+        gate("public",31)
         verifyData()
         val point=UpdatePoints.available(c).single{it.name==probe.getString("point",null)}
         UpdatePoints.recover(c,point)

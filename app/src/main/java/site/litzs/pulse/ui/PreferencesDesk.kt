@@ -162,6 +162,7 @@ internal fun SchedulePreferences() {
         if (active.any { it in listOf(Part.AI, Part.RSS, Part.MUSIC, Part.DEVICES, Part.TRAFFIC) })
             item { RefreshSettings() }
         else item { Notice("没有启用需要定时刷新的模块。可以在模块与底部导航中打开。") }
+        if (Part.RSS in active) item { SourcePlanList() }
         if (Part.DEVICES in active) {
             item { Section("设备监控") }
             item { MonitoringOptions() }

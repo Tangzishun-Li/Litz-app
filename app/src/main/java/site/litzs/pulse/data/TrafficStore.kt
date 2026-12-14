@@ -47,6 +47,17 @@ internal object TrafficStore {
 
     fun installed(c: Context) = TrafficVault(c).exists()
 
+    suspend fun rescheduleAlerts(c: Context) = withContext(Dispatchers.IO) {
+        disk.withLock {
+            if (!Part.TRAFFIC.enabled(c)) return@withLock
+            val work = androidx.work.WorkManager.getInstance(c)
+            TrafficVault(c).load().forEach {
+                work.cancelAllWorkByTag("traffic-reminder-" + it.line.id)
+                TrafficAlerts.arm(c, it.line)
+            }
+        }
+    }
+
     suspend fun load(c: Context) =
         withContext(Dispatchers.IO) {
             if (!Part.TRAFFIC.enabled(c)) return@withContext

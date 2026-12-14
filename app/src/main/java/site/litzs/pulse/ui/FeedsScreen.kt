@@ -15,6 +15,10 @@ import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import site.litzs.pulse.data.*
+import site.litzs.pulse.widget.RefreshPlan
+import site.litzs.pulse.widget.SourceSchedule
+import site.litzs.pulse.widget.PlanEditor
+import site.litzs.pulse.widget.caption
 
 internal fun feedMatches(f: Feed, category: String, query: String, filter: String): Boolean =
     (category.contains(query.trim(), true) || f.title.contains(query.trim(), true)) &&
@@ -390,6 +394,13 @@ fun FeedsScreen(
     var moving by rememberSaveable { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf(false) }
     var closed by rememberSaveable { mutableStateOf<List<Long>>(arrayListOf()) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var planFeed by rememberSaveable { mutableLongStateOf(-1L) }
+    val plansRevision by RefreshPlan.changed.collectAsState()
+    val scheduled = remember(plansRevision, profile?.url) { SourceSchedule.all(ctx).associateBy { it.id } }
+    val plans = remember(feeds, scheduled) { feeds.filter { it.id in scheduled } }
+    var plansOnly by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(plans.size) { if (plans.isEmpty()) plansOnly = false }
     val options = listOf("全部", "异常", "有未读", "视频", "停用")
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -411,6 +422,9 @@ fun FeedsScreen(
             item{Shortcut(Mark.REFRESH,"读取订阅状态","点此读取订阅源、视频与服务健康",Iris,SoftSea,click=onReload)}
         item{site.litzs.pulse.widget.RssPlanRow()}
         item { Options(listOf("订阅源", "服务健康", "视频订阅"), tab, selectTab) }
+        if (plans.isNotEmpty() && tab != 1) item {
+            FilterChip(plansOnly, { plansOnly = !plansOnly }, { Text("只看单源计划  ·  " + plans.size) })
+        }
         if (index != null) {
             if (readOnly)
                 item {
@@ -478,7 +492,7 @@ fun FeedsScreen(
                     categories.mapNotNull { cat ->
                         val entries =
                             feeds.filter {
-                                it.categoryId == cat.id &&
+                            (!plansOnly || it.id in scheduled) && it.categoryId == cat.id &&
                                     feedMatches(
                                         it,
                                         cat.title,
@@ -541,8 +555,9 @@ fun FeedsScreen(
                             Shortcut(
                                 if (f.kind == "rss") Mark.RSS else Mark.PLAY,
                                 f.title,
-                                if (f.period == 0) f.unread?.let { "未读 $it 条" } ?: "已订阅"
-                                else state + "  ·  " + (f.entries?.toString() ?: "—") + " 条",
+                            scheduled[f.id]?.let { "单源 · " + it.clock.caption() + if (it.notify) " · 提醒" else "" }
+                                ?: if (f.period == 0) f.unread?.let { "未读 $it 条" } ?: "已订阅"
+                                   else state + "  ·  " + (f.entries?.toString() ?: "—") + " 条",
                                 if (f.errors > 0) Copper else Lime,
                                 if (f.errors > 0) SoftOrange else SoftBlue,
                                 if (f.period == 0) "" else f.unread?.toString().orEmpty(),
@@ -561,6 +576,9 @@ fun FeedsScreen(
             add = false
             onRefresh(it)
         }
+    if (profile != null) feeds.find { it.id == planFeed }?.let { selected ->
+        PlanEditor(RefreshPlan.RSS, selected, index) { planFeed = -1L }
+    }
     feeds
         .find { it.id == chosen }
         ?.let { f ->
@@ -618,6 +636,14 @@ fun FeedsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("现在抓取此源")
+                        }
+                        if (profile != null && ServiceProfile.routes.ready) OutlinedButton(
+                            onClick = { planFeed = f.id; chosen = -1 },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Glyph(Mark.CLOCK, Tide, 18.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("单源刷新与提醒")
                         }
                         if (index?.supports("rename") == true) FilledTonalButton(
                             enabled = !busy && !readOnly,

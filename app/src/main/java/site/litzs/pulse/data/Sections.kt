@@ -42,7 +42,10 @@ enum class Part(val title: String, val explanation: String) {
             if (this == MUSIC) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                 LitzPlayer.stop(app)
             }
-            if (this == RSS) RssIntegration.stop()
+            if (this == RSS) {
+                RssIntegration.stop()
+                dismissChannel(app, SourceSchedule.CHANNEL)
+            }
             if (this == READER) site.litzs.pulse.reader.BookNet.cancel()
             if (this == DEVICES) dismissChannel(app, "load")
             if (this == AI) wm.cancelUniqueWork("quota_document_refresh")

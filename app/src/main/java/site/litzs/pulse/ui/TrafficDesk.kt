@@ -491,7 +491,8 @@ internal fun TrafficDesk(active: Boolean) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
     var notifications by remember { mutableStateOf(TrafficAlerts.allowed(c)) }
     var plan by remember { mutableStateOf(false) }
-    var frequency by remember { mutableIntStateOf(RefreshPlan.TRAFFIC.minutes(c)) }
+    val revision by RefreshPlan.changed.collectAsState()
+    val frequency = remember(revision) { RefreshPlan.TRAFFIC.clock(c) }
     fun run(block: suspend () -> Unit) {
         scope.launch {
             try {
@@ -516,7 +517,7 @@ internal fun TrafficDesk(active: Boolean) {
         formError = ""
         removing = false
     }
-    LaunchedEffect(owner, active) {
+    LaunchedEffect(owner, active, revision) {
         if (active)
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 notifications = TrafficAlerts.allowed(c)
@@ -526,7 +527,7 @@ internal fun TrafficDesk(active: Boolean) {
                     val delayMinutes = RefreshPlan.TRAFFIC.minutes(c)
                     val whenOpened = System.currentTimeMillis() / 1000
                     if (
-                        delayMinutes > 0 &&
+                           frequency.periodSeconds > 0 && frequency.canPoll(c) &&
                             TrafficStore.rows.value.orEmpty().any {
                                 whenOpened - it.attempt > delayMinutes * 60L
                             }
@@ -625,37 +626,13 @@ internal fun TrafficDesk(active: Boolean) {
             )
         }
         item {
-            Shortcut(Mark.CLOCK, "自动查询", "可独立设置到期提醒", Plum, SoftPlum, interval(frequency)) {
+            Shortcut(Mark.CLOCK, "自动查询", "可独立设置到期提醒", Tide, SoftSea, frequency.caption()) {
                 plan = true
             }
         }
         item { Small("流量来自服务商的订阅响应。服务商未返回的字段会标为「未提供」，仍可以复制链接。不会在手机上建立 VPN 连接。", lines = 5) }
     }
-    if (plan)
-        AlertDialog(
-            onDismissRequest = { plan = false },
-            title = { Strong("节点流量刷新间隔", 20) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    RefreshPlan.choices.forEach { n ->
-                        TextButton(
-                            onClick = {
-                                RefreshPlan.TRAFFIC.set(c, n)
-                                frequency = n
-                                plan = false
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(interval(n))
-                            Spacer(Modifier.weight(1f))
-                            if (n == frequency) Glyph(Mark.DONE, Lime, 17.dp)
-                        }
-                    }
-                    Small("选择仅手动后，已知到期日的本地提醒仍会保留。", lines = 3)
-                }
-            },
-            confirmButton = { TextButton(onClick = { plan = false }) { Text("取消") } },
-        )
+    if (plan) PlanEditor(RefreshPlan.TRAFFIC) { plan = false }
     if (open && !removing)
         EditTraffic(editing, saving, formError, { open = false }, { removing = true }) {
             name,

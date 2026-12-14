@@ -183,6 +183,30 @@ class InteractionRegressionTest {
             plan.setRss(c, before, background, grab)
         }
     }
+    @Test fun clockDialAndWeekdaySelectionRoundTrip() {
+        val plan = RefreshPlan.RSS
+        val original = plan.clock(c)
+        val bg = plan.detached(c)
+        val grab = plan.rssOption(c,"grab")
+        try {
+            setting("刷新与提醒")
+            tap("订阅维护")
+            tap("定时")
+            tap("工作日")
+            ui.onNodeWithContentDescription("星期五").performClick()
+            tap("点按调时")
+            see("选择时刻")
+            tap("键盘输入")
+            see("拖动表盘")
+            tap("拖动表盘")
+            tap("使用此时刻")
+            tap("保存 · 每周一、二、三、四 09:00")
+            ui.waitUntil(5_000) { plan.clock(c).fixed }
+            assertEquals(15,plan.clock(c).days)
+            assertEquals(540,plan.clock(c).at)
+        } finally { plan.save(c, original, bg, grab) }
+    }
+
 
     @Test fun anotherCardCanBeStartedWithoutEditingTheFirstOne() {
         val host = AppWidgetHost(c, 4093)

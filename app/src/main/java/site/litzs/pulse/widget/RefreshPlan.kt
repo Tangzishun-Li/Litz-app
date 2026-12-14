@@ -36,26 +36,40 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
     fun minutes(ctx: Context) =
         ctx.getSharedPreferences("refresh", 0).getInt(name, if (this == TRAFFIC) 360 else 30)
 
-    fun set(ctx: Context, value: Int) {
-        require(value in choices || this == RSS && value in 15..10080)
-        if (minutes(ctx) == value && this!=RSS) return
-        ctx.getSharedPreferences("refresh", 0).edit().putInt(name, value).apply()
-        schedule(ctx, true)
-        changed.update{it+1}
+    fun clock(ctx: Context): Schedule {
+        val n = minutes(ctx)
+        return Schedule.parse(ctx.getSharedPreferences("refresh", 0).getString("clock-" + name, null))
+            ?.takeIf { it.minutes == n }
+            ?: if (this == DEVICES && n > 0) Schedule(n, priority = Priority.LIVE, seconds = 10) else Schedule(n)
     }
 
-    fun setRss(ctx:Context,value:Int,background:Boolean,grab:Boolean){
-        require(this==RSS && (value==0 || value in 15..10080))
-        ctx.getSharedPreferences("refresh",0).edit()
-            .putBoolean("rss_background",background && value!=0)
-            .putBoolean("rss_grab",grab && value!=0).apply()
-        set(ctx,value)
+    fun detached(ctx: Context) = if (this == RSS) rssOption(ctx, "background")
+        else ctx.getSharedPreferences("refresh", 0).getBoolean("background-" + name, false)
+
+    fun save(ctx: Context, rule: Schedule, background: Boolean, grab: Boolean = false) {
+        require(!rule.live || this == DEVICES || this == RSS)
+        val fetch = this == RSS && !rule.manual && grab
+        val e = ctx.getSharedPreferences("refresh", 0).edit().putInt(name, rule.minutes)
+            .putString("clock-" + name, rule.encode())
+        if (this == RSS) e.putBoolean("rss_background", !rule.manual && (background || fetch))
+            .putBoolean("rss_grab", fetch)
+        else e.putBoolean("background-" + name, !rule.manual && background)
+        e.apply()
+        schedule(ctx, true)
+        changed.update { it + 1 }
+    }
+
+    fun set(ctx: Context, value: Int) = save(ctx, Schedule(value), detached(ctx), this == RSS && rssOption(ctx, "grab"))
+
+    fun setRss(ctx: Context, value: Int, background: Boolean, grab: Boolean) {
+        require(this == RSS)
+        save(ctx, Schedule(value), background, grab)
     }
 
     fun rssOption(ctx:Context,key:String)=ctx.getSharedPreferences("refresh",0).getBoolean("rss_"+key,false)
     fun installed(ctx: Context): Boolean {
         if (this == TRAFFIC) return TrafficStore.installed(ctx)
-        if (this==RSS && (rssOption(ctx,"background") || rssOption(ctx,"grab")))return true
+        if (detached(ctx) || (this == RSS && rssOption(ctx, "grab"))) return true
         if (this == RSS || this == MUSIC) return ShelfCards.installed(ctx, part)
         if (this == DEVICES && ctx.getSharedPreferences("refresh", 0).getBoolean("history", false))
             return true
@@ -65,33 +79,70 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
         return AppWidgetManager.getInstance(ctx).getAppWidgetIds(component).isNotEmpty()
     }
 
+    private val worker: Class<out ListenableWorker> get() = when (this) {
+        DEVICES -> FleetRefreshWorker::class.java
+        QUOTA -> QuotaRefreshWorker::class.java
+        else -> ShelfWorker::class.java
+    }
+
+    private val dailyTag get() = work + "-date"
+
     fun schedule(ctx: Context, replace: Boolean = false) {
         val wm = WorkManager.getInstance(ctx)
-        val delay = minutes(ctx).toLong()
-        if (!part.enabled(ctx) || delay == 0L || !installed(ctx)) {
+        val rule = clock(ctx)
+        if (this == RSS) SourceSchedule.reconcile(ctx)
+        if (replace || !rule.fixed) wm.cancelAllWorkByTag(dailyTag)
+        if (!part.enabled(ctx) || rule.manual || !installed(ctx)) {
             wm.cancelUniqueWork(work)
+            if (rule.fixed) wm.cancelAllWorkByTag(dailyTag)
             return
         }
-        val type =
-            when (this) {
-                DEVICES -> FleetRefreshWorker::class.java
-                QUOTA -> QuotaRefreshWorker::class.java
-                else -> ShelfWorker::class.java
-            }
-        val request =
-            PeriodicWorkRequest.Builder(type, delay, TimeUnit.MINUTES)
-                .addTag("part-" + part.name)
-                .setInputData(workDataOf("part" to part.name))
-                .setInitialDelay(delay, TimeUnit.MINUTES)
-                .setConstraints(
-                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-                )
-                .build()
-        wm.enqueueUniquePeriodicWork(
-            work,
-            if (replace) ExistingPeriodicWorkPolicy.REPLACE else ExistingPeriodicWorkPolicy.KEEP,
-            request,
-        )
+        if (rule.fixed) {
+            wm.cancelUniqueWork(work)
+            scheduleDate(ctx, rule, System.currentTimeMillis() / 1000)
+            return
+        }
+        val delay = rule.minutes.toLong()
+        val request = PeriodicWorkRequest.Builder(worker, delay, TimeUnit.MINUTES)
+            .addTag("part-" + part.name)
+            .setInputData(workDataOf("part" to part.name, "schedule" to rule.encode()))
+            .setInitialDelay(delay, TimeUnit.MINUTES)
+            .setConstraints(rule.constraints())
+            .build()
+        wm.enqueueUniquePeriodicWork(work,
+            if (replace) ExistingPeriodicWorkPolicy.REPLACE else ExistingPeriodicWorkPolicy.KEEP, request)
+    }
+
+    // Dated work is unique per local occurrence. Queue the next one before the network request
+    // so a failed read cannot silently disable the following Sunday.
+    private fun scheduleDate(ctx: Context, rule: Schedule, after: Long) {
+        val tick = rule.next(after) ?: return
+        val request = OneTimeWorkRequest.Builder(worker)
+            .addTag("part-" + part.name).addTag(dailyTag)
+            .setInputData(workDataOf("part" to part.name, "schedule" to rule.encode(), "tick" to tick))
+            .setInitialDelay((tick - System.currentTimeMillis() / 1000).coerceAtLeast(0), TimeUnit.SECONDS)
+            .setConstraints(rule.constraints())
+            .build()
+        WorkManager.getInstance(ctx).enqueueUniqueWork(
+            dailyTag + "-" + tick, ExistingWorkPolicy.KEEP, request)
+    }
+
+    fun accept(ctx: Context, input: Data): Boolean {
+        if (!part.enabled(ctx) || !installed(ctx)) return false
+        val rule = clock(ctx)
+        if (rule.manual) return false
+        input.getString("schedule")?.let { if (it != rule.encode()) return false }
+        if (!rule.fixed) return true
+        val tick = input.getLong("tick", 0)
+        if (tick <= 0L) return false
+        val now = System.currentTimeMillis() / 1000
+        if (now < tick) {
+            schedule(ctx, true)
+            return false
+        }
+        scheduleDate(ctx, rule, now)
+        // Discard a missed slot if a more recent scheduled slot has already arrived.
+        return now < (rule.next(tick) ?: Long.MAX_VALUE)
     }
 
     companion object {
@@ -103,12 +154,7 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
 class FleetRefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
         val ctx = applicationContext
-        if (
-            !Part.DEVICES.enabled(ctx) ||
-                !RefreshPlan.DEVICES.installed(ctx) ||
-                RefreshPlan.DEVICES.minutes(ctx) == 0
-        )
-            return Result.success()
+        if (!RefreshPlan.DEVICES.accept(ctx, inputData)) return Result.success()
         val repo = SettingsRepository(ctx)
         val p = repo.networkPairing() ?: return Result.success()
         return try {
@@ -133,32 +179,17 @@ class ShelfWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             RefreshPlan.entries.find { it.part.name == inputData.getString("part") }
                 ?: return Result.success()
         val part = plan.part
-        if (
-            !part.enabled(ctx) ||
-                !plan.installed(ctx) ||
-                (plan.minutes(ctx) == 0 && !inputData.getBoolean("manual", false))
-        )
-            return Result.success()
+        if (!part.enabled(ctx) || !plan.installed(ctx) ||
+            !inputData.getBoolean("manual", false) && !plan.accept(ctx, inputData)) return Result.success()
         return try {
             if (part == Part.TRAFFIC) {
                 TrafficStore.poll(ctx)
                 return Result.success()
             }
             val p = SettingsRepository(ctx).networkPairing() ?: return Result.success()
-            if(part==Part.RSS){
-                val requested=inputData.getBoolean("manual",false)
-                var index=PulseService.feeds(p,ctx)
-                if(!requested && index.supports("refresh") && !index.busy && !index.feedUnavailable && part.enabled(ctx) &&
-                    plan.minutes(ctx)>0 && plan.rssOption(ctx,"grab") && SettingsRepository(ctx).current().pairing==p){
-                    PulseService.refresh(p,"all")
-                    for(i in 0..4){
-                        kotlinx.coroutines.delay(2400L)
-                        if(!part.enabled(ctx) || !plan.rssOption(ctx,"grab"))return Result.success()
-                        index=PulseService.feeds(p,ctx)
-                        if(!index.busy)break
-                    }
-                }
-                Highlights.rss(ctx,index)
+            if (part == Part.RSS) {
+                val automatic = !inputData.getBoolean("manual", false)
+                SourceSchedule.update(ctx, p, automatic && plan.rssOption(ctx,"grab"))
             }
             else if (part == Part.MUSIC) Highlights.music(ctx, Station.call(p, "/music/status"))
             Result.success()
@@ -189,7 +220,7 @@ internal fun RefreshSettings() {
             RefreshPlan.entries
                 .filter { it.part in LocalParts.current }
                 .forEach { plan ->
-                    val current = remember(plan, revision) { plan.minutes(ctx) }
+                    val current = remember(plan, revision) { plan.clock(ctx) }
                     TextButton(
                         onClick = { choosing = plan },
                         modifier = Modifier.fillMaxWidth(),
@@ -197,40 +228,16 @@ internal fun RefreshSettings() {
                     ) {
                         Text(plan.title)
                         Spacer(Modifier.weight(1f))
-                        Text(interval(current) + "  ›")
+                        Text(current.caption() + "  ›")
                     }
                 }
             Text(
-                "系统可能延后执行。节点流量在保存后生效，其他模块按桌面卡或后台开关执行。RSS 可单独选择是否触发抓取。",
+                "支持自定间隔、每周定时和仅手动。RSS 可为单个订阅设置优先级，节点到期提醒可另选时刻。",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
     }
-    choosing?.let { plan ->
-        if(plan==RefreshPlan.RSS)RssPlanEditor{choosing=null}
-        else AlertDialog(
-            onDismissRequest = { choosing = null },
-            title = { Text(plan.title + "刷新间隔") },
-            text = {
-                Column {
-                    RefreshPlan.choices.forEach { n ->
-                        TextButton(
-                            onClick = {
-                                plan.set(ctx, n)
-                                choosing = null
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(interval(n))
-                            Spacer(Modifier.weight(1f))
-                            if (plan.minutes(ctx) == n) Text("✓")
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { choosing = null }) { Text("取消") } },
-        )
-    }
+    choosing?.let { plan -> PlanEditor(plan) { choosing = null } }
 }
 // Separate reading the service status from asking the server to fetch the feeds.
 @Composable
@@ -238,69 +245,9 @@ internal fun RssPlanRow(){
     val c=LocalContext.current
     val revision by RefreshPlan.changed.collectAsState()
     val p=RefreshPlan.RSS
-    val n=remember(revision){p.minutes(c)}
+    val rule=remember(revision){p.clock(c)}
     var open by remember {mutableStateOf(false)}
-    val explain=if(n==0)"只在手动刷新时读取" else if(p.rssOption(c,"grab"))"含抓取全部订阅" else "读取状态与未读统计"
-    Shortcut(Mark.CLOCK,"刷新计划",explain,Tide,SoftSea,interval(n)){open=true}
-    if(open)RssPlanEditor{open=false}
-}
-
-@Composable
-internal fun RssPlanEditor(close:()->Unit){
-    val c=LocalContext.current
-    val plan=RefreshPlan.RSS
-    var entry by remember{mutableStateOf(plan.minutes(c).toString())}
-    val value=entry.toIntOrNull()?:-1
-    var background by remember{mutableStateOf(plan.rssOption(c,"background"))}
-    val canGrab = remember { PulseService.cachedFeeds(c)?.supports("refresh") != false }
-    var grab by remember{mutableStateOf(canGrab && plan.rssOption(c,"grab"))}
-    val valid=value==0||value in 15..10080
-    var scale by remember{mutableIntStateOf(if(value>1440)2 else if(value>180)1 else 0)}
-    val limits=listOf(15..180,180..1440,1440..10080)
-    val range=limits[scale]
-    LibrarySheet("RSS 刷新计划",close,if(valid)interval(value) else "请填写 15 至 10080 分钟"){
-        Column(Modifier.verticalScroll(rememberScrollState()).imePadding(),verticalArrangement=Arrangement.spacedBy(10.dp)){
-            Section("推荐")
-            val presets=listOf(15,30,60,120,360,720,1440,0)
-            for(items in presets.chunked(4))Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                for(n in items){
-                    val chosen=value==n
-                    Box(Modifier.weight(1f).height(43.dp).clip(RoundedCornerShape(15.dp))
-                        .background(if(chosen)Navy else Paper).clickable{
-                            entry=n.toString()
-                            scale=if(n>180)1 else 0
-                        },contentAlignment=Alignment.Center){
-                        Strong(if(n==0)"手动" else interval(n).removePrefix("每 ").trim(),13,if(chosen)Color.White else Print)
-                    }
-                }
-            }
-            Section("自定间隔")
-            ChoiceRow(listOf("15 分钟–3 小时","3–24 小时","1–7 天"),scale){scale=it;entry=value.coerceIn(limits[it]).toString()}
-            Slider(value.coerceIn(range).toFloat(),{
-                val step=listOf(1,5,15)[scale]
-                entry=((it/step).roundToInt()*step).coerceIn(range).toString()
-            },valueRange=range.first.toFloat()..range.last.toFloat(),steps=if(scale==0)32 else if(scale==1)20 else 11)
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                for(v in listOf(range.first,(range.first+range.last)/2,range.last)) Small(interval(v).removePrefix("每 "))
-            }
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                FilledTonalButton({entry=(value-1).coerceIn(15,10080).toString()},enabled=value>15){Text("−")}
-                OutlinedTextField(if(value==0)"" else entry,{entry=it.filter(Char::isDigit).take(5)},Modifier.weight(1f),
-                    singleLine=true,placeholder={Text("手动")},label={Text("间隔")},suffix={Text("分钟")},isError=!valid,
-                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),shape=RoundedCornerShape(16.dp))
-                FilledTonalButton({entry=(value+1).coerceIn(15,10080).toString()},enabled=value<10080){Text("+")}
-            }
-            if(!valid) Small("可精确到一分钟，范围是 15 分钟到 7 天。",Copper)
-            if(value>0){
-                BookSwitch("没有桌面卡也刷新",background||grab,"读取分类、未读和服务健康"){background=it;if(!it)grab=false}
-                if(canGrab) BookSwitch("同时请求抓取全部订阅",grab,"开启后每次后台刷新会给 FreshRSS 派发一次抓取任务，可能增加服务器负载。"){grab=it}
-            }
-            Small(if(value==0)"停止自动查询和手机发起的定时抓取，保留手动操作。服务器本身的独立计划不变。"
-                else "Android 后台任务最快每 15 分钟一次。省电、网络和系统调度可能延后执行。",lines=4)
-            Button({plan.setRss(c,value,background,grab);close()},Modifier.fillMaxWidth(),enabled=valid){
-                Text(if(valid)"保存 · "+interval(value) else "保存")
-            }
-            Spacer(Modifier.height(16.dp))
-        }
-    }
+    val explain=if(rule.manual)"仅手动 · 单源计划单独生效" else if(p.rssOption(c,"grab"))"含抓取全部订阅" else "读取状态与未读统计"
+    Shortcut(Mark.CLOCK,"刷新计划",explain,Tide,SoftSea,rule.caption()){open=true}
+    if(open)PlanEditor(p){open=false}
 }

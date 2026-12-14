@@ -19,6 +19,8 @@ import site.litzs.pulse.reader.*
 import site.litzs.pulse.reader.BookFiles.readLimited
 import site.litzs.pulse.ui.ModuleLayout
 import site.litzs.pulse.widget.RefreshPlan
+import site.litzs.pulse.widget.Priority
+import site.litzs.pulse.widget.Schedule
 
 /** A closed set of editable data. No credentials, pairing, server addresses or installation IDs. */
 internal object LibrarySettings {
@@ -43,7 +45,16 @@ internal object LibrarySettings {
                     }
                 }
                 "refresh" -> {
-                    RefreshPlan.entries.forEach { data.put(it.name,it.minutes(c)) }
+                    RefreshPlan.entries.forEach {
+                        data.put(it.name,it.minutes(c))
+                        val clock = it.clock(c)
+                        // Carry wall time and frequency. A file from another phone never turns on
+                        // high-frequency polls, background service access, or remote mutations.
+                        val copy = if (!local && clock.live) clock.copy(priority = Priority.NORMAL) else clock
+                        data.put("clock-" + it.name, copy.encode())
+                        if (local) data.put("background-" + it.name, it.detached(c))
+                    }
+                    data.put("alert_time", TrafficAlerts.minute(c))
                     // A portable restore must not authorize writing to a different RSS server.
                     if(local) for(key in listOf("background","grab"))
                         data.put("rss_$key",RefreshPlan.RSS.rssOption(c,key))
@@ -95,12 +106,17 @@ internal object LibrarySettings {
         }
         for(p in RefreshPlan.entries){
             val n=plan.optInt(p.name,-1)
-            if(n in RefreshPlan.choices || p==RefreshPlan.RSS && n in 15..10080){
-                if(p==RefreshPlan.RSS && (n==0 || (local && plan.has("rss_grab"))))
-                    p.setRss(c,n,plan.optBoolean("rss_background"),plan.optBoolean("rss_grab"))
-                else p.set(c,n)
-            }
+            if (n != 0 && n !in 15..10080) continue
+            val saved = Schedule.parse(plan.optString("clock-" + p.name))?.takeIf { it.minutes == n } ?: Schedule(n)
+            val rule = if (saved.live && (!local || p !in listOf(RefreshPlan.DEVICES, RefreshPlan.RSS)))
+                saved.copy(priority = Priority.NORMAL) else saved
+            val bg = if (local) plan.optBoolean("background-" + p.name,
+                p == RefreshPlan.RSS && plan.optBoolean("rss_background")) else p.detached(c)
+            val grab = p == RefreshPlan.RSS &&
+                (if (local) plan.optBoolean("rss_grab") else p.rssOption(c, "grab") && p.clock(c) == rule)
+            p.save(c, rule, bg, grab)
         }
+        if (plan.has("alert_time")) TrafficAlerts.setMinute(c, plan.optInt("alert_time", -1).coerceIn(-1,1439))
         Part.revision.update{it+1}
     }
 }

@@ -19,7 +19,7 @@ import org.junit.Test
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
-import site.litzs.pulse.widget.RefreshPlan
+import site.litzs.pulse.widget.*
 
 /** Capture commands at the UI boundary. Nothing is sent to an actual feed account. */
 class RssWorkflowTest {
@@ -166,4 +166,95 @@ class RssWorkflowTest {
             ModuleLayout.store(c, saved)
         }
     }
+
+    @Test fun perSourceClockCoalescesReadsAndNeverGrabsPausedOrUnsupportedFeeds() {
+        val wm = WorkManager.getInstance(c)
+        val a = index.value.feeds.first { it.id == 81L }
+        val b = index.value.feeds.first { it.id == 82L }
+        val clock = Schedule(95, priority=Priority.LIVE, seconds=12)
+        val expected = SourceSchedule.scope()
+        fun active() = wm.getWorkInfosByTag("sources-standard").get(5, TimeUnit.SECONDS)
+            .count { !it.state.isFinished }
+        assertTrue(expected.isNotBlank())
+        assertNotEquals(expected, SourceSchedule.scope(ServiceRoutes.from("https://other.invalid")))
+        try {
+            SourceSchedule.save(c, a, clock, true, false)
+            SourceSchedule.save(c, b, clock, true, false)
+            val rules = SourceSchedule.all(c)
+            ui.waitUntil(10_000) { active() == 1 }
+            assertEquals(12, SourceSchedule.foregroundSeconds(c, Schedule(0), rules))
+            val at = rules.maxOf { it.next }
+            assertTrue(SourceSchedule.take(c, "different-scope", false, at).isEmpty())
+            val due = SourceSchedule.take(c, expected, false, at)
+            assertEquals(setOf(81L,82L), due.map { it.id }.toSet())
+            assertTrue(SourceSchedule.take(c,expected,false,at).isEmpty())
+            val one = index.value.copy(feeds=listOf(a, b.copy(disabled=true)))
+            assertEquals(listOf("81"), SourceSchedule.targets(one, false, due))
+            assertEquals(listOf("all"), SourceSchedule.targets(one, true, due))
+            for (blocked in listOf(one.copy(busy=true), one.copy(feedUnavailable=true),
+                one.copy(capabilities=setOf("refresh")), one.copy(feeds=emptyList())))
+                assertTrue(SourceSchedule.targets(blocked, false, due).isEmpty())
+            assertTrue(SourceSchedule.targets(one,false,due.map { it.copy(grab=false) }).isEmpty())
+            runBlocking { Part.RSS.change(c, false) }
+            ui.waitUntil(10_000) { active() == 0 }
+            runBlocking { Part.RSS.change(c, true) }
+            ui.waitUntil(10_000) { active() == 1 }
+            assertEquals(clock, SourceSchedule.find(c,81)?.clock)
+            SourceSchedule.save(c, a, Schedule(0), true, true)
+            val manual = checkNotNull(SourceSchedule.find(c,81))
+            assertFalse(manual.grab || manual.notify)
+        } finally {
+            if (!Part.RSS.enabled(c)) runBlocking { Part.RSS.change(c, true) }
+            for (f in listOf(a,b)) SourceSchedule.save(c,f,null,false,false)
+            ui.waitUntil(10_000) { active() == 0 }
+        }
+    }
+
+    @Test fun setsAndRemovesAnIndividualScheduleFromAFeedWithoutMutatingTheServer() {
+        val feed = index.value.feeds.first { it.id == 81L }
+        try {
+            open()
+            listItem("城市来信")
+            tap("城市来信")
+            ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
+            ui.waitUntil(7_000) { ui.onAllNodesWithText("单源计划").fetchSemanticsNodes().isNotEmpty() }
+            tap("定时")
+            tap("每周日")
+            tap("保存 · 每周日 09:00")
+            ui.waitUntil(5_000) { SourceSchedule.find(c,81)?.clock?.days == Schedule.SUNDAY }
+            assertFalse(checkNotNull(SourceSchedule.find(c,81)).grab)
+            listItem("城市来信")
+            tap("城市来信")
+            ui.onNodeWithText("单源刷新与提醒").performScrollTo().performClick()
+            ui.onNodeWithText("移除单源计划，跟随全局").performScrollTo().performClick()
+            ui.waitUntil(5_000) { SourceSchedule.find(c,81) == null }
+            assertTrue(actions.isEmpty())
+        } finally { SourceSchedule.save(c, feed, null, false, false) }
+    }
+
+    @Test fun clockAndIntervalJobsAreExclusiveAndManualRemovesBoth() {
+        val plan = RefreshPlan.RSS
+        val before = plan.clock(c)
+        val bg = plan.detached(c)
+        val grab = plan.rssOption(c,"grab")
+        val wm = WorkManager.getInstance(c)
+        fun scheduled() = wm.getWorkInfosByTag(plan.work+"-date").get(5, TimeUnit.SECONDS)
+            .count { !it.state.isFinished }
+        fun periodic() = wm.getWorkInfosForUniqueWork(plan.work).get(5, TimeUnit.SECONDS)
+            .count { !it.state.isFinished }
+        try {
+            plan.save(c,Schedule(1440, 831, Schedule.WEEKEND), true)
+            plan.schedule(c)
+            ui.waitUntil(10_000) { scheduled() == 1 && periodic() == 0 }
+            val local = runBlocking { LibrarySettings.snapshot(c, true) }
+            plan.setRss(c, 22, true, false)
+            ui.waitUntil(10_000) { scheduled() == 0 && periodic() == 1 }
+            runBlocking { LibrarySettings.apply(c, local, true) }
+            ui.waitUntil(10_000) { scheduled() == 1 && periodic() == 0 }
+            assertEquals("周末 13:51", plan.clock(c).caption())
+            plan.set(c,0)
+            ui.waitUntil(10_000) { scheduled() == 0 && periodic() == 0 }
+        } finally { plan.save(c, before, bg, grab) }
+    }
+
 }

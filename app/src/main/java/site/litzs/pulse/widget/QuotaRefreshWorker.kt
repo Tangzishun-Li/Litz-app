@@ -20,9 +20,10 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
         try {
             if (
                 !site.litzs.pulse.data.Part.AI.enabled(applicationContext) ||
-                    AppWidgetManager.getInstance(applicationContext)
-                        .getAppWidgetIds(QuotaWidgetProvider.component(applicationContext))
-                        .isEmpty()
+                    if (inputData.getString("schedule") != null)
+                        !RefreshPlan.QUOTA.accept(applicationContext, inputData)
+                    else AppWidgetManager.getInstance(applicationContext)
+                        .getAppWidgetIds(QuotaWidgetProvider.component(applicationContext)).isEmpty()
             ) {
                 Result.success()
             } else {
@@ -51,7 +52,7 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
         fun ensurePeriodic(context: Context) = RefreshPlan.QUOTA.schedule(context)
 
         fun stopPeriodic(context: Context) {
-            WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_NAME)
+            RefreshPlan.QUOTA.schedule(context)
         }
 
         fun enqueue(context: Context) {
