@@ -25,6 +25,7 @@ internal enum class Overlay { ADD, PREVIEW, FILTER, DETAILS, REPORT, SUBJECT, PR
 
 internal data class Gallery(
     val atlas: Atlas,
+    val index: EntryIndex,
     val dates: History,
     val topics: List<String>,
     val years: List<Int>,
@@ -35,7 +36,7 @@ internal data class Gallery(
             val cabinet = atlas.active
             val rows = cabinet.entries
             val groups = rows.flatMap { listOf(it.theme) + it.topics + it.folders }.groupingBy { it }.eachCount()
-            return Gallery(atlas, cabinet.history(LocalDate.now()), groups.entries.sortedByDescending { it.value }.map { it.key },
+            return Gallery(atlas, EntryIndex(rows), cabinet.history(LocalDate.now()), groups.entries.sortedByDescending { it.value }.map { it.key },
                 rows.mapNotNull { it.saved?.year }.distinct().sortedDescending(),
                 rows.map { it.dayImported.year }.distinct().sortedDescending())
         }
@@ -180,9 +181,8 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
             return
         }
         val known = withContext(Dispatchers.Default) {
-            val keys = target.active.entries.mapTo(hashSetOf()) { it.key }
-            val ids = target.active.entries.mapNotNullTo(hashSetOf()) { it.identified }
-            batch.rows.filter { it.key in keys || it.identified in ids }.mapTo(hashSetOf()) { it.key }
+            val existing = EntryIndex(target.active.entries)
+            batch.rows.filter { existing.find(it) != null }.mapTo(hashSetOf()) { it.key }
         }
         review = Review(batch, known)
         overlay = Overlay.PREVIEW
@@ -207,7 +207,9 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
         val parent = this
         val batch = withContext(Dispatchers.IO) {
             public.collect(value, github, now()) { page, count ->
-                parent.launch { busy = "第 $page 页 · 已读取 $count 条" }
+                parent.launch {
+                    if (task === parent.coroutineContext.job) busy = "第 $page 页 · 已读取 $count 条"
+                }
             }
         }
         preview(batch)
@@ -238,7 +240,9 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
         val parent = this
         val latest = withContext(Dispatchers.IO) {
             public.releases(atlas.active, now()) { n, count ->
-                parent.launch { busy = "正在核对 $n / $count" }
+                parent.launch {
+                    if (task === parent.coroutineContext.job) busy = "正在核对 $n / $count"
+                }
             }
         }
         persist(atlas.change(latest))
@@ -255,13 +259,14 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
     }
 
     fun save(item: Keepsake) = edit("已保存在本机") { before ->
-        val old = before.entries.firstOrNull { it.key == item.key }
+        val old = before.entries.firstOrNull { it.key == item.key && !it.conflictsWith(item) }
         if (item.tracking && old?.tracking != true && before.entries.count { it.tracking } >= 12)
             throw InterestProblem("最多同时追踪 12 个项目。可在动态里取消不再关注的项目。")
         if (old != null) before.copy(entries = before.entries.map { if (it.key == item.key) item else it })
         else {
             if (before.entries.size >= MAX_ROWS) throw InterestProblem("本空间最多一万条，未添加本次收藏。")
-            before.copy(entries = before.entries + item.copy(saved = LocalDate.now(), imported = now()))
+            val added = item.copy(saved = LocalDate.now(), imported = now())
+            before.copy(entries = unify(before.entries, listOf(added)).entries)
         }
     }
 

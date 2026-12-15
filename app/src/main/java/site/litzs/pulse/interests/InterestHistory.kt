@@ -18,7 +18,7 @@ internal object Themes {
         "阅读" to "小说|书单|读书|书籍|漫画|书架|阅读|电子书|epub|ebook|bookreader",
         "家庭影音" to "家庭影院|影音库|家庭影音|jellyfin|plex|emby|navidrome",
         "自托管" to "自托管|部署|容器|服务器|飞牛|docker|server|homelab|self-host|nas",
-        "人工智能" to "人工智能|机器学习|深度学习|大模型|智能体|llm|gpt|transformer|machine-learning|diffusion",
+        "人工智能" to "人工智能|机器学习|深度学习|大模型|智能体|llm|chatgpt|gpt|transformer|machine-learning|diffusion",
         "设计" to "设计|排版|字体|动效|插画|建筑|配色|绘画|素描|figma|design|typography|illustration",
         "开发工具" to "编程|代码|开发|程序员|数据库|编辑器|terminal|android|kotlin|rust|python|developer|framework",
         "游戏" to "游戏|攻略|我的世界|原神|塞尔达|电竞|通关|steam|minecraft|gaming",
@@ -34,10 +34,21 @@ internal object Themes {
         "生活" to "家居|生活|穿搭|装修|租房|收纳|护肤|家装|日常",
     ).mapValues { it.value.split('|') }
 
+    private val singleWords = setOf("craft", "nas", "rust", "gpt", "plex", "steam", "llm")
+    private val separator = Regex("[^a-z]+")
+    private fun match(text: String): String? {
+        if (text.isBlank()) return null
+        val lowered = text.lowercase(Locale.ROOT)
+        val words = separator.split(lowered).toSet()
+        return lexicon.entries.firstOrNull { (_, values) ->
+            values.any { if (it in singleWords) it in words else it in lowered }
+        }?.key
+    }
+
     fun classify(item: Keepsake): String {
-        val text = listOf(item.displayTitle, item.words.joinToString(" "), item.caption, item.folders.joinToString(" "))
-            .joinToString(" ").lowercase(Locale.ROOT)
-        return lexicon.entries.firstOrNull { (_, values) -> values.any { it in text } }?.key
+        val heading = if (item.placeholder && item.localTitle.isBlank()) "" else item.displayTitle
+        return match(heading + " " + item.words.joinToString(" "))
+            ?: match(item.caption + " " + item.folders.joinToString(" "))
             ?: item.words.firstOrNull { it.isNotBlank() }?.take(36)
             ?: item.folders.firstOrNull { it.isNotBlank() && it !in listOf("默认收藏夹", "GitHub Stars") }?.take(36)
             ?: item.language.takeIf { it.isNotBlank() } ?: "待归类"
@@ -63,6 +74,7 @@ internal data class History(
     val missing: Int,
     val portraits: List<Portrait>,
     val monthly: List<Int>,
+    val years: Map<Int, List<Int>>,
     val memories: List<Keepsake>,
     val anniversary: Boolean,
 )
@@ -74,6 +86,9 @@ internal fun Cabinet.history(today: LocalDate): History {
     val totals = dated.groupingBy { it.origin to YearMonth.from(it.saved) }.eachCount()
     val months = dated.groupingBy { YearMonth.from(it.saved) }.eachCount()
     val chart = (11L downTo 0L).map { months[YearMonth.from(today).minusMonths(it)] ?: 0 }
+    val yearsByMonth = months.keys.map { it.year }.distinct().sortedDescending().associateWith { year ->
+        (1..12).map { month -> months[YearMonth.of(year, month)] ?: 0 }
+    }
     val prior = dated.filter { it.saved!!.year < today.year }
     val sameDay = prior.filter { it.saved!!.dayOfMonth == today.dayOfMonth && it.saved.month == today.month }
     val memories = sameDay.ifEmpty { prior }.sortedByDescending { it.saved }.distinctBy { it.theme to it.saved!!.year }
@@ -93,23 +108,27 @@ internal fun Cabinet.history(today: LocalDate): History {
             val shares = members.groupingBy { it.origin to YearMonth.from(it.saved) }.eachCount()
                 .map { (group, n) -> n.toDouble() / totals.getValue(group) }
             val continuity = (years - 1).coerceAtMost(5) * .75 + ln(1.0 + shares.size) * .45
-            val strength = weighted + continuity + shares.average() * .5
+            // A strong historical pattern is still real, but its bonus is not perpetual.
+            val sinceLast = ages.last()
+            val freshness = exp(-sinceLast / 365.0)
+            val strength = weighted + (continuity + shares.average() * .5) * freshness
             val coverage = dated.size.toDouble() / visible.size.coerceAtLeast(1)
             val evidence = .15 + .38 * (1 - exp(-dates.size / 5.0)) +
                 .24 * (1 - exp(-shares.size / 3.0)) + .15 * coverage + .08 * (years - 1).coerceIn(0, 1)
             val confidence = (100 * evidence * if (limited) .65 else 1.0).roundToInt().coerceIn(1, 99)
             val label = when {
-                recentDays >= 3 && oldDays == 0 && ages.any { it >= 180 } -> "最近又在关注"
-                recentDays >= 3 && recentDays * 2 > oldDays -> "近期升温"
+                !limited && recentDays >= 3 && ages.none { it in 30..179 } && ages.any { it >= 180 } -> "最近又在关注"
+                !limited && recentDays >= 3 && recentDays * 2 > oldDays -> "近期升温"
+                sinceLast >= 365 && years >= 2 && dates.size >= 3 -> "往年常收"
+                sinceLast >= 365 -> "那年收藏"
                 years >= 2 && dates.size >= 3 -> "持续多年"
-                ages.last() >= 365 -> "那年收藏"
-                ages.last() >= 90 -> "往日关注"
-                recentDays >= 2 -> "近期常看"
+                sinceLast >= 90 -> "往日关注"
+                recentDays >= 2 -> "近期常收"
                 else -> "初见"
             }
             fun countSince(days: Long) = bucket.filterKeys { it > today.minusDays(days) }.values.sum()
             Portrait(theme, label, confidence, strength, dates.size, years, countSince(30),
                 countSince(90), countSince(365), last, members.sortedByDescending { it.saved })
-        }.sortedByDescending { it.score }
-    return History(dated.size, visible.size - dated.size, profiles, chart, memories.take(12), sameDay.isNotEmpty())
+        }.sortedWith(compareByDescending<Portrait> { it.lastYear > 0 }.thenByDescending { it.score })
+    return History(dated.size, visible.size - dated.size, profiles, chart, yearsByMonth, memories.take(12), sameDay.isNotEmpty())
 }

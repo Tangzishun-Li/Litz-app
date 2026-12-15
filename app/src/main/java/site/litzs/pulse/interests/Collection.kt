@@ -43,6 +43,8 @@ internal data class Keepsake(
 ) {
     val displayTitle get() = localTitle.ifBlank { title }
     val identified get() = remoteId?.let { origin.name + "/" + it }
+    val placeholder get() = title.isBlank() || title == url || title.startsWith("小红书笔记 · ") ||
+        title.startsWith("B 站分享 · ") || (origin == Origin.BILI && title == key.substringAfter(':'))
     val dayImported: LocalDate get() = Instant.ofEpochSecond(imported).atZone(ZoneId.systemDefault()).toLocalDate()
     val theme: String by lazy { Themes.classify(this) }
     val searchable: String by lazy {
@@ -100,6 +102,48 @@ internal fun validUser(user: String) =
 
 internal data class Union(val entries: List<Keepsake>, val added: Int, val merged: Int)
 
+internal fun Keepsake.conflictsWith(other: Keepsake) =
+    identified != null && other.identified != null && identified != other.identified
+
+/** A matching path is only a fallback for a link that has no platform ID yet. */
+internal class EntryIndex(rows: List<Keepsake>) {
+    private val byKey = rows.associateBy { it.key }
+    private val byId = rows.mapNotNull { row -> row.identified?.let { it to row } }.toMap()
+    fun find(item: Keepsake): Keepsake? =
+        item.identified?.let(byId::get) ?: byKey[item.key]?.takeUnless { it.conflictsWith(item) }
+}
+
+private fun Keepsake.refreshed(item: Keepsake): Keepsake {
+    val useIncoming = when {
+        origin == Origin.GITHUB -> item.remoteId != null || remoteId == null
+        origin == Origin.BILI && key.startsWith("b:BV") && !item.key.startsWith("b:BV") -> false
+        origin == Origin.BILI && item.key.startsWith("b:BV") && !key.startsWith("b:BV") -> true
+        item.remoteId == null && remoteId != null -> false
+        else -> !item.placeholder || placeholder
+    }
+    val next = if (useIncoming) item else this
+    val other = if (useIncoming) this else item
+    val title = if ((next.placeholder || next.unavailable && origin == Origin.BILI) && !other.placeholder)
+        other.title else next.title
+    return next.copy(
+        imported = minOf(imported, item.imported),
+        saved = listOfNotNull(saved, item.saved).minOrNull(),
+        title = title,
+        by = next.by.ifBlank { other.by },
+        words = next.words.ifEmpty { other.words },
+        caption = next.caption.ifBlank { other.caption },
+        remoteId = next.remoteId ?: other.remoteId,
+        folders = folders + item.folders,
+        note = note,
+        localTitle = localTitle,
+        topics = topics,
+        tracking = tracking,
+        edition = edition,
+        published = next.published ?: other.published,
+        updated = next.updated ?: other.updated,
+    )
+}
+
 /** Platform IDs survive renames. Never collapse two different works just because titles match. */
 internal fun unify(old: List<Keepsake>, incoming: List<Keepsake>): Union {
     val contents = LinkedHashMap<String, Keepsake>()
@@ -110,6 +154,14 @@ internal fun unify(old: List<Keepsake>, incoming: List<Keepsake>): Union {
     }
     var added = 0
     for (item in incoming) {
+        // Check the destination even when the same ID is already known under another name.
+        val owner = contents[item.key]
+        if (owner != null && owner.conflictsWith(item)) {
+            val archive = owner.copy(key = "past:" + owner.identified, unavailable = true)
+            contents.remove(owner.key)
+            contents[archive.key] = archive
+            ids[checkNotNull(owner.identified)] = archive.key
+        }
         val matched = item.identified?.let { ids[it] } ?: item.key
         val prior = contents[matched]
         if (prior == null) {
@@ -118,40 +170,20 @@ internal fun unify(old: List<Keepsake>, incoming: List<Keepsake>): Union {
             item.identified?.let { ids[it] = item.key }
             continue
         }
-        val differentWork = item.identified != null && prior.identified != null && item.identified != prior.identified
-        if (differentWork) {
-            // A name can be reused. An old note must never migrate to an unrelated owner.
-            val archived = prior.copy(key = "past:" + prior.identified, unavailable = true)
+        var combined = prior.refreshed(item)
+        if (matched != combined.key) {
             contents.remove(matched)
-            contents[archived.key] = archived
-            ids[checkNotNull(prior.identified)] = archived.key
-            contents[item.key] = item
-            ids[checkNotNull(item.identified)] = item.key
-            added++
-            continue
+            // The same video may be saved first as av and BV, then resolved by a dated export.
+            contents[combined.key]?.let { second ->
+                combined = combined.refreshed(second).copy(
+                    note = listOf(combined.note, second.note).filter(String::isNotBlank).distinct().joinToString("\n"),
+                    localTitle = combined.localTitle.ifBlank { second.localTitle },
+                    topics = combined.topics + second.topics,
+                    tracking = combined.tracking || second.tracking,
+                    edition = combined.edition ?: second.edition,
+                )
+            }
         }
-        val generic = item.title == item.url || item.title.startsWith("小红书笔记 · ") ||
-            item.title.startsWith("B 站分享 · ") || item.title == item.key.substringAfter(':')
-        val rich = item.remoteId != null || prior.remoteId == null && !generic
-        val next = if (rich) item else prior
-        val other = if (rich) prior else item
-        val combined = next.copy(
-            imported = minOf(prior.imported, item.imported),
-            saved = prior.saved ?: item.saved,
-            title = if (next.title == next.url || next.title.isBlank()) other.title else next.title,
-            by = next.by.ifBlank { other.by },
-            words = next.words.ifEmpty { other.words },
-            caption = next.caption.ifBlank { other.caption },
-            folders = prior.folders + item.folders,
-            note = prior.note,
-            localTitle = prior.localTitle,
-            topics = prior.topics,
-            tracking = prior.tracking,
-            edition = prior.edition,
-            published = next.published ?: other.published,
-            updated = next.updated ?: other.updated,
-        )
-        if (matched != combined.key) contents.remove(matched)
         contents[combined.key] = combined
         combined.identified?.let { ids[it] = combined.key }
     }

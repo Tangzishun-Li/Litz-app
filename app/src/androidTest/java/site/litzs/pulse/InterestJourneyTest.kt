@@ -75,6 +75,7 @@ class InterestJourneyTest {
                 .putExtra(Intent.EXTRA_TEXT, text).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
         }
         waitFor(hasTestTag("interest-paste"))
+        ui.runOnIdle { assertNull(ui.activity.intent.getCharSequenceExtra(Intent.EXTRA_TEXT)) }
         ui.onNodeWithTag("interest-paste").assertTextContains("北方摄影集", substring = true)
         tap("在本机预览")
         waitFor(hasTestTag("interest-preview"))
@@ -92,8 +93,8 @@ class InterestJourneyTest {
             "BV0000000001,摄影与慢门,$old,山野\n" +
             "BV0000000002,钢琴与和声,${old.plusYears(1)},练习\n" +
             "BV0000000003,钢琴即兴,${old.plusYears(2)},练习\n" +
-            "BV0000000004,钢琴小曲,${old.plusYears(3)},练习\n" +
-            "BV0000000004,钢琴小曲,${old.plusYears(3)},音乐"
+            "BV0000000004,钢琴小曲,${LocalDate.now().minusDays(8)},练习\n" +
+            "BV0000000004,钢琴小曲,${LocalDate.now().minusDays(8)},音乐"
         ui.onNodeWithTag("interest-paste").performTextReplacement(csv)
         ui.onNodeWithText("在本机预览").performScrollTo().performClick()
         waitFor(hasText("5 条原始  ·  4 条可选"))
@@ -112,8 +113,16 @@ class InterestJourneyTest {
         waitFor(hasText("5 条收藏"))
         capture("saved")
         tap("时光")
-        waitFor(hasText("持续多年"))
+        waitFor(hasTestTag("interest-year-${old.year}"))
+        ui.onNodeWithTag("interest-year-${old.year}").performScrollTo().performClick()
+        waitFor(hasText("${old.year} 年收藏"))
         capture("timeline")
+        tap("查看本月")
+        waitFor(hasText("1 条收藏"))
+        waitFor(hasText("摄影与慢门"))
+        tap("时光")
+        waitFor(hasTestTag("interest-history"))
+        ui.onNodeWithTag("interest-history").performScrollToNode(hasText("持续多年"))
         tap("持续多年")
         waitFor(hasText("参与判断的收藏"))
         assertEquals(5, runBlocking { vault.load().active.entries.size })
@@ -122,7 +131,10 @@ class InterestJourneyTest {
         waitFor(hasText("搜索 GitHub"))
         tap("动态")
         waitFor(hasText("把发版留在这里"))
+        val inFlight = kotlinx.coroutines.Job()
+        InterestSessions.register(inFlight)
         runBlocking { Part.INTERESTS.change(c, false) }
+        assertTrue(inFlight.isCancelled)
         waitFor(hasText("兴趣馆已关闭"))
         assertEquals(originalDock,ModuleLayout.saved(c))
         val stored = runBlocking { vault.load() }
@@ -131,6 +143,9 @@ class InterestJourneyTest {
             assertEquals(stored, runBlocking { vault.load() })
         } finally { runBlocking { Part.INTERESTS.change(c,true) } }
         waitFor(hasTestTag("interest-query"))
+        ui.activityRule.scenario.recreate()
+        waitFor(hasTestTag("interest-query"))
+        ui.onNodeWithTag("interest-paste").assertDoesNotExist()
         ui.onNodeWithTag("interest-query").performTextReplacement("旅行灵感")
         waitFor(hasText("云层的边缘"))
         assertEquals(originalDock,ModuleLayout.saved(c))

@@ -7,6 +7,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
@@ -20,10 +21,8 @@ private val pageSpacing = Arrangement.spacedBy(10.dp)
 private val bottom = PaddingValues(bottom = 28.dp)
 
 @Composable
-internal fun DiscoverShelf(state: InterestDeskState, cabinet: Cabinet) {
+internal fun DiscoverShelf(state: InterestDeskState, index: EntryIndex) {
     val results = state.found
-    val known = remember(cabinet.entries) { cabinet.entries.associateBy { it.key } }
-    val ids = remember(cabinet.entries) { cabinet.entries.mapNotNull { row -> row.identified?.let { it to row } }.toMap() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = bottom, verticalArrangement = pageSpacing) {
         item {
             Section("探索开源项目")
@@ -60,7 +59,7 @@ internal fun DiscoverShelf(state: InterestDeskState, cabinet: Cabinet) {
             item { Section(state.foundLabel) }
             if (results.isEmpty()) item { Small("没有匹配项目，换个关键词试试。") }
             items(results.distinctBy { it.key }, key = { it.key }) { item ->
-                val previous = item.identified?.let(ids::get) ?: known[item.key]
+                val previous = index.find(item)
                 KeepsakeTile(item, listOfNotNull(item.language.takeIf(String::isNotEmpty), "${item.stars} Stars",
                     if (previous != null) "已收藏" else "查看详情").joinToString("  ·  ")) {
                     state.details(previous ?: item)
@@ -126,15 +125,31 @@ internal fun NewsShelf(state: InterestDeskState, cabinet: Cabinet) {
 internal fun YearsShelf(state: InterestDeskState, gallery: Gallery) {
     val cabinet = gallery.atlas.active
     val dates = gallery.dates
+    var selectedYear by rememberSaveable { mutableIntStateOf(0) }
+    val year = selectedYear.takeIf { it in dates.years }
+    val values = year?.let { dates.years.getValue(it) } ?: dates.monthly
     LazyColumn(Modifier.fillMaxSize().testTag("interest-history"), contentPadding = bottom, verticalArrangement = pageSpacing) {
         item {
             PanelBox(color = Navy, pad = 18) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Strong("近十二个月", 17, Panel, Modifier.weight(1f))
-                    Strong("${dates.monthly.sum()} 条", 19, Foam)
+                    Strong(if (year == null) "近十二个月" else "$year 年收藏", 17, Panel, Modifier.weight(1f))
+                    Strong("${values.sum()} 条", 19, Foam)
+                }
+                if (dates.years.isNotEmpty()) Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    (listOf(0) + dates.years.keys).forEach { y ->
+                        val on = (year ?: 0) == y
+                        Box(Modifier.clip(CircleShape).background(if (on) Foam else Panel.copy(alpha = .12f))
+                            .testTag("interest-year-$y").clickable { selectedYear = y }
+                            .padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            Strong(if (y == 0) "近一年" else y.toString(), 13, if (on) Navy else Panel)
+                        }
+                    }
                 }
                 Small("按收藏日期  ·  点柱形查看月份", Cloud, lines = 2)
-                MonthChart(dates.monthly) { month ->
+                MonthChart(values, year) { month ->
                     state.browse(Browse(year = month.year, month = month.monthValue))
                 }
                 Small("全部历史  ·  日期可用 ${dates.dated} 条  ·  日期未知或异常 ${dates.missing} 条", Cloud, lines = 3)
@@ -179,9 +194,11 @@ internal fun YearsShelf(state: InterestDeskState, gallery: Gallery) {
 }
 
 @Composable
-private fun MonthChart(values: List<Int>, show: (YearMonth) -> Unit) {
-    var picked by remember(values) { mutableIntStateOf(values.lastIndex) }
-    val now = YearMonth.now()
+private fun MonthChart(values: List<Int>, year: Int?, show: (YearMonth) -> Unit) {
+    var picked by remember(values, year) {
+        mutableIntStateOf(values.indexOfLast { it != 0 }.takeIf { it >= 0 } ?: values.lastIndex)
+    }
+    val now = if (year == null) YearMonth.now() else YearMonth.of(year, 12)
     val peak = values.maxOrNull()?.coerceAtLeast(1) ?: 1
     Row(Modifier.padding(top = 12.dp).fillMaxWidth().height(86.dp), verticalAlignment = Alignment.Bottom) {
         values.forEachIndexed { i, count ->
@@ -190,6 +207,15 @@ private fun MonthChart(values: List<Int>, show: (YearMonth) -> Unit) {
                 .clickable { picked = i }.padding(horizontal = 3.dp), contentAlignment = Alignment.BottomCenter) {
                 Box(Modifier.fillMaxWidth().height((4 + 76f * count / peak).dp).clip(RoundedCornerShape(6.dp))
                     .background(if (i == picked) Apricot else if (count == 0) Quiet else Foam))
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        for (i in values.indices) {
+            val month = now.minusMonths((values.lastIndex - i).toLong()).monthValue
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                if (i == picked || i % 3 == 0 || i == values.lastIndex)
+                    Small(month.toString(), if (i == picked) Apricot else Cloud, lines = 1)
             }
         }
     }

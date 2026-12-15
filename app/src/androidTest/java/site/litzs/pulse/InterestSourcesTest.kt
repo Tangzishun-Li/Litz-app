@@ -52,6 +52,13 @@ class InterestSourcesTest {
         assertEquals(101, after.active.entries.size)
         assertFalse(after.active.entries.last().unavailable)
         assertEquals(1000L, after.active.imports.single().lastFull)
+        val shifted = PublicCatalog { url, _ ->
+            if (url.endsWith("&page=1")) PublicPage(rows(1, 100), true)
+            else PublicPage(rows(100, 100).replace("repo-100", "moved"), false)
+        }.collect("demo-litz", true, 2100) { _, _ -> }
+        assertTrue(shifted.capture.partial)
+        assertEquals(1, shifted.repeats)
+        assertTrue(shifted.applyTo(before).active.entries.none { it.unavailable })
         val changed = PublicCatalog { _, _ ->
             PublicPage(rows(101, 101).replace("repo-101", "new-title"), false)
         }.collect("demo-litz", true, 3000) { _, _ -> }.applyTo(after)

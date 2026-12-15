@@ -141,7 +141,9 @@ internal class PublicCatalog(private val fetch: FetchPage = InterestNetwork::rea
                         else -> null
                     }
                     if (item == null) missing++ else {
-                        seen.add(item.identified ?: item.key)
+                        if (!seen.add(item.identified ?: item.key) && github) {
+                            gap = "翻页时出现重复项目，可能遗漏了部分收藏，请稍后重新同步。"
+                        }
                         rows.add(item)
                     }
                 }

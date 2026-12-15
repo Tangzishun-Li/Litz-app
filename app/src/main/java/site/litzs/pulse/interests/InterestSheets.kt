@@ -201,7 +201,7 @@ private fun ColumnScope.FilterList(state: InterestDeskState, gallery: Gallery) {
 @Composable
 private fun ColumnScope.ItemDetails(model: InterestDeskState, item: Keepsake) {
     val c = LocalContext.current
-    val saved = remember(item) { model.cabinet.entries.any { it.key == item.key } }
+    val saved = model.gallery?.index?.find(item) != null
     var title by remember(item) { mutableStateOf(item.displayTitle) }
     var topics by remember(item) { mutableStateOf(item.topics.joinToString("，")) }
     var note by remember(item) { mutableStateOf(item.note) }

@@ -53,8 +53,13 @@ private data class Launch(
     val book: android.net.Uri? = null,
     val bookMime: String? = null,
     val ruleLink: String? = null,
-    val sharedText: String? = null,
+    val sharedText: SharedText? = null,
 )
+
+/** One delivery to the unlocked UI. Never replay a private link after re-entering the phone gate. */
+private class SharedText(private var pending: String?) {
+    fun take(): String? = pending.also { pending = null }
+}
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -105,12 +110,17 @@ class MainActivity : ComponentActivity() {
         )
         site.litzs.pulse.widget.RefreshPlan.entries.forEach { it.schedule(this) }
         if (savedInstanceState == null) accept(intent)
+        if (intent.isTextShare()) setIntent(intent.cloneFilter())
         setContent { ChajianTheme { PhoneGate { RemoteControlApp(launchTarget = launchTarget) } } }
     }
 
+    private fun Intent.isTextShare() = action == Intent.ACTION_SEND &&
+        type?.substringBefore(';')?.trim().equals("text/plain", true)
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
+        // A share is a one-time delivery. Keep the original activity launch identity.
+        if (!intent.isTextShare()) setIntent(intent)
         accept(intent)
     }
 
@@ -132,8 +142,7 @@ class MainActivity : ComponentActivity() {
             intent.action==Intent.ACTION_VIEW && link.length <= 12_288 && link.startsWith("legado://import/",true) &&
                 runCatching { site.litzs.pulse.reader.RuleLinks.parse(link) }.isSuccess
         }
-        val shared = if (intent.action == Intent.ACTION_SEND &&
-            intent.type?.substringBefore(';')?.trim().equals("text/plain", true)) {
+        val shared = if (intent.isTextShare()) {
             runCatching {
                 intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.takeIf { it.length in 1..65_536 }?.toString()
             }.getOrNull()
@@ -152,7 +161,7 @@ class MainActivity : ComponentActivity() {
                     source,
                     source?.let { IncomingBook.mime(intent.type) },
                     ruleLink,
-                    shared?.takeIf { Part.INTERESTS.enabled(this) },
+                    shared?.takeIf { Part.INTERESTS.enabled(this) }?.let(::SharedText),
                 )
     }
 }
@@ -230,7 +239,7 @@ private fun RemoteControlApp(
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
-            sharedText = it.sharedText?.takeIf { Part.INTERESTS in activeParts }
+            sharedText = it.sharedText?.take()?.takeIf { Part.INTERESTS in activeParts }
             incomingRule = it.ruleLink?.takeIf { Part.READER in activeParts }
             incomingMime = it.bookMime
             incomingBook = it.book?.takeIf { Part.READER in activeParts }

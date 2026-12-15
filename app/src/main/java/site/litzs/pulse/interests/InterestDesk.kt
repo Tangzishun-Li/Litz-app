@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -96,7 +97,7 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
         holder.SaveableStateProvider(gallery.atlas.current.toString() + "-" + model.shelf.name) {
             when (model.shelf) {
                 Shelf.SAVED -> SavedShelf(model, gallery)
-                Shelf.EXPLORE -> DiscoverShelf(model, gallery.atlas.active)
+                Shelf.EXPLORE -> DiscoverShelf(model, gallery.index)
                 Shelf.NEWS -> NewsShelf(model, gallery.atlas.active)
                 Shelf.TIME -> YearsShelf(model, gallery)
             }
@@ -125,6 +126,7 @@ internal fun OperationLine(state: InterestDeskState) {
 private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
     val cabinet = gallery.atlas.active
     val filter = model.filter
+    val focus = LocalFocusManager.current
     val list = rememberLazyListState()
     val rows by produceState(initialValue = cabinet.entries, gallery, filter) {
         if (filter.query.isNotEmpty()) delay(135)
@@ -151,7 +153,10 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
                     leadingIcon = { Glyph(Mark.SEARCH, Quiet, 18.dp) },
                     placeholder = { Small("搜标题、作者、语言、专题") },
                     shape = RoundedCornerShape(19.dp))
-                Tool(Mark.SORT, "筛选与排序", Panel, Navy) { model.overlay = Overlay.FILTER }
+                Tool(Mark.SORT, "筛选与排序", Panel, Navy) {
+                    focus.clearFocus()
+                    model.overlay = Overlay.FILTER
+                }
             }
         }
         if (filter != Browse()) item {
@@ -161,7 +166,7 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
                 if (filter.byImport) "按导入" else "按收藏", if (filter.recentFirst) "最新在前" else "早期在前")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Small(text.joinToString(" · "), Plum, Modifier.weight(1f))
-                TextButton(onClick = { model.filter = Browse() }) { Text("清除") }
+                TextButton(onClick = { focus.clearFocus(); model.filter = Browse() }) { Text("清除") }
             }
         }
         if (cabinet.limited) item {
@@ -180,7 +185,12 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
         }
         item { Section("${rows.size} 条收藏", "管理来源") { model.overlay = Overlay.REPORT } }
         if (rows.isEmpty()) item { Notice("没有匹配的收藏。可以清除筛选，或试试作者、仓库名和收藏夹名称。") }
-        items(rows, key = { it.key }) { item -> KeepsakeTile(item) { model.details(item) } }
+        items(rows, key = { it.key }) { item ->
+            KeepsakeTile(item) {
+                focus.clearFocus()
+                model.details(item)
+            }
+        }
     }
 }
 
