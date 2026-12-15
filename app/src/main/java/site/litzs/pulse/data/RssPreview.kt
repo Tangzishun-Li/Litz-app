@@ -72,7 +72,7 @@ internal fun freshPreview(
     val route = SourceSchedule.scope()
     val ticket = RssRequests.generation.value
     return ScopedPreview(owner, source, {
-        RssRequests.active(ctx, ticket) && SourceSchedule.scope() == route && SourceSchedule.account(ctx) == owner
+        RssRequests.active(ctx, ticket) && SourceSchedule.scope() == route && index.belongsTo(ctx)
     }) { query ->
         val view = when {
             query.unreadOnly -> "unread"

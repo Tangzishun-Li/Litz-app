@@ -374,6 +374,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(401, self.send("/pulse-edge/rss/preview", "POST", b"{}")[0])
         self.activate()
         streams = []
+        switch = False
         def fixture(url, form=None, auth=None, limit=0):
             if url.endswith("ClientLogin"):
                 return "Auth=fake"
@@ -384,6 +385,8 @@ class ServerTest(unittest.TestCase):
                 raise TimeoutError("private")
             self.assertIn("/stream/contents/feed/41?", url)
             streams.append(url)
+            if switch:
+                path.write_text(json.dumps(dict(config, user="second")))
             row = dict(id="tag:article/00001", title="甲 &amp; 乙", published=123456,
                        origin={"streamId": "feed/41", "feedUrl": "private"},
                        categories=["user/-/state/com.google/starred"],
@@ -420,11 +423,15 @@ class ServerTest(unittest.TestCase):
             self.assertIsNone(second["next"])
             self.assertIn("c=00099", streams[1])
             self.assertIn("it=user%2F-%2Fstate%2Fcom.google%2Fstarred", streams[1])
-            path.write_text(json.dumps(dict(config, user="second")))
+            self.assertEqual(2, len(streams))
+            switch = True
+            status, raw = self.api(url, body)
+            self.assertEqual(409, status)
+            self.assertNotIn(b"tag:article", raw)
             self.assertEqual(409, self.api(url, body)[0])
             self.assertEqual(409, self.api("/rss/rename/41", dict(body, title="旧请求"))[0])
             self.assertNotEqual(state["account"], json.loads(self.api("/rss")[1])["account"])
-            self.assertEqual(2, len(streams))
+            self.assertEqual(3, len(streams))
 
     def test_rss_only_renames_confirmed_folders_and_never_expands_a_refresh(self):
         self.activate()

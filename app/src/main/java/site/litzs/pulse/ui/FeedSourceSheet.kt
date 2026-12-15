@@ -92,8 +92,8 @@ internal fun FeedSourceSheet(
                 }
                 when {
                     feed.disabled -> Notice("此源已暂停，恢复前不会派发单源抓取任务。")
-                    feed.errors > 0 -> Notice("服务器记录到 " + feed.errors +
-                        " 次抓取失败。可检查服务健康和来源访问权限。", true)
+                    feed.errors > 0 -> Notice("抓取失败 " + feed.errors + " 次 · " +
+                        sourceProblem(feed.failureCode), true)
                 }
                 if (canPreview) {
                     Button(preview, Modifier.fillMaxWidth()) {

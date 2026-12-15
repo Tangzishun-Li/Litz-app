@@ -1,5 +1,6 @@
 package site.litzs.pulse.ui
 
+import android.content.Context
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +17,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import site.litzs.pulse.data.*
+
+internal val LocalRssPreview = staticCompositionLocalOf<(Context, Pairing, FeedIndex, Long) -> RssEntrySource> {
+    ::freshPreview
+}
 
 @Composable
 internal fun RssPreviewSheet(
@@ -44,7 +49,7 @@ internal fun RssPreviewSheet(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        error = connectionMessage(e)
+                        error = rssMessage(e)
                     } finally {
                         loading = false
                     }

@@ -81,6 +81,7 @@ internal object Highlights {
     }
 
     fun rss(c: Context, index: FeedIndex) {
+        if (!index.belongsTo(c)) return
         if (index.feedUnavailable) {
             val previous = get(c, Part.RSS)
             put(

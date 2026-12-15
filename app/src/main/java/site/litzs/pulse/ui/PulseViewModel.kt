@@ -45,7 +45,8 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
         state.update { old ->
             when {
                 old.sending || old.checking -> old
-                cached?.account != old.index?.account -> old.copy(index = cached, submitted = null,
+                cached?.account != old.index?.account || old.index?.belongsTo(appContext) == false ->
+                    old.copy(index = cached, submitted = null,
                     feedError = null, receipts = emptyList())
                 old.index == null || (cached?.syncedAt ?: 0) > old.index.syncedAt -> old.copy(index = cached)
                 else -> old
@@ -65,7 +66,7 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
     internal suspend fun followScheduledFeeds() {
         SourceSchedule.updates.collect { (scope, index) ->
             if (scope != SourceSchedule.scope() || !Part.RSS.enabled(appContext)) return@collect
-            if (index.account != null && index.account != SourceSchedule.account(appContext)) return@collect
+            if (!index.belongsTo(appContext)) return@collect
             if (!state.value.sending && !feedsLock.isLocked) accept(index)
         }
     }
@@ -73,9 +74,8 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun readIndex(profile: Pairing, ticket: Long): FeedIndex {
         if (!RssRequests.active(appContext, ticket) || repo.current().pairing != profile)
             throw CancellationException("RSS 连接已切换")
-        val index = PulseService.feeds(profile, appContext)
-        if (!Part.RSS.enabled(appContext) || repo.current().pairing != profile ||
-            (index.account != null && index.account != SourceSchedule.account(appContext)))
+        val index = PulseService.feeds(profile, appContext, ticket)
+        if (repo.current().pairing != profile || !index.belongsTo(appContext))
             throw CancellationException("RSS 已停用或账号已切换")
         Highlights.rss(appContext, index)
         accept(index)
@@ -131,7 +131,7 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         } catch (e: Exception) {
             if (RssRequests.active(appContext, ticket))
-                state.update { it.copy(feedError = message(e), submitted = null) }
+                state.update { it.copy(feedError = rssMessage(e), submitted = null) }
         } finally {
             state.update { it.copy(checking = false) }
             feedsLock.unlock()
@@ -167,7 +167,8 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
                         state.update { it.copy(submitted = n + label + " · 正在核对结果") }
                         val next = followJob(profile, ticket, readIndex(profile, ticket))
                         val report = next.reportFor(action.path, index.report)
-                        val failed = next.feedUnavailable || report?.error == true || (report?.failed ?: 0) > 0
+                        val failed = next.feedUnavailable || report?.error == true ||
+                            report?.duplicate == true || (report?.failed ?: 0) > 0
                         val detail = if (report != null) reportText(report) else action.outcome(index, next)
                         results.add(FeedReceipt(action, detail, failed))
                         index = next
@@ -176,9 +177,14 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
                         throw e
                     } catch (e: Exception) {
                         if (!RssRequests.active(appContext, ticket)) break
-                        val detail = if (sent) "已提交，核对失败 · " + message(e) else message(e)
+                        val uncertain = e is java.io.IOException && (e !is PulseServiceError || e.transient)
+                        val detail = when {
+                            sent -> "已提交，核对失败 · " + rssMessage(e)
+                            uncertain -> "提交结果未知，请先重新读取状态 · " + rssMessage(e)
+                            else -> rssMessage(e)
+                        }
                         results.add(FeedReceipt(action, detail, true))
-                        if (sent) state.update { it.copy(feedError = message(e)) }
+                        if (sent || uncertain) state.update { it.copy(feedError = rssMessage(e)) }
                         // Never replay an ambiguous write or continue a batch on a broken connection.
                         break
                     }

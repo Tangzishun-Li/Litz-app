@@ -17,11 +17,10 @@ internal fun FeedIndex.allows(action: FeedAction): Boolean {
     val parts = action.path.split("/")
     val op = parts.first()
     val target = parts.getOrNull(1).orEmpty()
-    fun category(value: String) =
-        categories.firstOrNull { value.matches(number) && it.id.toString() == value }
-    fun feed(value: String) =
-        feeds.firstOrNull { value.matches(number) && it.id.toString() == value }
-    val source = feed(target)
+    fun key(value: String) = value.takeIf(number::matches)?.toLong()
+    fun category(value: String) = key(value)?.let { id -> categories.firstOrNull { it.id == id } }
+    fun feed(value: String) = key(value)?.let { id -> feeds.firstOrNull { it.id == id } }
+    val source = if (op in setOf("rename", "move", "pause", "resume")) feed(target) else null
     if (op != "selected" && action.selected.isNotEmpty()) return false
     if (action.title.isNotEmpty() && op !in setOf("rename", "rename-category", "add")) return false
     return when (op) {

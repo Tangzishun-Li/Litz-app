@@ -199,7 +199,7 @@ internal object SourceSchedule {
         val repo = SettingsRepository(c)
         suspend fun connected() = RssRequests.active(c, ticket) && expected == scope() && repo.current().pairing == pair
         if (!connected()) return@withLock
-        var index = PulseService.feeds(pair, c)
+        var index = PulseService.feeds(pair, c, ticket)
         if (!connected()) return@withLock
         Highlights.rss(c, index)
         deliver(expected, index)
@@ -215,7 +215,7 @@ internal object SourceSchedule {
             for (i in 1..6) {
                 delay(2400L)
                 if (!connected()) return@withLock
-                index = PulseService.feeds(pair, c)
+                index = PulseService.feeds(pair, c, ticket)
                 if (!index.busy && i >= 2) break
             }
             if (connected()) {
@@ -233,7 +233,7 @@ internal object SourceSchedule {
     }
 
     @Synchronized fun observe(c: Context, index: FeedIndex) {
-        if (index.feedUnavailable || !Part.RSS.enabled(c) || !ServiceProfile.routes.ready) return
+        if (index.feedUnavailable || !index.belongsTo(c) || !ServiceProfile.routes.ready) return
         val rules = all(c).filter { it.notify }
         if (rules.isEmpty()) return
         val entries = index.feeds.associateBy { it.id }

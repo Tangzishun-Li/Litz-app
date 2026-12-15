@@ -17,6 +17,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.json.JSONObject
 
+internal fun rssMessage(error: Exception): String = when (error) {
+    is java.net.ConnectException -> "无法连接订阅服务，请检查网关和网络"
+    is IllegalArgumentException, is IllegalStateException, is org.json.JSONException ->
+        "订阅响应与请求不符，请重新读取状态"
+    else -> connectionMessage(error)
+}
+
 /** Only RSS calls belong to this cancellation group. A stopped generation cannot write on re-enable. */
 internal object RssRequests {
     private val client = OkHttpClient.Builder()
@@ -63,7 +70,7 @@ internal object RssRequests {
 
     suspend fun call(
         context: Context, profile: Pairing, path: String, body: JSONObject? = null,
-        ticket: Long = generation.value, emptyPost: Boolean = false,
+        ticket: Long = generation.value, emptyPost: Boolean = false, transport: Call.Factory = client,
     ): String = withContext(Dispatchers.IO) {
         val service = ServiceProfile.routes
         fun checkActive() {
@@ -73,7 +80,7 @@ internal object RssRequests {
         checkActive()
         if (!service.ready || profile.url.trimEnd('/') != service.hub) throw PulseServiceError("请先验证手机")
         val bytes = body?.toString()?.toByteArray() ?: if (emptyPost) byteArrayOf() else null
-        val call = client.newCall(PhoneIdentity.request(service.edge, path, bytes))
+        val call = transport.newCall(PhoneIdentity.request(service.edge, path, bytes))
         val text = suspendCancellableCoroutine<String> { continuation ->
             synchronized(this@RssRequests) {
                 checkActive()
@@ -87,7 +94,7 @@ internal object RssRequests {
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     finish()
-                    continuation.resumeWithException(if (call.isCanceled()) CancellationException("RSS 已取消") else e)
+                    continuation.resumeWithException(if (!active(context, ticket)) CancellationException("RSS 已取消") else e)
                 }
 
                 override fun onResponse(call: Call, response: Response) {

@@ -2,14 +2,21 @@ package site.litzs.pulse
 
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
@@ -70,6 +77,21 @@ class RssWorkflowTest {
     private fun listItem(text: String) {
         ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText(text))
         ui.onNodeWithText(text).assertIsDisplayed()
+    }
+
+    private fun gallery(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("gallery") != "1") return
+        ui.waitForIdle()
+        android.os.SystemClock.sleep(350)
+        val image = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        val directory = java.io.File(c.getExternalFilesDir(null), "gallery").apply { mkdirs() }
+        try {
+            java.io.File(directory, name + ".png").outputStream().use {
+                check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            image.recycle()
+        }
     }
 
     @Test fun subscriptionOverviewPaginatesBeyondTheThirdProvider() {
@@ -242,6 +264,57 @@ class RssWorkflowTest {
         assertTrue(actions.isEmpty())
     }
 
+    @Test fun sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch() {
+        val owner = "a".repeat(64)
+        val fixture = Pairing("https://test.invalid/pulse", "device-signature", "")
+        val now = System.currentTimeMillis() / 1000
+        index.value = index.value.copy(account = owner, syncedAt = now - 60,
+            capabilities = setOf("preview", "move", "rename", "renameCategory", "youtube", "bili"),
+            categories = index.value.categories.map { it.copy(canRename = true) },
+            feeds = index.value.feeds.map { it.copy(period = 0, errors = 0) })
+        val inputs = mutableListOf<Long>()
+        val factory: (android.content.Context, Pairing, FeedIndex, Long) -> RssEntrySource = { _, _, state, id ->
+            ScopedPreview(checkNotNull(state.account), id, { index.value.account == state.account }) { query ->
+                inputs.add(checkNotNull(query.feed))
+                val row = RssEntry("tag:001", id, "河岸慢行，听见春天的第一班渡船", "", now - 600,
+                    "清晨六点，老码头的木板还沾着水汽。第一班渡船靠岸，车铃声从窄巷传到堤坝。\n\n" +
+                        "我们沿着河岸走到旧仓库。窗台上摆着几盆刚冒出新芽的薄荷，窗内的面包房已经亮灯了。", true, true)
+                PreviewPage(owner, id, RssBatch(listOf(row,
+                    row.copy(id = "tag:002", title = "桥下的周末书市", published = now - 7200,
+                        summary = "一张长桌、两只木箱和一块手写招牌，撑起一间流动的旧书店。", starred = false),
+                    row.copy(id = "tag:003", title = "从南门到公园的雨天路线", published = now - 86400,
+                        summary = "沿途经过三处长廊，适合在小雨里走走。", unread = false, starred = false)), null))
+            }
+        }
+        ui.setContent {
+            ChajianTheme {
+                CompositionLocalProvider(LocalRssPreview provides factory) {
+                    Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
+                        FeedsScreen(fixture, PulseUi(index = index.value), 0, {}, {}, {}, { actions.add(it) })
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+        gallery("rss-desk")
+        listItem("城市来信")
+        tap("城市来信")
+        assertTrue(inputs.isEmpty())
+        ui.onNodeWithText("预览文章").performScrollTo().performClick()
+        ui.waitForIdle()
+        assertEquals(listOf(81L), inputs)
+        gallery("rss-preview")
+        tap("河岸慢行，听见春天的第一班渡船")
+        ui.onNodeWithContentDescription("返回文章列表").assertIsDisplayed()
+        gallery("rss-detail")
+        ui.runOnIdle { index.value = index.value.copy(account = "b".repeat(64)) }
+        ui.waitForIdle()
+        ui.onNodeWithText("河岸慢行，听见春天的第一班渡船").assertDoesNotExist()
+        ui.onNodeWithContentDescription("返回文章列表").assertDoesNotExist()
+        assertEquals(listOf(81L), inputs)
+        assertTrue(actions.isEmpty())
+    }
+
     @Test fun failedVideoCanBeEditedWithTheSameNameAndDestination() {
         val channel = "UC" + "x".repeat(22)
         val old = FeedAction("add/youtube/" + channel + "/9", "添加视频源", "周末观影")
@@ -294,6 +367,88 @@ class RssWorkflowTest {
             if (!Part.RSS.enabled(c)) runBlocking { Part.RSS.change(c, true) }
             plan.setRss(c, old, oldBackground, oldGrab)
             ModuleLayout.store(c, saved)
+        }
+    }
+
+    @Test fun disablingCancelsTheActualCallAndRejectsItAfterReenable(): Unit = runBlocking {
+        val started = CompletableDeferred<okhttp3.Call>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            started.complete(chain.call())
+            release.await(10, TimeUnit.SECONDS)
+            // This interceptor terminates the call locally. Never proceed to DNS or the network.
+            throw java.io.IOException("fixture")
+        }.build()
+        val ticket = RssRequests.generation.value
+        val profile = Pairing("https://test.invalid/pulse", "device-signature", "")
+        val request = async {
+            RssRequests.call(c, profile, "/rss", ticket = ticket, transport = client)
+        }
+        try {
+            val call = withTimeout(10_000) { started.await() }
+            assertFalse(call.isCanceled())
+            Part.RSS.change(c, false)
+            assertTrue(call.isCanceled())
+            Part.RSS.change(c, true)
+            assertFalse(RssRequests.active(c, ticket))
+            release.countDown()
+            assertTrue(runCatching { request.await() }.exceptionOrNull() is CancellationException)
+        } finally {
+            release.countDown()
+            request.cancelAndJoin()
+            if (!Part.RSS.enabled(c)) Part.RSS.change(c, true)
+        }
+    }
+
+    @Test fun accountSwitchIsolatesIdenticalSourceIdsAndRestoresFirstPlan() {
+        val prefs = c.getSharedPreferences("feed-clocks-v1", 0)
+        val base = SourceSchedule.scope()
+        val first = "a".repeat(64)
+        val second = "b".repeat(64)
+        val feed = index.value.feeds.first { it.id == 81L }
+        val plan = RefreshPlan.RSS
+        val oldClock = plan.clock(c)
+        val oldBg = plan.detached(c)
+        val oldGrab = plan.rssOption(c, "grab")
+        val highlights = c.getSharedPreferences("highlights", 0)
+        val oldRss = highlights.getString(Part.RSS.name, null)
+        check(SourceSchedule.account(c) == null && SourceSchedule.all(c).isEmpty())
+        try {
+            SourceSchedule.save(c, feed, Schedule(95), true, false)
+            val legacy = index.value.copy(session = RssRequests.generation.value, route = base)
+            assertSame(legacy, legacy.forKnownAccount(null))
+            SourceSchedule.bind(c, first)
+            assertFalse(legacy.belongsTo(c))
+            val unverified = legacy.forKnownAccount(first)
+            assertTrue(unverified.feedUnavailable)
+            assertTrue(unverified.feeds.isEmpty())
+            assertFalse(unverified.supports("refresh"))
+            assertFalse(unverified.allows(FeedAction("81", "重试")))
+            assertTrue(legacy.copy(account = first).belongsTo(c))
+            assertTrue(checkNotNull(SourceSchedule.find(c, 81)).grab)
+            plan.setRss(c, 95, true, true)
+            val ticket = RssRequests.generation.value
+            SourceSchedule.bind(c, second)
+            assertFalse(RssRequests.active(c, ticket))
+            assertFalse(legacy.copy(account = first).belongsTo(c))
+            assertFalse(plan.rssOption(c, "grab"))
+            assertTrue(SourceSchedule.all(c).isEmpty())
+            assertNull(SourceSchedule.find(c, 81))
+            assertTrue(SourceSchedule.take(c, base, false, Long.MAX_VALUE).isEmpty())
+            SourceSchedule.save(c, feed, Schedule(60), false, false)
+            assertEquals(60, SourceSchedule.find(c, 81)?.clock?.minutes)
+            SourceSchedule.bind(c, first)
+            assertEquals(95, SourceSchedule.find(c, 81)?.clock?.minutes)
+            assertEquals(1, SourceSchedule.all(c).size)
+            assertTrue(checkNotNull(SourceSchedule.find(c, 81)).grab)
+        } finally {
+            SourceSchedule.bind(c, second)
+            SourceSchedule.save(c, feed, null, false, false)
+            SourceSchedule.bind(c, first)
+            SourceSchedule.save(c, feed, null, false, false)
+            prefs.edit().remove("initial." + base).remove("owner." + base).apply()
+            highlights.edit().putString(Part.RSS.name, oldRss).apply()
+            plan.save(c, oldClock, oldBg, oldGrab)
         }
     }
 

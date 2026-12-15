@@ -36,6 +36,17 @@ class FeedAndWidgetTest {
         assertTrue(entry.link.isEmpty())
     }
 
+    @Test fun feedDiagnosticsOnlyAcceptRecognizedReasonCodes() {
+        val state = PulseService.parseFeeds(JSONObject("""{"feeds":[
+            {"id":1,"title":"合成源","errors":1,"reason":"timeout"},
+            {"id":2,"title":"另一个源","errors":1,"reason":"sensitive detail"}
+        ],"result":{"error":true,"reason":"403"}}"""))
+        assertEquals("timeout", state.feeds.first { it.id == 1L }.failureCode)
+        assertEquals("", state.feeds.first { it.id == 2L }.failureCode)
+        assertEquals("403", state.report?.failureCode)
+        assertTrue(site.litzs.pulse.ui.reportText(checkNotNull(state.report)).contains("拒绝访问"))
+    }
+
     @Test
     fun youtubeHandleAndHealthFailure() {
         assertEquals(

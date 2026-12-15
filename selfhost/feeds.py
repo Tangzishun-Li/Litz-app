@@ -189,6 +189,12 @@ class Feeds:
     def __init__(self, root):
         self.config = root / "rss.json"
 
+    def settings(self):
+        cfg = json.loads(self.config.read_text("utf-8-sig"))
+        # Namespace, not authentication. Password rotation keeps the same account.
+        owner = secure(cfg["base"]) + "\0" + cfg["user"]
+        return cfg, sha256(owner.encode()).hexdigest()
+
     def route(self, path, body):
         fetching = path == "/rss" and body is None
         if not self.config.is_file():
@@ -197,14 +203,17 @@ class Feeds:
             raise Problem(503, "rss")
         account = None
         try:
-            cfg = json.loads(self.config.read_text("utf-8-sig"))
-            # Namespace, not authentication. Password rotation keeps the same account.
-            owner = secure(cfg["base"]) + "\0" + cfg["user"]
-            account = sha256(owner.encode()).hexdigest()
-            return self.handle(cfg, path, body, fetching, account)
+            cfg, account = self.settings()
+            response = self.handle(cfg, path, body, fetching, account)
+            if fetching or path == "/rss/preview":
+                # A config import while waiting for FreshRSS must not return a previous owner's data.
+                check(self.settings()[1] == account, 409, "rss_account")
+            return response
         except (HTTPException, OSError, ValueError, KeyError, IndexError, TypeError,
                 AttributeError, RecursionError, Problem) as error:
             if fetching:
+                if isinstance(error, Problem) and error.code == "rss_account":
+                    return 200, unavailable("account")
                 return 200, unavailable(failure(error) if account else "config", account)
             raise
 
@@ -221,6 +230,8 @@ class Feeds:
         auth = next((line[5:] for line in login.splitlines() if line.startswith("Auth=")), "")
         check(auth and auth.isprintable(), 502, "auth")
         def api(action, form=None):
+            if form is not None:
+                check(self.settings()[1] == account, 409, "rss_account")
             return read(base + API + action, form, "GoogleLogin auth=" + auth)
         items = json.loads(api("subscription/list?output=json"))["subscriptions"]
         if path == "/rss/preview":
@@ -228,7 +239,8 @@ class Feeds:
         counts, tags, problems = None, [], []
         try:
             tags = json.loads(api("tag/list?output=json")).get("tags", [])
-            if not isinstance(tags, list) or any(not isinstance(t, dict) for t in tags):
+            if not isinstance(tags, list) or any(
+                    not isinstance(t, dict) or not isinstance(t.get("id"), str) for t in tags):
                 raise ValueError
         except (OSError, ValueError, HTTPException, AttributeError, Problem):
             tags = []
@@ -258,6 +270,7 @@ class Feeds:
                          "categories": [dict(id=k, title=v, canRename=v in folders) for k, v in groups.items()]}
         if path == "/rss/refresh":
             check("refresh" in caps, 409)
+            check(self.settings()[1] == account, 409, "rss_account")
             # Only a preconfigured endpoint can be called. Do not reflect the request body.
             secret = cfg.get("refreshToken")
             read(cfg["refresh"], {}, "Bearer " + secret if secret else None, limit=4096)

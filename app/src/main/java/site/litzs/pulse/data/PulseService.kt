@@ -228,6 +228,7 @@ data class Feed(
     val entries: Int? = null,
     val kind: String = "rss",
     val period: Int = 3600,
+    val failureCode: String = "",
 )
 
 data class FeedCategory(val id: Long, val title: String, val canRename: Boolean = false)
@@ -241,6 +242,7 @@ data class FeedReport(
     val error: Boolean,
     val duplicate: Boolean = false,
     val changed: Boolean = false,
+    val failureCode: String = "",
 )
 
 data class FeedIndex(
@@ -256,7 +258,22 @@ data class FeedIndex(
     val problems: Set<String> = emptySet(),
     val syncedAt: Long = 0,
     val cached: Boolean = false,
+    val session: Long? = null,
+    val route: String? = null,
 ) {
+    internal fun belongsTo(c: android.content.Context): Boolean =
+        Part.RSS.enabled(c) && (session == null || session == RssRequests.generation.value) &&
+            (route == null || route == SourceSchedule.scope()) &&
+            ((feedUnavailable && account == null && feeds.isEmpty()) || account == SourceSchedule.account(c))
+
+    // A previously scoped route must not lend its authorizations to a legacy response.
+    internal fun forKnownAccount(previous: String?): FeedIndex {
+        if (previous == null || account != null || feedUnavailable) return this
+        return FeedIndex(emptyList(), emptyList(), false, null,
+            layers = listOf(ServiceLayer("freshrss", false, "account", 0, "")),
+            feedUnavailable = true, capabilities = emptySet(), problems = setOf("account"))
+    }
+
     // Never infer new write or article permissions from an older server.
     fun supports(feature: String) = when (feature) {
         "preview", "renameCategory" -> account != null && capabilities?.contains(feature) == true
@@ -384,25 +401,28 @@ object PulseService {
         result.toString()
     }
 
-    suspend fun feeds(profile: Pairing, ctx: android.content.Context): FeedIndex {
-        val ticket = RssRequests.generation.value
+    suspend fun feeds(
+        profile: Pairing, ctx: android.content.Context, ticket: Long = RssRequests.generation.value,
+    ): FeedIndex {
         val route = SourceSchedule.scope()
         val data = JSONObject(RssRequests.call(ctx, profile, "/rss", ticket = ticket))
-        val index = parseFeeds(data)
+        val parsed = parseFeeds(data)
         currentCoroutineContext().ensureActive()
         return synchronized(RssRequests) {
             if (!RssRequests.active(ctx, ticket) || route != SourceSchedule.scope())
                 throw CancellationException("RSS 连接已变更")
+            val index = parsed.forKnownAccount(SourceSchedule.account(ctx))
             if (index.account != null) SourceSchedule.bind(ctx, index.account)
+            val current = index.copy(session = RssRequests.generation.value, route = route)
             if (index.feedUnavailable) {
                 val saved = cachedFeeds(ctx)?.takeIf { it.account == index.account }
-                index.copy(feeds = saved?.feeds.orEmpty(), categories = saved?.categories.orEmpty(),
+                current.copy(feeds = saved?.feeds.orEmpty(), categories = saved?.categories.orEmpty(),
                     syncedAt = saved?.syncedAt ?: 0, cached = saved != null)
             } else {
                 val now = System.currentTimeMillis() / 1000
                 data.put("busy", false).put("_syncedAt", now).put("_route", route)
                 ctx.getSharedPreferences("highlights", 0).edit().putString("feed_state", data.toString()).apply()
-                index.copy(syncedAt = now)
+                current.copy(syncedAt = now)
             }
         }
     }
@@ -414,11 +434,16 @@ object PulseService {
                 ?: return null)
             if (data.has("_route") && data.optString("_route") != SourceSchedule.scope()) return null
             val saved = parseFeeds(data)
-            if (saved.account != null && saved.account != SourceSchedule.account(c)) return null
-            saved.copy(cached = true,
+            if (saved.account != SourceSchedule.account(c)) return null
+            saved.copy(cached = true, session = RssRequests.generation.value, route = SourceSchedule.scope(),
                 syncedAt = data.optLong("_syncedAt", Highlights.get(c, Part.RSS).at))
         }.getOrNull()
     }
+
+    // Legacy gateways may attach a raw error string. Never display an upstream exception or URL.
+    private fun failureCode(row: JSONObject) = row.optString("reason", row.optString("code")).lowercase()
+        .takeIf { it in setOf("auth", "network", "timeout", "tls", "format", "parse", "limited",
+            "upstream", "401", "403", "404", "429") }.orEmpty()
 
     internal fun parseFeeds(data: JSONObject): FeedIndex {
         val rows = data.getJSONArray("feeds")
@@ -449,6 +474,7 @@ object PulseService {
                         f.optInt("entries", -1).takeIf { it >= 0 },
                         f.optString("kind", "rss"),
                         f.optInt("period", 3600),
+                        failureCode(f),
                     )
                 }
                 .distinctBy { it.id }
@@ -460,7 +486,7 @@ object PulseService {
         val result =
             data.optJSONObject("result")?.let {
                 FeedReport(
-                    it.optLong("at"),
+                    it.optLong("at").takeIf { at -> at in 1..253402300799L } ?: 0,
                     it.optString("target"),
                     it.optInt("checked", it.optInt("updated", -1)).takeIf { n -> n >= 0 },
                     it.optInt("added"),
@@ -468,6 +494,7 @@ object PulseService {
                     it.optBoolean("error"),
                     it.optBoolean("duplicate"),
                     it.optBoolean("changed"),
+                    failureCode(it),
                 )
             }
         return FeedIndex(
@@ -492,8 +519,7 @@ object PulseService {
     internal suspend fun refresh(
         ctx: android.content.Context, profile: Pairing, index: FeedIndex, action: FeedAction, ticket: Long,
     ) {
-        if (action.path == "selected" || !index.allows(action) ||
-            (index.account != null && SourceSchedule.account(ctx) != index.account))
+        if (action.path == "selected" || !index.allows(action) || !index.belongsTo(ctx))
             throw PulseServiceError("订阅或权限已变化，请重新读取状态")
         val path = when {
             action.path == "all" -> "/rss/refresh"

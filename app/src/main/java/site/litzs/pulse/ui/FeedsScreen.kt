@@ -62,6 +62,18 @@ internal fun youtubeHandle(raw: String): String? {
 
 internal fun checkedAt(s: String) = runCatching { Instant.parse(s).epochSecond }.getOrNull()
 
+internal fun sourceProblem(code: String) = when (code) {
+    "auth", "401", "403" -> "来源拒绝访问，请检查订阅权限"
+    "404" -> "来源地址已失效，请核对订阅"
+    "limited", "429" -> "来源限制请求频率，请稍后重试"
+    "network" -> "服务器无法连接来源"
+    "timeout" -> "来源响应超时"
+    "tls" -> "来源证书校验失败"
+    "format", "parse" -> "来源未返回可解析的订阅内容"
+    "upstream" -> "来源服务暂时不可用"
+    else -> "服务器未提供具体原因，可检查服务健康和来源访问权限"
+}
+
 internal fun reportText(r: FeedReport): String {
     val action =
         when {
@@ -76,6 +88,7 @@ internal fun reportText(r: FeedReport): String {
     val text =
         when {
             r.duplicate -> "这个频道已经订阅"
+            (r.error || r.failed > 0) && r.failureCode.isNotBlank() -> action + "未完成 · " + sourceProblem(r.failureCode)
             r.error && r.target.startsWith("add/bili") -> "哔哩哔哩源暂不可用，请核对 UID 或稍后再试"
             r.error -> action + "未完成，请检查来源和服务状态"
             r.changed -> action + "成功"
@@ -149,6 +162,7 @@ private fun RssSummary(data: FeedIndex) {
 internal fun rssProblem(code: String): String = when (code) {
     "unconfigured" -> "尚未配置 FreshRSS，请在网关设置阅读器接口。"
     "config" -> "服务器配置不完整，请检查 FreshRSS 地址和账号。"
+    "account" -> "网关没有返回原有账号标识。请核对网关版本，再重新读取。"
     "auth" -> "FreshRSS 登录失败，请核对账号与 API 密码。"
     "api" -> "阅读器接口未找到，请检查安装路径与 API 开关。"
     "limited" -> "FreshRSS 限制了请求频率，请稍后重试。"
@@ -269,6 +283,7 @@ private fun RssHealth(data: FeedIndex, checking: Boolean, reload: () -> Unit) {
 private fun NewVideo(
     profile: Pairing?,
     groups: List<FeedCategory>,
+    writable: Boolean,
     allowBili: Boolean,
     account: String?,
     restore: FeedAction?,
@@ -357,13 +372,14 @@ private fun NewVideo(
                 if (src != null && cat != null)
                     Notice((if (bili) "哔哩哔哩" else "YouTube") + "  →  " + cat.title +
                         "\n" + nickname.trim().ifEmpty { src })
-                Small("保存后，同一账号的阅读器同步时会看到新频道。", lines = 4)
+                if (writable) Small("保存后，同一账号的阅读器同步时会看到新频道。", lines = 4)
+                else Small("当前暂不可提交，请等候服务恢复后再添加。", Copper, lines = 3)
             }
         },
         confirmButton = {
             if (handle != null && src == null) {
                 TextButton(
-                    enabled = !loading && profile != null,
+                    enabled = writable && !loading && profile != null,
                     onClick = {
                         loading = true
                         error = ""
@@ -388,7 +404,7 @@ private fun NewVideo(
                 }
             } else
                 TextButton(
-                    enabled = src != null && cat != null && validFeedName(nickname),
+                    enabled = writable && src != null && cat != null && validFeedName(nickname),
                     onClick = {
                         confirm(
                             FeedAction(
@@ -430,8 +446,7 @@ fun FeedsScreen(
         return
     }
     val owner = ui.index?.account
-    val current = SourceSchedule.account(ctx)
-    val mounted = profile != null && (owner == null || current == null || current == owner)
+    val mounted = profile != null && (ui.index?.session == null || ui.index.belongsTo(ctx))
     key(profile?.url, owner, generation) {
         FeedDesk(profile, if (mounted) ui else PulseUi(), tab, selectTab, onPair, onReload, onRefresh)
     }
@@ -557,7 +572,25 @@ private fun FeedDesk(
             } else if (!busy && index.report != null) item {
                 Notice("上次任务  ·  " + reportText(index.report), index.report.error || index.report.failed > 0)
             }
-            if (tab == 1) item { Column { RssHealth(index, ui.checking || ui.sending, onReload) } }
+            if (tab == 1) {
+                item { Column { RssHealth(index, ui.checking || ui.sending, onReload) } }
+                val failed = feeds.filter { !it.disabled && it.errors > 0 }
+                if (failed.isNotEmpty()) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Strong("抓取异常  ·  " + failed.size, 18, modifier = Modifier.weight(1f))
+                            if (index.supports("single")) TextButton({ retry = true }, enabled = writable) {
+                                Text("选择重试")
+                            }
+                        }
+                    }
+                    items(failed, key = { "failure-" + it.id }) { f ->
+                        Shortcut(Mark.ALERT, f.title, sourceProblem(f.failureCode), Copper, SoftOrange) {
+                            chosen = f.id
+                        }
+                    }
+                }
+            }
             if (tab == 0 && (!index.feedUnavailable || feeds.isNotEmpty())) item { RssSummary(index) }
         }
         if (profile != null) item { site.litzs.pulse.widget.RssPlanRow() }
@@ -652,14 +685,14 @@ private fun FeedDesk(
         }
     }
     if (index == null || profile == null) return
-    if (add && index.supports("youtube")) NewVideo(profile, groups, index.supports("bili"), index.account, draft,
+    if (add && index.supports("youtube")) NewVideo(profile, groups, writable, index.supports("bili"), index.account, draft,
         { add = false }, ::send)
     if (managing) FeedCategories(index, categoryId, writable, { managing = false }, {
         resetFilters()
         categoryId = it
         managing = false
     }, ::send)
-    if (retry) RetrySources(index, matching, writable, { retry = false }, ::send)
+    if (retry) RetrySources(index, if (tab == 1) feeds else matching, writable, { retry = false }, ::send)
     confirm?.let { action ->
         val visible = matching.filter { it.categoryId !in closed }.mapTo(hashSetOf()) { it.id }
         ConfirmFetch(index, action, visible, writable, { confirm = null }, ::send)
@@ -672,9 +705,13 @@ private fun FeedDesk(
             { chosen = null }, { preview = feed.id; chosen = null },
             if (ServiceProfile.routes.ready) ({ planFeed = feed.id; chosen = null }) else null, ::send)
     }
-    if (preview != null && index.supports("preview") && !index.cached && !index.feedUnavailable) {
-        feeds.find { it.id == preview }?.let { feed ->
-            val source = remember(profile, index.account, feed.id) { freshPreview(ctx, profile, index, feed.id) }
+    if (preview != null) {
+        val feed = feeds.find { it.id == preview }
+        if (feed == null || !index.supports("preview") || index.cached || index.feedUnavailable) {
+            LaunchedEffect(preview) { preview = null }
+        } else {
+            val create = LocalRssPreview.current
+            val source = remember(profile, index.account, feed.id, create) { create(ctx, profile, index, feed.id) }
             RssPreviewSheet(checkNotNull(index.account), feed, source) { preview = null }
         }
     }
