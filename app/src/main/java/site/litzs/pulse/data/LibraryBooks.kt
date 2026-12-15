@@ -12,6 +12,15 @@ import site.litzs.pulse.reader.*
 
 /** Cloud editions contain book metadata and notes, never execution grants or cached web pages. */
 internal object LibraryBooks {
+    // 5.1 readers require exactly version 1. They must not republish a reduced
+    // snapshot after a 5.2 client adds groups, per-book settings or playback.
+    const val VERSION=2
+    private fun readable(root:JSONObject) {
+        val value=root.opt("version")
+        if(value !is Int || value !in 1..VERSION)
+            throw LibraryIssue("此存档格式无法识别，请升级 Litz 后重试。未改写存档")
+    }
+
     private const val CAP = 24 * 1024 * 1024
 
     fun record(c: Context, v: Volume) = JSONObject().apply {
@@ -45,7 +54,7 @@ internal object LibraryBooks {
     }
 
     fun validate(root: JSONObject): List<JSONObject> {
-        require(root.getInt("version") == 1)
+        readable(root)
         val entries = root.getJSONArray("books")
         val books = entries.objects()
         require(entries.length() == books.size && books.size <= 4096)
@@ -81,7 +90,8 @@ internal object LibraryBooks {
     }
 
     suspend fun saveIndex(file: File, root: JSONObject, password: CharArray) {
-        val data = root.toString().toByteArray()
+        readable(root)
+        val data = root.put("version",VERSION).toString().toByteArray()
         if (data.size > CAP) throw LibraryIssue("目录、规则和笔记合计超过 24 MB，请缩小范围")
         try {
             file.outputStream().use { stream ->

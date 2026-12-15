@@ -39,6 +39,43 @@ class ReadingLibraryTest {
         }
     }
 
+    @Test fun olderLibraryIsPromotedOnlyOnExplicitWriteAndAFutureOneRemainsIntact():Unit=runBlocking {
+        val legacy=File.createTempFile("v1-", ".zip",c.cacheDir)
+        val dest=File.createTempFile("v2-", ".book",c.cacheDir)
+        val plain=File.createTempFile("index-", ".zip",c.cacheDir)
+        val pass="fixed-fixture-only".toCharArray()
+        try {
+            ZipOutputStream(legacy.outputStream()).use {z->
+                z.putNextEntry(ZipEntry("index"))
+                z.write(JSONObject().put("version",1).put("books",JSONArray())
+                    .put("folders",JSONArray().put("旧书组")).toString().toByteArray())
+                z.closeEntry()
+            }
+            val first=LibraryBooks.readIndex(legacy)
+            assertEquals(1,first.getInt("version"))
+            first.put("groupLayout",JSONObject().put("test",1))
+            first.put("nowPlaying",JSONObject().put("spot",83000))
+            LibraryBooks.saveIndex(dest,first,pass)
+            dest.inputStream().use {ArchiveCipher.open(it,plain,pass)}
+            val saved=LibraryBooks.readIndex(plain)
+            assertEquals(2,saved.getInt("version"))
+            assertEquals("旧书组",saved.getJSONArray("folders").getString(0))
+            assertEquals(1,saved.getJSONObject("groupLayout").getInt("test"))
+            assertEquals(83000,saved.getJSONObject("nowPlaying").getInt("spot"))
+            assertEquals(1,LibraryBooks.readIndex(legacy).getInt("version"))
+            val bytes=dest.readBytes()
+            saved.put("version",3)
+            assertTrue(runCatching {LibraryBooks.validate(saved)}.exceptionOrNull() is LibraryIssue)
+            assertTrue(runCatching {LibraryBooks.saveIndex(dest,saved,pass)}.exceptionOrNull() is LibraryIssue)
+            assertArrayEquals(bytes,dest.readBytes())
+        } finally {
+            pass.fill('\u0000')
+            legacy.delete()
+            dest.delete()
+            plain.delete()
+        }
+    }
+
     @Test
     fun originalEpubAndFormats() = runBlocking {
         val book = sample(c)

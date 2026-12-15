@@ -91,7 +91,7 @@ internal class LibrarySync(
                         if (deck == null) throw LibraryIssue("服务器上还没有存档")
                         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
                         try {
-                            JSONObject().put("version",1).put("key",Base64.encodeToString(key, Base64.NO_WRAP))
+                            JSONObject().put("version",LibraryBooks.VERSION).put("key",Base64.encodeToString(key, Base64.NO_WRAP))
                                 .put("books",JSONArray())
                         } finally { key.fill(0) }
                     }
@@ -132,7 +132,7 @@ internal class LibrarySync(
                     val root=state.editions.firstOrNull()?.let { index(it,pass) }?:run {
                         val key=ByteArray(32).also {SecureRandom().nextBytes(it)}
                         try {
-                            JSONObject().put("version",1).put("books",JSONArray())
+                            JSONObject().put("version",LibraryBooks.VERSION).put("books",JSONArray())
                                 .put("key",Base64.encodeToString(key,Base64.NO_WRAP))
                         } finally {key.fill(0)}
                     }
@@ -304,7 +304,7 @@ internal class LibrarySync(
                         }
                         else -> ByteArray(32).also { SecureRandom().nextBytes(it) }
                     }
-                    val root = JSONObject().put("version",1).put("key",Base64.encodeToString(key,Base64.NO_WRAP))
+                    val root = JSONObject().put("version",LibraryBooks.VERSION).put("key",Base64.encodeToString(key,Base64.NO_WRAP))
                         .put("books",JSONArray())
                     val books = ReaderStore.books(c).filter { it.syncBook && (it.favorite || opt.all) }.sortedBy { it.id }
                     if (books.size > 4096) throw LibraryIssue("超过 4096 本，请缩小同步范围")
