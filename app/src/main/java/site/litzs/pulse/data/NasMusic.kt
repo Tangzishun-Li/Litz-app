@@ -46,6 +46,13 @@ internal class NasProfile(
         if (mode==NasRoute.HOME) require(gate.isEmpty())
     }
 
+    /** A verified password renewal must not invalidate all songs in the owner's
+     * playlists. A different account, service, relay gate or unnamed key is new. */
+    fun renew(previous:NasProfile?):NasProfile {
+        if(previous==null || mode!=previous.mode || url!=previous.url || account!=previous.account ||
+            gate!=previous.gate || useKey && secret!=previous.secret)return this
+        return NasProfile(mode,base,account,secret,gate,allowLan,previous.identity)
+    }
     fun token() = if (useKey) "API 密钥" else "音乐账号"
     internal fun external() = JSONObject().put("address",url.toString()).put("mode",mode.name).put("account",account)
         .put("credential",secret).put("gate",gate).put("lan",allowLan).put("identity",identity).toString()
@@ -99,6 +106,7 @@ internal object NasAccess {
             if(previous.mode==NasRoute.HOME)MusicRoutes.allowEdits(c,previous,false)
         }
         vault(c,p.mode).save(p.external())
+        MusicRoutes.verified.clear()
         state(c).edit().putBoolean("relay",p.mode==NasRoute.RELAY).apply()
         profileRevision.update { it + 1L }
     }
@@ -110,7 +118,58 @@ internal object NasAccess {
         profileRevision.update { it + 1L }
     }
     fun notifyRoutes(){profileRevision.update {it+1}}
-    fun browse(c:Context):NasProfile?=read(c)?.let { MusicRoutes.chosen(c,it,null) }
+    private class Working(val network:android.net.Network?,val changes:Long,val expires:Long,val mode:NasRoute)
+    @Volatile private var working:Working?=null
+    private fun network(c:Context)=c.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork
+    private fun workingRoute(c:Context):NasRoute? {
+        val item=working ?: return null
+        return item.mode.takeIf {item.network==network(c) && item.changes==changes.value &&
+            android.os.SystemClock.elapsedRealtime()<item.expires}
+    }
+    fun browse(c:Context):NasProfile?=read(c)?.let { MusicRoutes.chosen(c,it,workingRoute(c)) }
+
+    /** A user may spend longer than the transient route hint reviewing an import.
+     * Keep the selected connection valid only within the same confirmed account pair. */
+    fun accepts(c:Context,p:NasProfile):Boolean {
+        if(MusicRoutes.preference(c)==RoutePreference.AUTO && MusicRoutes.paired(c))
+            return read(c,p.mode)?.identity==p.identity
+        return browse(c)?.identity==p.identity
+    }
+
+    /** Wi-Fi is not necessarily the home network. Replay one read on a confirmed partner
+     * for connectivity errors only. Never replay a write, auth error or TLS failure. */
+    suspend fun page(c:Context,client:NasMusic,section:NasList,page:Int,text:String="",group:NasGroup?=null)
+        :Pair<NasMusic,NasPage> = withContext(Dispatchers.IO) {
+        check(Part.MUSIC.enabled(c))
+        MusicRoutes.ensureNetwork(c)
+        val before=changes.value
+        if(!accepts(c,client.profile))
+            throw NasError("当前音乐账号已更换，请重新打开曲库")
+        val radio=network(c)
+        val api=try {
+            val result=client.browse(section,page,text,group)
+            ensureActive()
+            check(before==changes.value && Part.MUSIC.enabled(c))
+            return@withContext client to result
+        } catch(e:IOException) {
+            ensureActive()
+            val failed=e is java.net.SocketTimeoutException || e is java.net.ConnectException ||
+                e is java.net.UnknownHostException || e is java.net.NoRouteToHostException ||
+                (e is NasError && e.code in setOf(502,503,504))
+            if(!failed || !Part.MUSIC.enabled(c) || before!=changes.value ||
+                MusicRoutes.preference(c)!=RoutePreference.AUTO || !MusicRoutes.paired(c) ||
+                read(c,client.profile.mode)?.identity!=client.profile.identity)throw e
+            MusicRoutes.ensureNetwork(c)
+            val partner=read(c,client.profile.mode.other) ?: throw e
+            NasMusic(partner)
+        }
+        val result=api.browse(section,page,text,group)
+        ensureActive()
+        check(Part.MUSIC.enabled(c) && before==changes.value && MusicRoutes.paired(c) &&
+            MusicRoutes.preference(c)==RoutePreference.AUTO && read(c,api.profile.mode)?.identity==api.profile.identity)
+        if(network(c)==radio)working=Working(radio,before,android.os.SystemClock.elapsedRealtime()+120000,api.profile.mode)
+        api to result
+    }
     fun library(c:Context):List<NasProfile> {
         val selected=read(c) ?: return emptyList()
         if(!MusicRoutes.paired(c))return listOf(selected)
@@ -121,7 +180,7 @@ internal object NasAccess {
         val p = NasRoute.entries.firstNotNullOfOrNull { mode ->
             read(c,mode)?.takeIf { profile -> t.document.startsWith("litz-nas:"+profile.identity+":") }
         } ?: throw NasError("请重新选择飞牛连接")
-        val destination=MusicRoutes.chosen(c,p,prefer)
+        val destination=MusicRoutes.chosen(c,p,prefer ?: workingRoute(c))
         return NasMusic(destination,original=p.identity)
     }
 }
@@ -239,9 +298,10 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         val result=linkedMapOf<String,Track>()
         val pageSize=200
         var offset=0
+        val revision=NasAccess.changes.value
         while(true) {
             ensureActive()
-            check(Part.MUSIC.enabled(c) && NasAccess.browse(c)?.identity==profile.identity)
+            check(Part.MUSIC.enabled(c) && revision==NasAccess.changes.value && NasAccess.accepts(c,profile))
             MusicRoutes.ensureNetwork(c)
             val response=query("search3","query" to "\"\"","songCount" to pageSize.toString(),
                 "songOffset" to offset.toString(),"albumCount" to "0","artistCount" to "0")
@@ -264,6 +324,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
             if(batch.size<pageSize)break
             delay(180L)
         }
+        check(Part.MUSIC.enabled(c) && revision==NasAccess.changes.value && NasAccess.accepts(c,profile))
         result.values.toList()
     }
     suspend fun browse(kind: NasList, page: Int, text: String = "", group: NasGroup? = null): NasPage =

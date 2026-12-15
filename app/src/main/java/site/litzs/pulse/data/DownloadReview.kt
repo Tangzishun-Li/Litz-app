@@ -50,10 +50,10 @@ internal object DownloadReview {
         if(auto) check(InboxMonitor.enabled(c))
         api.confirmAudio(value)
         ensureActive()
-        check(NasAccess.browse(c)?.identity==api.profile.identity && Part.MUSIC.enabled(c) &&
+        check(NasAccess.accepts(c,api.profile) && Part.MUSIC.enabled(c) &&
             prefix(api.profile)==binding && (!auto || InboxMonitor.enabled(c)))
         ListeningLibrary.register(c,listOf(value))
-        check(NasAccess.browse(c)?.identity==api.profile.identity && prefix(api.profile)==binding &&
+        check(NasAccess.accepts(c,api.profile) && prefix(api.profile)==binding &&
             Part.MUSIC.enabled(c) && (!auto || InboxMonitor.enabled(c)))
         val edit=store(c).edit()
         NasAccess.library(c).forEach {
@@ -77,11 +77,12 @@ internal object DownloadReview {
             if(song.name.isBlank() || song.artist.isBlank() || song.duration<=0)return@withLock ReceiptState.CHOOSE
             try {
                 MusicRoutes.ensureNetwork(c)
-                val choices=candidates(song,api.browse(NasList.SEARCH,0,song.name.take(100)))
+                val (served,page)=NasAccess.page(c,api,NasList.SEARCH,0,song.name.take(100))
+                val choices=candidates(song,page)
                 ensureActive()
                 if (choices.match==null) return@withLock if(choices.related.isEmpty())ReceiptState.INDEX else ReceiptState.CHOOSE
                 if(binding!=prefix(profile))return@withLock ReceiptState.PAUSED
-                confirm(c,api,song,choices.match,true)
+                confirm(c,served,song,choices.match,true)
                 ReceiptState.READY
             } catch(e:CancellationException){throw e}
               catch(_:StreamRestricted){ReceiptState.WIFI}

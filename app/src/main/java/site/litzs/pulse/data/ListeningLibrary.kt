@@ -141,7 +141,7 @@ internal object ListeningLibrary {
     /** A user-approved metadata import, not an offline copy. No deletion on a partial or
      * stale remote catalog. Keep edits and skip any ID that now identifies a different take. */
     suspend fun collectNas(c:Context,profile:NasProfile,tracks:List<Track>)=change(c){db->
-        check(Part.MUSIC.enabled(c) && NasAccess.browse(c)?.identity==profile.identity)
+        check(Part.MUSIC.enabled(c) && NasAccess.accepts(c,profile))
         val generation=NasAccess.changes.value
         val paired=NasAccess.library(c).firstOrNull {it.identity!=profile.identity}
         val existing=db.rawQuery("SELECT meta FROM songs WHERE phone=0",null).rows {parse(it.getString(0))}
@@ -164,7 +164,7 @@ internal object ListeningLibrary {
                 else->{store(db,song,true);fresh++}
             }
         }
-        check(Part.MUSIC.enabled(c) && generation==NasAccess.changes.value && NasAccess.browse(c)?.identity==profile.identity)
+        check(Part.MUSIC.enabled(c) && generation==NasAccess.changes.value && NasAccess.accepts(c,profile))
         IndexSummary(fresh,known,conflict)
     }
 

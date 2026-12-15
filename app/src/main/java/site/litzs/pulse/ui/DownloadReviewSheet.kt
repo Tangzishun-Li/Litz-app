@@ -78,10 +78,11 @@ internal fun DownloadReviewSheet(song:Track,known:Track?,close:()->Unit,update:(
             choices=null
             val client=withContext(Dispatchers.IO){NasAccess.browse(c)?.let { NasMusic(it) }}
                 ?:throw NasError("文件已写入。还需连接飞牛播放服务，才能检查曲库索引。")
-            api=client
-            val result=DownloadReview.candidates(song,client.browse(NasList.SEARCH,0,keyword))
+            val (served,page)=NasAccess.page(c,client,NasList.SEARCH,0,keyword)
+            api=served
+            val result=DownloadReview.candidates(song,page)
             choices=result
-            if(result.match!=null && matched==null)check(client,result.match)
+            if(result.match!=null && matched==null)check(served,result.match)
         }
     }
     LaunchedEffect(Unit){if(known==null)search()}

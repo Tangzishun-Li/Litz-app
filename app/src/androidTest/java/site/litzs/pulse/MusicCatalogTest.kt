@@ -124,6 +124,62 @@ class MusicCatalogTest {
         assertTrue(ReleaseLookup.candidates(response).single().matches(t))
     }
 
+    @Test fun awayFromHomeWifiFallsBackForReadsButNotCredentialsOrTls():Unit=runBlocking {
+        val home=NasProfile(NasRoute.HOME,"https://home.invalid","listener","unit-fixture","",false)
+        val relay=NasProfile(NasRoute.RELAY,"https://relay.invalid","","unit-fixture","g".repeat(40),false)
+        val alternate=java.util.concurrent.atomic.AtomicInteger()
+        var status=503
+        val network=okhttp3.OkHttpClient.Builder().addInterceptor {chain->
+            val req=chain.request()
+            val direct=req.url.host==home.url.host
+            val response=okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1).message("test")
+            if(direct) {
+                assertNull(req.header("X-Litz-Gate"))
+                if(status==0)throw javax.net.ssl.SSLHandshakeException("test")
+                response.code(status).body("".toResponseBody()).build()
+            } else {
+                assertEquals(relay.url.host,req.url.host)
+                assertEquals("g".repeat(40),req.header("X-Litz-Gate"))
+                alternate.incrementAndGet()
+                response.code(200).body("""{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"demo","name":"远航"}]}}}""".toResponseBody()).build()
+            }
+        }.build()
+        try {
+            PlaybackTransport.fixture=network
+            PlaybackTransport.radio=true
+            NasAccess.select(c,home)
+            NasAccess.select(c,relay)
+            MusicRoutes.pair(c,true)
+            MusicRoutes.change(c,RoutePreference.HOME)
+            val api=NasMusic(home)
+            assertTrue(runCatching {NasAccess.page(c,api,NasList.RECENT,0)}.isFailure)
+            MusicRoutes.change(c,RoutePreference.AUTO)
+            assertEquals(home.identity,NasAccess.browse(c)?.identity)
+            for(code in listOf(401,403,404,0)) {
+                status=code
+                assertTrue(runCatching {NasAccess.page(c,api,NasList.RECENT,0)}.isFailure)
+            }
+            assertEquals(0,alternate.get())
+            status=503
+            val (served,data)=NasAccess.page(c,api,NasList.RECENT,0)
+            assertEquals("远航",data.groups.single().title)
+            assertEquals(relay.identity,served.profile.identity)
+            assertEquals(relay.identity,NasAccess.browse(c)?.identity)
+            assertEquals(1,alternate.get())
+            assertTrue(NasAccess.accepts(c,home))
+            assertTrue(NasAccess.accepts(c,relay))
+            assertFalse(NasAccess.accepts(c,NasProfile(NasRoute.HOME,"https://home.invalid","guest","test","",false)))
+            MusicRoutes.change(c,RoutePreference.HOME)
+            assertFalse(NasAccess.accepts(c,relay))
+            assertEquals(home.identity,NasAccess.browse(c)?.identity)
+        } finally {
+            PlaybackTransport.radio=null
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+            NasAccess.forget(c,NasRoute.RELAY)
+        }
+    }
+
     @Test fun pagedNasCollectionProtectsLockedLabelsAndRetainsOldRowsAfterInterruptedScan():Unit=runBlocking {
         val account=NasProfile(NasRoute.HOME,"https://catalog.invalid","listener","unit-fixture","",false)
         var fail=false
@@ -186,6 +242,11 @@ class MusicCatalogTest {
         }
         fun lookup(p:NasProfile)=VaultNas("test salt",listOf(p),false).token(linked(p))
         assertNotEquals(old.identity,current.identity)
+        assertEquals(old.identity,current.renew(old).identity)
+        assertEquals(other.identity,other.renew(old).identity)
+        assertEquals(another.identity,another.renew(old).identity)
+        val nextKey=NasProfile(NasRoute.RELAY,"https://relay.invalid","","other-fixture","f".repeat(40),false)
+        assertEquals(nextKey.identity,nextKey.renew(relay).identity)
         val ref=requireNotNull(lookup(old))
         assertEquals(ref,lookup(current))
         assertNotEquals(ref,lookup(other))

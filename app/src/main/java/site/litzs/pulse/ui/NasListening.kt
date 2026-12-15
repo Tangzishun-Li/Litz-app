@@ -66,8 +66,12 @@ private fun NasSettings(current: NasProfile?, connected: (NasProfile) -> Unit, r
                 val p=known ?: NasProfile(mode,endpoint.trim(),if(useKey) "" else account.trim(),
                     credential,if(mode==NasRoute.RELAY) gate.trim() else "",lan)
                 NasMusic(p).verify()
-                withContext(Dispatchers.IO) { NasAccess.select(c,p) }
-                connected(p)
+                val profile=withContext(Dispatchers.IO) {
+                    val verified=p.renew(NasAccess.read(c,p.mode))
+                    NasAccess.select(c,verified)
+                    NasAccess.browse(c) ?: verified
+                }
+                connected(profile)
             } catch (e: CancellationException) { throw e }
               catch (e: Exception) { msg=playbackIssue(e) }
               finally { busy=false }
@@ -166,6 +170,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
     val group=detail
     val address=NasRoutePage(section,group,artist,page,groupPage,search)
     var content by remember(p?.identity,address,version) { mutableStateOf<NasPage?>(null) }
+    var redirected by remember(address,version) { mutableStateOf<Pair<String,NasPage>?>(null) }
     fun select(value:NasProfile?) {
         val old=trail.read(value?.identity.orEmpty())
         section=old.section
@@ -189,9 +194,15 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
             trail.keep(p.identity,address,entries,scroll.firstVisibleItemIndex,scroll.firstVisibleItemScrollOffset)
         }
     }
+    val scope=rememberCoroutineScope()
     fun up() {
         when {
-            editing && p!=null -> editing=false
+            editing && p!=null -> scope.launch {
+                val profile=withContext(Dispatchers.IO) {runCatching {NasAccess.browse(c)}.getOrNull()}
+                if(profile?.identity!=p.identity)select(profile)
+                editing=profile==null
+                version++
+            }
             group!=null && p!=null -> { detail=artist;artist=null;page=if(detail==null)groupPage else 0 }
             else -> close()
         }
@@ -208,10 +219,18 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         if (section==NasList.SEARCH && search.isEmpty()) return@LaunchedEffect
         busy=true
         try {
-            MusicRoutes.ensureNetwork(c)
-            val result=NasMusic(p).browse(section,page,search,group)
-            if (!isActive) return@LaunchedEffect
-            content=result
+            val cached=redirected?.takeIf {it.first==p.identity}
+            redirected=null
+            if(cached!=null)content=cached.second
+            else {
+                val (served,result)=NasAccess.page(c,NasMusic(p),section,page,search,group)
+                if(!isActive)return@LaunchedEffect
+                if(served.profile.identity!=p.identity) {
+                    trail.read(served.profile.identity)
+                    redirected=served.profile.identity to result
+                    active=served.profile
+                } else content=result
+            }
         } catch(e:CancellationException) { throw e }
           catch(e:Exception) { error=playbackIssue(e) }
           finally { busy=false }
