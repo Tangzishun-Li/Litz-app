@@ -20,7 +20,7 @@ internal object LibraryBooks {
         put("author",v.author)
         put("kind",v.kind)
         put("page",v.page)
-        put("section",v.pages.getOrNull(v.page)?.src.orEmpty())
+        put("section",SectionKey.stable(v,v.page))
         put("offset",v.offset)
         put("location",v.location)
         put("percent",v.percent)

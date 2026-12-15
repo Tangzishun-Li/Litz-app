@@ -88,7 +88,7 @@ internal fun BookProgressDesk(v:Volume,close:()->Unit) {
             }
             Strong(p.caption(),20)
             val chapter=v.pages.getOrNull(p.page)
-            if(chapter!=null && p.section==chapter.src)Small(chapter.title,lines=2)
+            if(chapter!=null && p.section==SectionKey.stable(v,p.page))Small(chapter.title,lines=2)
         }
     }
     LibrarySheet("本书进度",close,v.title) {

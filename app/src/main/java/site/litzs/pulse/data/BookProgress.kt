@@ -4,6 +4,26 @@ import android.content.Context
 import org.json.JSONObject
 import site.litzs.pulse.reader.*
 
+/** Extracted TXT segments have a random filename per import. The source digest,
+ * division options and chapter identity survive a round trip to another device. */
+internal object SectionKey {
+    private val old=Regex("part-[a-f0-9]{12}([a-f0-9]{1,4})")
+    fun stable(v:Volume,page:Int):String {
+        val leaf=v.pages.getOrNull(page)?:return ""
+        if(v.kind!="TXT")return leaf.src
+        return "txt-"+digest(v.id+"|"+v.pages.size+"|"+page+"|"+leaf.title)
+    }
+    fun matches(c:Context,v:Volume,row:JSONObject):Boolean {
+        val page=row.optInt("page",-1)
+        val leaf=v.pages.getOrNull(page)?:return false
+        val value=row.optString("section")
+        if(v.kind!="TXT")return value==leaf.src
+        if(TextIndex.setting(c,v)!=Division.parse(row.optJSONObject("division")))return false
+        return value==stable(v,page) || value==leaf.src ||
+            old.matchEntire(value)?.groupValues?.get(1)?.toIntOrNull(16)==page
+    }
+}
+
 /** Compare only position fields. Neither direction is a replacement of the rest of the archive. */
 internal data class ReadingLocation(
     val page:Int,val section:String,val offset:Int,val cfi:String,val percent:Int,val finished:Boolean,val at:Long
@@ -22,7 +42,7 @@ internal data class ReadingLocation(
             .putBoolean(id+"finished",finished).remove(id+"tiny").apply()
     }
     companion object {
-        fun of(v:Volume)=ReadingLocation(v.page,v.pages[v.page].src,v.offset,v.location,v.percent,v.finished,v.at)
+        fun of(v:Volume)=ReadingLocation(v.page,SectionKey.stable(v,v.page),v.offset,v.location,v.percent,v.finished,v.at)
         fun of(o:JSONObject)=ReadingLocation(o.optInt("page",-1),o.optString("section"),
             o.optInt("offset").coerceIn(0,50000000),o.optString("location").take(8192),
             o.optInt("percent",-1).coerceIn(-1,100),o.optBoolean("finished"),o.optLong("at").coerceIn(0,8_000_000_000))
@@ -44,13 +64,13 @@ internal data class ProgressReview(
             // Do not transfer an index from a different edition. URLs stay inside
             // the decrypted index. A source switch or a TXT split can shift pages.
             val aligned=row.optString("kind")==v.kind &&
-                v.pages.getOrNull(remote.page)?.src==remote.section &&
-                (v.kind!="TXT" || TextIndex.setting(c,v)==Division.parse(row.optJSONObject("division"))) &&
+                SectionKey.matches(c,v,row) &&
                 (!v.online || Serials.indexed(row.getJSONObject("serial"),v.comic).let { leaves->
                     leaves.getOrNull(local.page)?.src==local.section &&
                         leaves.getOrNull(remote.page)?.src==remote.section
                 })
-            return ProgressReview(v.id,head,local,remote,aligned)
+            val mapped=if(aligned && v.kind=="TXT")remote.copy(section=SectionKey.stable(v,remote.page)) else remote
+            return ProgressReview(v.id,head,local,mapped,aligned)
         }
     }
 }
