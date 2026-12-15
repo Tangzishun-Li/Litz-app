@@ -84,7 +84,8 @@ internal suspend fun sample(c: Context): Volume =
 @Composable
 internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volume) -> Unit,
                            newSource: Boolean = false, initial:SearchScope?=null, term:String="",
-                           directBook:SearchEdition?=null,fromList:BookCard?=null,initialDiagnostic:ReadingSource?=null) {
+                           directBook:SearchEdition?=null,fromList:BookCard?=null,initialDiagnostic:ReadingSource?=null,
+                           retained:AcrossLibraries?=null) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf(when { initialDiagnostic!=null -> PageKind.TEST
@@ -120,7 +121,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
 
     var editorKey by remember { mutableIntStateOf(0) }
     var originManage by remember { mutableStateOf(startManage) }
-    val across = remember { AcrossLibraries(initial,term) }
+    val across = remember(retained) { retained?:AcrossLibraries(initial,term) }
     var fromSearch by remember { mutableStateOf(false) }
     var searchFromManager by remember { mutableStateOf(false) }
     val resultScroll=rememberLazyListState()
@@ -186,7 +187,10 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 fromDiagnostic=false
                 multiBook = false
             }
-            PageKind.HUB -> if (!across.back()) {
+            PageKind.HUB -> if (retained!=null && !across.localOnly && !across.picking && !across.explain &&
+                !searchFromManager && across.sent.isNotEmpty()){
+                close()
+            }else if (!across.back()) {
                 if (searchFromManager) {
                     page=PageKind.SOURCES
                     searchFromManager=false
@@ -230,15 +234,8 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
         go("保存书源") {
             val previous=editing?.takeIf {page==PageKind.EDIT}
             index = withContext(Dispatchers.IO) {
-                val next=synchronized(Sources) {
-                    val current=Sources.list(c)
-                    if(previous==null)Sources.change(c,incoming)
-                    else {
-                        val old=current.firstOrNull {it.id==previous.id}
-                        require(old===previous || old?.raw?.toString()==previous.raw.toString()){"书源已变更，返回管理页重试"}
-                        Sources.change(c,current.map { if(it.id==previous.id)incoming.single() else it })
-                    }
-                }
+                val next=if(previous==null)Sources.change(c,incoming)
+                    else Sources.replace(c,previous,incoming.single())
                 SourceIndex(next,c)
             }
             page = if (fromSearch) PageKind.HUB else PageKind.SOURCES
@@ -293,6 +290,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     val caption =
         when (page) {
             PageKind.HUB -> when {
+                across.localOnly -> "搜索书架"
                 across.picking -> "搜索范围"
                 across.explain -> "参与明细"
                 across.sent.isNotEmpty() -> "搜索结果"

@@ -34,6 +34,28 @@ internal class AcrossLibraries(initial: SearchScope? = null, initialTerm:String=
     var range by mutableStateOf(initial)
     var terms by mutableStateOf(initialTerm)
     var sent by mutableStateOf("")
+    var localOnly by mutableStateOf(false)
+    var localTerm by mutableStateOf(initialTerm)
+    val localScroll=LazyListState()
+    var previousLocal by mutableStateOf(emptyList<Volume>())
+    var localRevision by mutableIntStateOf(-1)
+    var lastRows by mutableStateOf(emptyList<SearchPage>())
+    var lastResults by mutableStateOf(emptyList<WorkHit>())
+    fun shelf() {
+        stop()
+        if(localTerm!=terms){localTerm=terms;localScroll.requestScrollToItem(0)}
+        localOnly=true
+    }
+    fun sources(copy:Boolean) {
+        if(copy && terms!=localTerm){home();terms=localTerm}
+        localOnly=false
+    }
+    /** Edits and permission revocation must invalidate cached network actions. */
+    fun invalid(index:SourceIndex)=targets.any {site->
+        val now=index.byId[site.id]
+        now==null || index.participation[site.id]!=Participation.READY ||
+            (now!==site && now.ruleVersion!=site.ruleVersion)
+    }
     var picking by mutableStateOf(false)
     var explain by mutableStateOf(false)
     var exact by mutableStateOf(false)
@@ -64,6 +86,9 @@ internal class AcrossLibraries(initial: SearchScope? = null, initialTerm:String=
     fun home() {
         stop()
         sent=""
+        localOnly=false
+        lastRows=emptyList()
+        lastResults=emptyList()
         expanded=""
         selectedSite=""
         pages.clear()
@@ -72,6 +97,7 @@ internal class AcrossLibraries(initial: SearchScope? = null, initialTerm:String=
     }
 
     fun back():Boolean = when {
+        localOnly -> { localOnly=false; true }
         picking -> { picking=false; true }
         explain -> { explain=false; true }
         sent.isNotEmpty() -> { home(); true }
@@ -193,7 +219,41 @@ internal fun ColumnScope.SearchLibraries(
         ScopePicker(state,index,current,selected,memory,onEdit,onAccess,discover)
         return
     }
+    if(state.localOnly) {
+        val q=state.localTerm
+        val matches by produceState(if(state.localRevision==rev)state.previousLocal else emptyList(),shelf,q) {
+            if(shelf.size>250)delay(75)
+            val filtered=withContext(Dispatchers.Default){ShelfLogic.search(shelf.filterNot {it.quiet},q.trim())}
+            value=filtered
+            state.previousLocal=filtered
+            state.localRevision=rev
+        }
+        OutlinedTextField(q,{state.localTerm=it.take(120);state.localScroll.requestScrollToItem(0)},
+            Modifier.fillMaxWidth(),singleLine=true,label={Text("只查书架")},shape=RoundedCornerShape(18.dp),
+            trailingIcon={if(q.isNotEmpty())IconButton({state.localTerm=""}){Glyph(Mark.CLOSE,Tide,18.dp,"清空书架搜索")}})
+        Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FilterChip(true,{},label={Text("书架  "+matches.size)})
+            FilterChip(false,{state.sources(false)},label={Text("已选书源")})
+            if(q!=state.terms)TextButton({state.sources(true)}){Text("带回关键词")}
+        }
+        Small("本机筛选。返回已选书源时保留原来的搜索结果。",lines=2)
+        LazyColumn(Modifier.weight(1f),state=state.localScroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            if(matches.isEmpty())item { Notice("书架中暂时没有匹配项") }
+            items(matches,key={it.id}){v->
+                Shortcut(Mark.BOOKMARK,v.title,listOf(v.author,v.kind,"已读 "+v.progress+"%").filter {it.isNotEmpty()}.joinToString("  ·  "),Tide,SoftSea){onLocal(v)}
+            }
+        }
+        return
+    }
     if (state.sent.isNotEmpty()) {
+        val obsolete=remember(index,state.sent,state.works){state.invalid(index)}
+        if(obsolete){
+            LaunchedEffect(index){state.stop()}
+            Notice("本次搜索的部分来源或权限已经改变，关键词和范围已保留。请核对后重新搜索。",true)
+            TextButton({state.home()}){Text("核对搜索范围")}
+            return
+        }
         SearchResults(state,caption,shelf,onList,onBook,onAccess,onLogin,onEdit,onLocal)
         return
     }
@@ -214,12 +274,13 @@ internal fun ColumnScope.SearchLibraries(
             Small(caption,Tide,Modifier.weight(1f),lines=2)
             Glyph(Mark.DOWN,Tide,15.dp,"更换搜索范围")
         }
+        TextButton({state.shelf()}) { Text("只查书架") }
         TextButton({state.explain=true}) { Text("明细") }
         FilterChip(state.exact,{state.exact=!state.exact},label={Text("精确")})
     }
     val term=state.terms.trim()
     val local=remember(shelf,term) { if (term.isBlank()) emptyList() else
-        shelf.filter { it.title.contains(term,true) || it.author.contains(term,true) } }
+        shelf.filter { !it.quiet && (it.title.contains(term,true) || it.author.contains(term,true)) } }
     var recent by remember { mutableStateOf(memory.recent) }
     var record by remember { mutableStateOf(memory.rememberTerms) }
     var pinned by remember { mutableStateOf(memory.categories) }
@@ -396,13 +457,16 @@ private fun ColumnScope.SearchResults(
     val exact=state.exact
     val index=state.works
     // Batch emissions to avoid doing a full sort or Compose snapshot for every short response.
-    var rows by remember(index) { mutableStateOf(emptyList<SearchPage>()) }
-    var results by remember(index) { mutableStateOf(emptyList<WorkHit>()) }
+    val rows=state.lastRows
+    val results=state.lastResults
     LaunchedEffect(index,selected,exact) {
         snapshotFlow { state.revision }.collect {
             val pages=state.pages.toMap().values.toList()
-            results=withContext(Dispatchers.Default) { index.results(term,exact,selected) }
-            rows=pages
+            val works=withContext(Dispatchers.Default) { index.results(term,exact,selected) }
+            if(state.works===index){
+                state.lastResults=works
+                state.lastRows=pages
+            }
             if(state.running!=null) delay(145)
         }
     }
@@ -418,6 +482,7 @@ private fun ColumnScope.SearchResults(
             Small(caption,Tide)
         }
         if(active) TextButton({state.stop()}) {Text("停止")}
+        TextButton({state.shelf()}){Text("只查书架")}
         TextButton({state.home()}) {Text("修改搜索")}
     }
     if(active) LinearProgressIndicator(progress={state.completed.toFloat()/state.planned.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth())

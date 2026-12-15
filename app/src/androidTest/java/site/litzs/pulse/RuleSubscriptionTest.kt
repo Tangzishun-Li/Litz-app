@@ -10,7 +10,8 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
+import site.litzs.pulse.ui.AcrossLibraries
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.*
@@ -56,6 +57,12 @@ internal class ShelfFixture: Closeable {
                     "/extras" -> JSONArray().put(fixtureBook(origin+"/","旧条目",0))
                         .put(fixtureBook(origin+"/script/","待适配的书源",stamp)
                             .put("searchUrl","@js:ignored")).toString()
+                    "/versions/1" -> (1..351).joinToString("") {n->
+                        "<div class='book'><a href='/v$n'>书籍 $n</a><i>青河</i><b>$n 万字</b></div>"
+                    }
+                    "/versions/2" -> "<div class='book'><a href='/v351'>书籍 351</a><i>青河</i></div>"+
+                        "<div class='book'><a href='/v352'>书籍 352</a><i>青河</i></div>"
+                    "/v352" -> "<h1>书籍 352</h1><b>三万字</b><p>雨夜的微光</p>"
                     "/find" -> "<div class='book'><a href='/title'>远山来信</a><i>阿青</i></div>"
                     "/title" -> "<div id='toc'><a href='/one'>第一章 初夏</a><a href='/two'>第二章 山风</a>"+
                         (if(extraChapter)"<a href='/three'>第三章 海面</a>" else "")+"</div>"
@@ -371,6 +378,56 @@ class RuleSubscriptionTest {
         assertEquals(setOf(id),SearchScope.from(b).select(after))
         store.delete(b)
         assertTrue(Sources.list(c).any { it.id==id })
+    }
+
+    @Test fun sourcesAndLocalToggleWithoutRequeryAndDoNotAcceptLatePages():Unit=runBlocking {
+        val one=ReadingSource(fixtureBook("https://demo.invalid/","山色"))
+        val two=ReadingSource(fixtureBook("https://demo2.invalid/","海天"))
+        val incoming=AcrossLibraries()
+        incoming.sent="旧关键词"
+        incoming.terms=incoming.sent
+        val entered=CompletableDeferred<Unit>()
+        val late=CompletableDeferred<Unit>()
+        incoming.fetch(c,this,listOf(SearchPage(one))) {_,_,_,_->
+            entered.complete(Unit)
+            withContext(NonCancellable){late.await()}
+            Listing(listOf(ShelfHit("不应出现",url="/old")))
+        }
+        val previous=requireNotNull(incoming.running)
+        entered.await()
+        incoming.home()
+        incoming.sent="新词";incoming.terms="新词"
+        val requests=java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val load:suspend (ReadingSource,String,String,Int)->Listing={s,q,_,n->
+            requests.add(s.name+"-"+n)
+            if(s.id==two.id && requests.count {it=="海天-1"}==1)error("模拟单站错误")
+            Listing(listOf(ShelfHit(q+"第"+n+"部",author="青河",url="/n"+n)),next=if(n==1)"page" else "")
+        }
+        incoming.fetch(c,this,listOf(SearchPage(one),SearchPage(two)),load)
+        incoming.running?.join()
+        late.complete(Unit);previous.join()
+        assertEquals(1,incoming.works.results("新词",false).size)
+        assertEquals("新词第1部",incoming.works.results("新词",false).first().editions.first().hit.title)
+        val failed=incoming.pages.values.filter {it.problem.isNotBlank()}
+        assertEquals(listOf(two.id),failed.map {it.site.id})
+        incoming.fetch(c,this,failed,load);incoming.running?.join()
+        assertEquals(2,incoming.works.results("新词",false).single().editions.size)
+        incoming.fetch(c,this,incoming.pages.values.filter {it.hasNext},load);incoming.running?.join()
+        assertEquals(1,requests.count {it=="山色-1"})
+        assertEquals(2,requests.count {it=="海天-1"})
+        assertEquals(5,requests.size)
+        assertTrue(incoming.pages.values.all {it.number==2 && !it.hasNext})
+        val old=incoming.scroll
+        incoming.shelf();incoming.localTerm="仅查本机"
+        incoming.sources(false)
+        assertEquals("新词",incoming.sent)
+        assertSame(old,incoming.scroll)
+        assertEquals(2,incoming.works.results("新词",false).size)
+        incoming.shelf();incoming.localTerm="带回书源"
+        incoming.sources(true)
+        assertEquals("",incoming.sent)
+        assertEquals("带回书源",incoming.terms)
+        assertEquals(5,requests.size)
     }
 
     @Test fun multiPageRankingDedupAndHistory() {
@@ -746,6 +803,50 @@ class RuleSubscriptionTest {
             assertEquals("保留笔记",Notebook.all(c,v).single().note)
             assertEquals(1,ReaderStore.load(c,v.id).page)
         }finally{ReaderStore.remove(c,v)}
+    }
+
+    @Test fun editionCandidatePagingOffersAll351AndRechecksSourceBeforeFetching():Unit=runBlocking {
+        ShelfFixture().use { local->
+            val site=ReadingSource(fixtureBook(local.origin+"/","旧书巷").apply {
+                put("searchUrl","/versions/{{page}}?q={{key}}")
+                getJSONObject("ruleSearch").put("wordCount","b@text")
+                put("ruleBookInfo",JSONObject().put("wordCount","b@text").put("intro","p@text"))
+            })
+            val other=ReadingSource(fixtureBook(local.origin+"/other/","静园"))
+            Sources.change(c,listOf(other,site))
+            val book=Volume(digest("v352"),"书籍 352","青河","连载",1L,listOf(Leaf("上卷","one")))
+            val old=OriginalWork(book,book.title,book.author,other.id,local.origin+"/old",
+                listOf("上卷"),0,0,"","",false)
+            val all=mutableListOf<SearchEdition>()
+            val pages=mutableMapOf<String,SearchPage>()
+            repeat(2) {
+                Editions.candidates(c,old,listOf(site),previous=pages.toMap()){items,page->
+                    assertTrue(page.problem.isBlank())
+                    all.addAll(items)
+                    pages[site.id]=page
+                }
+                if(it==0)assertEquals(351,all.size)
+            }
+            assertEquals(352,all.size)
+            assertEquals("351 万字",all[350].hit.words)
+            assertEquals(1,all.count {old.matches(it)})
+            assertEquals(listOf("/versions/1","/versions/2"),local.requests.toList())
+            val profile=WebRules.details(c,site,all.last().hit.url)
+            assertEquals("三万字",profile.hit.words)
+            assertEquals("雨夜的微光",profile.hit.info)
+            val previous=Editions.spacing(c)
+            try {
+                Editions.setSpacing(c,350)
+                assertEquals(350,Editions.spacing(c))
+                assertTrue(runCatching {Editions.setSpacing(c,30001)}.isFailure)
+            }finally{Editions.setSpacing(c,previous)}
+            val revised=site.modified {put("searchUrl","/find?q={{key}}")}
+            val changed=Sources.replace(c,site,revised)
+            assertEquals(other.id,changed.first().id)
+            assertTrue(runCatching {Sources.replace(c,site,site)}.isFailure)
+            assertTrue(runCatching {Editions.preview(c,old,all.last())}.isFailure)
+            assertEquals(3,local.requests.size)
+        }
     }
 
     @Test fun editionAlignmentInterruptionUndoAndChapterOverlay():Unit=runBlocking {

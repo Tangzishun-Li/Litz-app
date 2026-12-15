@@ -153,6 +153,14 @@ internal object Sources {
             .map { ReadingSource(it) }.also { remember(f,it) }
     }
 
+    @Synchronized fun replace(c:Context,original:ReadingSource,edited:ReadingSource):List<ReadingSource> {
+        require(original.id==edited.id && original.mode==edited.mode)
+        val all=list(c)
+        val current=all.firstOrNull {it.id==original.id}
+        require(current===original || current?.raw?.toString()==original.raw.toString()){"书源已变更，请重新打开后编辑"}
+        return change(c,all.map { if(it.id==original.id)edited else it })
+    }
+
     @Synchronized
     fun change(
         c: Context,
@@ -193,6 +201,7 @@ internal data class ShelfHit(
     val cover: String = "",
     val sub: Boolean = false,
     val latest: String = "",
+    val words:String="",
 )
 
 internal data class Listing(

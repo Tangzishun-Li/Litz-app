@@ -305,6 +305,14 @@ class FeatureJourneyTest {
         tap("搜索")
         waitText("远山来信")
         shot("subscription-results")
+        val searched=local.requests.count {it=="/find"}
+        tap("只查书架")
+        waitText("搜索书架")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("只在本机查找的另一个词")
+        waitText("书架中暂时没有匹配项")
+        tap("已选书源")
+        waitText("远山来信")
+        Assert.assertEquals(searched,local.requests.count {it=="/find"})
         tap("远山来信")
         waitText("目录 · 2 章")
         val beforeTrial=kotlinx.coroutines.runBlocking { site.litzs.pulse.data.ReaderStore.books(c).map {it.id} }

@@ -105,7 +105,7 @@ internal fun ShelfHeader(
                     shape=RoundedCornerShape(18.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                     FilterChip(true,{},{Text("书架  "+shown.size)})
-                    TextButton({show(ShelfPanel.REMOTE)}){Text("用此词找书")}
+                    if(!category.contains("私密"))FilterChip(false,{show(ShelfPanel.REMOTE)},label={Text("已选书源")})
                     TextButton({show(ShelfPanel.SEARCH)}) {Text("正文查找")}
                 }
             } else {

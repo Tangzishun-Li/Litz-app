@@ -85,6 +85,15 @@ internal data class EditionPreview(
 }
 
 internal object Editions {
+    fun spacing(c:Context)=ReaderStore.prefs(c).getInt("edition-spacing-ms",0).coerceIn(0,30000)
+    fun setSpacing(c:Context,millis:Int) {
+        require(millis in 0..30000)
+        ReaderStore.prefs(c).edit().putInt("edition-spacing-ms",millis).apply()
+    }
+    suspend fun verify(c:Context,site:ReadingSource)=withContext(Dispatchers.IO){
+        val active=Sources.list(c).firstOrNull {it.id==site.id && it.enabled}
+        require(active!=null && active.ruleVersion==site.ruleVersion){"书源已变动，请重新搜索"}
+    }
     private fun undo(c:Context,id:String)=java.io.File(ReaderStore.folder(c,id),"previous-edition.json")
     fun entry(info:JSONObject,i:Int)=info.getJSONArray("chapters").getJSONObject(i)
     fun effective(record:JSONObject):JSONObject=record.optJSONObject("using")?:record
@@ -105,26 +114,42 @@ internal object Editions {
     }
 
     suspend fun candidates(c:Context,old:OriginalWork,sites:List<ReadingSource>,keyword:String=old.title,
-                           each:(List<SearchEdition>,Boolean)->Unit) = coroutineScope {
+                           previous:Map<String,SearchPage> = emptyMap(),
+                           each:(List<SearchEdition>,SearchPage)->Unit) = coroutineScope {
         val next=AtomicInteger()
         val delivery=Mutex()
+        val pace=Mutex()
+        val gap=spacing(c)
+        val query=keyword.searchText()
+        var last=0L
         repeat(min(3,sites.size)) {
             launch {
                 while(isActive) {
                     val source=sites.getOrNull(next.getAndIncrement())?:break
-                    var failed=false
-                    val choices=try {
+                    if(gap>0)pace.withLock {
+                        val wait=gap-(android.os.SystemClock.elapsedRealtime()-last)
+                        if(wait>0)delay(wait)
+                        last=android.os.SystemClock.elapsedRealtime()
+                    }
+                    val prior=previous[source.id]?:SearchPage(source)
+                    val start=android.os.SystemClock.elapsedRealtime()
+                    fun elapsed()=android.os.SystemClock.elapsedRealtime()-start
+                    val result=try {
                         withTimeoutOrNull(22000) {
                             withContext(Dispatchers.IO) {
-                                WebRules.search(c,source,keyword,1,"").items.asSequence()
-                                    .filter { it.url.isNotBlank() && !it.sub && (source.id!=old.site || it.url!=old.url) }
-                                    .distinctBy {it.url}.map { SearchEdition(source,it) }
-                                    .sortedBy { it.rank(keyword.searchText()) }.take(60).toList()
+                                verify(c,source)
+                                val found=Catalog.find(c,source,keyword,num=prior.number+1)
+                                val urls=prior.listing?.items.orEmpty().mapTo(hashSetOf()){it.url}
+                                val items=found.items.asSequence()
+                                    .filter { it.url.isNotBlank() && !it.sub && (source.id!=old.site || it.url!=old.url) && urls.add(it.url) }
+                                    .map {SearchEdition(source,it)}.sortedBy {it.rank(query)}.toList()
+                                items to prior.append(found,elapsed())
                             }
-                        }?:emptyList<SearchEdition>().also {failed=true}
+                        }?: (emptyList<SearchEdition>() to prior.copy(problem="连接超时",millis=elapsed()))
                     } catch(e:CancellationException){throw e}
-                      catch(_:Exception){failed=true;emptyList()}
-                    delivery.withLock {each(choices,failed)}
+                      catch(e:Exception){emptyList<SearchEdition>() to prior.copy(problem=Outcome.from(e).display,millis=elapsed())}
+                    ensureActive()
+                    delivery.withLock {each(result.first,result.second)}
                 }
             }
         }
@@ -132,6 +157,7 @@ internal object Editions {
 
     suspend fun preview(c:Context,old:OriginalWork,edition:SearchEdition):EditionPreview =
         withContext(Dispatchers.IO) {
+            verify(c,edition.site)
             val toc=WebRules.chapters(c,edition.site,edition.hit.url)
             require(toc.size in 1..30000){"目录为空或章节超过 3 万"}
             val match=TocAlignment(old.names,toc.map {it.name}).target(old.chapter)
@@ -140,6 +166,7 @@ internal object Editions {
 
     suspend fun sample(c:Context,preview:EditionPreview,i:Int):Segment =
         withContext(Dispatchers.IO) {
+            verify(c,preview.edition.site)
             WebRules.read(c,preview.edition.site,preview.toc[i],preview.toc.mapTo(hashSetOf()){it.url})
         }
 

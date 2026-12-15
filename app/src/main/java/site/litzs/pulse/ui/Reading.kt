@@ -107,6 +107,9 @@ internal fun Bookshelf(read: () -> Unit) {
         it=="系列" || it=="已下架" || (it=="私密" && unlocked)} ?: "全部"
     val style=remember(category,rev){ShelfFolders.style(c,ShelfLogic.key(category))}
     val term=query.trim()
+    val retainedSearch=remember(keywords,term,unlocked) {
+        if(keywords && !unlocked)AcrossLibraries(initialTerm=term) else null
+    }
     val ordered by key(category,unlocked) { produceState(emptyList<Volume>(),all,category,controls,style) {
         val selection=if(category=="文件夹" || category=="系列")"全部" else category
         value=withContext(Dispatchers.Default){ShelfLogic.order(all,selection,controls.sort,controls.reversed,style)}
@@ -490,7 +493,8 @@ internal fun Bookshelf(read: () -> Unit) {
         }
         ShelfPanel.SOURCES, ShelfPanel.ADD_SOURCE,
         ShelfPanel.REMOTE -> OnlineLibrary(panel != ShelfPanel.REMOTE, ::close, ::start,
-            newSource = panel == ShelfPanel.ADD_SOURCE,term=if(keywords)query else "")
+            newSource = panel == ShelfPanel.ADD_SOURCE,term=if(keywords && category!="私密")query else "",
+                retained=if(panel==ShelfPanel.REMOTE)retainedSearch else null)
         else -> Unit
     }
 }

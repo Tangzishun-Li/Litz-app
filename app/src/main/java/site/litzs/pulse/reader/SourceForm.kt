@@ -7,8 +7,8 @@ internal object SourceForm {
     private val top=mapOf("name" to "bookSourceName","url" to "bookSourceUrl","group" to "bookSourceGroup",
         "search" to "searchUrl","login" to "loginUrl","discover" to "exploreUrl")
     private val blocks=mapOf(
-        "search" to ("ruleSearch" to listOf("bookList","name","author","bookUrl","coverUrl","intro","lastChapter")),
-        "info" to ("ruleBookInfo" to listOf("init","name","author","intro","coverUrl","lastChapter","tocUrl")),
+        "search" to ("ruleSearch" to listOf("bookList","name","author","bookUrl","coverUrl","intro","lastChapter","wordCount")),
+        "info" to ("ruleBookInfo" to listOf("init","name","author","intro","coverUrl","lastChapter","wordCount","tocUrl")),
         "toc" to ("ruleToc" to listOf("chapterList","chapterName","chapterUrl","nextTocUrl")),
         "body" to ("ruleContent" to listOf("content","nextContentUrl","replaceRegex")),
     )

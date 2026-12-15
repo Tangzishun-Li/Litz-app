@@ -304,6 +304,7 @@ internal object WebRules {
                     read("intro").take(500),
                     cover = absolute(page.url, read("coverUrl")),
                     latest = read("lastChapter").take(140),
+                    words = read("wordCount").take(50),
                 )
             }
             .distinctBy { it.url }
@@ -413,7 +414,7 @@ internal object WebRules {
         require(name.isNotBlank()){"书源没有解析到书名，请切换书源或补充详情规则"}
         val link=field("tocUrl")
         return BookProfile(ShelfHit(name.take(180),field("author").take(160),page.url,field("intro").take(8192),
-            cover=absolute(page.url,field("coverUrl")),latest=field("lastChapter").take(180)),
+            cover=absolute(page.url,field("coverUrl")),latest=field("lastChapter").take(180),words=field("wordCount").take(50)),
             if(link.isBlank())page.url else absolute(page.url,link).ifBlank {page.url})
     }
 
