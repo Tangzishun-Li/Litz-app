@@ -153,6 +153,52 @@ class MusicShelfUiTest {
         }
     }
 
+    @Test fun queueSkipsRemoteJacketsAndNowPlayingCachesOneAuthorizedCover():Unit=kotlinx.coroutines.runBlocking {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val nas=NasProfile(NasRoute.HOME,"https://album.example","listener","fixture","",false)
+        val ref="litz-nas:"+nas.identity+":track-1"
+        val album=Track("nas-"+site.litzs.pulse.reader.digest(ref),"冬日","河岸","小径","飞牛",140,
+            "song","","",100,"",ref,"art-1")
+        val png=java.io.ByteArrayOutputStream().use {buffer->
+            val bitmap=Bitmap.createBitmap(24,24,Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(android.graphics.Color.BLUE)
+                bitmap.compress(Bitmap.CompressFormat.PNG,100,buffer)
+                buffer.toByteArray()
+            }finally {bitmap.recycle()}
+        }
+        val fetched=java.util.concurrent.atomic.AtomicInteger()
+        assertNull(NasAccess.read(c,NasRoute.HOME))
+        try {
+            NasAccess.select(c,nas)
+            PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
+                val request=chain.request()
+                assertEquals("album.example",request.url.host)
+                assertEquals("/rest/getCoverArt.view",request.url.encodedPath)
+                assertNull(request.url.query)
+                fetched.incrementAndGet()
+                okhttp3.Response.Builder().code(200).message("OK").protocol(okhttp3.Protocol.HTTP_1_1)
+                    .request(request).body(png.toResponseBody("image/png".toMediaType())).build()
+            }.build()
+            assertNull(PhoneAudio.artwork(c,album))
+            assertEquals(0,fetched.get())
+            val saved=checkNotNull(PhoneAudio.playingArt(c,album))
+            assertArrayEquals(png,saved.readBytes())
+            assertEquals(saved,PhoneAudio.playingArt(c,album))
+            assertEquals(saved,PhoneAudio.artwork(c,album))
+            assertEquals(1,fetched.get())
+            PhoneAudio.clearCovers(c)
+            assertFalse(saved.exists())
+            assertNull(PhoneAudio.artwork(c,album))
+            assertEquals(1,fetched.get())
+        } finally {
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+            PhoneAudio.cover(c,album).delete()
+        }
+    }
+
     @Test fun flyoutOffersBothPlaybackRoutesWithoutConnecting() {
         ui.setContent { ChajianTheme { NasListening({}) { _,_ -> } } }
         ui.waitUntil(5000) { ui.onAllNodesWithText("家庭直连").fetchSemanticsNodes().isNotEmpty() }

@@ -259,13 +259,13 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
             }
         }
 
-    suspend fun cover(t: Track) = withContext(Dispatchers.IO) {
+    suspend fun coverBytes(t: Track) = withContext(Dispatchers.IO) {
         identifier(t)
         val data = bytes(profile.request("getCoverArt",mapOf("id" to id(t.nasCover),"size" to "560")),2 shl 20)
         val opt = BitmapFactory.Options().apply { inJustDecodeBounds=true }
         BitmapFactory.decodeByteArray(data,0,data.size,opt)
         check(opt.outWidth in 1..1536 && opt.outHeight in 1..1536)
-        BitmapFactory.decodeByteArray(data,0,data.size)
+        data
     }
     suspend fun lyrics(t:Track)=lyricVersions(t).firstOrNull()?.second.orEmpty()
 

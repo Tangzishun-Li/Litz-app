@@ -34,9 +34,8 @@ internal fun Cover(t: Track, size: Dp) {
         Modifier.size(size).clip(RoundedCornerShape(size * .2f)).background(SoftOrange),
         contentAlignment = Alignment.Center,
     ) {
-        BookLandscape(t.album.ifBlank {t.name}.hashCode(),Modifier.matchParentSize())
-        Vinyl(Modifier.size(size * .60f))
-        if(t.phoneAudio){
+        AlbumPrint(t.album.ifBlank {t.name}.hashCode(),Modifier.matchParentSize())
+        if(t.phoneAudio || t.onNas) key(t.key) {
             val c=LocalContext.current
             val art by produceState(PhoneAudio.cached(t),t.key){value=PhoneAudio.artwork(c,t)}
             art?.let {AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}

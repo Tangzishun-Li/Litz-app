@@ -94,19 +94,13 @@ internal fun PlayerStrip(open:()->Unit) {
 @Composable
 private fun Sleeve(t:Track,playing:Boolean) {
     val app=LocalContext.current.applicationContext
-    val picture by produceState<android.graphics.Bitmap?>(null,t.key) {
-        value=null
-        if (t.onNas && t.nasCover.isNotEmpty() && withContext(Dispatchers.IO){!PhoneAudio.offline(app,t).isFile}) value=withContext(Dispatchers.IO) {
-            try { NasAccess.resolve(app,t).cover(t) }
-            catch (e:CancellationException) { throw e }
-            catch (_:Exception) { null }
+    val spin=remember(t.key) { Animatable(0f) }
+    val poster by key(t.key) {
+        produceState<java.io.File?>(PhoneAudio.cached(t),t.key) {
+            value=if(t.phoneAudio || t.onNas)PhoneAudio.playingArt(app,t) else null
         }
     }
-    val spin=remember(t.key) { Animatable(0f) }
-    val poster by produceState<java.io.File?>(null,t.key) {
-        value=if(t.phoneAudio || t.onNas)PhoneAudio.artwork(app,t) else null
-    }
-    val spinning=playing && poster==null && picture==null && t.cover.isBlank()
+    val spinning=playing && poster==null && t.cover.isBlank()
     LaunchedEffect(t.key,spinning) {
         if(spinning) while (isActive) {
             spin.animateTo(360f,tween(((360f-spin.value)*50).toInt().coerceAtLeast(1),easing=LinearEasing))
@@ -147,7 +141,7 @@ private fun Sleeve(t:Track,playing:Boolean) {
             drawCircle(Color.White.copy(.55f),radius*.38f)
         }
         Box(Modifier.fillMaxWidth(.32f).aspectRatio(1f).clip(CircleShape),contentAlignment=Alignment.Center) {
-            BookLandscape(edition,Modifier.fillMaxSize())
+            AlbumPrint(edition,Modifier.fillMaxSize())
             Canvas(Modifier.fillMaxSize()){drawCircle(Foam,size.width*.038f);drawCircle(Navy,size.width*.026f)}
         }
         }
@@ -174,9 +168,6 @@ private fun Sleeve(t:Track,playing:Boolean) {
             }
         }
         poster?.let {AsyncImage(it,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
-        picture?.let { bitmap ->
-            Image(bitmap.asImageBitmap(),t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
-        }
         if(t.cover.isNotEmpty()) AsyncImage(t.cover,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
     }
 }

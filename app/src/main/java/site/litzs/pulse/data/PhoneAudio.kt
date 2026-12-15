@@ -69,6 +69,24 @@ internal object PhoneAudio {
         }
         f.takeIf {it.isFile}
     }
+    // Only the large playing view may fetch an uncached NAS cover. Queue cells
+    // and recent items read the local file, without broadcasting a long playlist.
+    suspend fun playingArt(c:Context,t:Track):File? = withContext(Dispatchers.IO) {
+        artwork(c,t)?.let { return@withContext it }
+        if(!t.onNas || t.nasCover.isBlank() || offline(c,t).isFile || !Part.MUSIC.enabled(c))
+            return@withContext null
+        try {
+            MusicRoutes.ensureNetwork(c)
+            val library=NasAccess.resolve(c,t)
+            library.verifyRecording(t)
+            val data=library.coverBytes(t)
+            ensureActive()
+            if(!Part.MUSIC.enabled(c))return@withContext null
+            readCover(c,t,data)
+            cached(t)
+        } catch(e:CancellationException){throw e} catch(_:Exception){null}
+    }
+
     private fun metadata(c:Context,uri:Uri,name:String,bytes:Long):Track? {
         if(uri.scheme!="content")return null
         val fileLabel=name.substringBeforeLast('.').take(180).ifBlank {"本地音频"}

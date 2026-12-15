@@ -515,7 +515,8 @@ internal fun ListeningHome(open:(MusicView)->Unit,mixes:()->Unit,folders:()->Uni
                     .clickable {chosenMix=list}.padding(10.dp),
                     horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.size(52.dp).clip(RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center) {
-                        BookLandscape(list.id.hashCode(),Modifier.fillMaxSize())
+                        AlbumPrint(list.title.hashCode(),Modifier.fillMaxSize())
+                        Box(Modifier.fillMaxSize().background(Navy.copy(.26f)))
                         Glyph(if(list.pinned)Mark.HEART else Mark.MUSIC,Color.White,20.dp)
                     }
                     Column(Modifier.weight(1f)) {
