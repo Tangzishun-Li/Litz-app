@@ -15,6 +15,10 @@ services:
       ND_ENABLESHARING: "false"
       ND_ENABLEDOWNLOADS: "false"
       ND_ENABLETRANSCODINGCONFIG: "false"
+      # A closed file is atomically linked into the downloads folder. Prefer
+      # directory notifications, retaining the slow fallback for network mounts.
+      ND_SCANNER_ENABLED: "true"
+      ND_SCANNER_WATCHERWAIT: "5s"
       ND_SCANNER_SCHEDULE: "@every 2h"
       ND_LOGLEVEL: warn
     tmpfs: ["/tmp:size=128m"]

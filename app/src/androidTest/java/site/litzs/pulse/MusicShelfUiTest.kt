@@ -112,8 +112,22 @@ class MusicShelfUiTest {
             assertTrue(runCatching {DownloadReview.verify(c,verify,done,track)}.isFailure)
             assertTrue(DownloadReview.indexed(c,listOf(done)).isEmpty())
             corrupt=false
-            DownloadReview.verify(c,verify,done,track)
+            val streamed=okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                val req=chain.request()
+                if(req.url.encodedPath.endsWith("stream.view")) {
+                    assertEquals("bytes=0-511",req.header("Range"))
+                    okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1).code(206)
+                        .header("Content-Range","bytes 0-511/2048").message("OK")
+                        .body(("ID3"+"x".repeat(509)).toResponseBody("audio/mpeg".toMediaType())).build()
+                } else network.newCall(req).execute()
+            }.build()
+            val watched=NasMusic(remote,streamed)
+            assertEquals(ReceiptState.READY,DownloadReview.automatic(c,watched,done))
+            assertEquals(ReceiptState.READY,DownloadReview.automatic(c,watched,done))
             assertEquals(track,DownloadReview.indexed(c,listOf(done))[key])
+            DownloadReview.detach(c,done)
+            assertEquals(ReceiptState.DETACHED,DownloadReview.automatic(c,watched,done))
+            DownloadReview.verify(c,verify,done,track)
             DownloadReview.detach(c,done)
             assertTrue(DownloadReview.indexed(c,listOf(done)).isEmpty())
             NasAccess.select(c,direct)

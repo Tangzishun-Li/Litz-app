@@ -40,6 +40,8 @@ enum class Part(val title: String, val explanation: String) {
             }
             if (this == BLOG) BlogStudio.forget()
             if (this == MUSIC) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                InboxMonitor.stop(app)
+                SongLyrics.invalidate()
                 LitzPlayer.stop(app)
             }
             if (this == RSS) {

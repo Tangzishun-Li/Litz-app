@@ -137,12 +137,41 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var review by remember {mutableStateOf<Track?>(null)}
     var links by remember {mutableStateOf(emptyMap<String,Track>())}
     var retry by remember {mutableStateOf(emptyList<String>())}
-    LaunchedEffect(tab,library,active,controls,review,fullPlayer,revision) {
+    val receipts by DownloadReview.revision.collectAsState()
+    val policy by InboxMonitor.revision.collectAsState()
+    val nasVersion by NasAccess.changes.collectAsState()
+    var revisit by remember { mutableIntStateOf(0) }
+    var tracking by remember(tab,library,nasVersion,policy,revisit) {mutableStateOf(emptyMap<String,ReceiptState>())}
+    LaunchedEffect(tab,library,active,controls,review,fullPlayer,revision,receipts,nasVersion) {
         if(tab!=3 || !active)links=emptyMap()
         else if(!controls && !fullPlayer && review==null) {
             links=try {DownloadReview.indexed(c,library)}
                 catch(e:CancellationException){throw e}
                 catch(_:Exception){emptyMap()}
+        }
+    }
+    LaunchedEffect(tab,library,active,controls,review,fullPlayer,nasVersion,policy,revisit,owner) {
+        if(tab!=3 || !active || controls || fullPlayer || review!=null || library.isEmpty())return@LaunchedEffect
+        if(!InboxMonitor.enabled(c) && revisit==0)return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val profile=withContext(Dispatchers.IO){runCatching{NasAccess.read(c)}.getOrNull()}?:return@repeatOnLifecycle
+            val client=NasMusic(profile)
+            for (interval in listOf(0L,12_000L,30_000L,60_000L)) {
+                delay(interval)
+                if(!InboxMonitor.enabled(c))break
+                val known=DownloadReview.indexed(c,library)
+                val pending=library.filter { it.state=="done" && it.key !in known && tracking[it.key]?.retry!=false }
+                if(pending.isEmpty())break
+                for(t in pending) {
+                    ensureActive()
+                    val result=try { DownloadReview.automatic(c,client,t) }
+                        catch(e:CancellationException){throw e}
+                        catch(_:Exception){ReceiptState.UNREACHABLE}
+                    tracking=tracking+(t.key to result)
+                    if(result in setOf(ReceiptState.UNREACHABLE,ReceiptState.WIFI,ReceiptState.AUTH,ReceiptState.PAUSED))break
+                    delay(250)
+                }
+            }
         }
     }
     val counts = queue.optJSONObject("counts")
@@ -222,6 +251,11 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     fun operation(op: String, keys: List<String>) {
         execute {
             val number = MusicApi.control(p, op, keys)
+            if(number>0 && op in setOf("queue","retry","cancel")) {
+                try { InboxMonitor.submitted(c.applicationContext,p,keys,op=="cancel") }
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){issue="任务已提交，可在已写入中手动核对"}
+            }
             info =
                 when (op) {
                     "queue" ->
@@ -426,7 +460,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                         Strong(when {paused->"已暂停接新任务";!connected->"等待飞牛上线";else->"接收端已连接"},17,Tide)
                         Small("待领取 "+waiting+"  ·  处理中 "+activeJobs+"  ·  本页失败 "+failed.size)
                         Small(if(paused)"暂停期间已领取的任务仍会完成。"
-                            else "断开后保留任务。已写入的歌曲可单独核对曲库。",lines=2)
+                            else if(InboxMonitor.enabled(c))"写入后自动等待索引。多个版本由你选择。" else "断开后保留任务。已写入的歌曲可单独核对曲库。",lines=2)
                         if(failed.isNotEmpty()) {
                             if(failed.any {it.detail=="storage"})Small("请先检查飞牛剩余空间和音乐目录写权限。",Copper)
                             TextButton(onClick={retry=failed.map {it.key}.distinct()},enabled=!busy){Text("重试本页失败任务")}
@@ -450,6 +484,17 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                 }
             } else if(tab!=4)
                 item {
+                    if(tab==3) PanelBox(color=SoftSea,pad=14) {
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Strong("飞牛入库",17,Tide,Modifier.weight(1f))
+                            TextButton({controls=true}) {Text("设置")}
+                            if(InboxMonitor.enabled(c))TextButton({revisit++}){Text("重新核对")}
+                        }
+                        Small("本页可播放 "+links.size+" / "+library.size+"  ·  "+
+                            if(!InboxMonitor.enabled(c))"点按单曲核对"
+                            else tracking.values.firstOrNull { it==ReceiptState.AUTH || it==ReceiptState.UNREACHABLE || it==ReceiptState.WIFI }?.label
+                                ?: "仅自动关联唯一匹配的录音")
+                    }
                     OutlinedTextField(
                         filter,
                         { filter = it },
@@ -555,7 +600,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                                 "waiting" -> when {paused->"待领取 · 已暂停";!connected->"待领取 · 等待上线";else->"排队中"}
                                 "working" -> "已领取 · 飞牛下载中"
                                 "failed" -> t.issue
-                                "done" -> if(links[t.key]!=null)"已关联 · 飞牛播放" else "已写入 · 待核对  "+audioBytes(t.bytes)
+                                "done" -> if(links[t.key]!=null)"已关联 · 飞牛播放" else tracking[t.key]?.label ?: ("已写入 · 待核对  "+audioBytes(t.bytes))
                                 else -> t.length
                             }
                         if (text.isNotEmpty())

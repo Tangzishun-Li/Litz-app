@@ -40,5 +40,12 @@ relay config --quiet
 nas config --quiet
 relay up -d
 nas up -d
+mkdir synthetic
+# Use the already pinned playback image to generate synthetic test media. No user media or network.
+docker run --rm --network none --user "$LITZ_UID:$LITZ_GID" --entrypoint ffmpeg \
+    -v "$sandbox/synthetic:/out" navidrome/navidrome:0.65.0 -loglevel error \
+    -f lavfi -i 'sine=frequency=508:sample_rate=44100:duration=4' \
+    -c:a libmp3lame /out/River.mp3 -c:a aac /out/Glass.m4a -c:a flac /out/Cedar.flac \
+    -c:a libopus /out/Amber.opus -c:a libvorbis /out/Moon.ogg -c:a pcm_s16le /out/Canyon.wav
 python3 -B "$source_root/qa/listen.py" smoke
-echo '已验证临时曲库、只读中转、歌单、检索和两条播放通道的字节范围。' >> "$GITHUB_STEP_SUMMARY"
+echo '已验证新文件自动索引、六种容器或编码、只读中转、曲库搜索和直连续传到中转的逐字节一致性。' >> "$GITHUB_STEP_SUMMARY"

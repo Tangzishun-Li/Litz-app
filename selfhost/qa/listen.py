@@ -43,7 +43,7 @@ def ready(fn):
         time.sleep(1)
     raise RuntimeError("Timed out waiting for local fixture: "+str(last))
 
-def api(name, relay=True, fields=None, offset=None):
+def api(name, relay=True, fields=None, offset=None, expected=None):
     salt=secrets.token_hex(16)
     args=dict(u="fixture",s=salt,t=hashlib.md5((password+salt).encode()).hexdigest(),c="Litz",f="json",v="1.16.1")
     args.update(fields or {})
@@ -54,9 +54,10 @@ def api(name, relay=True, fields=None, offset=None):
         attrs["Range"]=f"bytes={offset}-"
     status,headers,data=call("/rest/"+name+".view",urlencode(args).encode(),relay,attrs)
     if offset is not None:
-        assert status==206 and len(data)==(root/"library"/"Lake.wav").stat().st_size-offset
+        original = (expected or (root/"library"/"Lake.wav")).read_bytes()
+        assert status==206 and data==original[offset:]
         assert headers["Content-Range"].startswith(f"bytes {offset}-")
-        return
+        return data
     payload=json.loads(data)["subsonic-response"]
     assert payload["status"]=="ok",payload.get("error",{}).get("code")
     return payload
@@ -86,3 +87,22 @@ api("stream",True,dict(id=item,format="raw"),offset=4096)
 api("getPlaylists")
 api("getAlbumList2",fields=dict(type="newest",size=41))
 print("Verified local and relayed byte range, search, playlists and albums")
+
+# Add files only after search and streaming work. This proves the watcher,
+# rather than startup indexing, made the new songs visible to the phone.
+sources = sorted((root/"synthetic").iterdir())
+assert len(sources)==6
+for file in sources:
+    os.link(file,root/"library"/file.name)
+for file in sources:
+    def indexed():
+        found=api("search3",False,dict(query=file.stem)).get("searchResult3",{}).get("song",[])
+        return [x for x in found if x["title"]==file.stem]
+    song,=ready(indexed)
+    labels=dict(id=song["id"],format="raw")
+    original=file.read_bytes()
+    split=len(original)//3
+    beginning=api("stream",False,labels,offset=1,expected=file)
+    tail=api("stream",True,labels,offset=split,expected=file)
+    assert original[:1]+beginning[:split-1]+tail==original
+    print("Indexed and resumed a synthetic recording",file.suffix)

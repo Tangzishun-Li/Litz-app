@@ -94,6 +94,7 @@ internal object NasAccess {
     fun select(c: Context, p: NasProfile) {
         val previous=runCatching {read(c,p.mode)}.getOrNull()
         if(previous!=null && previous.identity!=p.identity) {
+            InboxMonitor.stop(c)
             MusicRoutes.pair(c,false)
             if(previous.mode==NasRoute.HOME)MusicRoutes.allowEdits(c,previous,false)
         }
@@ -102,6 +103,7 @@ internal object NasAccess {
         profileRevision.update { it + 1L }
     }
     fun forget(c: Context, route: NasRoute) {
+        InboxMonitor.stop(c)
         MusicRoutes.pair(c,false)
         if(route==NasRoute.HOME)MusicRoutes.prefs(c).edit().remove("write").apply()
         vault(c,route).save(null)

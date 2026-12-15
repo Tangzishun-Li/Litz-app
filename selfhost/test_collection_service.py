@@ -144,6 +144,17 @@ class Flow(unittest.TestCase):
         self.assertNotIn("extra",saved[0])
         self.assertEqual("https://p1.music.126.net/a.jpg", saved[0]["cover"])
 
+    def test_duplicate_receiver_finish_never_replaces_winner(self):
+        payload = io.BytesIO(b"ID3" + b"x" * 3000)
+        payload.headers = {"Content-Length": "3003"}
+        def winner(source, target):
+            target.write_bytes(b"ID3" + b"a" * 4000)
+            raise FileExistsError()
+        with patch.object(receiver.client, "open", return_value=payload), patch.object(receiver.os, "link", side_effect=winner):
+            self.assertEqual(("exists", 4003), receiver.receive(self.lib.track(self.key), self.root))
+        self.assertEqual(1, len(list(self.root.glob("*.mp3"))))
+        self.assertEqual([], list(self.root.glob("*.part")))
+
     def test_no_arbitrary_urls_or_truncated_files(self):
         with self.assertRaises(Problem):
             self.lib.find({"q":"http://localhost", "source":"mix"})

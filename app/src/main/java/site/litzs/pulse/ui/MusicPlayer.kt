@@ -465,6 +465,7 @@ internal fun MusicPreferences(close:()->Unit) {
     val prefs=remember {MusicRoutes.prefs(c)}
     var wifi by remember {mutableStateOf(MusicRoutes.onlyWifi(c))}
     var record by remember {mutableStateOf(prefs.getBoolean("record",true))}
+    var follow by remember {mutableStateOf(InboxMonitor.enabled(c))}
     var privacy by remember {mutableStateOf(prefs.getBoolean("hide-song",false))}
     var nas by remember {mutableStateOf(false)}
     var folders by remember {mutableStateOf(false)}
@@ -480,6 +481,9 @@ internal fun MusicPreferences(close:()->Unit) {
             }
             Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}
             Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
+            BookSwitch("自动核对飞牛入库",follow,"只跟进本机提交的任务。写入后等飞牛完成索引，核对到唯一录音和可读音频才会关联。关闭后可在已写入中手动核对。"){
+                follow=it; InboxMonitor.toggle(c,it)
+            }
             Shortcut(Mark.CLOCK,"跨设备续播","预览或交接加密队列，不传账号与路径"){handoff=true}
             BookSwitch("记录听歌",record,"关闭后暂停新增听歌时长与最近听过，仍保留继续播放所需的队列。"){
                 record=it;prefs.edit().putBoolean("record",it).apply()
