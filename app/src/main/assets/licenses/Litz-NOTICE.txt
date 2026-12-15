@@ -24,3 +24,5 @@ https://github.com/Tangzishun-Li/Litz-app/blob/main/docs/open-source.md
 QR recognition uses ZXing core 3.5.3, Copyright ZXing authors. AndroidX WebKit uses the Android Open Source Project WebView APIs. Both are distributed under Apache License 2.0, included as OpenCC-Apache.txt.
 
 2026-12-15. Source-local variables and embedded field expressions adapt AnalyzeRule and AnalyzeByJSonPath from the same Legado revision. Values from a page are never parsed as new script instructions. Compound JSON selections use Jayway JsonPath. See JsonPath-notices.txt for component credits.
+
+2026-12-15. Litz adapts Legado TxtTocRule and TxtTocRuleSelector at revision c42f954830ab2c36ca411dc75d88ccf590ab8ce1 with bounded line-based matching and local rule storage. ChapterPace adapts Book.simulatedTotalChapterNum from help/book/BookExtensions.kt at revision 28b77d58c396a6c8fcb80184aef49211185dab04, using calendar days and a non-destructive chapter view. Copyright the respective authors of HapeLee/legado-with-MD3. Licensed under GPLv3.

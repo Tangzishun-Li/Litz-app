@@ -126,3 +126,17 @@ Android 仪器测试覆盖导入与翻页、批注、桌面卡片、多份订阅
 [自动回归测试](testing.md)在 GitHub 托管运行器上编译一次，分给四组临时 Android 15 模拟器。工作流使用合成资料和临时证书，在隔离环境中完成阅读、小组件、跨版本覆盖、升级续传、网关联调和 32 次冷启动。正式构建的未签名包单独保存，项目维护者核对提交并离线签名。正式发布后另行核对公开包。测试运行器接触不到正式私钥和私人配置。
 
 本地 EPUB 阅读会在空闲时尝试准备受大小限制的下一章。切章期间保留已显示的正文，新章节就绪后再交换。连续翻页时丢弃重复的位置回传，避免旧位置覆盖当前进度。阅读测试会记录样书换章耗时和位置回传次数。
+
+## 5.2 阅读与音乐
+
+| 操作 | 状态由谁管理 | 中断与恢复 |
+| --- | --- | --- |
+| 订阅、规则与搜索 | [RuleImport](../app/src/main/java/site/litzs/pulse/reader/RuleImport.kt) 保存导入关系与更新归属。[SourceScope](../app/src/main/java/site/litzs/pulse/reader/SourceScope.kt) 按步骤分类。[AcrossLibraries](../app/src/main/java/site/litzs/pulse/ui/AcrossLibraries.kt) 保存本次查询与各来源页码 | 以来源标识去重。同时最多三个网络任务。更改关键词后旧请求不能写回新结果。本地切换保留两个滚动位置 |
+| 书架 | [ShelfFolders](../app/src/main/java/site/litzs/pulse/reader/ShelfFolders.kt) 保留旧首组字段，另存多组关系、独立顺序、显示和私密选项 | 建立分组前先在应用内保存旧关系快照。未扩展的条目继续读取原首组。书的标识不依赖分类、封面或显示名 |
+| 换源 | [EditionMatch](../app/src/main/java/site/litzs/pulse/reader/EditionMatch.kt) 核对候选和目录。[EditionJournal](../app/src/main/java/site/litzs/pulse/reader/EditionJournal.kt) 记录版本切换 | 目标章先读取，单章覆盖独立于默认站点。整本切换保留书籍标识、变更前记录和待恢复状态 |
+| 云端书库 | [LibraryBooks](../app/src/main/java/site/litzs/pulse/data/LibraryBooks.kt) 读第 1、2 版目录，写第 2 版。[BookProgress](../app/src/main/java/site/litzs/pulse/data/BookProgress.kt) 校验分章与章节标识 | 旧版客户端不能用简化结构覆盖新目录。合并最新版本有未定位的书时，暂停自动上传，先让用户核对。队列和单本进度更新同时核对基准版本 |
+| 音乐 | [ListeningLibrary](../app/src/main/java/site/litzs/pulse/data/ListeningLibrary.kt) 分开保存曲目、手机歌单成员、版本及收听记录。[QueueTimeline](../app/src/main/java/site/litzs/pulse/data/QueueTimeline.kt) 为每次入队单独编号 | 本机保留完整顺序，Media3 只准备当前项附近的播放窗口。队列恢复保持暂停，重复曲目可单独操作 |
+| 直连和中转 | [MusicRoutes](../app/src/main/java/site/litzs/pulse/data/MusicRoutes.kt) 记录用户确认的一对连接。[PlaybackRetry](../app/src/main/java/site/litzs/pulse/data/PlaybackRetry.kt) 分类中断和重试 | 核对录音信息与播放位置。账号过期不自动换凭据，记录不符不自动跳至另一版本。中转维持只读 |
+| 跨设备续播 | [MusicHandoff](../app/src/main/java/site/litzs/pulse/data/MusicHandoff.kt) 提取必要的曲目元数据、匹配引用、播放顺序与位置 | 接收端用自己的音频授权和服务账号匹配，预览确认后才替换队列。加密文件和加密书库使用相同的交接内容 |
+
+[订阅与书房操作](reading.md) · [播放与飞牛操作](music.md) · [升级、同步与冲突](library.md)
