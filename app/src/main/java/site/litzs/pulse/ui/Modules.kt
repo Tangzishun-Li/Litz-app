@@ -53,10 +53,29 @@ internal val Destination.dockMark: Mark? get()=when(this){
 internal object ModuleLayout {
     val defaults = listOf(Destination.BOOKS,Destination.LIBRARY,Destination.MUSIC)
     val choices = listOf(Destination.LIBRARY, Destination.WIDGETS) + Part.entries.map { it.landing }
+    // Sibling APKs share preferences. A temporarily absent module must not reset the
+    // two unrelated slots or overwrite the original layout during settings recovery.
+    private fun slots(value: String?): List<String>? {
+        if (value == null || value.length > 120) return null
+        return value.split(',').takeIf { names ->
+            names.size == 3 && names.distinct().size == 3 &&
+                names.all { name -> name == "INTERESTS" || choices.any { it.name == name } }
+        }
+    }
     fun parse(value:String?):List<Destination> {
-        if(value.isNullOrBlank())return defaults
-        val found=value.split(',').mapNotNull { name-> choices.find {it.name==name} }
-        return found.takeIf { it.distinct().size==3 && it.size==3 }?:defaults
+        val names = slots(value) ?: return defaults
+        return names.map { name ->
+            choices.find { it.name == name } ?: defaults.first { it.name !in names }
+        }
+    }
+    fun temporarilyReplaced(c: Context): Boolean {
+        val names = slots(c.getSharedPreferences("sections_v3",0).getString("dock",null)) ?: return false
+        return names.any { name -> choices.none { it.name == name } }
+    }
+    fun restore(c: Context, value: String) {
+        val names = slots(value) ?: defaults.map { it.name }
+        c.getSharedPreferences("sections_v3",0).edit().putString("dock", names.joinToString(",")).apply()
+        Part.revision.update { it + 1 }
     }
     fun saved(c:Context) = parse(c.getSharedPreferences("sections_v3",0).getString("dock",null))
     fun visible(c:Context,active:Set<Part>):List<Destination> {
@@ -73,8 +92,7 @@ internal object ModuleLayout {
     }
     fun store(c:Context,tabs:List<Destination>){
         require(tabs.size==3 && tabs.distinct().size==3 && tabs.all{ it in choices })
-        c.getSharedPreferences("sections_v3",0).edit().putString("dock",tabs.joinToString(","){it.name}).apply()
-        Part.revision.update{it+1}
+        restore(c, tabs.joinToString(","){it.name})
     }
 }
 internal val LocalDock=staticCompositionLocalOf { listOf(Destination.HOME)+ModuleLayout.defaults+Destination.SETTINGS }
@@ -104,7 +122,9 @@ internal fun DockSettings() {
             }
         }
         Spacer(Modifier.height(10.dp))
-        Small("点选位置更换或交换顺序。设备和小组件默认在设置中，其他未固定的功能在收藏馆。停用会保留位置。",lines=4)
+        if (remember(revision, saved) { ModuleLayout.temporarilyReplaced(ctx) }) {
+            Small("这个预览包暂时用其他入口代替兴趣馆。切回后会恢复原排列，编辑底栏会保存新排列。", Tide, lines = 4)
+        } else Small("点选位置更换或交换顺序。设备和小组件默认在设置中，其他未固定的功能在收藏馆。停用会保留位置。",lines=4)
     }
     if(slot>=0)ModalBottomSheet(onDismissRequest={slot=-1},containerColor=Paper) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){

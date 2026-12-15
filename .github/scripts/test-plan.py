@@ -43,6 +43,7 @@ suites = {
     "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered",
                 "original", "direct", "restarted"},
     "startup": {"startup"},
+    "previews": {"original", "direct", "restarted"},
     "music17": {"identity", "camera17", "music17", "transport17", "previousMusic", "musicCurrent", "musicRestart"},
 }
 if set().union(*suites.values()) != set(groups):
@@ -91,6 +92,13 @@ elif sys.argv[1] == "complete":
     actual = {p.stem for p in reports.glob("*.log") if p.stat().st_size}
     if actual != planned:
         raise SystemExit(f"{suite}: missing or unexpected logs: {sorted(planned ^ actual)}")
+    if suite == "previews":
+        chain = (reports/"installed.txt").read_text(encoding="ascii").splitlines()
+        lanes = ("music", "reader", "interests", "rss")
+        pairs = {(a, b) for a in lanes for b in lanes if a != b}
+        if len(chain) != 13 or set(zip(chain, chain[1:])) != pairs:
+            raise SystemExit("The installed path must exercise all 12 directed preview switches")
+        print("Four previews, all 12 directed switches verified in place.")
     if suite == "startup":
         launches = (reports/"launches.txt").read_text(encoding="utf-8").splitlines()
         if len(launches) != 32 or sum(".OPEN_READING" in s for s in launches) != 2:

@@ -103,6 +103,31 @@ class ArchiveAndStudioTest {
     }
 
 
+    @Test fun previewOnlySlotsSurviveSettingsSnapshotsWithoutReplacingTheirNeighbours(): Unit = runBlocking {
+        val tabs = site.litzs.pulse.ui.ModuleLayout
+        val pref = ctx.getSharedPreferences("sections_v3", 0)
+        val original = pref.getString("dock", null)
+        val layout = "RSS,INTERESTS,BOOKS"
+        try {
+            tabs.restore(ctx, layout)
+            val shown = tabs.saved(ctx).map { it.name }
+            assertEquals("RSS", shown.first())
+            assertEquals("BOOKS", shown.last())
+            assertEquals(3, shown.toSet().size)
+            assertEquals(shown[1] != "INTERESTS", tabs.temporarilyReplaced(ctx))
+            val state = LibrarySettings.snapshot(ctx, true)
+            tabs.store(ctx, tabs.defaults)
+            LibrarySettings.apply(ctx, state, true)
+            assertEquals(layout, pref.getString("dock", null))
+            for (bad in listOf("RSS,UNKNOWN,BOOKS", "RSS,RSS,BOOKS", "RSS,BOOKS,MUSIC,AI")) {
+                tabs.restore(ctx, bad)
+                assertEquals(tabs.defaults, tabs.saved(ctx))
+            }
+        } finally {
+            pref.edit().putString("dock", original).commit()
+        }
+    }
+
     @Test fun settingDefaultsCanBeRecovered():Unit=runBlocking {
         check(PhoneIdentity.HUB=="https://test.invalid/pulse")
         val pref=ctx.getSharedPreferences("appearance",0)

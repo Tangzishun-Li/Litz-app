@@ -2,7 +2,7 @@
 # Safe only on a disposable VM. All account state is local to the new AVD.
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$HOSTED_RUNNER" == github-hosted && "$RUNNER_OS" == Linux ]]
-case "$SUITE" in reader|workspace|startup|upgrade|music17|signed) ;; *) exit 2;; esac
+case "$SUITE" in reader|workspace|startup|upgrade|music17|signed|previews) ;; *) exit 2;; esac
 test -c /dev/kvm
 if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
 work=$(mktemp -d "$RUNNER_TEMP/litz-tests.XXXXXXXX")
@@ -14,7 +14,7 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-t
 tools=$ANDROID_HOME/build-tools/36.0.0
 api=35
 image='system-images;android-35;default;x86_64'
-if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" != v5.2 ) ]]; then
+if [[ "$SUITE" == music17 || "$SUITE" == previews || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" != v5.2 ) ]]; then
     api=37
     image='system-images;android-37.0;google_apis;x86_64'
 fi
@@ -42,7 +42,7 @@ fi
 code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
 [[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss))?)?$ ]]
-if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed ]]; then
+if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUITE" == previews ]]; then
     predecessor=5.1.10
     digest=8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914
     if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "$version" == 5.2.1 ) ]]; then
@@ -57,7 +57,7 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed ]]; then
         predecessor=5.2.2
         digest=196fdc2e227fb71a8d351c828010abf0db99b6e2e17ff3a86716012913040710
     fi
-    if [[ "$SUITE" == signed && ( "$version" == 5.2.4-* || "$version" == 5.3.0 ) ]]; then
+    if [[ "$SUITE" == previews || ( "$SUITE" == signed && ( "$version" == 5.2.4-* || "$version" == 5.3.0 ) ) ]]; then
         predecessor=5.2.3
         digest=c9303326eddea685dccd5b0d8050e2792605aae02d4f46a80fa43f649ca628e1
     fi
@@ -90,6 +90,19 @@ else
           -keyalg RSA -keysize 2048 -alias other -validity 2 -dname "CN=Alternate Fixture" -noprompt
       "$tools/apksigner" sign --ks "$work/other.p12" --ks-pass env:LAUNCH_PASS \
           --v4-signing-enabled false --out "$work/other.apk" "$work/aligned.apk"
+  fi
+  if [[ "$SUITE" == previews ]]; then
+      [[ "$version:$code" == 5.2.4-music:38 ]]
+      sign_lab baseline "$work/previous.apk"
+      for lane in music reader interests rss; do
+          folder="out/peers/$lane"
+          "$tools/aapt" dump badging "$folder/release.apk" > "$work/identity"
+          grep -Fq "package: name='site.litzs.pulse' versionCode='38' versionName='5.2.4-$lane'" "$work/identity"
+          if grep -q application-debuggable "$work/identity"; then exit 1; fi
+          "$tools/zipalign" -P 16 -f 4 "$folder/release.apk" "$work/aligned-$lane.apk"
+          sign_lab "$lane" "$work/aligned-$lane.apk"
+          sign_lab "tests-$lane" "$folder/tests.apk"
+      done
   fi
   unset LAUNCH_PASS
 fi
@@ -150,7 +163,11 @@ if [[ "$SUITE" == signed ]]; then
   official_upgrade
   exit 0
 fi
-if [[ "$SUITE" == startup ]]; then adb install "$release"; else adb install -t "$work/debug.apk"; fi
+case "$SUITE" in
+    startup) adb install "$release" ;;
+    previews) adb install "$work/baseline.apk" ;;
+    *) adb install -t "$work/debug.apk" ;;
+esac
 adb install -t "$work/tests.apk"
 printf '## %s · Litz %s\n\n| 测试组 | 结果 | 耗时 |\n| --- | --- | --- |\n' "$SUITE" "$version" >> "$GITHUB_STEP_SUMMARY"
 
@@ -197,6 +214,30 @@ scenario() {
     run_tests "$1" -e hosted 1 -e upgrade "$1" -e targetCode "$code"
 }
 case "$SUITE" in
+    previews)
+        # A single Euler circuit covers every directed edge once, without clearing any data.
+        chain=(music reader music interests music rss reader interests reader rss interests rss music)
+        run_tests original -e hosted 1 -e upgrade original -e targetCode "$code" -e previewMatrix 1
+        installed_identity 5.2.3 > "$work/installed-before"
+        for ((i=0; i<${#chain[@]}; i++)); do
+            lane=${chain[i]}
+            next=${chain[i+1]:-}
+            adb install -r "$work/$lane.apk"
+            adb install -r -t "$work/tests-$lane.apk"
+            installed_identity "5.2.4-$lane" > "$work/installed-after"
+            cmp "$work/installed-before" "$work/installed-after"
+            official_start
+            params=(-e hosted 1 -e upgrade direct -e targetCode "$code" -e previewMatrix 1 -e installedVersion "5.2.4-$lane")
+            if [[ -n "$next" ]]; then
+                adb push "$work/$next.apk" /data/local/tmp/litz-next-preview.apk
+                params+=(-e nextVersion "5.2.4-$next")
+            fi
+            run_tests direct "${params[@]}"
+            echo "$lane" >> "$report/installed.txt"
+            echo "| 5.2.4-$lane | 绑定、藏书、订阅与播放队列已保留 | $i / 12 |" >> "$GITHUB_STEP_SUMMARY"
+        done
+        run_tests restarted -e hosted 1 -e upgrade restarted -e targetCode "$code" -e previewMatrix 1
+        ;;
     reader)
         seed
         run_tests reader
