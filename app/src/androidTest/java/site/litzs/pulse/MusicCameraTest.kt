@@ -20,9 +20,39 @@ import site.litzs.pulse.ui.theme.ChajianTheme
 class MusicCameraTest {
     @get:Rule val ui = createComposeRule()
 
+    // Only report aggregate brightness and frame size. No images, credentials or URIs.
+    @android.annotation.SuppressLint("NewApi")
+    private fun previewInfo():String {
+        if(android.os.Build.VERSION.SDK_INT<29)return "legacy"
+        fun find(v:android.view.View):androidx.camera.view.PreviewView? {
+            if(v is androidx.camera.view.PreviewView)return v
+            if(v is android.view.ViewGroup)for(i in 0 until v.childCount) {
+                find(v.getChildAt(i))?.let {return it}
+            }
+            return null
+        }
+        return ui.runOnIdle {
+            val view=android.view.inspector.WindowInspector.getGlobalWindowViews()
+                .firstNotNullOfOrNull {find(it)} ?: return@runOnIdle "no view"
+            val bitmap=view.bitmap ?: return@runOnIdle "no frame"
+            try {
+                var dark=0
+                var bright=0
+                for (x in 0 until 64)for(y in 0 until 64) {
+                    val g=android.graphics.Color.green(bitmap.getPixel(bitmap.width*x/64,bitmap.height*y/64))
+                    if(g<64)dark++
+                    if(g>192)bright++
+                }
+                "size="+bitmap.width+"x"+bitmap.height+" dark="+dark+" bright="+bright
+            } finally { bitmap.recycle() }
+        }
+    }
+
     @Test fun cameraStopsAtReviewAndOnlyAuthenticatesAfterConfirmation() {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         check(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
+        assertEquals(android.content.pm.PackageManager.PERMISSION_GRANTED,
+            c.checkSelfPermission(android.Manifest.permission.CAMERA))
         val calls=AtomicInteger(0)
         val connected=AtomicReference<NasProfile>()
         PlaybackTransport.fixture=OkHttpClient.Builder().addInterceptor { chain ->
@@ -36,7 +66,17 @@ class MusicCameraTest {
         try {
             ui.setContent { ChajianTheme { MusicSetupButton { connected.set(it) } } }
             ui.onNodeWithText("扫码连接飞牛").performClick()
-            ui.waitUntil(24000) { ui.onAllNodesWithTag("music-scan-save").fetchSemanticsNodes().isNotEmpty() }
+            fun found(tag:String)=ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+            fun says(part:String)=ui.onAllNodesWithText(part,substring=true).fetchSemanticsNodes().isNotEmpty()
+            try {
+                ui.waitUntil(24000) { found("music-scan-save") || says("相机暂时不可用") || says("相机权限未开启") }
+            } catch (e:androidx.compose.ui.test.ComposeTimeoutException) {
+                throw AssertionError("Camera timeout. surface="+found("camera-surface")+
+                    " pending="+found("camera-waiting")+" rejected="+says("旧版单项码")+
+                    " fixture="+previewInfo(),e)
+            }
+            assertFalse("Camera binding failed",says("相机暂时不可用"))
+            assertFalse("Camera grant missing",says("相机权限未开启"))
             ui.onNodeWithTag("camera-surface").assertDoesNotExist()
             ui.onNodeWithText("https://relay.invalid").assertExists()
             ui.onNodeWithText("offline-camera-fixture",substring=true).assertDoesNotExist()

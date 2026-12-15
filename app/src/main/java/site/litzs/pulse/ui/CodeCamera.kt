@@ -115,10 +115,6 @@ private fun CameraFeed(
             camera.setImageAnalysisResolutionSelector(ResolutionSelector.Builder()
                 .setResolutionStrategy(ResolutionStrategy(Size(1280,960),
                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build())
-            if (!c.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA) &&
-                c.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)) {
-                camera.cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
-            }
             camera.setImageAnalysisAnalyzer(worker, ImageAnalysis.Analyzer { frame: ImageProxy ->
                 try {
                     val now = SystemClock.elapsedRealtime()
@@ -140,11 +136,20 @@ private fun CameraFeed(
                 } finally { frame.close() }
             })
             preview.previewStreamState.observe(owner,observer)
-            preview.controller = camera
-            camera.bindToLifecycle(owner)
             val init = camera.initializationFuture
             init.addListener({
-                if (active.get() && runCatching { init.get() }.isFailure) error()
+                if (active.get()) {
+                    try {
+                        init.get()
+                        camera.cameraSelector=when {
+                            camera.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                            camera.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                            else -> throw IllegalStateException("No camera")
+                        }
+                        preview.controller=camera
+                        camera.bindToLifecycle(owner)
+                    } catch (_:Exception) { error() }
+                }
             }, main)
         } catch (_: Exception) { error() }
         onDispose {
@@ -157,8 +162,14 @@ private fun CameraFeed(
             worker.shutdown()
         }
     }
+    LaunchedEffect(preview,streaming) {
+        if (!streaming) {
+            kotlinx.coroutines.delay(15000)
+            if(!streaming)error()
+        }
+    }
     if (!streaming) {
-        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+        Box(Modifier.fillMaxSize().testTag("camera-waiting"),contentAlignment=Alignment.Center) {
             CircularProgressIndicator(color=Foam)
         }
         LaunchedEffect(preview) {

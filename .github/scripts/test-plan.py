@@ -20,7 +20,8 @@ groups = {
     "download": "PackageStreamTest",
     "gateway": "GatewayRoundTripTest",
     "startup": "LaunchFixtureTest",
-    "music17": "MusicShelfUiTest MusicCatalogTest MusicJourneyTest MusicCameraTest MusicFastStartTest MusicSetupTest",
+    "camera17": "MusicCameraTest",
+    "music17": "MusicShelfUiTest MusicCatalogTest MusicJourneyTest MusicFastStartTest MusicSetupTest",
     "transport17": "PlayerJourneyTest",
     "previousMusic": "MusicUpgradeTest#saveOnFiveTwo",
     "musicCurrent": "MusicUpgradeTest#checkSingleUpdate",
@@ -42,7 +43,7 @@ suites = {
     "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered",
                 "original", "direct", "restarted"},
     "startup": {"startup"},
-    "music17": {"identity", "music17", "transport17", "previousMusic", "musicCurrent", "musicRestart"},
+    "music17": {"identity", "camera17", "music17", "transport17", "previousMusic", "musicCurrent", "musicRestart"},
 }
 if set().union(*suites.values()) != set(groups):
     raise SystemExit("Assign each group to an emulator suite")
