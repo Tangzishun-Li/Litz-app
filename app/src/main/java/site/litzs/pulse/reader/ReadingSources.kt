@@ -65,6 +65,7 @@ internal class ReadingSource(val raw: JSONObject) {
     val ruleContent = raw.obj("ruleContent")
     val discover = raw.field("exploreUrl")
     val needsScript by lazy { RuleAccess.needsScript(this) }
+    val scriptedSteps by lazy { RuleAccess.steps(this) }
     val ruleVersion by lazy { RuleAccess.version(this) }
     val problem: String get() = structuralProblem.ifBlank {
         if (needsScript) "需单独授权隔离脚本" else ""

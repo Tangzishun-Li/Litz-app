@@ -159,8 +159,8 @@ internal class RuleScript private constructor(
 
     companion object {
         suspend fun <T> use(c: Context, site: ReadingSource, base: String,
-            key: String = "", page: Int = 1, parse: (RuleScript?) -> T): T = withContext(Dispatchers.IO) {
-            if (!site.needsScript) return@withContext parse(null)
+            key: String = "", page: Int = 1, step: ReadingStep? = null, parse: (RuleScript?) -> T): T = withContext(Dispatchers.IO) {
+            if (!site.needsScript || (step!=null && !step.scripted(site))) return@withContext parse(null)
             RuleAccess.requireScript(c,site)
             val session = RuleScript(c.applicationContext, site, base, key, page, coroutineContext[Job])
             try { parse(session) } finally { session.close() }

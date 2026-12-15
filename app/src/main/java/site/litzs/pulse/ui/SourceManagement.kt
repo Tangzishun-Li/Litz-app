@@ -41,6 +41,7 @@ internal fun ColumnScope.SourceManagement(
     export: (Set<String>?)->Unit,
     account: (ReadingSource)->Unit,
     permission: (ReadingSource)->Unit,
+    search: (ReadingSource)->Unit,
     test: (ReadingSource)->Unit,
     change: (SourceChanges, Set<String>)->Unit,
 ) {
@@ -142,9 +143,10 @@ internal fun ColumnScope.SourceManagement(
                         Box {
                             IconButton({menu=true},enabled=active) { Glyph(Mark.MORE,Quiet,21.dp,site.name+" 操作") }
                             DropdownMenu(menu,{menu=false}) {
-                                if (site.mode=="opds") DropdownMenuItem(text={Text("账号")},onClick={menu=false;account(site)})
+                                DropdownMenuItem(text={Text("只搜这条书源")},onClick={menu=false;search(site)})
+                            DropdownMenuItem(text={Text("账号")},onClick={menu=false;account(site)})
                                 DropdownMenuItem(text={Text(if (site.mode=="opds") "浏览" else "测试")},
-                                    enabled=site.enabled && index.canRun(site),onClick={menu=false;test(site)})
+                                    enabled=site.enabled && index.participation[site.id]==Participation.READY,onClick={menu=false;test(site)})
                                 DropdownMenuItem(text={Text("访问权限")},onClick={menu=false;permission(site)})
                                 DropdownMenuItem(text={Text("编辑")},onClick={menu=false;edit(site)})
                                 DropdownMenuItem(text={Text("移除",color=Copper)},onClick={menu=false;removal=setOf(site.id)})
@@ -154,7 +156,7 @@ internal fun ColumnScope.SourceManagement(
                 }
                 if (site.structuralProblem.isNotBlank()) Small(site.structuralProblem,Copper,lines=1)
                 else if (!multi && site.needsScript) {
-                    val allowed=index.canRun(site)
+                    val allowed=RuleAccess.granted(c,site)
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                         .background(if (allowed) SoftSea else SoftOrange)
                         .clickable(enabled=active) { permission(site) }

@@ -41,6 +41,7 @@ private enum class RulePage(val title: String) {
 internal fun RuleSubscriptions(
     seed: String? = null,
     addImmediately: Boolean = false,
+    openBook: (site.litzs.pulse.data.Volume) -> Unit,
     close: () -> Unit,
 ) {
     val c=LocalContext.current
@@ -64,10 +65,15 @@ internal fun RuleSubscriptions(
     var failureNo by remember { mutableIntStateOf(0) }
     var delete by remember { mutableStateOf<RuleSubIntent?>(null) }
     var saveAndOpen by remember { mutableStateOf(false) }
+    var batch by remember { mutableStateOf<RuleSub?>(null) }
+    var undo by remember { mutableStateOf<RuleSub?>(null) }
+    var last by remember { mutableStateOf<RuleSub?>(null) }
+    val listScroll=rememberLazyListState()
     fun dispatch(intent: RuleSubIntent) = model.onIntent(intent)
     fun task(label: String, block: suspend () -> Unit) {
         if (job?.isActive==true) return
         note=""
+        last=null
         busy=label
         job=scope.launch {
             try { block() }
@@ -153,6 +159,19 @@ internal fun RuleSubscriptions(
         page==RulePage.LIST && state.selectedIds.isNotEmpty() -> "已选 " + state.selectedIds.size + " 项"
         else -> page.title
     }
+    batch?.let { sub ->
+        OnlineLibrary(false,{batch=null},openBook,initial=SearchScope.from(sub))
+        return
+    }
+    undo?.let { sub ->
+        AlertDialog(onDismissRequest={undo=null},title={Text("撤销最近一批导入？")},
+            text={Text("将恢复「"+sub.name+"」导入前的书源。书籍、缓存和笔记会保留。不会恢复脚本授权。若之后还有改动，本次撤销会停止。")},
+            confirmButton={TextButton({undo=null;task("正在撤销") {
+                val size=withContext(Dispatchers.IO) { RuleImport.rollback(c,sub) }
+                last=null
+                note="已撤销 "+size+" 条书源变动"
+            }}){Text("撤销")}},dismissButton={TextButton({undo=null}){Text("取消")}})
+    }
     LibrarySheet(title,::back,when(page){
         RulePage.LIST -> "阅读  /  规则订阅"
         RulePage.PREVIEW -> plan?.owner?.name.orEmpty()
@@ -167,10 +186,12 @@ internal fun RuleSubscriptions(
         }
         if (note.isNotBlank()) Row(verticalAlignment=Alignment.CenterVertically) {
             Small(note,Print,Modifier.weight(1f),lines=4)
-            IconButton({note=""}) { Glyph(Mark.CLOSE,Quiet,17.dp,"关闭提示") }
+            last?.let { sub -> TextButton({batch=sub}) { Text("搜这批书源") } }
+            IconButton({note="";last=null}) { Glyph(Mark.CLOSE,Quiet,17.dp,"关闭提示") }
         }
         when (page) {
             RulePage.LIST -> SubscriptionList(state,history,extras.size,busy.isEmpty() && !failure,
+                scroll=listScroll,onSearch={batch=it},onUndo={undo=it},
                 onExtras={ page=RulePage.EXTRAS }, onIntent={
                     when (it) {
                         RuleSubIntent.DeleteSelected,is RuleSubIntent.Delete -> delete=it
@@ -183,8 +204,10 @@ internal fun RuleSubscriptions(
                     val count=withContext(Dispatchers.IO) { RuleImport.apply(c,pending,selected,opts) }
                     page=RulePage.LIST
                     plan=null
+                    last=pending.owner?.takeIf { pending.document.type==RuleSubType.BOOK_SOURCE }
+                    listScroll.requestScrollToItem(0)
                     note="已导入 " + count + " 条" + ruleTypes[pending.document.type] +
-                        if (pending.document.type==RuleSubType.BOOK_SOURCE) "，可在书源管理中测试或编辑" else ""
+                        if (pending.document.type==RuleSubType.BOOK_SOURCE) "，搜索范围仅限这次订阅" else ""
                 }
             }
             RulePage.EXTRAS -> LocalRuleList(extras,::back,{ item,remove ->
@@ -232,6 +255,7 @@ internal fun RuleSubscriptions(
 @Composable
 private fun ColumnScope.SubscriptionList(
     state: RuleSubUiState, history: Map<Long,RuleLog>, extras: Int, active: Boolean,
+    scroll: LazyListState, onSearch: (RuleSub)->Unit, onUndo: (RuleSub)->Unit,
     onExtras: () -> Unit, onIntent: (RuleSubIntent) -> Unit,
 ) {
     val multi=state.selectedIds.isNotEmpty()
@@ -262,7 +286,7 @@ private fun ColumnScope.SubscriptionList(
         }
     }
     Spacer(Modifier.height(9.dp))
-    LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(bottom=24.dp),
+    LazyColumn(Modifier.weight(1f),state=scroll,contentPadding=PaddingValues(bottom=24.dp),
         verticalArrangement=Arrangement.spacedBy(10.dp)) {
         if (state.items.isEmpty()) item {
             if (state.isSearch) Notice("没有匹配的订阅")
@@ -307,12 +331,19 @@ private fun ColumnScope.SubscriptionList(
                     else if (log!=null && log.at>0) Small(formatter.format(Date(log.at))+"  ·  已处理 "+log.changed+
                         if(log.needsReview>0)"  ·  待确认 "+log.needsReview else "",Tide)
                     else Small("点按检查更新",Tide)
+                if (log!=null && log.linked>0) Small("关联 "+log.linked+"  ·  可搜 "+log.searchable+
+                    "  ·  待处理 "+(log.linked-log.searchable),Tide)
                 }
-                if (!multi) Box {
+                if (!multi && log!=null && log.linked>0) IconButton({onSearch(row)},enabled=active) {
+                Glyph(Mark.SEARCH,Tide,20.dp,"搜索订阅 "+row.name)
+            }
+            if (!multi) Box {
                     IconButton({menu=true},enabled=active){Glyph(Mark.MORE,desc="管理 "+row.name)}
                     DropdownMenu(menu,{menu=false}) {
                         fun send(intent: RuleSubIntent) { menu=false;onIntent(intent) }
-                        DropdownMenuItem(text={Text("更新预览")},onClick={send(RuleSubIntent.Open(row))})
+                        if(log!=null && log.linked>0) DropdownMenuItem(text={Text("搜这批书源")},onClick={menu=false;onSearch(row)})
+                    if(log?.undo==true) DropdownMenuItem(text={Text("撤销最近一批")},onClick={menu=false;onUndo(row)})
+                    DropdownMenuItem(text={Text("更新预览")},onClick={send(RuleSubIntent.Open(row))})
                         DropdownMenuItem(text={Text("编辑")},onClick={send(RuleSubIntent.Edit(row))})
                         if (!state.isSearch && index>0) DropdownMenuItem(text={Text("上移")},onClick={send(RuleSubIntent.Move(row,-1))})
                         if (!state.isSearch && index<state.items.lastIndex) DropdownMenuItem(text={Text("下移")},onClick={send(RuleSubIntent.Move(row,1))})
@@ -399,6 +430,7 @@ private fun ColumnScope.RulePreview(
     var term by remember(plan){mutableStateOf("")}
     var status by remember(plan){mutableStateOf<RuleStatus?>(null)}
     var settings by remember { mutableStateOf(false) }
+    var takeover by remember(plan){mutableStateOf(false)}
     val counts=plan.counts
     val filter=term.trim()
     val byStatus=status
@@ -437,6 +469,12 @@ private fun ColumnScope.RulePreview(
         TextButton({picked=emptySet()}) { Text("清空") }
     }
     LazyColumn(Modifier.weight(1f)) {
+        if (plan.conflicts.isNotEmpty()) item {
+            BookSwitch("改由本订阅更新",takeover,"与其他订阅重合 "+plan.conflicts.size+" 条。默认只关联，不覆盖原规则和更新来源。") {
+                takeover=it
+                plan.takeOver=it
+            }
+        }
         if (plan.missing>0) item { Small("原订阅减少了 "+plan.missing+" 条，本机保留已有内容。",Copper,lines=3) }
         if (visible.isEmpty()) item { Notice("没有匹配的规则") }
         items(visible,key={it.item.id}) { row ->
@@ -452,6 +490,7 @@ private fun ColumnScope.RulePreview(
                         .filter { it.isNotBlank() }.joinToString(" · ")
                     if(detail.isNotBlank())Small(detail)
                     if(row.old!=null && row.old.name!=item.name)Small("原名  "+row.old.name,Plum)
+                    if(row.old!=null && row.old.id in plan.conflicts) Small(if(takeover)"改由本订阅更新" else "仅关联，沿用原规则",Plum)
                     if(item.problem.isNotBlank())Small(item.problem,Copper,lines=3)
                 }
                 Small(row.status.label,when(row.status){

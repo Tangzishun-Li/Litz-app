@@ -90,6 +90,29 @@ internal class RuleStore(context: Context) : RuleSubDao {
         revision.value++
     }
 
+    // Only the last committed change per subscription is undoable. It stays on this device.
+    private fun undoFile(id: Long) = File(c.noBackupFilesDir,"reading-before-"+id+".bin")
+    fun checkpoint(sub: RuleSub, data: JSONObject): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE,key(true))
+        val token = java.util.UUID.randomUUID().toString()
+        cipher.updateAAD((sub.id.toString()+":"+token).toByteArray())
+        val out=java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(out).bufferedWriter().use { it.write(data.toString()) }
+        BookFiles.atomic(undoFile(sub.id),cipher.iv+cipher.doFinal(out.toByteArray()))
+        return token
+    }
+    fun previous(sub: RuleSub, token:String): JSONObject {
+        check(token.isNotBlank()) { "没有可撤销的批次" }
+        val bytes=AtomicFile(undoFile(sub.id)).readFully()
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes,0,12))
+        cipher.updateAAD((sub.id.toString()+":"+token).toByteArray())
+        val plain=cipher.doFinal(bytes,12,bytes.size-12)
+        return java.util.zip.GZIPInputStream(plain.inputStream()).bufferedReader().use { JSONObject(it.readText()) }
+    }
+    fun discard(id: Long) { AtomicFile(undoFile(id)).delete() }
+
     fun snapshot(): JSONObject = synchronized(monitor) { read() }
 
     fun edit(change: (JSONObject) -> Unit) = synchronized(monitor) {
@@ -116,6 +139,7 @@ internal class RuleStore(context: Context) : RuleSubDao {
                 val value = decode(row(rule))
                 if (old != null && (old.url != value.url || old.type != value.type)) {
                     root.remove("sync-" + rule.id)
+                    discard(rule.id)
                     value.update = 0L
                 }
                 if (value.customOrder !in 1..500) value.customOrder = ++order
@@ -130,7 +154,7 @@ internal class RuleStore(context: Context) : RuleSubDao {
     override fun delete(vararg ruleSub: RuleSub) {
         edit { root ->
             val ids = ruleSub.map { it.id }.toSet()
-            ids.forEach { root.remove("sync-" + it) }
+            ids.forEach { root.remove("sync-" + it); discard(it) }
             root.put("subscriptions", JSONArray(rules(root).filter { it.id !in ids }.map(::row)))
         }
         schedule()
@@ -144,6 +168,12 @@ internal class RuleStore(context: Context) : RuleSubDao {
     fun transfer(): JSONObject {
         val root = snapshot()
         return JSONObject().apply {
+            val membership=JSONObject()
+            rules(root).forEach { sub ->
+                val ids=root.obj("sync-"+sub.id).memberIds()
+                if(ids.isNotEmpty()) membership.put(sub.id.toString(),JSONArray(ids.toList()))
+            }
+            if(membership.length()>0) put("membership",membership)
             listOf("subscriptions","rss","replace").forEach { key ->
                 root.optJSONArray(key)?.takeIf { it.length() > 0 }?.let { put(key,it) }
             }
@@ -162,6 +192,19 @@ internal class RuleStore(context: Context) : RuleSubDao {
                     while (!ids.add(id)) id++
                     targets += item.copy(id=id,autoUpdate=false,customOrder=targets.size+1)
                 }
+            }
+            val byUrl=targets.associateBy { it.url }
+            val membership=root.obj("membership")
+            rules(root).forEach { old ->
+                val key="sync-"+byUrl.getValue(old.url).id
+                val add=membership.optJSONArray(old.id.toString()) ?: return@forEach
+                val row=data.obj(key)
+                val linked=row.memberIds().toMutableSet()
+                require(add.length()<=32000)
+                repeat(add.length()) { i ->
+                    add.optString(i).takeIf { it.matches(Regex("[0-9a-f]{32}")) }?.let { linked.add(it) }
+                }
+                data.put(key,row.put("members",JSONArray(linked.toList())))
             }
             data.put("subscriptions",JSONArray(targets.map(::row)))
             for (kind in listOf("rss","replace")) {

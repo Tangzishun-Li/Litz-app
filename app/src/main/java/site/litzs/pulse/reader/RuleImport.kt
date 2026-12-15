@@ -19,6 +19,8 @@ internal class RulePlan(
     val choices: List<RuleChoice>,
     val missing: Int,
 ) {
+    var conflicts: Set<String> = emptySet()
+    var takeOver = false
     // Prepared in the same IO job as the preview, even for very large subscription lists.
     val selected = choices.filter { it.selected }.map { it.item.id }.toSet()
     val counts = choices.groupingBy { it.status }.eachCount()
@@ -30,7 +32,8 @@ internal class RuleRows(val rows: List<RuleChoice>) {
     val compatible = rows.filter { it.item.problem.isEmpty() }.mapTo(linkedSetOf()) { it.item.id }
 }
 
-internal class RuleLog(val at: Long, val changed: Int, val needsReview: Int, val failed: Boolean)
+internal class RuleLog(val at: Long, val changed: Int, val needsReview: Int, val failed: Boolean,
+    val linked:Int=0, val searchable:Int=0, val undo:Boolean=false)
 
 internal object RuleImport {
     private fun checkOwner(root: JSONObject, sub: RuleSub?, scheduled: Boolean = false) {
@@ -46,9 +49,13 @@ internal object RuleImport {
 
     fun history(c: Context, subscriptions: List<RuleSub>): Map<Long,RuleLog> {
         val snapshot=RuleStore(c).snapshot()
+        val sites=Sources.list(c).associateBy { it.id }
+        val flags=sites.mapValues { it.value.participation(c) }
         return subscriptions.associate { sub ->
             val row=sync(snapshot,sub)
-            sub.id to RuleLog(row.optLong("at"),row.optInt("changed"),row.optInt("review"),row.optBoolean("failed"))
+            val ids=row.memberIds().intersect(sites.keys)
+            sub.id to RuleLog(row.optLong("at"),row.optInt("changed"),row.optInt("review"),row.optBoolean("failed"),
+                ids.size,ids.count { flags[it]==Participation.READY },row.has("undo"))
         }
     }
 
@@ -78,7 +85,14 @@ internal object RuleImport {
             RuleChoice(item,old,status)
         }
         val available = choices.mapNotNull { it.old?.id }.toSet()
-        return RulePlan(sub,doc,choices,saved.keys().asSequence().count { it !in available })
+        val members=sync(root,sub).memberIds()
+        return RulePlan(sub,doc,choices,members.count { it !in available }).apply {
+            if (sub!=null && doc.type==RuleSubType.BOOK_SOURCE) {
+                val owned=root.keys().asSequence().filter { it.startsWith("sync-") && it!="sync-"+sub.id }
+                    .flatMap { root.obj(it).obj("applied").keys().asSequence() }.toSet()
+                conflicts=available.intersect(owned)
+            }
+        }
     }
 
     fun apply(c: Context, plan: RulePlan, selected: Set<String>, keep: KeepOptions,
@@ -97,10 +111,18 @@ internal object RuleImport {
                 val current = existing(c,root,kind).associateBy(::key)
                 val fresh = linkedMapOf<String,JSONObject>()
                 val updates = linkedMapOf<String,JSONObject>()
-                val otherOwners = if (kind=="books" && sub != null)
-                    root.keys().asSequence().filter { it.startsWith("sync-") && it != "sync-"+sub.id }
-                        .mapNotNull { root.optJSONObject(it)?.optJSONObject("applied") }.toList()
-                    else emptyList()
+                val keyName = "sync-"+sub?.id
+                val members = record.memberIds().toMutableSet()
+                val previous = JSONObject()
+                val owners = linkedMapOf<String,String>()
+                if (kind=="books" && sub!=null) {
+                    root.keys().asSequence().filter { it.startsWith("sync-") }.forEach { key ->
+                        val row=root.obj(key)
+                        // Preserve all 5.1 associations before any ownership changes.
+                        if (!row.has("members")) row.put("members",JSONArray(row.memberIds().toList()))
+                        row.obj("applied").keys().forEach { owners[it]=key }
+                    }
+                }
                 var review = plan.missing
                 plan.choices.forEach { row ->
                     val item = row.item
@@ -114,18 +136,34 @@ internal object RuleImport {
                         if (row.status != RuleStatus.UPDATE) return@forEach
                     } else if (item.id !in selected) return@forEach
                     require(old?.raw?.toString() == row.old?.raw?.toString()) { "本机书源刚刚有变动，请重新预览" }
-                    val next = row.merged(keep)
+                    val id=old?.id ?: item.id
+                    val previousOwner=owners[id]
+                    val shared=previousOwner!=null && previousOwner!=keyName
+                    // Connecting a second subscription must not overwrite the first one's rule.
+                    val linkOnly=shared && old!=null && !plan.takeOver
+                    val next = if (linkOnly) requireNotNull(old).raw else row.merged(keep)
                     val applied = RuleItem.from(next,kind)
                     if (old != null) updates[old.id] = next else fresh[applied.id] = next
                     if (sub != null && kind=="books") {
-                        // Manual import from a different subscription transfers update ownership.
-                        otherOwners.forEach { it.remove(applied.id) }
-                        saved.put(applied.id, signature(next))
+                        val before=JSONObject().put("joined",id in members).put("after",signature(next))
+                            .put("ownerBefore",previousOwner).put("ownerAfter",if (linkOnly) previousOwner else keyName)
+                        if (old!=null) before.put("old",old.raw)
+                        if (previousOwner!=null) before.put("sig",root.obj(previousOwner).obj("applied").field(id))
+                        previous.put(id,before)
+                        members.add(id)
+                        if (!linkOnly) {
+                            if (shared) root.obj(requireNotNull(previousOwner)).obj("applied").remove(id)
+                            saved.put(applied.id, signature(next))
+                        }
                     }
                 }
                 count = fresh.size + updates.size
                 if (count > 0) {
                     if (kind=="books") {
+                        if (sub!=null) {
+                            record.put("members",JSONArray(members.toList()))
+                            record.put("undo",store.checkpoint(sub,previous))
+                        }
                         val original = Sources.list(c)
                         val kept = original.map { source -> updates[source.id]?.let(::ReadingSource) ?: source }
                         Sources.change(c,kept + fresh.values.map(::ReadingSource))
@@ -136,6 +174,50 @@ internal object RuleImport {
                 }
                 if (sub != null) root.put("sync-"+sub.id,record.put("at",System.currentTimeMillis())
                     .put("applied",saved).put("changed",count).put("failed",false).put("review",review))
+            }
+        }
+        return count
+    }
+
+    fun rollback(c: Context, sub:RuleSub):Int {
+        val store=RuleStore(c)
+        var count=0
+        store.edit { root ->
+            checkOwner(root,sub)
+            check(Part.READER.enabled(c))
+            val record=sync(root,sub)
+            val backup=store.previous(sub,record.field("undo"))
+            synchronized(Sources) {
+                val original=Sources.list(c)
+                val sites=original.associateBy { it.id }.toMutableMap()
+                val members=record.memberIds().toMutableSet()
+                val owners=mutableMapOf<String,String>()
+                val shared=hashSetOf<String>()
+                root.keys().asSequence().filter { it.startsWith("sync-") }.forEach { key ->
+                    val row=root.obj(key)
+                    row.obj("applied").keys().forEach { owners[it]=key }
+                    if (key!="sync-"+sub.id) shared.addAll(row.memberIds())
+                }
+                val remove=mutableSetOf<String>()
+                backup.keys().forEach { id ->
+                    val row=backup.getJSONObject(id)
+                    val now=sites[id]
+                    require(now!=null && signature(now.raw)==row.field("after") &&
+                        owners[id]==row.field("ownerAfter")) { "这批书源后来有改动，已保留现状" }
+                    val old=row.optJSONObject("old")
+                    if(old!=null) sites[id]=ReadingSource(old)
+                    else if(id !in shared) { sites.remove(id); remove.add(id) }
+                    if(!row.optBoolean("joined")) members.remove(id)
+                    record.obj("applied").remove(id)
+                    val key=row.field("ownerBefore")
+                    if(key.isNotBlank() && root.has(key)) root.obj(key).obj("applied").put(id,row.field("sig"))
+                    count++
+                }
+                record.put("members",JSONArray(members.toList())).put("changed",0)
+                    .put("review",0).put("failed",false).put("at",System.currentTimeMillis()).remove("undo")
+                Sources.change(c,sites.values.toList(),remove)
+                // Do not reinstate any revoked permissions.
+                store.discard(sub.id)
             }
         }
         return count

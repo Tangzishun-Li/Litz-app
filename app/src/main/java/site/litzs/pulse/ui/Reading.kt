@@ -570,7 +570,7 @@ internal fun Bookshelf(read: () -> Unit) {
                 read()
             }
         ShelfPanel.RULES, ShelfPanel.ADD_RULE ->
-            RuleSubscriptions(addImmediately = panel == ShelfPanel.ADD_RULE) { close() }
+            RuleSubscriptions(addImmediately = panel == ShelfPanel.ADD_RULE, openBook=::start) { close() }
         ShelfPanel.SOURCES, ShelfPanel.ADD_SOURCE,
         ShelfPanel.REMOTE -> OnlineLibrary(panel != ShelfPanel.REMOTE, ::close, ::start,
             newSource = panel == ShelfPanel.ADD_SOURCE)

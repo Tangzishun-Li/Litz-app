@@ -37,7 +37,6 @@ private enum class PageKind {
     SOURCES,
     EDIT,
     IMPORT,
-    MULTI,
     RESULTS,
     BOOK,
 }
@@ -83,7 +82,7 @@ internal suspend fun sample(c: Context): Volume =
 
 @Composable
 internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volume) -> Unit,
-                           newSource: Boolean = false) {
+                           newSource: Boolean = false, initial:SearchScope?=null, term:String="") {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var page by remember { mutableStateOf(when { newSource -> PageKind.EDIT
@@ -98,10 +97,8 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     val stack = remember { mutableStateListOf<CatalogView>() }
     var editing by remember { mutableStateOf<ReadingSource?>(null) }
     var incoming by remember { mutableStateOf<RuleDocument?>(null) }
-    var selected by remember { mutableStateOf<ReadingSource?>(null) }
     var hit by remember { mutableStateOf<ShelfHit?>(null) }
     var chapters by remember { mutableStateOf(emptyList<WebChapter>()) }
-    var words by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -112,8 +109,11 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
 
     var editorKey by remember { mutableIntStateOf(0) }
     var originManage by remember { mutableStateOf(startManage) }
-    val enabled = index.enabled
-    val across = remember { AcrossLibraries() }
+    val across = remember { AcrossLibraries(initial,term) }
+    var fromSearch by remember { mutableStateOf(false) }
+    var searchFromManager by remember { mutableStateOf(false) }
+    val resultScroll=rememberLazyListState()
+    DisposableEffect(across) { onDispose { across.stop() } }
     var multiList by remember { mutableStateOf(false) }
     var multiBook by remember { mutableStateOf(false) }
     val rulesRevision by RuleStore.revision.collectAsState()
@@ -127,7 +127,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
         }
     }
     if (showSubscriptions) {
-        RuleSubscriptions { showSubscriptions=false }
+        RuleSubscriptions(openBook=open) { showSubscriptions=false }
         return
     }
     fun go(title: String, task: suspend () -> Unit) {
@@ -140,6 +140,9 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     task()
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: StepApproval) {
+                    permission=e.site to ""
+                    retry=title to task
                 } catch (e: ExtraOrigin) {
                     permission = e.site to e.origin
                     retry = title to task
@@ -157,24 +160,26 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             return
         }
         when (page) {
-            PageKind.EDIT,
-            PageKind.IMPORT -> page = PageKind.SOURCES
+            PageKind.EDIT, PageKind.IMPORT -> {
+                page=if(fromSearch) PageKind.HUB else PageKind.SOURCES
+                fromSearch=false
+            }
             PageKind.BOOK -> {
-                page = if (multiBook) PageKind.MULTI else PageKind.RESULTS
+                page = if (multiBook) PageKind.HUB else PageKind.RESULTS
                 multiBook = false
             }
-            PageKind.MULTI -> {
-                across.stop()
-                if (across.choosing) {
-                    page = PageKind.HUB
-                    words = across.terms
-                } else across.choosing = true
+            PageKind.HUB -> if (!across.back()) {
+                if (searchFromManager) {
+                    page=PageKind.SOURCES
+                    searchFromManager=false
+                    across.range=initial
+                } else close()
             }
             PageKind.RESULTS -> {
                 if (stack.isNotEmpty()) view = stack.removeAt(stack.lastIndex)
                 else {
                     page =
-                        if (multiList) PageKind.MULTI
+                        if (multiList) PageKind.HUB
                         else if (originManage) PageKind.SOURCES else PageKind.HUB
                     multiList = false
                 }
@@ -199,15 +204,14 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 if (extend) (view?.list?.items.orEmpty() + found.items).distinctBy { it.url }
                 else found.items
             view = CatalogView(site, found.copy(items = hits), link, num, term)
-            selected = site
             page = PageKind.RESULTS
         }
     }
     fun add(incoming: List<ReadingSource>) {
         go("保存书源") {
             index = withContext(Dispatchers.IO) { SourceIndex(Sources.change(c, incoming),c) }
-            selected = index.enabled.firstOrNull()
-            page = PageKind.SOURCES
+            page = if (fromSearch) PageKind.HUB else PageKind.SOURCES
+            fromSearch=false
             message = "已保存 " + incoming.size + " 个书源"
         }
     }
@@ -256,8 +260,12 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
         }
     val caption =
         when (page) {
-            PageKind.HUB -> "找书"
-            PageKind.MULTI -> "多书源搜索"
+            PageKind.HUB -> when {
+                across.picking -> "搜索范围"
+                across.explain -> "参与明细"
+                across.sent.isNotEmpty() -> "搜索结果"
+                else -> "找书"
+            }
             PageKind.SOURCES -> "书源管理"
             PageKind.EDIT -> if (editing == null) "添加书源" else "编辑书源"
             PageKind.IMPORT -> "选择要导入的书源"
@@ -281,99 +289,6 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 IconButton(onClick = { message = "" }) { Glyph(Mark.CLOSE, Quiet, 17.dp, "清除提示") }
             }
         when (page) {
-            PageKind.HUB -> {
-                val sources = index.libraries
-                val choice = sources.find { it.id == selected?.id } ?: sources.first()
-                val discoveries = remember(choice) { WebRules.explore(choice) }
-                LazyColumn(
-                    Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                ) {
-                    item {
-                        Section("搜索书库", "管理书源") { page = PageKind.SOURCES }
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            items(sources, key = { it.id }) { source ->
-                                FilterChip(
-                                    choice.id == source.id,
-                                    { selected = source },
-                                    label = { Text(source.name, maxLines = 1) },
-                                )
-                            }
-                        }
-                    }
-                    item {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedTextField(
-                                words,
-                                { words = it.take(120) },
-                                Modifier.weight(1f),
-                                singleLine = true,
-                                placeholder = { Text("书名或作者") },
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions =
-                                    KeyboardActions(
-                                        onSearch = {
-                                            originManage = false
-                                            load(choice, words.trim())
-                                        }
-                                    ),
-                                shape = RoundedCornerShape(16.dp),
-                            )
-                            Button(
-                                onClick = {
-                                    originManage = false
-                                    load(choice, words.trim())
-                                }
-                            ) {
-                                Text(if (words.isBlank() && choice.mode != "legado") "浏览" else "搜索")
-                            }
-                        }
-                    }
-                    if (enabled.isNotEmpty())
-                        item {
-                            Shortcut(Mark.SEARCH, "多书源搜索", "按分组挑选书源，比较最新章节和版本", Tide, SoftSea) {
-                                across.terms = words
-                                across.selected =
-                                    across.selected
-                                        .intersect(sources.map { it.id }.toSet())
-                                        .ifEmpty {
-                                            if (
-                                                choice.mode != "legado" ||
-                                                    choice.search.isNotBlank()
-                                            )
-                                                setOf(choice.id)
-                                            else emptySet()
-                                        }
-                                across.choosing = true
-                                originManage = false
-                                page = PageKind.MULTI
-                            }
-                        }
-                    if (choice.mode == "guten")
-                        item { Small("通过 Gutendex 按需查询中文公共书目。点选单本后，可从出版站获取可用格式。", lines = 3) }
-                    if (discoveries.isNotEmpty()) {
-                        item { Section("分类发现") }
-                        items(discoveries) { (name, url) ->
-                            Shortcut(Mark.GRID, name, choice.name) {
-                                originManage = false
-                                load(choice, "", url)
-                            }
-                        }
-                    }
-                    item { Shortcut(Mark.BOOKMARK, "书源订阅", "保存阅读订阅链接，预览并选择要更新的书源",Tide,SoftSea) { showSubscriptions=true } }
-                    item {
-                        Shortcut(Mark.CLOUD, "接入自己的书库", "OPDS、阅读 JSON 或自建小说与漫画规则", Tide, SoftSea) {
-                            editing = null
-                            editorKey++
-                            page = PageKind.EDIT
-                        }
-                    }
-                }
-            }
             PageKind.SOURCES -> if (!loaded) {
                 if (message.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
             } else SourceManagement(index,query,{query=it},selection,{selection=it},busy.isEmpty(),
@@ -386,7 +301,13 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 },
                 account={account=it},
                 permission={ permission=it to ""; retry=null },
-                test={site ->
+                search={site ->
+                across.home()
+                across.range=SearchScope.single(site)
+                searchFromManager=true
+                page=PageKind.HUB
+            },
+            test={site ->
                     originManage=true
                     load(site, if (site.mode=="legado") "春" else "")
                 },
@@ -409,20 +330,27 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                         },
                     )
                 }
-            PageKind.MULTI ->
-                SearchLibraries(
-                    across,
-                    index.libraries,
+            PageKind.HUB -> if (!loaded) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else SearchLibraries(
+                    across,index,
+                    onLocal=open,
+                    onSources={page=PageKind.SOURCES},
+                    onRules={showSubscriptions=true},
+                    onEdit={fromSearch=true;editing=it;editorKey++;page=PageKind.EDIT},
+                    onAccess={site,address->permission=site to address; retry=null},
+                    onLogin={account=it},
+                    discover={site,url-> originManage=false;load(site,"",url)},
                     onList = { row ->
                         stack.clear()
                         view =
-                            CatalogView(row.site, requireNotNull(row.listing), "", 1, across.sent)
+                            CatalogView(row.site, requireNotNull(row.listing), "", row.number, across.sent)
                         multiList = true
                         page = PageKind.RESULTS
                     },
                     onBook = { row, entry ->
                         view =
-                            CatalogView(row.site, requireNotNull(row.listing), "", 1, across.sent)
+                            CatalogView(row.site, requireNotNull(row.listing), "", row.number, across.sent)
                         hit = entry
                         chapters = emptyList()
                         multiBook = true
@@ -436,7 +364,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 view?.let { screen ->
                     val listing = screen.list
                     val site = screen.site
-                    val content = rememberLazyListState()
+                    val content = resultScroll
                     LazyColumn(
                         Modifier.weight(1f),
                         state = content,
@@ -587,7 +515,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             retry=null
             go("更新访问权限") {
                 index = withContext(Dispatchers.IO) { SourceIndex(Sources.list(c),c) }
-                if (approved && repeat!=null) repeat.second()
+                if ((approved || (origin.isBlank() && RuleAccess.granted(c,site))) && repeat!=null) repeat.second()
                 else message = "已保存这条书源的权限"
             }
         }

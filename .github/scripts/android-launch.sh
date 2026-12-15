@@ -135,7 +135,9 @@ case "$SUITE" in
         seed
         run_tests feeds
         run_tests features -e gallery 1
-        adb pull "/sdcard/Android/data/$pkg/files/gallery/rule-preview.png" "$report/rule-preview.png"
+        for name in rule-preview subscription-results; do
+      adb pull "/sdcard/Android/data/$pkg/files/gallery/$name.png" "$report/$name.png"
+    done
         ;;
     workspace)
         seed

@@ -14,10 +14,21 @@ internal enum class SiteOrder(val title: String) {
 }
 
 internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Context? = null) {
+    val pool = (sites + Catalog.guten).distinctBy { it.id }
+    val byId = pool.associateBy { it.id }
+    val participation = pool.associate { it.id to it.participation(c) }
+    val batches: Map<Long,SourceBatch> = if (c==null) emptyMap() else runCatching {
+        val root=RuleStore(c).snapshot()
+        root.optJSONArray("subscriptions")?.objects().orEmpty().map { item ->
+            val id=item.getLong("id")
+            SourceBatch(id,item.field("name"),root.obj("sync-"+id).memberIds().intersect(byId.keys))
+        }.filter { it.ids.isNotEmpty() }.associateBy { it.id }
+    }.getOrDefault(emptyMap())
     private val runnable = sites.filter { RuleAccess.ready(c,it) }.mapTo(hashSetOf()) { it.id }
     val enabled = sites.filter { it.enabled && it.id in runnable }
     fun canRun(site: ReadingSource) = site.id in runnable
-    val libraries = (enabled + Catalog.guten).distinctBy { it.id }
+    val libraries = pool.filter { it.enabled && (participation[it.id]==Participation.READY ||
+        (it.discover.isNotEmpty() && ReadingStep.DISCOVER.problem(it).isEmpty())) }
     val groups = sites.flatMap { it.groups }.distinct()
     val ungrouped = sites.any { it.groups.isEmpty() }
 

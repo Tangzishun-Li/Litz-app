@@ -96,6 +96,106 @@ class RuleSubscriptionTest {
         RuleScheduler.schedule(c)
     }
 
+    @Test fun partialSourcesAreSearchableButOnlyTheirActualStageCanRun():Unit=runBlocking {
+        ShelfFixture().use { fixture ->
+            val source=ReadingSource(fixtureBook(fixture.origin+"/","静态搜索")
+                .put("ruleContent",JSONObject().put("content","article p@text@js:result")))
+            val broken=source.modified { remove("ruleToc") }
+            assertEquals(setOf(ReadingStep.BODY),source.scriptedSteps)
+            assertEquals(Participation.READY,broken.participation(c))
+            val hit=Catalog.find(c,broken,"山").items.single()
+            assertTrue(runCatching { WebRules.chapters(c,broken,hit.url) }.exceptionOrNull()?.message?.contains("目录")==true)
+            val toc=WebRules.chapters(c,source,hit.url)
+            val denied=runCatching { WebRules.read(c,source,toc.first(),emptySet()) }.exceptionOrNull()
+            assertEquals(ReadingStep.BODY,(denied as? StepApproval)?.step)
+            assertEquals(Participation.READY,source.participation(c))
+            val ask=source.modified { put("searchUrl","@js: '/find'") }
+            val discover=source.modified { remove("searchUrl");put("exploreUrl","连载::/list") }
+            assertEquals(Participation.ASK,ask.participation(c))
+            assertEquals(Participation.DISCOVER,discover.participation(c))
+            assertEquals(Participation.OFF,source.modified {put("enabled",false)}.participation(c))
+            assertEquals(Participation.MISSING,source.modified {remove("ruleSearch")}.participation(c))
+        }
+    }
+
+    @Test fun twoSubscriptionsOneSourceChoicesRollbackAndOldMembership():Unit=runBlocking {
+        val a=RuleSub(id=51001L,name="清泉",url="https://first.invalid/list")
+        val b=RuleSub(id=51002L,name="晚山",url="https://second.invalid/list")
+        store.insert(a,b)
+        val item=fixtureBook("https://example.invalid/","原名",1)
+        suspend fun plan(sub:RuleSub) = RuleImport.preview(c,sub,RuleLinks.read(c,item.toString()))
+        val first=plan(a)
+        val id=first.selected.single()
+        RuleImport.apply(c,first,setOf(id),KeepOptions())
+        store.edit { it.getJSONObject("sync-"+a.id).remove("members") }
+        assertEquals(setOf(id),SearchScope.from(a).select(SourceIndex(Sources.list(c),c)))
+        item.put("bookSourceName","新名").put("lastUpdateTime",2)
+        val second=plan(b)
+        assertEquals(setOf(id),second.conflicts)
+        RuleImport.apply(c,second,setOf(id),KeepOptions(keepName=false))
+        assertEquals("原名",Sources.list(c).single { it.id==id }.name)
+        val all=SourceIndex(Sources.list(c),c)
+        val both=SearchScope(batches=setOf(a.id,b.id))
+        assertEquals(setOf(id),both.select(all))
+        assertEquals(setOf(id),SearchScope.from(a).select(all))
+        assertEquals(setOf(id),SearchScope.from(b).select(all))
+        val memory=SearchMemory(c)
+        val prior=memory.pinned
+        try {
+            memory.pinned=SearchScope(groups=setOf("小说","旅行"))
+            val selected=requireNotNull(SearchMemory(c).pinned)
+            assertTrue(id in selected.select(all))
+            assertFalse(Catalog.guten.id in selected.select(all))
+            assertTrue(selected.stale(SourceIndex()))
+        } finally {memory.pinned=prior}
+        val change=plan(b).apply { takeOver=true }
+        RuleImport.apply(c,change,setOf(id),KeepOptions(keepName=false))
+        assertEquals("新名",Sources.list(c).single { it.id==id }.name)
+        assertEquals(1,RuleImport.rollback(c,b))
+        assertEquals("原名",Sources.list(c).single { it.id==id }.name)
+        store.delete(a)
+        val after=SourceIndex(Sources.list(c),c)
+        assertTrue(both.stale(after))
+        assertEquals(setOf(id),SearchScope.from(b).select(after))
+        store.delete(b)
+        assertTrue(Sources.list(c).any { it.id==id })
+    }
+
+    @Test fun multiPageRankingDedupAndHistory() {
+        val s=ReadingSource(fixtureBook("https://novel.invalid/","书房"))
+        val html=buildString {
+            repeat(365) { append("<div class='book'><a href='/"+it+"'>山"+it+"</a><i>青河</i></div>") }
+        }
+        val hits=WebRules.searchResults(DocumentPage(s.url,html),s)
+        assertEquals(365,hits.size)
+        val p=SearchPage(s).append(Listing(hits.take(350),"page"),10)
+        val q=p.append(Listing(hits.drop(340),"page"),20)
+        assertEquals(365,q.listing!!.items.size)
+        assertFalse(q.append(Listing(hits,"page"),10).hasNext)
+        val works=WorkIndex()
+        repeat(3) { i ->
+            val site=ReadingSource(fixtureBook("https://n"+i+".invalid/","源"+i))
+            works.add(site,listOf(hits.first(),hits.first(),hits.last().copy(author="")))
+        }
+        works.add(s,listOf(hits.first().copy(author="谷雨")))
+        assertEquals(5,works.results("山",false).size)
+        assertEquals(2,works.results("山0",true).size)
+        assertEquals(3,works.results("青河",true).single().editions.size)
+        val memory=SearchMemory(c)
+        val before=memory.recent
+        val enabled=memory.rememberTerms
+        try {
+            memory.recent=emptyList()
+            memory.rememberTerms=true
+            memory.record("第一本")
+            memory.record("第二本")
+            memory.record("第一本")
+            memory.rememberTerms=false
+            memory.record("隐私")
+            assertEquals(listOf("第一本","第二本"),memory.recent)
+        } finally { memory.recent=before;memory.rememberTerms=enabled }
+    }
+
     @Test fun scriptConsentIsPerRevisionAndAnIsolateCanTimeOut():Unit = runBlocking {
         val site=ReadingSource(fixtureBook("https://script.example/","脚本书屋")
             .put("searchUrl","@js:'/find?q='+encodeURIComponent(key)")

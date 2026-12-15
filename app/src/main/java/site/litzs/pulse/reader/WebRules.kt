@@ -282,7 +282,6 @@ internal object WebRules {
         require(r.isNotBlank()) { "找不到列表规则" }
         val list = nodes(parse(page), r.removePrefix("-"),js)
         return (if (r.startsWith('-')) list.reversed() else list)
-            .take(350)
             .mapNotNull { row ->
                 fun read(key: String) = values(row, rules.field(key),js=js).firstOrNull().orEmpty()
                 val title = read("name")
@@ -343,11 +342,13 @@ internal object WebRules {
         page: Int,
         choice: String,
     ): Listing {
+        val step = if (choice.isEmpty()) ReadingStep.SEARCH else ReadingStep.DISCOVER
+        step.requireReady(c,site)
         val source = choice.ifEmpty { site.search }
         require(source.isNotEmpty()) { "请先选择发现分类，或添加搜索入口" }
         // A next-page URL may come from a website. Only the original, saved template
         // or a saved discovery entry can contain executable instructions.
-        val template = RuleScript.use(c,site,site.url,key,page) { js ->
+        val template = RuleScript.use(c,site,site.url,key,page,step) { js ->
             if (js==null) source else {
                 require(choice.isBlank() || explore(site).any { it.second==choice } ||
                     (!marker.containsMatchIn(choice) && "{{" !in choice)) { "页面地址不能包含脚本" }
@@ -388,7 +389,7 @@ internal object WebRules {
                 absolute(site.url, link),
                 data,
             )
-        val found = RuleScript.use(c,site,result.url,key,page) { js ->
+        val found = RuleScript.use(c,site,result.url,key,page,step) { js ->
             searchResults(result, site, choice.isNotEmpty(),js)
         }
         return Listing(
@@ -417,9 +418,10 @@ internal object WebRules {
     }
 
     suspend fun chapters(c: Context, site: ReadingSource, book: String): List<WebChapter> = withContext(Dispatchers.IO) {
-        if (site.needsScript) RuleAccess.requireScript(c,site)
+        ReadingStep.INFO.requireReady(c,site)
+        ReadingStep.TOC.requireReady(c,site)
         val info = BookNet.document(c, site, book)
-        val from = RuleScript.use(c,site,info.url) { js ->
+        val from = RuleScript.use(c,site,info.url,step=ReadingStep.INFO) { js ->
             values(parse(info), site.ruleInfo.field("tocUrl"),js=js).firstOrNull()
         }
         var page =
@@ -429,7 +431,7 @@ internal object WebRules {
         val output = mutableListOf<WebChapter>()
         while (visited.add(page.url)) {
             require(visited.size <= 100 && output.size < 30000) { "目录过长，请缩小书源返回范围" }
-            val (items, next) = RuleScript.use(c,site,page.url) { js -> toc(page, site, js) }
+            val (items, next) = RuleScript.use(c,site,page.url,step=ReadingStep.TOC) { js -> toc(page, site, js) }
             output.addAll(items)
             if (next.isEmpty() || next in visited) break
             delay(420)
@@ -492,9 +494,9 @@ internal object WebRules {
         var next = chapter.url
         while (next.isNotBlank() && visited.add(next)) {
             require(visited.size <= 60 && text.length <= 2000000 && images.size < 4000) { "单章分页过多" }
-            if (site.needsScript) RuleAccess.requireScript(c,site)
+            ReadingStep.BODY.requireReady(c,site)
             val document = BookNet.document(c, site, next)
-            val part = RuleScript.use(c,site,document.url) { js -> segment(document,site,js) }
+            val part = RuleScript.use(c,site,document.url,step=ReadingStep.BODY) { js -> segment(document,site,js) }
             if (site.comic) images += part.images else text.appendLine(part.body)
             next = part.next
             if (next in stop || next.isBlank()) break

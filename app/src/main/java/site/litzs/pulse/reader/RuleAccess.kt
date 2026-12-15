@@ -30,6 +30,20 @@ internal object RuleAccess {
             code.containsMatchIn(field.toString())
         })
 
+    fun steps(s: ReadingSource): Set<ReadingStep> {
+        if (!s.needsScript) return emptySet()
+        fun uses(vararg keys:String) = keys.any { code.containsMatchIn(s.raw.field(it)) }
+        if (uses("bookSourceUrl","header")) return ReadingStep.entries.toSet()
+        // jsLib contains definitions only. Never load it for a purely static stage.
+        return buildSet {
+            if (uses("searchUrl","ruleSearch")) add(ReadingStep.SEARCH)
+            if (uses("exploreUrl",if(s.raw.obj("ruleExplore").length()==0)"ruleSearch" else "ruleExplore"))
+                add(ReadingStep.DISCOVER)
+            if (uses("ruleBookInfo")) add(ReadingStep.INFO)
+            if (uses("ruleToc")) add(ReadingStep.TOC)
+            if (uses("ruleContent")) add(ReadingStep.BODY)
+        }
+    }
     fun version(site: ReadingSource): String {
         val complete = JSONObject().put("mode",site.mode)
         inputs.forEach { if (site.raw.has(it)) complete.put(it,site.raw.get(it)) }

@@ -235,7 +235,11 @@ private fun RemoteControlApp(
         }
     }
     incomingRule?.takeIf { Part.READER in activeParts && tab == Destination.BOOKS }?.let { link ->
-        key(launchTarget?.serial) { RuleSubscriptions(link) { incomingRule=null } }
+        key(launchTarget?.serial) { RuleSubscriptions(link,openBook={ book ->
+            ReaderStore.rememberAt(context,ReaderStore.progress(context,book),opened=true)
+            incomingRule=null
+            open(Destination.READING)
+        }) { incomingRule=null } }
     }
     incomingBook?.let { uri ->
         if (Part.READER in activeParts && tab == Destination.BOOKS)

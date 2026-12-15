@@ -25,7 +25,8 @@ internal fun RulePermissionDialog(site: ReadingSource, requested: String, close:
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Strong(site.name,18)
-                Small(site.host,Tide)
+                Small(site.host+"  ·  规则 "+site.ruleVersion.take(8),Tide)
+                if (site.scriptedSteps.isNotEmpty()) Small("含脚本的步骤  "+site.scriptedSteps.joinToString("、") { it.label })
                 if (site.needsScript) {
                     BookSwitch("允许隔离脚本", script, "对这份规则生效，脚本或地址改变后需重新授权") { script=it }
                     Small("脚本能处理搜索词、页面地址和内容。它无法直接联网，也不能访问手机文件、登录凭据、剪贴板和 Android 接口。",lines=6)
