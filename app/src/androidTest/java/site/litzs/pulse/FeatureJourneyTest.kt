@@ -237,6 +237,39 @@ class FeatureJourneyTest {
         }
     }
 
+    @Test fun sourceManagerRestoresFilterAndRowSixHundredWhenReturningFromEditor() {
+        val original=Sources.list(c)
+        val batch=(1..1000).map {n-> ReadingSource(fixtureBook("https://shelfn$n.invalid/","松间 "+n)
+            .put("bookSourceGroup",if(n<=900)"旅行笔记" else "自然"))}
+        try {
+            Sources.change(c,batch)
+            ui.onAllNodesWithText("阅读").onLast().performClick()
+            tap("书源")
+            tap("旅行笔记")
+            waitText("当前 900 ",true)
+            ui.onNodeWithTag("litz-source-list").performScrollToIndex(600)
+            waitText("松间 600")
+            tap("松间 600")
+            waitText("编辑书源")
+            ui.onNodeWithContentDescription("关闭面板").performClick()
+            waitText("松间 600")
+            ui.onNodeWithText("松间 600").assertIsDisplayed()
+            ui.onNodeWithText("旅行笔记").assertIsSelected()
+            tap("批量")
+            ui.onNodeWithText("选择区间").performScrollTo().performClick()
+            waitText("加入选择")
+            ui.onNodeWithTag("source-range-a").performTextReplacement("600")
+            ui.onNodeWithTag("source-range-b").performTextReplacement("608")
+            tap("加入选择")
+            waitText("已选 9")
+            ui.onNodeWithText("停用").performScrollTo().performClick()
+            waitText("已更新 9 个书源")
+            Assert.assertEquals((600..608).map {"松间 "+it}, Sources.list(c).filter {it.name.startsWith("松间 ") && !it.enabled}.map{it.name})
+        } finally {
+            Sources.change(c,original,batch.mapTo(hashSetOf()){it.id})
+        }
+    }
+
     @Test fun addPreviewSearchAndBatchEdit(){
         val store=RuleStore(c)
         val before=Sources.list(c)

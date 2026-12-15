@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
@@ -38,55 +39,58 @@ internal fun ColumnScope.SourceEditor(
             }
         )
     }
-    val keys = remember {
-        mutableStateMapOf<String, String>().apply {
-            put("name", existing?.name.orEmpty())
-            put("url", existing?.url.orEmpty())
-            put("search", existing?.search.orEmpty())
-            put("group", existing?.group.orEmpty())
-                put("login",existing?.raw?.field("loginUrl").orEmpty())
-                put("discover",existing?.discover.orEmpty())
-            put("json", existing?.raw?.toString(2).orEmpty())
-            existing?.let { s ->
-                for (k in
-                    listOf(
-                        "bookList",
-                        "name",
-                        "author",
-                        "bookUrl",
-                        "coverUrl",
-                        "intro",
-                        "lastChapter",
-                    )) put("search.$k", s.ruleSearch.field(k))
-                for (k in listOf("chapterList", "chapterName", "chapterUrl", "nextTocUrl")) put(
-                    "toc.$k",
-                    s.ruleToc.field(k),
-                )
-                put("tocUrl", s.ruleInfo.field("tocUrl"))
-                for (k in listOf("content", "nextContentUrl", "replaceRegex")) put(
-                    "body.$k",
-                    s.ruleContent.field(k),
-                )
-            }
-        }
-    }
+    var seed by remember {mutableStateOf(existing)}
+    val keys=remember {mutableStateMapOf<String,String>().apply {putAll(SourceForm.fields(existing))}}
     var comic by remember { mutableStateOf(existing?.comic == true) }
     var reason by remember { mutableStateOf("") }
+    var help by remember {mutableStateOf(false)}
+    var clipboard by remember {mutableStateOf<String?>(null)}
+    fun current()=SourceForm.merge(seed,keys,mode==0,comic)
+    fun rawSite():ReadingSource? {
+        val found=runCatching {Sources.fromText(keys["json"].orEmpty()).single()}.getOrNull()
+        if(found==null || (existing!=null && found.mode!=existing.mode)){
+            reason="请输入单个有效书源，保留原来的书源类型"
+            return null
+        }
+        return if(existing==null)found else ReadingSource(found.raw.put("pulseId",existing.id))
+    }
     if (existing == null)
         ChoiceRow(listOf("OPDS 书库", "导入 JSON", "自建规则"), mode) {
             mode = it
             reason = ""
         }
     else if (existing.mode == "legado")
-        ChoiceRow(listOf("规则字段", "原始 JSON"), if (mode == 1) 1 else 0) {
-            mode = if (it == 0) 2 else 1
+        ChoiceRow(listOf("规则字段", "原始 JSON"), if (mode == 1) 1 else 0) {pick ->
+            reason=""
+            if(pick==1 && mode!=1) {
+                keys["json"]=current().raw.toString(2)
+                mode=1
+            }else if(pick==0 && mode==1)rawSite()?.let {s->
+                keys.putAll(SourceForm.fields(s))
+                seed=s;comic=s.comic;mode=2
+            }
         }
+    Row(Modifier.horizontalScroll(rememberScrollState())){
+        TextButton({help=true}){Text("编辑帮助")}
+        if(existing!=null) TextButton({
+            val copy=(if(mode==1)rawSite() else current())?.raw?.toString()
+            if(copy!=null && copy.toByteArray().size>128*1024)reason="完整规则过大，请保存到本机后使用文件备份"
+            else clipboard=copy
+        }){Text("复制完整规则")}
+    }
+    if(help) SourceEditorHelp {help=false}
+    clipboard?.let {copy->SourceCopy(copy){clipboard=null}}
+    if(reason.isNotBlank())Notice(reason,true)
     @Composable
     fun field(id: String, title: String, hint: String = "", lines: Int = 1) {
+        var focused by remember(id){mutableStateOf(false)}
+        val raw=keys[id].orEmpty()
         OutlinedTextField(
-            keys[id].orEmpty(),
-            { keys[id] = it.take(if (id == "json") 1000000 else 12000) },
-            Modifier.fillMaxWidth(),
+            raw,
+            { if(it.length>(if (id == "json") 1000000 else 12000))
+                reason=if(id=="json")"超过粘贴上限，未截断写入。可从文件导入最多 16 MB。" else "字段过长，原内容未截断"
+              else { keys[id]=it;reason="" } },
+            Modifier.fillMaxWidth().onFocusChanged {focused=it.isFocused},
             singleLine = lines == 1,
             minLines = lines,
             maxLines = if (lines == 1) 1 else 12,
@@ -94,19 +98,23 @@ internal fun ColumnScope.SourceEditor(
             label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             placeholder = { Text(hint, fontSize = 14.sp) },
         )
+        if(focused && id!="json" && raw.length<500){
+            val choices=remember(id,hint,raw){SourceForm.suggestions(id,raw,hint)}
+            if(choices.isNotEmpty()) LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                items(choices){next->
+                    val tail=next.removePrefix(raw)
+                    SuggestionChip(onClick={keys[id]=next},label={Text(if(tail.length>45)tail.takeLast(45) else tail)})
+                }
+            }
+        }
     }
     fun build() {
         val name = keys["name"].orEmpty().trim()
         val url = keys["url"].orEmpty().trim()
-        val search = keys["search"].orEmpty().trim()
         if (mode == 1) {
             val raw = keys["json"].orEmpty().trim()
             if (existing == null) parse(raw)
-            else {
-                val parsed = runCatching { Sources.fromText(raw).single() }.getOrNull()
-                if (parsed == null) reason = "请输入单个有效书源"
-                else save(ReadingSource(parsed.raw.put("pulseId", existing.id)))
-            }
+            else rawSite()?.let(save)
             return
         }
         if (
@@ -118,29 +126,7 @@ internal fun ColumnScope.SourceEditor(
             reason = "请填写名称及完整的 HTTP 或 HTTPS 地址，地址内不要放账号密码"
             return
         }
-        val j =
-            existing?.let { JSONObject(it.raw.toString()).put("pulseId", it.id) } ?: JSONObject()
-        j.put("pulseType", if (mode == 0) "opds" else "legado")
-            .put("bookSourceName", name)
-            .put("bookSourceUrl", url)
-            .put("searchUrl", search)
-            .put("bookSourceGroup", keys["group"].orEmpty())
-        if (mode == 2) {
-            fun write(prefix: String, rules: String) {
-                val obj = j.obj(rules)
-                keys
-                    .filterKeys { it.startsWith("$prefix.") }
-                    .forEach { (key, value) -> obj.put(key.substringAfter('.'), value.trim()) }
-                j.put(rules, obj)
-            }
-            j.put("loginUrl",keys["login"].orEmpty().trim()).put("exploreUrl",keys["discover"].orEmpty().trim())
-            write("search", "ruleSearch")
-            write("toc", "ruleToc")
-            write("body", "ruleContent")
-            j.put("ruleBookInfo", j.obj("ruleBookInfo").put("tocUrl", keys["tocUrl"].orEmpty()))
-            j.put("bookSourceType", if (comic) 2 else 0)
-        }
-        val site = ReadingSource(j)
+        val site=current()
         if (site.structuralProblem.isNotBlank() && existing == null &&
             ReadingStep.SEARCH.problem(site).isNotBlank() && ReadingStep.DISCOVER.problem(site).isNotBlank()) reason = site.structuralProblem else save(site)
     }
@@ -186,8 +172,15 @@ internal fun ColumnScope.SourceEditor(
                 field("search.coverUrl", "封面 · 可选", "img@src")
                 field("search.intro", "简介 · 可选", ".intro@text")
                 field("search.lastChapter", "最新章节 · 可选", ".latest@text")
+                Section("详情页")
+                field("info.init","根节点 · 可选",".info")
+                field("info.name","书名 · 可选","h1@text")
+                field("info.author","作者 · 可选",".author@text")
+                field("info.coverUrl","封面 · 可选","img@src")
+                field("info.intro","简介 · 可选",".intro@text")
+                field("info.lastChapter","最新章节 · 可选",".latest@text")
                 Section("章节目录")
-                field("tocUrl", "目录地址 · 详情页含目录则留空", ".toc@href")
+                field("info.tocUrl", "目录地址 · 详情页含目录则留空", ".toc@href")
                 field("toc.chapterList", "章节列表", "#chapters a")
                 field("toc.chapterName", "章节名", "text")
                 field("toc.chapterUrl", "章节地址", "href")
@@ -202,7 +195,6 @@ internal fun ColumnScope.SourceEditor(
                 field("body.replaceRegex", "清理规则 · 可选", "##表达式##替换内容")
             }
         }
-        if (reason.isNotBlank()) Notice(reason, true)
         Button(onClick = ::build, modifier = Modifier.fillMaxWidth()) {
             Text(if (mode == 1 && existing == null) "检查并选择" else "保存书源")
         }

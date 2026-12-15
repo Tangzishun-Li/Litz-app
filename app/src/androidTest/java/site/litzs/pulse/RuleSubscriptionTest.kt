@@ -17,6 +17,7 @@ import org.junit.*
 import org.junit.Assert.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
+import site.litzs.pulse.ui.BookCode
 import site.litzs.pulse.ui.sample
 
 internal fun fixtureBook(url: String, name: String, stamp: Long = 0L) = JSONObject()
@@ -165,13 +166,40 @@ class RuleSubscriptionTest {
         assertTrue(source.raw.has("header"))
     }
 
+    @Test fun sourceFormAndSharePreserveExtensionsWithoutPassingSecrets() {
+        val base=fixtureBook("https://demo.invalid/","阅  ·  天海")
+            .put("ruleBookInfo",JSONObject().put("intro","p@text").put("unknown",27))
+            .put("header",JSONObject().put("Authorization","NeverShare"))
+        base.put("ruleSearch",base.getJSONObject("ruleSearch").toString())
+        val site=ReadingSource(base)
+        val initial=SourceForm.fields(site)
+        val unmodified=SourceForm.merge(site,initial,false,false)
+        assertEquals(site.ruleVersion,unmodified.ruleVersion)
+        assertTrue(unmodified.raw.opt("ruleSearch") is String)
+        val edited=SourceForm.merge(site,initial+mapOf("info.name" to ".title@text","name" to "小书房"),false,false)
+        assertEquals(site.id,edited.id)
+        assertEquals("小书房",edited.name)
+        assertEquals(27,edited.ruleInfo.getInt("unknown"))
+        assertEquals(".title@text",edited.ruleInfo.getString("name"))
+        assertTrue("p@text" in SourceForm.suggestions("info.intro","p@te",""))
+        val export=SharedBooks.sources(listOf(edited))
+        assertEquals(1,export.accepted)
+        assertFalse(export.data.contains("NeverShare"))
+        val qr=BookCode.encode(export.data)
+        try {
+            val decoded=BookCode.decode(qr)
+            assertEquals("小书房",Sources.fromText(decoded).single().name)
+        } finally {qr.recycle()}
+        assertTrue(runCatching {BookCode.encode("大".repeat(800))}.isFailure)
+    }
+
     @Test fun qrPreviewDoesNotFetchTheDecodedUrl() {
         val url="https://books.invalid/subscriptions"
         val code=com.google.zxing.qrcode.QRCodeWriter().encode(url,com.google.zxing.BarcodeFormat.QR_CODE,320,320)
         val bitmap=android.graphics.Bitmap.createBitmap(IntArray(320*320) {
             if(code[it%320,it/320]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
         },320,320,android.graphics.Bitmap.Config.ARGB_8888)
-        try { assertEquals(url,site.litzs.pulse.ui.BookCode.decode(bitmap)) } finally {bitmap.recycle()}
+        try { assertEquals(url,BookCode.decode(bitmap)) } finally {bitmap.recycle()}
     }
 
     @Test fun partialSourcesAreSearchableButOnlyTheirActualStageCanRun():Unit=runBlocking {
@@ -821,5 +849,42 @@ class RuleSubscriptionTest {
         assertTrue("Subscription import stalled", loaded-parsed < 15_000)
         stats.putString("stream","sources=$n previewMs="+(parsed-start)+" importMs="+(loaded-parsed)+" batchMs="+(android.os.SystemClock.elapsedRealtime()-loaded))
         InstrumentationRegistry.getInstrumentation().sendStatus(2,stats)
+        val night=updated.filter("",SiteFilter.ON,"夜晚",SiteOrder.SAVED)
+        assertEquals(n/2,night.size)
+        val ordered=night.map {it.id}
+        val selected=ShelfLogic.range(ordered,599,612)
+        val moved=SourceChanges(group="晚读").apply(c,updated,selected)
+        assertEquals(14,moved.filter("",SiteFilter.ALL,"晚读",SiteOrder.SAVED).size)
+        val keys=ordered.asReversed()
+        val sorted=SourceChanges(orderKeys=keys).apply(c,moved,keys.toSet())
+        assertEquals(keys,sorted.filter("",SiteFilter.ON,"夜晚",SiteOrder.SAVED).map {it.id})
+        val moving=keys.toSet()
+        assertEquals(moved.sites.filter {it.id !in moving}.map {it.id},
+            sorted.sites.filter {it.id !in moving}.map {it.id})
+        assertTrue(runCatching {SourceChanges(orderKeys=ordered).apply(c,moved,keys.toSet())}.isFailure)
+        val clean=SourceChanges(group="晚读",subtract=true).apply(c,sorted,selected)
+        assertTrue(clean.sites.none {"晚读" in it.groups})
+        assertTrue(clean.sites.filter {it.id in selected}.all {it.groups==listOf("夜晚")})
+        val first=SourceChanges(position=0).apply(c,clean,selected)
+        val wanted=keys.filter {it in selected}
+        assertEquals(wanted,first.sites.take(14).map {it.id})
+        val end=SourceChanges(position=Int.MAX_VALUE).apply(c,first,selected)
+        assertEquals(wanted,end.sites.takeLast(14).map {it.id})
+    }
+
+    @Test fun duplicateLoginAndDiscoveryFiltersAreOnlyLocal() {
+        val a=ReadingSource(fixtureBook("https://one.invalid/","共同").put("loginUrl","/account")
+            .put("exploreUrl","分类::/all"))
+        val b=ReadingSource(fixtureBook("https://two.invalid/","共同").put("enabledExplore",false)
+            .put("exploreUrl","分类::/index"))
+        val d=ReadingSource(fixtureBook("https://two.invalid/book","同站").put("enabled",false))
+        val z=ReadingSource(fixtureBook("https://other.invalid/","独立"))
+        val index=SourceIndex(listOf(z,d,b,a))
+        fun hits(kind:SiteFilter)=index.filter("",kind,null,SiteOrder.HOST).map {it.id}.toSet()
+        assertEquals(setOf(a.id,b.id,d.id),hits(SiteFilter.DUPLICATE))
+        assertEquals(setOf(a.id),hits(SiteFilter.NEED_LOGIN))
+        assertEquals(setOf(a.id),hits(SiteFilter.DISCOVERY))
+        assertEquals(setOf(b.id),hits(SiteFilter.HIDDEN_DISCOVERY))
+        assertEquals(d.id,index.filter("",SiteFilter.ALL,null,SiteOrder.ENABLED).last().id)
     }
 }

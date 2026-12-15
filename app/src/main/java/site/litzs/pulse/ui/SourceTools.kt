@@ -22,6 +22,14 @@ import site.litzs.pulse.reader.*
 import site.litzs.pulse.reader.BookFiles.readLimited
 
 internal object BookCode {
+    fun encode(raw:String):Bitmap {
+        require(raw.toByteArray().size in 1..2000)
+        val bits=com.google.zxing.qrcode.QRCodeWriter().encode(raw,BarcodeFormat.QR_CODE,768,768,
+            mapOf(EncodeHintType.CHARACTER_SET to "UTF-8",EncodeHintType.MARGIN to 4))
+        return Bitmap.createBitmap(IntArray(bits.width*bits.height) {i->
+            if(bits[i%bits.width,i/bits.width]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        },bits.width,bits.height,Bitmap.Config.ARGB_8888)
+    }
     fun decode(b:Bitmap):String {
         require(b.width.toLong()*b.height<=8_000_000) { "图片尺寸过大，请先裁剪到二维码" }
         val pixels=IntArray(b.width*b.height)

@@ -3,6 +3,8 @@ package site.litzs.pulse.ui
 import android.annotation.SuppressLint
 import android.webkit.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,15 +28,33 @@ internal fun SourceLogin(site:ReadingSource,close:()->Unit) {
     val properties=DialogProperties(securePolicy=SecureFlagPolicy.SecureOn,usePlatformDefaultWidth=false)
     fun leave() { web?.stopLoading(); close() }
     if (!opening) {
+        var headers by remember(site){mutableStateOf(false)}
+        val connected=SourceSession.connected(c,site)
+        val status by produceState("",site,headers,connected) {
+            if(headers && connected && supported) {
+                value=try {
+                    if(SourceSession.header(c,site,site.url)!=null)"Cookie  ·  已设置，值已隐藏"
+                    else "此地址尚无可用 Cookie"
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(_:Exception){"本机无法检查当前会话"}
+            } else value=""
+        }
         AlertDialog(onDismissRequest=close,properties=DialogProperties(securePolicy=SecureFlagPolicy.SecureOn),
             title={Text(title)},text={
-                Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Strong(site.name)
                     Small(site.host,Tide)
                     when {
                         !safe -> Notice("请给该书源设置有效的 HTTPS 网址后再登录。")
                         !supported -> Notice("系统 WebView 不支持隔离账号。更新系统 WebView 后再登录，仍可匿名找书。")
                         else -> Small("只打开当前网站。登录或验证后点「完成登录」并重试原来的操作。此站会话仅用于同一书源，不随导出和同步传输。",lines=6)
+                    }
+                    if(connected && supported){
+                        TextButton({headers=!headers}){Text(if(headers)"收起登录诊断" else "查看登录诊断")}
+                        if(headers){
+                            Small(status,Tide,lines=3)
+                            Small("只检查当前地址已保存的登录头，不联网验证有效期。")
+                        }
                     }
                     if(issue.isNotBlank()) Small(issue,Copper,lines=3)
                     if(supported && safe) TextButton({

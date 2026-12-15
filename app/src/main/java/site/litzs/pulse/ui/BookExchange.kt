@@ -81,7 +81,8 @@ internal fun SourceFilePreview(sites:List<ReadingSource>,close:()->Unit,done:(St
                 Button({export.launch("Litz-分享书源.json")},enabled=data.accepted>0 && !busy){Text("保存 JSON")}
                 TextButton({show=!show}){Text(if(show)"收起预览" else "预览文件")}
             }
-            if(show) {
+            if(show && data.accepted>0) {
+                SourceShareRow(data){error=it}
                 val lines=remember(data){data.data.lines()}
                 LazyColumn(Modifier.weight(1f)) {items(lines){line->Small(line,Print,lines=15)}}
             }

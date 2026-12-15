@@ -107,6 +107,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     val detailScroll=rememberLazyListState()
     var chapters by remember { mutableStateOf(emptyList<WebChapter>()) }
     val managerScroll=rememberLazyListState()
+    val sourceView=remember { SourceView() }
     var diagnostic by remember {mutableStateOf(initialDiagnostic)}
     var fromDiagnostic by remember {mutableStateOf(false)}
     var query by rememberSaveable { mutableStateOf("") }
@@ -227,7 +228,19 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     }
     fun add(incoming: List<ReadingSource>) {
         go("保存书源") {
-            index = withContext(Dispatchers.IO) { SourceIndex(Sources.change(c, incoming),c) }
+            val previous=editing?.takeIf {page==PageKind.EDIT}
+            index = withContext(Dispatchers.IO) {
+                val next=synchronized(Sources) {
+                    val current=Sources.list(c)
+                    if(previous==null)Sources.change(c,incoming)
+                    else {
+                        val old=current.firstOrNull {it.id==previous.id}
+                        require(old===previous || old?.raw?.toString()==previous.raw.toString()){"书源已变更，返回管理页重试"}
+                        Sources.change(c,current.map { if(it.id==previous.id)incoming.single() else it })
+                    }
+                }
+                SourceIndex(next,c)
+            }
             page = if (fromSearch) PageKind.HUB else PageKind.SOURCES
             fromSearch=false
             message = "已保存 " + incoming.size + " 个书源"
@@ -329,27 +342,28 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 edit={ editing=it; editorKey++; page=PageKind.EDIT },
                 pick={ pick.launch(arrayOf("*/*")) },
             scan={value -> go("读取书源"){preview(value)}},
-            listState=managerScroll,
+            listState=managerScroll,screen=sourceView,
                 export={ ids ->
                     exportList=if(ids==null) index.sites else index.sites.filter { it.id in ids }
                 },
                 account={account=it},
                 permission={ permission=it to ""; retry=null },
                 search={site ->
-                across.home()
-                across.range=SearchScope.single(site)
-                searchFromManager=true
-                page=PageKind.HUB
-            },
-            test={site ->
+                    across.home()
+                    across.range=SearchScope.single(site)
+                    searchFromManager=true
+                    page=PageKind.HUB
+                },
+                test={site ->
                     originManage=true
                     if (site.mode=="legado") {diagnostic=site;page=PageKind.TEST}
-                else load(site,"")
+                    else load(site,"")
                 },
                 change={ changes,ids ->
                     val previous=index
                     go("保存书源") {
                         index=changes.apply(c,previous,ids)
+                        if(changes.orderKeys!=null || changes.position!=null){sourceView.sort.value=SiteOrder.SAVED;sourceView.reverse.value=false}
                         selection=null
                         message=(if (changes.remove) "已移除 " else "已更新 ")+ids.size+" 个书源"
                     }
