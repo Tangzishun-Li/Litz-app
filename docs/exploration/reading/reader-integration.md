@@ -1,5 +1,7 @@
 # Read You 接入设计
 
+[探索提案](../README.md) · [项目首页](../../../README.md)
+
 当前版本提供 FreshRSS 订阅维护、单源计划、服务健康和视频订阅。本文记录文章阅读模块的预留设计。没有导入 Read You 的数据库、账号、源码或定时任务。未安装适配器时不会发出文章、翻译或摘要请求。
 
 ## 模块放在哪里
@@ -29,7 +31,7 @@
 | [Settings](https://github.com/Tangzishun-Li/ReadYou/blob/d2b979ccad9a3e54b9499929a9dc2824578b0fd9/app/src/main/java/me/ash/reader/infrastructure/preference/Settings.kt) | 外观继承 Litz，账号参数和阅读偏好分开保存 | 字体、底栏、通知、网络限制共享。行距、图文密度、加载全文、滚动标已读、归档期限、仅充电同步和排除列表按账号保留 |
 | [WidgetRepository](https://github.com/Tangzishun-Li/ReadYou/blob/d2b979ccad9a3e54b9499929a9dc2824578b0fd9/app/src/main/java/me/ash/reader/ui/widget/WidgetRepository.kt) | `ArticleSnapshot` → `ArticleGlance` | 单张桌面卡绑定一个账号，可选分类、来源或星标。先读同账户缓存，不在绘制函数联网 |
 
-代码预留在 [RssReaderPort.kt](../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) 和 [ArticleTools.kt](../app/src/main/java/site/litzs/pulse/data/ArticleTools.kt)。原读写接口版本保持为 1，新增接口可选。正式合并前需核对所选版本的[上游许可](https://github.com/Tangzishun-Li/ReadYou/blob/d2b979ccad9a3e54b9499929a9dc2824578b0fd9/LICENSE)、第三方依赖和归属说明。
+代码预留在 [RssReaderPort.kt](../../../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) 和 [ArticleTools.kt](../../../app/src/main/java/site/litzs/pulse/data/ArticleTools.kt)。原读写接口版本保持为 1，新增接口可选。正式合并前需核对所选版本的[上游许可](https://github.com/Tangzishun-Li/ReadYou/blob/d2b979ccad9a3e54b9499929a9dc2824578b0fd9/LICENSE)、第三方依赖和归属说明。
 
 ## AI 与桌面卡
 
@@ -49,4 +51,4 @@
 1. 用临时账号测试相同文章 ID、跨账号切换、分页去重、重试与撤回星标。
 2. 按来源验证关闭、仅手动、周计划、低电量与离线恢复。停用模块后检查任务、请求和通知全部停止。
 3. 验证正文选择、手势返回、小屏大字、无图列表、离线缓存与桌面隐私开关。
-4. 为每条处理线路分别覆盖明确授权、拒绝、撤销、超时、错账号、模型配置变更和缓存隔离。现有 [ArticleToolsTest](../app/src/test/java/site/litzs/pulse/ArticleToolsTest.kt) 已用虚构数据检查基础合约。
+4. 为每条处理线路分别覆盖明确授权、拒绝、撤销、超时、错账号、模型配置变更和缓存隔离。现有 [ArticleToolsTest](../../../app/src/test/java/site/litzs/pulse/ArticleToolsTest.kt) 已用虚构数据检查基础合约。

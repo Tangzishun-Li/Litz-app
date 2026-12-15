@@ -114,7 +114,7 @@
 
 界面截图来自隔离的 Android 模拟器和示例资料。桌面卡由应用的绘制代码生成。[启动画面](docs/screens/sunrise.png)也来自同一组演示数据。
 
-后续设计包括[音乐库与兴趣馆方案](docs/music-and-interests.md)、[文章阅读、AI 与桌面卡的预留接口](docs/reader-integration.md)和[OPPO 流体云调研](docs/live-activities.md)。当前版本没有合并外部阅读器或启用厂商胶囊。
+[探索提案](docs/exploration/README.md)收录[播放器体验与组件清单](docs/exploration/music-player/README.md)、[兴趣馆](docs/exploration/interests/README.md)、[文章阅读与 AI](docs/exploration/reading/reader-integration.md)和[OPPO 流体云](docs/exploration/system/live-activities.md)。已上线功能见各模块的使用指南。
 
 ## 架构与存档
 
