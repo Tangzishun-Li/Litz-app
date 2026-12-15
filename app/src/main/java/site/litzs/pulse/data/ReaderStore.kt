@@ -47,6 +47,7 @@ internal data class Volume(
     val updatedAt:Long=0, val failed:Boolean=false, val watch:Boolean=true,
     val sourceName:String="", val tags:String="", val memo:String="", val summary:String="",
     val recordTime:Boolean=true, val syncBook:Boolean=true, val pinned:Boolean=false,
+    val plate:Int=-1,
 ) {
     val progress
         get() =
@@ -113,6 +114,7 @@ internal object ReaderStore {
             opened = prefs.getLong(v.id + "opened", 0),
             seconds = prefs.getLong(v.id + "seconds", 0),
             customCover = prefs.getBoolean(v.id + "customCover", false),
+            plate=prefs.getInt(v.id+"plate",-1).takeIf {it in 0..24}?:-1,
             newChapters = prefs.getInt(v.id + "new", 0),
             groups=ShelfFolders.groups(prefs,v.id),
             series=prefs.getString(v.id+"series","").orEmpty(),

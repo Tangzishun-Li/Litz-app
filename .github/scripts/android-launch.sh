@@ -162,7 +162,7 @@ case "$SUITE" in
         seed
         run_tests feeds
         run_tests features -e gallery 1
-        for name in rule-preview subscription-results shelf-group; do
+        for name in rule-preview subscription-results shelf-group jacket; do
       adb pull "/sdcard/Android/data/$pkg/files/gallery/$name.png" "$report/$name.png"
     done
         ;;

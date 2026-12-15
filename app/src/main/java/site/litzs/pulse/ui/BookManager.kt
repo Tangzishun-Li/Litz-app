@@ -137,6 +137,8 @@ internal fun ManageBook(
     var summary by remember(v.id) {mutableStateOf(v.summary)}
     var advanced by remember {mutableStateOf(false)}
     var comparison by remember {mutableStateOf(false)}
+    var jacket by remember {mutableStateOf(false)}
+    if(jacket)JacketPicker(v,cover){jacket=false}
     var division by remember { mutableStateOf(false) }
     var clean by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -157,7 +159,7 @@ internal fun ManageBook(
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverBook(v, Modifier.size(94.dp, 132.dp).clickable(onClick = cover))
+                CoverBook(v, Modifier.size(94.dp, 132.dp).clickable(onClickLabel="设计书封"){jacket=true})
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Strong(v.title, 19, lines = 3)
                     Small(v.author.ifBlank { "未填写作者" })
@@ -171,7 +173,7 @@ internal fun ManageBook(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onRead, modifier = Modifier.weight(1f)) { Text("阅读") }
-                TextButton(onClick = cover) { Text("换封面") }
+                TextButton(onClick = {jacket=true}) { Text("换封面") }
                 TextButton(onClick = { editing = !editing }) { Text("编辑资料") }
             }
             if (editing) {

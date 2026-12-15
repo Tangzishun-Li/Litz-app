@@ -2,6 +2,8 @@ package site.litzs.pulse.reader
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import site.litzs.pulse.ui.ShelfLandscapes
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -308,6 +310,15 @@ internal object BookFiles {
         if(bitmap.allocationByteCount<=4*1024*1024)covers.put(key,bitmap)
         return bitmap
     }
+    suspend fun chooseJacket(c:Context,v:Volume,plate:Int)=withContext(Dispatchers.IO) {
+        require(plate in -1 until ShelfLandscapes.count && ReaderStore.meta(c,v.id).isFile)
+        ReaderStore.prefs(c).edit().putInt(v.id+"plate",plate).apply()
+        invalidateCover(v.id)
+        File(ReaderStore.folder(c,v.id),"widget-cover").delete()
+        thumbnail(c,v.copy(plate=plate))
+        site.litzs.pulse.widget.ShelfCards.redraw(c,Part.READER)
+        ReaderStore.rev.value++
+    }
     suspend fun restoreCover(c:Context,v:Volume)=withContext(Dispatchers.IO) {
         val dir=ReaderStore.folder(c,v.id)
         val original=File(dir,"poster-original")
@@ -315,9 +326,9 @@ internal object BookFiles {
         if(original.isFile) { atomic(poster,original.readBytes()); original.delete() }
         else if(v.customCover)poster.delete()
         File(dir,"widget-cover").delete()
-        ReaderStore.prefs(c).edit().putBoolean(v.id+"customCover",false).apply()
+        ReaderStore.prefs(c).edit().putBoolean(v.id+"customCover",false).remove(v.id+"plate").apply()
         invalidateCover(v.id)
-        thumbnail(c,v)
+        thumbnail(c,v.copy(plate=-1))
         site.litzs.pulse.widget.ShelfCards.redraw(c,Part.READER)
         ReaderStore.rev.value++
     }
@@ -336,10 +347,11 @@ internal object BookFiles {
             val target = File(ReaderStore.folder(c, v.id), "widget-cover")
             if (
                 !target.exists() &&
-                    (v.cover.isNotBlank() || File(target.parentFile, "poster").isFile)
+                    (v.plate>=0 || v.cover.isNotBlank() || File(target.parentFile, "poster").isFile)
             ) {
                 try {
-                    val src = cover(c, v, 230) ?: return@withContext
+                    val src = if(v.plate>=0)ShelfLandscapes.get(v.plate).asAndroidBitmap()
+                    else cover(c, v, 230) ?: return@withContext
                     val scale = minOf(280f / src.width, 440f / src.height, 1f)
                     val lite =
                         Bitmap.createScaledBitmap(
@@ -376,8 +388,8 @@ internal object BookFiles {
                 atomic(existing, out.toByteArray())
                 invalidateCover(v.id)
                 File(dir, "widget-cover").delete()
-                thumbnail(c, v)
-                ReaderStore.prefs(c).edit().putBoolean(v.id + "customCover", true).apply()
+                thumbnail(c, v.copy(plate=-1))
+                ReaderStore.prefs(c).edit().putBoolean(v.id + "customCover", true).remove(v.id+"plate").apply()
                 site.litzs.pulse.widget.ShelfCards.redraw(c, Part.READER)
                 ReaderStore.rev.value++
             } finally {

@@ -43,6 +43,7 @@ internal object LibraryBooks {
         put("marks",JSONArray(v.marks.toList()))
         put("favorite",v.favorite)
         put("pinned",v.pinned)
+        if(v.plate>=0)put("plate",v.plate)
         put("quiet",v.quiet).put("noWatch",!v.watch).put("noRecord",!v.recordTime)
         put("finished",v.finished)
         put("notes",JSONArray(Notebook.all(c,v).map { it.json() }))
@@ -195,6 +196,7 @@ internal object LibraryBooks {
         if (notes.isNotEmpty()) Notebook.save(c,book,(Notebook.all(c,book)+notes).distinctBy { it.id })
         if(fresh) {
             ReaderStore.prefs(c).edit().putBoolean(id+"pinned",row.optBoolean("pinned"))
+                .putInt(id+"plate",row.optInt("plate",-1).takeIf {it in 0..24}?:-1)
                 .putBoolean(id+"quiet",row.optBoolean("quiet")).putBoolean(id+"noRecord",row.optBoolean("noRecord"))
                 .putBoolean(id+"noWatch",row.optBoolean("noWatch")).apply()
             row.optJSONObject("turns")?.let {BookTurns.read(it).save(c,id)}

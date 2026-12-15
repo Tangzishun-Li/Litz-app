@@ -222,6 +222,16 @@ class FeatureJourneyTest {
             ui.waitUntil(10000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
             ui.onNodeWithTag(tag).performTouchInput { longClick() }
             waitText("书籍详情")
+            tap("换封面")
+            waitText("设计书封")
+            tap("夜车")
+            tap("陶红")
+            waitText("夜车 · 陶红")
+            Assert.assertEquals(-1,ReaderStore.progress(c,sample).plate)
+            shot("jacket")
+            tap("应用书封")
+            ui.waitUntil(10000) {ui.onAllNodesWithText("设计书封").fetchSemanticsNodes().isEmpty()}
+            Assert.assertEquals(12,ReaderStore.progress(c,sample).plate)
             ui.onNodeWithContentDescription("关闭面板").performClick()
             ui.onNodeWithContentDescription("管理书架").performClick()
             ui.onNodeWithTag(tag).performClick()

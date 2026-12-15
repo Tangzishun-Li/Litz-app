@@ -213,6 +213,7 @@ class ReadingLibraryTest {
         val localPlan=FilterPlan(own=listOf(BookFilter("路径","小路","小径")))
         localPlan.save(c,book.id)
         ShelfFolders.flags(c,listOf(book),"pinned",true)
+        BookFiles.chooseJacket(c,book,16)
         val zip = File(c.cacheDir, "往返.zip")
         BookTransfer.pack(c, listOf(book), Uri.fromFile(zip))
         assertTrue(
@@ -231,6 +232,8 @@ class ReadingLibraryTest {
         assertEquals(report, "私人书架", restored.shelf)
         assertTrue(restored.favorite)
         assertTrue(restored.pinned)
+        assertEquals(16,restored.plate)
+        assertTrue(File(ReaderStore.folder(c,restored.id),"widget-cover").length()>0)
         assertEquals(localPlan,FilterPlan.load(c,restored.id))
         assertEquals(schedule,ChapterPace.load(c,restored.id))
         assertEquals(stylePreset,TypePresets.all(c).single {it.id==stylePreset.id})

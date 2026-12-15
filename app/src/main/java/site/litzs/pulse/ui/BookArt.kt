@@ -133,6 +133,14 @@ private fun Density.woodcut(seed:Int,w:Float,h:Float):DrawScope.()->Unit {
  * status and progress remain native text. No per-book bitmap or disk lookup for TXT. */
 internal object ShelfLandscapes {
     const val count=25
+    // Pick from two independent portions of the immutable content id. Retitling,
+    // reordering or changing a folder must not change an unassigned print.
+    fun automatic(id:String):Int {
+        if(id.length!=32)return id.hashCode().mod(count)
+        val palette=id.take(6).toIntOrNull(16)?:return id.hashCode().mod(count)
+        val subject=id.takeLast(6).toIntOrNull(16)?:return id.hashCode().mod(count)
+        return subject.mod(5)*5 + palette.mod(5)
+    }
     private val images=android.util.LruCache<Int,ImageBitmap>(count)
     private val queue=Dispatchers.Default.limitedParallelism(1)
     fun peek(id:Int)=images.get(id.mod(count))
@@ -149,7 +157,7 @@ internal object ShelfLandscapes {
 }
 
 @Composable
-private fun JacketArt(seed:Int,modifier:Modifier){
+internal fun JacketArt(seed:Int,modifier:Modifier){
     val artId=seed.mod(ShelfLandscapes.count)
     val available=remember(artId){ShelfLandscapes.peek(artId)}
     val pic=available ?: key(artId){
@@ -164,7 +172,7 @@ private fun JacketArt(seed:Int,modifier:Modifier){
 @Composable
 internal fun CoverBook(v: Volume, modifier: Modifier) {
     val c = LocalContext.current
-    val pic=if(v.cover.isEmpty() && !v.customCover && !v.online && v.kind!="PDF")null else {
+    val pic=if(v.plate>=0 || v.cover.isEmpty() && !v.customCover && !v.online && v.kind!="PDF")null else {
         val revision by BookFiles.coverVersion.collectAsState()
         key(v.id,v.cover,v.customCover,revision){
             produceState<android.graphics.Bitmap?>(null) {
@@ -184,12 +192,7 @@ internal fun CoverBook(v: Volume, modifier: Modifier) {
             )
         else {
             JacketArt(
-                (v.id + v.title).hashCode() +
-                    when (v.kind) {
-                        "EPUB" -> 2
-                        "MD" -> 1
-                        else -> 0
-                    },
+                v.plate.takeIf {it>=0}?:ShelfLandscapes.automatic(v.id),
                 Modifier.matchParentSize(),
             )
             Column(

@@ -403,6 +403,10 @@ internal class LibrarySync(
                         added++
                     }
                     if(!LibraryBooks.merge(c,row,fresh))conflicts+=id
+                    else if(fresh && row.optInt("plate",-1) in 0..24) {
+                        File(ReaderStore.folder(c,id),"widget-cover").delete()
+                        BookFiles.thumbnail(c,ReaderStore.load(c,id))
+                    }
                 }
                 val msg = "已处理 "+rows.size+" 本  ·  新增 "+added+" 本"+
                     if(conflicts.isEmpty())"" else "  ·  "+conflicts.size+" 本目录或分章不同，已保留手机位置与笔记"

@@ -23,7 +23,7 @@ internal object BookTransfer {
             "percent",
             "offset",
             "page",
-            "shelf","series","volume","tags","memo","summary","noWatch","noSync","quiet","noRecord","pinned","searchName","searchAuthor",
+            "shelf","series","plate","volume","tags","memo","summary","noWatch","noSync","quiet","noRecord","pinned","searchName","searchAuthor",
             "finished",
             "favorite",
         )
@@ -133,6 +133,7 @@ internal object BookTransfer {
             if (!supported(key)) continue
             val field = v.id + key
             when (key) {
+                "plate" -> e.putInt(field,fields.optInt(key,-1).takeIf { it in 0..24 }?:-1)
                 "volume" -> e.putInt(field,fields.optInt(key).coerceIn(0,100000))
                 "noWatch","noSync","quiet","noRecord","pinned" -> e.putBoolean(field,fields.optBoolean(key))
                 "series","tags","memo","summary","shelf","searchName","searchAuthor",
@@ -256,6 +257,11 @@ internal object BookTransfer {
                                                         TextIndex.apply(c, fresh, rule)
                                                     else fresh
                                                 state(c, v, j, poster)
+                                val restored=ReaderStore.progress(c,v)
+                                if(restored.plate>=0 || restored.customCover){
+                                    File(ReaderStore.folder(c,v.id),"widget-cover").delete()
+                                    BookFiles.thumbnail(c,restored)
+                                }
                                                 count++
                                             }
                                         }
