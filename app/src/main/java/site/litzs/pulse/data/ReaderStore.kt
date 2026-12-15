@@ -46,7 +46,7 @@ internal data class Volume(
     val archived:Boolean=false, val secret:Boolean=false, val quiet:Boolean=false,
     val updatedAt:Long=0, val failed:Boolean=false, val watch:Boolean=true,
     val sourceName:String="", val tags:String="", val memo:String="", val summary:String="",
-    val recordTime:Boolean=true, val syncBook:Boolean=true,
+    val recordTime:Boolean=true, val syncBook:Boolean=true, val pinned:Boolean=false,
 ) {
     val progress
         get() =
@@ -118,7 +118,7 @@ internal object ReaderStore {
             series=prefs.getString(v.id+"series","").orEmpty(),
             volume=prefs.getInt(v.id+"volume",0),
             secret=ShelfFolders.isPrivate(c,v.id), archived=prefs.getBoolean(v.id+"archived",false),
-            quiet=prefs.getBoolean(v.id+"quiet",false),
+            quiet=prefs.getBoolean(v.id+"quiet",false), pinned=prefs.getBoolean(v.id+"pinned",false),
             updatedAt=prefs.getLong(v.id+"updateTime",0),
             failed=prefs.getBoolean(v.id+"updateFailed",false), watch=!prefs.getBoolean(v.id+"noWatch",false),
             sourceName=prefs.getString(v.id+"origin","").orEmpty(),
@@ -273,7 +273,8 @@ internal object ReaderStore {
                 val dir = folder(c, v.id)
                 require(dir.canonicalFile.parentFile == root(c).canonicalFile)
                 require(dir.deleteRecursively()) { "移除失败" }
-                indices.remove(meta(c,v.id).path)
+                if(v.online)site.litzs.pulse.reader.RuleVariables.removed(c,v.id)
+            indices.remove(meta(c,v.id).path)
             BookFiles.invalidateCover(v.id)
                 val p = prefs(c)
                 val e = p.edit()

@@ -295,6 +295,22 @@ class RuleSubscriptionTest {
             assertEquals("undefined/undefined/undefined/undefined", RuleScript.use(c,site,page.url) { js ->
                 js!!.run("[typeof fetch,typeof document,typeof java.ajax,typeof Android].join('/')","")
             })
+            val id=digest("变量测试")
+            try {
+                val hints=RuleValues("""{"language":"zh","edition":"1"}""","""{"edition":"2"}""")
+                RuleVariables.save(c,site,id,hints)
+                assertEquals(hints,RuleVariables.load(c,renamed,id))
+                assertEquals(RuleValues(),RuleVariables.load(c,changed,id))
+                assertEquals("zh/2/1/ok",RuleScript.use(c,site,page.url,bookId=id) { js->
+                    js!!.run("java.put('mark','ok')","")
+                    js.run("[java.get('language'),java.get('edition'),source.getVariable('edition'),book.getVariable('mark')].join('/')","")
+                })
+                assertEquals("1/",RuleScript.use(c,site,page.url,bookId=digest("另一本")) { js ->
+                    js!!.run("java.get('edition')+'/'+java.get('mark')","")
+                })
+                RuleVariables.removed(c,id)
+                assertEquals(hints.copy(book=""),RuleVariables.load(c,site,id))
+            }finally { RuleVariables.forget(c,site.id) }
             val time=android.os.SystemClock.elapsedRealtime()
             val timeout=runCatching {
                 RuleScript.use(c,site,page.url) { it!!.run("while(true){}","") }
@@ -419,7 +435,11 @@ class RuleSubscriptionTest {
             val other=book.copy(id=digest("order2"),updatedAt=100)
             assertEquals(other.id,ShelfLogic.order(listOf(current(),other),"全部",6,false,FolderStyle()).first().id)
             assertEquals(id,ShelfLogic.order(listOf(current(),other),"全部",5,false,FolderStyle()).first().id)
-            assertEquals(21,ShelfLogic.range(List(1000){it.toString()},9,29).size)
+            ShelfFolders.flags(c,listOf(current()),"pinned",true)
+        assertEquals(id,ShelfLogic.order(listOf(current(),other),"全部",6,false,FolderStyle()).first().id)
+        assertEquals(other.id,ShelfLogic.order(listOf(current(),other),"全部",8,false,
+            FolderStyle(ids=listOf(other.id,id))).first().id)
+        assertEquals(21,ShelfLogic.range(List(1000){it.toString()},9,29).size)
         } finally {
             if("改名" in ShelfFolders.confidential(c)) ShelfFolders.privateGroup(c,"改名",false)
             PrivateShelf.lock()

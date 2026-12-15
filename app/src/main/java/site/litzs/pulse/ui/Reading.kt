@@ -30,7 +30,7 @@ import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
-    SERIES, BATCH, CHECK, EDITIONS,
+    SERIES, BATCH, CHECK, EDITIONS, DIAGNOSE,
     ADD, DETAILS, LISTS, CACHE, DAV, EXPORT,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
@@ -84,6 +84,7 @@ internal fun Bookshelf(read: () -> Unit) {
     var keywords by rememberSaveable { mutableStateOf(false) }
     var panel by remember { mutableStateOf<ShelfPanel?>(null) }
     var focused by remember { mutableStateOf<Volume?>(null) }
+    var testing by remember {mutableStateOf<ReadingSource?>(null)}
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var scanDetails by remember {mutableStateOf(emptyMap<Uri,ScanInfo>())}
     var scan by remember { mutableStateOf(listOf<Pair<String, Uri>>()) }
@@ -453,6 +454,7 @@ internal fun Bookshelf(read: () -> Unit) {
                     series={panel=ShelfPanel.SERIES},
                     archive={ShelfFolders.flags(c,listOf(v),"archived",true);close();msg="已下架，在书架菜单中可恢复"},
                     search={value->keywords=true;query=value;panel=ShelfPanel.REMOTE},
+                            diagnostic={testing=it;panel=ShelfPanel.DIAGNOSE},
                     edit = { title, author ->
                         work("保存书籍信息") {
                             withContext(Dispatchers.IO) {
@@ -482,6 +484,9 @@ internal fun Bookshelf(read: () -> Unit) {
             }
         ShelfPanel.RULES, ShelfPanel.ADD_RULE ->
             RuleSubscriptions(addImmediately = panel == ShelfPanel.ADD_RULE, openBook=::start) { close() }
+        ShelfPanel.DIAGNOSE -> testing?.let { site->
+            OnlineLibrary(true,{panel=ShelfPanel.ENTRY},::start,initialDiagnostic=site)
+        }
         ShelfPanel.SOURCES, ShelfPanel.ADD_SOURCE,
         ShelfPanel.REMOTE -> OnlineLibrary(panel != ShelfPanel.REMOTE, ::close, ::start,
             newSource = panel == ShelfPanel.ADD_SOURCE,term=if(keywords)query else "")

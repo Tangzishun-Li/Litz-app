@@ -250,13 +250,13 @@ internal object ChapterCache {
     private class WaitForNetwork:Exception()
     private class YieldTask:Exception()
     suspend fun drain(c:Context,wireless:Boolean,
-                      fetch:suspend (ReadingSource,WebChapter,Set<String>)->Segment={s,ch,urls->WebRules.read(c,s,ch,urls)}):Boolean =
+                      fetch:(suspend (ReadingSource,WebChapter,Set<String>)->Segment)?=null):Boolean =
         withContext(Dispatchers.IO) {
             val until=android.os.SystemClock.elapsedRealtime()+7*60_000L
             runLock.withLock {
                 for(task in list(c).filter {it.pending && it.wifi==wireless}.sortedBy {it.at}) {
                     if(!valid(c,task))continue
-                    try {execute(c,task,until,fetch)}
+                    try {execute(c,task,until,fetch?:{s,ch,urls->WebRules.read(c,s,ch,urls,task.id)})}
                     catch(e:CancellationException){throw e}
                     catch(e:Exception){
                         val cur=read(c,task.id)?:continue

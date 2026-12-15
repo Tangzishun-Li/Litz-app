@@ -65,7 +65,10 @@ internal object ShelfLogic {
             }
             else -> books.sortedByDescending { it.opened }
         }
-        return if(if(local.sort<0)reverse else local.reverse)result.asReversed() else result
+        val sorted=if(if(local.sort<0)reverse else local.reverse)result.asReversed() else result
+        // Keep hand-sorted groups and the order of installments invariant.
+        return if(order==8 || category.startsWith(SERIES) || sorted.none {it.pinned})sorted
+            else sorted.sortedByDescending {it.pinned}
     }
     fun search(books:List<Volume>,q:String)=if(q.isBlank())books else books.filter { v ->
         v.title.contains(q,true) || v.author.contains(q,true) || v.groups.any {it.contains(q,true)} ||

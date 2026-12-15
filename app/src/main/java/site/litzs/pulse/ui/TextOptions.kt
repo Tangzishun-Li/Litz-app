@@ -23,7 +23,7 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
 @Composable
-internal fun TextOptions(v: Volume, close: () -> Unit) {
+internal fun TextOptions(v: Volume, applied:(Volume)->Unit={}, close: () -> Unit) {
     val c = LocalContext.current
     val current = remember(v.id) { TextIndex.setting(c, v) }
     var charset by remember { mutableStateOf(current.charset) }
@@ -32,7 +32,9 @@ internal fun TextOptions(v: Volume, close: () -> Unit) {
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf(emptyList<Leaf>()) }
-    val rule = Division(charset, expression)
+    val splits=listOf(4000,8000,12000,24000,48000)
+    var size by remember {mutableStateOf(current.limit)}
+    val rule = Division(charset, expression,size)
     LaunchedEffect(rule) {
         preview = emptyList()
         status = ""
@@ -66,6 +68,8 @@ internal fun TextOptions(v: Volume, close: () -> Unit) {
                     shape = RoundedCornerShape(17.dp),
                     enabled = !busy,
                 )
+                Small("拆分过长章节 · 每节约 "+size+" 字")
+                ChoiceRow(splits.map {(it/1000).toString()+" 千"},splits.indexOf(size)) { if(!busy)size=splits[it] }
                 Small("先检查章节预览。保存后书签和摘记仍在，位置按新目录匹配，可能需要微调。", lines = 4)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (status.isNotBlank()) Small(status, Tide, lines = 4)
@@ -89,7 +93,7 @@ internal fun TextOptions(v: Volume, close: () -> Unit) {
                                         " 节" +
                                         if (preview.size > 18) " · 预览前 18 节" else ""
                             } else {
-                                TextIndex.apply(c, v, rule)
+                                applied(TextIndex.apply(c, v, rule))
                                 close()
                             }
                         } catch (e: CancellationException) {

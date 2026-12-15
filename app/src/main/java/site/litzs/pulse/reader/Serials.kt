@@ -206,7 +206,7 @@ internal object Serials {
                 val info = meta(c, id)
                 val site = source(c, info)
                 val old = parts(info).associateBy { it.field("url") }
-                val current = WebRules.chapters(c, site, info.field("book"))
+                val current = WebRules.chapters(c, site, info.field("book"),id)
                 val added = current.filterNot { it.url in old }
                 // Missing chapters can be transient. Do not discard previously downloaded material.
                 val fresh = current.associateBy { it.url }
@@ -245,7 +245,7 @@ internal object Serials {
         if (!v.comic && target.isFile) return
         var images = entry.optJSONArray("images")
         if (images == null) {
-            val segment = WebRules.read(c, actual, ch, chapterUrls)
+            val segment = WebRules.read(c, actual, ch, chapterUrls,v.id)
             if (!v.comic) {
                 BookFiles.atomic(target, segment.body.toByteArray())
                 return

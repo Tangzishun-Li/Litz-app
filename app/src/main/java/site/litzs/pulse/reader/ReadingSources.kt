@@ -170,6 +170,7 @@ internal object Sources {
             val next = byId[site.id]
             if (next == null || next !== site && site.ruleVersion != next.ruleVersion) {
                 RuleAccess.revoke(c,site.id)
+                runCatching { RuleVariables.forget(c,site.id) }
                 SourceSession.revoke(c,site.id)
             }
         }

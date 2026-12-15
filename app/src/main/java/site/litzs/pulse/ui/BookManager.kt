@@ -123,6 +123,7 @@ internal fun ManageBook(
     delete: () -> Unit,
     export: () -> Unit,
     search:(String)->Unit,
+    diagnostic:(ReadingSource)->Unit,
     series:()->Unit,
     archive:()->Unit,
     edit: (String, String) -> Unit,
@@ -220,6 +221,13 @@ internal fun ManageBook(
                 if(v.customCover) TextButton({scope.launch { runCatching {BookFiles.restoreCover(c,v)} }}){Text("恢复原封面")}
             }
             HorizontalDivider(color = Line)
+            BookDetailsTools(v,diagnostic) { hit ->
+                name=hit.title.take(150)
+                if(hit.author.isNotBlank())author=hit.author.take(120)
+                if(hit.info.isNotBlank())summary=hit.info.take(8192)
+                editing=true
+            }
+            BookSwitch("将书置顶",v.pinned,"系列和手动排序保留原有顺序"){ ShelfFolders.flags(c,listOf(v),"pinned",it) }
             BookSwitch("加入收藏", v.favorite) { Notebook.update(c, v, fav = it) }
             BookSwitch("标为读完", v.finished) { Notebook.update(c, v, done = it) }
             if (v.online) {

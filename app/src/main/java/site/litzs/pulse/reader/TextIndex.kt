@@ -9,12 +9,13 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import site.litzs.pulse.data.*
 
-internal data class Division(val charset: String = "自动", val expression: String = "") {
-    fun json() = JSONObject().put("encoding", charset).put("headings", expression)
+internal data class Division(val charset: String = "自动", val expression: String = "",val limit:Int=48000) {
+    fun json() = JSONObject().put("encoding", charset).put("headings", expression).put("limit",limit)
 
     companion object {
         fun parse(j: JSONObject?) =
-            Division(j?.field("encoding")?.ifBlank { "自动" } ?: "自动", j?.field("headings").orEmpty())
+            Division(j?.field("encoding")?.ifBlank { "自动" } ?: "自动", j?.field("headings").orEmpty(),
+                j?.optInt("limit",48000)?.coerceIn(4000,48000)?:48000)
     }
 }
 
@@ -67,6 +68,7 @@ internal object TextIndex {
     }
 
     suspend fun build(dir: File?, src: File, setting: Division = Division()): List<Leaf> {
+        require(setting.limit in 4000..48000)
         require(setting.expression.length <= 800) { "分章规则最多 800 字" }
         val pattern =
             if (setting.expression.isBlank()) null
@@ -113,7 +115,7 @@ internal object TextIndex {
                 chapter++
             } else {
                 body = true
-                if (buf.length + l.length > 48000 && buf.isNotEmpty()) flush()
+                if (buf.length + l.length > setting.limit && buf.isNotEmpty()) flush()
                 if (chapter == 0 && part > 0) title = "正文"
             }
             buf.append(l).append('\n')
@@ -140,7 +142,7 @@ internal object TextIndex {
                         } else {
                             cr = false
                             if (ch != '\u0000') running.append(ch)
-                            if (running.length >= 20000 && !ch.isHighSurrogate()) {
+                            if (running.length >= minOf(20000,setting.limit) && !ch.isHighSurrogate()) {
                                 line(running.toString(), false)
                                 running.clear()
                                 whole = false

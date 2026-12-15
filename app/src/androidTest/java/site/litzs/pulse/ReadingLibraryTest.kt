@@ -439,6 +439,15 @@ class ReadingLibraryTest {
     @Test
     fun txtRebuildAndInvalidRuleRollback() = runBlocking {
         val v = local("分章检验.txt", "01. 雨天\n长街在雨中。\n02. 清晨\n早餐在车站。\n03. 午后\n日影向西。")
+        val split=Division("UTF-8","",4000)
+        assertEquals(split,Division.parse(split.json()))
+        assertEquals(48000,Division.parse(null).limit)
+        val long=local("长章检验.txt","第一章 开篇\n"+"雨".repeat(12200)+"尾声")
+        try {
+            assertTrue(TextIndex.preview(c,long,split).size>=4)
+            val divided=TextIndex.apply(c,long,split)
+            assertTrue(ReaderStore.content(c,divided,divided.pages.lastIndex).contains("尾声"))
+        }finally { ReaderStore.remove(c,long) }
         val setting = Division("UTF-8", TextIndex.presets[1].second)
         assertEquals(3, TextIndex.preview(c, v, setting).size)
         Notebook.save(c, v, listOf(Jot(Pointer(), "早餐在车站。", "笔记")))

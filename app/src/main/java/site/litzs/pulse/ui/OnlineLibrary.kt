@@ -84,10 +84,11 @@ internal suspend fun sample(c: Context): Volume =
 @Composable
 internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volume) -> Unit,
                            newSource: Boolean = false, initial:SearchScope?=null, term:String="",
-                           directBook:SearchEdition?=null,fromList:BookCard?=null) {
+                           directBook:SearchEdition?=null,fromList:BookCard?=null,initialDiagnostic:ReadingSource?=null) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
-    var page by remember { mutableStateOf(when { newSource -> PageKind.EDIT
+    var page by remember { mutableStateOf(when { initialDiagnostic!=null -> PageKind.TEST
+        newSource -> PageKind.EDIT
         startManage -> PageKind.SOURCES
         else -> PageKind.HUB }) }
     var showSubscriptions by remember { mutableStateOf(false) }
@@ -106,7 +107,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     val detailScroll=rememberLazyListState()
     var chapters by remember { mutableStateOf(emptyList<WebChapter>()) }
     val managerScroll=rememberLazyListState()
-    var diagnostic by remember {mutableStateOf<ReadingSource?>(null)}
+    var diagnostic by remember {mutableStateOf(initialDiagnostic)}
     var fromDiagnostic by remember {mutableStateOf(false)}
     var query by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf("") }
@@ -200,7 +201,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     multiList = false
                 }
             }
-            PageKind.TEST -> page=PageKind.SOURCES
+            PageKind.TEST -> if(initialDiagnostic!=null)close() else page=PageKind.SOURCES
             PageKind.SOURCES -> if (selection!=null) selection=null else if (startManage) close() else page = PageKind.HUB
             else -> close()
         }

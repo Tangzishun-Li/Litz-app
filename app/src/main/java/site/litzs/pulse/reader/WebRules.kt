@@ -417,17 +417,17 @@ internal object WebRules {
             if(link.isBlank())page.url else absolute(page.url,link).ifBlank {page.url})
     }
 
-    suspend fun details(c:Context,site:ReadingSource,url:String):BookProfile=withContext(Dispatchers.IO) {
+    suspend fun details(c:Context,site:ReadingSource,url:String,bookId:String=""):BookProfile=withContext(Dispatchers.IO) {
         ReadingStep.INFO.requireReady(c,site)
         val page=BookNet.document(c,site,url)
-        RuleScript.use(c,site,page.url,step=ReadingStep.INFO){js->profile(page,site,js)}
+        RuleScript.use(c,site,page.url,step=ReadingStep.INFO,bookId=bookId){js->profile(page,site,js)}
     }
 
-    suspend fun chapters(c: Context, site: ReadingSource, book: String): List<WebChapter> = withContext(Dispatchers.IO) {
+    suspend fun chapters(c: Context, site: ReadingSource, book: String,bookId:String=""): List<WebChapter> = withContext(Dispatchers.IO) {
         ReadingStep.INFO.requireReady(c,site)
         ReadingStep.TOC.requireReady(c,site)
         val info = BookNet.document(c, site, book)
-        val from = RuleScript.use(c,site,info.url,step=ReadingStep.INFO) { js ->
+        val from = RuleScript.use(c,site,info.url,step=ReadingStep.INFO,bookId=bookId) { js ->
             values(parse(info), site.ruleInfo.field("tocUrl"),js=js).firstOrNull()
         }
         var page =
@@ -437,7 +437,7 @@ internal object WebRules {
         val output = mutableListOf<WebChapter>()
         while (visited.add(page.url)) {
             require(visited.size <= 100 && output.size < 30000) { "目录过长，请缩小书源返回范围" }
-            val (items, next) = RuleScript.use(c,site,page.url,step=ReadingStep.TOC) { js -> toc(page, site, js) }
+            val (items, next) = RuleScript.use(c,site,page.url,step=ReadingStep.TOC,bookId=bookId) { js -> toc(page, site, js) }
             output.addAll(items)
             if (next.isEmpty() || next in visited) break
             delay(420)
@@ -493,6 +493,7 @@ internal object WebRules {
         site: ReadingSource,
         chapter: WebChapter,
         stop: Set<String>,
+        bookId:String="",
     ): Segment = withContext(Dispatchers.IO) {
         val visited = mutableSetOf<String>()
         val text = StringBuilder()
@@ -502,7 +503,7 @@ internal object WebRules {
             require(visited.size <= 60 && text.length <= 2000000 && images.size < 4000) { "单章分页过多" }
             ReadingStep.BODY.requireReady(c,site)
             val document = BookNet.document(c, site, next)
-            val part = RuleScript.use(c,site,document.url,step=ReadingStep.BODY) { js -> segment(document,site,js) }
+            val part = RuleScript.use(c,site,document.url,step=ReadingStep.BODY,bookId=bookId) { js -> segment(document,site,js) }
             if (site.comic) images += part.images else text.appendLine(part.body)
             next = part.next
             if (next in stop || next.isBlank()) break
