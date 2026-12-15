@@ -346,43 +346,46 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
 @Composable
 private fun QueueList(deck:Deck,show:()->Unit) {
     val c=LocalContext.current
-    val state=rememberLazyListState((deck.index-2).coerceAtLeast(0))
+    val order=remember(deck.ids,deck.shuffled) {deck.playbackIndices()}
+    val position=remember(order,deck.index){order.indexOf(deck.index).coerceAtLeast(0)}
+    val state=rememberLazyListState((position-2).coerceAtLeast(0))
     val scope=rememberCoroutineScope()
     val undo by LitzPlayer.canUndo.collectAsStateWithLifecycle()
     var handoff by remember {mutableStateOf(false)}
     if(handoff)QueueHandoff {handoff=false}
     var save by remember {mutableStateOf(false)}
-    if(save)SaveMix(deck.songs,{save=false})
+    if(save)SaveMix(remember(order,deck.songs){order.map(deck.songs::get)},{save=false})
     var dragging by remember {mutableLongStateOf(0L)}
     var y by remember {mutableFloatStateOf(0f)}
     var target by remember {mutableIntStateOf(-1)}
     fun finish(apply:Boolean) {
-        val from=deck.ids.indexOf(dragging)
+        val from=order.indexOf(deck.ids.indexOf(dragging))
         if(apply && target>=0 && from>=0)LitzPlayer.relocate(c,from,target)
         dragging=0L;target=-1
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
-            TextButton({scope.launch {state.animateScrollToItem(deck.index)}}){Text("当前曲目")}
+            TextButton({scope.launch {state.animateScrollToItem(position)}}){Text("当前曲目")}
             TextButton({LitzPlayer.undo(c)},enabled=undo){Text("撤销")}
             TextButton({save=true}){Text("存为歌单")}
             TextButton({handoff=true}){Text("续播交接")}
             Small("长按序号拖动",Quiet)
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(deck.songs,key={i,_->deck.ids[i]}) {i,t->
+            itemsIndexed(order,key={_,i->deck.ids[i]}) {slot,i->
+                val t=deck.songs[i]
                 val id=deck.ids[i]
                 Row(Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(17.dp))
-                    .background(when {i==target->SoftOrange; i==deck.index || dragging==id->SoftSea;else->Panel})
+                    .background(when {slot==target->SoftOrange; i==deck.index || dragging==id->SoftSea;else->Panel})
                     .clickable { LitzPlayer.go(c,i);show() }.padding(top=6.dp,bottom=6.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     Box(Modifier.size(44.dp).semantics {contentDescription="拖动排序 "+t.name}
-                        .pointerInput(id,deck.ids){
+                        .pointerInput(id,deck.ids,order){
                             detectDragGesturesAfterLongPress(
                                 onDragStart={start->
                                     val info=state.layoutInfo.visibleItemsInfo.firstOrNull {it.key==id}
                                     y=(info?.offset?:0)+start.y
-                                    dragging=id;target=i
+                                    dragging=id;target=slot
                                 },onDragCancel={finish(false)},onDragEnd={finish(true)}
                             ) {change,amount->
                                 change.consume()
@@ -393,13 +396,13 @@ private fun QueueList(deck:Deck,show:()->Unit) {
                                 state.layoutInfo.visibleItemsInfo.minByOrNull {k->kotlin.math.abs(k.offset+k.size/2f-y)}
                                     ?.let {target=it.index}
                             }
-                        },contentAlignment=Alignment.Center) {Small((i+1).toString(),Tide,lines=1)}
+                        },contentAlignment=Alignment.Center) {Small((slot+1).toString(),Tide,lines=1)}
                     Cover(t,38.dp)
                     Column(Modifier.weight(1f)) {
                         Strong(t.name,15,if(i==deck.index)Tide else Print)
                         Small(t.artist.ifEmpty { t.provider },lines=1)
                     }
-                    if(i!=deck.index) IconButton({LitzPlayer.relocate(c,i,if(i<deck.index)deck.index else deck.index+1)}) {
+                    if(i!=deck.index) IconButton({LitzPlayer.relocate(c,slot,if(slot<position)position else position+1)}) {
                         Glyph(Mark.NEXT,Tide,18.dp,"移到下一首")
                     }
                     IconButton({LitzPlayer.remove(c,i)}) { Glyph(Mark.CLOSE,Quiet,17.dp,"从队列移除") }

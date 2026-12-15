@@ -77,10 +77,17 @@ class MusicUpgradeTest {
     @Test fun checkSingleUpdate(): Unit = runBlocking {
         requireLab("musicCurrent")
         assertIntact()
+        val d = LitzPlayer.readQueue(JSONObject(queue.readText()))
+        assertEquals(d.currentId, d.shuffled.first())
+        val moved = d.moveVisible(2, 1)
+        queue.writeText(LitzPlayer.savedQueue(moved).toString())
+        check(proof.edit().putString("shuffle", moved.shuffled.joinToString()).commit())
     }
 
     @Test fun checkSecondLaunch(): Unit = runBlocking {
         requireLab("musicRestart")
         assertIntact()
+        val restored = LitzPlayer.readQueue(JSONObject(queue.readText()))
+        assertEquals(proof.getString("shuffle", null), restored.shuffled.joinToString())
     }
 }

@@ -26,3 +26,8 @@ QR recognition uses ZXing core 3.5.3, Copyright ZXing authors. AndroidX WebKit u
 2026-12-15. Source-local variables and embedded field expressions adapt AnalyzeRule and AnalyzeByJSonPath from the same Legado revision. Values from a page are never parsed as new script instructions. Compound JSON selections use Jayway JsonPath. See JsonPath-notices.txt for component credits.
 
 2026-12-15. Litz adapts Legado TxtTocRule and TxtTocRuleSelector at revision c42f954830ab2c36ca411dc75d88ccf590ab8ce1 with bounded line-based matching and local rule storage. ChapterPace adapts Book.simulatedTotalChapterNum from help/book/BookExtensions.kt at revision 28b77d58c396a6c8fcb80184aef49211185dab04, using calendar days and a non-destructive chapter view. Copyright the respective authors of HapeLee/legado-with-MD3. Licensed under GPLv3.
+
+NeriPlayer contributors · GPL-3.0-only
+https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/src/main/java/moe/ouom/neriplayer/core/player/queue/policy/PlayerQueueOrderPolicy.kt
+https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/src/test/java/moe/ouom/neriplayer/core/player/queue/policy/PlayerManagerShuffleQueueRemapTest.kt
+2026-12-15 · Litz 改编顺序洗牌策略和测试，使用队列条目编号保持重复曲目、播放进度与随机顺序。许可全文见同目录 Legado-GPL-3.0.txt。

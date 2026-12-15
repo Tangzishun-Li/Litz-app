@@ -45,6 +45,12 @@ AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖�
 - [Media3 / ExoPlayer 与 MediaSession](https://developer.android.com/media/media3/session/background-playback) 负责播放、音频焦点和系统媒体控制。AndroidX 库按 Apache 2.0 许可提供。
 - [AndroidX JavaScriptEngine](https://developer.android.com/develop/ui/views/layout/webapps/jsengine) 在支持的设备上隔离执行已授权的规则片段。AndroidX 运行库版本见模块构建文件。
 
+## 音乐队列
+
+2026-12-15，Litz 从 NeriPlayer 贡献者的 [PlayerQueueOrderPolicy.kt](https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/src/main/java/moe/ouom/neriplayer/core/player/queue/policy/PlayerQueueOrderPolicy.kt) 移植顺序洗牌，并改编了[对应测试](https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/src/test/java/moe/ouom/neriplayer/core/player/queue/policy/PlayerManagerShuffleQueueRemapTest.kt)。两者采用 [GPLv3](../LICENSE)。本地的 [PlayerQueueOrder.kt](../app/src/main/java/site/litzs/pulse/data/PlayerQueueOrder.kt) 按每次入队的独立编号恢复播放次序，把歌单与播放顺序分开，允许出现重复曲目。回归用例见 [PlaybackOrderTest.kt](../app/src/test/java/site/litzs/pulse/PlaybackOrderTest.kt)。
+
+音乐首页、曲库和播放栏参考同一修订的资源库与播放交互。Litz 使用自己的 Compose 组件、Media3 服务、资料库与飞牛连接。没有引入第三方平台账号或认证数据。
+
 ## 外部程序
 
 服务端镜像的 Python 依赖列在 [requirements.txt](../selfhost/requirements.txt)。可选的 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) 通过单独的容器运行。RustDesk、FreshRSS、RSSHub、Codex 客户端与各用量服务由用户自行配置。请遵守其许可、账号条件和内容授权范围。

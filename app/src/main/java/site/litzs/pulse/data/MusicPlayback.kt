@@ -74,6 +74,7 @@ internal object LitzPlayer {
         return JSONObject().put("items",tracks).put("mode",deck.mode.name)
             .put("index",deck.index).put("position",if (deck.ended) 0L else deck.position)
             .put("durationMs", deck.duration)
+            .also { if(deck.shuffled.isNotEmpty()) it.put("shuffleIds",JSONArray(deck.shuffled)) }
             .also { obj->deck.bookMix?.let {obj.put("spokenId",it.id).put("spokenVersion",it.version)} }
     }
 
@@ -94,7 +95,9 @@ internal object LitzPlayer {
             java.util.UUID.fromString(it).toString()==it
         }.getOrDefault(false)}?.let { BookMix(it,version) }
         return Deck(songs,selected,position,duration,mode=QueueMode.valueOf(j.getString("mode")))
-            .copy(ids=ids,bookMix=book)
+            .copy(ids=ids,bookMix=book,shuffled=j.optJSONArray("shuffleIds")
+                ?.takeIf {it.length()==ids.size}?.let {array->ids.indices.map {array.optLong(it)}}.orEmpty())
+            .prepared()
     }
 
     private fun save(c:Context,deck:Deck) {
@@ -162,7 +165,7 @@ internal object LitzPlayer {
     private fun activate(c:Context,d:Deck):QueueChange {
         if(!Part.MUSIC.enabled(c))return QueueChange.DISABLED
         if(d.track==null)return QueueChange.EMPTY
-        val deck=d.copy(error="",failure=PlaybackIssue.NONE,loading=true,playing=false,ended=false)
+        val deck=d.prepared().copy(error="",failure=PlaybackIssue.NONE,loading=true,playing=false,ended=false)
         val active=service
         if(active!=null) {active.load(deck);return QueueChange.PLAY}
         pending=deck
@@ -184,7 +187,7 @@ internal object LitzPlayer {
     fun next(c:Context,by:Int) {
         val d=state.value
         if(d.songs.isEmpty())return
-        service?.skip(by) ?: activate(c,d.at(Math.floorMod(d.index+by,d.songs.size)))
+        service?.skip(by) ?: activate(c,d.at(PlaybackWindow(d).skip(d.index,by)))
     }
     fun go(c:Context,index:Int) {
         val d=state.value
@@ -218,7 +221,7 @@ internal object LitzPlayer {
     }
     fun relocate(c:Context,from:Int,to:Int) {
         val d=state.value
-        applyEdit(c,d,d.move(from,to))
+        applyEdit(c,d,d.moveVisible(from,to))
     }
     fun remove(c:Context,index:Int) {
         val d=state.value
@@ -232,13 +235,13 @@ internal object LitzPlayer {
         val old=state.value
         stop(c)
         undoPoint(old.takeIf {it.track!=null})
-        publish(c,deck.copy(playing=false,loading=false,stopAt=0L,stopAfter=false),true)
+        publish(c,deck.prepared().copy(playing=false,loading=false,stopAt=0L,stopAfter=false),true)
     }
 
     fun changeMode(c:Context) {
         val d=state.value
         val mode=QueueMode.entries[(d.mode.ordinal+1)%QueueMode.entries.size]
-        service?.mode(mode) ?: editPaused(c,d.copy(mode=mode))
+        service?.mode(mode) ?: editPaused(c,d.prepared(mode))
     }
 
     private fun editPaused(c: Context, d: Deck) {
@@ -434,7 +437,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             occurrences=d.ids
             bookMix=d.bookMix
             mode=d.mode
-            path=PlaybackWindow(playlist.size,mode,d.index)
+            path=PlaybackWindow(d)
             end=d.stopAt
             after=d.stopAfter
             notice=""
@@ -460,7 +463,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             playlist=d.songs
             occurrences=d.ids
             bookMix=d.bookMix
-            path=PlaybackWindow(playlist.size,mode,d.index)
+            path=PlaybackWindow(d)
             replaceFrame(d.index,true)
         }
         update()
@@ -469,7 +472,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val current=frame.getOrNull(player.currentMediaItemIndex)?:return
         rebuild {
             mode=to
-            path=PlaybackWindow(playlist.size,mode,current)
+            val sequence=if(mode==QueueMode.RANDOM)PlayerQueueOrder.restore(occurrences,current,emptyList()) else emptyList()
+            path=PlaybackWindow(playlist.size,mode,current,PlayerQueueOrder.indices(occurrences,sequence),sequence)
             replaceFrame(current,true)
             repeat()
         }
@@ -670,7 +674,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             player.bufferedPosition.coerceAtLeast(0),player.isPlaying,loading,mode,end,notice,
             player.playbackState==Player.STATE_ENDED,occurrences,after,
             failure==PlaybackIssue.NONE && pendingPosition==null &&
-                (player.isCurrentMediaItemSeekable || player.playbackState==Player.STATE_IDLE && duration>0),failure,bookMix))
+                (player.isCurrentMediaItemSeekable || player.playbackState==Player.STATE_IDLE && duration>0),failure,bookMix,path.shuffled))
         val ticking=player.isPlaying || loading || end>0
         if (ticking && sampler?.isActive!=true) sampler=scope.launch {
             while (isActive) {
