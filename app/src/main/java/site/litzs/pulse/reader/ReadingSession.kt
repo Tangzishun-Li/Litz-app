@@ -133,6 +133,24 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     var query by mutableStateOf("")
     var matching by mutableStateOf(false)
     var results = mutableStateListOf<Found>()
+    var resultIndex by mutableIntStateOf(-1)
+        private set
+    private var searchOrigin by mutableStateOf<Pointer?>(null)
+    val browsingResults get()=searchOrigin!=null && resultIndex in results.indices
+
+    fun finishResults(returnToOrigin:Boolean=false) {
+        val dest=searchOrigin
+        stopSearch()
+        resultIndex=-1
+        searchOrigin=null
+        if(returnToOrigin && dest!=null) jump(dest,track=false)
+    }
+
+    fun stepResult(amount:Int) {
+        if(!browsingResults || busy || pendingSection>=0)return
+        val next=resultIndex+amount
+        if(next in results.indices)openResult(results[next],next)
+    }
     var searchStatus by mutableStateOf("")
     var searchHere by mutableStateOf(false)
     var matchCase by mutableStateOf(false)
@@ -149,6 +167,9 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         changeAt=at
     }
     fun applyEdition(changed:Volume) {
+        finishResults()
+        results.clear()
+        searchStatus=""
         changeAt=-1
         book=changed
         chapters=changed.pages.mapIndexed {i,leaf->Chapter(i,leaf.title)}
@@ -282,7 +303,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         message(if (now == null) "已添加书签" else "已移除书签")
     }
 
-    fun jump(p: Pointer, href: String = "", hit: Boolean = false) {
+    fun jump(p: Pointer, href: String = "", hit: Boolean = false, track:Boolean=true) {
         auto = false
         visible = false
         page = null
@@ -297,9 +318,11 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             return
         }
         if (native) {
-            if(jumpStack.size >= 40)jumpStack.removeFirst()
-            jumpStack.addLast(position)
-            history=true
+            if(track){
+                if(jumpStack.size >= 40)jumpStack.removeFirst()
+                jumpStack.addLast(position)
+                history=true
+            }
             moves.trySend(NativeMove.To(p,hit))
         } else if (book.fixed) jumping = p.copy(section = p.section.coerceIn(0, count - 1))
         else
@@ -387,17 +410,25 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         if (!book.fixed && !native) port.send("stop")
     }
 
-    fun openResult(row: Found) {
+    fun openResult(row: Found,index:Int=results.indexOf(row)) {
         stopSearch()
-        if (!native || row.anchor == null) { jump(row.dest, hit=true); return }
+        if(index !in results.indices)return
         val captured=book
         val stamp=token
+        fun go(dest:Pointer) {
+            if (stamp!=token || captured.id!=book.id)return
+            if(searchOrigin==null)searchOrigin=position
+            resultIndex=index
+            jump(dest,hit=true,track=false)
+        }
+        if(!native || row.anchor==null){go(row.dest);return}
         searchJob=scope.launch {
             val result=try {
                 withContext(Dispatchers.IO) { locateResult(ChapterText.read(context,captured,row.dest.section),row) }
-            } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            if (book.id==captured.id && token==stamp && page==ReaderSheet.LOOKUP) {
-                if (result!=null) jump(result,hit=true) else searchStatus="正文有变化，请重新查找"
+            } catch (e:CancellationException) { throw e } catch (_:Exception) { null }
+            if (book.id==captured.id && token==stamp) {
+                if(result!=null)go(result)
+                else {searchStatus="正文有变化，请重新查找";message(searchStatus)}
             }
         }
     }
@@ -405,7 +436,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     fun search() {
         val needle = query.trim().take(120)
         if (needle.isEmpty()) return
-        stopSearch()
+        finishResults()
         results.clear()
         matching = true
         searchStatus = "正在搜索…"
@@ -414,8 +445,10 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             val range=if(searchHere)position.section..position.section else book.pages.indices
             searchJob=scope.launch {
                 try{
-                    findText(context,book,range,needle,matchCase,regexSearch) { hits -> results.addAll(hits) }
-                    searchStatus=if(results.size>=1000)"已显示前 1000 处" else "找到 ${results.size} 处"
+                    val summary=findText(context,book,range,needle,matchCase,regexSearch) { hits ->
+                        if(stamp==token)results.addAll(hits)
+                    }
+                    if(stamp==token)searchStatus=summary.label()
                 } catch(e:CancellationException){throw e}
                 catch(_:com.google.re2j.PatternSyntaxException){searchStatus="请检查正则表达式，使用 RE2 语法"}
                 catch(_:Exception){searchStatus="无法读取本地章节"}

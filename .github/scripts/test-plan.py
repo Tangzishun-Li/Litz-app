@@ -7,6 +7,7 @@ groups = {
     "identity": "StartupAndCardsTest",
     "reader": "ReadingLibraryTest RuleSubscriptionTest CoverArtTest ReaderUiTest LegadoPagesTest",
     "pagination": "TypesetterTest",
+    "performance": "ReadingPerformanceTest",
     "navigation": "NavigationTest PhoneStudioTest",
     "feeds": "RssWorkflowTest",
     "features": "FeatureJourneyTest",
@@ -30,7 +31,7 @@ groups = {
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.
 suites = {
-    "reader": {"identity", "reader", "pagination", "feeds", "features"},
+    "reader": {"identity", "reader", "pagination", "performance", "feeds", "features"},
     "workspace": {"identity", "navigation", "tools", "data", "widgets", "interactions",
                   "screenFixtures", "screens"},
     "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered",

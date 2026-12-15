@@ -142,6 +142,10 @@ case "$SUITE" in
         run_tests pagination
         grep -q 'stream=epub medianMs=' "$report/pagination.log"
         grep -q 'stream=sources=1800 ' "$report/reader.log"
+    run_tests performance
+    for measure in shelf1000 pages chapters; do
+      test "$(grep -c "stream=reader52=$measure round=" "$report/performance.log")" -eq 5
+    done
         # The feed and reading journeys start with a clean installation, independent
         # of the media service tests on the workspace VM.
         seed
@@ -235,7 +239,7 @@ if grep -Fq "$pkg" "$work/crashes"; then
 fi
 for group in $(python3 .github/scripts/test-plan.py groups); do
     if [[ -f "$report/$group.log" ]]; then
-        sed -n -E 's/^INSTRUMENTATION_STATUS: stream=((epub |sources=|routes=).*)/\1/p' "$report/$group.log" >> "$report/measurements.txt"
+        sed -n -E 's/^INSTRUMENTATION_STATUS: stream=((epub |sources=|reader52=|routes=).*)/\1/p' "$report/$group.log" >> "$report/measurements.txt"
     fi
 done
 if [[ -s "$report/measurements.txt" ]]; then

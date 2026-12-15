@@ -85,17 +85,31 @@ internal class ChapterText(val index:Int, val paragraphs:List<String>) {
     }
 }
 
+internal data class ScanSummary(val checked:Int,val missing:Int,val failed:Int,val hits:Int) {
+    fun label()=buildString {
+        append(if(hits>=1000)"已显示前 1000 处" else "找到 $hits 处")
+        append(" · 已查 $checked 节")
+        if(missing>0)append(" · $missing 节未缓存")
+        if(failed>0)append(" · $failed 节读取失败")
+    }
+}
+
 internal suspend fun findText(ctx: Context, v: Volume, range: IntRange, needle: String, exact: Boolean,
                               regex: Boolean = false, onHits: (List<Found>) -> Unit) = withContext(Dispatchers.IO) {
     require(needle.isNotEmpty())
     val pattern = if (regex) com.google.re2j.Pattern.compile(needle,
         if (exact) 0 else com.google.re2j.Pattern.CASE_INSENSITIVE) else null
     var total=0
+    var missing=0
+    var failed=0
+    var checked=0
     val pending=ArrayList<Found>()
     for (i in range) {
         ensureActive()
-        if (v.online && !File(ReaderStore.folder(ctx,v.id),v.pages[i].src).isFile) continue
-        val s=ChapterText.read(ctx,v,i)
+        if (v.online && !File(ReaderStore.folder(ctx,v.id),v.pages[i].src).isFile) { missing++;continue }
+        val s=try { ChapterText.read(ctx,v,i) } catch(e:CancellationException){ throw e }
+            catch(_:Exception) { failed++;continue }
+        checked++
         var offset=0
         val matcher=pattern?.matcher(s.body)
         val occurrences=mutableMapOf<String,Int>()
@@ -131,6 +145,7 @@ internal suspend fun findText(ctx: Context, v: Volume, range: IntRange, needle: 
         if (total>=1000) break
     }
     if (pending.isNotEmpty()) withContext(Dispatchers.Main){onHits(pending)}
+    ScanSummary(checked,missing,failed,total)
 }
 
 /** Resolve against the current chapter, not the previous layout's page number. */

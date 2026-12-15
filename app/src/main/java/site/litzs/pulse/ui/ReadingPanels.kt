@@ -262,6 +262,28 @@ private fun ColumnScope.Contents(r: ReadingSession) {
     val scope = rememberCoroutineScope()
     val epub = r.book.kind == "EPUB"
     val current = r.chapterIndex()
+    val stamp by ChapterCache.revision.collectAsState()
+    val v=r.book
+    val flags by produceState<Map<String,ChapterFlag>>(emptyMap(),v,stamp) {
+        if(v.online) {
+            if(value.isNotEmpty())delay(250)
+            value=try {ChapterProjection.snapshot(r.context,v)}
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){emptyMap()}
+        }
+    }
+    val bookmarks=remember(r.notes){r.notes.filter {it.bookmark}.groupBy { it.point.section }}
+    var actions by remember {mutableStateOf<Chapter?>(null)}
+    var dividing by remember {mutableStateOf(false)}
+    actions?.let {ch->
+        ChapterDetails(r,ch,flags[v.pages.getOrNull(ch.index)?.src.orEmpty()]){actions=null}
+    }
+    if(dividing)TextOptions(v,close={dividing=false},applied={new->
+        dividing=false
+        r.applyEdition(new)
+        r.page=null
+        r.message("分章已更新")
+    })
     val list = remember(r.chapters, term, backwards) {
         val needle=term.trim()
         val filtered = r.chapters.withIndex().filter { row ->
@@ -285,6 +307,7 @@ private fun ColumnScope.Contents(r: ReadingSession) {
             shape = RoundedCornerShape(17.dp),
         )
         if(r.book.online)TextButton({r.swap()}) {Text("换源")}
+        if(v.kind=="TXT")TextButton({dividing=true}) {Text("分章")}
         TextButton(onClick = { backwards = !backwards }) { Text(if (backwards) "正序" else "倒序") }
     }
     Section("共 " + list.size + (if (r.book.fixed) " 页" else " 项"), "定位当前") {
@@ -310,18 +333,16 @@ private fun ColumnScope.Contents(r: ReadingSession) {
                     color = if (here) Tide else Quiet,
                     fontFamily = FontFamily.Monospace,
                 )
-                Text(
-                    item.title,
-                    Modifier.weight(1f).padding(start = (item.depth.coerceAtMost(4) * 10).dp),
-                    if (here) Tide else Print,
-                    fontSize = 17.sp,
-                    lineHeight = 24.sp,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (r.notes.any { it.bookmark && it.point.section == item.index &&
-                        (!epub || it.point.title.isBlank() || it.point.title == item.title) })
-                    Glyph(Mark.BOOKMARK, Copper, 18.dp)
+                val state=flags[v.pages.getOrNull(item.index)?.src.orEmpty()]
+                Column(Modifier.weight(1f).padding(start=(item.depth.coerceAtMost(4)*10).dp)){
+                    Text(item.title,color=if(here)Tide else Print,fontSize=17.sp,lineHeight=24.sp,
+                        maxLines=3,overflow=TextOverflow.Ellipsis)
+                    if(here || state!=null) Small(listOfNotNull(if(here)"当前" else null,
+                        state?.caption()).joinToString("   "),if(here || state?.cached==true)Tide else Quiet,lines=2)
+                }
+                if (bookmarks[item.index]?.any { !epub || it.point.title.isBlank() || it.point.title==item.title }==true)
+                    Glyph(Mark.BOOKMARK,Copper,18.dp)
+                IconButton({actions=item},Modifier.size(42.dp)){Glyph(Mark.MORE,Quiet,16.dp,item.title+"的章节操作")}
             }
         }
     }
@@ -371,12 +392,16 @@ private fun ColumnScope.Finder(r: ReadingSession) {
     if (r.searchStatus.isNotBlank()) Small(r.searchStatus)
     if (r.book.kind == "PDF") Small("仅检索有文字层的页面，扫描图片没有可检索文字。", lines = 2)
     val hits = r.results.toList()
-    LazyColumn(Modifier.weight(1f)) {
-        items(hits) { row ->
+    val state=rememberLazyListState(initialFirstVisibleItemIndex=max(0,r.resultIndex-1))
+    LaunchedEffect(r.matching) {if(r.matching)state.scrollToItem(0)}
+    if(r.browsingResults)TextButton({r.finishResults(true)}) {Text("回到查找前的段落")}
+    LazyColumn(Modifier.weight(1f),state=state) {
+        itemsIndexed(hits) { idx,row ->
             Column(
                 Modifier.fillMaxWidth()
+                    .background(if(idx==r.resultIndex)SoftSea else Color.Transparent)
                     .clickable {
-                        r.openResult(row)
+                        r.openResult(row,idx)
                     }
                     .padding(vertical = 13.dp)
             ) {

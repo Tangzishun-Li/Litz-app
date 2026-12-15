@@ -18,21 +18,22 @@ import site.litzs.pulse.data.*
 internal enum class CacheState(val label:String) {
     WAITING("等待连接"), ACTIVE("缓存中"), PAUSED("已暂停"), FAILED("未完成"), COMPLETE("可离线阅读")
 }
+internal enum class CacheMode { FILL, REFRESH, EXISTING }
 internal data class CacheEntry(val id:String,val start:Int,val end:Int,val wifi:Boolean,val signature:String,
     val token:String=UUID.randomUUID().toString(),val next:Int=start,
-    val state:CacheState=CacheState.WAITING,val notice:String="",val at:Long=System.currentTimeMillis()) {
+    val state:CacheState=CacheState.WAITING,val notice:String="",val at:Long=System.currentTimeMillis(),val mode:CacheMode=CacheMode.FILL) {
     val count get()=end-start
     val finished get()=(next-start).coerceIn(0,count)
     val pending get()=state==CacheState.ACTIVE || state==CacheState.WAITING
     fun json()=JSONObject().put("id",id).put("start",start).put("end",end).put("wifi",wifi)
         .put("signature",signature).put("token",token).put("next",next).put("phase",state.name)
-        .put("note",notice).put("at",at).toString()
+        .put("note",notice).put("at",at).put("mode",mode.name).toString()
     companion object {
         fun read(s:String):CacheEntry {
             val o=JSONObject(s)
             return CacheEntry(o.getString("id"),o.getInt("start"),o.getInt("end"),o.getBoolean("wifi"),
                 o.getString("signature"),o.getString("token"),o.getInt("next"),CacheState.valueOf(o.getString("phase")),
-                o.optString("note"),o.getLong("at")).also {
+                o.optString("note"),o.getLong("at"),CacheMode.valueOf(o.optString("mode","FILL"))).also {
                 require(it.id.matches(Regex("[a-f0-9]{32}")) && it.start>=0 && it.count>0 &&
                     it.end<=30000 && it.next in it.start..it.end)
             }
@@ -193,13 +194,19 @@ internal object ChapterCache {
         }
         if(!change(c,task.copy(state=CacheState.ACTIVE,notice="")){it.pending})return
         var updated=0
-        for(i in task.start until task.end) {
+        val start=if(task.mode==CacheMode.FILL)task.start else task.next
+        for(i in start until task.end) {
             if(!safe())return
             val row=rows[i]
             val active=Editions.effective(row)
             val names=files(row,book.comic)
             val ready=names.isNotEmpty() && names.all {File(dir,it).length()>0}
-            if(!ready){
+            val wanted=when(task.mode){
+                CacheMode.FILL -> !ready
+                CacheMode.EXISTING -> ready
+                CacheMode.REFRESH -> true
+            }
+            if(wanted){
                 val sourceId=if(active===row)info.field("site") else active.field("site")
                 val site=Sources.list(c).firstOrNull {it.id==sourceId && it.enabled}
                     ?:error("书源已停用或移除")
@@ -225,12 +232,12 @@ internal object ChapterCache {
                         if(!safe())return
                         val url=images.getString(j)
                         val target=File(dir,"web-"+digest(url))
-                        if(target.length()>0)continue
+                        if(task.mode==CacheMode.FILL && target.length()>0)continue
                         val temp=File.createTempFile("comic-",".part",c.cacheDir)
                         try {
                             BookNet.download(c,site,url,temp,true)
                             Serials.exclusive(task.id){
-                                if(safe() && !target.exists())check(temp.renameTo(target))
+                                if(safe() && (task.mode!=CacheMode.FILL || !target.exists()))check(temp.renameTo(target))
                             }
                         }finally{temp.delete()}
                         delay(280)
@@ -239,11 +246,11 @@ internal object ChapterCache {
                 updated++
             }
             val done=i+1==task.end
-            if(done || !ready || i%32==0) {
+            if(done || wanted || i%32==0) {
                 if(!change(c,task.copy(next=i+1,state=if(done)CacheState.COMPLETE else CacheState.ACTIVE,
-                        notice=if(done)"已核对全部章节" else "")){it.pending})return
+                        notice=if(done)when(task.mode){CacheMode.EXISTING->"已刷新完整缓存章节";CacheMode.REFRESH->"已刷新所选章节";CacheMode.FILL->"已核对全部章节"} else "")){it.pending})return
             }
-            if(!ready && !done)delay(430)
+            if(wanted && !done)delay(430)
         }
         if(updated>0)ReaderStore.rev.update {it+1}
     }

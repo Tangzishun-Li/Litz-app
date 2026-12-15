@@ -529,6 +529,9 @@ class RuleSubscriptionTest {
                 Segment("缓存正文",emptyList(),"")
             }
             assertEquals(1,ChapterCache.range(c,v,0,3,false).cached)
+            val skipped=findText(c,v,v.pages.indices,"无匹配",false){error("没有匹配文本")}
+            assertEquals(ScanSummary(1,2,0,0),skipped)
+            assertTrue(skipped.label().contains("2 节未缓存"))
             val failed=ChapterCache.list(c).single {it.id==v.id}
             assertEquals(CacheState.FAILED,failed.state)
             assertEquals(failed,CacheEntry.read(failed.json()))
@@ -566,6 +569,41 @@ class RuleSubscriptionTest {
                 assertEquals(2,checkNotNull(imported).pages.size)
             }finally{data.delete()}
             assertEquals(listOf(site.id),ReadingExport.used(c,listOf(v)).map {it.id})
+            val projection=ChapterProjection.snapshot(c,v)
+            assertEquals(listOf(0,1,2),v.pages.map {projection.getValue(it.src).number})
+            assertTrue(projection.values.all {it.cached})
+            assertTrue(ChapterProjection.characters(c,v,1)>0)
+            ReadingStyle().save(c,v.id)
+            val reader=ReadingSession(c,v,this)
+            assertTrue(reader.native)
+            reader.busy=false
+            val original=Pointer(1,"/4/2/1:1",40,"中间章节","原段",1)
+            reader.position=original
+            val counts=findText(c,v,v.pages.indices,"正文",false){reader.results.addAll(it)}
+            assertEquals(3,counts.hits)
+            reader.openResult(reader.results.first())
+            suspend fun reached(section:Int) {
+                val move=kotlinx.coroutines.withTimeout(5000){reader.moves.receive()} as NativeMove.To
+                reader.position=move.point
+                assertEquals(section,move.point.section)
+            }
+            reached(0)
+            reader.stepResult(1);reached(1)
+            reader.stepResult(1);reached(2)
+            reader.stepResult(-1);reached(1)
+            reader.finishResults(true);reached(1)
+            assertEquals(original,reader.position)
+            assertFalse(reader.browsingResults)
+            val update=ChapterCache.range(c,v,1,2,false).request.copy(mode=CacheMode.REFRESH)
+            ChapterCache.enqueue(c,listOf(update),schedule=false)
+            ChapterCache.drain(c,false){_,_,_->error("断线")}
+            assertTrue(ChapterText.read(c,v,1).body.contains("正文 章节 1"))
+            ChapterCache.enqueue(c,listOf(update),schedule=false)
+            ChapterCache.drain(c,false){_,ch,_->
+                assertEquals("章节 1",ch.name);Segment("重取正文",emptyList(),"")
+            }
+            assertTrue(ChapterText.read(c,v,1).body.contains("重取正文"))
+            assertTrue(ChapterText.read(c,v,2).body.contains("正文 章节 2"))
             assertTrue(ChapterCache.clear(c,listOf(v))>0)
             assertTrue(ReadingExport.plan(c,listOf(v),options).single().problem.isNotEmpty())
             assertTrue(ChapterCache.list(c).none {it.id==v.id})

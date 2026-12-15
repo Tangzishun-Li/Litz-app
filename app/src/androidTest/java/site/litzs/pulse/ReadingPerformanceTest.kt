@@ -1,0 +1,169 @@
+package site.litzs.pulse
+
+import android.net.Uri
+import android.os.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import io.legado.app.feature.reader.core.gesture.ReaderTapAction
+import java.io.File
+import kotlinx.coroutines.*
+import org.json.*
+import org.junit.*
+import org.junit.Assert.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.*
+import site.litzs.pulse.ui.*
+
+class ReadingPerformanceTest {
+    @get:Rule val ui=createComposeRule()
+    private val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+    @Before fun hosted() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("sandbox")=="1" &&
+            Build.HARDWARE in listOf("goldfish","ranchu"))
+    }
+    private val volume=Volume(digest("bench-book"),"山野札记","星河","TXT",1L,
+        List(3){ Leaf("章节 "+it,"part-"+it) })
+
+    private fun fixtureWindow(ctx:android.content.Context):android.view.Window {
+        var c=ctx
+        while(c is android.content.ContextWrapper) {
+            if(c is android.app.Activity)return c.window
+            c=c.baseContext
+        }
+        error("Compose host has no window")
+    }
+
+    private fun observe(label:String,window:android.view.Window,work:(MutableList<Long>)->Unit) {
+        val thread=HandlerThread("fixture-frames").apply{start()}
+        val handler=Handler(thread.looper)
+        val frames=java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        val samples=mutableListOf<Long>()
+        val lost=java.util.concurrent.atomic.AtomicInteger()
+        val listener=android.view.Window.OnFrameMetricsAvailableListener { _,frame,drops->
+            val ns=frame.getMetric(android.view.FrameMetrics.TOTAL_DURATION)
+            if(ns>0)frames.add(ns/1000000)
+            lost.addAndGet(drops)
+        }
+        val runtime=Runtime.getRuntime()
+        fun heapMiB()=(runtime.totalMemory()-runtime.freeMemory())/1048576L
+        val first=heapMiB()
+        val start=Debug.getPss()
+        val high=java.util.concurrent.atomic.AtomicLong(start)
+        val monitor=object:Runnable {
+            override fun run(){
+                high.set(maxOf(high.get(),Debug.getPss()))
+                handler.postDelayed(this,200L)
+            }
+        }
+        handler.post(monitor)
+        ui.runOnUiThread {window.addOnFrameMetricsAvailableListener(listener,handler)}
+        try {
+            work(samples)
+            ui.waitForIdle()
+        }finally {
+            ui.runOnUiThread {window.removeOnFrameMetricsAvailableListener(listener)}
+            handler.removeCallbacks(monitor)
+            thread.quitSafely()
+            thread.join(3000)
+        }
+        val end=Debug.getPss()
+        fun p95(series:Collection<Long>)=if(series.isEmpty())-1L else series.sorted()[(series.size*19-1)/20]
+        val stats=Bundle()
+        val p50=samples.sorted()[(samples.size-1)/2]
+        stats.putString("stream","reader52="+label+" events="+samples.size+
+            " interactionP95Ms="+p95(samples)+" frameP95Ms="+p95(frames)+
+            " frames="+frames.size+" droppedReports="+lost.get()+" heapMiB="+first+"->"+heapMiB()+
+            " pssMiB="+(start/1024)+"->"+(end/1024)+" peakMiB="+(maxOf(end,high.get())/1024)+" interactionMedianMs="+p50)
+        InstrumentationRegistry.getInstrumentation().sendStatus(2,stats)
+        assertTrue(samples.size>=8)
+    }
+
+    @Test fun shelfThousandThroughTheActualGrid(){
+        lateinit var window:android.view.Window
+        val rows=List(1000){i->volume.copy(id=digest("shelf-bench-"+i),title="山野札记 "+(i+1),
+            author="虚构作者 "+(i%30),page=i%3,percent=i%100)}
+        ui.setContent {
+            window=fixtureWindow(androidx.compose.ui.platform.LocalView.current.context)
+            Column(Modifier.fillMaxSize()){
+                ShelfGrid(rows,rows,emptyList(),"全部",ShelfOptions(portrait=3,landscape=5),
+                    false,false,false,false,emptyList(),false,{},{},{},{},{},{},{})
+            }
+        }
+        ui.waitForIdle()
+        ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(55)
+        ui.waitForIdle()
+        repeat(5){trial->observe("shelf1000 round="+(trial+1),window){times->
+            val grid=ui.onAllNodes(hasScrollToIndexAction()).onFirst()
+            grid.performTouchInput {swipeUp(durationMillis=240)}
+            ui.waitForIdle()
+            repeat(2){
+                for (i in listOf(211,532,932,999,16,0)) {
+                    val t=SystemClock.elapsedRealtime()
+                    grid.performScrollToIndex(i)
+                    ui.waitUntil(8000){ui.onAllNodesWithTag("shelf-volume-"+rows[i].id).fetchSemanticsNodes().isNotEmpty()}
+                    times.add(SystemClock.elapsedRealtime()-t)
+                }
+            }
+            ui.onNodeWithTag("shelf-volume-"+rows[0].id).assertIsDisplayed()
+        }}
+    }
+
+    @Test fun longChaptersRemainInSequence(){
+        lateinit var window:android.view.Window
+        lateinit var r:ReadingSession
+        val path=File(ctx.cacheDir,"长章节分页计量.txt")
+        path.writeText((1..21).joinToString("\n"){i->"第"+i+"章 海风\n"+
+            List(if(i==1)500 else 84){j->"小巷第"+j+"段，远方的天空染上浅蓝。"+"潮水与盐粒穿过每个清晨。".repeat(4)}.joinToString("\n")})
+        val work=runBlocking {
+            ReaderStore.importBook(ctx,Uri.fromFile(path))
+            ReaderStore.books(ctx).first {it.title=="长章节分页计量"}.copy(page=0,location="",offset=0)
+        }
+        assertEquals(21,work.pages.size)
+        ui.setContent {
+            window=fixtureWindow(androidx.compose.ui.platform.LocalView.current.context)
+            val scope=rememberCoroutineScope()
+            r=remember {ReadingSession(ctx,work,scope).also {it.isolate(true);it.set(ReadingStyle(animate=false,size=32))}}
+            key(r.version){NativePaper(r)}
+        }
+        ui.waitUntil(25000){!r.busy && r.position.counter.isNotEmpty()}
+        assertTrue(r.native)
+        fun visit(ch:Int) {
+            ui.runOnUiThread {r.jump(Pointer(ch))}
+            ui.waitUntil(12000){r.position.section==ch && r.position.counter.startsWith("1 / ")}
+            assertEquals(work.pages[ch].title,r.position.title)
+        }
+        // Warm the renderer, text pipeline and both kinds of navigation before recording.
+        ui.runOnUiThread {r.turn(true)}
+        ui.waitUntil(8000){r.position.counter.startsWith("2 / ")}
+        visit(1);visit(0)
+        repeat(5){trial->
+          observe("pages round="+(trial+1),window){times->
+            repeat(100){page->
+                val before=r.position.cfi
+                val start=SystemClock.elapsedRealtime()
+                ui.runOnUiThread{r.turn(true)}
+                ui.waitUntil(8000){r.position.cfi!=before}
+                assertEquals(page+2,r.position.counter.substringBefore(" /").toInt())
+                times.add(SystemClock.elapsedRealtime()-start)
+            }
+            assertEquals(0,r.position.section)
+        }
+        observe("chapters round="+(trial+1),window){times->
+            for(i in 1..20){
+                val start=SystemClock.elapsedRealtime()
+                visit(i)
+                times.add(SystemClock.elapsedRealtime()-start)
+            }
+            assertTrue(r.native)
+            assertEquals(20,r.position.section)
+          }
+          visit(0)
+        }
+    }
+
+}
