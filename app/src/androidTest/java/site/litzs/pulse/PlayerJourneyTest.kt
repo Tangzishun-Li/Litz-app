@@ -204,6 +204,45 @@ class PlayerJourneyTest {
         }
     }
 
+    @Test fun cancelledAndInterruptedSeekOnlyPreviewLyricsThenExactSeekSurvivesRestore() {
+        ui.onNodeWithTag("open-player").performClick()
+        waitTag("player-cover")
+        ui.onNodeWithText("歌词").performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty() }
+        val slider = ui.onNodeWithTag("music-seek")
+        slider.performTouchInput {
+            down(center)
+            moveTo(Offset(width * .25f, center.y))
+        }
+        waitTag("lyric-preview")
+        assertEquals(5200L, LitzPlayer.state.value.position)
+        slider.performTouchInput { moveTo(Offset(center.x, -height * 2f)) }
+        ui.onNodeWithText("松开取消").assertIsDisplayed()
+        slider.performTouchInput { up() }
+        waitTag("seek-hint", false)
+        assertEquals(5200L, LitzPlayer.state.value.position)
+        slider.performTouchInput { down(center); moveTo(centerRight); cancel() }
+        waitTag("seek-hint", false)
+        assertEquals(5200L, LitzPlayer.state.value.position)
+
+        val copies = Deck(listOf(songs[1], songs[0], songs[1]), 2, 83000L, 120000L)
+        slider.performTouchInput { down(center) }
+        ui.runOnIdle { LitzPlayer.adopt(c, copies) }
+        waitTag("seek-hint", false)
+        slider.performTouchInput { up() }
+        assertEquals(83000L, LitzPlayer.state.value.position)
+        ui.onNodeWithTag("seek-exact").performClick()
+        ui.onNodeWithTag("seek-time").performTextReplacement("1:04")
+        ui.onNodeWithText("+1 秒").performClick()
+        ui.onNodeWithText("跳转").performClick()
+        until("explicit paused seek") { LitzPlayer.state.value.position == 65000L }
+        val saved = LitzPlayer.readQueue(LitzPlayer.savedQueue(LitzPlayer.state.value))
+        assertEquals(copies.ids[2], saved.currentId)
+        assertEquals(65000L, saved.position)
+        assertFalse(saved.playing)
+        assertNull(LitzPlayer.service)
+    }
+
     @Test fun scrubWhilePausedAndSwipeBothWaysKeepTheSameSessionAndQueue() {
         val original = LitzPlayer.state.value
         ui.onNodeWithTag("open-player").performClick()

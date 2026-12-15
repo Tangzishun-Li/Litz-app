@@ -201,10 +201,11 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val sound by LitzPlayer.format.collectAsStateWithLifecycle()
     var customTimer by remember {mutableStateOf(false)}
     var minutesText by remember {mutableStateOf("25")}
-    var drag by remember(deck.currentId) { mutableStateOf<Float?>(null) }
+    var preview by remember(deck.currentId, activePath, deck.duration, deck.seekable) {
+        mutableStateOf<SeekPreview?>(null)
+    }
     val playing=deck.playing || deck.loading
-    val total=deck.duration.coerceAtLeast(1)
-    val pos = (drag?.toLong() ?: deck.position).coerceIn(0, deck.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    val pos=deck.position
     val motion=remember(scope){ ReturnMotion(scope) }
     val bounds=remember { SleeveBounds() }
     val edition=t.album.ifBlank {t.name}.hashCode()
@@ -240,7 +241,11 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                     contentAlignment=Alignment.Center) {
                                     key(t.key) { Sleeve(t,deck.playing,bounds){tint.value=it} }
                                 }
-                                1 -> key(t.key) { SongWords(t,pairing,deck,focusWords) { focusWords = !focusWords } }
+                                1 -> key(deck.currentId) {
+                                    SongWords(t, pairing, deck, focusWords, preview?.takeUnless { it.cancel }?.target) {
+                                        focusWords = !focusWords
+                                    }
+                                }
                                 else -> QueueList(deck) { page=0 }
                             }
                         }
@@ -280,18 +285,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     }
                     else if (deck.loading) Small("正在缓冲",Tide)
                     Spacer(Modifier.height(if(compact) 1.dp else 10.dp))
-                    Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
-                        if(deck.duration>0 && deck.seekable) Slider(value=pos.coerceAtMost(total).toFloat(),onValueChange={drag=it},
-                            modifier=Modifier.fillMaxWidth().semantics { contentDescription="播放进度" },
-                            enabled=deck.duration>0, valueRange=0f..total.toFloat(),
-                            onValueChangeFinished={ drag?.let { LitzPlayer.seek(c,it.toLong()) };drag=null },
-                            colors=SliderDefaults.colors(thumbColor=Tide,activeTrackColor=Tide,inactiveTrackColor=Line))
-                        else if(!deck.loading)Small(if(deck.duration==0L)"时长未知" else "当前音频不支持定位",Quiet)
-                    }
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                        Small((if(drag!=null)"定位至 " else "")+clockText(pos),Tide)
-                        Small(if(deck.duration>0)clockText(total) else "--:--")
-                    }
+                    MusicSeek(deck, activePath, preview) { preview = it }
                     Row(Modifier.fillMaxWidth().padding(vertical=if(compact) 2.dp else 12.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly) {
                         SkipButton(-1) { LitzPlayer.next(c,-1) }
