@@ -168,6 +168,22 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         query("updatePlaylist","playlistId" to list.id,"songIdToAdd" to identifier(t))
     }
     fun stream(t: Track) = profile.request("stream",mapOf("id" to identifier(t),"format" to "raw"))
+    /** A receiver receipt only confirms disk I/O. Check a bounded range of the
+     * selected library recording before promoting that receipt to playable. */
+    suspend fun confirmAudio(t:Track)=withContext(Dispatchers.IO) {
+        verifyRecording(t)
+        val req=stream(t).newBuilder().header("Range","bytes=0-511").build()
+        client.newCall(req).execute().use {res->
+            val mime=res.body.contentType()
+            if(!res.isSuccessful || (mime?.type!="audio" && mime?.subtype!="octet-stream"))
+                throw NasError("已找到曲目，但未取得音频，请检查播放权限与飞牛文件")
+            if(res.code==206 && !res.header("Content-Range").orEmpty().startsWith("bytes 0-"))
+                throw NasError("飞牛返回了不正确的音频范围，请稍后重试")
+            val sample=res.peekBody(512L).bytes()
+            if(sample.size<16 || sample.decodeToString().trimStart().firstOrNull() in listOf('<','{','['))
+                throw NasError("没有收到可播放的音频，尚未关联")
+        }
+    }
     private suspend fun bytes(req: Request, cap: Int = 6 shl 20): ByteArray = withContext(Dispatchers.IO) {
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) throw NasError(when (res.code) {

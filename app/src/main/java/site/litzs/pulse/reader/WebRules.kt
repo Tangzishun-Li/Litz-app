@@ -400,6 +400,29 @@ internal object WebRules {
             absolute(page.url, values(root, rule.field("nextTocUrl"),js=js).firstOrNull().orEmpty())
     }
 
+    internal fun profile(page:DocumentPage,site:ReadingSource,js:RuleScript?=null):BookProfile {
+        val all=parse(page)
+        val rules=site.ruleInfo
+        val root=rules.field("init").takeIf {it.isNotBlank()}?.let {nodes(all,it,js).firstOrNull()}?:all
+        fun field(name:String)=rules.field(name).takeIf {it.isNotEmpty()}?.let {
+            values(root,it,js=js).firstOrNull()
+        }.orEmpty().trim()
+        val name=field("name").ifEmpty {
+            (all as? Element)?.let {it.selectFirst("h1")?.text()?:it.selectFirst("title")?.text()}.orEmpty()
+        }
+        require(name.isNotBlank()){"书源没有解析到书名，请切换书源或补充详情规则"}
+        val link=field("tocUrl")
+        return BookProfile(ShelfHit(name.take(180),field("author").take(160),page.url,field("intro").take(8192),
+            cover=absolute(page.url,field("coverUrl")),latest=field("lastChapter").take(180)),
+            if(link.isBlank())page.url else absolute(page.url,link).ifBlank {page.url})
+    }
+
+    suspend fun details(c:Context,site:ReadingSource,url:String):BookProfile=withContext(Dispatchers.IO) {
+        ReadingStep.INFO.requireReady(c,site)
+        val page=BookNet.document(c,site,url)
+        RuleScript.use(c,site,page.url,step=ReadingStep.INFO){js->profile(page,site,js)}
+    }
+
     suspend fun chapters(c: Context, site: ReadingSource, book: String): List<WebChapter> = withContext(Dispatchers.IO) {
         ReadingStep.INFO.requireReady(c,site)
         ReadingStep.TOC.requireReady(c,site)

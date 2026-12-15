@@ -129,6 +129,42 @@ class RuleSubscriptionTest {
         assertEquals("冬\"日",JSONObject(requireNotNull(json.body)).getString("name"))
     }
 
+    @Test fun legacyListOnlyTransfersThreeFieldsAndConfirmsIndependentDetailLinks() {
+        val original=BookCard("小岛","临川","一段文字")
+        val json=SharedBooks.export(listOf(original,original,original.copy(author="同名"),original.copy(author="")))
+        val parsed=SharedBooks.parse(json)
+        assertEquals(4,parsed.total)
+        assertEquals(1,parsed.duplicates)
+        assertEquals(3,parsed.books.size)
+        assertEquals(original,parsed.books.first())
+        assertEquals(setOf("name","author","intro"),JSONArray(json).getJSONObject(0).keys().asSequence().toSet())
+        assertFalse(SharedBooks.export(listOf(original.copy(intro="说明 https://private.invalid/a?token=q"))).contains("private"))
+        val suffix="https://stories.example"
+        val source=ReadingSource(fixtureBook(suffix,"纸页")
+            .put("ruleBookInfo",JSONObject().put("name","h1@text").put("author","em@text").put("tocUrl","a@href"))
+            .put("header",JSONObject().put("Cookie","private-123"))
+            .put("loginUrl","private-456").put("variable","private-789")
+            .put("jsLib","let test='private-abc'"))
+        val url=suffix+"/book?id=18&token=private-aa#hidden"
+        val links=SharedBooks.previewLinks(listOf(url,url,"https://other.example/web").joinToString("\n"),listOf(source))
+        assertEquals(source.id,links[0].matched.single().id)
+        assertEquals("重复地址",links[1].problem)
+        assertTrue(links[2].matched.isEmpty())
+        assertEquals(suffix+"/book?id=18",SharedBooks.shareLink(url))
+        val profile=WebRules.profile(DocumentPage(url,"<h1>小岛</h1><em>临川</em><a href='/list'>目录</a>"),source)
+        assertEquals(original.name,profile.hit.title)
+        assertEquals(suffix+"/list",profile.toc)
+        val bad=ReadingSource(fixtureBook(suffix+"?token=private","私有"))
+        val shared=SharedBooks.sources(listOf(source,bad))
+        assertEquals(1,shared.accepted)
+        assertEquals(1,shared.skipped)
+        assertEquals(1,shared.stripped)
+        assertEquals("纸页",Sources.fromText(shared.data).single().name)
+        assertFalse(shared.data.contains("private"))
+        assertFalse(shared.data.contains("Cookie"))
+        assertTrue(source.raw.has("header"))
+    }
+
     @Test fun qrPreviewDoesNotFetchTheDecodedUrl() {
         val url="https://books.invalid/subscriptions"
         val code=com.google.zxing.qrcode.QRCodeWriter().encode(url,com.google.zxing.BarcodeFormat.QR_CODE,320,320)

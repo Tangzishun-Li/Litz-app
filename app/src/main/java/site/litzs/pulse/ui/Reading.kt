@@ -31,7 +31,7 @@ import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
     SERIES, BATCH, CHECK, EDITIONS,
-    ADD,
+    ADD, DETAILS, LISTS,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
     ORDER,
@@ -339,34 +339,27 @@ internal fun Bookshelf(read: () -> Unit) {
                 query = ""
                 close()
             }
+        ShelfPanel.DETAILS -> DetailLinksDesk(::close,::start)
+        ShelfPanel.LISTS -> BookListDesk(visibleBooks,if(managing)targets else show,::close,::start)
         ShelfPanel.ADD ->
             LibrarySheet("添加到书房", ::close) {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Shortcut(Mark.ADD, "选择文件", "一次导入多本书，自动跳过重复项") { pick.launch(arrayOf("*/*")) }
-                    Shortcut(Mark.CLOUD, "添加书源", "粘贴链接、JSON 或填写自建书库", Tide, SoftSea) {
-                        panel = ShelfPanel.ADD_SOURCE
-                    }
-                    Shortcut(Mark.BOOKMARK, "添加订阅", "保存订阅地址，按需更新规则", Plum, SoftPlum) {
-                        panel = ShelfPanel.ADD_RULE
-                    }
-                    Shortcut(Mark.FOLDER, "新建文件夹", "分类整理本地藏书和连载", Copper, SoftOrange) {
-                        panel = ShelfPanel.CREATE_FOLDER
-                    }
-                    Shortcut(Mark.LIBRARY, "扫描文件夹", "包含子文件夹，扫描后勾选导入", Tide, SoftSea) {
-                        tree.launch(null)
-                    }
-                    Shortcut(Mark.GRID, "漫画文件夹成册", "按子目录和图片文件名排序，保留原图", Copper, SoftOrange) {
-                        comicTree.launch(null)
-                    }
-                    Shortcut(Mark.CLOUD, "在线找书", "通过已启用的书源搜索和缓存", Plum, SoftPlum) {
-                        panel = ShelfPanel.REMOTE
-                    }
-                    Shortcut(Mark.COPY, "导入或导出备份", "保存本地书、阅读位置和批注", Copper, SoftOrange) {
-                        panel = ShelfPanel.BACKUP
-                    }
+                    Strong("添加书",17,Tide)
+                    Shortcut(Mark.ADD,"选择文件","支持多选，自动跳过重复书籍"){pick.launch(arrayOf("*/*"))}
+                    Shortcut(Mark.SEARCH,"在线找书","从已启用的书源或 OPDS 书库挑选",Plum,SoftPlum){panel=ShelfPanel.REMOTE}
+                    Shortcut(Mark.READ,"详情地址加书","一行一个链接，逐条匹配书源",Tide,SoftSea){panel=ShelfPanel.DETAILS}
+                    Shortcut(Mark.LIBRARY,"扫描文件夹","包含子文件夹，预览后勾选导入"){tree.launch(null)}
+                    Shortcut(Mark.GRID,"漫画文件夹成册","按子目录和图片文件名排序，保留原图",Copper,SoftOrange){comicTree.launch(null)}
+                    Strong("添加来源",17,Tide)
+                    Shortcut(Mark.CLOUD,"添加书源","粘贴链接、JSON 或填写自建书库",Tide,SoftSea){panel=ShelfPanel.ADD_SOURCE}
+                    Shortcut(Mark.BOOKMARK,"添加订阅","保存规则订阅，按需更新",Plum,SoftPlum){panel=ShelfPanel.ADD_RULE}
+                    Strong("整理与备份",17,Tide)
+                    Shortcut(Mark.FOLDER,"新建文件夹","分类整理本地藏书和连载",Copper,SoftOrange){panel=ShelfPanel.CREATE_FOLDER}
+                    Shortcut(Mark.SEND,"书单互通","导入或分享「阅读」书单，只含书名、作者和简介"){panel=ShelfPanel.LISTS}
+                    Shortcut(Mark.COPY,"导入或导出备份","保存本地书、阅读位置和批注",Copper,SoftOrange){panel=ShelfPanel.BACKUP}
                     TextButton(onClick = {
                         work("准备试读") {
                             val v = sample(c)
@@ -387,6 +380,7 @@ internal fun Bookshelf(read: () -> Unit) {
                 Shortcut(Mark.CLOUD, "云端书库", "加密同步收藏、书源与阅读进度", Tide, SoftSea) {
                     panel = ShelfPanel.SYNC
                 }
+                Shortcut(Mark.LIBRARY,"书单互通","导入书目、查找版本、导出阅读书单"){panel=ShelfPanel.LISTS}
                 Shortcut(Mark.SEND, "导出本地书库", "原书、封面、分组、进度、阅读时长和笔记") {
                     backup.launch("Litz-书库-" + LocalDate.now() + ".zip")
                 }

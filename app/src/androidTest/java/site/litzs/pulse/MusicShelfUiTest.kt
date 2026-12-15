@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.MediaType.Companion.toMediaType
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.json.JSONArray
@@ -93,6 +94,28 @@ class MusicShelfUiTest {
         assertNull(NasAccess.read(c,NasRoute.HOME))
         try {
             NasAccess.select(c,remote)
+            val done=track.copy(key=key,document="",state="done",bytes=2048)
+            val twin=track.copy(key="twin",document=track.document+"b")
+            assertTrue(DownloadReview.candidates(done,NasPage()).related.isEmpty())
+            assertNull(DownloadReview.candidates(done,NasPage(tracks=listOf(track,twin))).match)
+            assertNull(DownloadReview.candidates(done,NasPage(tracks=listOf(track),more=true)).match)
+            assertNull(DownloadReview.candidates(done,NasPage(tracks=listOf(track.copy(artist="别人")))).match)
+            assertEquals(track,DownloadReview.candidates(done,NasPage(tracks=listOf(track))).match)
+            var corrupt=true
+            val verify=NasMusic(remote,okhttp3.OkHttpClient.Builder().addInterceptor {chain->
+                assertEquals("bytes=0-511",chain.request().header("Range"))
+                val sample=if(corrupt)"<html>invalid index</html>" else "ID3"+"x".repeat(509)
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(206).header("Content-Range","bytes 0-511/2048").message("Range")
+                    .body(sample.toResponseBody("audio/mpeg".toMediaType())).build()
+            }.build())
+            assertTrue(runCatching {DownloadReview.verify(c,verify,done,track)}.isFailure)
+            assertTrue(DownloadReview.indexed(c,listOf(done)).isEmpty())
+            corrupt=false
+            DownloadReview.verify(c,verify,done,track)
+            assertEquals(track,DownloadReview.indexed(c,listOf(done))[key])
+            DownloadReview.detach(c,done)
+            assertTrue(DownloadReview.indexed(c,listOf(done)).isEmpty())
             NasAccess.select(c,direct)
             assertEquals(NasRoute.HOME,NasAccess.route(c))
             assertEquals(gate,NasAccess.resolve(c,track).stream(track).header("X-Litz-Gate"))

@@ -140,6 +140,32 @@ class FeatureJourneyTest {
         waitText("今日时光")
     }
 
+    @Test fun addDeskSeparatesBookListsFromDetailsAndNeverDialsWhileReviewing() {
+        ui.onAllNodesWithText("阅读").onLast().performClick()
+        waitText("书房")
+        ui.onNodeWithContentDescription("添加书籍").performClick()
+        waitText("整理与备份")
+        ui.onNodeWithText("详情地址加书").performScrollTo().performClick()
+        waitText("从详情地址添加")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("https://books.example/a\nhttps://books.example/a")
+        tap("匹配书源")
+        waitText("重复地址")
+        shot("address-review")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        waitText("匹配书源")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        waitText("书房")
+        ui.onNodeWithContentDescription("添加书籍").performClick()
+        waitText("书单互通")
+        ui.onNodeWithText("书单互通").performScrollTo().performClick()
+        waitText("预览书单")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("""[{"name":"远山","author":"夏岚"},{"name":"溪流"}]""")
+        tap("预览书单")
+        waitText("无作者",true)
+        waitText("远山")
+        shot("book-list")
+    }
+
     @Test fun drawerExpandsThenIgnoresDownwardSwipes() {
         ui.onAllNodesWithText("阅读").onLast().performClick()
         waitText("书房")

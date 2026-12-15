@@ -114,7 +114,15 @@ internal object Sources {
     // Each mutation writes a new snapshot. Chapter loads should not parse the entire library
     // again. Readers treat these JSON records as immutable and edit through modified().
     private class Snapshot(val file: File,val length: Long,val time: Long, val sources: List<ReadingSource>)
-    private var snapshot = java.lang.ref.SoftReference<Snapshot>(null)
+    @Volatile private var snapshot = java.lang.ref.SoftReference<Snapshot>(null)
+    // Small, already-parsed collections can be drawn as soon as the sheet opens.
+    // Revalidate file identity and version. Never wait on a large import's lock.
+    fun warm(c:Context):List<ReadingSource>? {
+        val saved=snapshot.get()?:return null
+        val target=file(c)
+        return saved.sources.takeIf {it.size<=48 && saved.file==target &&
+            saved.length==target.length() && saved.time==target.lastModified() && !File(target.path+".bak").exists()}
+    }
     private fun remember(file: File, sites: List<ReadingSource>) {
         snapshot = java.lang.ref.SoftReference(Snapshot(file,file.length(),file.lastModified(),sites))
     }

@@ -54,7 +54,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = listOf("发现", "收藏", "任务", "已入库")
+    val tabs = listOf("发现", "收藏", "任务", "已写入")
     var q by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableIntStateOf(0) }
     var source by rememberSaveable { mutableIntStateOf(0) }
@@ -117,6 +117,18 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     LaunchedEffect(active) { if(active) LitzPlayer.restore(c) }
     val nas = queue.optJSONObject("nas")
     val paused = queue.optBoolean("paused")
+    val connected=nas!=null && System.currentTimeMillis()/1000-nas.optLong("seen")<=120
+    var review by remember {mutableStateOf<Track?>(null)}
+    var links by remember {mutableStateOf(emptyMap<String,Track>())}
+    var retry by remember {mutableStateOf(emptyList<String>())}
+    LaunchedEffect(tab,library,active,controls,review,fullPlayer,revision) {
+        if(tab!=3 || !active)links=emptyMap()
+        else if(!controls && !fullPlayer && review==null) {
+            links=try {DownloadReview.indexed(c,library)}
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){emptyMap()}
+        }
+    }
     val counts = queue.optJSONObject("counts")
     val status = rememberHighlight(Part.MUSIC)
     val displayed =
@@ -195,7 +207,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     "save" -> "已收藏"
                     "forget" -> "已取消收藏"
                     "cancel" -> "已撤销任务"
-                    else -> "已重新排队"
+                    else -> if(number>0)"已重新排队 "+number+" 首" else "这批任务已经处理，无需重复提交"
                 }
             selection = emptySet()
             revision++
@@ -296,7 +308,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                             Modifier.fillMaxWidth(),
                         )
                         Small(
-                            "入库 " +
+                            "写入 " +
                                 (counts?.optInt("done") ?: 0) +
                                 "   ·   等待 " +
                                 (counts?.optInt("waiting") ?: 0) +
@@ -363,6 +375,21 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                 }
             } else if (tab == 2) {
                 item {
+                    val failed=library.filter {it.state=="failed"}
+                    val waiting=counts?.optInt("waiting")?:0
+                    val activeJobs=counts?.optInt("working")?:0
+                    PanelBox(color=SoftSea,pad=15) {
+                        Strong(when {paused->"已暂停接新任务";!connected->"等待飞牛上线";else->"接收端已连接"},17,Tide)
+                        Small("待领取 "+waiting+"  ·  处理中 "+activeJobs+"  ·  本页失败 "+failed.size)
+                        Small(if(paused)"暂停期间已领取的任务仍会完成。"
+                            else "断开后保留任务。已写入的歌曲可单独核对曲库。",lines=2)
+                        if(failed.isNotEmpty()) {
+                            if(failed.any {it.detail=="storage"})Small("请先检查飞牛剩余空间和音乐目录写权限。",Copper)
+                            TextButton(onClick={retry=failed.map {it.key}.distinct()},enabled=!busy){Text("重试本页失败任务")}
+                        }
+                    }
+                }
+                item {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -427,7 +454,13 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                             else emptySet()
                     }
                 }
-            if (displayed.any { it.song }) item {
+            if(tab==3 && displayed.isNotEmpty())item {
+                Small("点未关联曲目核对索引。已关联的直接从飞牛播放，菜单里也能打开原在线版本。",lines=3)
+            }
+            if(tab==3 && displayed.any {it.key in links})item {
+                FilledTonalButton({play(displayed.mapNotNull {links[it.key]})}){Text("播放本页已关联歌曲")}
+            }
+            if (tab!=3 && displayed.any { it.song }) item {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     FilledTonalButton(onClick={
                         play(if(selection.isEmpty()) displayed else displayed.filter { it.key in selection })
@@ -454,6 +487,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                         .clickable {
                             when {
                                 multi -> toggle()
+                                t.state=="done" -> {
+                                    val song=links[t.key]
+                                    if(song==null)review=t else play(displayed.mapNotNull {links[it.key]},song)
+                                }
                                 t.song -> play(displayed,t)
                                 else -> {
                                     if (tab != 0) selectTab(0)
@@ -471,10 +508,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                         Small(t.subtitle, lines = 1)
                         val text =
                             when (t.state) {
-                                "waiting" -> "待领取"
-                                "working" -> "飞牛下载中"
+                                "waiting" -> when {paused->"待领取 · 已暂停";!connected->"待领取 · 等待上线";else->"排队中"}
+                                "working" -> "已领取 · 飞牛下载中"
                                 "failed" -> t.issue
-                                "done" -> "已入库  ·  %.1f MB".format(t.bytes / 1048576.0)
+                                "done" -> if(links[t.key]!=null)"已关联 · 飞牛播放" else "已写入 · 待核对  "+audioBytes(t.bytes)
                                 else -> t.length
                             }
                         if (text.isNotEmpty())
@@ -666,6 +703,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     }
                 }
                 if (t.song) {
+                    if(t.state=="done"){
+                        FilledTonalButton({expanded=null;review=t}){Text("核对飞牛曲库与版本")}
+                        Small("原在线版本",Tide)
+                    }
                     PlayActions(t, { play(displayed.ifEmpty { listOf(t) },t) }) { expanded=null }
                     TextButton({trackInfo=t;expanded=null}){Text("详情、喜欢与手机歌单")}
                     FilledTonalButton(
@@ -744,6 +785,16 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                 }
             }
         }
+    }
+    if(retry.isNotEmpty())AlertDialog(onDismissRequest={retry=emptyList()},
+        title={Text("重试 "+retry.size+" 个失败任务？")},
+        text={Text("只重试这一页仍在失败状态的任务。飞牛未上线时由服务器保留。")},
+        confirmButton={TextButton({operation("retry",retry);retry=emptyList()},enabled=!busy){Text("重新排队")}},
+        dismissButton={TextButton({retry=emptyList()}){Text("取消")}})
+    review?.let {t->
+        DownloadReviewSheet(t,links[t.key],{review=null},{value->
+            links=if(value==null)links-t.key else links+(t.key to value)
+        }) {s->review=null;play(listOf(s),s)}
     }
     if(files)MusicFolders {files=false}
     mine?.let {category->ListeningShelf(category,{mine=null},::play)}
