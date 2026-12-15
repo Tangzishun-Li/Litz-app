@@ -463,7 +463,7 @@ private fun RuleEditor(sub: RuleSub, external: String, failureNo: Int, close: ()
 }
 
 @Composable
-private fun ColumnScope.RulePreview(
+internal fun ColumnScope.RulePreview(
     plan: RulePlan, active: Boolean, back: () -> Unit, apply: (Set<String>,KeepOptions) -> Unit,
 ) {
     val c=LocalContext.current
@@ -507,68 +507,78 @@ private fun ColumnScope.RulePreview(
             trailingIcon={if(term.isNotEmpty())IconButton({term=""}){Glyph(Mark.CLOSE,Quiet,17.dp,"清除预览关键词")}})
         TextButton({settings=true}) { Text("导入选项") }
     }
-    ImportMeter(plan.document, visible.size, picked.size)
-    LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-        item {FilterChip(onlyPicked,{onlyPicked=!onlyPicked},label={Text("只看已选")})}
-        item {FilterChip(status==null,{status=null},label={Text("全部 "+plan.choices.size)})}
-        RuleStatus.entries.forEach { filter ->
-            if (counts.containsKey(filter)) item {
-                FilterChip(status==filter,{ status=if(status==filter)null else filter },
-                    label={Text(filter.label+" "+counts[filter])})
-            }
-        }
-    }
-    val groupNames=remember(plan){plan.groups.keys.toList()}
-    if(groupNames.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-        item {FilterChip(group==null,{group=null},label={Text("全部分组")})}
-        if(plan.ungrouped>0)item {
-            FilterChip(group=="",{group=if(group=="")null else ""},label={Text("未分组 "+plan.ungrouped)})
-        }
-        items(groupNames,key={it}) { name->
-            FilterChip(group==name,{group=if(group==name)null else name},label={Text(name+" "+plan.groups[name],maxLines=1)})
-        }
-    }
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
-        TextButton({picked=picked+indices},enabled=canPick) { Text("全选") }
-        TextButton({picked=(picked-indices)+(indices-picked)},enabled=canPick) { Text("反选") }
-        TextButton({picked=rows?.compatible.orEmpty()},enabled=canPick){Text("仅兼容项")}
-        TextButton({picked=emptySet();onlyPicked=false},enabled=active) { Text("清空") }
-        if(!unfiltered)TextButton({picked=indices},enabled=canPick){Text("只选当前")}
-    }
-    if(rows==null)LinearProgressIndicator(Modifier.fillMaxWidth())
-    LazyColumn(Modifier.weight(1f).testTag("rule-preview-rows"),state=scrolling) {
-        if (plan.conflicts.isNotEmpty()) item {
-            BookSwitch("改由本订阅更新",takeover,"与其他订阅重合 "+plan.conflicts.size+" 条。默认只关联，不覆盖原规则和更新来源。") {
-                takeover=it
-                plan.takeOver=it
-            }
-        }
-        if (plan.missing>0) item { Small("原订阅减少了 "+plan.missing+" 条，本机保留已有内容。",Copper,lines=3) }
-        if (rows!=null && visible.isEmpty()) item { Notice("没有匹配的规则") }
-        items(visible,key={it.item.id}) { row ->
-            val item=row.item
-            val selected=item.id in picked
-            val toggle={picked=if(selected)picked-item.id else picked+item.id}
-            Row(Modifier.fillMaxWidth().clickable(enabled=active,onClick=toggle).padding(vertical=8.dp),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                Checkbox(selected,{toggle()},enabled=active)
-                Column(Modifier.weight(1f)) {
-                    Strong(item.name)
-                    val detail=listOfNotNull(item.site?.kind,item.site?.host,item.group,if(!item.enabled)"停用" else null)
-                        .filter { it.isNotBlank() }.joinToString(" · ")
-                    if(detail.isNotBlank())Small(detail)
-                    if(row.old!=null && row.old.name!=item.name)Small("原名  "+row.old.name,Plum)
-                    if(row.old!=null && row.old.id in plan.conflicts) Small(if(takeover)"改由本订阅更新" else "仅关联，沿用原规则",Plum)
-                    if(item.problem.isNotBlank())Small(item.problem,Copper,lines=3)
+    val filters:@Composable ()->Unit = {
+        ImportMeter(plan.document, visible.size, picked.size)
+        LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+            item {FilterChip(onlyPicked,{onlyPicked=!onlyPicked},label={Text("只看已选")})}
+            item {FilterChip(status==null,{status=null},label={Text("全部 "+plan.choices.size)})}
+            RuleStatus.entries.forEach { filter ->
+                if (counts.containsKey(filter)) item {
+                    FilterChip(status==filter,{ status=if(status==filter)null else filter },
+                        label={Text(filter.label+" "+counts[filter])})
                 }
-                Small(row.status.label,when(row.status){
-                    RuleStatus.NEW -> Tide
-                    RuleStatus.UPDATE -> Plum
-                    RuleStatus.EDITED -> Copper
-                    else -> Quiet
-                })
             }
-            HorizontalDivider(color=Line)
+        }
+        val groupNames=remember(plan){plan.groups.keys.toList()}
+        if(groupNames.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+            item {FilterChip(group==null,{group=null},label={Text("全部分组")})}
+            if(plan.ungrouped>0)item {
+                FilterChip(group=="",{group=if(group=="")null else ""},label={Text("未分组 "+plan.ungrouped)})
+            }
+            items(groupNames,key={it}) { name->
+                FilterChip(group==name,{group=if(group==name)null else name},label={Text(name+" "+plan.groups[name],maxLines=1)})
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({picked=picked+indices},enabled=canPick) { Text("全选") }
+            TextButton({picked=(picked-indices)+(indices-picked)},enabled=canPick) { Text("反选") }
+            TextButton({picked=rows?.compatible.orEmpty()},enabled=canPick){Text("仅兼容项")}
+            TextButton({picked=emptySet();onlyPicked=false},enabled=active) { Text("清空") }
+            if(!unfiltered)TextButton({picked=indices},enabled=canPick){Text("只选当前")}
+        }
+    }
+    // On short screens let the filters scroll away. Keep the query and import action reachable.
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val compact=maxHeight<350.dp
+        Column(Modifier.fillMaxSize()) {
+            if(!compact)filters()
+            if(rows==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.weight(1f).testTag("rule-preview-rows"),state=scrolling) {
+                if(compact)item { Column { filters() } }
+                if (plan.conflicts.isNotEmpty()) item {
+                    BookSwitch("改由本订阅更新",takeover,"与其他订阅重合 "+plan.conflicts.size+" 条。默认只关联，不覆盖原规则和更新来源。") {
+                        takeover=it
+                        plan.takeOver=it
+                    }
+                }
+                if (plan.missing>0) item { Small("原订阅减少了 "+plan.missing+" 条，本机保留已有内容。",Copper,lines=3) }
+                if (rows!=null && visible.isEmpty()) item { Notice("没有匹配的规则") }
+                items(visible,key={it.item.id}) { row ->
+                    val item=row.item
+                    val selected=item.id in picked
+                    val toggle={picked=if(selected)picked-item.id else picked+item.id}
+                    Row(Modifier.fillMaxWidth().clickable(enabled=active,onClick=toggle).padding(vertical=8.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                        Checkbox(selected,{toggle()},enabled=active)
+                        Column(Modifier.weight(1f)) {
+                            Strong(item.name)
+                            val detail=listOfNotNull(item.site?.kind,item.site?.host,item.group,if(!item.enabled)"停用" else null)
+                                .filter { it.isNotBlank() }.joinToString(" · ")
+                            if(detail.isNotBlank())Small(detail)
+                            if(row.old!=null && row.old.name!=item.name)Small("原名  "+row.old.name,Plum)
+                            if(row.old!=null && row.old.id in plan.conflicts) Small(if(takeover)"改由本订阅更新" else "仅关联，沿用原规则",Plum)
+                            if(item.problem.isNotBlank())Small(item.problem,Copper,lines=3)
+                        }
+                        Small(row.status.label,when(row.status){
+                            RuleStatus.NEW -> Tide
+                            RuleStatus.UPDATE -> Plum
+                            RuleStatus.EDITED -> Copper
+                            else -> Quiet
+                        })
+                    }
+                    HorizontalDivider(color=Line)
+                }
+            }
         }
     }
     Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {

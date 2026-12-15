@@ -358,7 +358,8 @@ internal fun Bookshelf(read: () -> Unit) {
                 if(controls.longSelect || category=="已下架"){managing=true;toggle(v)}
                 else {focused=v;panel=ShelfPanel.ENTRY}
             },categoryChange=::changeCategory,show={panel=it},refresh=::refresh,preparing=matches==null && !reviewing,
-            searching=term.isNotBlank() || refinement.active,reviewing=reviewing,styles=snapshot?.styles.orEmpty())
+            searching=term.isNotBlank() || refinement.active,reviewing=reviewing,styles=snapshot?.styles.orEmpty(),
+            query=term,refinement=refinement)
     }
     when (panel) {
         ShelfPanel.FILTER -> ShelfFilters(ordered.orEmpty(),query,refinement,::close) {

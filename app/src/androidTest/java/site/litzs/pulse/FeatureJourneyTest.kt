@@ -429,7 +429,10 @@ class FeatureJourneyTest {
     @Test fun addPreviewSearchAndBatchEdit(){
         val store=RuleStore(c)
         val before=Sources.list(c)
+        val groups=ShelfFolders.names(c)
         ShelfFixture().use { local ->
+            val source=ReadingSource(fixtureBook(local.origin+"/second/","云上书房"))
+            val id=Serials.id(source,ShelfHit("远山来信","阿青",local.origin+"/title"))
             try {
                 ui.onAllNodesWithText("阅读").onLast().performClick()
                 tap("订阅")
@@ -484,6 +487,19 @@ class FeatureJourneyTest {
         tap("返回目录")
         waitText("试读")
         Assert.assertEquals(beforeTrial,kotlinx.coroutines.runBlocking { site.litzs.pulse.data.ReaderStore.books(c).map {it.id} })
+        tap("加入分组")
+        waitText("选择或新建分组")
+        for(group in listOf("沿途","来信")) {
+            ui.onNodeWithTag("shelf-folder-name").performTextReplacement(group)
+            tap("新建并勾选")
+        }
+        waitText("已勾选 2 组")
+        tap("加入")
+        waitText("已加入书架 · 沿途、来信")
+        waitText("继续阅读")
+        Assert.assertEquals(listOf("沿途","来信"),ReaderStore.load(c,id).groups)
+        Assert.assertEquals(1,local.requests.count {it=="/one"})
+        Assert.assertEquals(1,local.requests.count {it=="/two"})
         ui.onNodeWithContentDescription("关闭面板").performClick()
         waitText("远山来信")
         tap("修改搜索")
@@ -528,7 +544,10 @@ class FeatureJourneyTest {
                 tap("停用")
                 waitText("已更新 1 个书源")
                 Assert.assertFalse(Sources.list(c).single { it.name=="云上书房" }.enabled)
+                Assert.assertEquals(listOf("沿途","来信"),ReaderStore.load(c,id).groups)
             } finally {
+                if(ReaderStore.meta(c,id).exists())kotlinx.coroutines.runBlocking {ReaderStore.remove(c,ReaderStore.load(c,id))}
+                ShelfFolders.save(c,groups)
                 store.findByUrl(local.subscription)?.let { store.delete(it) }
                 val added=Sources.list(c).filter { it.url.startsWith(local.origin+"/") }.map { it.id }.toSet()
                 Sources.change(c,before,added)

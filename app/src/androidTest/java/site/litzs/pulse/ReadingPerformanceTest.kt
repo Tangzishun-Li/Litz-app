@@ -96,6 +96,7 @@ class ReadingPerformanceTest {
         var group by mutableStateOf(spring)
         var loading by mutableStateOf(false)
         var searching by mutableStateOf(false)
+        var query by mutableStateOf("札记")
         var width by mutableIntStateOf(320)
         var height by mutableIntStateOf(688)
         var font by mutableFloatStateOf(1.45f)
@@ -111,13 +112,13 @@ class ReadingPerformanceTest {
             val px=metrics.density*minOf(1f,390f/width)
             CompositionLocalProvider(LocalConfiguration provides configuration,LocalDensity provides Density(px,font)) {
                 Column(Modifier.size(width.dp,height.dp)){
-                    val results=when {loading->emptyList();searching->rows.take(3);else->rows}
+                    val results=when {loading->emptyList();searching && query=="札记"->rows.take(3);else->rows}
                     ShelfHeader(rows,results,group,listOf("全部",spring,autumn),mode,FolderStyle(),
                         false,false,emptyList(),false,"",false,
                         select={},manage={},sortMode={},categoryChange={group=it},show={},keyword={},search={},
                         update={mode=it},unlock={},recent=null,read={})
                     ShelfGrid(results,rows,listOf("春日手抄","秋夜"),group,mode,false,false,false,false,emptyList(),
-                        false,{},{},{},{},{},{},{},preparing=loading,searching=searching)
+                        false,{},{},{},{},{},{},{},preparing=loading,searching=searching,query=query)
                 }
             }
         }
@@ -144,6 +145,12 @@ class ReadingPerformanceTest {
         see(599)
         ui.runOnIdle {searching=true}
         see(0)
+        ui.runOnIdle {query="山林"}
+        scroll(530)
+        ui.runOnIdle {loading=true;query="海岸"}
+        ui.onNodeWithTag("shelf-catalog").assertDoesNotExist()
+        ui.runOnIdle {loading=false}
+        see(0)
         ui.runOnIdle {searching=false}
         see(599)
         ui.runOnIdle {width=720;height=340;font=1.25f}
@@ -155,6 +162,22 @@ class ReadingPerformanceTest {
         ui.onNodeWithContentDescription("切换列表").performClick()
         enter(autumn)
         see(90)
+    }
+
+    @Test fun shortPreviewCanReachTheLastSourceAndSubmitTheRemainingSelection() {
+        val items=List(64){i->RuleItem.from(fixtureBook("https://s$i.invalid/","清单书源 "+(i+1)),"books")}
+        val doc=RuleDocument(io.legado.app.data.entities.RuleSubType.BOOK_SOURCE,items)
+        val plan=RulePlan(null,doc,items.map {RuleChoice(it,null,RuleStatus.NEW)},0)
+        var submitted=emptySet<String>()
+        ui.setContent {
+            Column(Modifier.size(320.dp,265.dp)) {
+                RulePreview(plan,true,{}) { ids,_->submitted=ids }
+            }
+        }
+        ui.onNodeWithTag("rule-preview-rows").performScrollToIndex(items.size)
+        ui.onNodeWithText("清单书源 64").assertIsDisplayed().performClick()
+        ui.onNodeWithText("导入所选  63").assertIsDisplayed().performClick()
+        ui.runOnIdle {assertEquals(plan.selected-items.last().id,submitted)}
     }
 
     @Test fun shelfThousandThroughTheActualGrid(){

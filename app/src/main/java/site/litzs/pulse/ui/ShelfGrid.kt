@@ -214,6 +214,7 @@ internal fun ColumnScope.ShelfGrid(
     select:(List<String>)->Unit,details:(Volume)->Unit,read:(Volume)->Unit,hold:(Volume)->Unit,
     categoryChange:(String)->Unit,show:(ShelfPanel)->Unit,refresh:()->Unit,
     preparing:Boolean=false,searching:Boolean=false,reviewing:Boolean=false,styles:Map<String,FolderStyle> = emptyMap(),
+    query:String="",refinement:ShelfFilter=ShelfFilter(),
 ) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -255,8 +256,10 @@ internal fun ColumnScope.ShelfGrid(
             searching -> "search:$category"
             else -> category
         }) {
-            val grid=rememberLazyGridState()
-            val moved by remember {derivedStateOf {grid.firstVisibleItemIndex>4}}
+            // Changes to the search reset only this projection. The shelf keeps its own position.
+            val search=if(searching && !reviewing)query to refinement else null
+            val grid=key(search){rememberLazyGridState()}
+            val moved by remember(grid) {derivedStateOf {grid.firstVisibleItemIndex>4}}
             val gesture=if(!managing || reviewing)Modifier else Modifier.manageDrag(grid,keys,sorting,{latestSelection},select,{over=it},
                 {a,b->ShelfFolders.customize(c,ShelfLogic.key(category),
                     ShelfFolders.style(c,ShelfLogic.key(category)).copy(sort=8,reverse=false,ids=ShelfLogic.move(keys,a,b)))},scope)
@@ -296,8 +299,8 @@ internal fun ColumnScope.ShelfGrid(
                 Column(Modifier.align(Alignment.BottomEnd).padding(10.dp).background(Panel.copy(alpha=.95f),RoundedCornerShape(24.dp)),
                     horizontalAlignment=Alignment.CenterHorizontally) {
                     if(books.size>60 && !directories && !seriesRoot && !managing) {
-                        val position by remember {derivedStateOf{grid.firstVisibleItemIndex}}
-                        var slider by remember {mutableStateOf<Int?>(null)}
+                        val position by remember(grid) {derivedStateOf{grid.firstVisibleItemIndex}}
+                        var slider by remember(grid) {mutableStateOf<Int?>(null)}
                         if(slider!=null) {
                             val at=requireNotNull(slider).coerceIn(books.indices)
                             Small(books[at].title,Print,Modifier.width(164.dp).padding(10.dp),lines=1)

@@ -1105,7 +1105,10 @@ class RuleSubscriptionTest {
             Sources.change(c,listOf(a,b))
             val hit=WebRules.search(c,a,"远山",1,"").items.single()
             val novel=Serials.add(c,a,hit,WebRules.chapters(c,a,hit.url),1)
+            val previousSpacing=Editions.spacing(c)
+            val hadSpacing=ReaderStore.prefs(c).contains("edition-spacing-ms")
             try {
+                Editions.setSpacing(c,450)
                 val page=ChapterText.read(c,novel,1)
                 val at=page.body.indexOf("藏着")
                 assertTrue(at>0)
@@ -1139,6 +1142,9 @@ class RuleSubscriptionTest {
                 assertTrue(ChapterText.read(c,migrated,3).body.substring(migrated.offset).startsWith("藏着"))
                 val undone=Editions.revert(c,Editions.details(c,migrated),false)
                 assertEquals(1,undone.page)
+                assertEquals(450,Editions.spacing(c))
+                val otherId=Serials.id(b,choice.hit)
+                assertEquals(otherId,EditionJournal.resolve(c,otherId))
                 assertEquals(novel.pages,undone.pages)
                 assertEquals("换源笔记",Notebook.all(c,undone).single().note)
                 val draft=Editions.replace(c,plan,3,false)
@@ -1148,7 +1154,13 @@ class RuleSubscriptionTest {
                 assertEquals(prior.pages,recovered.pages)
                 assertEquals(1,recovered.page)
                 assertEquals("初版",recovered.sourceName)
-            } finally {ReaderStore.remove(c,novel)}
+                assertEquals(450,Editions.spacing(c))
+                assertFalse(ReaderStore.prefs(c).contains("edition-"+otherId))
+            } finally {
+                if(hadSpacing)Editions.setSpacing(c,previousSpacing)
+                else ReaderStore.prefs(c).edit().remove("edition-spacing-ms").apply()
+                ReaderStore.remove(c,novel)
+            }
         }
     }
 
@@ -1237,6 +1249,13 @@ class RuleSubscriptionTest {
                 assertTrue(runCatching {Serials.openLinkedChapter(c,changed,SearchEdition(a,hit),toc[0])}.isFailure)
                 Sources.change(c,emptyList(),setOf(a.id,b.id))
                 assertTrue(ReaderStore.content(c,changed,changed.page).contains("新版本"))
+                val restored=Editions.revert(c,Editions.details(c,changed),false)
+                assertEquals(1,restored.page)
+                assertEquals(3,restored.offset)
+                assertEquals(65,restored.percent)
+                assertEquals(listOf("通勤","旅行"),restored.groups)
+                assertEquals(1,Notebook.all(c,restored).single().point.section)
+                assertTrue(ReaderStore.content(c,restored,restored.page).contains("树梢藏着"))
             } finally {ReaderStore.remove(c,book);ShelfFolders.save(c,savedGroups)}
         }
     }
@@ -1382,12 +1401,16 @@ class RuleSubscriptionTest {
         val plan=RuleImport.preview(c,null,RuleLinks.read(c,json.toString()))
         val parsed=android.os.SystemClock.elapsedRealtime()
         assertEquals(n,plan.visible.compatible.size)
+        val previewSelection=plan.filter("",RuleStatus.NEW,"白昼",plan.selected).ids
+        assertEquals(n/2,previewSelection.size)
         assertEquals(n,RuleImport.apply(c,plan,plan.selected,KeepOptions()))
         val all=SourceIndex(Sources.list(c))
         val loaded=android.os.SystemClock.elapsedRealtime()
         val hits=all.filter("",SiteFilter.AVAILABLE,"白昼",SiteOrder.LAST)
         assertEquals(n/2,hits.size)
         val initialIds=hits.map { it.id }.toSet()
+        assertEquals(previewSelection,initialIds)
+        assertEquals(initialIds,SearchScope(groups=setOf("白昼")).select(all))
         val updated=SourceChanges(enabled=false,group="归档").apply(c,all,initialIds)
         assertEquals(n/2,updated.filter("",SiteFilter.OFF,"归档",SiteOrder.SAVED).size)
         assertTrue(runCatching { SourceChanges(remove=true).apply(c,all,initialIds) }.isFailure)
