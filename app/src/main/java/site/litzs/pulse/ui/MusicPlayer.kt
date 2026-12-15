@@ -26,6 +26,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.Lifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
@@ -200,6 +203,19 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     var preview by remember(deck.currentId, activePath, deck.duration, deck.seekable) {
         mutableStateOf<SeekPreview?>(null)
     }
+    val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    var peaks by remember(t.key, t.document, deck.duration) { mutableStateOf<FloatArray?>(null) }
+    var analyzed by remember(t.key, t.document, deck.duration) { mutableStateOf(false) }
+    val mayAnalyze = phase == Lifecycle.State.RESUMED && deck.seekable && !deck.loading && page != 2 && !focusWords
+    LaunchedEffect(t.key, t.document, deck.duration, mayAnalyze) {
+        if (mayAnalyze && !analyzed) {
+            delay(1400)
+            val result = MusicWaveform.load(c.applicationContext, t, deck.duration)
+            ensureActive()
+            peaks = result
+            analyzed = true
+        }
+    }
     val playing=deck.playing || deck.loading
     val pos=deck.position
     val motion=remember(scope){ ReturnMotion(scope) }
@@ -289,7 +305,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     }
                     else if (deck.loading) Small("正在缓冲",Tide)
                     Spacer(Modifier.height(if(compact) 1.dp else 10.dp))
-                    MusicSeek(deck, activePath, preview) { preview = it }
+                    MusicSeek(deck, activePath, peaks, preview) { preview = it }
                     Row(Modifier.fillMaxWidth().padding(vertical=if(compact) 2.dp else 12.dp),
                         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly) {
                         SkipButton(-1) { LitzPlayer.next(c,-1) }

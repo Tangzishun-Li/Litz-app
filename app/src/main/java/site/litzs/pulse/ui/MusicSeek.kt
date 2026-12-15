@@ -1,5 +1,7 @@
 package site.litzs.pulse.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -47,7 +49,7 @@ internal fun parseSeekTime(text: String, duration: Long): Long? {
 internal data class SeekPreview(val target: Long, val cancel: Boolean)
 
 @Composable
-internal fun MusicSeek(deck: Deck, route: NasRoute?, preview: SeekPreview?, onPreview: (SeekPreview?) -> Unit) {
+internal fun MusicSeek(deck: Deck, route: NasRoute?, peaks: FloatArray?, preview: SeekPreview?, onPreview: (SeekPreview?) -> Unit) {
     val c = LocalContext.current
     val duration = deck.duration
     val id = deck.currentId
@@ -66,6 +68,7 @@ internal fun MusicSeek(deck: Deck, route: NasRoute?, preview: SeekPreview?, onPr
     }
     if (canSeek) {
         val fraction = position.toFloat() / duration
+        val wave by animateFloatAsState(if (peaks == null) 0f else 1f, tween(220), label = "本机振幅")
         val color = if (preview?.cancel == true) Copper else Tide
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxWidth().height(48.dp).testTag("music-seek").semantics {
@@ -111,11 +114,24 @@ internal fun MusicSeek(deck: Deck, route: NasRoute?, preview: SeekPreview?, onPr
                 val width = (size.width - 2 * start).coerceAtLeast(1f)
                 val tip = Offset(start + width * fraction, center.y)
                 val left = Offset(start, center.y)
-                val bar = if (preview == null) 5.dp.toPx() else 8.dp.toPx()
+                val bar = (if (preview == null) 5.dp.toPx() else 8.dp.toPx()) * (1f - .72f * wave)
                 drawLine(Line, left, Offset(start + width, center.y), bar, StrokeCap.Round)
                 if (deck.buffered > position) drawLine(Tide.copy(.22f), left,
                     Offset(start + width * (deck.buffered.toFloat() / duration).coerceAtMost(1f), center.y), bar, StrokeCap.Round)
                 drawLine(color, left, tip, bar, StrokeCap.Round)
+                if (peaks != null && wave > 0f) {
+                    val count = (width / 4.dp.toPx()).toInt().coerceIn(1, peaks.size)
+                    val spacing = width / count
+                    for (i in 0 until count) {
+                        var peak = 0f
+                        for (j in i * peaks.size / count until (i + 1) * peaks.size / count)
+                            peak = maxOf(peak, peaks[j])
+                        val x = start + (i + .5f) * spacing
+                        val h = (1.5f + 14f * peak) * density * wave
+                        drawLine(if (x <= tip.x) color else Quiet.copy(.39f),
+                            Offset(x, center.y - h), Offset(x, center.y + h), spacing * .58f, StrokeCap.Round)
+                    }
+                }
                 if (preview != null) drawCircle(color.copy(.15f), 17.dp.toPx(), tip)
                 drawCircle(color, 8.dp.toPx(), tip)
                 drawCircle(Color.White, 3.dp.toPx(), tip)

@@ -394,6 +394,25 @@ class PlayerJourneyTest {
         }
     }
 
+    @Test fun waveformUsesDecodedLocalAudioAndRejectsPartialOrRemoteInput() = runBlocking {
+        val single = songs.first()
+        assertNull(MusicWaveform.load(c, single.copy(document = "", source = "mix"), 120000))
+        assertNull(MusicWaveform.load(c, single, 5400000))
+        val demo = File(file.parentFile!!, "waveform.wav")
+        try {
+            driver.context.assets.open("codec-fixture/Canyon.wav").use { source ->
+                demo.outputStream().use { source.copyTo(it) }
+            }
+            val t = single.copy(document = uri(demo), duration = 12, bytes = demo.length())
+            assertNull(MusicWaveform.load(c, t, 65000))
+            val peaks = requireNotNull(MusicWaveform.load(c, t, 12000))
+            assertTrue(peaks.size == 480 && peaks.all { it in 0f..1f })
+            assertTrue(peaks.first() > 0 && peaks.last() > 0)
+        } finally {
+            demo.delete()
+        }
+    }
+
     @Test fun sixRealFormatsReachTheDecoderAndSeekWithoutReusingPreviousMetadata() {
         val samples=linkedMapOf("River.mp3" to "MP3","Glass.m4a" to "AAC","Cedar.flac" to "FLAC",
             "Amber.opus" to "Opus","Moon.ogg" to "Vorbis","Canyon.wav" to "PCM")
