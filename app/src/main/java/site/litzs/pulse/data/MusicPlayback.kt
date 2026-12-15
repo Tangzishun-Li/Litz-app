@@ -113,11 +113,28 @@ internal object LitzPlayer {
 
     suspend fun restore(c:Context) {
         if (loaded || !Part.MUSIC.enabled(c)) return
-        val saved=withContext(Dispatchers.IO) {
-            runCatching { readQueue(JSONObject(queue(c).readFully().toString(Charsets.UTF_8))) }.getOrNull()
+        val saved = withContext(Dispatchers.IO) {
+            runCatching {
+                val snapshot = JSONObject(queue(c).readFully().toString(Charsets.UTF_8))
+                val deck = readQueue(snapshot)
+                // A 5.2 snapshot lacks the upcoming shuffle. Commit it once, even when the
+                // user only opens the queue. Never rewrite an invalid or unfamiliar order.
+                val legacy = deck.mode == QueueMode.RANDOM && !snapshot.has("shuffleIds") &&
+                    snapshot.getInt("index") == deck.index &&
+                    deck.ids.indices.all { i ->
+                        snapshot.getJSONArray("items").getJSONObject(i).optLong("occurrence") == deck.ids[i]
+                    }
+                deck to legacy
+            }.getOrNull()
         }
-        if (!loaded && saved!=null && Part.MUSIC.enabled(c)) {updates.value=saved;refreshWidget(c)}
-        loaded=true
+        if (loaded || !Part.MUSIC.enabled(c)) return
+        loaded = true
+        if (saved != null) {
+            val (deck, legacy) = saved
+            updates.value = deck
+            if (legacy) writes.trySend(c.applicationContext to deck)
+            refreshWidget(c)
+        }
     }
 
     internal fun publish(c:Context,deck:Deck,force:Boolean=false) {

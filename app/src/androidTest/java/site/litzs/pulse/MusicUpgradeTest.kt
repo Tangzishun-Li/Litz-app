@@ -4,7 +4,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -74,20 +74,45 @@ class MusicUpgradeTest {
         assertFalse(deck.playing)
     }
 
+    private suspend fun waitForSavedOrder(expected: List<Long>) {
+        withTimeout(10_000) {
+            while (true) {
+                val onDisk = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val json = JSONObject(queue.readText())
+                        json.has("shuffleIds") && LitzPlayer.readQueue(json).shuffled == expected
+                    }.getOrDefault(false)
+                }
+                if (onDisk) break
+                delay(50)
+            }
+        }
+    }
+
     @Test fun checkSingleUpdate(): Unit = runBlocking {
         requireLab("musicCurrent")
         assertIntact()
-        val d = LitzPlayer.readQueue(JSONObject(queue.readText()))
+        withContext(Dispatchers.Main) { LitzPlayer.restore(c) }
+        val d = LitzPlayer.state.value
         assertEquals(d.currentId, d.shuffled.first())
+        assertEquals(83_000L, d.position)
+        assertFalse(d.playing)
+        waitForSavedOrder(d.shuffled)
         val moved = d.moveVisible(2, 1)
-        queue.writeText(LitzPlayer.savedQueue(moved).toString())
+        withContext(Dispatchers.Main) { LitzPlayer.relocate(c, 2, 1) }
+        waitForSavedOrder(moved.shuffled)
+        assertEquals(moved.shuffled, LitzPlayer.state.value.shuffled)
         check(proof.edit().putString("shuffle", moved.shuffled.joinToString()).commit())
     }
 
     @Test fun checkSecondLaunch(): Unit = runBlocking {
         requireLab("musicRestart")
         assertIntact()
-        val restored = LitzPlayer.readQueue(JSONObject(queue.readText()))
+        withContext(Dispatchers.Main) { LitzPlayer.restore(c) }
+        val restored = LitzPlayer.state.value
         assertEquals(proof.getString("shuffle", null), restored.shuffled.joinToString())
+        assertEquals(2, restored.index)
+        assertEquals(83_000L, restored.position)
+        assertFalse(restored.playing)
     }
 }
