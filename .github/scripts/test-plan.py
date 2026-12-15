@@ -7,7 +7,7 @@ groups = {
     "identity": "StartupAndCardsTest",
     "reader": "ReadingLibraryTest RuleSubscriptionTest CoverArtTest ReaderUiTest LegadoPagesTest",
     "pagination": "TypesetterTest",
-    "performance": "ReadingPerformanceTest",
+    "performance": "ReadingPerformanceTest ReaderPaintTest",
     "navigation": "NavigationTest PhoneStudioTest",
     "feeds": "RssWorkflowTest",
     "features": "FeatureJourneyTest",
