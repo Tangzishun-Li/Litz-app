@@ -363,6 +363,7 @@ internal object BookNet {
             val charset = runCatching { r.body.contentType()?.charset() }.getOrNull()
             val text =
                 if (charset != null) bytes.toString(charset) else if (encoding!=null) bytes.toString(java.nio.charset.Charset.forName(encoding)) else ReaderStore.decodeText(bytes)
+            currentCoroutineContext()[ResponseWindow]?.take(site,text,r.code)
             DocumentPage(r.request.url.toString(), text.removePrefix("\uFEFF"))
         }
 

@@ -202,7 +202,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     multiList = false
                 }
             }
-            PageKind.TEST -> if(initialDiagnostic!=null)close() else page=PageKind.SOURCES
+            PageKind.TEST -> if(initialDiagnostic!=null)close() else {page=PageKind.SOURCES;reload++}
             PageKind.SOURCES -> if (selection!=null) selection=null else if (startManage) close() else page = PageKind.HUB
             else -> close()
         }

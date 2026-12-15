@@ -231,7 +231,9 @@ internal object Catalog {
         words: String = "",
         page: String = "",
         num: Int = 1,
-    ): Listing =
+    ): Listing = ReadingJournal.measure(
+        if(site.mode=="legado" && page.isNotEmpty())ReadingStep.DISCOVER else ReadingStep.SEARCH, site
+    ) {
         withContext(Dispatchers.IO) {
             require(site.enabled) { "书源未启用" }
             if (site.mode == "guten") {
@@ -268,6 +270,7 @@ internal object Catalog {
             }
             result
         }
+    }
 
     /**
      * The caller supplies a set of explicitly checked sources. One offline catalog cannot hold up

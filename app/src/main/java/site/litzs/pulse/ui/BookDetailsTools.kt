@@ -54,6 +54,8 @@ internal fun BookDetailsTools(v:Volume, diagnose:(ReadingSource)->Unit, useProfi
     val c=LocalContext.current
     var tab by remember(v.id) {mutableStateOf<BookToolTab?>(null)}
     var missing by remember(v.id) {mutableStateOf(false)}
+    var journal by remember(v.id){mutableStateOf(false)}
+    if(journal)ReadingJournalDesk({journal=false},book=v.id)
     val origin by produceState<BookOrigin?>(null,v.id,v.sourceName) {
         if(v.online) {
             value=withContext(Dispatchers.IO) {
@@ -74,6 +76,7 @@ internal fun BookDetailsTools(v:Volume, diagnose:(ReadingSource)->Unit, useProfi
             TextButton({tab=BookToolTab.PROFILE},enabled=available) {Text("刷新资料")}
             TextButton({tab=BookToolTab.VALUES},enabled=source!=null) {Text("规则变量")}
             if(source!=null)TextButton({diagnose(source)}) { Text("书源检查") }
+            TextButton({journal=true}){Text("本书日志")}
         }
     }
     if(v.online)when {

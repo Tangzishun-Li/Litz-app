@@ -30,7 +30,7 @@ import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
-    SERIES, BATCH, CHECK, EDITIONS, DIAGNOSE,
+    SERIES, BATCH, CHECK, EDITIONS, DIAGNOSE, JOURNAL,
     ADD, DETAILS, LISTS, CACHE, DAV, EXPORT,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
@@ -315,6 +315,7 @@ internal fun Bookshelf(read: () -> Unit) {
             },categoryChange=::changeCategory,show={panel=it},refresh=::refresh)
     }
     when (panel) {
+        ShelfPanel.JOURNAL -> ReadingJournalDesk(::close,public=remember(visibleBooks){visibleBooks.mapTo(hashSetOf()){it.id}})
         ShelfPanel.SYNC -> CloudLibrary(::close)
         ShelfPanel.CREATE_FOLDER, ShelfPanel.FOLDERS ->
             FolderManager(inventory.filter { !it.archived && (!it.secret || unlocked) }, groups, panel == ShelfPanel.CREATE_FOLDER, category.removePrefix(FOLDER), ::close,::authenticate) { name ->

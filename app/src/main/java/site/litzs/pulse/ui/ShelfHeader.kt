@@ -92,6 +92,7 @@ internal fun ShelfHeader(
                         DropdownMenuItem(text={Text("连载查更")},onClick={action(ShelfPanel.CHECK)})
                         DropdownMenuItem(text={Text("离线缓存")},onClick={action(ShelfPanel.CACHE)})
                         DropdownMenuItem(text={Text("书库备份")},onClick={action(ShelfPanel.BACKUP)})
+                        DropdownMenuItem(text={Text("书架日志")},onClick={action(ShelfPanel.JOURNAL)})
                         DropdownMenuItem(text={Text("系列")},onClick={menu=false;categoryChange("系列")})
                         DropdownMenuItem(text={Text("已下架")},onClick={menu=false;categoryChange("已下架")})
                         DropdownMenuItem(text={Text("私密书架")},onClick={menu=false;unlock()})

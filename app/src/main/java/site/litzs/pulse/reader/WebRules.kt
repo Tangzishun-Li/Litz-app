@@ -417,36 +417,40 @@ internal object WebRules {
             if(link.isBlank())page.url else absolute(page.url,link).ifBlank {page.url})
     }
 
-    suspend fun details(c:Context,site:ReadingSource,url:String,bookId:String=""):BookProfile=withContext(Dispatchers.IO) {
-        ReadingStep.INFO.requireReady(c,site)
-        val page=BookNet.document(c,site,url)
-        RuleScript.use(c,site,page.url,step=ReadingStep.INFO,bookId=bookId){js->profile(page,site,js)}
+    suspend fun details(c:Context,site:ReadingSource,url:String,bookId:String=""):BookProfile=ReadingJournal.measure(ReadingStep.INFO,site,bookId) {
+        withContext(Dispatchers.IO) {
+            ReadingStep.INFO.requireReady(c,site)
+            val page=BookNet.document(c,site,url)
+            RuleScript.use(c,site,page.url,step=ReadingStep.INFO,bookId=bookId){js->profile(page,site,js)}
+        }
     }
 
-    suspend fun chapters(c: Context, site: ReadingSource, book: String,bookId:String=""): List<WebChapter> = withContext(Dispatchers.IO) {
-        ReadingStep.INFO.requireReady(c,site)
-        ReadingStep.TOC.requireReady(c,site)
-        val info = BookNet.document(c, site, book)
-        val from = RuleScript.use(c,site,info.url,step=ReadingStep.INFO,bookId=bookId) { js ->
-            values(parse(info), site.ruleInfo.field("tocUrl"),js=js).firstOrNull()
+    suspend fun chapters(c: Context, site: ReadingSource, book: String,bookId:String=""): List<WebChapter> = ReadingJournal.measure(ReadingStep.TOC,site,bookId) {
+        withContext(Dispatchers.IO) {
+            ReadingStep.INFO.requireReady(c,site)
+            ReadingStep.TOC.requireReady(c,site)
+            val info = BookNet.document(c, site, book)
+            val from = RuleScript.use(c,site,info.url,step=ReadingStep.INFO,bookId=bookId) { js ->
+                values(parse(info), site.ruleInfo.field("tocUrl"),js=js).firstOrNull()
+            }
+            var page =
+                if (from.isNullOrBlank() || absolute(info.url, from) == info.url) info
+                else BookNet.document(c, site, absolute(info.url, from))
+            val visited = mutableSetOf<String>()
+            val output = mutableListOf<WebChapter>()
+            while (visited.add(page.url)) {
+                require(visited.size <= 100 && output.size < 30000) { "目录过长，请缩小书源返回范围" }
+                val (items, next) = RuleScript.use(c,site,page.url,step=ReadingStep.TOC,bookId=bookId) { js -> toc(page, site, js) }
+                output.addAll(items)
+                if (next.isEmpty() || next in visited) break
+                delay(420)
+                page = BookNet.document(c, site, next)
+            }
+            require(output.isNotEmpty()) { "未能解析章节，请检查目录规则" }
+            output
+                .distinctBy { it.url }
+                .let { if (site.ruleToc.field("chapterList").startsWith("-")) it.reversed() else it }
         }
-        var page =
-            if (from.isNullOrBlank() || absolute(info.url, from) == info.url) info
-            else BookNet.document(c, site, absolute(info.url, from))
-        val visited = mutableSetOf<String>()
-        val output = mutableListOf<WebChapter>()
-        while (visited.add(page.url)) {
-            require(visited.size <= 100 && output.size < 30000) { "目录过长，请缩小书源返回范围" }
-            val (items, next) = RuleScript.use(c,site,page.url,step=ReadingStep.TOC,bookId=bookId) { js -> toc(page, site, js) }
-            output.addAll(items)
-            if (next.isEmpty() || next in visited) break
-            delay(420)
-            page = BookNet.document(c, site, next)
-        }
-        require(output.isNotEmpty()) { "未能解析章节，请检查目录规则" }
-        output
-            .distinctBy { it.url }
-            .let { if (site.ruleToc.field("chapterList").startsWith("-")) it.reversed() else it }
     }
 
     fun segment(page: DocumentPage, site: ReadingSource, js:RuleScript?=null): Segment {
@@ -494,24 +498,26 @@ internal object WebRules {
         chapter: WebChapter,
         stop: Set<String>,
         bookId:String="",
-    ): Segment = withContext(Dispatchers.IO) {
-        val visited = mutableSetOf<String>()
-        val text = StringBuilder()
-        val images = mutableListOf<String>()
-        var next = chapter.url
-        while (next.isNotBlank() && visited.add(next)) {
-            require(visited.size <= 60 && text.length <= 2000000 && images.size < 4000) { "单章分页过多" }
-            ReadingStep.BODY.requireReady(c,site)
-            val document = BookNet.document(c, site, next)
-            val part = RuleScript.use(c,site,document.url,step=ReadingStep.BODY,bookId=bookId) { js -> segment(document,site,js) }
-            if (site.comic) images += part.images else text.appendLine(part.body)
-            next = part.next
-            if (next in stop || next.isBlank()) break
-            delay(420)
+    ): Segment = ReadingJournal.measure(ReadingStep.BODY,site,bookId) {
+        withContext(Dispatchers.IO) {
+            val visited = mutableSetOf<String>()
+            val text = StringBuilder()
+            val images = mutableListOf<String>()
+            var next = chapter.url
+            while (next.isNotBlank() && visited.add(next)) {
+                require(visited.size <= 60 && text.length <= 2000000 && images.size < 4000) { "单章分页过多" }
+                ReadingStep.BODY.requireReady(c,site)
+                val document = BookNet.document(c, site, next)
+                val part = RuleScript.use(c,site,document.url,step=ReadingStep.BODY,bookId=bookId) { js -> segment(document,site,js) }
+                if (site.comic) images += part.images else text.appendLine(part.body)
+                next = part.next
+                if (next in stop || next.isBlank()) break
+                delay(420)
+            }
+            require(if (site.comic) images.isNotEmpty() else text.isNotBlank()) {
+                "未解析到正文。请检查书源，或确认本章是否需要登录。"
+            }
+            Segment(text.toString().trim(), images.distinct())
         }
-        require(if (site.comic) images.isNotEmpty() else text.isNotBlank()) {
-            "未解析到正文。请检查书源，或确认本章是否需要登录。"
-        }
-        Segment(text.toString().trim(), images.distinct())
     }
 }

@@ -36,6 +36,7 @@ internal class ShelfFixture: Closeable {
     private val server=ServerSocket(0,12,InetAddress.getByName("127.0.0.1"))
     val origin="http://127.0.0.1:"+server.localPort
     val subscription=origin+"/subscriptions"
+    val requests=java.util.concurrent.ConcurrentLinkedQueue<String>()
     @Volatile var stamp=1L
     @Volatile var extraChapter=false
     private val worker = thread(isDaemon=true) {
@@ -46,6 +47,7 @@ internal class ShelfFixture: Closeable {
                 val input=client.getInputStream().bufferedReader()
                 val path=input.readLine()?.split(" ")?.getOrNull(1)?.substringBefore('?') ?: return@use
                 while (!input.readLine().isNullOrEmpty()) {}
+                requests.add(path)
                 val data=when (path) {
                     "/subscriptions" -> JSONObject().put("sourceUrls",
                         JSONArray().put(origin+"/novels").put(origin+"/extras")).toString()
@@ -202,6 +204,41 @@ class RuleSubscriptionTest {
         try { assertEquals(url,BookCode.decode(bitmap)) } finally {bitmap.recycle()}
     }
 
+    @Test fun diagnosticsAreBoundedOptInAndExportsExcludePersonalContent():Unit=runBlocking {
+        ReadingJournal.clear(ReadingJournal.events.value)
+        ShelfFixture().use { local->
+            val source=ReadingSource(fixtureBook(local.origin+"/","私密源"))
+            val other=ReadingSource(fixtureBook(local.origin+"/second/","另一本"))
+            val window=ResponseWindow(source.id)
+            val title=Catalog.find(c,source,"敏感查询").items.single()
+            assertTrue(window.samples().isEmpty())
+            kotlinx.coroutines.withContext(window) {
+                Catalog.find(c,other,"不应出现在响应里")
+                assertTrue(window.samples().isEmpty())
+                Catalog.find(c,source,"敏感查询")
+                assertTrue(window.samples().single().text.contains("远山来信"))
+                val sections=WebRules.chapters(c,source,title.url,"private")
+                WebRules.read(c,source,sections.first(),emptySet(),"private")
+            }
+            repeat(10){window.take(source,"测".repeat(32_000),200)}
+            assertEquals(4,window.samples().size)
+            assertEquals(24*1024,window.samples().last().text.length)
+            window.clear()
+            assertTrue(window.samples().isEmpty())
+            val rows=ReadingJournal.events.value
+            assertEquals(listOf(ReadingStep.BODY,ReadingStep.TOC),
+                rows.filter {it.belongs(null,"private",null)}.map {it.action})
+            assertTrue(rows.none {it.belongs(null,null,setOf("public")) && it.action==ReadingStep.BODY})
+            val printable=rows.joinToString {it.line()}
+            listOf("测","远山","初夏","敏感查询","private",source.id,source.url,source.name).forEach {
+                assertFalse(printable.contains(it))
+            }
+            assertEquals(Outcome.RULE,Outcome.from(IllegalArgumentException("token=Example")))
+            assertEquals(Outcome.LOGIN,Outcome.from(IllegalArgumentException("HTTP 403 Cookie=Example")))
+            ReadingJournal.clear(rows)
+        }
+    }
+
     @Test fun partialSourcesAreSearchableButOnlyTheirActualStageCanRun():Unit=runBlocking {
         ShelfFixture().use { fixture ->
             val source=ReadingSource(fixtureBook(fixture.origin+"/","静态搜索")
@@ -221,6 +258,75 @@ class RuleSubscriptionTest {
             assertEquals(Participation.DISCOVER,discover.participation(c))
             assertEquals(Participation.OFF,source.modified {put("enabled",false)}.participation(c))
             assertEquals(Participation.MISSING,source.modified {remove("ruleSearch")}.participation(c))
+        }
+    }
+
+    @Test fun overlappingFourByFourSubscriptionsIssueSixRequestsAndKeepThePin():Unit=runBlocking {
+        ShelfFixture().use { local->
+            val a=RuleSub(id=53231L,name="四本甲",url="https://alpha.invalid/list")
+            val b=RuleSub(id=53232L,name="四本乙",url="https://beta.invalid/list")
+            store.insert(a,b)
+            assertTrue(local.requests.isEmpty())
+            suspend fun apply(owner:RuleSub,n:IntRange){
+                val json=JSONArray(n.map {fixtureBook(local.origin+"/books"+it+"/","书房 "+it)})
+                val plan=RuleImport.preview(c,owner,RuleLinks.read(c,json.toString()))
+                RuleImport.apply(c,plan,plan.choices.mapTo(hashSetOf()){it.item.id},KeepOptions())
+            }
+            apply(a,1..4);apply(b,3..6)
+            val all=SourceIndex(Sources.list(c),c)
+            val one=SearchScope.from(a).select(all)
+            val two=SearchScope.from(b).select(all)
+            assertEquals(4,one.size)
+            assertEquals(4,two.size)
+            assertEquals(2,one.intersect(two).size)
+            val memory=SearchMemory(c)
+            val before=memory.pinned
+            try {
+                memory.pinned=SearchScope(batches=setOf(a.id,b.id))
+                val pinned=requireNotNull(SearchMemory(c).pinned)
+                assertEquals(6,pinned.select(all).size)
+                assertTrue(local.requests.isEmpty())
+                val ids=mutableListOf<String>()
+                Catalog.federated(c,(one.toList()+two.toList()).map {all.byId.getValue(it)},"远山") {s,r,x->
+                    assertNull(x);assertEquals("远山来信",r!!.items.single().title);ids.add(s.id)
+                }
+                assertEquals(6,ids.distinct().size)
+                assertEquals(6,local.requests.count {it=="/find"})
+                store.delete(a)
+                assertTrue(pinned.stale(SourceIndex(Sources.list(c),c)))
+                assertTrue(Sources.list(c).map {it.id}.containsAll(one))
+            } finally {memory.pinned=before}
+        }
+    }
+
+    @Test fun exactParticipantsBeforeAndAfterIsolatedScriptGrant():Unit=runBlocking {
+        ShelfFixture().use { local->
+            fun src(i:Int,change:JSONObject.()->Unit={})=ReadingSource(
+                fixtureBook(local.origin+"/rule"+i+"/","第 "+i+" 个").apply(change))
+            val dynamic=src(5){put("searchUrl","@js:'/find?q='+encodeURIComponent(key)")}
+            val batch=listOf(src(1),src(2),src(3){remove("ruleToc")},
+                src(4){put("ruleContent",JSONObject().put("content","article@text@js:result"))},
+                dynamic,src(6){put("enabled",false)},src(7){remove("searchUrl");put("exploreUrl","读书::/find")})
+            val counts=batch.groupingBy {it.participation(c)}.eachCount()
+            assertEquals(mapOf(Participation.READY to 4,Participation.OFF to 1,Participation.DISCOVER to 1,Participation.ASK to 1),counts)
+            suspend fun verify(n:Int){
+                val used=mutableSetOf<String>()
+                local.requests.clear()
+                Catalog.federated(c,batch,"旅行"){s,r,x->
+                    assertNull(x)
+                    assertTrue(r!!.items.isNotEmpty())
+                    used.add(s.id)
+                }
+                assertEquals(batch.take(n).map {it.id}.toSet(),used)
+                assertEquals(n,local.requests.size)
+                assertTrue(local.requests.all {it=="/find"})
+            }
+            verify(4)
+            try {
+                RuleAccess.save(c,dynamic,true,emptySet())
+                assertFalse(RuleAccess.granted(c,batch[3]))
+                verify(5)
+            }finally {RuleAccess.revoke(c,dynamic.id)}
         }
     }
 

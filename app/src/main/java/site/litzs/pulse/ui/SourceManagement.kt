@@ -57,6 +57,7 @@ internal fun ColumnScope.SourceManagement(
     var reverse by screen.reverse
     var arranging by remember {mutableStateOf(false)}
     var interval by remember {mutableStateOf(false)}
+    var offline by remember {mutableStateOf<List<ReadingSource>?>(null)}
     var variables by remember {mutableStateOf<ReadingSource?>(null)}
     var help by remember {mutableStateOf(false)}
     var options by remember { mutableStateOf(false) }
@@ -118,6 +119,7 @@ internal fun ColumnScope.SourceManagement(
             TextButton({grouping=true},enabled=batch){Text("分组")}
             TextButton({export(picked)},enabled=batch){Text("导出所选")}
             TextButton({interval=true},enabled=ready && visible.isNotEmpty()){Text("选择区间")}
+            TextButton({offline=index.sites.filter {it.id in picked}},enabled=batch){Text("检查所选")}
             TextButton({change(SourceChanges(position=0),picked)},enabled=batch){Text("移到顶部")}
             TextButton({change(SourceChanges(position=Int.MAX_VALUE),picked)},enabled=batch){Text("移到底部")}
             val withDiscover=remember(picked,index){picked.filterTo(hashSetOf()){index.byId[it]?.discover?.isNotBlank()==true}}
@@ -221,6 +223,7 @@ internal fun ColumnScope.SourceManagement(
             }
         }
     }
+    offline?.let {sites-> CheckSelectedSources(sites,{offline=null}){site->offline=null;test(site)} }
     if(help)SourceEditorHelp {help=false}
     variables?.let {site->SourceVariables(site){variables=null}}
     if (options) {
