@@ -45,6 +45,24 @@ internal object MusicProbe {
         else -> mime.orEmpty().substringAfter('/').uppercase()
     }
 
+    /** An extension can identify a container but doesn't always specify the codec. */
+    fun catalog(suffix:String,mime:String):String=when(suffix.lowercase()) {
+        "mp3" -> "MP3"
+        "flac" -> "FLAC"
+        "opus" -> "Opus"
+        "aac" -> "AAC"
+        "m4a" -> "M4A"
+        "ogg","oga" -> "Ogg"
+        "wav" -> "WAV"
+        else->encoding(mime).takeIf {it in setOf("WAV","MP3","FLAC","Opus","Vorbis","Ogg","AAC","M4A")}.orEmpty()
+    }
+    fun delivery(reported:String,received:String):String {
+        if (reported.isBlank())return "飞牛 · 请求原音"
+        if (reported in setOf("WAV","M4A","Ogg") || received.isBlank())return "库内 $reported · 请求原音"
+        if (reported==received)return "库内及当前编码均为 $reported"
+        return "库内 $reported → 当前 $received · 编码有变化"
+    }
+
     fun describe(t:Track,format:Format,route:NasRoute?,offline:Boolean,seekable:Boolean):PlayingFormat {
         val label=when {
             offline -> "手机副本"
@@ -55,7 +73,7 @@ internal object MusicProbe {
         val method=when {
             offline -> "离线播放"
             t.phoneAudio -> "读取原文件"
-            t.onNas -> "飞牛 · 请求原音"
+            t.onNas -> delivery(t.pressing.sourceCodec,encoding(format.sampleMimeType))
             else -> "在线音频 · 来源未声明转码状态"
         }
         return PlayingFormat(t.key,encoding(format.sampleMimeType).ifBlank { "未知编码" },

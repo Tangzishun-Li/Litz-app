@@ -4,6 +4,14 @@ set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_OS" == Linux ]]
 export JAVA_HOME="$JAVA_HOME_21_X64"
 export PATH="$JAVA_HOME/bin:$PATH"
+# Real extractor, decoder and seek fixtures live only in the instrumentation APK.
+fixtures="$PWD/app/src/androidTest/assets/codec-fixture"
+mkdir -p "$fixtures"
+docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint ffmpeg \
+    -v "$fixtures:/out" navidrome/navidrome:0.65.0 -loglevel error -y \
+    -f lavfi -i 'sine=frequency=508:sample_rate=44100:duration=12' \
+    -c:a libmp3lame /out/River.mp3 -c:a aac /out/Glass.m4a -c:a flac /out/Cedar.flac \
+    -c:a libopus /out/Amber.opus -c:a libvorbis /out/Moon.ogg -c:a pcm_s16le /out/Canyon.wav
 for attempt in 1 2 3; do
     log="$RUNNER_TEMP/compile-$attempt.txt"
     if ./gradlew --no-daemon --max-workers=2 --stacktrace \

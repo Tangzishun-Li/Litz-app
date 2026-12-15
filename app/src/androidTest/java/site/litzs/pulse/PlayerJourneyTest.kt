@@ -269,6 +269,42 @@ class PlayerJourneyTest {
         }
     }
 
+    @Test fun sixRealFormatsReachTheDecoderAndSeekWithoutReusingPreviousMetadata() {
+        val samples=linkedMapOf("River.mp3" to "MP3","Glass.m4a" to "AAC","Cedar.flac" to "FLAC",
+            "Amber.opus" to "Opus","Moon.ogg" to "Vorbis","Canyon.wav" to "PCM")
+        val files=mutableListOf<File>()
+        try {
+            samples.entries.forEachIndexed {i,(name,codec)->
+                val demo=File(file.parentFile!!,name)
+                files+=demo
+                driver.context.assets.open("codec-fixture/$name").use { source->demo.outputStream().use { source.copyTo(it) } }
+                val track=songs[0].copy(name=name,document=uri(demo),duration=12,bytes=demo.length(),
+                    key=(590+i).toString().padStart(24,'8'))
+                driver.runOnMainSync {LitzPlayer.play(c,listOf(track))}
+                until("playing $name through Media3") {
+                    val state=LitzPlayer.state.value
+                    state.track?.key==track.key && state.playing && state.position>80L &&
+                        LitzPlayer.format.value?.key==track.key
+                }
+                val format=requireNotNull(LitzPlayer.format.value)
+                assertEquals(name,codec,format.codec)
+                assertTrue(name,format.sampleRate in setOf(44100,48000))
+                assertTrue(name,format.seekable)
+                driver.runOnMainSync {LitzPlayer.toggle(c)}
+                until("pause $name") {!LitzPlayer.state.value.playing}
+                driver.runOnMainSync {LitzPlayer.seek(c,6500)}
+                until("seek $name while paused") {LitzPlayer.state.value.position in 5900L..7100L}
+                assertFalse(LitzPlayer.state.value.playing)
+                assertEquals(track.key,LitzPlayer.state.value.track!!.key)
+            }
+            assertTrue(MusicProbe.delivery("FLAC","MP3").contains("编码有变化"))
+            assertFalse(MusicProbe.delivery("Ogg","Vorbis").contains("编码有变化"))
+        } finally {
+            driver.runOnMainSync { LitzPlayer.stop(c,true) }
+            files.forEach {it.delete()}
+        }
+    }
+
     @Test fun transientAudioFocusAndScreenOffTransportKeepOneSession() {
         ui.onNodeWithContentDescription("继续播放").performClick()
         until("local audio started") { LitzPlayer.state.value.playing }

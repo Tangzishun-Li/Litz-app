@@ -41,11 +41,13 @@ internal object MusicRoutes {
         require(!on || proof.isNotEmpty()){"请先分别保存直连与中转"}
         prefs(c).edit().putString("same-library",proof).putString("path",RoutePreference.ORIGINAL.name).apply()
         verified.clear()
+        NasAccess.notifyRoutes()
     }
     fun preference(c:Context)=RoutePreference.entries.firstOrNull {it.name==prefs(c).getString("path","")}?:RoutePreference.ORIGINAL
     fun change(c:Context,p:RoutePreference) {
         require(p==RoutePreference.ORIGINAL || paired(c)){"请先确认两条连接是同一曲库"}
         prefs(c).edit().putString("path",p.name).apply()
+        NasAccess.notifyRoutes()
     }
     fun wifi(c:Context):Boolean {
         val cm=c.getSystemService(ConnectivityManager::class.java)?:return false

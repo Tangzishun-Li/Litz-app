@@ -44,6 +44,7 @@ internal fun LabelStudio(close:()->Unit) {
     var preview by remember { mutableStateOf<List<LabelChange>?>(null) }
     var edit by remember { mutableStateOf<Track?>(null) }
     var batch by remember { mutableStateOf(false) }
+    var backup by remember { mutableStateOf(false) }
     var undo by remember { mutableStateOf(false) }
     var needle by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf(Missing.ALL) }
@@ -103,6 +104,7 @@ internal fun LabelStudio(close:()->Unit) {
                 }
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     TextButton({undo=true},enabled=history.isNotEmpty() && !working) { Text("修订记录") }
+                    TextButton({backup=true},enabled=!working) { Text("备份") }
                     Spacer(Modifier.weight(1f))
                     TextButton({selected=if(selected.isEmpty())shown.map { it.track.key }.toSet() else emptySet()},
                         enabled=shown.isNotEmpty() || selected.isNotEmpty()) {Text(if(selected.isEmpty())"全选筛选结果" else "取消选择")}
@@ -160,6 +162,7 @@ internal fun LabelStudio(close:()->Unit) {
         }
     }
     edit?.let { LabelEditor(it) {edit=null} }
+    if(backup) MusicBackup {backup=false}
     if(batch) BatchLabels(chosen,{batch=false}) {changes->batch=false;preview=changes}
     if(undo) LabelHistory(history,{undo=false}) { batchId ->
         undo=false

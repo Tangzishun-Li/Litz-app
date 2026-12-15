@@ -76,7 +76,7 @@ internal fun DownloadReviewSheet(song:Track,known:Track?,close:()->Unit,update:(
         if(keyword.isEmpty())return
         launch {
             choices=null
-            val client=withContext(Dispatchers.IO){NasAccess.read(c)?.let { NasMusic(it) }}
+            val client=withContext(Dispatchers.IO){NasAccess.browse(c)?.let { NasMusic(it) }}
                 ?:throw NasError("文件已写入。还需连接飞牛播放服务，才能检查曲库索引。")
             api=client
             val result=DownloadReview.candidates(song,client.browse(NasList.SEARCH,0,keyword))

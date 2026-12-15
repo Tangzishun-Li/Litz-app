@@ -193,7 +193,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         }
     }
     LaunchedEffect(Unit) {
-        select(withContext(Dispatchers.IO) { runCatching { NasAccess.read(c) }.getOrNull() })
+        select(withContext(Dispatchers.IO) { runCatching { NasAccess.browse(c) }.getOrNull() })
         editing=active==null
         ready=true
     }
@@ -204,6 +204,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         if (section==NasList.SEARCH && search.isEmpty()) return@LaunchedEffect
         busy=true
         try {
+            MusicRoutes.ensureNetwork(c)
             val result=NasMusic(p).browse(section,page,search,group)
             if (!isActive) return@LaunchedEffect
             content=result
@@ -258,12 +259,12 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
             }
             val rows=content
             if (rows!=null && rows.tracks.isNotEmpty()) {
-                Row(verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Strong(if(rows.total>rows.tracks.size) "共 "+rows.total+" 首" else rows.tracks.size.toString()+" 首",16,
                         modifier=Modifier.weight(1f))
                     OfflineButton(rows.tracks,compact=true)
                     IconButton({savingList=rows.tracks}){Glyph(Mark.BOOKMARK,Tide,19.dp,"复制到手机歌单")}
-                    TextButton({message=LitzPlayer.append(c,rows.tracks).hint}){Text("加到队尾")}
+                    IconButton({message=LitzPlayer.append(c,rows.tracks).hint}){Glyph(Mark.ADD,Tide,20.dp,"加到队尾")}
                     Button({if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,null)}) {
                         Text(if (page>0 || rows.more) "播放本页" else "播放全部")
                     }

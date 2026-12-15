@@ -67,21 +67,26 @@ internal object SongLyrics {
     }
 
     internal fun personal(c: Context,t: Track) = File(c.noBackupFilesDir,"music-words/"+digest(t.key))
-    suspend fun replace(c: Context, t: Track, uri: Uri?) = withContext(Dispatchers.IO) {
+    private val writes=Mutex()
+    internal suspend fun <T> writing(action:suspend ()->T):T = writes.withLock { action() }
+    internal fun validate(value:String) {
+        require(value.isNotBlank() && '\u0000' !in value && value.toByteArray().size<=LyricTimeline.LIMIT)
+        if (value.startsWith("<") || value.startsWith("[") && Regex("""^\[\d+,""").containsMatchIn(value))
+            require(LyricTimeline.parse(value).isNotEmpty())
+    }
+    suspend fun replace(c: Context, t: Track, uri: Uri?) = withContext(Dispatchers.IO) { writing {
         val target=personal(c,t)
         if (uri==null) { check(!target.exists() || target.delete()) }
         else {
             val value=readText(c,uri)
-            require(value.isNotBlank() && '\u0000' !in value && value.toByteArray().size<=LyricTimeline.LIMIT)
-            if (value.startsWith("<") || value.startsWith("[") && Regex("""^\[\d+,""").containsMatchIn(value)) {
-                require(LyricTimeline.parse(value).isNotEmpty())
-            }
+            validate(value)
             target.parentFile?.mkdirs()
             BookFiles.atomic(target,value.toByteArray())
             prefs(c).edit().remove("no-words:"+t.key).apply()
         }
+        prefs(c).edit().remove("version:"+t.key).apply()
         invalidate()
-    }
+    } }
 
     suspend fun page(c:Context,t:Track,p:Pairing?=null,force:Boolean=false): WordsPage = withContext(Dispatchers.IO) {
         if (!Part.MUSIC.enabled(c)) return@withContext WordsPage()

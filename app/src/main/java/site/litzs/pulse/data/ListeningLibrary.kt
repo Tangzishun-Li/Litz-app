@@ -369,6 +369,48 @@ internal object ListeningLibrary {
         db.execSQL("DELETE FROM label_batches WHERE id NOT IN(SELECT id FROM label_batches ORDER BY id DESC LIMIT 50)")
         return batch
     }
+    /** Read mixes, their ordered membership, favorites and catalog in one SQLite snapshot. */
+    suspend fun forVault(c:Context)=read(c) { db ->
+        db.beginTransactionNonExclusive()
+        try {
+            val stamp=catalogRevision.value
+            val songs=db.rawQuery("$details ORDER BY s.rowid",null).rows { it.label() }
+            val likes=db.rawQuery("SELECT uid FROM songs WHERE liked=1",null).rows { it.getString(0) }.toSet()
+            val members=mutableMapOf<String,MutableList<String>>()
+            db.rawQuery("SELECT mix,song FROM members ORDER BY mix,ord",null).use {cursor->
+                while(cursor.moveToNext())members.getOrPut(cursor.getString(0)){arrayListOf()}.add(cursor.getString(1))
+            }
+            val mixes=db.rawQuery("SELECT uid,title,pinned FROM mixes ORDER BY changed,rowid",null).rows {
+                VaultMix(it.getString(1),it.getInt(2)==1,members[it.getString(0)].orEmpty())
+            }
+            VaultLibrary(stamp,songs,likes,mixes,readBookmarks(db))
+        } finally {db.endTransaction()}
+    }
+
+    /** Only additions. Existing mixes, edits and playback history never get replaced. */
+    suspend fun recover(c:Context,plan:VaultPlan,finish:()->Unit)=change(c) { db->
+        if(catalogRevision.value!=plan.stamp)throw LabelConflict()
+        val now=System.currentTimeMillis()
+        if(plan.edits.isNotEmpty()) applyLabels(db,plan.edits)
+        plan.likes.forEach { key->db.execSQL("UPDATE songs SET liked=1 WHERE uid=?",arrayOf(key)) }
+        for (b in plan.marks) {
+            db.execSQL("INSERT OR IGNORE INTO bookmarks(kind,name,credit,cover,pinned,changed) VALUES(?,?,?,?,?,?)",
+                arrayOf<Any>(b.id.facet.name,b.id.name,b.id.credit,b.cover.key,if(b.pinned)1 else 0,now))
+        }
+        db.compileStatement("INSERT INTO members(mix,ord,song) VALUES(?,?,?)").use {stmt->
+            plan.mixes.forEach { mix->
+                val id=UUID.randomUUID().toString()
+                db.execSQL("INSERT INTO mixes(uid,title,rev,pinned,changed) VALUES(?,?,1,?,?)",
+                    arrayOf<Any>(id,mix.title,if(mix.pinned)1 else 0,now))
+                mix.keys.forEachIndexed {i,key->
+                    stmt.bindString(1,id);stmt.bindLong(2,i.toLong());stmt.bindString(3,key)
+                    stmt.executeInsert()
+                }
+            }
+        }
+        finish()
+    }
+
     suspend fun applyLabels(c:Context,edits:List<LabelChange>)=change(c) {db -> applyLabels(db,edits)}
     suspend fun undoLabels(c:Context,batch:Long)=change(c) { db->
         val newest=db.rawQuery("SELECT max(id) FROM label_batches",null).use {it.moveToFirst();it.getLong(0)}

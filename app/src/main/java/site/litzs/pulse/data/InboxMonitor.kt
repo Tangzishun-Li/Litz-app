@@ -34,7 +34,10 @@ internal object InboxMonitor {
         prefs(c).edit().clear().apply()
     }
     private fun prefs(c:Context)=c.getSharedPreferences("pending-music-checks",0)
-    private fun account(p:Pairing,n:NasProfile) = digest(PhoneIdentity.EDGE+"|"+p.url+"|"+p.token+"|"+n.identity)
+    private fun account(c:Context,p:Pairing):String? {
+        val owners=NasAccess.library(c).map {it.identity}.sorted()
+        return if(owners.isEmpty())null else digest(PhoneIdentity.EDGE+"|"+p.url+"|"+p.token+"|"+owners.joinToString("|"))
+    }
     private fun token(scope:String,id:String)=digest(scope+"|"+id)
     private const val AGE=24L*3600*1000
     private fun pending(c:Context,scope:String):Set<String> {
@@ -50,8 +53,7 @@ internal object InboxMonitor {
     }
     suspend fun submitted(c:Context,p:Pairing?,keys:List<String>,remove:Boolean=false)=withContext(Dispatchers.IO) {
         if (p==null || keys.isEmpty() || !enabled(c))return@withContext
-        val profile=NasAccess.read(c)?:return@withContext
-        val stamp=account(p,profile)
+        val stamp=account(c,p)?:return@withContext
         val storage=prefs(c)
         val edit=storage.edit()
         if(storage.getString("owner",null)!=stamp)edit.clear()
@@ -74,8 +76,8 @@ internal object InboxMonitor {
         val epoch=generation.get()
         if(!enabled(c))return@withContext false
         val p=SettingsRepository(c).current().pairing?:return@withContext false
-        val profile=NasAccess.read(c)?:return@withContext false
-        val stamp=account(p,profile)
+        val stamp=account(c,p)?:return@withContext false
+        val profile=NasAccess.browse(c)?:return@withContext false
         val expected=pending(c,stamp)
         if(expected.isEmpty())return@withContext false
         MusicRoutes.ensureNetwork(c)
@@ -90,7 +92,7 @@ internal object InboxMonitor {
                 ensureActive()
                 val key=token(stamp,song.key)
                 if (key !in expected || !song.song || song.state!="done")continue
-                if (generation.get()!=epoch || !enabled(c) || stamp!=account(p,profile))return@withContext false
+                if (generation.get()!=epoch || !enabled(c) || stamp!=account(c,p))return@withContext false
                 val state=DownloadReview.automatic(c,api,song)
                 if(!state.retry)prefs(c).edit().remove(key).apply()
                 if(state==ReceiptState.WIFI || state==ReceiptState.UNREACHABLE || state==ReceiptState.AUTH)

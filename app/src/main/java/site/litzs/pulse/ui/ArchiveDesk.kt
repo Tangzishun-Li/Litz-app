@@ -34,6 +34,8 @@ private fun ArchiveDesk(close:()->Unit){
     val ctx=c.contentResolver
     val scope=rememberCoroutineScope()
     var tab by remember{mutableIntStateOf(0)}
+    var music by remember {mutableStateOf(false)}
+    if(music)MusicBackup {music=false}
     var password by remember { mutableStateOf("") }
     var second by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -99,7 +101,7 @@ private fun ArchiveDesk(close:()->Unit){
     }
     DisposableEffect(Unit){onDispose{archive?.close()}}
     val date=DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault())
-    Dialog(onDismissRequest={if(!busy)close()},properties=DialogProperties(usePlatformDefaultWidth=false,
+    if(!music)Dialog(onDismissRequest={if(!busy)close()},properties=DialogProperties(usePlatformDefaultWidth=false,
         dismissOnClickOutside=false,securePolicy=SecureFlagPolicy.SecureOn)){
         Column(Modifier.systemBarsPadding().imePadding().padding(13.dp).fillMaxWidth().clip(Corners)
             .background(Panel).padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -111,6 +113,7 @@ private fun ArchiveDesk(close:()->Unit){
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(notice.isNotBlank())Notice(notice,danger)
             Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                if(tab==0 && Part.MUSIC.enabled(c))Shortcut(Mark.MUSIC,"音乐备份","单独导出或合并歌单、收藏、修订与歌词",Tide,SoftSea){if(!busy)music=true}
                 if(tab==2){
                     PanelBox(color=SoftSea,pad=14){
                         Strong("只在这台手机上",17,Iris)

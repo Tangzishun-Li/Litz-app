@@ -26,14 +26,16 @@ internal object DownloadReview {
         return IndexChoices(musicVersionOrder(t,related),if(page.more)null else exact.singleOrNull(),page.more)
     }
     suspend fun indexed(c:Context,songs:List<Track>):Map<String,Track> = withContext(Dispatchers.IO) {
-        val profile=NasAccess.read(c)?:return@withContext emptyMap()
-        val prefix=prefix(profile)
+        val profiles=NasAccess.library(c)
         val prefs=store(c)
+        val prefixes=profiles.map {prefix(it) to "litz-nas:"+it.identity+":"}
         buildMap {
             for(song in songs.filter {it.state=="done"}) {
-                val value=prefs.getString(prefix+song.key,null)?:continue
-                val ref=ListeningLibrary.lookup(c,value)?.track?:continue
-                if(ref.document.startsWith("litz-nas:"+profile.identity+":"))put(song.key,ref)
+                for ((key,owner) in prefixes) {
+                    val value=prefs.getString(key+song.key,null)?:continue
+                    val ref=ListeningLibrary.lookup(c,value)?.track?:continue
+                    if(ref.document.startsWith(owner)){put(song.key,ref);break}
+                }
             }
         }
     }
@@ -48,12 +50,17 @@ internal object DownloadReview {
         if(auto) check(InboxMonitor.enabled(c))
         api.confirmAudio(value)
         ensureActive()
-        check(NasAccess.read(c)?.identity==api.profile.identity && Part.MUSIC.enabled(c) &&
+        check(NasAccess.browse(c)?.identity==api.profile.identity && Part.MUSIC.enabled(c) &&
             prefix(api.profile)==binding && (!auto || InboxMonitor.enabled(c)))
         ListeningLibrary.register(c,listOf(value))
-        check(NasAccess.read(c)?.identity==api.profile.identity && prefix(api.profile)==binding &&
+        check(NasAccess.browse(c)?.identity==api.profile.identity && prefix(api.profile)==binding &&
             Part.MUSIC.enabled(c) && (!auto || InboxMonitor.enabled(c)))
-        store(c).edit().putString(binding+song.key,value.key).remove("skip:"+binding+song.key).apply()
+        val edit=store(c).edit()
+        NasAccess.library(c).forEach {
+            val key=prefix(it)+song.key
+            edit.remove(key).remove("skip:"+key)
+        }
+        edit.putString(binding+song.key,value.key).apply()
         revision.update {it+1}
     }
 
@@ -63,9 +70,9 @@ internal object DownloadReview {
             require(song.state=="done" && song.song)
             val profile=api.profile
             val binding=prefix(profile)
-            val id=binding+song.key
-            if(!InboxMonitor.enabled(c) || NasAccess.read(c)?.identity!=profile.identity) return@withLock ReceiptState.PAUSED
-            if(store(c).getBoolean("skip:"+id,false))return@withLock ReceiptState.DETACHED
+            if(!InboxMonitor.enabled(c))return@withLock ReceiptState.PAUSED
+            if(NasAccess.browse(c)?.identity!=profile.identity)return@withLock ReceiptState.UNREACHABLE
+            if(NasAccess.library(c).any {store(c).getBoolean("skip:"+prefix(it)+song.key,false)})return@withLock ReceiptState.DETACHED
             if(indexed(c,listOf(song)).isNotEmpty())return@withLock ReceiptState.READY
             if(song.name.isBlank() || song.artist.isBlank() || song.duration<=0)return@withLock ReceiptState.CHOOSE
             try {
@@ -85,9 +92,12 @@ internal object DownloadReview {
     }
     suspend fun detach(c:Context,song:Track)=withContext(Dispatchers.IO) {
         gate.withLock {
-            val profile=NasAccess.read(c)?:return@withLock
-            val key=prefix(profile)+song.key
-            store(c).edit().remove(key).putBoolean("skip:"+key,true).apply()
+            val edit=store(c).edit()
+            NasAccess.library(c).forEach {profile->
+                val key=prefix(profile)+song.key
+                edit.remove(key).putBoolean("skip:"+key,true)
+            }
+            edit.apply()
             revision.update {it+1}
         }
     }

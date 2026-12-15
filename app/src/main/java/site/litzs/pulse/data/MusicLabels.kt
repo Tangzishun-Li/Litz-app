@@ -8,11 +8,11 @@ internal data class OriginalLabel(val title:String,val artist:String,val album:S
 internal data class Pressing(
     val year:String="", val credit:String="", val number:String="", val disc:String="",
     val art:String="", val embeddedCover:Boolean=false, val original:OriginalLabel?=null,
-    val releaseId:String="", val recordingId:String=""
+    val releaseId:String="", val recordingId:String="", val sourceCodec:String=""
 ) {
     fun json()=JSONObject().put("year",year).put("credit",credit).put("number",number)
         .put("disc",disc).put("art",art).put("hasCover",embeddedCover)
-        .put("releaseId",releaseId).put("recordingId",recordingId)
+        .put("codec",sourceCodec).put("releaseId",releaseId).put("recordingId",recordingId)
         .also { j->original?.let { j.put("sourceTitle",it.title).put("sourceArtist",it.artist).put("sourceAlbum",it.album) } }
 
     companion object {
@@ -22,7 +22,7 @@ internal data class Pressing(
             return Pressing(j.optString("year"),j.optString("credit"),j.optString("number"),j.optString("disc"),
                 j.optString("art").takeIf { it.matches(Regex("[0-9a-f]{64}")) }.orEmpty(),j.optBoolean("hasCover"),
                 if (j.has("sourceTitle")) OriginalLabel(j.optString("sourceTitle"),j.optString("sourceArtist"),j.optString("sourceAlbum")) else null,
-                j.optString("releaseId"),j.optString("recordingId"))
+                j.optString("releaseId"),j.optString("recordingId"),j.optString("codec").take(12))
         }
     }
 }

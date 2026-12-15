@@ -109,6 +109,13 @@ internal object NasAccess {
         vault(c,route).save(null)
         profileRevision.update { it + 1L }
     }
+    fun notifyRoutes(){profileRevision.update {it+1}}
+    fun browse(c:Context):NasProfile?=read(c)?.let { MusicRoutes.chosen(c,it,null) }
+    fun library(c:Context):List<NasProfile> {
+        val selected=read(c) ?: return emptyList()
+        if(!MusicRoutes.paired(c))return listOf(selected)
+        return listOfNotNull(selected,read(c,selected.mode.other))
+    }
     fun resolve(c: Context, t: Track,prefer:NasRoute?=null): NasMusic {
         check(Part.MUSIC.enabled(c))
         val p = NasRoute.entries.firstNotNullOfOrNull { mode ->
@@ -139,7 +146,8 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 year=row.optString("year").takeIf { (it.toIntOrNull() ?: 0) in 1..9999 }.orEmpty(),
                 credit=row.optString("albumArtist").take(180), number=row.optInt("track").takeIf { it>0 }?.toString().orEmpty(),
                 disc=row.optInt("discNumber").takeIf { it>0 }?.toString().orEmpty(),
-                releaseId=row.optString("musicBrainzAlbumId").take(36),recordingId=row.optString("musicBrainzId").take(36)))
+                releaseId=row.optString("musicBrainzAlbumId").take(36),recordingId=row.optString("musicBrainzId").take(36),
+                sourceCodec=MusicProbe.catalog(row.optString("suffix"),row.optString("contentType"))))
     }
     private fun identifier(t: Track): String {
         val prefix = "litz-nas:"+original+":"

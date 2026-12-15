@@ -154,11 +154,11 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
         if(tab!=3 || !active || controls || fullPlayer || review!=null || library.isEmpty())return@LaunchedEffect
         if(!InboxMonitor.enabled(c) && revisit==0)return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val profile=withContext(Dispatchers.IO){runCatching{NasAccess.read(c)}.getOrNull()}?:return@repeatOnLifecycle
-            val client=NasMusic(profile)
             for (interval in listOf(0L,12_000L,30_000L,60_000L)) {
                 delay(interval)
                 if(!InboxMonitor.enabled(c))break
+                val profile=withContext(Dispatchers.IO){runCatching{NasAccess.browse(c)}.getOrNull()}?:break
+                val client=NasMusic(profile)
                 val known=DownloadReview.indexed(c,library)
                 val pending=library.filter { it.state=="done" && it.key !in known && tracking[it.key]?.retry!=false }
                 if(pending.isEmpty())break

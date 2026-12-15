@@ -44,7 +44,7 @@ internal fun musicVersionOrder(t:Track,songs:List<Track>):List<Track> {
 /** Selecting a tab does no I/O. Only the explicitly submitted domain is queried.
  * Results retain their provider, including artists with the same display name. */
 internal class SongSearch(private val c:Context,
-    private val nas:()->NasMusic?={ NasAccess.read(c)?.let { NasMusic(it) } },
+    private val nas:()->NasMusic?={ NasAccess.browse(c)?.let { NasMusic(it) } },
     private val online:suspend (SongQuery,String?)->List<Track>) {
     suspend fun submit(q:SongQuery):MusicPage=withContext(Dispatchers.IO) {
         require(q.term.length<=72)

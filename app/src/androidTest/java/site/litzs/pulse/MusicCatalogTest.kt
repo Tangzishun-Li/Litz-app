@@ -122,4 +122,68 @@ class MusicCatalogTest {
         val response=org.json.JSONObject("""{"recordings":[{"id":"12345678-1234-1234-1234-123456789abc","title":"秋水","length":211000,"artist-credit":[{"name":"落日"}],"releases":[{"id":"a2345678-1234-1234-1234-123456789abc","title":"浅滩","date":"2022-07-01"}]}]}""")
         assertTrue(ReleaseLookup.candidates(response).single().matches(t))
     }
+
+    @Test fun encryptedMusicBackupKeepsDuplicatesAndOnlyFillsConfirmedGaps():Unit=runBlocking {
+        val a=song(1711).copy(artist="行舟",album="合成曲集")
+        val b=song(1712).copy(artist="行舟",album="合成曲集")
+        val folder=java.io.File(c.cacheDir,"install").apply {mkdirs()}
+        val dest=java.io.File(folder,"record-fixture.litz")
+        val file=java.io.File(folder,"record-fixture.lrc")
+        fun uri(f:java.io.File)=androidx.core.content.FileProvider.getUriForFile(c,c.packageName+".install",f)
+        val password=java.util.UUID.randomUUID().toString()
+        val prefs=SongLyrics.prefs(c)
+        val title="合成资料包"
+        val mix=ListeningLibrary.save(c,title,listOf(a,b,a))
+        try {
+            ListeningLibrary.pin(c,mix)
+            ListeningLibrary.like(c,b,true)
+            ListeningLibrary.bookmark(c,a,LibraryFacet.ALBUM,true)
+            val change=ListeningLibrary.label(c,b).change(mapOf(LabelField.YEAR to "2020"),setOf(LabelField.YEAR))!!
+            val id=ListeningLibrary.applyLabels(c,listOf(change))
+            file.writeText("[00:00.03]留一首歌")
+            SongLyrics.replace(c,b,uri(file))
+            SongLyrics.instrumental(c,a,true)
+            prefs.edit().putInt(b.key,-450).apply()
+            MusicVault.save(c,uri(dest),password)
+            assertFalse(dest.readBytes().decodeToString().contains("demo.invalid"))
+            ListeningLibrary.undoLabels(c,id)
+            ListeningLibrary.like(c,b,false)
+            ListeningLibrary.bookmark(c,a,LibraryFacet.ALBUM,false)
+            ListeningLibrary.remove(c,ListeningLibrary.mixes(c).first {it.id==mix.id})
+            val existing=ListeningLibrary.save(c,title,listOf(b))
+            prefs.edit().remove("no-words:"+a.key).remove(b.key).apply()
+            SongLyrics.replace(c,b,null)
+            assertTrue(runCatching {MusicVault.inspect(c,uri(dest),password+"oops")}.isFailure)
+            assertEquals(listOf(b),ListeningLibrary.tracks(c,existing))
+            val preview=MusicVault.inspect(c,uri(dest),password)
+            assertTrue(preview.likes.contains(b.key))
+            assertTrue(preview.mixes.any {it.keys==listOf(a.key,b.key,a.key) && it.pinned})
+            assertFalse(SongLyrics.personal(c,b).exists())
+            assertEquals("",ListeningLibrary.label(c,b).track.pressing.year)
+            MusicVault.restore(c,uri(dest),password,preview)
+            assertEquals(-450,prefs.getInt(b.key,0))
+            assertTrue(SongLyrics.page(c,a).instrumental)
+            assertTrue(SongLyrics.personal(c,b).readText().endsWith("留一首歌"))
+            assertTrue(ListeningLibrary.lookup(c,b.key)!!.liked)
+            assertTrue(LabelField.YEAR in ListeningLibrary.label(c,b).locked)
+            assertTrue(ListeningLibrary.bookmarks(c).any {it.id==a.collectionKey(LibraryFacet.ALBUM)})
+            val added=ListeningLibrary.mixes(c).single {it.title==title+"（恢复）"}
+            assertEquals(listOf(a.key,b.key,a.key),ListeningLibrary.tracks(c,added).map {it.key})
+            assertEquals(listOf(b.key),ListeningLibrary.tracks(c,existing).map {it.key})
+            prefs.edit().putInt(b.key,800).apply()
+            val again=MusicVault.inspect(c,uri(dest),password)
+            assertTrue(again.mixes.none {it.title.startsWith(title)})
+            assertTrue(again.edits.none {it.after.key==b.key})
+            assertTrue(again.words.none {it.track.key==b.key})
+            assertEquals(800,prefs.getInt(b.key,0))
+            ListeningLibrary.undoLabels(c,ListeningLibrary.batches(c).first().id)
+        } finally {
+            dest.delete();file.delete()
+            SongLyrics.replace(c,b,null)
+            prefs.edit().remove("no-words:"+a.key).remove(b.key).apply()
+            ListeningLibrary.like(c,b,false)
+            ListeningLibrary.bookmark(c,a,LibraryFacet.ALBUM,false)
+            ListeningLibrary.mixes(c).filter {it.title.startsWith(title)}.forEach {ListeningLibrary.remove(c,it)}
+        }
+    }
 }
