@@ -28,6 +28,19 @@ class DistributionTest {
         assertFalse(Releases.newer("5.1.10", "5.1.10"))
     }
 
+    @Test fun fiveTwoIsOneUpgradeEvenWhenTheNasKitIsListedFirst() {
+        val apk=asset().put("name","Litz-5.2.apk").put("browser_download_url",link.replace("5.1.1","5.2"))
+        val kit=JSONObject().put("name","Litz-5.2-fnOS.zip")
+        val release=manifest(kit,apk).put("tag_name","v5.2")
+        for(previous in listOf("4.0","4.1","5.0","5.1","5.1.8","5.1.10","5.1.16")) {
+            val next=requireNotNull(Releases.parse(release,previous))
+            assertEquals("5.2",next.name)
+            assertEquals(link.replace("5.1.1","5.2"),next.download)
+        }
+        for(current in listOf("5.2","5.2.0","5.2.1"))
+            assertNull(Releases.parse(release,current))
+    }
+
     @Test fun selectsOneStablePackageAndKeepsTheAlternateDownloadId() {
         val info = manifest(JSONObject().put("name", "source.zip"), asset())
         val r = requireNotNull(Releases.parse(info, "5.1"))
