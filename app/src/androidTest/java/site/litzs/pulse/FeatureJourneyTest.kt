@@ -401,8 +401,17 @@ class FeatureJourneyTest {
                 tap("搜索")
                 waitText("2 个版本",true)
                 Assert.assertEquals(2,local.requests.count {it=="/find"})
-                tap("远山来信")
-                ui.onNodeWithTag("result-edition-"+sites[1].id).performClick()
+                // The title is also on the resume card and cover behind the search sheet.
+                val result=hasAnyAncestor(hasTestTag("search-results"))
+                val work=result and hasTestTag("result-work") and hasText(hit.title) and hasText("2 个版本",substring=true)
+                val resume=result and hasTestTag("result-on-shelf") and hasText("在架")
+                ui.onNode(resume).assertIsDisplayed().assertHasClickAction()
+                ui.onNode(work).assertIsDisplayed().performTouchInput {click(center)}
+                val edition=result and hasTestTag("result-edition-"+sites[1].id)
+                ui.waitUntil(8000) {ui.onAllNodes(edition).fetchSemanticsNodes().size==1}
+                Assert.assertFalse(local.requests.contains("/title"))
+                Assert.assertEquals(71,ReaderStore.load(c,id).percent)
+                ui.onNode(edition).assertIsDisplayed().performClick()
                 waitText("目录 · 2 章")
                 tap("核对换源")
                 waitText("核对新目录")
@@ -477,7 +486,8 @@ class FeatureJourneyTest {
         tap("已选书源")
         waitText("远山来信")
         Assert.assertEquals(searched,local.requests.count {it=="/find"})
-        tap("远山来信")
+        ui.onNode(hasTestTag("result-work") and hasText("远山来信") and
+            hasAnyAncestor(hasTestTag("search-results"))).assertIsDisplayed().performClick()
         waitText("目录 · 2 章")
         val beforeTrial=kotlinx.coroutines.runBlocking { site.litzs.pulse.data.ReaderStore.books(c).map {it.id} }
         tap("试读")

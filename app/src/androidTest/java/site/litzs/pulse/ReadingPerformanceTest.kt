@@ -164,6 +164,41 @@ class ReadingPerformanceTest {
         see(90)
     }
 
+    @Test fun workAndResumeHaveSeparateTouchTargetsOnANarrowScreen() {
+        val sources=listOf("山间","海岸").mapIndexed {i,name->ReadingSource(fixtureBook("https://work$i.invalid/",name))}
+        val hit=ShelfHit("远山来信","阿青","/title")
+        val owned=volume.copy(id=Serials.id(sources.first(),hit),title=hit.title,author=hit.author,kind="连载",percent=71)
+        val index=SourceIndex(sources)
+        val shelf=ShelfWorkIndex(ctx,listOf(owned))
+        val search=AcrossLibraries(SearchScope(all=true))
+        search.sent="远山"
+        search.total=sources.size
+        for(site in sources) {
+            search.pages[site.id]=SearchPage(site,Listing(listOf(hit)))
+            search.works.add(site,listOf(hit))
+        }
+        val actions=mutableListOf<String>()
+        ui.setContent {
+            Column(Modifier.size(320.dp,640.dp)) {
+                SearchLibraries(search,index,shelf,onList={fail("Unexpected catalog")},
+                    onBook={page,_->actions.add(page.site.id)},onLocal={actions.add(it.id)},
+                    onSources={},onRules={},onEdit={},onAccess={_,_->},onLogin={},discover={_,_->})
+            }
+        }
+        ui.waitUntil(8000){ui.onAllNodesWithTag("result-work").fetchSemanticsNodes().size==1}
+        val work=ui.onNodeWithTag("result-work")
+        val resume=ui.onNodeWithTag("result-on-shelf")
+        work.assertIsDisplayed().assertTextContains(hit.title).performTouchInput {click(center)}
+        val alternate=ui.onNodeWithTag("result-edition-"+sources.last().id)
+        alternate.assertIsDisplayed()
+        ui.runOnIdle {assertTrue(actions.isEmpty())}
+        work.performTouchInput {click(center)}
+        alternate.assertDoesNotExist()
+        ui.runOnIdle {assertTrue(actions.isEmpty())}
+        resume.assertIsDisplayed().assertTextContains("在架").performTouchInput {click(center)}
+        ui.runOnIdle {assertEquals(listOf(owned.id),actions)}
+    }
+
     @Test fun shortPreviewCanReachTheLastSourceAndSubmitTheRemainingSelection() {
         val items=List(64){i->RuleItem.from(fixtureBook("https://s$i.invalid/","清单书源 "+(i+1)),"books")}
         val doc=RuleDocument(io.legado.app.data.entities.RuleSubType.BOOK_SOURCE,items)

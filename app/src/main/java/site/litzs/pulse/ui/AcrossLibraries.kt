@@ -595,7 +595,7 @@ private fun ColumnScope.SearchResults(
                 label={Text(row.site.name.take(15)+"  "+(row.listing?.items?.size ?: "异常"))})
         }
     }
-    LazyColumn(Modifier.weight(1f),state=state.scroll,contentPadding=PaddingValues(bottom=23.dp)) {
+    LazyColumn(Modifier.weight(1f).testTag("search-results"),state=state.scroll,contentPadding=PaddingValues(bottom=23.dp)) {
         if(!active && untried.isNotEmpty()) item { TextButton({fetch(untried)}) {Text("继续搜索剩余 "+untried.size+" 个书源")} }
         if(errors.isNotEmpty() && (state.expandedErrors || (!active && results.isEmpty()))) {
             item { TextButton({fetch(errors)},enabled=!active) { Text("仅重试失败书源") } }
@@ -624,29 +624,33 @@ private fun ColumnScope.SearchResults(
                 val local=remember(shelf,edition) {shelf?.original(edition) ?: matches.singleOrNull()}
                 val many=work.editions.size>1
                 val open=work.key==state.expanded
-                Row(Modifier.fillMaxWidth().clickable {
-                    if(many) {
-                        state.expanded=if(open)"" else work.key
-                    } else enter(edition)
-                }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    BookLandscape(hit.title.hashCode(),Modifier.size(46.dp,64.dp).clip(RoundedCornerShape(7.dp)))
-                    Column(Modifier.weight(1f)) {
-                        Strong(hit.title,17,lines=2)
-                        Small(listOf(hit.author,if(many) ""+work.editions.size+" 个版本" else edition.site.name)
-                            .filter {it.isNotBlank()}.joinToString("  ·  "),Tide,lines=1)
-                        if(hit.latest.isNotBlank())Small("最新  "+hit.latest,lines=1)
-                        if(!many && hit.file.isEmpty()) {
-                            val missing=ReadingStep.TOC.problem(edition.site).ifBlank {ReadingStep.BODY.problem(edition.site)}
-                            if(missing.isNotEmpty()) Small(missing,Copper)
+                // These are sibling targets. Opening the shelf must never consume a tap on a work.
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    val action=if(!many)"查看详情" else if(open)"收起版本" else "展开版本"
+                    Row(Modifier.weight(1f).testTag("result-work").clickable(onClickLabel=action) {
+                        if(many) {
+                            state.expanded=if(open)"" else work.key
+                        } else enter(edition)
+                    }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        BookLandscape(hit.title.hashCode(),Modifier.size(46.dp,64.dp).clip(RoundedCornerShape(7.dp)))
+                        Column(Modifier.weight(1f)) {
+                            Strong(hit.title,17,lines=2)
+                            Small(listOf(hit.author,if(many) ""+work.editions.size+" 个版本" else edition.site.name)
+                                .filter {it.isNotBlank()}.joinToString("  ·  "),Tide,lines=1)
+                            if(hit.latest.isNotBlank())Small("最新  "+hit.latest,lines=1)
+                            if(!many && hit.file.isEmpty()) {
+                                val missing=ReadingStep.TOC.problem(edition.site).ifBlank {ReadingStep.BODY.problem(edition.site)}
+                                if(missing.isNotEmpty()) Small(missing,Copper)
+                            }
                         }
+                        Glyph(if(many)Mark.DOWN else Mark.NEXT,Quiet,17.dp,
+                            modifier=if(many && open)Modifier.rotate(180f) else Modifier)
                     }
-                    if(local!=null) TextButton({onLocal(local)}) {Text("在架")}
+                    if(local!=null) TextButton({onLocal(local)},Modifier.testTag("result-on-shelf")) {Text("在架")}
                     else if(matches.size>1)TextButton({
                         state.shelf();state.localTerm=hit.title;state.localScroll.requestScrollToItem(0)
-                    }){Text("在架 "+matches.size)}
-                    Glyph(if(many)Mark.DOWN else Mark.NEXT,Quiet,17.dp,
-                        modifier=if(many && open)Modifier.rotate(180f) else Modifier)
+                    },Modifier.testTag("result-on-shelf")){Text("在架 "+matches.size)}
                 }
                 HorizontalDivider(color=Line)
             }
