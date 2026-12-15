@@ -17,14 +17,34 @@ internal data class VaultMix(val title:String,val pinned:Boolean,val keys:List<S
 internal class VaultLibrary(val stamp:Long,val rows:List<LabelRow>,val likes:Set<String>,
     val mixes:List<VaultMix>,val marks:List<MusicBookmark>)
 internal class VaultWords(val track:Track,val offset:Int?,val instrumental:Boolean?,val custom:String)
-internal class VaultPlan(val checksum:String,val stamp:Long,val total:Int,val matched:Int,val missingMixes:Int,
+internal class VaultPlan(val checksum:String,val stamp:Long,val profile:Long,val total:Int,val matched:Int,val missingMixes:Int,
     val conflicts:Int,val edits:List<LabelChange>,val likes:Set<String>,val marks:List<MusicBookmark>,
     val mixes:List<VaultMix>,val words:List<VaultWords>) {
     val count get()=edits.size+likes.size+marks.size+mixes.size+words.size
 }
 
+/** A new device has new random route IDs. Use a per-archive lookup for the same server,
+ * named music account and song ID, not any login secret. Anonymous API keys have no stable
+ * user name and need the explicitly paired home identity, or the original local reference. */
+internal class VaultNas(private val salt:String,profiles:List<NasProfile>,paired:Boolean) {
+    private val owners=profiles.associateBy { it.identity }
+    private val canonical=profiles.firstOrNull {paired && it.mode==NasRoute.HOME && !it.useKey}
+    fun token(t:Track):String? {
+        if(!t.onNas || salt.isBlank() || t.originalLabel.artist.isBlank() || t.duration<=0)return null
+        val item=t.document.removePrefix("litz-nas:")
+        val route=owners[item.substringBefore(':')] ?: return null
+        val profile=canonical ?: route
+        val id=item.substringAfter(':',"")
+        if(profile.useKey || id.isBlank() || id.length>240 || t.key!="nas-"+digest(t.document))return null
+        return digest(JSONArray(listOf("song-v1",salt,profile.url.toString(),profile.account,id)).toString())
+    }
+    companion object {
+        fun read(c:Context,salt:String)=VaultNas(salt,NasRoute.entries.mapNotNull {NasAccess.read(c,it)},MusicRoutes.paired(c))
+    }
+}
+
 /** The encrypted archive stores relationships, never the media URI, stream, login or NAS account.
- * Cross-device fallback is limited to one unambiguous local file, in both directions. */
+ * Never collapse two different recordings or pick one of several possible destinations. */
 internal object MusicVault {
     private const val INDEX="records-v1.json"
     private const val MAX=256L*1024*1024
@@ -59,6 +79,8 @@ internal object MusicVault {
     suspend fun save(c:Context,uri:Uri,password:String)=withContext(Dispatchers.IO) {
         require(uri.scheme=="content" && password.length in 10..256 && Part.MUSIC.enabled(c))
         val data=ListeningLibrary.forVault(c)
+        val salt=java.util.UUID.randomUUID().toString()
+        val nas=VaultNas.read(c,salt)
         require(data.mixes.size<=4000 && data.mixes.sumOf {it.keys.size.toLong()}<=200000)
         val linked=data.mixes.flatMapTo(mutableSetOf()) {it.keys}
         linked+=data.likes
@@ -77,6 +99,7 @@ internal object MusicVault {
             if (t.key !in linked && row.changed==0L && offset==null && instrumental==null && !personal.isFile)continue
             val j=JSONObject().put("id",digest(t.key)).put("record",signature(t))
                 .put("local",local(t)!=null).put("like",t.key in data.likes)
+            nas.token(t)?.let { j.put("nas",it) }
             if(offset!=null) j.put("offset",offset.coerceIn(-30000,30000))
             if(instrumental!=null) j.put("instrumental",instrumental)
             if(personal.isFile) {
@@ -95,7 +118,7 @@ internal object MusicVault {
         }
         data.mixes.forEach { mixes.put(JSONObject().put("title",it.title).put("pin",it.pinned).put("items",ids(it.keys))) }
         data.marks.forEach { marks.put(JSONObject().put("id",digest(it.cover.key)).put("type",it.id.facet.name).put("pin",it.pinned)) }
-        val index=JSONObject().put("version",1).put("songs",songs).put("mixes",mixes).put("marks",marks).toString().toByteArray()
+        val index=JSONObject().put("version",1).put("salt",salt).put("songs",songs).put("mixes",mixes).put("marks",marks).toString().toByteArray()
         require(songs.length()<=QueueIds.LIMIT && index.size<=INDEX_MAX && marks.length()<=QueueIds.LIMIT*2)
         require(attachments.values.sumOf {it.length()}+index.size<=MAX)
         val pass=password.toCharArray()
@@ -147,7 +170,11 @@ internal object MusicVault {
     suspend fun inspect(c:Context,uri:Uri,password:String)=open(c,uri,password) { zip,index->
         val root=JSONObject(index.decodeToString())
         require(root.getInt("version")==1)
+        val profile=NasAccess.changes.value
+        val nas=VaultNas.read(c,root.optString("salt").take(64))
         val catalog=ListeningLibrary.forVault(c)
+        val reconnected=catalog.rows.mapNotNull {row->nas.token(row.track)?.let {it to row}}
+            .groupBy({it.first},{it.second})
         val exact=catalog.rows.associateBy {digest(it.track.key)}
         val rescanned=catalog.rows.filter { local(it.track)!=null }.groupBy {signature(it.track)}
         val prefs=SongLyrics.prefs(c).all
@@ -156,6 +183,7 @@ internal object MusicVault {
         val words=mutableListOf<VaultWords>()
         val matches=mutableMapOf<String,Track>()
         val rows=root.getJSONArray("songs").run {mapRows(QueueIds.LIMIT){getJSONObject(it)}}
+        val targeted=rows.filter {it.has("nas")}.groupingBy {it.getString("nas")}.eachCount()
         val counts=rows.filter {it.getBoolean("local")}.groupingBy {it.getString("record")}.eachCount()
         val all=mutableSetOf<String>()
         val assigned=mutableSetOf<String>()
@@ -165,8 +193,15 @@ internal object MusicVault {
             val id=j.getString("id")
             require(idPattern.matches(id) && all.add(id))
             val sig=j.getString("record")
-            val row=exact[id]?.takeIf {signature(it.track)==sig} ?: if(j.getBoolean("local") && counts[sig]==1)
-                rescanned[sig]?.singleOrNull() else null
+            val lookup=j.optString("nas")
+            val row=exact[id]?.takeIf {
+                val t=it.track
+                signature(t)==sig && (lookup.isEmpty() || nas.token(t)==lookup || PhoneAudio.offline(c,t).isFile)
+            } ?: when {
+                j.getBoolean("local") && counts[sig]==1 -> rescanned[sig]?.singleOrNull()
+                lookup.isNotEmpty() && targeted[lookup]==1 -> reconnected[lookup]?.singleOrNull { signature(it.track)==sig }
+                else -> null
+            }
             if(row==null || !assigned.add(row.track.key))continue
             val t=row.track
             var next=t
@@ -233,14 +268,15 @@ internal object MusicVault {
                 }
             }
         }
-        VaultPlan(sha(index),catalog.stamp,rows.size,matches.size,missing,conflicts,edits,likes,marks,added,words)
+        if(profile!=NasAccess.changes.value)throw LabelConflict()
+        VaultPlan(sha(index),catalog.stamp,profile,rows.size,matches.size,missing,conflicts,edits,likes,marks,added,words)
     }
 
     /** Re-authenticate the selected file after the preview. Art is content-addressed. Lyrics
      * and offsets may only fill gaps. Roll back new files and keys if the DB write fails. */
     suspend fun restore(c:Context,uri:Uri,password:String,plan:VaultPlan)=open(c,uri,password) {zip,index->
         require(plan.count>0 && sha(index)==plan.checksum)
-        if (ListeningLibrary.catalogRevision.value!=plan.stamp)throw LabelConflict()
+        if (ListeningLibrary.catalogRevision.value!=plan.stamp || NasAccess.changes.value!=plan.profile)throw LabelConflict()
         val prefs=SongLyrics.prefs(c)
         val newFiles=mutableListOf<File>()
         val newKeys=mutableListOf<String>()
@@ -279,7 +315,7 @@ internal object MusicVault {
                     var attempted=false
                     try {
                         ListeningLibrary.recover(c,plan) {
-                            if(!Part.MUSIC.enabled(c) || newKeys.any(prefs::contains))throw LabelConflict()
+                            if(!Part.MUSIC.enabled(c) || NasAccess.changes.value!=plan.profile || newKeys.any(prefs::contains))throw LabelConflict()
                             if(newKeys.isNotEmpty()) {
                                 attempted=true
                                 check(editor.commit())

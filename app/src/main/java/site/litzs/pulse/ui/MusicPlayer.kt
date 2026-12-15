@@ -466,6 +466,7 @@ internal fun MusicPreferences(close:()->Unit) {
     var wifi by remember {mutableStateOf(MusicRoutes.onlyWifi(c))}
     var record by remember {mutableStateOf(prefs.getBoolean("record",true))}
     var follow by remember {mutableStateOf(InboxMonitor.enabled(c))}
+    var sleeves by remember {mutableStateOf(prefs.getBoolean("showNasArt",true))}
     var privacy by remember {mutableStateOf(prefs.getBoolean("hide-song",false))}
     var nas by remember {mutableStateOf(false)}
     var folders by remember {mutableStateOf(false)}
@@ -481,6 +482,9 @@ internal fun MusicPreferences(close:()->Unit) {
             }
             Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}
             Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
+            BookSwitch("读取飞牛列表封面",sleeves,"浏览时从已连接的曲库读取当前可见的封面。关闭后列表只用本机图片。"){
+                sleeves=it;prefs.edit().putBoolean("showNasArt",it).apply()
+            }
             BookSwitch("自动核对飞牛入库",follow,"后台仅跟进本机提交的任务，最长一天。打开已写入页时也会核对当前页。只关联唯一且可读的录音，关闭后仍可手动核对。"){
                 follow=it; InboxMonitor.toggle(c,it)
             }

@@ -106,3 +106,17 @@ for file in sources:
     tail=api("stream",True,labels,offset=split,expected=file)
     assert original[:1]+beginning[:split-1]+tail==original
     print("Indexed and resumed a synthetic recording",file.suffix)
+
+# Exercise the same read-only inventory request that the mobile client uses.
+def inventory(use_relay):
+    seen=[]
+    for start in (0,3,6):
+        page=api("search3",use_relay,dict(query='""',artistCount=0,albumCount=0,songOffset=start,songCount=3))
+        batch=page["searchResult3"]["song"]
+        assert len(batch)==min(3,7-start)
+        seen.extend(t["id"] for t in batch)
+    assert len(set(seen))==7
+    return seen
+
+assert inventory(False)==inventory(True)
+print("All seven recordings imported in three read-only pages, direct and via relay")

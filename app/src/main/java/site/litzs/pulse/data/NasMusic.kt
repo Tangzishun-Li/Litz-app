@@ -127,7 +127,7 @@ internal object NasAccess {
 }
 
 internal val Track.onNas get() = document.startsWith("litz-nas:")
-internal data class NasGroup(val id:String,val title:String,val by:String,val count:Int,val album:Boolean,val performer:Boolean=false)
+internal data class NasGroup(val id:String,val title:String,val by:String,val count:Int,val album:Boolean,val performer:Boolean=false,val cover:String="")
 internal data class NasPage(val groups:List<NasGroup> = emptyList(), val tracks:List<Track> = emptyList(),
     val more:Boolean = false, val total:Int = tracks.size)
 internal enum class NasList(val title: String) {
@@ -232,13 +232,47 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }
 
     suspend fun verify() = query("ping").optString("serverVersion").take(32)
+
+    /** OpenSubsonic empty-query inventory. Explicit user action, read only.
+     * Never hand a partial scan to the catalog when the remote page fails or repeats. */
+    suspend fun inventory(c:Context,progress:suspend (Int)->Unit):List<Track> = withContext(Dispatchers.IO) {
+        val result=linkedMapOf<String,Track>()
+        val pageSize=200
+        var offset=0
+        while(true) {
+            ensureActive()
+            check(Part.MUSIC.enabled(c) && NasAccess.browse(c)?.identity==profile.identity)
+            MusicRoutes.ensureNetwork(c)
+            val response=query("search3","query" to "\"\"","songCount" to pageSize.toString(),
+                "songOffset" to offset.toString(),"albumCount" to "0","artistCount" to "0")
+            val batch=requireNotNull(response.optJSONObject("searchResult3")).optJSONArray("song")?.objects().orEmpty()
+            if(batch.isEmpty())break
+            if(batch.size>pageSize || offset>QueueIds.LIMIT*2)throw NasError("曲库分页异常，可先收录当前专辑")
+            val before=result.size
+            var valid=0
+            for(raw in batch) {
+                if(raw.optBoolean("isDir") || raw.optBoolean("isVideo"))continue
+                val entry=song(raw)
+                valid++
+                val other=result.put(entry.key,entry)
+                if(other!=null && other!=entry)throw NasError("扫描期间曲目有变化，请重新读取")
+            }
+            if(result.size>QueueIds.LIMIT)throw NasError("超过 20,000 首，请从专辑或歌单分批收录")
+            if(valid>0 && result.size==before)throw NasError("音乐服务返回了重复页，未修改手机曲库")
+            progress(result.size)
+            offset+=batch.size
+            if(batch.size<pageSize)break
+            delay(180L)
+        }
+        result.values.toList()
+    }
     suspend fun browse(kind: NasList, page: Int, text: String = "", group: NasGroup? = null): NasPage =
         withContext(Dispatchers.IO) {
             require(page in 0..999)
             fun groups(obj: JSONObject?, key: String, album: Boolean) = obj?.optJSONArray(key)?.objects()
                 .orEmpty().map { row ->
                     NasGroup(id(row.getString("id")),row.optString("name").take(200),
-                        row.optString(if (album) "artist" else "owner").take(150),row.optInt("songCount"),album)
+                        row.optString(if (album) "artist" else "owner").take(150),row.optInt("songCount"),album,cover=row.optString("coverArt").take(240))
                 }
             fun songs(obj: JSONObject?, key: String) = obj?.optJSONArray(key)?.objects().orEmpty()
                 .filter { !it.optBoolean("isDir") && !it.optBoolean("isVideo") }.map { song(it) }
@@ -282,11 +316,15 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
 
     suspend fun coverBytes(t: Track) = withContext(Dispatchers.IO) {
         identifier(t)
-        val data = bytes(profile.request("getCoverArt",mapOf("id" to id(t.nasCover),"size" to "560")),2 shl 20)
+        image(t.nasCover,560)
+    }
+    suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,164) }
+    private suspend fun image(art:String,edge:Int):ByteArray {
+        val data=bytes(profile.request("getCoverArt",mapOf("id" to id(art),"size" to edge.toString())),2 shl 20)
         val opt = BitmapFactory.Options().apply { inJustDecodeBounds=true }
         BitmapFactory.decodeByteArray(data,0,data.size,opt)
         check(opt.outWidth in 1..1536 && opt.outHeight in 1..1536)
-        data
+        return data
     }
     suspend fun lyrics(t:Track)=lyricVersions(t).firstOrNull()?.second.orEmpty()
 

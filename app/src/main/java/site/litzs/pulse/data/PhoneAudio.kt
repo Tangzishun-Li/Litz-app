@@ -14,6 +14,8 @@ import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import site.litzs.pulse.reader.BookFiles
@@ -57,13 +59,18 @@ internal object PhoneAudio {
         BookFiles.atomic(f,raw)
         artwork.remember(t,f)
     }
-    suspend fun artwork(c:Context,t:Track):File? = withContext(Dispatchers.IO) {
+    suspend fun artwork(c:Context,t:Track,small:Boolean=false):File? = withContext(Dispatchers.IO) {
         if(t.pressing.art.isNotEmpty()) {
             val personal=ReleaseLookup.coverFile(c,t.pressing.art)
             if(personal.isFile)return@withContext personal
         }
         val f=cover(c,t)
         if(f.isFile) {artwork.remember(t,f);return@withContext f}
+        if(small && t.onNas && t.nasCover.isNotEmpty()) {
+            val owner=t.document.removePrefix("litz-nas:").substringBefore(':')
+            val group=groupFile(c,owner,t.nasCover)
+            if(group.isFile)return@withContext group
+        }
         if(!t.phoneAudio && !offline(c,t).isFile)return@withContext null
         runCatching {
             val media=MediaMetadataRetriever()
@@ -76,6 +83,29 @@ internal object PhoneAudio {
         f.takeIf {it.isFile}
     }
     // The current song's sleeve and its album widget share one request. Lists remain local.
+    private val groupLimit=Semaphore(2)
+    private fun groupFile(c:Context,owner:String,id:String)=File(art(c),"group-"+digest(owner+"|"+id))
+    suspend fun groupArt(c:Context,profile:NasProfile,group:NasGroup):File?=withContext(Dispatchers.IO) {
+        if(group.cover.isEmpty() || !Part.MUSIC.enabled(c))return@withContext null
+        val file=groupFile(c,profile.identity,group.cover)
+        if(file.isFile)return@withContext file
+        if(!MusicRoutes.prefs(c).getBoolean("showNasArt",true))return@withContext null
+        // Skip transient items when the user flings a large list. Only visible groups fetch.
+        delay(300)
+        groupLimit.withPermit {
+            coverRequests[group.cover.hashCode() and 7].withLock {
+                if(file.isFile)return@withLock file
+                if(!Part.MUSIC.enabled(c) || NasAccess.read(c,profile.mode)?.identity!=profile.identity)return@withLock null
+                MusicRoutes.ensureNetwork(c)
+                val bytes=NasMusic(profile).thumbnail(group)
+                ensureActive()
+                if(!Part.MUSIC.enabled(c) || NasAccess.read(c,profile.mode)?.identity!=profile.identity)return@withLock null
+                file.parentFile?.mkdirs()
+                BookFiles.atomic(file,bytes)
+                file
+            }
+        }
+    }
     private val coverRequests=Array(8){Mutex()}
     suspend fun playingArt(c:Context,t:Track):File? = withContext(Dispatchers.IO) {
         coverRequests[t.key.hashCode() and 7].withLock {

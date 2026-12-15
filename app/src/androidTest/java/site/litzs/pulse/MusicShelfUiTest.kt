@@ -271,6 +271,11 @@ class MusicShelfUiTest {
             loaded("唱片 20")
             ui.onNodeWithText("唱片 20").performClick()
             loaded("歌曲 0")
+            ui.onNodeWithContentDescription("收录飞牛曲库").performClick()
+            ui.onNodeWithText("仅当前页 · 128 首").performClick()
+            ui.onNodeWithText("确认收录").performClick()
+            loaded("新增 128 首")
+            ui.onNodeWithText("完成").performClick()
             ui.onNodeWithTag("nas-recordings").performScrollToIndex(70)
             loaded("歌曲 70")
             ui.runOnIdle {stream.value=false}
@@ -735,6 +740,71 @@ class MusicShelfUiTest {
         } finally { ui.runOnIdle { LitzPlayer.publish(c,old,true) } }
     }
 
+
+    @Test fun sixFormatsPlayThroughAPostOnlyNasWithRealDecoderAndRangeSeeks() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val formats=linkedMapOf("Cedar.flac" to ("audio/flac" to "FLAC"),"Moon.ogg" to ("audio/ogg" to "Vorbis"),
+            "River.mp3" to ("audio/mpeg" to "MP3"),"Amber.opus" to ("audio/ogg" to "Opus"),
+            "Glass.m4a" to ("audio/mp4" to "AAC"),"Canyon.wav" to ("audio/wav" to "PCM"))
+        val home=NasProfile(NasRoute.HOME,"https://audio.invalid","listener","only-fixture","",false)
+        val samples=formats.keys.mapIndexed { i,name ->
+            val doc="litz-nas:"+home.identity+":demo"+i
+            Track("nas-"+site.litzs.pulse.reader.digest(doc),name,"试音","合成曲集","飞牛",12,"song","","",0,"",doc)
+        }
+        val requests=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val ranges=java.util.concurrent.atomic.AtomicInteger()
+        PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
+            val req=chain.request()
+            check(req.url.host=="audio.invalid" && req.url.query==null && req.method=="POST")
+            check(req.url.encodedPath.endsWith("/stream.view"))
+            val form=okio.Buffer().apply {req.body!!.writeTo(this)}.readUtf8().split('&')
+            check("format=raw" in form)
+            val index=form.single {it.startsWith("id=demo")}.substringAfter("demo").toInt()
+            val name=samples[index].name
+            val mime=formats.getValue(name).first
+            val bytes=driver.context.assets.open("codec-fixture/$name").use {it.readBytes()}
+            val range=req.header("Range")?.removePrefix("bytes=")
+            val start=range?.substringBefore('-')?.toIntOrNull() ?: 0
+            val end=minOf(bytes.lastIndex,range?.substringAfter('-')?.toIntOrNull() ?: bytes.lastIndex)
+            requests.add(name)
+            val reply=okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                .message("NAS fixture").header("Accept-Ranges","bytes").header("Content-Type",mime)
+            if(start>bytes.lastIndex) return@addInterceptor reply.code(416).header("Content-Range","bytes */"+bytes.size)
+                .body(ByteArray(0).toResponseBody()).build()
+            if(range!=null) {
+                reply.header("Content-Range","bytes $start-$end/"+bytes.size)
+                if(start>0)ranges.incrementAndGet()
+            }
+            reply.code(if(range==null)200 else 206).header("Content-Length",(end-start+1).toString())
+                .body(bytes.copyOfRange(start,end+1).toResponseBody(mime.toMediaType())).build()
+        }.build()
+        try {
+            NasAccess.select(c,home)
+            ui.setContent { ChajianTheme { PlayerStrip {} } }
+            samples.forEach { track->
+                ui.runOnIdle { LitzPlayer.play(c,listOf(track)) }
+                ui.waitUntil(15000) {
+                    val deck=LitzPlayer.state.value
+                    deck.track?.key==track.key && deck.playing && deck.position>50 && LitzPlayer.format.value?.key==track.key
+                }
+                val format=requireNotNull(LitzPlayer.format.value)
+                assertEquals(track.name,formats.getValue(track.name).second,format.codec)
+                assertEquals(NasRoute.HOME,LitzPlayer.route.value)
+                assertTrue(track.name,format.seekable)
+                ui.runOnIdle {LitzPlayer.seek(c,7250)}
+                ui.waitUntil(8000) {LitzPlayer.state.value.let {it.track?.key==track.key && it.playing && it.position>=7000}}
+                assertTrue(LitzPlayer.state.value.error.isEmpty())
+            }
+            assertEquals(formats.keys,requests)
+            assertTrue("extractors opened an actual byte range",ranges.get()>0)
+        } finally {
+            ui.runOnIdle {LitzPlayer.stop(c,true)}
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+        }
+    }
 
     @Test fun registeredHomeToRelayPreserves83SecondsAndPausesOnUnverifiedAudio() {
         val driver=InstrumentationRegistry.getInstrumentation()

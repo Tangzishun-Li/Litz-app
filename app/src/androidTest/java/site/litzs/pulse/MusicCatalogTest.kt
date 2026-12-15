@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import okhttp3.ResponseBody.Companion.toResponseBody
 import site.litzs.pulse.data.*
 
 class MusicCatalogTest {
@@ -121,6 +122,80 @@ class MusicCatalogTest {
         assertFalse(ReleaseLookup.safeHost("private.invalid"))
         val response=org.json.JSONObject("""{"recordings":[{"id":"12345678-1234-1234-1234-123456789abc","title":"秋水","length":211000,"artist-credit":[{"name":"落日"}],"releases":[{"id":"a2345678-1234-1234-1234-123456789abc","title":"浅滩","date":"2022-07-01"}]}]}""")
         assertTrue(ReleaseLookup.candidates(response).single().matches(t))
+    }
+
+    @Test fun pagedNasCollectionProtectsLockedLabelsAndRetainsOldRowsAfterInterruptedScan():Unit=runBlocking {
+        val account=NasProfile(NasRoute.HOME,"https://catalog.invalid","listener","unit-fixture","",false)
+        var fail=false
+        var repeatPage=false
+        val client=okhttp3.OkHttpClient.Builder().addInterceptor {chain->
+            val req=chain.request()
+            assertEquals("/rest/search3.view",req.url.encodedPath)
+            val form=req.body as okhttp3.FormBody
+            val params=(0 until form.size).associate {form.name(it) to form.value(it)}
+            assertEquals("\"\"",params["query"])
+            val offset=params.getValue("songOffset").toInt()
+            val range=if(repeatPage)0 else offset
+            val body=org.json.JSONArray()
+            for(i in range until minOf(405,range+params.getValue("songCount").toInt())) {
+                body.put(org.json.JSONObject().put("id","index-$i").put("artist","航海家")
+                    .put("title","航行 $i").put("duration",173).put("suffix","flac"))
+            }
+            val page=org.json.JSONObject().put("subsonic-response",org.json.JSONObject()
+                .put("status","ok").put("searchResult3",org.json.JSONObject().put("song",body)))
+            okhttp3.Response.Builder().request(req).message("Fixture").protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(if(fail && offset>0)503 else 200).body(page.toString().toResponseBody()).build()
+        }.build()
+        val api=NasMusic(account,client)
+        try {
+            NasAccess.select(c,account)
+            val pages=mutableListOf<Int>()
+            val incoming=api.inventory(c){pages+=it}
+            assertEquals(listOf(200,400,405),pages)
+            assertEquals(405,ListeningLibrary.collectNas(c,account,incoming).added)
+            val first=incoming.first()
+            assertEquals("FLAC",first.pressing.sourceCodec)
+            val edit=ListeningLibrary.label(c,first).change(mapOf(LabelField.NAME to "远海"),setOf(LabelField.NAME))!!
+            val batch=ListeningLibrary.applyLabels(c,listOf(edit))
+            try {
+                assertEquals(405,ListeningLibrary.collectNas(c,account,incoming).existing)
+                val collision=first.copy(name="航行 0 (Live)")
+                assertEquals(1,ListeningLibrary.collectNas(c,account,listOf(collision)).conflict)
+                fail=true
+                assertTrue(runCatching {api.inventory(c){}}.isFailure)
+                fail=false
+                repeatPage=true
+                assertTrue(runCatching {api.inventory(c){}}.isFailure)
+                assertEquals("远海",ListeningLibrary.label(c,first).track.name)
+                assertNotNull(ListeningLibrary.lookup(c,incoming.last().key))
+            }finally{ListeningLibrary.undoLabels(c,batch)}
+        }finally{NasAccess.forget(c,NasRoute.HOME)}
+    }
+
+    @Test fun nasReconnectionRecognizesNamedMusicAccountAndSongButNeverAnotherAccount() {
+        fun login(name:String,password:String,base:String="https://library.invalid") =
+            NasProfile(NasRoute.HOME,base,name,password,"",false)
+        val old=login("listener","old-fixture")
+        val current=login("listener","new-fixture")
+        val other=login("another","new-fixture")
+        val another=login("listener","new-fixture","https://other.invalid")
+        val relay=NasProfile(NasRoute.RELAY,"https://relay.invalid","","fixture","f".repeat(40),false)
+        fun linked(p:NasProfile,id:String="demo1"):Track {
+            val doc="litz-nas:"+p.identity+":"+id
+            return song(1713).copy(key="nas-"+site.litzs.pulse.reader.digest(doc),source="飞牛",document=doc)
+        }
+        fun lookup(p:NasProfile)=VaultNas("test salt",listOf(p),false).token(linked(p))
+        assertNotEquals(old.identity,current.identity)
+        val ref=requireNotNull(lookup(old))
+        assertEquals(ref,lookup(current))
+        assertNotEquals(ref,lookup(other))
+        assertNotEquals(ref,lookup(another))
+        assertNull(lookup(relay))
+        val same=VaultNas("test salt",listOf(current,relay),true)
+        assertEquals(ref,same.token(linked(relay)))
+        assertNotEquals(ref,same.token(linked(current,"demo2")))
+        assertNull(same.token(linked(old)))
+        assertNotEquals(ref,VaultNas("another backup",listOf(current),false).token(linked(current)))
     }
 
     @Test fun encryptedMusicBackupKeepsDuplicatesAndOnlyFillsConfirmedGaps():Unit=runBlocking {

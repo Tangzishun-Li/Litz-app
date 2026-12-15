@@ -16,6 +16,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.*
+import okhttp3.ResponseBody.Companion.toResponseBody
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
@@ -100,6 +101,7 @@ class GalleryTest {
         var start by mutableStateOf(false)
         var player by mutableStateOf(false)
         var extra by mutableStateOf(0)
+        var demos by mutableStateOf(emptyList<Track>())
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0,0)) }
         ui.setContent {
             ChajianTheme {
@@ -122,6 +124,8 @@ class GalleryTest {
                             modifier=Modifier.fillMaxWidth().height(76.dp))
                     }
                 }
+                else if(extra==3) NasListening({}) {_,_->}
+                else if(extra==4) OfflinePanel(demos){}
                 else if (start) StartingPanel()
                 else if (player) PlayerRoom(null) { player=false }
                 else key(target) {
@@ -282,7 +286,36 @@ class GalleryTest {
         ui.runOnIdle {extra=1}
         ui.waitUntil(8000){ui.onAllNodesWithText("雨前慢车").fetchSemanticsNodes().isNotEmpty()}
         capture("labels")
-        ui.runOnIdle { extra=0; player=false; LitzPlayer.publish(c,Deck()) }
+        ui.runOnIdle { demos=songs+track;extra=4 }
+        ui.waitUntil(14000){ui.onAllNodesWithText("0 首已保存",substring=true).fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("全选").performClick()
+        ui.onNodeWithText("保存到手机 6").assertIsDisplayed()
+        capture("offline-audio")
+        val playback=NasProfile(NasRoute.HOME,"https://shelf.invalid","mock","mock-gallery", "",false)
+        PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor {chain->
+            val req=chain.request()
+            check(req.url.host=="shelf.invalid")
+            val albums=org.json.JSONArray()
+            songs.forEachIndexed {i,item->
+                albums.put(org.json.JSONObject().put("id","art$i").put("name",item.name).put("artist",item.artist)
+                    .put("songCount",6+i))
+            }
+            val data=org.json.JSONObject().put("subsonic-response",org.json.JSONObject().put("status","ok")
+                .put("albumList2",org.json.JSONObject().put("album",albums)))
+            okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("fixture").body(data.toString().toResponseBody()).build()
+        }.build()
+        try {
+            NasAccess.select(c,playback)
+            ui.runOnIdle {extra=3}
+            ui.waitUntil(14000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("收录飞牛曲库").assertIsDisplayed()
+            capture("nas-browse")
+        } finally {
+            ui.runOnIdle { extra=0; player=false; LitzPlayer.publish(c,Deck()) }
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+        }
         ui.runOnIdle { target = Destination.HOME }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("时光统计").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("时光统计").performScrollTo().performClick()

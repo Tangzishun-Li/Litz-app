@@ -20,6 +20,7 @@ internal enum class MusicView(val title:String) {
     NEW("最近添加"),FREQUENT("最近常听"),ALL("已收录")
 }
 internal class MixConflict:IllegalStateException("歌单已被修改，可另存副本或重新打开")
+internal data class IndexSummary(val added:Int,val existing:Int,val conflict:Int)
 internal data class TrackHistory(val millis:Long,val week:Long,val month:Long,val last:Long,val hours:List<Long>)
 
 /** The phone's index is separate from the active queue, remote catalog and NAS acknowledgements. */
@@ -137,6 +138,36 @@ internal object ListeningLibrary {
         db.rawQuery("$sql WHERE $filter AND (instr(name,?) OR instr(artist,?) OR instr(album,?)) ORDER BY $by LIMIT "+
             limit.coerceIn(1,QueueIds.LIMIT),args.toTypedArray()).rows(::item)
     }
+    /** A user-approved metadata import, not an offline copy. No deletion on a partial or
+     * stale remote catalog. Keep edits and skip any ID that now identifies a different take. */
+    suspend fun collectNas(c:Context,profile:NasProfile,tracks:List<Track>)=change(c){db->
+        check(Part.MUSIC.enabled(c) && NasAccess.browse(c)?.identity==profile.identity)
+        val generation=NasAccess.changes.value
+        val paired=NasAccess.library(c).firstOrNull {it.identity!=profile.identity}
+        val existing=db.rawQuery("SELECT meta FROM songs WHERE phone=0",null).rows {parse(it.getString(0))}
+            .filter {it.onNas}.associateBy {it.document}
+        val prefix="litz-nas:"+profile.identity+":"
+        val selected=tracks.distinctBy {it.key}
+        require(selected.size in 1..QueueIds.LIMIT)
+        var fresh=0
+        var conflict=0
+        var known=0
+        for(song in selected) {
+            require(song.document.startsWith(prefix) && song.key=="nas-"+site.litzs.pulse.reader.digest(song.document))
+            val current=existing[song.document]
+            val linked=paired?.let {existing["litz-nas:"+it.identity+":"+song.document.removePrefix(prefix)]}
+            when {
+                current!=null && !current.sameRecording(song,false)->conflict++
+                current!=null -> {store(db,song,true);known++}
+                linked!=null && linked.sameRecording(song)->known++
+                linked!=null -> conflict++
+                else->{store(db,song,true);fresh++}
+            }
+        }
+        check(Part.MUSIC.enabled(c) && generation==NasAccess.changes.value && NasAccess.browse(c)?.identity==profile.identity)
+        IndexSummary(fresh,known,conflict)
+    }
+
     suspend fun register(c:Context,tracks:List<Track>,lyrics:Map<String,String> = emptyMap())=
         registerIndexed(c,tracks,lyrics,emptyMap())
     suspend fun registerIndexed(c:Context,tracks:List<Track>,lyrics:Map<String,String>,tags:Map<String,SongTags>)=change(c){db->
