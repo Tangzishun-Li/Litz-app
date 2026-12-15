@@ -80,12 +80,14 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,done:(Volume)->Unit) {
     fun work(message:String,block:suspend ()->Unit) {
         if(loading.isNotBlank())return
         note="";loading=message
-        job=scope.launch {
+        val pendingJob=scope.launch(start=CoroutineStart.LAZY) {
             try {block()}
             catch(e:CancellationException){note="已停止，已找到的结果仍可选";throw e}
             catch(e:Exception){note=sourceError(e)}
             finally {loading="";job=null}
         }
+        job=pendingJob
+        pendingJob.start()
     }
     fun back() {
         if(job!=null) {job?.cancel();return}
@@ -298,7 +300,7 @@ internal fun BatchEditions(books:List<Volume>,close:()->Unit) {
     }
     fun run(items:List<BatchEdition>,work:suspend (BatchEdition)->BatchEdition) {
         if(task!=null || items.isEmpty())return
-        task=scope.launch {
+        val pendingJob=scope.launch(start=CoroutineStart.LAZY) {
             try {
                 val spacing=Editions.spacing(c).toLong()
                 for((i,row) in items.withIndex()) {
@@ -312,6 +314,8 @@ internal fun BatchEditions(books:List<Volume>,close:()->Unit) {
                 }
             } finally {updates="";task=null}
         }
+        task=pendingJob
+        pendingJob.start()
     }
     LibrarySheet("批量换源",{if(task!=null)task?.cancel() else close()},"只处理连载 · "+initial.size+" 本") {
         Small("每本先查候选，再核对同名同作者的唯一版本。没有唯一匹配时点书名手动选择。",lines=3)

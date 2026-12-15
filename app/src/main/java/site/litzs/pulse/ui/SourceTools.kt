@@ -121,7 +121,7 @@ internal fun ColumnScope.SourceDiagnostic(site:ReadingSource,edit:()->Unit,permi
     preview?.let {name->LocalResponse(name,response[name].orEmpty()){preview=null}}
     fun check(label:String,block:suspend ()->String) {
         if(busy)return
-        job=scope.launch {
+        val pendingJob=scope.launch(start=CoroutineStart.LAZY) {
             val start=SystemClock.elapsedRealtime()
             extra=""
             val reader=if(capture)ResponseWindow(site.id) else null
@@ -152,6 +152,8 @@ internal fun ColumnScope.SourceDiagnostic(site:ReadingSource,edit:()->Unit,permi
                 job=null
             }
         }
+        job=pendingJob
+        pendingJob.start()
     }
     val rows=ReadingStep.entries.map { step ->
         val status=step.problem(site).ifBlank {

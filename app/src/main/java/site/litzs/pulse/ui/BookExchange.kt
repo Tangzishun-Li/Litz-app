@@ -233,9 +233,9 @@ internal fun DetailLinksDesk(close:()->Unit,open:(Volume)->Unit) {
         value=withContext(Dispatchers.IO){Sources.list(c).filter {it.mode=="legado" && it.enabled}}
     }
     fun work(i:Int=-1,block:suspend ()->Unit) {
-        if(loading?.isActive==true)return
+        if(loading!=null)return
         issue=""
-        loading=scope.launch {
+        val pendingJob=scope.launch(start=CoroutineStart.LAZY) {
             try{block()}
             catch(e:CancellationException){throw e}
             catch(e:ExtraOrigin){permission=e.site to e.origin;retry=i}
@@ -243,6 +243,8 @@ internal fun DetailLinksDesk(close:()->Unit,open:(Volume)->Unit) {
             catch(e:Exception){issue=(if(i>=0)"第 "+(i+1)+" 条  ·  " else "")+sourceError(e)}
             finally{loading=null}
         }
+        loading=pendingJob
+        pendingJob.start()
     }
     fun inspect(i:Int) {
         val row=reviews[i]
@@ -254,8 +256,8 @@ internal fun DetailLinksDesk(close:()->Unit,open:(Volume)->Unit) {
         }
     }
     fun up(){
-        when {loading!=null->{loading?.cancel();loading=null}
-            reviews.isNotEmpty()->{reviews=emptyList();choices.clear();issue=""}
+        when {loading?.isActive==true->loading?.cancel()
+            reviews.isNotEmpty()->{reviews=emptyList();choices.clear();issue="";selecting=-1;filter=""}
             else->close()}
     }
     LibrarySheet("从详情地址添加",::up,"每行一个网址，逐条确认书源") {
@@ -268,8 +270,13 @@ internal fun DetailLinksDesk(close:()->Unit,open:(Volume)->Unit) {
             Button({work {reviews=withContext(Dispatchers.IO){SharedBooks.previewLinks(addresses,sources)}}},
                 enabled=addresses.isNotBlank() && loading==null){Text("匹配书源")}
         }else{
-            Small("共 "+reviews.size+" 条  ·  已匹配 "+reviews.indices.count {it in choices || reviews[it].matched.size==1}+
-                "  ·  重复或无效 "+reviews.count {it.problem.isNotBlank()},Tide)
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    Small("共 "+reviews.size+" 条  ·  已匹配 "+reviews.indices.count {it in choices || reviews[it].matched.size==1}+
+                        "  ·  重复或无效 "+reviews.count {it.problem.isNotBlank()},Tide,lines=3)
+                }
+                TextButton({up()},enabled=loading==null){Text("修改地址")}
+            }
             LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(9.dp)) {
                 itemsIndexed(reviews) {i,row->
                     val site=choices[i]?:row.matched.singleOrNull()

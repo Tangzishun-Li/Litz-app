@@ -94,7 +94,7 @@ internal fun BookDetailsTools(v:Volume, diagnose:(ReadingSource)->Unit, useProfi
     fun runTask(block:suspend ()->Unit) {
         if(job!=null)return
         notice=""
-        job=scope.launch {
+        val pendingJob=scope.launch(start=CoroutineStart.LAZY) {
             try { block() }
             catch(e:CancellationException) {throw e}
             catch(_:Exception) {
@@ -102,6 +102,8 @@ internal fun BookDetailsTools(v:Volume, diagnose:(ReadingSource)->Unit, useProfi
                     else "未能读取书籍资料，请使用书源检查确认登录、授权和规则。原资料未改动。"
             } finally { job=null }
         }
+        job=pendingJob
+        pendingJob.start()
     }
     fun fetch() {
         if(source!=null && meta!=null && available) runTask {
