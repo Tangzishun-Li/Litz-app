@@ -7,7 +7,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 NAS = ROOT / "selfhost" / "fnos"
-FILES = ("README.md", "env.example", "compose.yaml", "receiver.py", "inventory.py",
+FILES = ("README.md", "env.example", "compose.yaml", "receiver.py", "inventory.py", "playback_code.py",
          "listen.yaml", "client.toml", "relay/Caddyfile", "relay/compose.yaml",
          "relay/server.toml", "relay/setup.sh", "LICENSE")
 

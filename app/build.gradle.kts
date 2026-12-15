@@ -27,8 +27,8 @@ android {
         applicationId = "site.litzs.pulse"
         minSdk = 26
         targetSdk = 36
-        versionCode = if (migrationFile == null) 36 else 18
-        versionName = if (migrationFile == null) "5.2.2" else "4.1"
+        versionCode = if (migrationFile == null) 37 else 18
+        versionName = if (migrationFile == null) "5.2.3" else "4.1"
         for (key in listOf("HUB","EDGE","RELAY","PC_NAME","LINUX","WINDOWS","BLOG")) {
             val value = migration.getProperty(key, "")
             require(value.none { it == '"' || it == '\\' || it.code < 32 })
@@ -92,6 +92,10 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:" + media)
     implementation("androidx.webkit:webkit:1.15.0")
     implementation("com.google.zxing:core:3.5.3")
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     implementation("androidx.javascriptengine:javascriptengine:1.1.1")
     implementation("org.jsoup:jsoup:1.24.1")
     implementation("com.google.re2j:re2j:1.8")

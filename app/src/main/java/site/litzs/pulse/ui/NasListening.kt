@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 
-private fun playbackIssue(e: Exception) = when (e) {
+internal fun playbackIssue(e: Exception) = when (e) {
     is NasError -> e.hint
     is StreamRestricted -> "请先连接 Wi-Fi 或有线网络，再重新读取"
     is java.net.UnknownHostException -> "找不到这个地址，请检查家庭网络或中转域名"
@@ -79,6 +79,7 @@ private fun NasSettings(current: NasProfile?, connected: (NasProfile) -> Unit, r
     }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=32.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        MusicSetupButton(!busy,connected)
         Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             for (route in NasRoute.entries) {
                 FilterChip(mode==route,{mode=route},{Text(route.label)},enabled=!busy)
@@ -169,7 +170,9 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
     val p=active
     val group=detail
     val address=NasRoutePage(section,group,artist,page,groupPage,search)
-    var content by remember(p?.identity,address,version) { mutableStateOf<NasPage?>(null) }
+    var content by remember(p?.identity,address,version) {
+        mutableStateOf(p?.let { trail.preview(it.identity,address,NasAccess.changes.value,android.os.SystemClock.elapsedRealtime()) })
+    }
     var redirected by remember(address,version) { mutableStateOf<Pair<String,NasPage>?>(null) }
     fun select(value:NasProfile?) {
         val old=trail.read(value?.identity.orEmpty())
@@ -216,6 +219,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         if (p==null || editing || !Part.MUSIC.enabled(c)) return@LaunchedEffect
         error="";message=""
         trail.visit(p.identity,address)
+        val revision=NasAccess.changes.value
         if (section==NasList.SEARCH && search.isEmpty()) return@LaunchedEffect
         busy=true
         try {
@@ -229,10 +233,17 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
                     trail.read(served.profile.identity)
                     redirected=served.profile.identity to result
                     active=served.profile
-                } else content=result
+                } else {
+                    trail.rememberPage(p.identity,address,revision,android.os.SystemClock.elapsedRealtime(),result)
+                    content=result
+                }
             }
         } catch(e:CancellationException) { throw e }
-          catch(e:Exception) { error=playbackIssue(e) }
+          catch(e:Exception) {
+              trail.rememberPage(p.identity,address,revision,0,null)
+              content=null
+              error=playbackIssue(e)
+          }
           finally { busy=false }
     }
     fun submit() {

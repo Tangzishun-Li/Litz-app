@@ -61,6 +61,8 @@ AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖�
 
 2026-12-15 从 [Legado MD3 同一修订的规则目录](https://github.com/HapeLee/legado-with-MD3/tree/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/model/analyzeRule) 适配 AnalyzeByRegex 的列表分组、AnalyzeUrl 的请求选项与页码行为。见 [RuleRequests.kt](../app/src/main/java/site/litzs/pulse/reader/RuleRequests.kt)。匹配改用 RE2/J，网络和脚本由 Litz 单独控制。
 
+[AndroidX CameraX 1.6.1](https://developer.android.com/jetpack/androidx/releases/camera#1.6.1) 提供前台扫码预览与图像分析，采用 [Apache 2.0](../app/src/main/assets/licenses/OpenCC-Apache.txt)。飞牛模板可选用电脑上另装的 [python-qrcode](https://github.com/lincolnloop/python-qrcode) 生成配置码。
+
 [ZXing Core 3.5.3](https://github.com/zxing/zxing/tree/zxing-3.5.3/core) 只在手机识别用户选择的二维码。[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit) 用于独立的网站会话。两者使用 [Apache 2.0](../app/src/main/assets/licenses/OpenCC-Apache.txt)。
 
 5.2 的 [RuleFields.kt](../app/src/main/java/site/litzs/pulse/reader/RuleFields.kt) 与 [JsonSelectors.kt](../app/src/main/java/site/litzs/pulse/reader/JsonSelectors.kt) 适配 [AnalyzeRule.kt](https://github.com/HapeLee/legado-with-MD3/blob/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeRule.kt) 与同目录的 AnalyzeByJSonPath。模板中的选择器和变量按行求值，从网页取出的值不会当成下一段脚本解释。复合查询使用 [Jayway JsonPath 3.0.0](https://github.com/json-path/JsonPath)，相关 JSON Smart、Accessors Smart 与 SLF4J 许可见 [JsonPath-notices.txt](../app/src/main/assets/licenses/JsonPath-notices.txt)。

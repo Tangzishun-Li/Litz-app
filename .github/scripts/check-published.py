@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as work:
         result.update(block)
     if result.hexdigest()!=sha:
         raise RuntimeError("Resumed download differs from official release")
-    if tag in ("v5.2", "v5.2.1", "v5.2.2"):
+    if tag in ("v5.2", "v5.2.1", "v5.2.2", "v5.2.3"):
         output = Path("out/test")
         output.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(apk, output/"release.apk")
@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as work:
 # kit separately so an extra ZIP can never be mistaken for an application.
 kit_name = f"Litz-{tag[1:]}-fnOS.zip"
 kits = [row for row in json.loads(metadata.read_bytes())["assets"] if row["name"] == kit_name]
-if tag in ("v5.2", "v5.2.1", "v5.2.2") and not kits:
+if tag in ("v5.2", "v5.2.1", "v5.2.2", "v5.2.3") and not kits:
     raise ValueError("Missing fnOS kit")
 if kits:
     import io

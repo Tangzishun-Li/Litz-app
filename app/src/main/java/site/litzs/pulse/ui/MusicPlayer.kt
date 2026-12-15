@@ -481,6 +481,7 @@ internal fun MusicPreferences(close:()->Unit) {
                 }
             }
             Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}
+            MusicSetupButton { nas=true }
             Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
             BookSwitch("读取飞牛列表封面",sleeves,"浏览时从已连接的曲库读取当前可见的封面。关闭后列表只用本机图片。"){
                 sleeves=it;prefs.edit().putBoolean("showNasArt",it).apply()

@@ -27,8 +27,25 @@ internal class NasTrail {
     private data class Place(val id:String,val index:Int,val offset:Int)
     private val places=linkedMapOf<String,Place>()
 
+    // A short-lived preview for Back and revisits. Never part of the saved trail.
+    private class Preview(val version:Long,val expires:Long,val rows:NasPage)
+    private val pages=linkedMapOf<String,Preview>()
+    fun preview(identity:String,address:NasRoutePage,version:Long,now:Long):NasPage? {
+        if(account!=identity)return null
+        val entry=pages[address.key()] ?: return null
+        return entry.rows.takeIf { entry.version==version && now<entry.expires }
+    }
+    fun rememberPage(identity:String,address:NasRoutePage,version:Long,now:Long,rows:NasPage?) {
+        if(identity!=account)return
+        val key=address.key()
+        pages.remove(key)
+        if(rows==null || rows.groups.size+rows.tracks.size>160)return
+        pages[key]=Preview(version,now+90000L,rows)
+        if(pages.size>10)pages.remove(pages.keys.first())
+    }
+
     fun read(identity:String):NasRoutePage {
-        if(account!=identity){account=identity;places.clear();last=NasRoutePage()}
+        if(account!=identity){account=identity;places.clear();pages.clear();last=NasRoutePage()}
         return last
     }
     fun visit(identity:String,address:NasRoutePage) {

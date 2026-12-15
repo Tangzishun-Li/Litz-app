@@ -14,7 +14,7 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-t
 tools=$ANDROID_HOME/build-tools/36.0.0
 api=35
 image='system-images;android-35;default;x86_64'
-if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.[12] ) ]]; then
+if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.[123] ) ]]; then
     api=37
     image='system-images;android-37.0;google_apis;x86_64'
 fi
@@ -52,6 +52,10 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed ]]; then
     if [[ "$SUITE" == signed && "$version" == 5.2.2 ]]; then
         predecessor=5.2.1
         digest=b173ea9272cf61d9ffa78319b6fdfa7bfc43849d76843e9f47de96f65f33ec7c
+    fi
+    if [[ "$SUITE" == signed && "$version" == 5.2.3 ]]; then
+        predecessor=5.2.2
+        digest=196fdc2e227fb71a8d351c828010abf0db99b6e2e17ff3a86716012913040710
     fi
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
         "https://github.com/Tangzishun-Li/Litz-app/releases/download/v$predecessor/Litz-$predecessor.apk" \
@@ -91,6 +95,9 @@ adb start-server
 graphics=(-gpu swangle -feature -Vulkan -memory 3000)
 # API 37 needs the Vulkan path for task snapshots. Do not reuse the API 35 workaround.
 if [[ $api == 37 ]]; then graphics=(-gpu swiftshader -memory 4096 -partition-size 8192); fi
+if [[ "$SUITE" == music17 ]]; then
+    graphics+=(-camera-back "imagefile:$PWD/.github/fixtures/music-camera.png")
+fi
 emulator -avd LitzTest -port 5582 -no-window -no-snapshot -no-boot-anim -no-audio \
     "${graphics[@]}" -cores 2 -accel on -no-metrics > "$work/boot.log" 2>&1 &
 emulator_pid=$!
@@ -270,6 +277,7 @@ case "$SUITE" in
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/test-failures" "$report/$1-failures" >/dev/null 2>&1 || true
             timeout 5 adb exec-out screencap -p > "$report/$1-screen.png" 2>/dev/null || true
         }
+        adb shell pm grant "$pkg" android.permission.CAMERA
         (run_tests music17) || save_music_failure library
         seed
         (run_tests transport17 -e hosted 1) || save_music_failure transport

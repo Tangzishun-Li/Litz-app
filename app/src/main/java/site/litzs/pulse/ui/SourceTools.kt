@@ -37,7 +37,10 @@ internal object BookCode {
         val bits=RGBLuminanceSource(b.width,b.height,pixels)
         val qr=QRCodeReader().decode(BinaryBitmap(HybridBinarizer(bits)),
             mapOf(DecodeHintType.TRY_HARDER to true,DecodeHintType.CHARACTER_SET to "UTF-8"))
-        val raw=qr.text.trim()
+        return accepted(qr.text)
+    }
+    fun accepted(text:String):String {
+        val raw=text.trim()
         require(raw.startsWith("[") || raw.startsWith("{") || runCatching {RuleLinks.parse(raw)}.isSuccess)
         return raw
     }
@@ -68,13 +71,16 @@ internal fun BookCodeButton(active:Boolean, preview:(String)->Unit,diagnostic:Bo
     val image=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
         if(u!=null) decode {BookCode.image(c,u)}
     }
-    val photo=rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { b ->
-        if(b!=null) decode { BookCode.decode(b) }
+    var scanning by remember { mutableStateOf(false) }
+    if(scanning) CodeCamera("扫描"+label,"将二维码放进框内，识别后预览。","这不是可识别的"+label+"二维码。",{scanning=false}) { raw ->
+        val accepted=runCatching { BookCode.accepted(raw) }.getOrNull()
+        if(accepted!=null) { scanning=false; pending=accepted }
+        accepted!=null
     }
     Box {
         TextButton({menu=true},enabled=active){Text("扫码")}
         DropdownMenu(menu,{menu=false}) {
-            DropdownMenuItem(text={Text("拍摄二维码")},onClick={menu=false;runCatching {photo.launch(null)}.onFailure{bad=true}})
+            DropdownMenuItem(text={Text("拍摄二维码")},onClick={menu=false;scanning=true})
             DropdownMenuItem(text={Text("从相册识别")},onClick={menu=false;image.launch("image/*")})
         }
     }

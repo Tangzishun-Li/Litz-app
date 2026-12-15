@@ -83,7 +83,7 @@ internal object PhoneAudio {
         f.takeIf {it.isFile}
     }
     // The current song's sleeve and its album widget share one request. Lists remain local.
-    private val groupLimit=Semaphore(2)
+    private val groupLimit=Semaphore(3)
     private fun groupFile(c:Context,owner:String,id:String)=File(art(c),"group-"+digest(owner+"|"+id))
     suspend fun groupArt(c:Context,profile:NasProfile,group:NasGroup):File?=withContext(Dispatchers.IO) {
         if(group.cover.isEmpty() || !Part.MUSIC.enabled(c))return@withContext null
@@ -91,7 +91,7 @@ internal object PhoneAudio {
         if(file.isFile)return@withContext file
         if(!MusicRoutes.prefs(c).getBoolean("showNasArt",true))return@withContext null
         // Skip transient items when the user flings a large list. Only visible groups fetch.
-        delay(300)
+        delay(80)
         groupLimit.withPermit {
             coverRequests[group.cover.hashCode() and 7].withLock {
                 if(file.isFile)return@withLock file

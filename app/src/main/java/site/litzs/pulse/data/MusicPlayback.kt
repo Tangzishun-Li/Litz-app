@@ -18,6 +18,8 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -437,9 +439,10 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onCreate() {
         super.onCreate()
-        val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        val http = OkHttpClient.Builder().connectionPool(NasMusic.pool).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).readTimeout(35,TimeUnit.SECONDS).connectTimeout(10,TimeUnit.SECONDS).build()
-        val upstream=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(PlaybackTransport.use(http)))
+        val transport=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(PlaybackTransport.use(http)))
+        val upstream=DataSource.Factory { RelayAudioSource(transport.createDataSource()) }
         val resolver=ResolvingDataSource.Factory(upstream) { spec ->
             try { resolve(spec) }
             catch(e:IOException){throw e}
@@ -448,6 +451,9 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val audio=AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         player=ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(resolver).setLoadErrorHandlingPolicy(PlaybackRetry()))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMsForStreaming(
+                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                500, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS).build())
             .setAudioAttributes(audio,true).setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK).build()
         player.addListener(this)
@@ -499,6 +505,10 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             requireNotNull(request.body).writeTo(body)
             return spec.buildUpon()
                 .setUri(Uri.parse(request.url.toString()))
+                .apply {
+                    if(client.profile.mode==NasRoute.RELAY && song.pressing.sourceCodec=="FLAC")
+                        setCustomData(FlacLead)
+                }
                 .setHttpMethod(DataSpec.HTTP_METHOD_POST)
                 .setHttpBody(body.readByteArray())
                 .setHttpRequestHeaders(request.headers.toMap() +

@@ -97,8 +97,8 @@ internal object NasAccess {
     private fun state(c: Context) = c.getSharedPreferences("nas-playback",0)
     fun route(c: Context) = if (state(c).getBoolean("relay",false)) NasRoute.RELAY else NasRoute.HOME
     private fun vault(c: Context, route: NasRoute) = LocalSecret(c,"playback-"+route.name.lowercase())
-    fun read(c: Context, route: NasRoute = NasAccess.route(c)): NasProfile? = vault(c,route).load()?.let(NasProfile::decode)
-    fun select(c: Context, p: NasProfile) {
+    @Synchronized fun read(c: Context, route: NasRoute = NasAccess.route(c)): NasProfile? = vault(c,route).load()?.let(NasProfile::decode)
+    @Synchronized fun select(c: Context, p: NasProfile) {
         val previous=runCatching {read(c,p.mode)}.getOrNull()
         if(previous!=null && previous.identity!=p.identity) {
             InboxMonitor.stop(c)
@@ -110,7 +110,44 @@ internal object NasAccess {
         state(c).edit().putBoolean("relay",p.mode==NasRoute.RELAY).apply()
         profileRevision.update { it + 1L }
     }
-    fun forget(c: Context, route: NasRoute) {
+    /** Called only after every requested endpoint has authenticated. Keep old
+     * grants and route preferences intact until all sealed writes succeed. */
+    @Synchronized
+    fun installVerified(c:Context, inputs:List<NasProfile>, revision:Long):NasProfile {
+        require(inputs.size in 1..2 && inputs.distinctBy { it.mode }.size==inputs.size)
+        if (revision!=changes.value) throw NasError("连接已变动，请重新扫码")
+        val previous=inputs.associate { it.mode to read(c,it.mode) }
+        val next=inputs.map { it.renew(previous[it.mode]) }
+        val written=mutableListOf<NasRoute>()
+        try {
+            for (p in next) {
+                vault(c,p.mode).save(p.external())
+                written.add(p.mode)
+            }
+        } catch (e:Exception) {
+            for (route in written.asReversed()) {
+                vault(c,route).save(previous[route]?.external())
+            }
+            throw e
+        }
+        val replaced=next.filter { p -> previous[p.mode]?.let { it.identity!=p.identity }==true }
+        if(replaced.isNotEmpty()) {
+            InboxMonitor.stop(c)
+            MusicRoutes.pair(c,false)
+            if(replaced.any { it.mode==NasRoute.HOME })
+                MusicRoutes.prefs(c).edit().remove("write").apply()
+        }
+        val primary=next.first()
+        state(c).edit().putBoolean("relay",primary.mode==NasRoute.RELAY).apply()
+        MusicRoutes.verified.clear()
+        if(next.size==2) {
+            MusicRoutes.pair(c,true)
+            MusicRoutes.change(c,RoutePreference.AUTO)
+        }
+        notifyRoutes()
+        return browse(c) ?: primary
+    }
+    @Synchronized fun forget(c: Context, route: NasRoute) {
         InboxMonitor.stop(c)
         MusicRoutes.pair(c,false)
         if(route==NasRoute.HOME)MusicRoutes.prefs(c).edit().remove("write").apply()
@@ -379,7 +416,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         identifier(t)
         image(t.nasCover,560)
     }
-    suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,164) }
+    suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,if(profile.mode==NasRoute.RELAY)128 else 164) }
     private suspend fun image(art:String,edge:Int):ByteArray {
         val data=bytes(profile.request("getCoverArt",mapOf("id" to id(art),"size" to edge.toString())),2 shl 20)
         val opt = BitmapFactory.Options().apply { inJustDecodeBounds=true }
@@ -414,7 +451,9 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }
     }
     companion object {
-        private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        // Reuse the catalog's HTTP/2 connection without its short call timeout on audio.
+        internal val pool = ConnectionPool()
+        private val http = OkHttpClient.Builder().connectionPool(pool).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).connectTimeout(8,TimeUnit.SECONDS)
             .callTimeout(21,TimeUnit.SECONDS).build()
     }
