@@ -39,13 +39,24 @@ internal class SearchShelf {
     var previous by mutableStateOf("")
     val state = LazyListState()
     var job: Job? = null
-    fun change(next: MusicOrigin) {
-        if (zone == next) return
+    private var profiles: Long? = null
+    private fun clearResults() {
         job?.cancel()
+        job = null
         results = emptyList()
         expanded = emptySet()
         previous = ""
+    }
+    fun change(next: MusicOrigin) {
+        if (zone == next) return
+        clearResults()
         zone = next
+    }
+    fun refreshProfiles(revision: Long) {
+        // Results include closures for fetching the next page. Never reuse one from an old library.
+        if (profiles != null && profiles != revision && (zone == MusicOrigin.NAS || zone == MusicOrigin.ALL))
+            clearResults()
+        profiles = revision
     }
 }
 
@@ -53,6 +64,15 @@ internal class SearchShelf {
 internal fun MusicSearch(
     pairing: Pairing?, shelf: SearchShelf, doors: MusicDoors, play: PlaySelection,
     onlineActions: (Track) -> Unit, advanced: () -> Unit
+) {
+    val profiles by NasAccess.changes.collectAsStateWithLifecycle()
+    key(profiles) { SearchContent(pairing, shelf, doors, play, onlineActions, advanced, profiles) }
+}
+
+@Composable
+private fun SearchContent(
+    pairing: Pairing?, shelf: SearchShelf, doors: MusicDoors, play: PlaySelection,
+    onlineActions: (Track) -> Unit, advanced: () -> Unit, profiles: Long
 ) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -68,7 +88,8 @@ internal fun MusicSearch(
     var busy by remember { mutableStateOf(false) }
     val zones = MusicOrigin.entries.filter { it != MusicOrigin.ONLINE || doors.online }
     val targets = SearchSessions.targets(shelf.zone, hasNas, doors.online, shelf.provider)
-    LaunchedEffect(Unit) {
+    LaunchedEffect(shelf, profiles) {
+        shelf.refreshProfiles(profiles)
         if (shelf.zone !in zones) shelf.change(MusicOrigin.PHONE)
         hasNas = withContext(Dispatchers.IO) { runCatching { NasAccess.read(c) != null }.getOrDefault(false) }
         checked = true
@@ -106,7 +127,7 @@ internal fun MusicSearch(
             finally { busy = false }
         }
     }
-    val hits = shelf.results
+    val hits = if (checked) shelf.results else emptyList()
     val editions by produceState(emptyList<SongEdition>(), hits) {
         if (hits.none { it.page != null }) value = emptyList()
         else value = withContext(Dispatchers.Default) {

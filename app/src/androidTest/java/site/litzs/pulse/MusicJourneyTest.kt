@@ -44,7 +44,41 @@ class MusicJourneyTest {
             session.change(MusicOrigin.ALL)
             Assert.assertTrue(active.isCancelled)
             Assert.assertEquals("", session.previous)
+            session.refreshProfiles(0)
+            session.term = "未发送"
+            session.results = listOf(SearchHit(MusicTarget(MusicScope.NAS), error = "上次的曲库"))
+            session.refreshProfiles(1)
+            Assert.assertTrue(session.results.isEmpty())
+            Assert.assertEquals("未发送", session.term)
         } finally { active.cancel() }
+    }
+
+    @Test fun activeNasSelectionUpdatesOnTheOpenSearchPageWithoutSubmitting() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        check(NasAccess.read(c, NasRoute.HOME) == null && NasAccess.read(c, NasRoute.RELAY) == null)
+        val home = NasProfile(NasRoute.HOME, "https://fixture.invalid", "listener", "x", "", false)
+        try {
+            ui.setContent { ChajianTheme { MusicDesk(SettingsState(), true) } }
+            tab(2)
+            waitFor("从手机开始")
+            ui.onNodeWithText("飞牛").performClick()
+            waitFor("家庭曲库")
+            fun ready(value: Boolean) {
+                val button = hasContentDescription("在飞牛搜索") and isEnabled()
+                ui.waitUntil(8_000) { ui.onAllNodes(button).fetchSemanticsNodes().isNotEmpty() == value }
+                if (!value) ui.onNodeWithContentDescription("在飞牛搜索").assertIsNotEnabled()
+            }
+            ready(false)
+            ui.onNodeWithTag("music-finder-query").performTextInput("夜航")
+            NasAccess.select(c, home)
+            ready(true)
+            ui.onNodeWithText("夜航").assertExists()
+            ui.onNodeWithText("家庭曲库").assertExists()
+            NasAccess.forget(c, NasRoute.HOME)
+            ready(false)
+            ui.onNodeWithText("夜航").assertExists()
+        } finally { NasAccess.forget(c, NasRoute.HOME) }
     }
 
     @Test fun anUnpairedLibraryCanBeSortedFilteredAndSearchedWithoutNetwork() {

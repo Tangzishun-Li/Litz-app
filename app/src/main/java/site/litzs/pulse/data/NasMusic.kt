@@ -9,6 +9,9 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
@@ -82,6 +85,8 @@ internal class NasProfile(
 }
 
 internal object NasAccess {
+    private val profileRevision = MutableStateFlow(0L)
+    val changes = profileRevision.asStateFlow()
     private fun state(c: Context) = c.getSharedPreferences("nas-playback",0)
     fun route(c: Context) = if (state(c).getBoolean("relay",false)) NasRoute.RELAY else NasRoute.HOME
     private fun vault(c: Context, route: NasRoute) = LocalSecret(c,"playback-"+route.name.lowercase())
@@ -94,11 +99,13 @@ internal object NasAccess {
         }
         vault(c,p.mode).save(p.external())
         state(c).edit().putBoolean("relay",p.mode==NasRoute.RELAY).apply()
+        profileRevision.update { it + 1L }
     }
     fun forget(c: Context, route: NasRoute) {
         MusicRoutes.pair(c,false)
         if(route==NasRoute.HOME)MusicRoutes.prefs(c).edit().remove("write").apply()
         vault(c,route).save(null)
+        profileRevision.update { it + 1L }
     }
     fun resolve(c: Context, t: Track,prefer:NasRoute?=null): NasMusic {
         check(Part.MUSIC.enabled(c))
