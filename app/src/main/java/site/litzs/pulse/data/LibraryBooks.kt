@@ -28,6 +28,10 @@ internal object LibraryBooks {
         put("opened",v.opened)
         put("seconds",v.seconds)
         put("shelf",v.shelf)
+        put("groups",JSONArray(v.groups))
+        put("series",v.series).put("volume",v.volume)
+        put("tags",v.tags).put("memo",v.memo).put("summary",v.summary)
+        put("marks",JSONArray(v.marks.toList()))
         put("favorite",v.favorite)
         put("finished",v.finished)
         put("notes",JSONArray(Notebook.all(c,v).map { it.json() }))
@@ -148,7 +152,17 @@ internal object LibraryBooks {
                 .putBoolean(id+"finished",row.optBoolean("finished"))
                 .remove(id+"tiny")
         }
-        if (fresh || book.shelf.isBlank()) edit.putString(id+"shelf",row.optString("shelf").take(40))
+        val remote=row.optJSONArray("groups")?.strings() ?: listOf(row.optString("shelf").take(40))
+        ShelfFolders.put(edit,id,if(fresh)remote else book.groups+remote)
+        if(fresh || book.series.isEmpty()) edit.putString(id+"series",row.field("series").take(60))
+            .putInt(id+"volume",row.optInt("volume").coerceIn(0,100000))
+        if(fresh || book.tags.isEmpty())edit.putString(id+"tags",row.field("tags").take(512))
+        if(fresh || book.memo.isEmpty())edit.putString(id+"memo",row.field("memo").take(8192))
+        if(fresh || book.summary.isEmpty())edit.putString(id+"summary",row.field("summary").take(8192))
+        row.optJSONArray("marks")?.let { a ->
+            val incoming=(0 until minOf(30000,a.length())).map { a.optInt(it,-1) }.filter {it in book.pages.indices}
+            edit.putStringSet(id+"marks",(book.marks+incoming).mapTo(hashSetOf()) { it.toString() })
+        }
         edit.putBoolean(id+"favorite", book.favorite || row.optBoolean("favorite"))
             .putLong(id+"opened",maxOf(book.opened,row.optLong("opened").coerceIn(0,8_000_000_000)))
             .putLong(id+"seconds",maxOf(book.seconds,row.optLong("seconds").coerceIn(0,8_000_000_000)))
@@ -167,6 +181,7 @@ internal object LibraryBooks {
             val missing = others.filter { it.name.isNotBlank() && it.url.isNotBlank() && known.add(it.id) }
             if (missing.isNotEmpty()) Sources.change(c,missing)
         }
+        root.optJSONObject("groupLayout")?.let {ShelfFolders.restore(c,it)}
         val folders = root.optJSONArray("folders") ?: return
         val names = (0 until folders.length()).map { folders.getString(it) }
         ShelfFolders.save(c,ShelfFolders.names(c)+names)

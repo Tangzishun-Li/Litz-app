@@ -82,6 +82,7 @@ internal object BookWidgets {
         }
         if (config.kind == 1 && (config.id.isEmpty() || config.annotation.isEmpty()))
             return Glimpse()
+        if (site.litzs.pulse.reader.ShelfFolders.hidden(c,config.id.ifBlank {ReaderStore.last(c)})) return Glimpse()
         if (config.id.isEmpty()) return default
         if (!config.id.matches(Regex("[0-9a-f]{32}")) || !ReaderStore.meta(c, config.id).isFile)
             return Glimpse()
@@ -101,6 +102,7 @@ internal object BookWidgets {
         withContext(Dispatchers.IO) {
             if (!owns(c, id)) return@withContext null
             val face = face(c, id)
+            if (site.litzs.pulse.reader.ShelfFolders.hidden(c,face.id.ifBlank { ReaderStore.last(c) })) return@withContext null
             val v =
                 runCatching { ReaderStore.load(c, face.id) }.getOrNull() ?: return@withContext null
             if (face.kind != 1) return@withContext v
@@ -192,7 +194,9 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
         return
     }
     base(ink)
-    val key = face.id.ifBlank { ReaderStore.last(ctx) }
+    val key = face.id.ifBlank { ReaderStore.last(ctx) }.takeUnless {
+        site.litzs.pulse.reader.ShelfFolders.hidden(ctx,it)
+    }.orEmpty()
     val cw = min(w * .295f, (h - 22f) * .7f)
     val ch = cw * 1.435f
     val top = (h - ch) * .5f

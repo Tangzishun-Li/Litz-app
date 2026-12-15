@@ -23,7 +23,7 @@ internal object BookTransfer {
             "percent",
             "offset",
             "page",
-            "shelf",
+            "shelf","series","volume","tags","memo","summary","noWatch","noSync","quiet","noRecord",
             "finished",
             "favorite",
         )
@@ -59,7 +59,7 @@ internal object BookTransfer {
 
     internal suspend fun packInto(c:Context,volumes:List<Volume>,output:OutputStream):String=
         withContext(Dispatchers.IO) {
-            val list = volumes.filterNot { it.online }
+            val list = volumes.filterNot { it.online || it.secret || it.archived || ShelfFolders.isPrivate(c,it.id) }
             require(list.isNotEmpty()) { "书架中还没有本地书" }
             val prefs = ReaderStore.prefs(c).all
             ZipOutputStream(object:FilterOutputStream(output) {
@@ -74,7 +74,7 @@ internal object BookTransfer {
                     }
                     bytes(
                         "pulse-library.json",
-                        JSONObject().put("version", VERSION).toString().toByteArray(),
+                        JSONObject().put("version", VERSION).put("groupLayout",ShelfFolders.transfer(c)).toString().toByteArray(),
                     )
                     for (v in list) {
                         ensureActive()
@@ -89,6 +89,8 @@ internal object BookTransfer {
                                 .put("title", v.title)
                                 .put("author", v.author)
                                 .put("state", p)
+                                .put("groups",JSONArray(v.groups))
+                                .put("marks",JSONArray(v.marks.toList()))
                                 .put(
                                     "notes",
                                     JSONArray().apply {
@@ -125,7 +127,9 @@ internal object BookTransfer {
             if (!supported(key)) continue
             val field = v.id + key
             when (key) {
-                "shelf",
+                "volume" -> e.putInt(field,fields.optInt(key).coerceIn(0,100000))
+                "noWatch","noSync","quiet","noRecord" -> e.putBoolean(field,fields.optBoolean(key))
+                "series","tags","memo","summary","shelf",
                 "location" -> e.putString(field, fields.optString(key).take(8192))
                 "finished",
                 "favorite" -> e.putBoolean(field, fields.optBoolean(key))
@@ -143,6 +147,11 @@ internal object BookTransfer {
                     }
                 }
             }
+        }
+        if (info.has("groups")) ShelfFolders.put(e,v.id,info.optJSONArray("groups").strings())
+        info.optJSONArray("marks")?.let { a ->
+            val marks=(0 until minOf(30000,a.length())).map {a.optInt(it,-1)}.filter {it in v.pages.indices}
+            e.putStringSet(v.id+"marks",marks.mapTo(mutableSetOf()){it.toString()})
         }
         if (poster != null && poster.isFile && BookFiles.bitmap(poster, 160) != null) {
             BookFiles.atomic(File(ReaderStore.folder(c, v.id), "poster"), poster.readBytes())
@@ -173,12 +182,10 @@ internal object BookTransfer {
             try {
                 ZipInputStream(requireNotNull(c.contentResolver.openInputStream(uri)).buffered())
                     .use { z ->
-                        require(
-                            z.nextEntry?.name == "pulse-library.json" &&
-                                JSONObject(String(z.readLimited(8192))).optInt("version") == VERSION
-                        ) {
-                            "请选择Litz导出的书库备份"
-                        }
+                        require(z.nextEntry?.name=="pulse-library.json") { "请选择 Litz 导出的书库备份" }
+                    val header=JSONObject(String(z.readLimited(4 shl 20)))
+                    require(header.optInt("version")==VERSION) { "备份版本不支持" }
+                    header.optJSONObject("groupLayout")?.let { ShelfFolders.restore(c,it) }
                         while (true) {
                             ensureActive()
                             val name = z.nextEntry?.name ?: break

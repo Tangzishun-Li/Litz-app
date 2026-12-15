@@ -88,6 +88,11 @@ class MainActivity : ComponentActivity() {
         return super.onKeyUp(keyCode, event)
     }
 
+    override fun onStop() {
+        if (!isChangingConfigurations) site.litzs.pulse.reader.PrivateShelf.lock()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(

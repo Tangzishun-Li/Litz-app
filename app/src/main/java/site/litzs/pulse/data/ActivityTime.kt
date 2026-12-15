@@ -50,7 +50,8 @@ internal object ActivityTime {
         record(music(c), millis, end, null, 0)
     }
     fun read(c: Context, id: String, page: Int, seconds: Long, end: Long = System.currentTimeMillis()) {
-        if (seconds !in 1..300) return
+        if (seconds !in 1..300 || ReaderStore.prefs(c).getBoolean(id+"noRecord",false) ||
+            site.litzs.pulse.reader.ShelfFolders.isPrivate(c,id)) return
         record(ReaderStore.prefs(c), seconds * 1000, end / 1000 * 1000, id, page)
     }
 

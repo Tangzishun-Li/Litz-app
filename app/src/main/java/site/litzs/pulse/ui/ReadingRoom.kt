@@ -42,7 +42,12 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
         book?.let { BookFiles.thumbnail(c, it) }
         loading = false
     }
+    val unlocked by site.litzs.pulse.reader.PrivateShelf.unlocked.collectAsState()
     val v = book
+    if(v!=null && v.secret && !unlocked) {
+        LaunchedEffect(v.id) { back() }
+        return
+    }
     if (v == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (loading) CircularProgressIndicator()

@@ -41,6 +41,12 @@ internal data class Volume(
     val seconds: Long = 0,
     val customCover: Boolean = false,
     val newChapters: Int = 0,
+    val groups:List<String> = listOfNotNull(shelf.takeIf(String::isNotBlank)),
+    val series:String = "", val volume:Int=0,
+    val archived:Boolean=false, val secret:Boolean=false, val quiet:Boolean=false,
+    val updatedAt:Long=0, val failed:Boolean=false, val watch:Boolean=true,
+    val sourceName:String="", val tags:String="", val memo:String="", val summary:String="",
+    val recordTime:Boolean=true, val syncBook:Boolean=true,
 ) {
     val progress
         get() =
@@ -51,6 +57,7 @@ internal data class Volume(
                 else -> (page * 100 / pages.size).coerceIn(0, 100)
             }
 
+    val unread get() = if(finished) 0 else if(opened==0L && progress==0) pages.size else (pages.lastIndex-page).coerceAtLeast(0)
     val online
         get() = kind in setOf("连载", "图漫")
 
@@ -107,6 +114,17 @@ internal object ReaderStore {
             seconds = prefs.getLong(v.id + "seconds", 0),
             customCover = prefs.getBoolean(v.id + "customCover", false),
             newChapters = prefs.getInt(v.id + "new", 0),
+            groups=ShelfFolders.groups(prefs,v.id),
+            series=prefs.getString(v.id+"series","").orEmpty(),
+            volume=prefs.getInt(v.id+"volume",0),
+            secret=ShelfFolders.isPrivate(c,v.id), archived=prefs.getBoolean(v.id+"archived",false),
+            quiet=prefs.getBoolean(v.id+"quiet",false),
+            updatedAt=prefs.getLong(v.id+"updateTime",0),
+            failed=prefs.getBoolean(v.id+"updateFailed",false), watch=!prefs.getBoolean(v.id+"noWatch",false),
+            sourceName=prefs.getString(v.id+"origin","").orEmpty(),
+            tags=prefs.getString(v.id+"tags","").orEmpty(),memo=prefs.getString(v.id+"memo","").orEmpty(),
+            summary=prefs.getString(v.id+"summary","").orEmpty(),
+            recordTime=!prefs.getBoolean(v.id+"noRecord",false),syncBook=!prefs.getBoolean(v.id+"noSync",false),
         )
     }
 
@@ -154,7 +172,9 @@ internal object ReaderStore {
         return book
     }
 
-    suspend fun books(c: Context) =
+    suspend fun books(c: Context) = inventory(c).filterNot { it.archived || it.secret }
+
+    suspend fun inventory(c: Context) =
         withContext(Dispatchers.IO) {
             root(c)
                 .listFiles()
@@ -165,7 +185,9 @@ internal object ReaderStore {
         }
 
     suspend fun current(c: Context) =
-        withContext(Dispatchers.IO) { runCatching { load(c, last(c)) }.getOrNull() }
+        withContext(Dispatchers.IO) { runCatching { load(c, last(c)) }.getOrNull()?.takeUnless {
+            it.archived || (it.secret && !PrivateShelf.unlocked.value)
+        } }
 
     fun remember(
         c: Context,
@@ -202,6 +224,12 @@ internal object ReaderStore {
                 }
             }
             .apply()
+        if (notify && ShelfFolders.hidden(c,v.id)) {
+            p.edit().remove(v.id+"tiny").apply()
+            Highlights.put(c,Part.READER,Glimpse())
+            rev.update { it+1 }
+            return
+        }
         if (notify) {
             p.edit()
                 .putString(

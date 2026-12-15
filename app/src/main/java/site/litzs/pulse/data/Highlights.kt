@@ -70,7 +70,8 @@ internal object Highlights {
     val changes = MutableStateFlow(0)
 
     fun get(c: Context, part: Part) =
-        Glimpse.parse(c.getSharedPreferences("highlights", 0).getString(part.name, null))
+        if(part==Part.READER && site.litzs.pulse.reader.ShelfFolders.hidden(c,ReaderStore.last(c))) Glimpse()
+        else Glimpse.parse(c.getSharedPreferences("highlights", 0).getString(part.name, null))
 
     fun put(c: Context, part: Part, g: Glimpse) {
         if (!part.enabled(c)) return

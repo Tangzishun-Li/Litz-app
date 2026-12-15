@@ -132,7 +132,12 @@ internal object Serials {
             val id = id(site,hit)
             if (startReading) ReadingStep.BODY.requireReady(c,site)
             lock(id).withLock {
-                if (ReaderStore.meta(c, id).exists()) return@withLock ReaderStore.load(c, id)
+                if (ReaderStore.meta(c, id).exists()) {
+                    val existing=ReaderStore.load(c,id)
+                    require(!existing.secret || PrivateShelf.unlocked.value) { "请先解锁私密书架" }
+                    require(!existing.archived) { "本书已下架，请在书架管理恢复" }
+                    return@withLock existing
+                }
                 val dir = ReaderStore.folder(c, id)
                 require(dir.mkdirs() || dir.isDirectory)
                 val info =
@@ -156,6 +161,8 @@ internal object Serials {
                 ReaderStore.prefs(c)
                     .edit()
                     .putInt(id + "page", start)
+                    .putString(id+"origin",site.name).putString(id+"summary",hit.info.take(8192))
+                    .putString(id+"searchName",hit.title).putString(id+"searchAuthor",hit.author)
                     .apply { if(startReading) putString("current",id) }
                     .apply()
                 ReaderStore.updated(c)
@@ -173,7 +180,16 @@ internal object Serials {
             }
         }
 
-    suspend fun update(c: Context, id: String): Int =
+    suspend fun update(c:Context,id:String):Int = try {
+        refresh(c,id)
+    } catch(e:CancellationException) { throw e }
+    catch(e:Exception) {
+        ReaderStore.prefs(c).edit().putBoolean(id+"updateFailed",true).apply()
+        ReaderStore.rev.value++
+        throw e
+    }
+
+    private suspend fun refresh(c: Context, id: String): Int =
         withContext(Dispatchers.IO) {
             lock(id).withLock {
                 val v = ReaderStore.load(c, id)
@@ -191,8 +207,12 @@ internal object Serials {
                 }
                 added.forEach { rows.put(record(it)) }
                 info.put("chapters", rows).put("checked", System.currentTimeMillis())
-                ReaderStore.prefs(c).edit().putInt(id + "new", v.newChapters + added.size).apply()
                 commit(c, v, info)
+                ReaderStore.prefs(c).edit().putInt(id+"new",v.newChapters+added.size)
+                    .putString(id+"origin",site.name).putBoolean(id+"updateFailed",false)
+                    .apply {if (added.isNotEmpty())putLong(id+"updateTime",System.currentTimeMillis()/1000)}
+                    .apply()
+                ReaderStore.rev.value++
                 added.size
             }
         }
@@ -369,15 +389,7 @@ class ChapterWatch(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
     override suspend fun doWork(): Result {
         val c = applicationContext
         if (!Part.READER.enabled(c) || !Serials.monitoring(c)) return Result.success()
-        for (v in ReaderStore.books(c).filter { it.online && !it.finished }) {
-            if (isStopped || !Part.READER.enabled(c) || !Serials.monitoring(c)) break
-            try {
-                Serials.update(c, v.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {}
-            delay(900)
-        }
+        if (!isStopped) ShelfLogic.check(c,ReaderStore.books(c),scheduled=true)
         return Result.success()
     }
 }

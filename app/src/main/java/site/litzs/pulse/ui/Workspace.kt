@@ -316,7 +316,7 @@ internal fun Vinyl(modifier: Modifier = Modifier, accent: Color = Apricot) {
 @Composable
 internal fun BookArt(g: Glimpse) {
     val c = androidx.compose.ui.platform.LocalContext.current
-    val id = ReaderStore.last(c)
+    val id = ReaderStore.last(c).takeUnless {site.litzs.pulse.reader.ShelfFolders.hidden(c,it)}.orEmpty()
     val cover by
         produceState<android.graphics.Bitmap?>(null, id, g.at) {
             value =

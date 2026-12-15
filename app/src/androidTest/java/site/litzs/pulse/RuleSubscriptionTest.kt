@@ -347,6 +347,52 @@ class RuleSubscriptionTest {
         assertEquals(0f,doc.fraction(0),0.0f)
     }
 
+    @Test fun shelfProjectionMultipleGroupsPrivacyAndOrdering() {
+        val id=digest("shelf-5.1-projection")
+        val book=Volume(id,"卷八","冬野","连载",2L,List(12){Leaf("第"+it+"章","c"+it)})
+        val prefs=ReaderStore.prefs(c)
+        val oldNames=ShelfFolders.names(c)
+        val styles=listOf("长篇","通勤","改名")
+        try {
+            prefs.edit().putString(id+"shelf","长篇").putInt(id+"page",7).putLong(id+"opened",1L)
+                .putInt(id+"new",2).apply()
+            ShelfFolders.snapshotLegacy(c)
+            ShelfFolders.snapshotLegacy(c)
+            fun current()=ReaderStore.progress(c,book)
+            assertEquals(listOf("长篇"),current().groups)
+            assertEquals(4,current().unread)
+            assertEquals(2,current().newChapters)
+            ShelfFolders.assign(c,listOf(book),"通勤",Membership.ADD)
+            assertEquals(listOf("长篇","通勤"),current().groups)
+            ShelfFolders.move(c,listOf(current()),"改名","长篇")
+            assertEquals(listOf("改名","通勤"),current().groups)
+            ShelfFolders.customize(c,"改名",FolderStyle(watch=false))
+            assertEquals(1,ShelfLogic.auto(c,listOf(current(),current())).size)
+            ShelfFolders.assign(c,listOf(current()),"通勤",Membership.REMOVE)
+            assertEquals(listOf("改名"),current().groups)
+            assertTrue(ShelfLogic.auto(c,listOf(current())).isEmpty())
+            assertEquals(7,current().page)
+            PrivateShelf.open()
+            ShelfFolders.privateGroup(c,"改名",true)
+            assertTrue(current().secret && ShelfFolders.hidden(c,id))
+            assertFalse("改名" in ShelfFolders.list(c,listOf(current())))
+            assertFalse(ShelfFolders.transfer(c).toString().contains("改名"))
+            ShelfFolders.privateGroup(c,"改名",false)
+            val other=book.copy(id=digest("order2"),updatedAt=100)
+            assertEquals(other.id,ShelfLogic.order(listOf(current(),other),"全部",6,false,FolderStyle()).first().id)
+            assertEquals(id,ShelfLogic.order(listOf(current(),other),"全部",5,false,FolderStyle()).first().id)
+            assertEquals(21,ShelfLogic.range(List(1000){it.toString()},9,29).size)
+        } finally {
+            if("改名" in ShelfFolders.confidential(c)) ShelfFolders.privateGroup(c,"改名",false)
+            PrivateShelf.lock()
+            ShelfFolders.save(c,oldNames)
+            val editor=prefs.edit()
+            prefs.all.keys.filter {it.startsWith(id)}.forEach {editor.remove(it)}
+            styles.forEach {editor.remove("group_v2_"+digest(it))}
+            editor.apply()
+        }
+    }
+
     @Test fun emptyFoldersAndMovesPreserveProgressAndStars():Unit = runBlocking {
         val before=ShelfFolders.names(c)
         val v=Volume(digest("shelf-only"),"练习","作者","TXT",1L,listOf(Leaf("卷一","a")))

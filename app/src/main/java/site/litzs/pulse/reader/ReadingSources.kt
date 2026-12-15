@@ -307,9 +307,10 @@ internal object BookNet {
                     val response = call.execute()
                     response.use { res ->
                         ensureActive()
-                        if(sameChain && site!=null && site.mode=="legado")
-                        SourceSession.update(c,site,current,res.headers("Set-Cookie"))
-                    if (res.code in setOf(301, 302, 303, 307, 308)) {
+                        if (sameChain && site!=null && site.mode=="legado") {
+                            SourceSession.update(c,site,current,res.headers("Set-Cookie"))
+                        }
+                        if (res.code in setOf(301, 302, 303, 307, 308)) {
                             val next = absolute(current, res.header("Location").orEmpty())
                             if (res.code in setOf(301, 302, 303)) body = null
                             require(
@@ -324,9 +325,10 @@ internal object BookNet {
                         } else {
                             if (res.code == 401 && site?.mode == "opds")
                                 error("书库需要登录或账号已失效，请在书源管理中设置账号")
-                            if (res.code==401 || res.code==403)
-                            error("站点拒绝访问，可能需要登录或重新验证。HTTP "+res.code)
-                        require(res.isSuccessful) { "书源返回 HTTP " + res.code }
+                            if (res.code==401 || res.code==403) {
+                                error("站点拒绝访问，可能需要登录或重新验证。HTTP "+res.code)
+                            }
+                            require(res.isSuccessful) { "书源返回 HTTP " + res.code }
                             return@withContext block(res)
                         }
                     }

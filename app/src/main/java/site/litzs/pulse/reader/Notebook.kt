@@ -163,9 +163,10 @@ internal object Notebook {
         fav: Boolean = v.favorite,
         done: Boolean = v.finished,
     ) {
-        ReaderStore.prefs(c)
-            .edit()
-            .putString(v.id + "shelf", group.trim().take(40))
+        val p=ReaderStore.prefs(c)
+        val change=p.edit()
+        if (group!=v.shelf) ShelfFolders.put(change,v.id,listOf(group)+v.groups.drop(1))
+        change
             .putBoolean(v.id + "favorite", fav)
             .putBoolean(v.id + "finished", done)
             .apply()

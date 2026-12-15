@@ -463,7 +463,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 var reverse by remember { mutableStateOf(false) }
                 val shelfRevision by ReaderStore.rev.collectAsState()
                 val local by produceState<Volume?>(null,shelfRevision,site.id,entry.url) {
-                    value=withContext(Dispatchers.IO) {runCatching {ReaderStore.load(c,Serials.id(site,entry))}.getOrNull()}
+                    value=withContext(Dispatchers.IO) {runCatching {ReaderStore.load(c,Serials.id(site,entry))}.getOrNull()?.takeUnless {it.secret || it.archived}}
                 }
                 var grouping by remember {mutableStateOf(false)}
                 var findChapter by remember {mutableStateOf("")}

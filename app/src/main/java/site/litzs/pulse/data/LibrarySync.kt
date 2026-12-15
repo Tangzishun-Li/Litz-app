@@ -162,9 +162,10 @@ internal class LibrarySync(
                     }
                     val root = JSONObject().put("version",1).put("key",Base64.encodeToString(key,Base64.NO_WRAP))
                         .put("books",JSONArray())
-                    val books = ReaderStore.books(c).filter { it.favorite || opt.all }.sortedBy { it.id }
+                    val books = ReaderStore.books(c).filter { it.syncBook && (it.favorite || opt.all) }.sortedBy { it.id }
                     if (books.size > 4096) throw LibraryIssue("超过 4096 本，请缩小同步范围")
-                    root.put("folders",JSONArray(ShelfFolders.names(c).sorted()))
+                    root.put("folders",JSONArray(ShelfFolders.list(c,books)))
+                root.put("groupLayout",ShelfFolders.transfer(c))
                     val rows = root.getJSONArray("books")
                     if (opt.rules) {
                         root.put("rules",RuleStore(c).transfer())
@@ -236,6 +237,8 @@ internal class LibrarySync(
                     notice(label)
                     val id = row.getString("id")
                     val fresh = !ReaderStore.meta(c,id).isFile
+                    if (!fresh && (ShelfFolders.isPrivate(c,id) || ReaderStore.prefs(c).getBoolean(id+"noSync",false) ||
+                            ReaderStore.prefs(c).getBoolean(id+"archived",false))) continue
                     if (fresh) {
                         val ref = row.optJSONObject("file")
                         if (ref != null) {
