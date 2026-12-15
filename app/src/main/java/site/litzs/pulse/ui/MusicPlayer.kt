@@ -181,6 +181,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
         return
     }
     var page by rememberSaveable { mutableIntStateOf(initialPage.coerceIn(0,2)) }
+    var focusWords by rememberSaveable { mutableStateOf(false) }
     var versions by remember(deck.currentId) { mutableStateOf(false) }
     var details by remember(deck.currentId) { mutableStateOf(false) }
     val rev by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
@@ -197,6 +198,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     var timer by rememberSaveable { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
     val activePath by LitzPlayer.route.collectAsStateWithLifecycle()
+    val sound by LitzPlayer.format.collectAsStateWithLifecycle()
     var customTimer by remember {mutableStateOf(false)}
     var minutesText by remember {mutableStateOf("25")}
     var drag by remember(deck.currentId) { mutableStateOf<Float?>(null) }
@@ -208,7 +210,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val edition=t.album.ifBlank {t.name}.hashCode()
     val tint=remember(t.key){ mutableStateOf(sleeveTone(edition)) }
     val ordinal=remember(deck.shuffled,deck.index){if(deck.shuffled.isEmpty())deck.index else deck.shuffled.indexOf(deck.ids[deck.index])}
-    fun exitPage() { if (page==0) close() else page=0 }
+    fun exitPage() { if (focusWords) focusWords=false else if (page==0) close() else page=0 }
     fun up() { motion.complete(::exitPage) }
     PlayerStage(motion,page,!versions && !details && !controls && !timer && !customTimer,
         ::exitPage,tint.value,bounds) {
@@ -238,7 +240,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                     contentAlignment=Alignment.Center) {
                                     key(t.key) { Sleeve(t,deck.playing,bounds){tint.value=it} }
                                 }
-                                1 -> key(t.key) { SongWords(t,pairing,deck.position) }
+                                1 -> key(t.key) { SongWords(t,pairing,deck,focusWords) { focusWords = !focusWords } }
                                 else -> QueueList(deck) { page=0 }
                             }
                         }
@@ -268,8 +270,9 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                 if (liked == true) "取消喜欢" else "喜欢")
                         }
                     }
-                    Small(listOfNotNull(t.artist.takeIf(String::isNotBlank),if(t.onNas)activePath?.label?:"飞牛" else t.provider)
-                        .joinToString("  ·  "),modifier=Modifier.padding(top=3.dp),lines=1)
+                    Small(listOfNotNull(t.artist.takeIf(String::isNotBlank),if(t.onNas)activePath?.label?:"飞牛" else t.provider,
+                        sound?.takeIf { it.key==t.key }?.codec)
+                        .joinToString("  ·  "),modifier=Modifier.clickable {details=true}.padding(top=3.dp),lines=1)
                     if(deck.error.isNotEmpty()) {
                         val offerVersion=deck.failure in setOf(PlaybackIssue.TRACK,PlaybackIssue.POSITION,PlaybackIssue.LOCAL)
                         Text(deck.error+(if(offerVersion)"  ·  选版本" else "  ·  设置"),
@@ -312,11 +315,12 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     IconButton(onClick=::up) {
                         Glyph(if(page==0)Mark.DOWN else Mark.BACK,Print,22.dp,
-                            if(page==0)"收起播放器" else "返回封面")
+                            if(page==0)"收起播放器" else if(focusWords)"退出全屏歌词" else "返回封面")
                     }
                     Spacer(Modifier.width(48.dp))
                     Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
                         Strong(when {
+                            page == 1 && focusWords -> t.name
                             page == 1 -> "歌词"
                             page == 2 -> "播放队列"
                             deck.error.isNotBlank() -> "播放中断"
@@ -362,7 +366,20 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     enabled=(minutesText.toIntOrNull()?:0) in 1..720){Text("开始倒计时")}},
                 dismissButton={TextButton({customTimer=false}){Text("取消")}})
             if(deck.stopAt>0) Small(clockText(deck.stopAt-SystemClock.elapsedRealtime())+" 后暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
-                if(landscape) Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically) {
+                if (page==1 && focusWords) {
+                    Centerpiece(Modifier.fillMaxWidth().weight(1f))
+                    Row(Modifier.fillMaxWidth().padding(bottom=6.dp), verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.SpaceEvenly) {
+                        Small(clockText(pos),Tide)
+                        SkipButton(-1) { LitzPlayer.next(c,-1) }
+                        FilledIconButton({LitzPlayer.toggle(c)}, Modifier.size(52.dp),
+                            colors=IconButtonDefaults.filledIconButtonColors(containerColor=Navy)) {
+                            Glyph(if(playing)Mark.PAUSE else Mark.PLAY,Color.White,22.dp,if(playing)"暂停" else "继续播放")
+                        }
+                        SkipButton(1) { LitzPlayer.next(c,1) }
+                        Small(clockText(deck.duration))
+                    }
+                } else if(landscape) Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically) {
                     Centerpiece(Modifier.weight(1f).fillMaxHeight())
                     Controls(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp))
                 } else {
@@ -437,73 +454,6 @@ private fun QueueList(deck:Deck,show:()->Unit) {
                     }
                     IconButton({LitzPlayer.remove(c,i)}) { Glyph(Mark.CLOSE,Quiet,17.dp,"从队列移除") }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SongWords(t:Track,p:Pairing?,position:Long) {
-    val c=LocalContext.current
-    var versions by remember(t.key){mutableStateOf<List<Pair<String,String>>?>(null)}
-    var choice by remember(t.key){mutableIntStateOf(0)}
-    var retry by remember(t.key){mutableIntStateOf(0)}
-    var failed by remember(t.key){mutableStateOf(false)}
-    val prefs=remember {c.getSharedPreferences("lyric-offsets",0)}
-    var offset by remember(t.key) {mutableIntStateOf(prefs.getInt(t.key,0))}
-    var adjusting by remember(t.key) {mutableStateOf(false)}
-    var language by remember(t.key){mutableStateOf(false)}
-    LaunchedEffect(t.key,retry) {
-        failed=false;versions=null;choice=0
-        versions=try {
-            when {
-                !Part.MUSIC.enabled(c)->emptyList()
-                t.onNas->withContext(Dispatchers.IO) {NasAccess.resolve(c,t).lyricVersions(t)}
-                t.phoneAudio->PhoneAudio.lyrics(c,t).takeIf {it.isNotBlank()}?.let { listOf("本机 LRC" to it) }.orEmpty()
-                t.document.isNotEmpty()->emptyList()
-                else->{
-                    val response=Station.call(p,"/music/lyric/"+t.key)
-                    listOf("原词" to "lyric","译词" to "translation","音译" to "romanization").mapNotNull { (name,key)->
-                        response.optString(key).trim().takeIf {it.isNotBlank()}?.let {name to it}
-                    }.distinctBy {it.second}
-                }
-            }
-        } catch(e:CancellationException){throw e}
-        catch(_:Exception){failed=true;emptyList()}
-    }
-    fun change(n:Int){offset=n.coerceIn(-30000,30000);prefs.edit().putInt(t.key,offset).apply()}
-    val data=versions
-    val current=data?.getOrNull(choice)
-    val text=current?.second?:when {data==null->null;failed->"歌词加载失败";else->"暂无歌词"}
-    val lines by key(t.key,choice,text) {
-        produceState<List<LyricLine>?>(null) {
-            value=withContext(Dispatchers.Default) { LyricTimeline.parse(text.orEmpty()) }
-        }
-    }
-    val hasCues=lines?.isNotEmpty()==true
-    Column(Modifier.fillMaxSize().testTag("player-lyrics"),horizontalAlignment=Alignment.CenterHorizontally) {
-        if(failed)TextButton({retry++}){Text("重试")}
-        if(current!=null && lines!=null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            if((data?.size?:0)>1)Box {
-                TextButton({language=true}){Text(current.first)}
-                DropdownMenu(language,{language=false}) {
-                    data.orEmpty().forEachIndexed {i,item->DropdownMenuItem(text={Text(item.first)},onClick={choice=i;language=false})}
-                }
-            }
-            if(hasCues){
-                TextButton({adjusting=!adjusting}){Text(if(offset==0)"校准歌词" else (if(offset>0)"提前 " else "延后 ")+kotlin.math.abs(offset)+" ms")}
-                if(adjusting) {
-                    TextButton({change(offset-200)}){Text("晚 0.2 秒")}
-                    TextButton({change(offset+200)}){Text("早 0.2 秒")}
-                    TextButton({change(0)}){Text("复位")}
-                }
-            } else Small("纯文本歌词")
-        }
-        key(t.key,choice) {
-            if(lines==null)LinearProgressIndicator(Modifier.fillMaxWidth())
-            else TimedLyrics(text,position.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),true,large=true,adjust=offset,parsed=lines) {
-                LitzPlayer.seek(c,it.toLong())
             }
         }
     }

@@ -158,7 +158,7 @@ internal object PhoneAudio {
             if(!seen.add(id))continue
             val uri=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id)
             val local=mutableListOf<Triple<Uri,String,Long>>()
-            val lrc=mutableMapOf<String,Uri>()
+            val lrc=mutableMapOf<String,MutableMap<String,Uri>>()
             val children=resolver.query(uri,projection,null,null,null)?:error("音乐目录暂时不可用")
             children.use {cursor->
                 while(cursor.moveToNext()){
@@ -171,7 +171,10 @@ internal object PhoneAudio {
                     val f=DocumentsContract.buildDocumentUriUsingTree(tree,row)
                     val ext=name.substringAfterLast('.',"").lowercase()
                     when {
-                        ext=="lrc"->lrc[name.substringBeforeLast('.').lowercase()]=f
+                        ext in setOf("lrc","yrc","ttml")->{
+                            val base=name.substringBeforeLast('.').lowercase()
+                            lrc.getOrPut(base){mutableMapOf()}[ext]=f
+                        }
                         type.startsWith("audio/") || ext in formats->local.add(Triple(f,name,cursor.getLong(3)))
                     }
                 }
@@ -183,7 +186,17 @@ internal object PhoneAudio {
                     tags[t.key]=(tags[t.key]?:SongTags()).copy(folder=directory,folderKey=tree.authority+"|"+id)
                     pending+=t
                     count++
-                    lrc[name.substringBeforeLast('.').lowercase()]?.let {texts[t.key]=it.toString()}
+                    val stem=name.substringBeforeLast('.').lowercase()
+                    val sources=buildList {
+                        for((suffix,label) in listOf("" to "本机",".zh" to "译词",".translation" to "译词",
+                            ".roma" to "音译",".romaji" to "音译")) {
+                            val files=lrc[stem+suffix] ?: continue
+                            for (ext in listOf("ttml","yrc","lrc")) files[ext]?.let {
+                                add(label+" "+ext.uppercase() to it.toString())
+                            }
+                        }
+                    }
+                    if(sources.isNotEmpty())texts[t.key]=SongLyrics.references(sources)
                     if(pending.size>=32)flush()
                 }
             }
@@ -192,21 +205,7 @@ internal object PhoneAudio {
         ListeningLibrary.rememberFolder(c,tree.toString(),label)
         FolderScan(label,count,skipped,limited)
     }
-    suspend fun lyrics(c:Context,t:Track):String=withContext(Dispatchers.IO) {
-        val uri=ListeningLibrary.lyric(c,t.key)?:return@withContext ""
-        val data=c.contentResolver.openInputStream(Uri.parse(uri))?.use {
-            val buf=ByteArray(768*1024)
-            var size=0
-            while(size<buf.size){
-                val read=it.read(buf,size,buf.size-size)
-                if(read<=0)break
-                size+=read
-            }
-            buf.copyOf(size)
-        }?:return@withContext ""
-        val utf=data.decodeToString().trimStart('\uFEFF')
-        if('\uFFFD' in utf)data.toString(charset("GB18030"))else utf
-    }
+    suspend fun lyrics(c:Context,t:Track):String = SongLyrics.sidecars(c,t).firstOrNull()?.second.orEmpty()
 
     private suspend fun copyFile(c:Context,t:Track,input:InputStream,total:Long,onBytes:(Long)->Unit) {
         require(total<=MAX_COPY && total.coerceAtLeast(0)+16_777_216<c.filesDir.usableSpace){"空间不足或单首超过 2 GB"}

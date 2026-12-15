@@ -5,6 +5,13 @@ import org.junit.Test
 import site.litzs.pulse.data.LyricTimeline
 
 class WordLyricsTest {
+    @Test fun embeddedId3SkipsTheDescriptorAndHonorsEncoding() {
+        val raw=byteArrayOf(3)+"engalt".toByteArray()+byteArrayOf(0)+"甲乙".toByteArray()
+        assertEquals("甲乙",site.litzs.pulse.data.MusicProbe.unsynced(raw))
+        assertNull(site.litzs.pulse.data.MusicProbe.unsynced(byteArrayOf(1,2,3)))
+        assertEquals("Opus",site.litzs.pulse.data.MusicProbe.encoding("audio/opus"))
+    }
+
     @Test fun enhancedRepeatsKeepRealWordTimesAndOffsets() {
         val lines = LyricTimeline.parse("[offset:+100]\n[00:03][00:11]<00:03>甲<00:03.25>乙<00:04>")
         assertEquals(listOf(2900,10900),lines.map { it.at })

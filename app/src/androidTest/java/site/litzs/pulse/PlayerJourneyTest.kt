@@ -123,6 +123,60 @@ class PlayerJourneyTest {
         ui.onNodeWithTag("music-strip").assertIsDisplayed()
     }
 
+    @Test fun immersiveBilingualLyricsStayWithTheRecordingAndDoNotRewriteTheFile() {
+        val before=file.readBytes()
+        lyrics.writeText((0 until 48).joinToString("\n") { index ->
+            val stamp=index.toString().padStart(2,'0')
+            "[00:$stamp.00]<00:$stamp.00>试<00:$stamp.50>字 $index\n[00:$stamp.00]副句 $index"
+        })
+        val song=songs[1]
+        SongLyrics.invalidate()
+        try {
+            ui.onNodeWithTag("open-player").performClick()
+            waitTag("player-cover")
+            ui.onNodeWithText("歌词").performClick()
+            ui.waitUntil(12000) {ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("全屏").performClick()
+            ui.waitUntil(8000) {ui.onAllNodesWithText("副句 5").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("副句 5").assertIsDisplayed()
+            ui.onNodeWithText("跟唱").performClick()
+            ui.onNodeWithText("标准模式").assertExists().performClick()
+            driver.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            ui.waitUntil(8000) {ui.onAllNodesWithText("全屏").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithContentDescription("返回封面").performClick()
+            waitTag("player-cover")
+            assertEquals(song.key,LitzPlayer.state.value.track?.key)
+            assertEquals(5200L,LitzPlayer.state.value.position)
+            assertArrayEquals(before,file.readBytes())
+        } finally {
+            SongLyrics.invalidate()
+        }
+    }
+
+    @Test fun localLyricOverrideAndInstrumentalRemainPrivateAndReversible() {
+        val song=songs[0]
+        val personal=File(c.cacheDir,"install/choice.yrc")
+        personal.writeText("[3000,500](3000,200,0)甲(3200,300,0)乙")
+        runBlocking {
+            try {
+                SongLyrics.replace(c,song,android.net.Uri.parse(uri(personal)))
+                val original=SongLyrics.page(c,song)
+                assertEquals(2,original.versions.first().lines.first().cues.size)
+                assertEquals("唱词 0",SongLyrics.page(c,songs[1]).versions.first().lines.first().text)
+                SongLyrics.instrumental(c,song,true)
+                assertTrue(SongLyrics.page(c,song).instrumental)
+                SongLyrics.instrumental(c,song,false)
+                SongLyrics.replace(c,song,null)
+                assertFalse(SongLyrics.page(c,song).custom)
+                assertTrue(personal.exists())
+            } finally {
+                SongLyrics.instrumental(c,song,false)
+                SongLyrics.replace(c,song,null)
+                personal.delete()
+            }
+        }
+    }
+
     @Test fun scrubWhilePausedAndSwipeBothWaysKeepTheSameSessionAndQueue() {
         val original = LitzPlayer.state.value
         ui.onNodeWithTag("open-player").performClick()

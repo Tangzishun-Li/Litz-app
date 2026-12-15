@@ -1,0 +1,102 @@
+package site.litzs.pulse.data
+
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.Metadata
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.extractor.metadata.id3.BinaryFrame
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
+import androidx.media3.extractor.metadata.vorbis.VorbisComment
+import java.nio.charset.Charset
+
+/** The extractor's selected stream, not a guess from the title or the Bluetooth sink. */
+internal data class PlayingFormat(
+    val key:String, val codec:String, val container:String, val sampleRate:Int,
+    val channels:Int, val bitrate:Int, val seekable:Boolean, val route:String, val delivery:String,
+) {
+    val fields get() = listOfNotNull(
+        container.takeIf { it.isNotBlank() && it!=codec },
+        bitrate.takeIf { it>0 }?.let { ((it+500L)/1000).toString()+" kbps" },
+        sampleRate.takeIf { it>0 }?.let { it.toString()+" Hz" },
+        when(channels) { 2 -> "立体声"; 1 -> "单声道"; else -> if (channels>0) "$channels 声道" else null }
+    )
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal object MusicProbe {
+    fun selected(tracks: Tracks): Format? {
+        for (group in tracks.groups) {
+            if (group.type!=C.TRACK_TYPE_AUDIO || !group.isSelected) continue
+            for (i in 0 until group.length) if (group.isTrackSelected(i)) return group.getTrackFormat(i)
+        }
+        return null
+    }
+
+    fun encoding(mime:String?):String = when(mime?.lowercase()) {
+        "audio/mp4a-latm","audio/aac"->"AAC"
+        "audio/mpeg"->"MP3"
+        "audio/mp4"->"M4A"
+        "audio/raw"->"PCM"
+        "audio/x-wav","audio/wav"->"WAV"
+        "audio/vorbis" -> "Vorbis"
+        "audio/opus" -> "Opus"
+        "audio/ogg" -> "Ogg"
+        else -> mime.orEmpty().substringAfter('/').uppercase()
+    }
+
+    fun describe(t:Track,format:Format,route:NasRoute?,offline:Boolean,seekable:Boolean):PlayingFormat {
+        val label=when {
+            offline -> "手机副本"
+            t.phoneAudio -> "手机文件"
+            t.onNas -> route?.label ?: "飞牛"
+            else -> t.provider
+        }
+        val method=when {
+            offline -> "离线播放"
+            t.phoneAudio -> "读取原文件"
+            t.onNas -> "飞牛 · 请求原音"
+            else -> "在线音频 · 来源未声明转码状态"
+        }
+        return PlayingFormat(t.key,encoding(format.sampleMimeType).ifBlank { "未知编码" },
+            encoding(format.containerMimeType),format.sampleRate,format.channelCount,format.bitrate,
+            seekable,label,method)
+    }
+
+    /** ID3 USLT: text encoding, ISO language, terminated descriptor, payload. */
+    fun unsynced(data:ByteArray):String? {
+        if (data.size !in 6..LyricTimeline.LIMIT) return null
+        val charset: Charset=when (data[0].toInt()) {
+            0 -> Charsets.ISO_8859_1
+            1 -> Charsets.UTF_16
+            2 -> Charsets.UTF_16BE
+            3 -> Charsets.UTF_8
+            else -> return null
+        }
+        val span=if (data[0].toInt() in 1..2) 2 else 1
+        var i=4
+        while (i+span<=data.size) {
+            if(data[i].toInt()==0 && (span==1 || data[i+1].toInt()==0)) {
+                return String(data,i+span,data.size-i-span,charset).trim('\u0000','\uFEFF',' ','\r','\n')
+            }
+            i+=span
+        }
+        return null
+    }
+    private val labels=setOf("LYRICS","UNSYNCEDLYRICS","UNSYNCED LYRICS","SYNCEDLYRICS","LRC","USLT")
+    fun embedded(tags:Metadata?):String? {
+        if (tags==null) return null
+        for(i in 0 until minOf(tags.length(),1024)) {
+            val text=when(val entry=tags.get(i)) {
+                is VorbisComment -> entry.value.takeIf { entry.key.uppercase() in labels }
+                is TextInformationFrame -> entry.values.firstOrNull()?.takeIf {
+                    entry.id in labels || entry.description?.uppercase() in labels
+                }
+                is BinaryFrame -> if(entry.id=="USLT" || entry.id=="ULT") unsynced(entry.data) else null
+                else -> null
+            }
+            if(!text.isNullOrBlank() && text.length<=LyricTimeline.LIMIT) return text
+        }
+        return null
+    }
+}

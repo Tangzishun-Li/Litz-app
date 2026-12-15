@@ -37,6 +37,7 @@ import site.litzs.pulse.MainActivity
 internal object LitzPlayer {
     private val updates = MutableStateFlow(Deck())
     internal val route = MutableStateFlow<NasRoute?>(null)
+    internal val format = MutableStateFlow<PlayingFormat?>(null)
     val state = updates.asStateFlow()
     @Volatile internal var service: LitzPlaybackService? = null
     internal var pending: Deck? = null
@@ -311,6 +312,23 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private var pendingPosition:ResumePoint?=null
     private var failedPosition:ResumePoint?=null
     private var lastNetworkCheck=0L
+    private var sampledFormat:androidx.media3.common.Format?=null
+    private var sampledId:String?=null
+    private var lyricsJob:Job?=null
+    private fun inspect(t:Track,entry:String?) {
+        val format=MusicProbe.selected(player.currentTracks)
+        if (sampledId!=entry || sampledFormat!==format) {
+            sampledId=entry
+            sampledFormat=format
+            lyricsJob?.cancel()
+            SongLyrics.embedded.value=null
+            if(format?.metadata!=null) lyricsJob=scope.launch {
+                val text=withContext(Dispatchers.Default) { runCatching {MusicProbe.embedded(format.metadata)}.getOrNull() }
+                if(text!=null && sampledId==entry && sampledFormat===format && !stopping) SongLyrics.embedded.value=t.key to text
+            }
+        }
+        LitzPlayer.format.value=format?.let { MusicProbe.describe(t,it,attempts[t.key],offlinePlaying.contains(t.key),player.isCurrentMediaItemSeekable) }
+    }
     fun reloadConnection() {
         val d=LitzPlayer.state.value
         if(d.track?.onNas==true && !stopping) {
@@ -359,7 +377,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         if (spec.uri.scheme=="content") {
             val local=playlist.first {it.document==spec.uri.toString()}
             val copy=PhoneAudio.offline(this,local)
-            if(copy.isFile)return spec.withUri(Uri.fromFile(copy))
+            if(copy.isFile){offlinePlaying.add(local.key);return spec.withUri(Uri.fromFile(copy))}
+            offlinePlaying.remove(local.key)
             return spec
         }
         require(spec.uri.scheme=="litz" && spec.uri.host=="station")
@@ -621,7 +640,13 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             PlaybackIssue.LOCAL->"手机文件不可用，请重新授权或选择其他版本"
             PlaybackIssue.NETWORK->"网络连接中断，已为你保留进度"
             PlaybackIssue.TRACK->"音频已不可用，请换个版本"
-            else->"暂时无法播放，可重试、切歌或换源"
+            else -> when(error.errorCode) {
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> "设备不支持这条音轨，请换一个版本"
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED -> "音频数据损坏或不完整，请核对原文件"
+                else -> "暂时无法播放，可重试、切歌或换源"
+            }
         }
         val token=player.currentMediaItem?.mediaId
         failedPosition=if(actual?.onNas==true && token!=null && position>0L) ResumePoint(token,position,autoplay) else null
@@ -673,6 +698,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val pos=pendingPosition?.position?:failedPosition?.position?:player.currentPosition.coerceAtLeast(0)
         val index=frame.getOrNull(player.currentMediaItemIndex)?:return
         val track=playlist.getOrNull(index) ?: return
+        inspect(track,currentEntry)
         if(heardSong?.key!=track.key){meter.stop();heardSong=track}
         if(path.shouldExtend(frame,player.currentMediaItemIndex))rebuild {replaceFrame(index,true)}
         LitzPlayer.route.value=if(track.onNas)attempts[track.key] else null
@@ -708,7 +734,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         meter.stop()
         val state=LitzPlayer.state.value
         LitzPlayer.publish(this,state.copy(playing=false,loading=false,stopAt=0,stopAfter=false),true)
-        if (LitzPlayer.service===this){ LitzPlayer.service=null;LitzPlayer.route.value=null }
+        if (LitzPlayer.service===this){ LitzPlayer.service=null;LitzPlayer.route.value=null;LitzPlayer.format.value=null;SongLyrics.embedded.value=null }
         player.stop()
         stopSelf()
     }

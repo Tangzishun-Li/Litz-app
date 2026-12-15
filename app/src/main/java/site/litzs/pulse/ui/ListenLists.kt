@@ -333,6 +333,17 @@ internal fun TrackSheet(t:Track,close:()->Unit,play:()->Unit) {
                 IconButton({work {ListeningLibrary.like(c,t,!liked)}}){Glyph(Mark.HEART,if(liked)Copper else Quiet,21.dp,if(liked)"取消喜欢" else "喜欢")}
             }
             PlayActions(t,{close();play()},close)
+            val playingFormat by LitzPlayer.format.collectAsState()
+            playingFormat?.takeIf { it.key==t.key }?.let { format ->
+                PanelBox(color=SoftSea,pad=15) {
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Strong(format.codec,22,Tide,Modifier.weight(1f))
+                        Small(format.route,Tide)
+                    }
+                    if(format.fields.isNotEmpty())Small(format.fields.joinToString("  ·  "),Print,lines=3)
+                    Small(format.delivery+"  ·  "+if(format.seekable)"支持拖动" else "当前流无法定位",lines=3)
+                }
+            }
             CollectionButtons(t)
             if(issue.isNotBlank())Small(issue,Tide,lines=3)
             Shortcut(Mark.LIBRARY,"加入手机歌单","保留来源，移动设备上的歌曲不会上传"){save=true}
