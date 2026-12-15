@@ -127,6 +127,7 @@ internal object WebRules {
             return converted.flatMap { nodes(it,block.suffix) }
         }
         check(rule)
+        if (rule.startsWith(":")) return CaptureRules.rows(fragment(root),rule)
         for (alt in rule.parts("||")) {
             val results=alt.parts("&&").flatMap { block ->
                 interleave(block.parts("%%").map { item ->
@@ -200,7 +201,8 @@ internal object WebRules {
                     val re = item.substringAfter("##", "")
                     val values =
                         when {
-                            root !is Element -> json(root, core).map { it.toString() }
+                            root is CaptureRow -> listOf(CaptureRules.expand(root,core))
+                                root !is Element -> json(root, core).map { it.toString() }
                             core.startsWith("http://") || core.startsWith("https://") ->
                                 listOf(core)
                             else -> {
@@ -280,7 +282,9 @@ internal object WebRules {
             else site.ruleSearch
         val r = rules.field("bookList")
         require(r.isNotBlank()) { "找不到列表规则" }
-        val list = nodes(parse(page), r.removePrefix("-"),js)
+        val selector=r.removePrefix("-")
+        val list = if(selector.startsWith(":")) CaptureRules.rows(page.text,selector)
+            else nodes(parse(page), selector,js)
         return (if (r.startsWith('-')) list.reversed() else list)
             .mapNotNull { row ->
                 fun read(key: String) = values(row, rules.field(key),js=js).firstOrNull().orEmpty()
@@ -319,7 +323,7 @@ internal object WebRules {
                     line.substringBefore("::").trim() to line.substringAfter("::").trim()
                 else if (line.startsWith("http") || line.startsWith('/')) "发现" to line else null
             }
-            .take(80)
+            .distinct()
     }
 
     // GPL-3.0-only. Adapted 2026-12-14 from AnalyzeUrl.kt in HapeLee/legado-with-MD3
@@ -364,31 +368,9 @@ internal object WebRules {
             }
         }
         check(template)
-        val split =
-            Regex(
-                    ",\\s*\\{(?=\\s*['\"]?(?:method|headers|body|charset|webView|type))",
-                    RegexOption.IGNORE_CASE,
-                )
-                .find(template)
-        val request =
-            if (split != null) JSONObject(template.substring(split.range.last)) else JSONObject()
-        require(!request.optBoolean("webView")) { "本书源需要网页脚本" }
-        val charset = request.field("charset").ifBlank { "UTF-8" }
-        require(charset.uppercase() in setOf("UTF-8", "UTF8", "GBK", "GB18030", "GB2312")) {
-            "搜索编码暂不支持"
-        }
-        fun apply(s: String): String = expand(s,key,page,charset,site.url)
-        val link = apply(if (split == null) template else template.take(split.range.first))
-        require(!link.contains("{{")) { "此搜索模板需要动态规则" }
-        val data=if (request.field("method").equals("POST",true)) apply(request.field("body")) else null
-        require(data?.contains("{{")!=true) { "此搜索模板需要动态规则" }
-        val result =
-            BookNet.document(
-                c,
-                site,
-                absolute(site.url, link),
-                data,
-            )
+        val request=RuleRequests.prepare(site,template,key,page)
+        val result=BookNet.document(c,site,request.url,request.body,
+            headers=request.headers,encoding=request.charset)
         val found = RuleScript.use(c,site,result.url,key,page,step) { js ->
             searchResults(result, site, choice.isNotEmpty(),js)
         }
@@ -403,7 +385,8 @@ internal object WebRules {
     fun toc(page: DocumentPage, site: ReadingSource, js:RuleScript?=null): Pair<List<WebChapter>, String> {
         val root = parse(page)
         val rule = site.ruleToc
-        val list = nodes(root, rule.field("chapterList").removePrefix("-"),js)
+        val selector=rule.field("chapterList").removePrefix("-")
+        val list=if(selector.startsWith(":")) CaptureRules.rows(page.text,selector) else nodes(root,selector,js)
         val chapters =
             list.mapNotNull { row ->
                 val title =

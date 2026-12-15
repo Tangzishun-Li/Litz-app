@@ -117,7 +117,7 @@ internal class AcrossLibraries(initial: SearchScope? = null, initialTerm:String=
                                     val url=if (site.mode=="legado") "" else previous.listing?.next.orEmpty()
                                     val result=withContext(Dispatchers.IO) {
                                         ReadingStep.SEARCH.requireReady(c,site)
-                                        lookup(site,term,url,previous.number+1)
+                                        lookup(site,term,url,previous.number+1).also {SourceTiming.record(c,site,elapsed())}
                                     }
                                     withContext(Dispatchers.Default) {
                                         val page=previous.append(result,elapsed())

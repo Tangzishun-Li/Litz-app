@@ -50,3 +50,9 @@ AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖�
 服务端镜像的 Python 依赖列在 [requirements.txt](../selfhost/requirements.txt)。可选的 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) 通过单独的容器运行。RustDesk、FreshRSS、RSSHub、Codex 客户端与各用量服务由用户自行配置。请遵守其许可、账号条件和内容授权范围。
 
 [Navidrome](https://www.navidrome.org/docs/installation/docker/)、[frp](https://gofrp.org/en/docs/features/common/network/network-tls/) 和 [Caddy](https://caddyserver.com/) 由部署者自行从各自项目取得并单独运行。飞牛配置包只包含接入脚本、配置模板和文档。应用通过 [Subsonic 协议](https://www.subsonic.org/pages/api.jsp)及其[歌词扩展](https://opensubsonic.netlify.app/docs/endpoints/getlyricsbysongid/)访问兼容服务。
+
+### 5.2 书源与扫码
+
+2026-12-15 从 [Legado MD3 同一修订的规则目录](https://github.com/HapeLee/legado-with-MD3/tree/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/model/analyzeRule) 适配 AnalyzeByRegex 的列表分组、AnalyzeUrl 的请求选项与页码行为。见 [RuleRequests.kt](../app/src/main/java/site/litzs/pulse/reader/RuleRequests.kt)。匹配改用 RE2/J，网络和脚本由 Litz 单独控制。
+
+[ZXing Core 3.5.3](https://github.com/zxing/zxing/tree/zxing-3.5.3/core) 只在手机识别用户选择的二维码。[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit) 用于独立的网站会话。两者使用 [Apache 2.0](../app/src/main/assets/licenses/OpenCC-Apache.txt)。

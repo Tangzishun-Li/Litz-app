@@ -25,6 +25,7 @@ import site.litzs.pulse.reader.*
 
 @Composable
 internal fun CatalogLogin(site: ReadingSource, close: () -> Unit) {
+    if(site.mode=="legado") { SourceLogin(site,close);return }
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val stored = remember(site) { CatalogAccess.saved(c, site) }

@@ -44,6 +44,8 @@ internal fun ColumnScope.SourceEditor(
             put("url", existing?.url.orEmpty())
             put("search", existing?.search.orEmpty())
             put("group", existing?.group.orEmpty())
+                put("login",existing?.raw?.field("loginUrl").orEmpty())
+                put("discover",existing?.discover.orEmpty())
             put("json", existing?.raw?.toString(2).orEmpty())
             existing?.let { s ->
                 for (k in
@@ -131,6 +133,7 @@ internal fun ColumnScope.SourceEditor(
                     .forEach { (key, value) -> obj.put(key.substringAfter('.'), value.trim()) }
                 j.put(rules, obj)
             }
+            j.put("loginUrl",keys["login"].orEmpty().trim()).put("exploreUrl",keys["discover"].orEmpty().trim())
             write("search", "ruleSearch")
             write("toc", "ruleToc")
             write("body", "ruleContent")
@@ -138,7 +141,8 @@ internal fun ColumnScope.SourceEditor(
             j.put("bookSourceType", if (comic) 2 else 0)
         }
         val site = ReadingSource(j)
-        if (site.structuralProblem.isNotBlank() && existing == null) reason = site.structuralProblem else save(site)
+        if (site.structuralProblem.isNotBlank() && existing == null &&
+            ReadingStep.SEARCH.problem(site).isNotBlank() && ReadingStep.DISCOVER.problem(site).isNotBlank()) reason = site.structuralProblem else save(site)
     }
     Column(
         Modifier.weight(1f)
@@ -171,6 +175,8 @@ internal fun ColumnScope.SourceEditor(
                 )
             else {
                 ChoiceRow(listOf("文字小说", "图片漫画"), if (comic) 1 else 0) { comic = it == 1 }
+                field("login","站内登录页 · 可选","/login")
+                field("discover","发现分类 · 可选","连载::/list",2)
                 Section("搜索结果")
                 Small("支持 CSS、常见阅读选择器、XPath 和简单 JSON 路径。@text 取文字，@href 取地址。", lines = 3)
                 field("search.bookList", "书籍列表", ".book")
@@ -211,7 +217,7 @@ internal fun ColumnScope.ImportSources(
     val list = remember(document) { document.items.mapNotNull { it.site } }
     var picks by
         remember(list) {
-            mutableStateOf(list.filter { it.problem.isEmpty() && it.enabled }.map { it.id }.toSet())
+            mutableStateOf(list.filter { it.participation(null)==Participation.READY || it.participation(null)==Participation.DISCOVER }.map { it.id }.toSet())
         }
     var query by remember { mutableStateOf("") }
     val filtered = matchingSources(list,query)
@@ -233,7 +239,7 @@ internal fun ColumnScope.ImportSources(
             }) { Text("反选") }
             TextButton(onClick = { picks = emptySet() }) { Text("清空") }
             TextButton(onClick = {
-                picks = filtered.filter { it.problem.isBlank() }.map { it.id }.toSet()
+                picks = filtered.filter { it.participation(null)==Participation.READY }.map { it.id }.toSet()
             }) { Text("仅兼容项") }
         }
         Button(onClick = { confirm(list.filter { it.id in picks }) }, enabled = picks.isNotEmpty()) {

@@ -35,6 +35,7 @@ import site.litzs.pulse.reader.BookFiles.readLimited
 private enum class PageKind {
     HUB,
     SOURCES,
+    TEST,
     EDIT,
     IMPORT,
     RESULTS,
@@ -98,7 +99,12 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     var editing by remember { mutableStateOf<ReadingSource?>(null) }
     var incoming by remember { mutableStateOf<RuleDocument?>(null) }
     var hit by remember { mutableStateOf<ShelfHit?>(null) }
+    var sampleChapter by remember { mutableStateOf<Pair<Int,Segment>?>(null) }
+    val detailScroll=rememberLazyListState()
     var chapters by remember { mutableStateOf(emptyList<WebChapter>()) }
+    val managerScroll=rememberLazyListState()
+    var diagnostic by remember {mutableStateOf<ReadingSource?>(null)}
+    var fromDiagnostic by remember {mutableStateOf(false)}
     var query by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
@@ -159,13 +165,15 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             job?.cancel()
             return
         }
+        if (sampleChapter!=null) {sampleChapter=null;return}
         when (page) {
             PageKind.EDIT, PageKind.IMPORT -> {
                 page=if(fromSearch) PageKind.HUB else PageKind.SOURCES
                 fromSearch=false
             }
             PageKind.BOOK -> {
-                page = if (multiBook) PageKind.HUB else PageKind.RESULTS
+                page = if (fromDiagnostic) PageKind.TEST else if (multiBook) PageKind.HUB else PageKind.RESULTS
+                fromDiagnostic=false
                 multiBook = false
             }
             PageKind.HUB -> if (!across.back()) {
@@ -184,6 +192,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     multiList = false
                 }
             }
+            PageKind.TEST -> page=PageKind.SOURCES
             PageKind.SOURCES -> if (selection!=null) selection=null else if (startManage) close() else page = PageKind.HUB
             else -> close()
         }
@@ -266,12 +275,13 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 across.sent.isNotEmpty() -> "搜索结果"
                 else -> "找书"
             }
+            PageKind.TEST -> "书源检查"
             PageKind.SOURCES -> "书源管理"
             PageKind.EDIT -> if (editing == null) "添加书源" else "编辑书源"
             PageKind.IMPORT -> "选择要导入的书源"
             PageKind.RESULTS ->
                 view?.list?.caption?.takeIf { it.isNotBlank() } ?: view?.site?.name.orEmpty()
-            PageKind.BOOK -> "书籍与章节"
+            PageKind.BOOK -> if(sampleChapter==null)"书籍与章节" else "试读"
         }
     LibrarySheet(caption, ::back) {
         if (busy.isNotBlank())
@@ -289,12 +299,25 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 IconButton(onClick = { message = "" }) { Glyph(Mark.CLOSE, Quiet, 17.dp, "清除提示") }
             }
         when (page) {
+            PageKind.TEST -> diagnostic?.let { site ->
+                SourceDiagnostic(site,
+                    edit={editing=site;editorKey++;page=PageKind.EDIT},
+                    permissions={permission=site to it;retry=null},login={account=site},
+                    open={entry->
+                        fromDiagnostic=true
+                        view=CatalogView(site,Listing(listOf(entry)),"",1,"")
+                        hit=entry;chapters=emptyList();detailScroll.requestScrollToItem(0);page=PageKind.BOOK
+                        go("正在获取目录") {chapters=WebRules.chapters(c,site,entry.url)}
+                    })
+            }
             PageKind.SOURCES -> if (!loaded) {
                 if (message.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
             } else SourceManagement(index,query,{query=it},selection,{selection=it},busy.isEmpty(),
                 subscriptions={showSubscriptions=true},
                 edit={ editing=it; editorKey++; page=PageKind.EDIT },
                 pick={ pick.launch(arrayOf("*/*")) },
+            scan={value -> go("读取书源"){preview(value)}},
+            listState=managerScroll,
                 export={ ids ->
                     exportList=if(ids==null) index.sites else index.sites.filter { it.id in ids }
                     export.launch(if(ids==null) "书源.json" else "所选书源.json")
@@ -309,7 +332,8 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             },
             test={site ->
                     originManage=true
-                    load(site, if (site.mode=="legado") "春" else "")
+                    if (site.mode=="legado") {diagnostic=site;page=PageKind.TEST}
+                else load(site,"")
                 },
                 change={ changes,ids ->
                     val previous=index
@@ -354,7 +378,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                         hit = entry
                         chapters = emptyList()
                         multiBook = true
-                        page = PageKind.BOOK
+                        detailScroll.requestScrollToItem(0);page=PageKind.BOOK
                         if (entry.file.isEmpty())
                             go("正在获取目录") { chapters = WebRules.chapters(c, row.site, entry.url) }
                     },
@@ -380,7 +404,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                                         else {
                                             hit = entry
                                             chapters = emptyList()
-                                            page = PageKind.BOOK
+                                            detailScroll.requestScrollToItem(0);page=PageKind.BOOK
                                             if (entry.file.isEmpty())
                                                 go("正在获取目录") {
                                                     chapters = WebRules.chapters(c, site, entry.url)
@@ -437,6 +461,26 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 val entry = hit ?: return@LibrarySheet
                 val site = view?.site ?: return@LibrarySheet
                 var reverse by remember { mutableStateOf(false) }
+                val shelfRevision by ReaderStore.rev.collectAsState()
+                val local by produceState<Volume?>(null,shelfRevision,site.id,entry.url) {
+                    value=withContext(Dispatchers.IO) {runCatching {ReaderStore.load(c,Serials.id(site,entry))}.getOrNull()}
+                }
+                var grouping by remember {mutableStateOf(false)}
+                var findChapter by remember {mutableStateOf("")}
+                var group by remember {mutableStateOf("")}
+                fun trial(at:Int) {
+                    go("读取试读章节") {
+                        val data=WebRules.read(c,site,chapters[at],chapters.mapTo(hashSetOf()){it.url})
+                        sampleChapter=at to data
+                    }
+                }
+                fun join(destination:String) {
+                    go("加入书架") {
+                        val volume=Serials.add(c,site,entry,chapters,0,startReading=false)
+                        if (destination.isNotBlank()) ShelfFolders.move(c,listOf(volume),destination)
+                        message="已加入书架"+destination.takeIf { it.isNotBlank() }?.let {" · "+it}.orEmpty()
+                    }
+                }
                 fun run(i: Int) {
                     go(if (entry.file.isBlank()) "添加书籍并缓存章节" else "正在下载并导入") {
                         if (entry.file.isBlank()) {
@@ -458,7 +502,31 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                         }
                     }
                 }
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 25.dp)) {
+                if(grouping) {
+                    val groups=remember(shelfRevision) {ShelfFolders.names(c).sorted()}
+                    AlertDialog(onDismissRequest={grouping=false},title={Text("加入分组")},text={
+                        Column {
+                            OutlinedTextField(group,{group=it.take(40)},singleLine=true,label={Text("分组名，可新建")})
+                            LazyColumn(Modifier.heightIn(max=230.dp)) {
+                                items(groups) { label -> TextButton({group=label}) {Text(label)} }
+                            }
+                        }
+                    },confirmButton={TextButton({grouping=false;join(group.trim())},enabled=group.isNotBlank()){Text("加入")}},
+                        dismissButton={TextButton({grouping=false}){Text("取消")}})
+                }
+                val previewData=sampleChapter
+                if(previewData!=null) {
+                    key(previewData.first) {
+                        FirstLook(site,chapters[previewData.first],previewData.second,previewData.first,chapters.size,
+                            {sampleChapter=null},{at -> trial(at)},{run(previewData.first)},busy.isEmpty())
+                    }
+                    return@LibrarySheet
+                }
+                val choices=remember(chapters,findChapter,reverse) {
+                    chapters.indices.filter {chapters[it].name.contains(findChapter.trim(),true)}
+                        .let {if(reverse)it.reversed() else it}
+                }
+                LazyColumn(Modifier.weight(1f), state=detailScroll,contentPadding = PaddingValues(bottom = 25.dp)) {
                     item {
                         PanelBox(color = Paper) {
                             Strong(entry.title, 22, lines = 3)
@@ -474,15 +542,31 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                             }
                             if (entry.file.isNotBlank()) Small(Uri.parse(entry.url).host.orEmpty())
                             Spacer(Modifier.height(12.dp))
-                            Button(
-                                onClick = { run(0) },
-                                enabled =
-                                    busy.isEmpty() &&
-                                        (entry.file.isNotEmpty() || chapters.isNotEmpty()),
-                            ) {
-                                Text(if (entry.file.isNotEmpty()) "下载并阅读" else "加入书架并阅读")
+                            val owned=local
+                            if(owned!=null) Small("书架中  ·  已读 "+owned.progress+"%",Tide)
+                            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                                if(owned!=null) Button({open(owned)}) {Text("继续阅读")}
+                                else if(entry.file.isNotEmpty()) Button({run(0)},enabled=busy.isEmpty()){Text("下载并阅读")}
+                                else {
+                                    Button({trial(0)},enabled=busy.isEmpty() && chapters.isNotEmpty()){Text("试读")}
+                                    OutlinedButton({join("")},enabled=busy.isEmpty() && chapters.isNotEmpty()){Text("加入书架")}
+                                    TextButton({grouping=true},enabled=busy.isEmpty() && chapters.isNotEmpty()){Text("加入分组")}
+                                }
                             }
-                            if (entry.file.isBlank()) Small("首次只缓存当前章。后续可在书籍详情里批量缓存。", lines = 2)
+                            if(entry.file.isBlank()) {
+                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    TextButton({
+                                        across.home();across.terms=entry.title
+                                        across.range=SearchScope(all=true);across.exact=true
+                                        multiBook=false;fromDiagnostic=false;page=PageKind.HUB
+                                    },enabled=busy.isEmpty()){Text("查找其他版本")}
+                                    TextButton({go("正在获取目录"){chapters=WebRules.chapters(c,site,entry.url)}},enabled=busy.isEmpty()){
+                                        Text("重新获取目录")
+                                    }
+                                    TextButton({account=site}){Text("站点登录")}
+                                }
+                                if(owned==null) Small("试读不会保存在书架，点章节可从该章试读。",lines=2)
+                            }
                         }
                     }
                     if (chapters.isNotEmpty()) {
@@ -491,12 +575,15 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                                 reverse = !reverse
                             }
                         }
-                        items(chapters.size) { n ->
-                            val i = if (reverse) chapters.lastIndex - n else n
+                        if (chapters.size>12) item {
+                            OutlinedTextField(findChapter,{findChapter=it.take(100)},Modifier.fillMaxWidth(),singleLine=true,
+                                label={Text("筛选 "+choices.size+" 章")})
+                        }
+                        items(choices,key={it}) { i ->
                             Text(
                                 chapters[i].name,
                                 Modifier.fillMaxWidth()
-                                    .clickable { run(i) }
+                                    .clickable { if(local!=null)run(i) else trial(i) }
                                     .padding(vertical = 15.dp),
                                 fontSize = 16.sp,
                             )
@@ -507,7 +594,10 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             }
         }
     }
-    account?.let { site -> CatalogLogin(site) { account = null } }
+    account?.let { site -> CatalogLogin(site) {
+        account=null
+        go("更新账号状态") { index=withContext(Dispatchers.IO){SourceIndex(Sources.list(c),c)} }
+    } }
     permission?.let { (site, origin) ->
         RulePermissionDialog(site,origin,close={permission=null; retry=null}) { approved ->
             permission=null
@@ -521,4 +611,40 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
         }
     }
 
+}
+
+@Composable
+private fun ColumnScope.FirstLook(site:ReadingSource,chapter:WebChapter,data:Segment,
+    at:Int,count:Int,close:()->Unit,go:(Int)->Unit,add:()->Unit,idle:Boolean) {
+    val c=LocalContext.current
+    Section(chapter.name,"返回目录",close)
+    LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=12.dp)) {
+        if(site.comic) items(data.images) { href ->
+            val image by produceState<android.graphics.Bitmap?>(null,href) {
+                value=withContext(Dispatchers.IO) {
+                    val file=File.createTempFile("trial-", ".img",c.cacheDir)
+                    try {
+                        BookNet.download(c,site,href,file,true)
+                        BookFiles.bitmap(file,1080)
+                    } catch(e: CancellationException) { throw e }
+                    catch(_:Exception){null}
+                    finally {file.delete()}
+                }
+            }
+            val bitmap=image
+            if(bitmap!=null) Image(bitmap.asImageBitmap(),null,Modifier.fillMaxWidth(),
+                contentScale=androidx.compose.ui.layout.ContentScale.FillWidth)
+            else Small("试读图片 · 等待载入或检查书源图片权限")
+        } else {
+            val paragraphs=data.body.lineSequence().flatMap { it.chunked(1600).asSequence() }.toList()
+            items(paragraphs) { value ->
+                Text("　　"+value,Modifier.padding(vertical=5.dp),fontSize=19.sp,lineHeight=33.sp,color=Print)
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical=9.dp),horizontalArrangement=Arrangement.SpaceBetween) {
+        TextButton({go(at-1)},enabled=at>0 && idle){Text("上一章")}
+        Button(add,enabled=idle){Text("加入并继续阅读")}
+        TextButton({go(at+1)},enabled=at+1<count && idle){Text("下一章")}
+    }
 }

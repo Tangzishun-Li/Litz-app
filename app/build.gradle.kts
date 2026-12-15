@@ -90,6 +90,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:" + media)
     implementation("androidx.media3:media3-session:" + media)
     implementation("androidx.media3:media3-datasource-okhttp:" + media)
+    implementation("androidx.webkit:webkit:1.15.0")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.javascriptengine:javascriptengine:1.1.1")
     implementation("org.jsoup:jsoup:1.24.1")
     implementation("com.google.re2j:re2j:1.8")

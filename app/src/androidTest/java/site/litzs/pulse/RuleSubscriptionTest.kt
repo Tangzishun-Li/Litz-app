@@ -96,6 +96,46 @@ class RuleSubscriptionTest {
         RuleScheduler.schedule(c)
     }
 
+    @Test fun isolatedSessionsBoundedRegexAndPostTemplates() {
+        val site=ReadingSource(fixtureBook("https://fiction.invalid/","试读")
+            .put("loginUrl","/user").put("ruleSearch",JSONObject()
+                .put("bookList",":(\\w+):(\\d+);").put("name","$1").put("bookUrl","/book/$2")))
+        assertEquals("https://fiction.invalid/user",SourceSession.startUrl(site))
+        assertFalse(SourceSession.sameSite(site,"http://fiction.invalid/user"))
+        assertFalse(SourceSession.sameSite(site,"https://fiction.invalid:8443/test"))
+        assertFalse(SourceSession.sameSite(site,"https://other.invalid/"))
+        assertTrue(runCatching {RuleAccess.check(c,site,"https://outside.invalid/")}.exceptionOrNull() is ExtraOrigin)
+        try {
+            SourceSession.enable(c,site)
+            assertTrue(SourceSession.connected(c,site))
+            assertFalse(SourceSession.connected(c,site.modified {put("loginUrl","/else")}))
+            assertFalse(SourceSession.connected(c,site.modified {put("searchUrl","/else")}))
+        } finally {SourceSession.revoke(c,site.id)}
+        val hits=WebRules.searchResults(DocumentPage(site.url,"East:1;West:2;"),site)
+        assertEquals(listOf("East","West"),hits.map { it.title })
+        assertEquals("https://fiction.invalid/book/2",hits.last().url)
+        val template="/find/{{page}},"+JSONObject().put("method","POST").put("charset","GBK")
+            .put("headers",JSONObject().put("Cookie","discard").put("Host","discard")
+                .put("Accept","application/json").put("Authorization","discard"))
+            .put("body","k={{key}}&page={{page}}")
+        val post=RuleRequests.prepare(site,template,"山",2)
+        assertEquals("k=%C9%BD&page=2",post.body)
+        assertEquals("https://fiction.invalid/find/2",post.url)
+        assertEquals(mapOf("accept" to "application/json"),post.headers)
+        val json=RuleRequests.prepare(site,"/q,"+JSONObject().put("method","POST")
+            .put("body",JSONObject().put("name","{{key}}")),"冬\"日",1)
+        assertEquals("冬\"日",JSONObject(requireNotNull(json.body)).getString("name"))
+    }
+
+    @Test fun qrPreviewDoesNotFetchTheDecodedUrl() {
+        val url="https://books.invalid/subscriptions"
+        val code=com.google.zxing.qrcode.QRCodeWriter().encode(url,com.google.zxing.BarcodeFormat.QR_CODE,320,320)
+        val bitmap=android.graphics.Bitmap.createBitmap(IntArray(320*320) {
+            if(code[it%320,it/320]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        },320,320,android.graphics.Bitmap.Config.ARGB_8888)
+        try { assertEquals(url,site.litzs.pulse.ui.BookCode.decode(bitmap)) } finally {bitmap.recycle()}
+    }
+
     @Test fun partialSourcesAreSearchableButOnlyTheirActualStageCanRun():Unit=runBlocking {
         ShelfFixture().use { fixture ->
             val source=ReadingSource(fixtureBook(fixture.origin+"/","静态搜索")

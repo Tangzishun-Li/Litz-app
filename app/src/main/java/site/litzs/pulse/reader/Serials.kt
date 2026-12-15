@@ -117,16 +117,20 @@ internal object Serials {
         }
     }
 
+    fun id(site:ReadingSource,hit:ShelfHit)=digest("serial:"+site.id+"|"+hit.url)
+
     suspend fun add(
         c: Context,
         site: ReadingSource,
         hit: ShelfHit,
         chapters: List<WebChapter>,
         start: Int,
+        startReading:Boolean=true,
     ): Volume =
         withContext(Dispatchers.IO) {
             require(start in chapters.indices && chapters.size <= 30000) { "目录为空或章节太多" }
-            val id = digest("serial:" + site.id + "|" + hit.url)
+            val id = id(site,hit)
+            if (startReading) ReadingStep.BODY.requireReady(c,site)
             lock(id).withLock {
                 if (ReaderStore.meta(c, id).exists()) return@withLock ReaderStore.load(c, id)
                 val dir = ReaderStore.folder(c, id)
@@ -152,11 +156,11 @@ internal object Serials {
                 ReaderStore.prefs(c)
                     .edit()
                     .putInt(id + "page", start)
-                    .putString("current", id)
+                    .apply { if(startReading) putString("current",id) }
                     .apply()
                 ReaderStore.updated(c)
                 val ready = ReaderStore.progress(c, v)
-                cacheChapter(c, ready, info, site, start, true)
+                if(startReading) cacheChapter(c, ready, info, site, start, true)
                 if (hit.cover.isNotEmpty() && BookNet.mayUse(site, hit.cover)) {
                     try {
                         BookNet.download(c, site, hit.cover, File(dir, "poster"), true)

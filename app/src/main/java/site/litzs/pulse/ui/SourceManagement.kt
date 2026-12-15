@@ -38,6 +38,8 @@ internal fun ColumnScope.SourceManagement(
     subscriptions: ()->Unit,
     edit: (ReadingSource?)->Unit,
     pick: ()->Unit,
+    scan: (String)->Unit,
+    listState: LazyListState,
     export: (Set<String>?)->Unit,
     account: (ReadingSource)->Unit,
     permission: (ReadingSource)->Unit,
@@ -106,10 +108,10 @@ internal fun ColumnScope.SourceManagement(
         TextButton({edit(null)},enabled=active){Text("新建 / 粘贴")}
         TextButton(pick,enabled=active){Text("导入文件")}
         TextButton({select(emptySet())},enabled=active && index.sites.isNotEmpty()){Text("批量")}
+        BookCodeButton(active,scan)
         TextButton({export(null)},enabled=active && index.sites.isNotEmpty()){Text("导出全部")}
     }
-    val listState=rememberLazyListState()
-    LaunchedEffect(term,filter,groupFilter,order) { listState.scrollToItem(0) }
+    LaunchedEffect(term,filter,groupFilter,order) { if (listState.firstVisibleItemIndex>=visible.size) listState.scrollToItem(0) }
     LazyColumn(Modifier.weight(1f),state=listState,verticalArrangement=Arrangement.spacedBy(5.dp),
         contentPadding=PaddingValues(bottom=18.dp)) {
         if (!multi) item {
@@ -134,6 +136,7 @@ internal fun ColumnScope.SourceManagement(
                     if(multi) Checkbox(on,{toggle(site.id)},enabled=active)
                     Column(Modifier.weight(1f)) {
                         Strong(site.name)
+                    index.latency[site.id]?.takeIf {it>0}?.let {Small("上次响应  "+it+" ms",Tide)}
                         Small(listOf(site.kind,site.host,site.group).filter { it.isNotBlank() }.joinToString(" · "),lines=1)
                     }
                     if (multi) Small(if(site.enabled)"已启用" else "已停用",if(site.enabled)Tide else Quiet)
@@ -145,11 +148,24 @@ internal fun ColumnScope.SourceManagement(
                             DropdownMenu(menu,{menu=false}) {
                                 DropdownMenuItem(text={Text("只搜这条书源")},onClick={menu=false;search(site)})
                             DropdownMenuItem(text={Text("账号")},onClick={menu=false;account(site)})
-                                DropdownMenuItem(text={Text(if (site.mode=="opds") "浏览" else "测试")},
-                                    enabled=site.enabled && index.participation[site.id]==Participation.READY,onClick={menu=false;test(site)})
+                                DropdownMenuItem(text={Text(if (site.mode=="opds") "浏览" else "检查与调试")},
+                                    enabled=site.mode!="opds" || site.enabled,onClick={menu=false;test(site)})
                                 DropdownMenuItem(text={Text("访问权限")},onClick={menu=false;permission(site)})
                                 DropdownMenuItem(text={Text("编辑")},onClick={menu=false;edit(site)})
-                                DropdownMenuItem(text={Text("移除",color=Copper)},onClick={menu=false;removal=setOf(site.id)})
+                                if (site.discover.isNotEmpty()) {
+                                val onNow=site.raw.optBoolean("enabledExplore",true)
+                                DropdownMenuItem(text={Text(if(onNow)"关闭发现" else "启用发现")},onClick={
+                                    menu=false;change(SourceChanges(explore=!onNow),setOf(site.id))
+                                })
+                            }
+                            if(order==SiteOrder.SAVED) {
+                                val at=index.sites.indexOf(site)
+                                listOf("置顶" to 0,"上移" to at-1,"下移" to at+1,"置底" to index.sites.lastIndex).forEach { (label,pos) ->
+                                    if(pos in index.sites.indices && pos!=at)
+                                        DropdownMenuItem(text={Text(label)},onClick={menu=false;change(SourceChanges(position=pos),setOf(site.id))})
+                                }
+                            }
+                            DropdownMenuItem(text={Text("移除",color=Copper)},onClick={menu=false;removal=setOf(site.id)})
                             }
                         }
                     }

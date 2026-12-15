@@ -124,7 +124,7 @@ internal object RuleAccess {
         require(dest.username.isEmpty() && dest.password.isEmpty()) { "请移除网址里的账号信息" }
         val base=site?.url?.toHttpUrlOrNull()
         if (base!=null && origin(base)==origin(dest)) return false
-        if (dest.isHttps && (site?.needsScript!=true ||
+        if (dest.isHttps && (site?.mode!="legado" || site.search.isBlank() && site.ruleToc.length()==0 && site.ruleContent.length()==0 && site.discover.isBlank() && !site.needsScript ||
             base!=null && base.host==dest.host && dest.port==443)) return true
         require(site!=null && base!=null && site.mode in setOf("legado","opds")) {
             "请在书源设置中确认网址"

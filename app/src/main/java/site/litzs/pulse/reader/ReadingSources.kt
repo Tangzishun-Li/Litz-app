@@ -162,6 +162,7 @@ internal object Sources {
             val next = byId[site.id]
             if (next == null || next !== site && site.ruleVersion != next.ruleVersion) {
                 RuleAccess.revoke(c,site.id)
+                SourceSession.revoke(c,site.id)
             }
         }
         val keep = all.filter { it.mode == "opds" }.associateBy { it.id }
@@ -236,11 +237,14 @@ internal object BookNet {
         site: ReadingSource?,
         href: String,
         post: String? = null,
+        overrides: Map<String,String> = emptyMap(),
+        encoding:String? = null,
         block: suspend (Response) -> T,
     ): T =
         withContext(Dispatchers.IO) {
             var current = href
             var body = post
+        var sameChain=true
             var useAccount = site != null && CatalogAccess.allowed(site, href) && post == null
             repeat(6) {
                 ensureActive()
@@ -265,7 +269,13 @@ internal object BookNet {
                         base.newBuilder().query(null).fragment(null).build().toString(),
                     )
                 }
-                if (useAccount && site != null) {
+                sameChain=sameChain && base!=null && RuleAccess.origin(base)==RuleAccess.origin(dest)
+            if (sameChain && site!=null && site.mode=="legado") {
+                val fields=RuleRequests.safeHeaders(headers ?: JSONObject()) + overrides
+                fields.forEach { (key,value) -> if(key!="content-type") req.header(key,value) }
+                SourceSession.header(c,site,current)?.let { req.header("Cookie",it) }
+            }
+            if (useAccount && site != null) {
                     useAccount = CatalogAccess.allowed(site, current)
                     if (useAccount)
                         CatalogAccess.header(c, site, current)?.let {
@@ -274,10 +284,10 @@ internal object BookNet {
                 }
                 body?.let {
                     req.post(
-                        it.toRequestBody(
-                            (if (it.trimStart().startsWith("{")) "application/json"
-                                else "application/x-www-form-urlencoded")
-                                .toMediaType()
+                        it.toByteArray(charset(encoding ?: "UTF-8")).toRequestBody(
+                        (overrides["content-type"] ?:
+                            if (it.trimStart().startsWith("{") || it.trimStart().startsWith("[")) "application/json"
+                            else "application/x-www-form-urlencoded").toMediaType()
                         )
                     )
                 }
@@ -297,7 +307,9 @@ internal object BookNet {
                     val response = call.execute()
                     response.use { res ->
                         ensureActive()
-                        if (res.code in setOf(301, 302, 303, 307, 308)) {
+                        if(sameChain && site!=null && site.mode=="legado")
+                        SourceSession.update(c,site,current,res.headers("Set-Cookie"))
+                    if (res.code in setOf(301, 302, 303, 307, 308)) {
                             val next = absolute(current, res.header("Location").orEmpty())
                             if (res.code in setOf(301, 302, 303)) body = null
                             require(
@@ -312,7 +324,9 @@ internal object BookNet {
                         } else {
                             if (res.code == 401 && site?.mode == "opds")
                                 error("书库需要登录或账号已失效，请在书源管理中设置账号")
-                            require(res.isSuccessful) { "书源返回 HTTP " + res.code }
+                            if (res.code==401 || res.code==403)
+                            error("站点拒绝访问，可能需要登录或重新验证。HTTP "+res.code)
+                        require(res.isSuccessful) { "书源返回 HTTP " + res.code }
                             return@withContext block(res)
                         }
                     }
@@ -330,12 +344,14 @@ internal object BookNet {
         url: String,
         post: String? = null,
         cap: Int = 6 shl 20,
+        headers: Map<String,String> = emptyMap(),
+        encoding:String? = null,
     ): DocumentPage =
-        request(c, site, url, post) { r ->
+        request(c, site, url, post, headers,encoding) { r ->
             val bytes = r.body.byteStream().readLimited(cap)
             val charset = runCatching { r.body.contentType()?.charset() }.getOrNull()
             val text =
-                if (charset == null) ReaderStore.decodeText(bytes) else bytes.toString(charset)
+                if (charset != null) bytes.toString(charset) else if (encoding!=null) bytes.toString(java.nio.charset.Charset.forName(encoding)) else ReaderStore.decodeText(bytes)
             DocumentPage(r.request.url.toString(), text.removePrefix("\uFEFF"))
         }
 
