@@ -254,8 +254,14 @@ class MusicShelfUiTest {
             ui.runOnIdle {stream.value=true}
             loaded("歌曲 70")
             assertEquals(1,catalogCount.get())
-            ui.onNodeWithContentDescription("返回专辑或歌单列表").performClick()
-            loaded("唱片 20")
+            repeat(3) { pass ->
+                ui.onNodeWithContentDescription("返回专辑或歌单列表").performClick()
+                loaded("唱片 20")
+                if (pass < 2) {
+                    ui.onNodeWithText("唱片 20").performClick()
+                    loaded("歌曲 70")
+                }
+            }
             ui.runOnIdle {stream.value=false}
             ui.waitForIdle()
             assertEquals(NasRoutePage(),cursor.read("new connection"))

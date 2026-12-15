@@ -161,7 +161,6 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
     val p=active
     val group=detail
     val address=NasRoutePage(section,group,artist,page,groupPage,search)
-    val scroll=key(p?.identity,address){rememberLazyListState()}
     var content by remember(p?.identity,address,version) { mutableStateOf<NasPage?>(null) }
     fun select(value:NasProfile?) {
         val old=trail.read(value?.identity.orEmpty())
@@ -175,7 +174,13 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         active=value
     }
     val entries=content
-    if(entries!=null && p!=null) DisposableEffect(entries,address,p.identity) {
+    // A route owns its list and initial position together. Avoid scrolling the old,
+    // empty list while Compose is replacing it with an album or its parent.
+    val scroll = remember(p?.identity, address, version, entries) {
+        val position = entries?.let { trail.place(address,it) } ?: (0 to 0)
+        LazyListState(position.first, position.second)
+    }
+    if(entries!=null && p!=null) DisposableEffect(scroll) {
         onDispose {
             trail.keep(p.identity,address,entries,scroll.firstVisibleItemIndex,scroll.firstVisibleItemScrollOffset)
         }
@@ -201,8 +206,6 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         try {
             val result=NasMusic(p).browse(section,page,search,group)
             if (!isActive) return@LaunchedEffect
-            val (i,offset)=trail.place(address,result)
-            scroll.requestScrollToItem(i,offset)
             content=result
         } catch(e:CancellationException) { throw e }
           catch(e:Exception) { error=playbackIssue(e) }
@@ -266,8 +269,8 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
                 }
                 if (message.isNotEmpty()) Small(message,Tide)
             }
-            LazyColumn(Modifier.weight(1f).testTag("nas-recordings"),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                if (rows!=null) {
+            if (rows == null) Spacer(Modifier.weight(1f)) else key(scroll) {
+                LazyColumn(Modifier.weight(1f).testTag("nas-recordings"),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     if (rows.groups.isEmpty() && rows.tracks.isEmpty())
                         item { Notice(if(section==NasList.SEARCH) "没有匹配的歌，换个关键词试试" else "还没有内容，在 Navidrome 扫描曲库后再来查看。") }
                     items(rows.groups) { record ->
