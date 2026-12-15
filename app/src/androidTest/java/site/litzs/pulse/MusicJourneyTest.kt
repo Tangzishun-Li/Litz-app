@@ -163,7 +163,8 @@ class MusicJourneyTest {
             ui.waitUntil(5_000) { motion.fraction >= .6f }
             Assert.assertEquals(if (edge == BackEventCompat.EDGE_LEFT) 1 else -1, motion.edge)
             val preview = view.getUnclippedBoundsInRoot()
-            Assert.assertTrue(preview.width < before.width && preview.top > before.top)
+            val shrank = preview.right.value - preview.left.value < before.right.value - before.left.value
+            Assert.assertTrue("preview must shrink and descend from $before to $preview", shrank && preview.top > before.top)
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
             ui.waitUntil(5_000) { !motion.active }
             Assert.assertEquals(0, completed)

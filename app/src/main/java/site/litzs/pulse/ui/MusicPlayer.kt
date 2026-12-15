@@ -181,10 +181,18 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
         return
     }
     var page by rememberSaveable { mutableIntStateOf(initialPage.coerceIn(0,2)) }
-    var versions by remember {mutableStateOf(false)}
-    var details by remember(t.key){mutableStateOf(false)}
-    val rev by ListeningLibrary.revision.collectAsState()
-    val liked by produceState(false,t.key,rev){value=ListeningLibrary.lookup(c,t.key)?.liked==true}
+    var versions by remember(deck.currentId) { mutableStateOf(false) }
+    var details by remember(deck.currentId) { mutableStateOf(false) }
+    val rev by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
+    var liked by remember(t.key) { mutableStateOf<Boolean?>(null) }
+    var savingLike by remember(t.key) { mutableStateOf(false) }
+    LaunchedEffect(t.key, rev, savingLike) {
+        if (!savingLike) {
+            try { liked = ListeningLibrary.lookup(c,t.key)?.liked == true }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { liked = null }
+        }
+    }
     val scope=rememberCoroutineScope()
     var timer by rememberSaveable { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
@@ -243,8 +251,21 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                         Text(t.name,Modifier.weight(1f,fill=false).clickable{details=true},fontSize=if(compact)18.sp else 23.sp,
                             fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,color=Print,maxLines=1,
                             overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        IconButton({scope.launch {ListeningLibrary.like(c,t,!liked)}},Modifier.size(38.dp)){
-                            Glyph(Mark.HEART,if(liked)Copper else Quiet,21.dp,if(liked)"取消喜欢" else "喜欢")
+                        IconButton({
+                            savingLike = true
+                            scope.launch {
+                                try {
+                                    val wasLiked = liked ?: (ListeningLibrary.lookup(c,t.key)?.liked == true)
+                                    ListeningLibrary.like(c,t,!wasLiked)
+                                    liked = !wasLiked
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) {
+                                    android.widget.Toast.makeText(c,"保存喜欢时出错，请重试",android.widget.Toast.LENGTH_SHORT).show()
+                                } finally { savingLike = false }
+                            }
+                        }, Modifier.size(42.dp), enabled = !savingLike) {
+                            Glyph(Mark.HEART, if (liked == true) Copper else Quiet, 21.dp,
+                                if (liked == true) "取消喜欢" else "喜欢")
                         }
                     }
                     Small(listOfNotNull(t.artist.takeIf(String::isNotBlank),if(t.onNas)activePath?.label?:"飞牛" else t.provider)

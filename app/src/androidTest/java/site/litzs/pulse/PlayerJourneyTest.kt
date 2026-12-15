@@ -123,6 +123,41 @@ class PlayerJourneyTest {
         ui.onNodeWithTag("music-strip").assertIsDisplayed()
     }
 
+    @Test fun scrubWhilePausedAndSwipeBothWaysKeepTheSameSessionAndQueue() {
+        val original = LitzPlayer.state.value
+        ui.onNodeWithTag("open-player").performClick()
+        waitTag("player-cover")
+        ui.onNodeWithContentDescription("播放进度").performTouchInput {
+            swipe(Offset(width * .12f, center.y), Offset(width * .55f, center.y), durationMillis = 400)
+        }
+        until("the slider commits on release") { LitzPlayer.state.value.position in 45_000L..85_000L }
+        assertFalse(LitzPlayer.state.value.playing)
+        assertNull(LitzPlayer.service)
+        ui.onNodeWithContentDescription("喜欢").performClick()
+        ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("player-cover").performTouchInput { swipeLeft() }
+        until("left plays the next track") {
+            LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
+        }
+        val service = requireNotNull(LitzPlayer.service)
+        ui.onNodeWithContentDescription("喜欢").assertExists()
+        ui.onNodeWithTag("player-cover").performTouchInput { swipeRight() }
+        until("right returns to previous track") {
+            LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[1] }
+        }
+        ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("收起播放器").performClick()
+        waitTag("player-stage", false)
+        ui.onNodeWithText("收藏馆").performClick()
+        ui.onNodeWithContentDescription("下一首").performClick()
+        until("the other tab controls the same queue") {
+            LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
+        }
+        assertSame(service, LitzPlayer.service)
+        assertEquals(original.ids, LitzPlayer.state.value.ids)
+        ui.runOnIdle { assertEquals(1, service.sessions.size) }
+    }
+
     @Test fun transientAudioFocusAndScreenOffTransportKeepOneSession() {
         ui.onNodeWithContentDescription("继续播放").performClick()
         until("local audio started") { LitzPlayer.state.value.playing }
