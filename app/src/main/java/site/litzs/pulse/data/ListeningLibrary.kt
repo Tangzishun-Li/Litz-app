@@ -24,7 +24,7 @@ internal data class TrackHistory(val millis:Long,val week:Long,val month:Long,va
 
 /** The phone's index is separate from the active queue, remote catalog and NAS acknowledgements. */
 internal object ListeningLibrary {
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"listening.db",null,1) {
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"listening.db",null,2) {
         override fun onConfigure(db:SQLiteDatabase) {db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("""CREATE TABLE songs(uid TEXT PRIMARY KEY,meta TEXT NOT NULL,
@@ -40,21 +40,34 @@ internal object ListeningLibrary {
                 PRIMARY KEY(uid,day,h))""")
             db.execSQL("CREATE INDEX by_day ON listening(day)")
             db.execSQL("CREATE TABLE folders(uri TEXT PRIMARY KEY,label TEXT,updated INTEGER)")
+            addCatalog(db)
+        }
+        private fun addCatalog(db:SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE tags(uid TEXT PRIMARY KEY REFERENCES songs(uid) ON DELETE CASCADE,
+                genre TEXT NOT NULL,folder TEXT NOT NULL,parent TEXT NOT NULL)""")
+            db.execSQL("""CREATE TABLE bookmarks(kind TEXT NOT NULL,name TEXT NOT NULL,credit TEXT NOT NULL,
+                cover TEXT NOT NULL REFERENCES songs(uid),pinned INTEGER DEFAULT 0,changed INTEGER,
+                PRIMARY KEY(kind,name,credit))""")
+            db.execSQL("CREATE INDEX by_album ON songs(album,artist)")
+            db.execSQL("CREATE INDEX by_artist ON songs(artist)")
+            db.execSQL("CREATE INDEX by_likes ON songs(liked,added DESC)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
             // Additive schema migrations only. Never rebuild a user's playlists.
-            check(oldVersion==newVersion)
+            if(oldVersion<2)addCatalog(db)
         }
     }
     private var open:Store?=null
     @Synchronized private fun db(c:Context)=(open?:Store(c).also {open=it}).writableDatabase
     val revision=MutableStateFlow(0L)
+    val catalogRevision=MutableStateFlow(0L)
     private val io=CoroutineScope(SupervisorJob()+Dispatchers.IO.limitedParallelism(1))
     private suspend fun <T> read(c:Context,body:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO){body(db(c))}
-    private suspend fun <T> change(c:Context,body:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO) {
+    private suspend fun <T> change(c:Context,refreshIndex:Boolean=true,body:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO) {
         val db=db(c)
         db.beginTransaction()
         val result=try {body(db).also {db.setTransactionSuccessful()}}finally{db.endTransaction()}
+        if(refreshIndex)catalogRevision.update {it+1}
         revision.update {it+1}
         result
     }
@@ -109,9 +122,15 @@ internal object ListeningLibrary {
         db.rawQuery("$sql WHERE $filter AND (instr(name,?) OR instr(artist,?) OR instr(album,?)) ORDER BY $by LIMIT "+
             limit.coerceIn(1,QueueIds.LIMIT),args.toTypedArray()).rows(::item)
     }
-    suspend fun register(c:Context,tracks:List<Track>,lyrics:Map<String,String> = emptyMap())=change(c){db->
+    suspend fun register(c:Context,tracks:List<Track>,lyrics:Map<String,String> = emptyMap())=
+        registerIndexed(c,tracks,lyrics,emptyMap())
+    suspend fun registerIndexed(c:Context,tracks:List<Track>,lyrics:Map<String,String>,tags:Map<String,SongTags>)=change(c){db->
         tracks.forEach {t->
             store(db,t,true)
+            tags[t.key]?.let {
+                db.execSQL("INSERT OR REPLACE INTO tags(uid,genre,folder,parent) VALUES(?,?,?,?)",
+                    arrayOf(t.key,it.genre,it.folder,it.folderKey))
+            }
             lyrics[t.key]?.let {uri->db.execSQL("UPDATE songs SET lyrics=? WHERE uid=?",arrayOf(uri,t.key))}
         }
     }
@@ -140,7 +159,9 @@ internal object ListeningLibrary {
     }
     suspend fun record(c:Context,t:Track,ms:Long,now:Long) {
         if(ms !in 1..30000 || !MusicRoutes.prefs(c).getBoolean("record",true))return
-        change(c){db->
+        var inserted=false
+        change(c,refreshIndex=false){db->
+            inserted=db.rawQuery("SELECT 1 FROM songs WHERE uid=?",arrayOf(t.key)).use {!it.moveToFirst()}
             store(db,t)
             db.execSQL("UPDATE songs SET played=max(played,?),heard=heard+? WHERE uid=?",arrayOf(now,ms,t.key))
             for(slice in timeSlices(now,ms,ZoneId.systemDefault())) {
@@ -149,6 +170,7 @@ internal object ListeningLibrary {
                 db.execSQL("UPDATE listening SET ms=ms+? WHERE uid=? AND day=? AND h=?",arrayOf(slice.millis,t.key,day,slice.hour))
             }
         }
+        if(inserted)catalogRevision.update {it+1}
     }
     suspend fun history(c:Context,t:Track):TrackHistory=read(c){db->
         val today=LocalDate.now()
@@ -175,6 +197,65 @@ internal object ListeningLibrary {
             FROM mixes ORDER BY pinned DESC,changed DESC""",null).rows {
             Mix(it.getString(0),it.getString(1),it.getLong(2),it.getInt(3),it.getInt(4)==1)
         }
+    }
+    suspend fun catalog(c:Context) = read(c){db->
+        db.rawQuery("""SELECT meta,copy,genre,folder,parent FROM songs LEFT JOIN tags USING(uid)
+            ORDER BY songs.rowid LIMIT ${QueueIds.LIMIT}""",null).rows {cursor->
+            val t=parse(cursor.getString(0))
+            val tags=when {
+                !cursor.isNull(2)->SongTags(cursor.getString(2),cursor.getString(3),cursor.getString(4))
+                t.phoneAudio->SongTags.from(android.net.Uri.parse(t.document))
+                else->SongTags()
+            }
+            CatalogSong(t,cursor.getInt(1)==1,tags)
+        }
+    }
+
+    private fun readBookmarks(db:SQLiteDatabase) = db.rawQuery("""
+        SELECT b.kind,b.name,b.credit,s.meta,b.pinned FROM bookmarks b JOIN songs s ON s.uid=b.cover
+        ORDER BY b.pinned DESC,b.changed DESC,b.rowid DESC""",null).rows {
+        val key=LibraryKey(LibraryFacet.valueOf(it.getString(0)),it.getString(1),it.getString(2))
+        MusicBookmark(key,parse(it.getString(3)),it.getInt(4)==1)
+    }
+    suspend fun bookmarks(c:Context) = read(c,::readBookmarks)
+    suspend fun bookmark(c:Context,t:Track,kind:LibraryFacet,on:Boolean)=change(c){db->
+        val key=requireNotNull(t.collectionKey(kind))
+        if(on) {
+            store(db,t,true)
+            db.execSQL("INSERT OR IGNORE INTO bookmarks(kind,name,credit,cover,changed) VALUES(?,?,?,?,?)",
+                arrayOf(kind.name,key.name,key.credit,t.key,System.currentTimeMillis()))
+        } else db.execSQL("DELETE FROM bookmarks WHERE kind=? AND name=? AND credit=?",
+            arrayOf(kind.name,key.name,key.credit))
+    }
+    suspend fun pinBookmark(c:Context,b:MusicBookmark)=change(c){db->
+        db.execSQL("UPDATE bookmarks SET pinned=1-pinned WHERE kind=? AND name=? AND credit=?",
+            arrayOf(b.id.facet.name,b.id.name,b.id.credit))
+    }
+    suspend fun group(c:Context,key:LibraryKey)=read(c){db->
+        require(key.name.isNotBlank())
+        val (match,args)=when(key.facet){
+            LibraryFacet.ARTIST->"artist=?" to arrayOf(key.name)
+            LibraryFacet.ALBUM->"album=? AND artist=?" to arrayOf(key.name,key.credit)
+            else->error("只有专辑或歌手可以收藏")
+        }
+        db.rawQuery("SELECT meta FROM songs WHERE $match ORDER BY rowid LIMIT ${QueueIds.LIMIT}",args)
+            .rows {parse(it.getString(0))}
+    }
+
+    // The first screen never parses a whole playlist or scans a folder.
+    suspend fun home(c:Context)=read(c){db->
+        val likes=db.rawQuery("SELECT count(*) FROM songs WHERE liked=1",null).use {it.moveToFirst();it.getInt(0)}
+        fun covers(where:String,sort:String,limit:Int) = db.rawQuery(
+            "SELECT meta FROM songs WHERE $where ORDER BY $sort DESC,rowid DESC LIMIT $limit",null)
+            .rows {parse(it.getString(0))}
+        val mixes=db.rawQuery("""SELECT uid,title,rev,(SELECT count(*) FROM members WHERE mix=m.uid),pinned,
+            (SELECT s.meta FROM members r JOIN songs s ON s.uid=r.song WHERE r.mix=m.uid AND r.ord=0)
+            FROM mixes m ORDER BY pinned DESC,changed DESC""",null).rows {
+            CoverMix(Mix(it.getString(0),it.getString(1),it.getLong(2),it.getInt(3),it.getInt(4)==1),
+                if(it.isNull(5))null else parse(it.getString(5)))
+        }
+        MusicHomeSnapshot(likes,covers("liked=1","added",1).firstOrNull(),mixes,readBookmarks(db),
+            covers("played>0","played",12),covers("added>0","added",12))
     }
     private fun checkVersion(db:SQLiteDatabase,m:Mix) {
         val current=db.rawQuery("SELECT rev FROM mixes WHERE uid=?",arrayOf(m.id)).use {if(it.moveToFirst())it.getLong(0) else -1L}

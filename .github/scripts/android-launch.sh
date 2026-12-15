@@ -16,7 +16,7 @@ api=35
 image='system-images;android-35;default;x86_64'
 if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.1 ) ]]; then
     api=37
-    image='system-images;android-37.0;default;x86_64'
+    image='system-images;android-37.0;google_apis;x86_64'
 fi
 pkg=site.litzs.pulse
 (cd out/test && sha256sum -c SHA256SUMS)
@@ -68,8 +68,11 @@ fi
 release="$work/Litz-$version.apk"
 sha=$(sha256sum "$release" | cut -d' ' -f1)
 adb start-server
+graphics=(-gpu swangle -feature -Vulkan -memory 3000)
+# API 37 needs the Vulkan path for task snapshots. Do not reuse the API 35 workaround.
+if [[ $api == 37 ]]; then graphics=(-gpu swiftshader -memory 4096); fi
 emulator -avd LitzTest -port 5582 -no-window -no-snapshot -no-boot-anim -no-audio \
-    -gpu swangle -feature -Vulkan -cores 2 -memory 3000 -accel on -no-metrics > "$work/boot.log" 2>&1 &
+    "${graphics[@]}" -cores 2 -accel on -no-metrics > "$work/boot.log" 2>&1 &
 emulator_pid=$!
 cleanup() {
     rc=$?

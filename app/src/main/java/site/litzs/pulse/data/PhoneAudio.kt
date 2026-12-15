@@ -87,7 +87,7 @@ internal object PhoneAudio {
         } catch(e:CancellationException){throw e} catch(_:Exception){null}
     }
 
-    private fun metadata(c:Context,uri:Uri,name:String,bytes:Long):Track? {
+    private fun metadata(c:Context,uri:Uri,name:String,bytes:Long,tags:MutableMap<String,SongTags>):Track? {
         if(uri.scheme!="content")return null
         val fileLabel=name.substringBeforeLast('.').take(180).ifBlank {"本地音频"}
         val key=digest(uri.toString())
@@ -100,6 +100,7 @@ internal object PhoneAudio {
             val t=Track(key,text(MediaMetadataRetriever.METADATA_KEY_TITLE).ifBlank {fileLabel},
                 text(MediaMetadataRetriever.METADATA_KEY_ARTIST),text(MediaMetadataRetriever.METADATA_KEY_ALBUM),
                 "本机",duration.coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),"song","","",bytes,"",uri.toString())
+            tags[key]=SongTags.from(uri,runCatching {text(MediaMetadataRetriever.METADATA_KEY_GENRE)}.getOrDefault(""))
             return t
         } catch(e:SecurityException){throw e}
         catch(_:Exception) {
@@ -111,6 +112,7 @@ internal object PhoneAudio {
     suspend fun readDocuments(c:Context,uris:List<Uri>):List<Track> = withContext(Dispatchers.IO) {
         require(uris.size<=QueueIds.LIMIT)
         val resolver=c.contentResolver
+        val tags=hashMapOf<String,SongTags>()
         val list=uris.distinct().mapNotNull {uri->
             ensureActive()
             if(uri.scheme!="content")return@mapNotNull null
@@ -119,10 +121,10 @@ internal object PhoneAudio {
                 val data=resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE),null,null,null)?.use {
                     if(it.moveToFirst())it.getString(0).orEmpty() to it.getLong(1) else null
                 }
-                metadata(c,uri,data?.first.orEmpty(),data?.second?:0L)
+                metadata(c,uri,data?.first.orEmpty(),data?.second?:0L,tags)
             }.getOrNull()
         }
-        if(list.isNotEmpty())ListeningLibrary.register(c,list)
+        if(list.isNotEmpty())ListeningLibrary.registerIndexed(c,list,emptyMap(),tags)
         list
     }
     suspend fun scan(c:Context,tree:Uri,progress:(Int)->Unit={}):FolderScan = withContext(Dispatchers.IO) {
@@ -133,8 +135,9 @@ internal object PhoneAudio {
             resolver.takePersistableUriPermission(tree,flags)
         val root=DocumentsContract.getTreeDocumentId(tree)
         val label=root.substringAfterLast('/').substringAfterLast(':').take(72).ifBlank {"音乐文件夹"}
-        val dirs=ArrayDeque<String>()
-        dirs.add(root)
+        val dirs=ArrayDeque<Pair<String,String>>()
+        val tags=hashMapOf<String,SongTags>()
+        dirs.add(root to label)
         val seen=hashSetOf<String>()
         var count=0
         var skipped=0
@@ -142,8 +145,8 @@ internal object PhoneAudio {
         val texts=hashMapOf<String,String>()
         suspend fun flush() {
             if(pending.isEmpty())return
-            ListeningLibrary.register(c,pending.toList(),texts.toMap())
-            pending.clear();texts.clear()
+            ListeningLibrary.registerIndexed(c,pending.toList(),texts.toMap(),tags.toMap())
+            pending.clear();texts.clear();tags.clear()
             withContext(Dispatchers.Main){progress(count)}
         }
         val projection=arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE)
@@ -151,7 +154,7 @@ internal object PhoneAudio {
         var limited=false
         while(dirs.isNotEmpty() && !limited){
             ensureActive()
-            val id=dirs.removeFirst()
+            val (id,directory)=dirs.removeFirst()
             if(!seen.add(id))continue
             val uri=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id)
             val local=mutableListOf<Triple<Uri,String,Long>>()
@@ -164,7 +167,7 @@ internal object PhoneAudio {
                     val row=cursor.getString(0)?:continue
                     val name=cursor.getString(1).orEmpty()
                     val type=cursor.getString(2).orEmpty()
-                    if(type==Document.MIME_TYPE_DIR){dirs.add(row);continue}
+                    if(type==Document.MIME_TYPE_DIR){dirs.add(row to name.take(120).ifBlank {"音乐文件夹"});continue}
                     val f=DocumentsContract.buildDocumentUriUsingTree(tree,row)
                     val ext=name.substringAfterLast('.',"").lowercase()
                     when {
@@ -175,8 +178,9 @@ internal object PhoneAudio {
             }
             for ((uriSong,name,size) in local) {
                 ensureActive()
-                val t=try {metadata(c,uriSong,name,size)}catch(e:SecurityException){throw e}catch(_:Exception){null}
+                val t=try {metadata(c,uriSong,name,size,tags)}catch(e:SecurityException){throw e}catch(_:Exception){null}
                 if(t==null)skipped++ else {
+                    tags[t.key]=(tags[t.key]?:SongTags()).copy(folder=directory,folderKey=tree.authority+"|"+id)
                     pending+=t
                     count++
                     lrc[name.substringBeforeLast('.').lowercase()]?.let {texts[t.key]=it.toString()}
