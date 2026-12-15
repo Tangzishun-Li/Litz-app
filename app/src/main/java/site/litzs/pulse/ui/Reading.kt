@@ -31,7 +31,7 @@ import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
     SERIES, BATCH, CHECK, EDITIONS, DIAGNOSE, JOURNAL,
-    ADD, DETAILS, LISTS, CACHE, DAV, EXPORT,
+    ADD, DETAILS, LISTS, CACHE, DAV, EXPORT, AUDIO,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
     ORDER,
@@ -93,7 +93,11 @@ internal fun Bookshelf(read: () -> Unit) {
     var job by remember { mutableStateOf<Job?>(null) }
     val groups=remember(inventory,rev,unlocked) { ShelfFolders.list(c,inventory,unlocked) }
     val visible=remember(groups,rev){groups.filter { ShelfFolders.style(c,it).visible && it !in ShelfFolders.confidential(c) }}
-    val tabs=remember(visibleBooks,visible,controls) {
+    val audioRevision by AudioBooks.revision.collectAsState()
+    val parts by Part.revision.collectAsState()
+    val audioOn=remember(parts){AudioBooks.enabled(c)}
+    val hasBooks=remember(audioRevision,audioOn){audioOn && AudioBooks.ids(c).isNotEmpty()}
+    val tabs=remember(visibleBooks,visible,controls,hasBooks) {
         buildList {
             if (controls.folders) add("文件夹")
             val defaults=ShelfLogic.builtin.filter {g->
@@ -102,6 +106,7 @@ internal fun Bookshelf(read: () -> Unit) {
             addAll(defaults.filter { it=="全部" || it=="在读" })
             if(!controls.folders)addAll(visible.map {FOLDER+it})
             if(visibleBooks.any {it.series.isNotBlank()})add("系列")
+            if(hasBooks)add("有声书")
             addAll(defaults.filterNot { it=="全部" || it=="在读" })
         }
     }
@@ -154,6 +159,7 @@ internal fun Bookshelf(read: () -> Unit) {
         if (!unlocked && filter=="私密") {filter="全部";panel=null;focused=null;exitManagement()}
     }
     fun changeCategory(next:String) {
+        if(next=="有声书"){panel=ShelfPanel.AUDIO;return}
         if (next!=filter && managing) {selected=emptyList();sorting=false}
         filter=next
         if(next in setOf("文件夹","系列"))exitManagement()
@@ -327,6 +333,7 @@ internal fun Bookshelf(read: () -> Unit) {
     when (panel) {
         ShelfPanel.JOURNAL -> ReadingJournalDesk(::close,public=remember(visibleBooks){visibleBooks.mapTo(hashSetOf()){it.id}})
         ShelfPanel.SYNC -> CloudLibrary(::close)
+        ShelfPanel.AUDIO -> AudioShelf(::close)
         ShelfPanel.CREATE_FOLDER, ShelfPanel.FOLDERS ->
             FolderManager(inventory.filter { !it.archived && (!it.secret || unlocked) }, groups, panel == ShelfPanel.CREATE_FOLDER, category.removePrefix(FOLDER), ::close,::authenticate) { name ->
                 filter = when {
@@ -357,6 +364,7 @@ internal fun Bookshelf(read: () -> Unit) {
                     Shortcut(Mark.READ,"详情地址加书","一行一个链接，逐条匹配书源",Tide,SoftSea){panel=ShelfPanel.DETAILS}
                     Shortcut(Mark.LIBRARY,"扫描文件夹","包含子文件夹，预览后勾选导入"){tree.launch(null)}
                     Shortcut(Mark.GRID,"漫画文件夹成册","按子目录和图片文件名排序，保留原图",Copper,SoftOrange){comicTree.launch(null)}
+                    if(audioOn)Shortcut(Mark.MUSIC,"添加有声书","从手机歌单选择，按集保存续听位置",Tide,SoftSea){panel=ShelfPanel.AUDIO}
                     Strong("添加来源",17,Tide)
                     Shortcut(Mark.CLOUD,"添加书源","粘贴链接、JSON 或填写自建书库",Tide,SoftSea){panel=ShelfPanel.ADD_SOURCE}
                     Shortcut(Mark.BOOKMARK,"添加订阅","保存规则订阅，按需更新",Plum,SoftPlum){panel=ShelfPanel.ADD_RULE}

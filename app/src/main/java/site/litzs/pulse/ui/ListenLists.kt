@@ -139,6 +139,8 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
             finally{busy=false}
         }
     }
+    val audioRevision by AudioBooks.revision.collectAsState()
+    val attached=remember(mix.id,audioRevision){mix.id in AudioBooks.ids(c)}
     fun up(){if(dirty)discard=true else if(editing){editing=false;picked=emptySet()}else close()}
     LibrarySheet(if(editing)"编辑手机歌单" else mix.title,::up,"手机 · "+deck.songs.size+" 项 · 版本 "+mix.version) {
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -159,9 +161,12 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
                 Button({play(deck.songs,null)},enabled=deck.track!=null){Text("播放全部")}
                 TextButton({issue=LitzPlayer.append(c,deck.songs).hint},enabled=deck.track!=null){Text("加到队尾")}
                 TextButton({editing=true;term=""},enabled=!busy){Text("编辑")}
+                if(!attached && AudioBooks.enabled(c))TextButton({AudioBooks.mark(c,mix.id,true)},
+                    enabled=!busy && deck.track!=null){Text("放入有声书")}
             }
             TextButton({copy=true},enabled=chosen.isNotEmpty()){Text("另存"+if(picked.isNotEmpty())"选中" else "副本")}
         }
+        if(attached && AudioBooks.enabled(c) && !editing)Small("已放入书房的有声书组。在书房里可以按集续听或移出。",Tide,lines=3)
         if(editing)Small("长按序号拖动排序。移除只影响这份歌单，保存前可以放弃改动。",lines=3)
         if(!busy && items.isEmpty())Small("这里还没有曲目，在歌曲详情或播放队列中可添加。")
         // Compose can ask for a key from the previous measurement while a removal

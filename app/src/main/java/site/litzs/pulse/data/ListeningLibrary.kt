@@ -213,5 +213,5 @@ internal object ListeningLibrary {
     suspend fun remove(c:Context,m:Mix)=change(c){db->
         checkVersion(db,m)
         db.execSQL("DELETE FROM mixes WHERE uid=?",arrayOf(m.id))
-    }
+    }.also {AudioBooks.mark(c,m.id,false)}
 }

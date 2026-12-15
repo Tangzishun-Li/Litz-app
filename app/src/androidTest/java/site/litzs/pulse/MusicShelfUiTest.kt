@@ -447,6 +447,69 @@ class MusicShelfUiTest {
         }
     }
 
+    @Test fun spokenBooksAreExplicitKeepEpisodesAndNeverGuessAfterAListEdit() {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs=c.getSharedPreferences("sections_v3",0)
+        val reader=Part.READER.enabled(c)
+        val music=Part.MUSIC.enabled(c)
+        val a=Track("local-"+java.util.UUID.randomUUID(),"山顶来信","朗读者","雾灯","手机",128,"song","","",0,"")
+        val b=a.copy(key="local-"+java.util.UUID.randomUUID(),name="渡口")
+        val songs=listOf(a,b,a)
+        val mix=kotlinx.coroutines.runBlocking {ListeningLibrary.save(c,"雾灯与山路",songs)}
+        val previous=AudioBooks.ids(c)
+        try {
+            prefs.edit().putBoolean("READER",true).putBoolean("MUSIC",true).apply()
+            assertFalse(mix.id in AudioBooks.ids(c))
+            val d=Deck(songs,2,83_000L).copy(bookMix=BookMix(mix.id,mix.version))
+            AudioBooks.capture(c,d)
+            assertNull(AudioBooks.point(c,mix.id))
+            AudioBooks.mark(c,mix.id,true)
+            assertEquals(previous+mix.id,AudioBooks.ids(c))
+            val restored=LitzPlayer.readQueue(LitzPlayer.savedQueue(d))
+            assertEquals(d.bookMix,restored.bookMix)
+            assertEquals(2,restored.index)
+            AudioBooks.capture(c,restored)
+            val saved=checkNotNull(AudioBooks.point(c,mix.id))
+            assertEquals("1:23",saved.elapsed)
+            assertEquals(2,saved.resolve(mix,songs))
+            val changed=mix.copy(version=mix.version+1)
+            assertNull(saved.resolve(changed,listOf(a,a,b)))
+            assertNull(saved.resolve(changed,listOf(a,b)))
+            assertNull(d.without(0).bookMix)
+            assertNull(d.move(1,0).bookMix)
+            assertNull(d.insert(listOf(a),true)!!.bookMix)
+            val active=d.at(1,12600L)
+            prefs.edit().putBoolean("READER",false).apply()
+            AudioBooks.capture(c,active)
+            assertEquals(saved,AudioBooks.point(c,mix.id))
+            prefs.edit().putBoolean("READER",true).apply()
+            AudioBooks.capture(c,active)
+            val next=checkNotNull(AudioBooks.point(c,mix.id))
+            assertEquals(2,next.resolve(changed,listOf(a,a,b)))
+            assertNull(next.resolve(changed,listOf(a,a)))
+            assertNull(next.resolve(changed,listOf(b,b)))
+            AudioBooks.capture(c,d.copy(loading=true))
+            assertEquals(next,AudioBooks.point(c,mix.id))
+            ui.setContent {ChajianTheme {AudioShelf{}}}
+            ui.waitUntil(8000){ui.onAllNodesWithText("雾灯与山路").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("选集").performClick()
+            ui.waitUntil(8000){ui.onAllNodesWithText("从上次位置续听").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("渡口").assertIsDisplayed()
+            ui.onNodeWithContentDescription("返回有声书").performClick()
+            ui.onNodeWithText("移出书房").performClick()
+            ui.onNodeWithText("确认移出").performClick()
+            ui.waitForIdle()
+            assertNull(AudioBooks.point(c,mix.id))
+            assertEquals(previous,AudioBooks.ids(c))
+            assertEquals(songs,kotlinx.coroutines.runBlocking {ListeningLibrary.tracks(c,mix)})
+            AudioBooks.mark(c,mix.id,true)
+        } finally {
+            kotlinx.coroutines.runBlocking {ListeningLibrary.remove(c,mix)}
+            prefs.edit().putBoolean("READER",reader).putBoolean("MUSIC",music).apply()
+        }
+        assertEquals(previous,AudioBooks.ids(c))
+    }
+
     @Test fun editingOneDuplicateInPhonePlaylistPreservesOthers() {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val item=Track("z"+"f".repeat(23),"纸窗","午后","山房","本机",14,"song","","",0,"")

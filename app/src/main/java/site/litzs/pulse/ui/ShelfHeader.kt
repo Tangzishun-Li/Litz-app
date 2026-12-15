@@ -272,11 +272,13 @@ private fun ShelfChooser(
     select:(String)->Unit,manage:()->Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    val context=LocalContext.current
     val counts by produceState(emptyMap<String,Int>(),inventory,tabs) {
         value=withContext(Dispatchers.Default) {
             val groups=inventory.asSequence().flatMap {it.groups.asSequence()}.groupingBy {it}.eachCount()
             tabs.associateWith {key->when {
                 key.startsWith(FOLDER)->groups[key.removePrefix(FOLDER)]?:0
+                key=="有声书"->AudioBooks.ids(context).size
                 key=="系列"->inventory.count {it.series.isNotBlank()}
                 key=="文件夹"->inventory.size
                 else->inventory.count {ShelfLogic.matches(it,key)}
@@ -303,6 +305,7 @@ private fun ShelfChooser(
                         on->Mark.DONE
                         group.startsWith(FOLDER) || group=="文件夹"->Mark.FOLDER
                         group=="系列"->Mark.LIBRARY
+                            group=="有声书"->Mark.MUSIC
                         else->Mark.READ
                     },if(on)Tide else Quiet,18.dp)
                     Strong(group.removePrefix(FOLDER),16,if(on)Tide else Print,Modifier.weight(1f),lines=2)

@@ -33,6 +33,7 @@ internal data class Deck(
     val songs:List<Track>,val index:Int,val position:Long,val duration:Long,val buffered:Long,
     val playing:Boolean,val loading:Boolean,val mode:QueueMode,val stopAt:Long,val error:String,val ended:Boolean,
     val ids:List<Long>,val stopAfter:Boolean=false,val seekable:Boolean=true,val failure:PlaybackIssue=PlaybackIssue.NONE,
+    val bookMix:BookMix?=null,
 ) {
     // Preserve the 5.1 constructor as well as the old queue file format on direct updates.
     constructor(songs: List<Track> = emptyList(), index: Int = 0, position: Long = 0,
@@ -56,13 +57,13 @@ internal data class Deck(
         if(more.isEmpty() || more.size>QueueIds.LIMIT-songs.size || more.any {!it.song})return null
         if(songs.isEmpty())return Deck(more,mode=mode).at(0)
         val slot=if(next)index+1 else songs.size
-        return copy(songs=songs.toMutableList().apply {addAll(slot,more)},
+        return copy(bookMix=null,songs=songs.toMutableList().apply {addAll(slot,more)},
             ids=ids.toMutableList().apply {addAll(slot,QueueIds.create(more.size))})
     }
     fun move(from:Int,to:Int):Deck {
         if(from !in songs.indices || to !in songs.indices || from==to)return this
         val order=ids.toMutableList().apply {add(to,removeAt(from))}
-        return copy(songs=songs.toMutableList().apply {add(to,removeAt(from))},
+        return copy(bookMix=null,songs=songs.toMutableList().apply {add(to,removeAt(from))},
             ids=order,index=order.indexOf(ids[index]))
     }
     fun without(i:Int):Deck {
@@ -70,17 +71,17 @@ internal data class Deck(
         if(ids.size==1)return Deck(mode=mode)
         val order=ids.toMutableList().apply {removeAt(i)}
         val next=order.indexOf(ids[index]).takeIf {it>=0}?:min(i,order.lastIndex)
-        val list=copy(ids=order,index=next,songs=songs.toMutableList().apply {removeAt(i)})
+        val list=copy(bookMix=null,ids=order,index=next,songs=songs.toMutableList().apply {removeAt(i)})
         return if(i==index)list.at(next) else list
     }
     fun substitute(t:Track,offset:Long):Deck {
         require(index in songs.indices)
-        return copy(ids=ids.toMutableList().also {it[index]=QueueIds.create(1).first()},
+        return copy(bookMix=null,ids=ids.toMutableList().also {it[index]=QueueIds.create(1).first()},
             songs=songs.toMutableList().also {it[index]=t}).at(index,offset)
     }
     fun undoAgainst(newer:Deck):Deck {
         val live=newer.currentId?.let {ids.indexOf(it)}?:-1
-        if(live>=0)return newer.copy(ids=ids,songs=songs,index=live)
+        if(live>=0)return newer.copy(ids=ids,songs=songs,index=live,bookMix=bookMix)
         return copy(playing=newer.playing,loading=false,mode=newer.mode,stopAt=newer.stopAt,stopAfter=newer.stopAfter)
     }
 }

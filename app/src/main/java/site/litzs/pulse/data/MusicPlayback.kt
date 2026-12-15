@@ -74,6 +74,7 @@ internal object LitzPlayer {
         return JSONObject().put("items",tracks).put("mode",deck.mode.name)
             .put("index",deck.index).put("position",if (deck.ended) 0L else deck.position)
             .put("durationMs", deck.duration)
+            .also { obj->deck.bookMix?.let {obj.put("spokenId",it.id).put("spokenVersion",it.version)} }
     }
 
     internal fun readQueue(j: JSONObject): Deck {
@@ -88,7 +89,12 @@ internal object LitzPlayer {
             ?: songs[selected].duration.coerceAtLeast(0) * 1000L
         val position = j.optLong("position").coerceIn(0, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
         val ids=QueueIds.restore(songs.indices.map {items.getJSONObject(it).optLong("occurrence")})
-        return Deck(songs,selected,position,duration,mode=QueueMode.valueOf(j.getString("mode"))).copy(ids=ids)
+        val version=j.optLong("spokenVersion",0L)
+        val book=j.optString("spokenId").takeIf {version>0L && runCatching {
+            java.util.UUID.fromString(it).toString()==it
+        }.getOrDefault(false)}?.let { BookMix(it,version) }
+        return Deck(songs,selected,position,duration,mode=QueueMode.valueOf(j.getString("mode")))
+            .copy(ids=ids,bookMix=book)
     }
 
     private fun save(c:Context,deck:Deck) {
@@ -113,18 +119,32 @@ internal object LitzPlayer {
 
     internal fun publish(c:Context,deck:Deck,force:Boolean=false) {
         val old=updates.value
+        if(old.bookMix!=null && (old.bookMix!=deck.bookMix || old.currentId!=deck.currentId))
+            AudioBooks.capture(c,old)
         updates.value=deck
         if(old.currentId!=deck.currentId || old.playing!=deck.playing || old.loading!=deck.loading ||
             old.index!=deck.index || old.ids!==deck.ids || old.error!=deck.error)refreshWidget(c)
         loaded=true
         val time=SystemClock.elapsedRealtime()
-        if(force || old.index!=deck.index || old.songs!==deck.songs ||
+        if(force || old.ended!=deck.ended || old.loading!=deck.loading && deck.bookMix!=null ||
+            old.index!=deck.index || old.songs!==deck.songs ||
             old.playing!=deck.playing || old.mode!=deck.mode || time-lastSave>=15_000) {
             lastSave=time
+            if(deck.bookMix!=null)AudioBooks.capture(c,deck)
             writes.trySend(c.applicationContext to deck)
         }
     }
 
+    fun listen(c:Context,mix:Mix,episodes:List<Track>,episode:Int,ms:Long):QueueChange {
+        if(!AudioBooks.enabled(c) || mix.id !in AudioBooks.ids(c))return QueueChange.DISABLED
+        if(episodes.size>QueueIds.LIMIT)return QueueChange.FULL
+        if(episode !in episodes.indices || episodes.size!=mix.size || episodes.any {!it.song})
+            return QueueChange.INVALID
+        val handoff=Deck(episodes,mode=QueueMode.ORDERED,stopAt=state.value.stopAt)
+            .at(episode,ms.coerceAtLeast(0)).copy(bookMix=BookMix(mix.id,mix.version),loading=true)
+        undoPoint(state.value.takeIf {it.track!=null})
+        return activate(c,handoff)
+    }
     fun play(c:Context,choices:List<Track>,start:Track?=null,offset:Long=0):QueueChange {
         if(!Part.MUSIC.enabled(c))return QueueChange.DISABLED
         val items=choices.filter {it.song}
@@ -259,6 +279,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     @Volatile private var playlist=emptyList<Track>()
     private var mode=QueueMode.ORDERED
     private var occurrences=emptyList<Long>()
+    private var bookMix:BookMix?=null
     private var frame=emptyList<Int>()
     private var path=PlaybackWindow(0,QueueMode.ORDERED,0)
     private var rebuilding=false
@@ -411,6 +432,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             retryJob?.cancel();overrideRoute=null;attempts.clear()
             playlist=d.songs
             occurrences=d.ids
+            bookMix=d.bookMix
             mode=d.mode
             path=PlaybackWindow(playlist.size,mode,d.index)
             end=d.stopAt
@@ -437,6 +459,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         rebuild {
             playlist=d.songs
             occurrences=d.ids
+            bookMix=d.bookMix
             path=PlaybackWindow(playlist.size,mode,d.index)
             replaceFrame(d.index,true)
         }
@@ -647,7 +670,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             player.bufferedPosition.coerceAtLeast(0),player.isPlaying,loading,mode,end,notice,
             player.playbackState==Player.STATE_ENDED,occurrences,after,
             failure==PlaybackIssue.NONE && pendingPosition==null &&
-                (player.isCurrentMediaItemSeekable || player.playbackState==Player.STATE_IDLE && duration>0),failure))
+                (player.isCurrentMediaItemSeekable || player.playbackState==Player.STATE_IDLE && duration>0),failure,bookMix))
         val ticking=player.isPlaying || loading || end>0
         if (ticking && sampler?.isActive!=true) sampler=scope.launch {
             while (isActive) {
