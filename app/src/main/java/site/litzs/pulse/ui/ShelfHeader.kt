@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import org.json.JSONObject
 
 @Composable
@@ -47,6 +48,8 @@ internal fun ShelfHeader(
     select:(List<String>)->Unit,manage:()->Unit,sortMode:()->Unit,categoryChange:(String)->Unit,
     show:(ShelfPanel)->Unit,keyword:(Boolean)->Unit,search:(String)->Unit,update:(ShelfOptions)->Unit,
     unlock:()->Unit,recent:Volume?,read:(Volume)->Unit,
+    folders:List<String> = emptyList(),refinement:ShelfFilter=ShelfFilter(),
+    reviewing:Boolean=false,review:()->Unit={},
 ) {
     var menu by remember {mutableStateOf(false)}
     var range by remember {mutableStateOf(false)}
@@ -55,31 +58,65 @@ internal fun ShelfHeader(
     val low=viewport.screenHeightDp < 480
     val large=LocalDensity.current.fontScale>1.25f || viewport.screenWidthDp<350
     val keys=remember(shown){shown.map {it.id}}
+    val outside=remember(keys,selected) {
+        if(selected.isEmpty())0 else (selected.toSet()-keys.toSet()).size
+    }
     val folder=category.startsWith(FOLDER) || category.startsWith(SERIES)
+    @Composable fun searchBox() {
+        OutlinedTextField(query,search,Modifier.fillMaxWidth().testTag("shelf-query"),
+            singleLine=true,placeholder={Text("书名、作者、标签或系列",maxLines=1)},shape=RoundedCornerShape(18.dp),
+            trailingIcon={if(query.isNotEmpty())IconButton({search("")}){Glyph(Mark.CLOSE,Quiet,17.dp,"清除书架关键词")}})
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            FilterChip(refinement.active,{show(ShelfPanel.FILTER)},label={
+                Text(if(refinement.active)"筛选 · "+refinement.choices.size else "筛选")
+            })
+            Small((if(managing)"当前 " else "书架  ")+shown.size+" 本",Tide)
+            if(!managing && category!="私密" && category!="已下架")
+                FilterChip(false,{show(ShelfPanel.REMOTE)},label={Text("已选书源")})
+            if(!managing)TextButton({show(ShelfPanel.SEARCH)}) {Text("正文查找")}
+            if(refinement.active)Small(refinement.choices.joinToString(" · "),Tide,lines=1)
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal=15.dp)) {
         if(managing) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(manage){Glyph(Mark.CLOSE,desc="退出多选")}
-                Strong(if(sorting)"拖动排序" else "已选 "+selected.size,17,modifier=Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Strong(if(sorting)"拖动排序" else "已选 "+selected.size,17)
+                    if(!reviewing && outside>0)Small("含筛选外 "+outside+" 本",Copper,lines=1)
+                }
                 if(!sorting) {
-                    Row(Modifier.widthIn(max=(viewport.screenWidthDp*.61f).dp).horizontalScroll(rememberScrollState())) {
-                        TextButton({select(keys)}){Text("全选")}
-                        TextButton({select(keys-selected.toSet())}){Text("反选")}
-                        TextButton({select(emptyList())}){Text("清空")}
+                    if(!reviewing)IconButton({keyword(!keywords)}) {
+                        Glyph(if(keywords)Mark.CLOSE else Mark.SEARCH,desc=if(keywords)"收起筛选" else "筛选选书")
                     }
+                    FilterChip(reviewing,review,enabled=reviewing || selected.isNotEmpty(),
+                        label={Text(if(reviewing)"返回选书" else "查看已选")})
+                    TextButton({select(emptyList())},enabled=selected.isNotEmpty()){Text("清空")}
                 }
             }
-            if(!low)Small(if(sorting)"长按封面拖放，保存为本组手动顺序" else "长按并滑动可连续选书，切换分组会清空选择",Tide)
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
+            if(keywords && !sorting && !reviewing) searchBox()
+            else if(!low)Small(when {
+                sorting -> "长按封面拖放，保存为本组手动顺序"
+                reviewing -> "按勾选顺序排列，点封面可取消勾选"
+                else -> "长按滑动连续选书，切换书组会清空选择"
+            },Tide)
+            Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
                 if(!sorting) {
-                    TextButton({range=true},enabled=keys.isNotEmpty()){Text("区间")}
+                    if(!reviewing) {
+                        TextButton({select(ShelfLogic.selectVisible(selected,keys))},enabled=keys.isNotEmpty()){Text("全选")}
+                        TextButton({select(ShelfLogic.selectVisible(selected,keys,true))},enabled=keys.isNotEmpty()){Text("反选")}
+                    }
                     TextButton({show(ShelfPanel.GROUP)},enabled=selected.isNotEmpty()){Text("分组")}
-                    TextButton({show(ShelfPanel.SERIES)},enabled=selected.isNotEmpty()){Text("系列")}
                     Button({show(ShelfPanel.BATCH)},enabled=selected.isNotEmpty()){Text("批量操作")}
+                    if(!reviewing)TextButton({range=true},enabled=keys.isNotEmpty()){Text("区间")}
+                    TextButton({show(ShelfPanel.SERIES)},enabled=selected.isNotEmpty()){Text("系列")}
                 }
                 if(!sorting && options.layout!=4) FilterChip(options.titleDetails,
                     {update(options.copy(titleDetails=!options.titleDetails))},{Text("书名进详情")})
-                TextButton(sortMode,enabled=keys.size>1 && query.isBlank()){Text(if(sorting)"完成排序" else "拖动排序")}
+                if(!reviewing)TextButton(sortMode,enabled=sorting || (keys.size>1 && query.isBlank() && !refinement.active)){
+                    Text(if(sorting)"完成排序" else "拖动排序")
+                }
             }
         } else {
             Row(Modifier.fillMaxWidth().heightIn(min=if(low)44.dp else 57.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -114,13 +151,7 @@ internal fun ShelfHeader(
                 }
             }
             if(keywords) {
-                OutlinedTextField(query,search,Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("书名、作者、标签或系列")},
-                    shape=RoundedCornerShape(18.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                    FilterChip(true,{},{Text("书架  "+shown.size)})
-                    if(!category.contains("私密"))FilterChip(false,{show(ShelfPanel.REMOTE)},label={Text("已选书源")})
-                    TextButton({show(ShelfPanel.SEARCH)}) {Text("正文查找")}
-                }
+                searchBox()
             } else {
                 Row(Modifier.fillMaxWidth().padding(top=5.dp).clip(RoundedCornerShape(16.dp)).background(Panel),
                     verticalAlignment=Alignment.CenterVertically) {
@@ -198,8 +229,14 @@ internal fun ShelfHeader(
             }
         }
     }
-    if(choose) ShelfChooser(inventory,tabs,category,{choose=false},
-        {choose=false;categoryChange(it)},{choose=false;show(ShelfPanel.FOLDERS)})
+    if(choose) {
+        val choices=remember(tabs,folders) {
+            if("文件夹" in tabs)listOf("文件夹","全部")+folders.map {FOLDER+it}+tabs.filterNot {it=="全部" || it=="文件夹"}
+            else tabs
+        }
+        ShelfChooser(inventory,choices,category,{choose=false},
+            {choose=false;categoryChange(it)},{choose=false;show(ShelfPanel.FOLDERS)})
+    }
     if(range) {
         var first by remember {mutableStateOf("1")}
         var last by remember {mutableStateOf(keys.size.toString())}

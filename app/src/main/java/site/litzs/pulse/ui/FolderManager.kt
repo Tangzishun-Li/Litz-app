@@ -29,6 +29,7 @@ internal fun FolderManager(
     var adding by rememberSaveable { mutableStateOf(current.takeIf { it in groups && !create }) }
     var query by rememberSaveable { mutableStateOf("") }
     var picked by remember { mutableStateOf(emptySet<String>()) }
+    var error by remember { mutableStateOf("") }
     val folder = adding
     val revision by ReaderStore.rev.collectAsState()
     val byFolder=remember(books) { books.flatMap {v->v.groups.map { it to v }}.groupBy({it.first},{it.second}) }
@@ -44,6 +45,7 @@ internal fun FolderManager(
         } else close()
     }
     LibrarySheet(if (folder == null) "藏书文件夹" else "加入「" + folder + "」", ::back) {
+        if(error.isNotBlank())Notice(error,true)
         if (folder == null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Small("可加入多个分组。拖动左侧图标调整顺序。", modifier = Modifier.weight(1f))
@@ -99,8 +101,10 @@ internal fun FolderManager(
                 TextButton({ picked = emptySet() }) { Text("清空") }
                 Spacer(Modifier.weight(1f))
                 Button({
-                    ShelfFolders.assign(c, books.filter { it.id in picked },folder,Membership.ADD)
-                    open(folder)
+                    try {
+                        ShelfFolders.assign(c, books.filter { it.id in picked },folder,Membership.ADD)
+                        open(folder)
+                    } catch(e:IllegalArgumentException){error=e.message.orEmpty()}
                 },enabled = picked.isNotEmpty()) { Text("加入 " + picked.size + " 本") }
             }
             LazyColumn(Modifier.weight(1f)) {
@@ -113,7 +117,8 @@ internal fun FolderManager(
                         Checkbox(on, null, Modifier.padding(10.dp))
                         Column(Modifier.weight(1f)) {
                             Strong(book.title)
-                            Small(listOf(book.author, book.shelf.ifBlank { "未归档" }).filter { it.isNotBlank() }.joinToString("  ·  "))
+                            Small(listOf(book.author, book.groups.joinToString("、").ifBlank { "未归档" })
+                                .filter { it.isNotBlank() }.joinToString("  ·  "))
                         }
                     }
                 }

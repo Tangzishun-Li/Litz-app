@@ -795,6 +795,60 @@ class RuleSubscriptionTest {
         }
     }
 
+    @Test fun shelfFiltersAndSelectionKeepOtherQueriesAndTheLegacyPrimaryGroup() {
+        val base=Volume(digest("reading-filter"),"海岸","青禾","连载",1L,listOf(Leaf("海风","a"),Leaf("雨","b")))
+        val rows=List(1000) { i->
+            base.copy(id=digest("reading-filter-"+i),title="海岸 "+i,opened=if(i%2==0)1L else 0L,
+                sourceName=if(i%5==0)"南岛书房" else "林中",favorite=i%3==0,
+                tags=if(i%2==0)"旅行、短篇，雨夜" else "短篇集")
+        }
+        val filter=ShelfFilter("在读","连载","收藏","短篇","南岛书房")
+        val visible=ShelfLogic.search(rows,"青禾",filter)
+        assertEquals((0 until 1000 step 30).map {rows[it].id},visible.map {it.id})
+        assertEquals(500,ShelfLogic.search(rows,"",ShelfFilter(tag="短篇")).size)
+        val start=listOf(rows[1].id,rows[0].id)
+        val ids=visible.map {it.id}
+        assertEquals(listOf(rows[1].id)+ids,ShelfLogic.selectVisible(start,ids))
+        assertEquals(listOf(rows[1].id)+ids.drop(1),ShelfLogic.selectVisible(start,ids,true))
+        val selected=rows.take(2)
+        val before=ShelfFolders.names(c)
+        val prefs=ReaderStore.prefs(c)
+        val hidden="封存的组"
+        try {
+            val id=rows[0].id
+            prefs.edit().putString(id+"shelf","原分组").putInt(id+"page",1).putInt(id+"offset",37)
+                .putString(id+"location","anchor").putInt(id+"percent",63).apply()
+            ShelfFolders.assign(c,selected,listOf("海边","旅行","海边"),Membership.ADD)
+            assertEquals("原分组",prefs.getString(id+"shelf",""))
+            assertEquals(listOf("原分组","海边","旅行"),ShelfFolders.groups(prefs,id))
+            ShelfFolders.assign(c,selected,listOf("旅行","原分组"),Membership.REMOVE)
+            assertEquals(listOf("海边"),ShelfFolders.groups(prefs,id))
+            ShelfFolders.assign(c,selected,listOf("通勤","推荐"),Membership.MOVE)
+            assertEquals(listOf("通勤","推荐"),ShelfFolders.groups(prefs,rows[1].id))
+            PrivateShelf.open()
+            ShelfFolders.privateGroup(c,hidden,true)
+            ShelfFolders.assign(c,listOf(rows[1]),hidden,Membership.ADD)
+            PrivateShelf.lock()
+            assertTrue(runCatching {ShelfFolders.assign(c,selected,listOf("替换"),Membership.MOVE)}.isFailure)
+            assertTrue(runCatching {ShelfFolders.assign(c,listOf(rows[0]),hidden,Membership.ADD)}.isFailure)
+            assertEquals(listOf("通勤","推荐"),ShelfFolders.groups(prefs,id))
+            assertTrue(ShelfFolders.isPrivate(c,rows[1].id))
+            val progress=ReaderStore.progress(c,rows[0])
+            assertEquals(1,progress.page)
+            assertEquals(37,progress.offset)
+            assertEquals("anchor",progress.location)
+            assertEquals(63,progress.percent)
+        } finally {
+            PrivateShelf.open()
+            ShelfFolders.privateGroup(c,hidden,false)
+            PrivateShelf.lock()
+            val e=prefs.edit()
+            prefs.all.keys.filter {key->selected.any {key.startsWith(it.id)}}.forEach {e.remove(it)}
+            e.apply()
+            ShelfFolders.save(c,before)
+        }
+    }
+
     @Test fun emptyFoldersAndMovesPreserveProgressAndStars():Unit = runBlocking {
         val before=ShelfFolders.names(c)
         val v=Volume(digest("shelf-only"),"练习","作者","TXT",1L,listOf(Leaf("卷一","a")))

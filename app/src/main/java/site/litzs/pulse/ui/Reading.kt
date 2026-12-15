@@ -30,7 +30,7 @@ import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
-    SERIES, BATCH, CHECK, EDITIONS, DIAGNOSE, JOURNAL,
+    SERIES, BATCH, CHECK, EDITIONS, DIAGNOSE, JOURNAL, FILTER,
     ADD, DETAILS, LISTS, CACHE, DAV, EXPORT, AUDIO,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
@@ -48,6 +48,17 @@ internal enum class ShelfPanel {
     RULES,
 }
 
+// Decode folder settings and build the index once per shelf revision, off the UI thread.
+private class ShelfInventory(c:android.content.Context,val books:List<Volume>) {
+    val public=books.filterNot {it.archived || it.secret}
+    val names=ShelfFolders.list(c,books,true)
+    val publicNames=names-ShelfFolders.confidential(c)
+    val styles=publicNames.associateWith {ShelfFolders.style(c,it)}
+    val visible=publicNames.filter {styles.getValue(it).visible}
+    val nonempty=ShelfLogic.builtin.filter {g->g=="全部" || public.any {ShelfLogic.matches(it,g)}}
+    val series=public.any {it.series.isNotBlank()}
+}
+
 @Composable
 internal fun Bookshelf(read: () -> Unit) {
     val c = LocalContext.current
@@ -56,14 +67,15 @@ internal fun Bookshelf(read: () -> Unit) {
     val rev by ReaderStore.rev.collectAsState()
     val unlocked by PrivateShelf.unlocked.collectAsState()
     var migrationMessage by remember {mutableStateOf("")}
-    val books by produceState<List<Volume>?>(null,rev) {
+    val snapshot by produceState<ShelfInventory?>(null,rev) {
         value=withContext(Dispatchers.IO) {
             runCatching {ShelfFolders.snapshotLegacy(c)}.onFailure {migrationMessage="整理分组前未能保存快照，仍沿用原书架"}
-            ReaderStore.inventory(c)
+            ShelfInventory(c,ReaderStore.inventory(c))
         }
     }
+    val books=snapshot?.books
     val inventory=books.orEmpty()
-    val visibleBooks=remember(inventory) {inventory.filterNot { it.archived || it.secret }}
+    val visibleBooks=snapshot?.public.orEmpty()
     var controls by remember {mutableStateOf(ShelfOptions.read(p))}
     fun prefs(value:ShelfOptions) {
         controls=value
@@ -91,52 +103,55 @@ internal fun Bookshelf(read: () -> Unit) {
     var busy by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
-    val groups=remember(inventory,rev,unlocked) { ShelfFolders.list(c,inventory,unlocked) }
-    val visible=remember(groups,rev){groups.filter { ShelfFolders.style(c,it).visible && it !in ShelfFolders.confidential(c) }}
+    val groups=if(unlocked)snapshot?.names.orEmpty() else snapshot?.publicNames.orEmpty()
+    val visible=snapshot?.visible.orEmpty()
     val audioRevision by AudioBooks.revision.collectAsState()
     val parts by Part.revision.collectAsState()
     val audioOn=remember(parts){AudioBooks.enabled(c)}
     val hasBooks=remember(audioRevision,audioOn){audioOn && AudioBooks.ids(c).isNotEmpty()}
-    val tabs=remember(visibleBooks,visible,controls,hasBooks) {
+    val tabs=remember(snapshot,controls.folders,controls.hideEmpty,hasBooks) {
         buildList {
             if (controls.folders) add("文件夹")
-            val defaults=ShelfLogic.builtin.filter {g->
-                !controls.hideEmpty || g=="全部" || visibleBooks.any {ShelfLogic.matches(it,g)}
-            }
+            val defaults=if(controls.hideEmpty)snapshot?.nonempty ?: listOf("全部") else ShelfLogic.builtin
             addAll(defaults.filter { it=="全部" || it=="在读" })
             if(!controls.folders)addAll(visible.map {FOLDER+it})
-            if(visibleBooks.any {it.series.isNotBlank()})add("系列")
+            if(snapshot?.series==true)add("系列")
             if(hasBooks)add("有声书")
             addAll(defaults.filterNot { it=="全部" || it=="在读" })
         }
     }
     val category=filter.takeIf {it in tabs || it.startsWith(FOLDER) || it.startsWith(SERIES) ||
         it=="系列" || it=="已下架" || (it=="私密" && unlocked)} ?: "全部"
-    val style=remember(category,rev){ShelfFolders.style(c,ShelfLogic.key(category))}
+    var refinement by rememberSaveable(filter,unlocked,stateSaver=shelfFilterSaver) { mutableStateOf(ShelfFilter()) }
+    var review by rememberSaveable {mutableStateOf(false)}
+    val reviewing=review && managing && !sorting
+    val style=remember(category,snapshot) {
+        val key=ShelfLogic.key(category)
+        snapshot?.styles?.get(key) ?: ShelfFolders.style(c,key)
+    }
     val term=query.trim()
     val retainedSearch=remember(keywords,term,unlocked) {
         if(keywords && !unlocked)AcrossLibraries(initialTerm=term) else null
     }
     // Do not display an empty one-cell placeholder while a group is being
     // projected. That resets LazyGridState before it can restore a deep position.
-    val ordered by key(category,unlocked) { produceState<List<Volume>?>(null,all,category,controls,style,books==null) {
+    val ordered by key(category,unlocked) { produceState<List<Volume>?>(null,all,controls.sort,controls.reversed,style,books==null) {
         if(books==null)return@produceState
         val selection=if(category=="文件夹" || category=="系列")"全部" else category
         value=withContext(Dispatchers.Default){ShelfLogic.order(all,selection,controls.sort,controls.reversed,style)}
     } }
-    val matches by key(category,unlocked,term.isBlank()) { produceState<List<Volume>?>(null,ordered,term) {
+    val matches by key(category,unlocked,term,refinement) { produceState<List<Volume>?>(null,ordered) {
         val list=ordered ?: return@produceState
         if(term.isNotBlank() && list.size>200)delay(80)
-        value=if(term.isBlank())list else withContext(Dispatchers.Default){ShelfLogic.search(list,term)}
+        value=if(term.isBlank() && !refinement.active)list else
+            withContext(Dispatchers.Default){ShelfLogic.search(list,term,refinement)}
     } }
-    val show=matches.orEmpty()
     val last = ReaderStore.last(c)
     val recent=remember(visibleBooks,last) { visibleBooks.find {it.id==last && !it.quiet} ?: visibleBooks.firstOrNull {it.opened>0 && !it.quiet} }
-    val selectedBooks=remember(inventory,selected,unlocked) {
-        val byId=inventory.associateBy { it.id }
-        selected.mapNotNull { byId[it] }.filterNot { it.secret && !unlocked }
-    }
-    val chosen=(inventory.firstOrNull {it.id==focused?.id} ?: focused)?.takeUnless { it.secret && !unlocked }
+    val byId=remember(all) {all.associateBy {it.id}}
+    val selectedBooks=remember(byId,selected) { selected.mapNotNull {byId[it]} }
+    val show=if(reviewing)selectedBooks else matches.orEmpty()
+    val chosen=focused?.let {byId[it.id]}
     val targets=if(managing && focused==null)selectedBooks else listOfNotNull(chosen)
     var pendingUnlock by remember { mutableStateOf<(() -> Unit)?>(null) }
     val unlock=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){ result->
@@ -154,13 +169,20 @@ internal fun Bookshelf(read: () -> Unit) {
         pendingUnlock=action
         runCatching {unlock.launch(intent)}.onFailure {pendingUnlock=null;msg="无法启动系统验证"}
     }
-    fun exitManagement() {managing=false;selected=emptyList();sorting=false}
+    fun exitManagement() {managing=false;selected=emptyList();sorting=false;review=false}
     LaunchedEffect(unlocked) {
-        if (!unlocked && filter=="私密") {filter="全部";panel=null;focused=null;exitManagement()}
+        if (!unlocked && filter=="私密") {
+            filter="全部";panel=null;focused=null;exitManagement();query="";keywords=false
+        }
+    }
+    LaunchedEffect(books,selected,reviewing,category) {
+        if(books!=null && selectedBooks.size!=selected.size)selected=selectedBooks.map {it.id}
+        if(reviewing && selected.isEmpty())review=false
     }
     fun changeCategory(next:String) {
         if(next=="有声书"){panel=ShelfPanel.AUDIO;return}
-        if (next!=filter && managing) {selected=emptyList();sorting=false}
+        if(next!=filter && filter in setOf("私密","已下架")) {query="";keywords=false}
+        if (next!=filter && managing) {selected=emptyList();sorting=false;review=false}
         filter=next
         if(next in setOf("文件夹","系列"))exitManagement()
     }
@@ -198,8 +220,13 @@ internal fun Bookshelf(read: () -> Unit) {
             toggle(v)
             return
         }
+        val current=ReaderStore.progress(c,v)
+        if(current.archived || (current.secret && !PrivateShelf.unlocked.value)) {
+            msg="这本书已下架或锁定，请重新选择"
+            return
+        }
         close()
-        ReaderStore.rememberAt(c, ReaderStore.progress(c, v), opened = true)
+        ReaderStore.rememberAt(c, current, opened = true)
         read()
     }
     fun add(items: List<Pair<String?, Uri>>,byName:Boolean=false) {
@@ -289,12 +316,13 @@ internal fun Bookshelf(read: () -> Unit) {
             finally { refreshing=false }
         }
     }
-    fun refresh()=check(if(category=="文件夹" || category=="系列") visibleBooks else show)
+    fun refresh()=check(if(!keywords && (category=="文件夹" || category=="系列")) visibleBooks else show)
     BackHandler(panel==null && (managing || keywords || category !in setOf("全部","文件夹") ||
         (controls.folders && category!="文件夹"))) {
         when {
+            reviewing -> review=false
             managing -> exitManagement()
-            keywords -> {keywords=false;query=""}
+            keywords -> {keywords=false;query="";refinement=ShelfFilter()}
             category.startsWith(SERIES) -> filter="系列"
             else -> filter=if(controls.folders)"文件夹" else "全部"
         }
@@ -305,9 +333,11 @@ internal fun Bookshelf(read: () -> Unit) {
                 if(category=="文件夹" || category=="系列")filter="全部"
                 managing=true
             }},sortMode={sorting=!sorting;selected=emptyList()},
-            categoryChange=::changeCategory,show={panel=it},keyword={keywords=it;if(!it)query=""},search={query=it},
+            categoryChange=::changeCategory,show={panel=it},
+            keyword={keywords=it;if(!it){query="";refinement=ShelfFilter()}},search={query=it.take(120)},
             update=::prefs,unlock={authenticate {changeCategory("私密")}},
-            recent=recent,read=::start)
+            recent=recent,read=::start,folders=visible,refinement=refinement,
+            reviewing=reviewing,review={review=!review})
         if (busy.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
             Small(busy,modifier=Modifier.weight(1f).padding(8.dp))
@@ -327,15 +357,19 @@ internal fun Bookshelf(read: () -> Unit) {
             },hold={v->
                 if(controls.longSelect || category=="已下架"){managing=true;toggle(v)}
                 else {focused=v;panel=ShelfPanel.ENTRY}
-            },categoryChange=::changeCategory,show={panel=it},refresh=::refresh,preparing=matches==null,
-            searching=term.isNotBlank())
+            },categoryChange=::changeCategory,show={panel=it},refresh=::refresh,preparing=matches==null && !reviewing,
+            searching=term.isNotBlank() || refinement.active,reviewing=reviewing,styles=snapshot?.styles.orEmpty())
     }
     when (panel) {
+        ShelfPanel.FILTER -> ShelfFilters(ordered.orEmpty(),query,refinement,::close) {
+            refinement=it
+            close()
+        }
         ShelfPanel.JOURNAL -> ReadingJournalDesk(::close,public=remember(visibleBooks){visibleBooks.mapTo(hashSetOf()){it.id}})
         ShelfPanel.SYNC -> CloudLibrary(::close)
         ShelfPanel.AUDIO -> AudioShelf(::close)
         ShelfPanel.CREATE_FOLDER, ShelfPanel.FOLDERS ->
-            FolderManager(inventory.filter { !it.archived && (!it.secret || unlocked) }, groups, panel == ShelfPanel.CREATE_FOLDER, category.removePrefix(FOLDER), ::close,::authenticate) { name ->
+            FolderManager(inventory.filter { !it.archived && (!it.secret || unlocked) }, groups, panel == ShelfPanel.CREATE_FOLDER, category.takeIf {it.startsWith(FOLDER)}?.removePrefix(FOLDER).orEmpty(), ::close,::authenticate) { name ->
                 filter = when {
                     name.isBlank()->"全部"
                     name in ShelfFolders.confidential(c)->"私密"
@@ -449,14 +483,19 @@ internal fun Bookshelf(read: () -> Unit) {
                     }
                 },
             )
-        ShelfPanel.GROUP ->
-            MembershipDialog(groups,targets,::close) { new,how ->
-                ShelfFolders.assign(c,targets,new,how)
+        ShelfPanel.GROUP -> MembershipDialog(groups,targets,::close) { destinations,how ->
+            work("正在整理分组") {
+                withContext(Dispatchers.IO) {ShelfFolders.assign(c,targets,destinations,how)}
                 exitManagement()
-                if (how!=Membership.REMOVE && new.isNotBlank())
-                    filter=if(new in ShelfFolders.confidential(c))"私密" else FOLDER+new
-                close()
+                if(how!=Membership.REMOVE && destinations.isNotEmpty()) {
+                    filter=if(destinations.any {it in ShelfFolders.confidential(c)})"私密" else FOLDER+destinations.first()
+                    keywords=false
+                    query=""
+                    refinement=ShelfFilter()
+                }
+                "已整理 "+targets.size+" 本书"
             }
+        }
         ShelfPanel.INFO ->
             chosen?.let { v -> LibrarySheet("阅读记录", ::close, v.title) { BookReport(v) } }
         ShelfPanel.ENTRY ->

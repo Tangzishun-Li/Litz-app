@@ -248,6 +248,7 @@ class FeatureJourneyTest {
             waitText("确定加入")
             ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("春季")
             tap("确定加入")
+            waitText("已整理 1 本书")
             ui.waitUntil(10000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
             Assert.assertTrue("春季" in ReaderStore.progress(c,sample).groups)
             ui.onNodeWithContentDescription("切换列表").performClick()
@@ -271,6 +272,53 @@ class FeatureJourneyTest {
             edition.edit().remove("rows").remove("shelf_display_v2").apply()
             p.edit().remove(sample.id+"shelf").remove(sample.id+"groups").apply()
             kotlinx.coroutines.runBlocking {ReaderStore.remove(c,sample)}
+        }
+    }
+
+    @Test fun selectAcrossShelfFiltersReviewAndAssignTwoGroups() {
+        val names=ShelfFolders.names(c)
+        val titles=listOf("山径拾遗","山径归途","椰林踏浪")
+        val books=titles.map { title ->
+            Volume(digest("shelf-selection-"+title),title,"海岛笔记","TXT",1L,listOf(Leaf("小序","one")))
+        }
+        val prefs=ReaderStore.prefs(c)
+        try {
+            books.forEach { v->
+                ReaderStore.folder(c,v.id).mkdirs()
+                ReaderStore.write(c,v)
+                prefs.edit().putString(v.id+"shelf","原书架").putInt(v.id+"percent",43).apply()
+            }
+            ShelfFolders.save(c,names+listOf("原书架","假日","散文"))
+            ui.onAllNodesWithText("阅读").onLast().performClick()
+            waitText("书房")
+            ui.onNodeWithContentDescription("管理书架").performClick()
+            ui.onNodeWithContentDescription("筛选选书").performClick()
+            ui.onNodeWithTag("shelf-query").performTextReplacement("山径")
+            waitText("当前 2 本")
+            tap("全选")
+            waitText("已选 2")
+            ui.onNodeWithTag("shelf-query").performTextReplacement("椰林")
+            waitText("当前 1 本")
+            waitText("含筛选外 2 本")
+            tap("反选")
+            waitText("已选 3")
+            tap("查看已选")
+            ui.onNodeWithTag("shelf-volume-"+books.last().id).performClick()
+            waitText("已选 2")
+            tap("分组")
+            waitText("确定加入")
+            for(name in listOf("散文","假日"))ui.onNode(hasText(name) and hasAnyAncestor(isDialog())).performClick()
+            waitText("已勾选 2 组")
+            tap("确定加入")
+            waitText("已整理 2 本书")
+            for(v in books.take(2)) {
+                Assert.assertEquals(listOf("原书架","散文","假日"),ShelfFolders.groups(prefs,v.id))
+                Assert.assertEquals(43,ReaderStore.progress(c,v).progress)
+            }
+            Assert.assertEquals(listOf("原书架"),ShelfFolders.groups(prefs,books.last().id))
+        } finally {
+            kotlinx.coroutines.runBlocking {books.forEach {if(ReaderStore.meta(c,it.id).isFile)ReaderStore.remove(c,it)}}
+            ShelfFolders.save(c,names)
         }
     }
 
