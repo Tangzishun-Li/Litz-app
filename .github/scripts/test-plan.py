@@ -19,6 +19,9 @@ groups = {
     "download": "PackageStreamTest",
     "gateway": "GatewayRoundTripTest",
     "startup": "LaunchFixtureTest",
+    "original": "DirectUpgradeTest#saveOnReleasedBuild",
+    "direct": "DirectUpgradeTest#verifyAfterSingleInstall",
+    "restarted": "DirectUpgradeTest#verifyAfterRestart",
     "prepare": "UpgradePathTest#seed40",
     "capture": "UpgradePathTest#capture40",
     "recover": "UpgradePathTest#repairWithoutBridge",
@@ -30,7 +33,8 @@ suites = {
     "reader": {"identity", "reader", "pagination", "feeds", "features"},
     "workspace": {"identity", "navigation", "tools", "data", "widgets", "interactions",
                   "screenFixtures", "screens"},
-    "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered"},
+    "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered",
+                "original", "direct", "restarted"},
     "startup": {"startup"},
 }
 if set().union(*suites.values()) != set(groups):

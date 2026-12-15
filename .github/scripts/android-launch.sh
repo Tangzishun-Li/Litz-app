@@ -36,7 +36,14 @@ sign_lab "Litz-$version" "$work/aligned.apk"
 sign_lab tests out/test/tests.apk
 sign_lab debug out/test/debug.apk
 if [[ "$SUITE" == upgrade ]]; then
-    keytool -genkeypair -storetype PKCS12 -keystore "$work/other.p12" -storepass:env LAUNCH_PASS \
+    # Original public 5.1.10 installation, never a user's APK or backup.
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
+    https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.1.10/Litz-5.1.10.apk \
+    -o "$work/previous.apk"
+  echo "8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914  $work/previous.apk" | sha256sum -c -
+  "$tools/apksigner" verify "$work/previous.apk"
+  sign_lab baseline "$work/previous.apk"
+  keytool -genkeypair -storetype PKCS12 -keystore "$work/other.p12" -storepass:env LAUNCH_PASS \
         -keyalg RSA -keysize 2048 -alias other -validity 2 -dname "CN=Alternate Fixture" -noprompt
     "$tools/apksigner" sign --ks "$work/other.p12" --ks-pass env:LAUNCH_PASS \
         --v4-signing-enabled false --out "$work/other.apk" "$work/aligned.apk"
@@ -177,6 +184,14 @@ case "$SUITE" in
         adb install -r -t "$release"
         scenario recover
         scenario recovered
+    # Separate installation. No pm clear, uninstall, bridge APK, or re-pair between phases.
+    adb uninstall "$pkg"
+    adb install "$work/baseline.apk"
+    adb install -r -t "$work/tests.apk"
+    scenario original
+    adb install -r "$release"
+    scenario direct
+    scenario restarted
         ;;
     startup)
         run_tests startup -e newLaunchLab 1
