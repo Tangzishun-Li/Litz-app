@@ -2,7 +2,7 @@
 # Safe only on a disposable VM. All account state is local to the new AVD.
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$HOSTED_RUNNER" == github-hosted && "$RUNNER_OS" == Linux ]]
-case "$SUITE" in reader|workspace|startup|upgrade) ;; *) exit 2;; esac
+case "$SUITE" in reader|workspace|startup|upgrade|signed) ;; *) exit 2;; esac
 test -c /dev/kvm
 if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
 work=$(mktemp -d "$RUNNER_TEMP/litz-tests.XXXXXXXX")
@@ -21,34 +21,40 @@ echo no | avdmanager create avd --name LitzTest --package "$image" >/dev/null
 code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
 [[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ ]]
-# Re-sign the two test APKs and the unmodified release with the same fresh local
-# certificate. The key, installable packages and AVD never leave this VM.
-export LAUNCH_PASS
-LAUNCH_PASS=$(openssl rand -hex 24)
-keytool -genkeypair -storetype PKCS12 -keystore "$work/lab.p12" -storepass:env LAUNCH_PASS \
-    -keyalg RSA -keysize 2048 -alias lab -validity 2 -dname "CN=Litz Regression Lab" -noprompt
-"$tools/zipalign" -P 16 -f 4 out/test/release.apk "$work/aligned.apk"
-sign_lab() {
-    "$tools/apksigner" sign --ks "$work/lab.p12" --ks-pass env:LAUNCH_PASS \
-        --v4-signing-enabled false --out "$work/$1.apk" "$2"
-}
-sign_lab "Litz-$version" "$work/aligned.apk"
-sign_lab tests out/test/tests.apk
-sign_lab debug out/test/debug.apk
-if [[ "$SUITE" == upgrade ]]; then
-    # Original public 5.1.10 installation, never a user's APK or backup.
+if [[ "$SUITE" == upgrade || "$SUITE" == signed ]]; then
+  # Original public 5.1.10 installation, never a user's APK or backup.
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
     https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.1.10/Litz-5.1.10.apk \
     -o "$work/previous.apk"
   echo "8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914  $work/previous.apk" | sha256sum -c -
   "$tools/apksigner" verify "$work/previous.apk"
-  sign_lab baseline "$work/previous.apk"
-  keytool -genkeypair -storetype PKCS12 -keystore "$work/other.p12" -storepass:env LAUNCH_PASS \
-        -keyalg RSA -keysize 2048 -alias other -validity 2 -dname "CN=Alternate Fixture" -noprompt
-    "$tools/apksigner" sign --ks "$work/other.p12" --ks-pass env:LAUNCH_PASS \
-        --v4-signing-enabled false --out "$work/other.apk" "$work/aligned.apk"
 fi
-unset LAUNCH_PASS
+if [[ "$SUITE" == signed ]]; then
+  cp out/test/release.apk "$work/Litz-$version.apk"
+else
+  # Re-sign the two test APKs and the unmodified release with the same fresh local
+  # certificate. The key, installable packages and AVD never leave this VM.
+  export LAUNCH_PASS
+  LAUNCH_PASS=$(openssl rand -hex 24)
+  keytool -genkeypair -storetype PKCS12 -keystore "$work/lab.p12" -storepass:env LAUNCH_PASS \
+      -keyalg RSA -keysize 2048 -alias lab -validity 2 -dname "CN=Litz Regression Lab" -noprompt
+  "$tools/zipalign" -P 16 -f 4 out/test/release.apk "$work/aligned.apk"
+  sign_lab() {
+      "$tools/apksigner" sign --ks "$work/lab.p12" --ks-pass env:LAUNCH_PASS \
+          --v4-signing-enabled false --out "$work/$1.apk" "$2"
+  }
+  sign_lab "Litz-$version" "$work/aligned.apk"
+  sign_lab tests out/test/tests.apk
+  sign_lab debug out/test/debug.apk
+  if [[ "$SUITE" == upgrade ]]; then
+      sign_lab baseline "$work/previous.apk"
+      keytool -genkeypair -storetype PKCS12 -keystore "$work/other.p12" -storepass:env LAUNCH_PASS \
+          -keyalg RSA -keysize 2048 -alias other -validity 2 -dname "CN=Alternate Fixture" -noprompt
+      "$tools/apksigner" sign --ks "$work/other.p12" --ks-pass env:LAUNCH_PASS \
+          --v4-signing-enabled false --out "$work/other.apk" "$work/aligned.apk"
+  fi
+  unset LAUNCH_PASS
+fi
 release="$work/Litz-$version.apk"
 sha=$(sha256sum "$release" | cut -d' ' -f1)
 adb start-server
@@ -89,6 +95,11 @@ adb shell wm density 320
 adb shell settings put system screen_off_timeout 1800000
 adb shell input keyevent 82
 [[ "$(adb shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
+. .github/scripts/upgrade-official.sh
+if [[ "$SUITE" == signed ]]; then
+  official_upgrade
+  exit 0
+fi
 if [[ "$SUITE" == startup ]]; then adb install "$release"; else adb install -t "$work/debug.apk"; fi
 adb install -t "$work/tests.apk"
 printf '## %s · Litz %s\n\n| 测试组 | 结果 | 耗时 |\n| --- | --- | --- |\n' "$SUITE" "$version" >> "$GITHUB_STEP_SUMMARY"
@@ -207,7 +218,10 @@ case "$SUITE" in
     adb install "$work/baseline.apk"
     adb install -r -t "$work/tests.apk"
     scenario original
+    installed_identity 5.1.10 > "$work/installed-before"
     adb install -r "$release"
+    installed_identity "$version" > "$work/installed-after"
+    cmp "$work/installed-before" "$work/installed-after"
     scenario direct
     scenario restarted
         ;;
