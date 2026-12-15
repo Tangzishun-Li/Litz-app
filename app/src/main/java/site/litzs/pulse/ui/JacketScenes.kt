@@ -21,7 +21,7 @@ internal fun jacketScene(seed:Int,w:Float,h:Float,ink:List<Color>):DrawScope.()-
     val haze=ink[2]
     val light=ink[3]
     val silhouette=ink[4]
-    val sky=Brush.verticalGradient(0f to night, .48f to middle, .86f to haze,1f to night)
+    val sky=Brush.verticalGradient(0f to night, .48f to middle, .86f to haze,1f to silhouette)
     val u=min(w,h)
     val grain=Path()
     repeat(155) {
