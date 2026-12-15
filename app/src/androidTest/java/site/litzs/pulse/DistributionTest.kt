@@ -41,6 +41,15 @@ class DistributionTest {
             assertNull(Releases.parse(release,current))
     }
 
+    @Test fun fiveTwoReceivesTheMusicPatchOnlyOnce() {
+        val url = link.replace("5.1.1", "5.2.1")
+        val files = manifest(JSONObject().put("name", "Litz-5.2.1-fnOS.zip"),
+            asset().put("name", "Litz-5.2.1.apk").put("browser_download_url", url))
+            .put("tag_name", "v5.2.1")
+        assertEquals(url, Releases.parse(files, "5.2")?.download)
+        assertNull(Releases.parse(files, "5.2.1"))
+    }
+
     @Test fun selectsOneStablePackageAndKeepsTheAlternateDownloadId() {
         val info = manifest(JSONObject().put("name", "source.zip"), asset())
         val r = requireNotNull(Releases.parse(info, "5.1"))

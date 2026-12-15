@@ -25,14 +25,14 @@ official_start() {
 
 official_upgrade() {
     local cert='6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724'
-    [[ "$version" == 5.2 && "$code" == 34 ]]
+    [[ "$version:$code" == 5.2:34 || "$version:$code" == 5.2.1:35 ]]
     for app in "$work/previous.apk" "$release"; do
         "$tools/apksigner" verify --print-certs "$app" > "$work/public-certificate"
         [[ "$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$work/public-certificate")" == "$cert" ]]
     done
     adb install "$work/previous.apk"
     official_start
-    installed_identity 5.1.10 > "$work/installed-before"
+    installed_identity "$predecessor" > "$work/installed-before"
     adb install -r "$release"
     installed_identity "$version" > "$work/installed-after"
     cmp "$work/installed-before" "$work/installed-after"
@@ -40,5 +40,5 @@ official_upgrade() {
     official_start
     adb logcat -d -b crash > "$work/crashes"
     if grep -Fq "$pkg" "$work/crashes"; then return 1; fi
-    printf '\n官方签名包 5.1.10 → %s · 单次覆盖、应用 UID、首次安装时间和两次冷启动均通过。未重签，未使用手机资料。\n' "$version" >> "$GITHUB_STEP_SUMMARY"
+    printf '\n官方签名包 %s → %s · 单次覆盖、应用 UID、首次安装时间和两次冷启动均通过。未重签，未使用手机资料。\n' "$predecessor" "$version" >> "$GITHUB_STEP_SUMMARY"
 }

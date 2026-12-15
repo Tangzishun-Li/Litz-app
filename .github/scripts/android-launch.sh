@@ -2,7 +2,7 @@
 # Safe only on a disposable VM. All account state is local to the new AVD.
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$HOSTED_RUNNER" == github-hosted && "$RUNNER_OS" == Linux ]]
-case "$SUITE" in reader|workspace|startup|upgrade|signed) ;; *) exit 2;; esac
+case "$SUITE" in reader|workspace|startup|upgrade|music17|signed) ;; *) exit 2;; esac
 test -c /dev/kvm
 if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
 work=$(mktemp -d "$RUNNER_TEMP/litz-tests.XXXXXXXX")
@@ -12,7 +12,12 @@ export ANDROID_AVD_HOME="$work/avd" ANDROID_SERIAL=emulator-5582
 export JAVA_HOME="$JAVA_HOME_21_X64"
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
 tools=$ANDROID_HOME/build-tools/36.0.0
+api=35
 image='system-images;android-35;default;x86_64'
+if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.1 ) ]]; then
+    api=37
+    image='system-images;android-37.0;default;x86_64'
+fi
 pkg=site.litzs.pulse
 (cd out/test && sha256sum -c SHA256SUMS)
 sdkmanager "platform-tools" "emulator" "build-tools;36.0.0" "$image" >/dev/null
@@ -21,12 +26,17 @@ echo no | avdmanager create avd --name LitzTest --package "$image" >/dev/null
 code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
 [[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ ]]
-if [[ "$SUITE" == upgrade || "$SUITE" == signed ]]; then
-  # Original public 5.1.10 installation, never a user's APK or backup.
-  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
-    https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.1.10/Litz-5.1.10.apk \
-    -o "$work/previous.apk"
-  echo "8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914  $work/previous.apk" | sha256sum -c -
+if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed ]]; then
+    predecessor=5.1.10
+    digest=8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914
+    if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "$version" == 5.2.1 ) ]]; then
+        predecessor=5.2
+        digest=e555393e7df0278bb5d9e6501e08650a68c2f1fa6ecb9c98bddbd6e7d62b354b
+    fi
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
+        "https://github.com/Tangzishun-Li/Litz-app/releases/download/v$predecessor/Litz-$predecessor.apk" \
+        -o "$work/previous.apk"
+    echo "$digest  $work/previous.apk" | sha256sum -c -
   "$tools/apksigner" verify "$work/previous.apk"
 fi
 if [[ "$SUITE" == signed ]]; then
@@ -46,7 +56,7 @@ else
   sign_lab "Litz-$version" "$work/aligned.apk"
   sign_lab tests out/test/tests.apk
   sign_lab debug out/test/debug.apk
-  if [[ "$SUITE" == upgrade ]]; then
+  if [[ "$SUITE" == upgrade || "$SUITE" == music17 ]]; then
       sign_lab baseline "$work/previous.apk"
       keytool -genkeypair -storetype PKCS12 -keystore "$work/other.p12" -storepass:env LAUNCH_PASS \
           -keyalg RSA -keysize 2048 -alias other -validity 2 -dname "CN=Alternate Fixture" -noprompt
@@ -68,7 +78,7 @@ cleanup() {
         tail -n 16 "$work/boot.log" || true
         timeout 5 adb logcat -d -b crash > "$report/crash.txt" 2>/dev/null || true
         timeout 5 adb exec-out screencap -p > "$report/last-screen.png" 2>/dev/null || true
-        if [[ "$SUITE" == reader || "$SUITE" == workspace ]]; then
+        if [[ "$SUITE" == reader || "$SUITE" == workspace || "$SUITE" == music17 ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/test-failures" "$report/failed-pages" >/dev/null 2>&1 || true
         if [[ "$SUITE" == workspace && ! -d "$report/gallery" ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/partial-gallery" >/dev/null 2>&1 || true
@@ -85,6 +95,8 @@ for attempt in {1..120}; do
     sleep 2
 done
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+[[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == "$api" ]]
+echo "Emulator API $api · $image" >> "$GITHUB_STEP_SUMMARY"
 adb emu avd name > "$work/avd-name"
 grep -q '^LitzTest' "$work/avd-name"
 adb shell cmd connectivity airplane-mode enable
@@ -224,6 +236,20 @@ case "$SUITE" in
     cmp "$work/installed-before" "$work/installed-after"
     scenario direct
     scenario restarted
+        ;;
+    music17)
+        seed
+        run_tests music17
+        adb uninstall "$pkg"
+        adb install "$work/baseline.apk"
+        adb install -r -t "$work/tests.apk"
+        scenario previousMusic
+        installed_identity "$predecessor" > "$work/installed-before"
+        adb install -r "$release"
+        installed_identity "$version" > "$work/installed-after"
+        cmp "$work/installed-before" "$work/installed-after"
+        scenario musicCurrent
+        scenario musicRestart
         ;;
     startup)
         run_tests startup -e newLaunchLab 1

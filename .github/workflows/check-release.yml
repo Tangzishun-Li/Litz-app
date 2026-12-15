@@ -49,7 +49,7 @@ jobs:
           fi
           python3 -B .github/scripts/check-published.py
       - name: Install the two unmodified public APKs on a clean offline device
-        if: env.PUBLIC_TAG == 'v5.2'
+        if: env.PUBLIC_TAG == 'v5.2' || env.PUBLIC_TAG == 'v5.2.1'
         env:
           HOSTED_RUNNER: ${{ runner.environment }}
           SUITE: signed
