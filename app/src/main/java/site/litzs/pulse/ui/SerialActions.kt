@@ -136,16 +136,8 @@ internal fun SerialActions(v: Volume) {
                 }
             }
     }
-    val export =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("application/octet-stream")
-        ) { uri ->
-            if (uri != null)
-                go {
-                    Serials.export(c, v, uri)
-                    "导出完成"
-                }
-        }
+    var export by remember {mutableStateOf(false)}
+    if(export)ExportCenter(listOf(v)){export=false}
     PanelBox(color = SoftSea, pad = 15) {
         Strong("连载管理", 17, Tide)
         Small(label, Tide)
@@ -161,7 +153,7 @@ internal fun SerialActions(v: Volume) {
                     TextButton(onClick={ go { Serials.cache(c,v,10){message=it} } }){Text("缓存 10 章")}
                     TextButton(onClick={ go { Serials.cache(c,v,-1){message=it} } }){Text("缓存全本")}
                 }
-                TextButton(onClick = { export.launch(v.title + if (v.comic) ".cbz" else ".txt") }) {
+                TextButton(onClick = { export=true }) {
                     Text("导出")
                 }
             }

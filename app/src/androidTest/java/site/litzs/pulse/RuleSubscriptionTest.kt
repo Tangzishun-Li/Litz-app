@@ -454,6 +454,40 @@ class RuleSubscriptionTest {
         }
     }
 
+    @Test fun davStaysUnderTheSelectedRootAndNeverReusesCredentialsOnEdit() {
+        val profile=DavLibrary("书库","https://dav.example/library","reader","fixture-secret")
+        val request=profile.listRequest(profile.base)
+        assertEquals("1",request.header("Depth"))
+        assertEquals("PROPFIND",request.method)
+        assertNotNull(request.header("Authorization"))
+        assertFalse(request.url.toString().contains("reader"))
+        fun item(href:String,folder:Boolean=false)=
+            "<D:response><D:href>"+href+"</D:href><D:propstat><D:prop>"+
+                (if(folder)"<D:resourcetype><D:collection/></D:resourcetype>" else "<D:getcontentlength>2345</D:getcontentlength>")+
+                "</D:prop></D:propstat></D:response>"
+        val xml="""<D:multistatus xmlns:D="DAV:">"""+item("/library/",true)+item("/library/notes",true)+
+            item("/library/a%20b.epub")+item("/library/info.bin")+item("/other/c.txt")+
+            item("/library/escape%2Fetc.txt")+item("https://other.example/library/a.txt")+
+            item("/library/notes/nested.txt")+"</D:multistatus>"
+        val rows=profile.parse(profile.base,xml)
+        assertEquals(listOf("notes","a b.epub"),rows.map {it.name})
+        assertEquals(2345L,rows.last().bytes)
+        assertTrue(rows.first().url.toString().endsWith("notes/"))
+        assertTrue(runCatching {profile.parse(profile.base,"<!DOCTYPE html>"+xml)}.isFailure)
+        assertTrue(runCatching {profile.edit("测试","https://other.example/","reader","",true)}.isFailure)
+        assertTrue(runCatching {DavLibrary("测试","http://example.org/","reader","pass")}.isFailure)
+        assertTrue(runCatching {profile.listRequest(profile.base.resolve("../")!!)}.isFailure)
+        val file=File.createTempFile("dav-",".txt",c.cacheDir)
+        try {
+            file.writeText("sample")
+            assertTrue(runCatching {profile.writeRequest(profile.base,"../book.txt",file)}.isFailure)
+            assertEquals("*",profile.writeRequest(profile.base,"book.txt",file).header("If-None-Match"))
+            DavLibrary.store(c,profile)
+            assertTrue(DavLibrary.saved(c).single {it.id==profile.id}.protected)
+            assertFalse(File(c.noBackupFilesDir,"litz-private-dav-libraries.bin").readBytes().decodeToString().contains("fixture-secret"))
+        }finally {file.delete();DavLibrary.store(c,profile,true)}
+    }
+
     @Test fun cacheResumesOnlyMissingChaptersAndNeverErasesNotes():Unit=runBlocking {
         val site=ReadingSource(fixtureBook("https://fixture.invalid/","离线测试"))
         Sources.change(c,listOf(site))
@@ -490,7 +524,30 @@ class RuleSubscriptionTest {
             assertEquals(listOf("章节 0","章节 1","章节 1","章节 2"),calls)
             assertEquals(3,ChapterCache.range(c,v,0,3,false).cached)
             assertEquals(CacheState.COMPLETE,ChapterCache.list(c).first {it.id==v.id}.state)
+            val options=BookOutputOptions(BookOutput.TEXT,2,3,"GB18030",false)
+            val row=ReadingExport.plan(c,listOf(v),options).single()
+            val plain=ReadingExport.stage(c,row,options)
+            try {
+                val out=plain.readText(java.nio.charset.Charset.forName("GB18030"))
+                assertEquals("正文 章节 1\n\n正文 章节 2\n\n",out)
+                assertFalse(out.contains("缓存正文"))
+                assertEquals("冬夜.txt",row.name)
+            }finally {plain.delete()}
+            val epub=options.copy(type=BookOutput.EPUB,headings=true)
+            val data=ReadingExport.stage(c,ReadingExport.plan(c,listOf(v),epub).single(),epub)
+            try {
+                java.util.zip.ZipFile(data).use {zip->
+                    assertEquals("mimetype",zip.entries().nextElement().name)
+                    assertEquals(java.util.zip.ZipEntry.STORED,zip.getEntry("mimetype").method)
+                    assertNotNull(zip.getEntry("c2.xhtml"))
+                    assertNull(zip.getEntry("c1.xhtml"))
+                }
+                val imported=EpubLibrary.catalog(c,data,"1".repeat(32),"冬夜",1L)
+                assertEquals(2,checkNotNull(imported).pages.size)
+            }finally{data.delete()}
+            assertEquals(listOf(site.id),ReadingExport.used(c,listOf(v)).map {it.id})
             assertTrue(ChapterCache.clear(c,listOf(v))>0)
+            assertTrue(ReadingExport.plan(c,listOf(v),options).single().problem.isNotEmpty())
             assertTrue(ChapterCache.list(c).none {it.id==v.id})
             assertEquals(0,ChapterCache.range(c,v,0,3,false).cached)
             assertEquals(3,ReaderStore.load(c,v.id).pages.size)

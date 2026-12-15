@@ -21,6 +21,8 @@ import org.jsoup.Jsoup
 import org.jsoup.safety.Safelist
 import site.litzs.pulse.data.*
 
+internal data class ScanInfo(val folder:String,val bytes:Long,val modified:Long)
+
 internal object BookFiles {
     val formats =
         setOf(
@@ -473,7 +475,8 @@ internal object BookFiles {
         }
 
     /** The user explicitly selects a tree. We never enumerate storage beyond that grant. */
-    suspend fun scan(c: Context, tree: Uri, images: Boolean = false): List<Pair<String, Uri>> =
+    suspend fun scan(c: Context, tree: Uri, images: Boolean = false,
+                     records:MutableMap<Uri,ScanInfo>?=null): List<Pair<String, Uri>> =
         withContext(Dispatchers.IO) {
             val cr = c.contentResolver
             val books = mutableListOf<Pair<String, Uri>>()
@@ -490,8 +493,14 @@ internal object BookFiles {
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                         DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
                     )
                 cr.query(children, fields, null, null, null)?.use { cur ->
+                    fun number(i:Int):Long {
+                        val col=cur.getColumnIndex(fields[i])
+                        return if(col<0 || cur.isNull(col))0L else cur.getLong(col)
+                    }
                     while (cur.moveToNext()) {
                         ensureActive()
                         val id = cur.getString(0) ?: continue
@@ -504,10 +513,12 @@ internal object BookFiles {
                             else name.substringAfterLast('.', "").lowercase() in formats
                         ) {
                             if (images) require(books.size < 7000) { "一本漫画至多 7000 张图，请分册导入" }
-                            books.add(
-                                (if (images) prefix + name else name) to
-                                    DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                            )
+                            val uri=DocumentsContract.buildDocumentUriUsingTree(tree,id)
+                            if(!images && records!=null){
+                                if(uri in records)continue
+                                records[uri]=ScanInfo(prefix,number(3),number(4))
+                            }
+                            books.add((if(images)prefix+name else name) to uri)
                         }
                     }
                 }

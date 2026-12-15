@@ -210,6 +210,8 @@ internal fun BatchActions(
                     TextButton({change("finished",true)}){Text("标为已读")}
                     TextButton({change("finished",false)}){Text("恢复在读")}
                 }
+                Shortcut(Mark.SEND,"批量导出","预览格式、章节、书签与保存位置"){show(ShelfPanel.EXPORT)}
+                if(books.none {it.secret})Shortcut(Mark.BOOKMARK,"分享书单","仅书目，不含书籍、进度与笔记"){show(ShelfPanel.LISTS)}
                 if(books.any {it.online}) {
                     if(books.any {it.online && !it.secret})Shortcut(Mark.FOLDER,"缓存与清理所选书","按范围加入队列，清理时保留目录和书签"){show(ShelfPanel.CACHE)}
                     Shortcut(Mark.REFRESH,"检查所选连载","只请求已选的网络书",click=check)

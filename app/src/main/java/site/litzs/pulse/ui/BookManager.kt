@@ -28,42 +28,55 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
 @Composable
-internal fun ScanList(
-    data: List<Pair<String, Uri>>,
-    close: () -> Unit,
-    add: (List<Pair<String, Uri>>) -> Unit,
-) {
-    var skipped by remember { mutableStateOf(setOf<Uri>()) }
-    LibrarySheet("选择图书", close, "找到 " + data.size + " 本") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = {
-                    skipped = if (skipped.isEmpty()) data.map { it.second }.toSet() else emptySet()
-                }
-            ) {
-                Text(if (skipped.isEmpty()) "全不选" else "全选")
+internal fun ScanList(data:List<Pair<String,Uri>>,metadata:Map<Uri,ScanInfo>,close:()->Unit,
+                      add:(List<Pair<String,Uri>>,Boolean)->Unit) {
+    val c=LocalContext.current
+    var chosen by remember {mutableStateOf(data.map {it.second}.toSet())}
+    var sort by remember {mutableIntStateOf(0)}
+    var filter by remember {mutableStateOf("")}
+    var byName by remember {mutableStateOf(false)}
+    val rows by produceState(data,sort,filter) {
+        value=withContext(Dispatchers.Default) {
+            val options=data.filter { (name,uri)->
+                name.contains(filter.trim(),true) || metadata[uri]?.folder?.contains(filter.trim(),true)==true
             }
-            Spacer(Modifier.weight(1f))
-            Button(
-                onClick = { add(data.filterNot { it.second in skipped }) },
-                enabled = skipped.size < data.size,
-            ) {
-                Text("导入 " + (data.size - skipped.size) + " 本")
+            when(sort) {
+                1->options.sortedByDescending {metadata[it.second]?.bytes?:0L}
+                2->options.sortedByDescending {metadata[it.second]?.modified?:0L}
+                else->options
             }
         }
+    }
+    LibrarySheet("选择图书",close,"扫描 "+data.size+" 本  ·  当前 "+rows.size+" 本") {
+        Options(listOf("文件名","文件大小","最近修改"),sort){sort=it}
+        OutlinedTextField(filter,{filter=it.take(100)},Modifier.fillMaxWidth(),singleLine=true,shape=Corners,
+            placeholder={Text("查找文件名、格式或子目录")})
+        BookSwitch("按文件名导入",byName,"用文件名作为书名，保留原件与作者信息。"){byName=it}
+        val visible=remember(rows){rows.map {it.second}.toSet()}
+        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({chosen=if(chosen.containsAll(visible))chosen-visible else chosen+visible}){
+                Text(if(chosen.containsAll(visible))"取消当前" else "全选当前")
+            }
+            TextButton({chosen=emptySet()}){Text("全不选")}
+            Button({add(data.filter {it.second in chosen},byName)},enabled=chosen.isNotEmpty()) {Text("导入 "+chosen.size+" 本")}
+        }
+        val results=rows
         LazyColumn(Modifier.weight(1f)) {
-            items(data, key = { it.second.toString() }) { (name, uri) ->
-                Row(
-                    Modifier.fillMaxWidth().clickable {
-                        skipped = if (uri in skipped) skipped - uri else skipped + uri
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = uri !in skipped,
-                        onCheckedChange = { skipped = if (it) skipped - uri else skipped + uri },
-                    )
-                    Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            items(results,key={it.second.toString()}) {(name,uri)->
+                fun toggle(){chosen=if(uri in chosen)chosen-uri else chosen+uri}
+                Row(Modifier.fillMaxWidth().clickable {toggle()}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(uri in chosen,{toggle()})
+                    Column(Modifier.weight(1f)){
+                        Strong(name,15,lines=2)
+                        metadata[uri]?.let {info->
+                            val detail=buildList {
+                                if(info.folder.isNotBlank())add(info.folder)
+                                if(info.bytes>0)add(android.text.format.Formatter.formatShortFileSize(c,info.bytes))
+                                if(info.modified>0)add(Instant.ofEpochMilli(info.modified).atZone(ZoneId.systemDefault()).toLocalDate().toString())
+                            }
+                            if(detail.isNotEmpty())Small(detail.joinToString(" · "),lines=2)
+                        }
+                    }
                 }
             }
         }
@@ -236,7 +249,7 @@ internal fun ManageBook(
                     Mark.SEND,
                     "导出书籍",
                     if (v.kind == "TXT" && !ReaderStore.file(c, v.id).exists()) "旧版 TXT 将按章节还原"
-                    else "保存原件到指定位置",
+                    else "保存原件、选章导出或发送到 WebDAV",
                     click = export,
                 )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

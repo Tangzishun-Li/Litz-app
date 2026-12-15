@@ -31,7 +31,7 @@ import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
     SERIES, BATCH, CHECK, EDITIONS,
-    ADD, DETAILS, LISTS, CACHE,
+    ADD, DETAILS, LISTS, CACHE, DAV, EXPORT,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
     ORDER,
@@ -85,6 +85,7 @@ internal fun Bookshelf(read: () -> Unit) {
     var panel by remember { mutableStateOf<ShelfPanel?>(null) }
     var focused by remember { mutableStateOf<Volume?>(null) }
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var scanDetails by remember {mutableStateOf(emptyMap<Uri,ScanInfo>())}
     var scan by remember { mutableStateOf(listOf<Pair<String, Uri>>()) }
     var busy by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
@@ -185,7 +186,7 @@ internal fun Bookshelf(read: () -> Unit) {
         ReaderStore.rememberAt(c, ReaderStore.progress(c, v), opened = true)
         read()
     }
-    fun add(items: List<Pair<String?, Uri>>) {
+    fun add(items: List<Pair<String?, Uri>>,byName:Boolean=false) {
         if (items.isEmpty()) return
         work("准备导入") {
             var count = 0
@@ -194,7 +195,7 @@ internal fun Bookshelf(read: () -> Unit) {
             for ((i, pair) in items.distinctBy { it.second }.withIndex()) {
                 busy = "导入 " + (i + 1) + " / " + items.size
                 try {
-                    val state = ReaderStore.importBook(c, pair.second, pair.first)
+                    val state = ReaderStore.importBook(c, pair.second, pair.first,preferFileName=byName)
                     if (state.startsWith("已在书架")) dup++ else count++
                 } catch (e: CancellationException) {
                     throw e
@@ -226,7 +227,9 @@ internal fun Bookshelf(read: () -> Unit) {
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null)
                 work("扫描所选文件夹") {
-                    scan = BookFiles.scan(c, uri)
+                    val metadata=hashMapOf<Uri,ScanInfo>()
+                    scan=BookFiles.scan(c,uri,records=metadata)
+                    scanDetails=metadata
                     if (scan.isNotEmpty()) {
                         panel = ShelfPanel.SCAN
                         ""
@@ -261,21 +264,6 @@ internal fun Bookshelf(read: () -> Unit) {
                 work("保存封面") {
                     BookFiles.setCover(c, v, uri)
                     "封面已更新"
-                }
-        }
-    val export =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("application/octet-stream")
-        ) { uri ->
-            val v = chosen
-            if (uri != null && v != null)
-                work("正在导出") {
-                    withContext(Dispatchers.IO) {
-                        requireNotNull(c.contentResolver.openOutputStream(uri, "wt")).use {
-                            BookTransfer.original(c, v, it)
-                        }
-                    }
-                    "已导出 " + v.title
                 }
         }
     fun check(list:List<Volume>) {
@@ -339,6 +327,8 @@ internal fun Bookshelf(read: () -> Unit) {
                 query = ""
                 close()
             }
+        ShelfPanel.EXPORT -> ExportCenter(targets,::close)
+        ShelfPanel.DAV -> RemoteLibraryDesk(::close,goShelf=::close)
         ShelfPanel.CACHE -> CacheCenter(visibleBooks,if(managing)targets else show,::close)
         ShelfPanel.DETAILS -> DetailLinksDesk(::close,::start)
         ShelfPanel.LISTS -> BookListDesk(visibleBooks,if(managing)targets else show,::close,::start)
@@ -351,6 +341,7 @@ internal fun Bookshelf(read: () -> Unit) {
                     Strong("添加书",17,Tide)
                     Shortcut(Mark.ADD,"选择文件","支持多选，自动跳过重复书籍"){pick.launch(arrayOf("*/*"))}
                     Shortcut(Mark.SEARCH,"在线找书","从已启用的书源或 OPDS 书库挑选",Plum,SoftPlum){panel=ShelfPanel.REMOTE}
+                    Shortcut(Mark.SERVER,"远程书库","浏览 WebDAV 文件夹，批量导入图书",Tide,SoftSea){panel=ShelfPanel.DAV}
                     Shortcut(Mark.READ,"详情地址加书","一行一个链接，逐条匹配书源",Tide,SoftSea){panel=ShelfPanel.DETAILS}
                     Shortcut(Mark.LIBRARY,"扫描文件夹","包含子文件夹，预览后勾选导入"){tree.launch(null)}
                     Shortcut(Mark.GRID,"漫画文件夹成册","按子目录和图片文件名排序，保留原图",Copper,SoftOrange){comicTree.launch(null)}
@@ -372,9 +363,10 @@ internal fun Bookshelf(read: () -> Unit) {
                 }
             }
         ShelfPanel.SCAN ->
-            ScanList(scan, ::close) { items ->
-                add(items)
-                scan = emptyList()
+            ScanList(scan,scanDetails,::close) {items,byName->
+                add(items,byName)
+                scanDetails=emptyMap()
+                scan=emptyList()
             }
         ShelfPanel.BACKUP ->
             LibrarySheet("书库备份", ::close) {
@@ -457,7 +449,7 @@ internal fun Bookshelf(read: () -> Unit) {
                     report = { panel = ShelfPanel.INFO },
                     cover = { cover.launch(arrayOf("image/*")) },
                     delete = { panel = ShelfPanel.REMOVE },
-                    export = { export.launch(v.title + "." + v.kind.lowercase()) },
+                    export = { panel=ShelfPanel.EXPORT },
                     series={panel=ShelfPanel.SERIES},
                     archive={ShelfFolders.flags(c,listOf(v),"archived",true);close();msg="已下架，在书架菜单中可恢复"},
                     search={value->keywords=true;query=value;panel=ShelfPanel.REMOTE},

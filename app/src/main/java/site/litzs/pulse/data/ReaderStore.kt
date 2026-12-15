@@ -505,6 +505,7 @@ internal object ReaderStore {
         uri: Uri,
         nameHint: String?,
         openDuplicate: Boolean = false,
+        preferFileName: Boolean = false,
     ): String =
         withContext(Dispatchers.IO) {
             val resolver = c.contentResolver
@@ -553,11 +554,12 @@ internal object ReaderStore {
                             else -> BookFiles.parse(folder, tmp, label, id, now, ext)
                         }
                     require(tmp.renameTo(file(c, id))) { "无法保存书籍" }
-                    write(c, v)
-                    BookFiles.thumbnail(c, v)
+                    val imported=if(preferFileName && label.isNotBlank())v.copy(title=label) else v
+                    write(c,imported)
+                    BookFiles.thumbnail(c,imported)
                     prefs(c).edit().putString("current", id).apply()
                     updated(c)
-                    "已导入  ·  " + v.title
+                    "已导入  ·  " + imported.title
                 } catch (e: Exception) {
                     if (!meta(c, id).exists()) folder.deleteRecursively()
                     throw e
