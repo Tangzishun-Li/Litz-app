@@ -76,6 +76,7 @@ enum class Part(val title: String, val explanation: String) {
             } catch (_: Exception) {}
         }
         RefreshPlan.entries.filter { it.part == this }.forEach { it.schedule(app) }
+        if(this==MUSIC)site.litzs.pulse.widget.PlaybackCard.redraw(app)
         when (this) {
             AI -> QuotaWidgetProvider.update(app)
             DEVICES,

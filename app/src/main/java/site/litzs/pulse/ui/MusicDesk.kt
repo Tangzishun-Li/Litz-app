@@ -85,12 +85,14 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var confirmUnlink by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf<LinkCode?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
+    var controls by remember {mutableStateOf(false)}
+    if(controls)MusicPreferences {controls=false}
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     fun play(tracks: List<Track>, start: Track? = null) {
         val result=LitzPlayer.play(c,tracks,start)
         if(!result.accepted){issue=result.hint;return}
         expanded = null
-        shelf = ""
+        if(shelf!="stream")shelf = ""
         selection = emptySet()
         fullPlayer = true
     }
@@ -241,6 +243,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
         ) {
             item {
                 Heading("音乐库", "服务器选曲  ·  飞牛入库") {
+                    Tool(Mark.SETTINGS,"音乐设置",Tide,SoftSea){controls=true}
+                    Spacer(Modifier.width(7.dp))
                     Tool(Mark.ADD, "打开本地音频", Tide, SoftSea) { localPicker.launch(arrayOf("audio/*")) }
                     Spacer(Modifier.width(7.dp))
                     Tool(Mark.SERVER, "连接飞牛", Color.White, Navy) { nasOpen = true }

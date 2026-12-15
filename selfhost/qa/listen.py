@@ -69,7 +69,7 @@ api("ping",False)
 print("Local music account ready")
 ready(lambda:api("ping"))
 print("Verified relay TLS and login")
-for path,headers in [("/rest/ping.view",{}),("/app/",{"X-Litz-Gate":gate}),("/rest/createPlaylist.view",{"X-Litz-Gate":gate})]:
+for path,headers in [("/rest/ping.view",{}),("/app/",{"X-Litz-Gate":gate}),("/rest/createPlaylist.view",{"X-Litz-Gate":gate}),("/rest/star.view",{"X-Litz-Gate":gate}),("/rest/updatePlaylist.view",{"X-Litz-Gate":gate})]:
     try:
         call(path,b"name=unused",True,headers)
         raise AssertionError("relay policy")
@@ -77,6 +77,10 @@ for path,headers in [("/rest/ping.view",{}),("/app/",{"X-Litz-Gate":gate}),("/re
         assert exc.code==404
 songs=ready(lambda:api("search3",fields=dict(query="Lake")).get("searchResult3",{}).get("song"))
 item=songs[0]["id"]
+assert api("getSong",fields=dict(id=item))["song"]["id"]==item
+api("star",False,dict(id=item))
+assert any(t["id"]==item for t in api("getStarred2")["starred2"].get("song",[]))
+api("unstar",False,dict(id=item))
 api("stream",False,dict(id=item,format="raw"),offset=4096)
 api("stream",True,dict(id=item,format="raw"),offset=4096)
 api("getPlaylists")

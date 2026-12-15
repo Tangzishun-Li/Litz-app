@@ -7,4 +7,9 @@
     <string name="entry_rss">订阅源</string>
     <string name="quota_widget">AI 订阅仪表</string>
     <string name="quota_description">查看 AI 服务的剩余额度、重置时间与余额</string>
+    <string name="player_name">随身听</string>
+    <string name="player_idle">从音乐库选歌</string>
+    <string name="player_play">继续播放</string>
+    <string name="player_prev">上一首</string>
+    <string name="player_next">下一首</string>
 </resources>

@@ -36,11 +36,16 @@ import site.litzs.pulse.MainActivity
  * a fresh short-lived proof on the media loader thread, never in a playlist URI. */
 internal object LitzPlayer {
     private val updates = MutableStateFlow(Deck())
+    internal val route = MutableStateFlow<NasRoute?>(null)
     val state = updates.asStateFlow()
     @Volatile internal var service: LitzPlaybackService? = null
     internal var pending: Deck? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writes = kotlinx.coroutines.channels.Channel<Pair<Context, Deck>>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private fun refreshWidget(c:Context) {
+        val app=c.applicationContext
+        scope.launch {site.litzs.pulse.widget.PlaybackCard.redraw(app)}
+    }
     private var loaded = false
     private var prior:Deck?=null
     private val reversible=MutableStateFlow(false)
@@ -102,13 +107,15 @@ internal object LitzPlayer {
         val saved=withContext(Dispatchers.IO) {
             runCatching { readQueue(JSONObject(queue(c).readFully().toString(Charsets.UTF_8))) }.getOrNull()
         }
-        if (!loaded && saved!=null && Part.MUSIC.enabled(c)) updates.value=saved
+        if (!loaded && saved!=null && Part.MUSIC.enabled(c)) {updates.value=saved;refreshWidget(c)}
         loaded=true
     }
 
     internal fun publish(c:Context,deck:Deck,force:Boolean=false) {
         val old=updates.value
         updates.value=deck
+        if(old.currentId!=deck.currentId || old.playing!=deck.playing || old.loading!=deck.loading ||
+            old.index!=deck.index || old.ids!==deck.ids || old.error!=deck.error)refreshWidget(c)
         loaded=true
         val time=SystemClock.elapsedRealtime()
         if(force || old.index!=deck.index || old.songs!==deck.songs ||
@@ -226,6 +233,7 @@ internal object LitzPlayer {
         service?.seek(target) ?: editPaused(c,d.copy(position=target,ended=false))
     }
     fun sleep(minutes:Int) { service?.sleep(minutes) }
+    fun routeChanged() { service?.reloadConnection() }
 
     fun stop(c:Context,forget:Boolean=false) {
         pending=null
@@ -240,7 +248,9 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    private val meter=ListeningMeter { ms -> ActivityTime.heard(applicationContext,ms) }
+    private val meter=ListeningMeter { ms ->
+        if(MusicRoutes.prefs(this).getBoolean("record",true))ActivityTime.heard(applicationContext,ms)
+    }
     @Volatile private var playlist=emptyList<Track>()
     private var mode=QueueMode.ORDERED
     private var occurrences=emptyList<Long>()
@@ -249,6 +259,14 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private var rebuilding=false
     private var after=false
     private var failure=PlaybackIssue.NONE
+    @Volatile private var overrideRoute:Pair<String,NasRoute>?=null
+    private val attempts=java.util.concurrent.ConcurrentHashMap<String,NasRoute>()
+    private var retryJob:Job?=null
+    private var lastNetworkCheck=0L
+    fun reloadConnection() {
+        val d=LitzPlayer.state.value
+        if(d.track?.onNas==true && !stopping)load(d.copy(position=player.currentPosition.coerceAtLeast(0)),player.playWhenReady)
+    }
     private var end=0L
     private var notice=""
     private var stopping=false
@@ -260,7 +278,9 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             .retryOnConnectionFailure(false).readTimeout(35,TimeUnit.SECONDS).connectTimeout(10,TimeUnit.SECONDS).build()
         val upstream=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(http))
         val resolver=ResolvingDataSource.Factory(upstream) { spec ->
-            try { resolve(spec) } catch (_:Exception) { throw IOException("无法连接音乐服务") }
+            try { resolve(spec) }
+            catch(e:IOException){throw e}
+            catch(_:Exception){throw IOException("无法连接音乐服务")}
         }
         val audio=AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
@@ -290,10 +310,15 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             return spec
         }
         require(spec.uri.scheme=="litz" && spec.uri.host=="station")
+        MusicRoutes.ensureNetwork(this)
         val id=requireNotNull(spec.uri.lastPathSegment)
         if (id.startsWith("nas-")) {
             val song = playlist.first { it.key == id && it.onNas }
-            val request = NasAccess.resolve(this,song).stream(song)
+            val client=NasAccess.resolve(this,song,overrideRoute?.takeIf {it.first==song.key}?.second)
+            attempts[song.key]=client.profile.mode
+            // ResolvingDataSource runs here on the loader, never on the main thread.
+            runBlocking {client.verifyRecording(song)}
+            val request=client.stream(song)
             val body = okio.Buffer()
             requireNotNull(request.body).writeTo(body)
             return spec.buildUpon()
@@ -363,6 +388,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         if(stopping || d.track==null)return
         meter.stop()
         rebuild {
+            retryJob?.cancel();overrideRoute=null;attempts.clear()
             playlist=d.songs
             occurrences=d.ids
             mode=d.mode
@@ -456,7 +482,15 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val http=generateSequence<Throwable>(error){it.cause}
             .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         val actual=frame.getOrNull(player.currentMediaItemIndex)?.let {playlist.getOrNull(it)}
+        val causes=generateSequence<Throwable>(error){it.cause}.toList()
+        val upstream=causes.filterIsInstance<NasError>().firstOrNull()
+        val mismatch=causes.any {it is RecordingConflict}
         failure=when {
+            causes.any {it is StreamRestricted}->PlaybackIssue.LIMITED
+            mismatch->PlaybackIssue.TRACK
+            upstream?.hint?.let {it.contains("账号") || it.contains("拒绝") || it.contains("权限") || it.contains("重新选择")}==true->PlaybackIssue.ACCOUNT
+            http in setOf(502,503,504) || causes.any {it is java.net.SocketTimeoutException || it is java.net.ConnectException ||
+                it is java.net.UnknownHostException || it is java.net.NoRouteToHostException} -> PlaybackIssue.NETWORK
             actual?.document?.startsWith("content://")==true -> PlaybackIssue.LOCAL
             http==401 || http==403 -> PlaybackIssue.ACCOUNT
             http==404 || http==410 -> PlaybackIssue.TRACK
@@ -464,7 +498,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
                 error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackIssue.NETWORK
             else -> PlaybackIssue.OTHER
         }
-        notice=when(failure){
+        notice=if(mismatch)"另一条连接返回的歌曲不一致，未切换" else when(failure){
+            PlaybackIssue.LIMITED->"仅限 Wi-Fi 或有线网络，已暂停"
             PlaybackIssue.ACCOUNT->"连接授权已失效，请重新连接"
             PlaybackIssue.LOCAL->"手机文件不可用，请重新授权或选择其他版本"
             PlaybackIssue.NETWORK->"网络连接中断，已为你保留进度"
@@ -473,6 +508,25 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         }
         meter.stop()
         update()
+        val last=actual?.let {attempts[it.key]}
+        if(actual!=null && last!=null && actual.onNas && overrideRoute?.first!=actual.key &&
+            failure==PlaybackIssue.NETWORK && MusicRoutes.preference(this)==RoutePreference.AUTO) {
+            val entry=player.currentMediaItem?.mediaId
+            val position=player.currentPosition.coerceAtLeast(0)
+            retryJob?.cancel()
+            retryJob=scope.launch {
+                val linked=withContext(Dispatchers.IO){runCatching {MusicRoutes.paired(this@LitzPlaybackService)}.getOrDefault(false)}
+                if(!linked || stopping || player.currentMediaItem?.mediaId!=entry || failure!=PlaybackIssue.NETWORK ||
+                    !Part.MUSIC.enabled(this@LitzPlaybackService))return@launch
+                overrideRoute=actual.key to last.other
+                failure=PlaybackIssue.NONE
+                notice=""
+                player.seekTo(position)
+                player.prepare()
+                player.play()
+                update()
+            }
+        }
     }
     override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int) {
         meter.stop()
@@ -488,6 +542,15 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val index=frame.getOrNull(player.currentMediaItemIndex)?:return
         val track=playlist.getOrNull(index) ?: return
         if(path.shouldExtend(frame,player.currentMediaItemIndex))rebuild {replaceFrame(index,true)}
+        LitzPlayer.route.value=if(track.onNas)attempts[track.key] else null
+        if(player.isPlaying && !track.document.startsWith("content://") && now-lastNetworkCheck>=2000L){
+            lastNetworkCheck=now
+            if(MusicRoutes.onlyWifi(this) && !MusicRoutes.wifi(this)) {
+                notice="网络已切换，按仅 Wi-Fi 设置暂停"
+                failure=PlaybackIssue.LIMITED
+                player.pause()
+            }
+        }
         val duration=player.duration.takeIf { it>0 } ?: track.duration.coerceAtLeast(0)*1000L
         val loading=player.playbackState==Player.STATE_BUFFERING && player.playWhenReady
         meter.tick(now,pos.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),player.isPlaying)
@@ -511,7 +574,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         meter.stop()
         val state=LitzPlayer.state.value
         LitzPlayer.publish(this,state.copy(playing=false,loading=false,stopAt=0,stopAfter=false),true)
-        if (LitzPlayer.service===this) LitzPlayer.service=null
+        if (LitzPlayer.service===this){ LitzPlayer.service=null;LitzPlayer.route.value=null }
         player.stop()
         stopSelf()
     }

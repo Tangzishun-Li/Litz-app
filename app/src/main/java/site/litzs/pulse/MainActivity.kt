@@ -162,6 +162,8 @@ private fun RemoteControlApp(
         mutableStateOf<List<String>>(arrayListOf(Destination.HOME.name))
     }
     val tab = Destination.valueOf(path.last())
+    LaunchedEffect(activeParts) { if(Part.MUSIC in activeParts)LitzPlayer.restore(context) }
+    var showPlayer by rememberSaveable {mutableStateOf(false)}
     var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     var incomingRule by remember { mutableStateOf<String?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
@@ -384,6 +386,7 @@ private fun RemoteControlApp(
             }
     }
     UpdateNotice(open)
+    if(showPlayer && Part.MUSIC in activeParts)PlayerRoom(settings.pairing){showPlayer=false}
     CompositionLocalProvider(LocalParts provides activeParts, LocalDock provides roots) {
         val previewing = motion.active
         Column(Modifier.fillMaxSize().background(Paper)){
@@ -611,7 +614,11 @@ private fun RemoteControlApp(
                                     }
                             }
                         }
-                        if (!rootActive && tab in roots) Dock(tab, open)
+                        if(Part.MUSIC in activeParts && tab !in setOf(Destination.MUSIC,Destination.READING) &&
+                                (tab in roots || tab in setOf(Destination.BOOKS,Destination.LIBRARY,Destination.HOME))) {
+                                PlayerStrip {showPlayer=true}
+                            }
+                            if (!rootActive && tab in roots) Dock(tab, open)
                     }
                 }
             }

@@ -84,6 +84,11 @@ internal fun WidgetLibrary(
     var trafficIds by remember { mutableStateOf(emptyList<Int>()) }
     val traffic = rememberHighlight(Part.TRAFFIC)
     var adding by rememberSaveable { mutableStateOf("") }
+    var playbackCount by remember {mutableIntStateOf(0)}
+    fun addPlayer() {
+        help=if(runCatching {PlaybackCard.pin(context)}.getOrDefault(false))"请在桌面确认添加随身听"
+            else "长按桌面空白处，在「小组件 → Litz」中选择随身听。"
+    }
     var previousCount by rememberSaveable { mutableIntStateOf(0) }
     val active = LocalParts.current
     val hosts = Device.visible(settings)
@@ -111,6 +116,7 @@ internal fun WidgetLibrary(
                         system.getAppWidgetIds(ShelfCards.provider(context, Part.READER)).sorted()
                     trafficIds =
                         ShelfCards.ids(context, Part.TRAFFIC).sorted()
+                    playbackCount=system.getAppWidgetIds(ComponentName(context,PlaybackCard::class.java)).size
                     counts =
                         parts.associateWith {
                             if (it == Part.AI)
@@ -190,6 +196,10 @@ internal fun WidgetLibrary(
                 item { Section("日常速览") }
                 items(parts, key = { it.name }) { p ->
                     FeatureCard(p, settings, counts[p] ?: 0, { pin(p) }, onSubscriptions)
+                    if(p==Part.MUSIC){
+                        Spacer(Modifier.height(12.dp))
+                        PlaybackSample(playbackCount,::addPlayer)
+                    }
                     if(p==Part.TRAFFIC){
                         Spacer(Modifier.height(12.dp))
                         FeatureCard(p,settings,trafficIds.count{ShelfCards.isGroup(context,it)}, {pin(p,group=true)},onSubscriptions,true)
@@ -250,7 +260,8 @@ internal fun WidgetLibrary(
             if (parts.isEmpty() && Part.DEVICES !in active) item { Notice("请先在设置中启用想放到桌面的模块。") }
         } else if (choice == 1) {
             item { Section("管理桌面卡片", "刷新列表") { WidgetListChanges.invalidate() } }
-            if (cards?.isEmpty() == true && counts.values.sum() == 0)
+            if(Part.MUSIC in active && playbackCount>0) item {PlaybackSample(playbackCount,::addPlayer)}
+            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0)
                 item { Shortcut(Mark.ADD, "还没有卡片", "浏览样式库，添加第一张") { choice = 0 } }
             if (Part.DEVICES in active)
                 items(cards.orEmpty(), key = { it.id }) { card ->
@@ -654,5 +665,23 @@ internal fun CardEditor(
             ) {
                 Text("手动添加")
             }
+    }
+}
+
+@Composable
+private fun PlaybackSample(count:Int,add:()->Unit) {
+    PanelBox(color=Panel,pad=14) {
+        Row(Modifier.fillMaxWidth().clip(Corners).background(Navy).padding(13.dp),
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(site.litzs.pulse.R.drawable.player_disk),
+                null,Modifier.size(46.dp))
+            Column(Modifier.weight(1f)) {Strong("随身听",17,Foam);Small("从上次的位置继续",Cloud)}
+            Glyph(Mark.PLAY,Foam,22.dp)
+            Glyph(Mark.NEXT,Foam,18.dp)
+        }
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Small("播放控制 · "+if(count>0)"桌面已有 "+count+" 张" else "4 × 1",Tide,Modifier.weight(1f))
+            TextButton(add){Text(if(count==0)"添加到桌面" else "再加一张")}
+        }
     }
 }

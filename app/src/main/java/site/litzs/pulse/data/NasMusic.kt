@@ -49,7 +49,8 @@ internal class NasProfile(
 
     fun request(name: String, fields: Map<String,String> = emptyMap()): Request {
         require(name in setOf("ping","getAlbumList2","getAlbum","search3","getPlaylists","getPlaylist",
-            "getStarred2","getCoverArt","getLyricsBySongId","getLyrics","stream"))
+            "getStarred2","getSong","getArtist","getCoverArt","getLyricsBySongId","getLyrics","stream") ||
+            mode==NasRoute.HOME && name in setOf("star","unstar","updatePlaylist"))
         val endpoint = url.newBuilder().addPathSegment("rest").addPathSegment(name+".view").build()
         val form = FormBody.Builder().add("v","1.16.1").add("c","Litz").add("f","json")
         if (useKey) form.add("apiKey",secret)
@@ -86,28 +87,38 @@ internal object NasAccess {
     private fun vault(c: Context, route: NasRoute) = LocalSecret(c,"playback-"+route.name.lowercase())
     fun read(c: Context, route: NasRoute = NasAccess.route(c)): NasProfile? = vault(c,route).load()?.let(NasProfile::decode)
     fun select(c: Context, p: NasProfile) {
+        val previous=runCatching {read(c,p.mode)}.getOrNull()
+        if(previous!=null && previous.identity!=p.identity) {
+            MusicRoutes.pair(c,false)
+            if(previous.mode==NasRoute.HOME)MusicRoutes.allowEdits(c,previous,false)
+        }
         vault(c,p.mode).save(p.external())
         state(c).edit().putBoolean("relay",p.mode==NasRoute.RELAY).apply()
     }
-    fun forget(c: Context, route: NasRoute) = vault(c,route).save(null)
-    fun resolve(c: Context, t: Track): NasMusic {
+    fun forget(c: Context, route: NasRoute) {
+        MusicRoutes.pair(c,false)
+        if(route==NasRoute.HOME)MusicRoutes.prefs(c).edit().remove("write").apply()
+        vault(c,route).save(null)
+    }
+    fun resolve(c: Context, t: Track,prefer:NasRoute?=null): NasMusic {
         check(Part.MUSIC.enabled(c))
         val p = NasRoute.entries.firstNotNullOfOrNull { mode ->
             read(c,mode)?.takeIf { profile -> t.document.startsWith("litz-nas:"+profile.identity+":") }
         } ?: throw NasError("请重新选择飞牛连接")
-        return NasMusic(p)
+        val destination=MusicRoutes.chosen(c,p,prefer)
+        return NasMusic(destination,original=p.identity)
     }
 }
 
 internal val Track.onNas get() = document.startsWith("litz-nas:")
-internal data class NasGroup(val id:String,val title:String,val by:String,val count:Int,val album:Boolean)
+internal data class NasGroup(val id:String,val title:String,val by:String,val count:Int,val album:Boolean,val performer:Boolean=false)
 internal data class NasPage(val groups:List<NasGroup> = emptyList(), val tracks:List<Track> = emptyList(),
     val more:Boolean = false, val total:Int = tracks.size)
 internal enum class NasList(val title: String) {
     RECENT("最近入库"), PLAYLISTS("歌单"), FAVORITES("喜欢"), SEARCH("找歌")
 }
 
-internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = http) {
+internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = http,private val original:String=profile.identity) {
     private fun id(s: String) = s.also { require(it.isNotBlank() && it.length<=240 && it.none(Char::isISOControl)) }
     private fun song(row: JSONObject): Track {
         val uuid = id(row.getString("id"))
@@ -118,9 +129,43 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
             "",item,row.optString("coverArt").take(240))
     }
     private fun identifier(t: Track): String {
-        val prefix = "litz-nas:"+profile.identity+":"
+        val prefix = "litz-nas:"+original+":"
         require(t.document.startsWith(prefix) && t.key=="nas-"+digest(t.document))
         return id(t.document.removePrefix(prefix))
+    }
+    suspend fun verifyRecording(t:Track) {
+        val source=identifier(t)
+        if(original==profile.identity)return
+        val key=MusicRoutes.verifiedKey(t,profile)
+        val now=android.os.SystemClock.elapsedRealtime()
+        val previous=MusicRoutes.verified[key]
+        if(previous!=null && now-previous<120000)return
+        val other=try {
+            song(query("getSong","id" to source).getJSONObject("song"))
+        } catch(e:NasError) {
+            if(!e.hint.startsWith("找不到播放接口"))throw e
+            // Read-only relays from 5.1 can verify against a search result.
+            browse(NasList.SEARCH,0,t.name).tracks.firstOrNull {
+                it.document=="litz-nas:"+profile.identity+":"+source
+            }?:throw RecordingConflict()
+        }
+        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other,false))
+            throw RecordingConflict()
+        if(MusicRoutes.verified.size>400)MusicRoutes.verified.clear()
+        MusicRoutes.verified[key]=now
+    }
+    suspend fun star(c:Context,t:Track,on:Boolean) {
+        require(original==profile.identity && MusicRoutes.editAllowed(c,profile)){"请在直连设置中允许飞牛写入"}
+        query(if(on)"star" else "unstar","id" to identifier(t))
+    }
+    suspend fun addToOwnedPlaylist(c:Context,t:Track,list:NasGroup) {
+        require(MusicRoutes.editAllowed(c,profile) && !list.album && profile.account.isNotBlank() &&
+            profile.account==list.by && original==profile.identity){"仅可编辑当前账号自己的歌单"}
+        val current=query("getPlaylist","id" to id(list.id)).getJSONObject("playlist")
+        require(current.optString("owner")==profile.account && current.optInt("songCount")==list.count){
+            "歌单已变动，请刷新后再试"
+        }
+        query("updatePlaylist","playlistId" to list.id,"songIdToAdd" to identifier(t))
     }
     fun stream(t: Track) = profile.request("stream",mapOf("id" to identifier(t),"format" to "raw"))
     private suspend fun bytes(req: Request, cap: Int = 6 shl 20): ByteArray = withContext(Dispatchers.IO) {
@@ -166,7 +211,11 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
             return NasPage(tracks=list,total=list.size)
             }
             when {
-                group != null -> {
+                group?.performer==true -> {
+                val artist=query("getArtist","id" to id(group.id)).optJSONObject("artist")
+                NasPage(groups=groups(artist,"album",true))
+            }
+            group != null -> {
                     val record = if(group.album) query("getAlbum","id" to id(group.id)).optJSONObject("album")
                         else query("getPlaylist","id" to id(group.id)).optJSONObject("playlist")
                     tracks(songs(record,if(group.album)"song" else "entry"))
@@ -177,9 +226,14 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 kind==NasList.SEARCH -> {
                     require(text.isNotBlank())
                     val response = query("search3","query" to text.trim(),"songCount" to "81",
-                        "songOffset" to (page*80).toString(),"albumCount" to "0","artistCount" to "0")
+                        "songOffset" to (page*80).toString(),"albumCount" to (if(page==0)"20" else "0"),"artistCount" to (if(page==0)"20" else "0"))
                     val rows = songs(response.optJSONObject("searchResult3"),"song")
-                    NasPage(tracks=rows.take(80),more=rows.size>80)
+                    val result=response.optJSONObject("searchResult3")
+                val artists=result?.optJSONArray("artist")?.objects().orEmpty().map {
+                    NasGroup(id(it.getString("id")),it.optString("name").take(150),"歌手",it.optInt("albumCount"),false,true)
+                }
+                val albums=groups(result,"album",true)
+                NasPage(groups=artists+albums,tracks=rows.take(80),more=rows.size>80)
                 }
                 else -> {
                     val albums = groups(query("getAlbumList2","type" to "newest",

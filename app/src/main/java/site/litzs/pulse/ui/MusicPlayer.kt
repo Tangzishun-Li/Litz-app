@@ -173,6 +173,8 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
     var timer by rememberSaveable { mutableStateOf(false) }
+    var controls by remember {mutableStateOf(false)}
+    val activePath by LitzPlayer.route.collectAsStateWithLifecycle()
     var customTimer by remember {mutableStateOf(false)}
     var minutesText by remember {mutableStateOf("25")}
     var drag by remember(deck.currentId) { mutableStateOf<Float?>(null) }
@@ -203,8 +205,9 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
             @Composable fun Controls(modifier:Modifier) {
                 Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
                     Strong(t.name,if(compact)18 else 23,lines=1)
-                    Small(t.subtitle,modifier=Modifier.padding(top=3.dp),lines=1)
-                    if(deck.error.isNotEmpty()) Small(deck.error,Copper)
+                    Small(listOfNotNull(t.artist.takeIf(String::isNotBlank),if(t.onNas)activePath?.label?:"飞牛" else t.provider)
+                        .joinToString("  ·  "),modifier=Modifier.padding(top=3.dp),lines=1)
+                    if(deck.error.isNotEmpty()) Text(deck.error+"  ·  设置",Modifier.clickable {controls=true},color=Copper,fontSize=13.sp,maxLines=2)
                     else if (deck.loading) Small("正在缓冲",Tide)
                     Spacer(Modifier.height(if(compact) 1.dp else 10.dp))
                     Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
@@ -258,6 +261,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     Box {
                         IconButton({ timer=true }) { Glyph(Mark.CLOCK,if(deck.stopAt>0 || deck.stopAfter)Tide else Print,22.dp,"定时停止") }
                         DropdownMenu(timer,{timer=false}) {
+                            DropdownMenuItem(text={Text("播放与网络设置")},onClick={timer=false;controls=true})
                             if(LitzPlayer.service!=null) {
                                 DropdownMenuItem(text={Text("播完这首暂停")},onClick={timer=false;LitzPlayer.sleep(-1)})
                                 DropdownMenuItem(text={Text("自定义分钟")},onClick={timer=false;customTimer=true})
@@ -272,7 +276,8 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     }
                 }
                 if(deck.stopAfter) Small("播完这首暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
-            if(customTimer)AlertDialog(onDismissRequest={customTimer=false},title={Text("定时暂停")},
+            if(controls)MusicPreferences {controls=false}
+                if(customTimer)AlertDialog(onDismissRequest={customTimer=false},title={Text("定时暂停")},
                 text={OutlinedTextField(minutesText,{minutesText=it.filter(Char::isDigit).take(3)},
                     singleLine=true,label={Text("1 至 720 分钟")},keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(
                         keyboardType=androidx.compose.ui.text.input.KeyboardType.Number))},
@@ -409,5 +414,36 @@ private fun SongWords(t:Track,p:Pairing?,position:Long) {
                 LitzPlayer.seek(c,it.toLong())
             }
         }
+    }
+}
+
+@Composable
+internal fun MusicPreferences(close:()->Unit) {
+    val c=LocalContext.current
+    val prefs=remember {MusicRoutes.prefs(c)}
+    var wifi by remember {mutableStateOf(MusicRoutes.onlyWifi(c))}
+    var record by remember {mutableStateOf(prefs.getBoolean("record",true))}
+    var privacy by remember {mutableStateOf(prefs.getBoolean("hide-song",false))}
+    var nas by remember {mutableStateOf(false)}
+    LibrarySheet("音乐设置",close,"播放、网络与隐私") {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(13.dp)) {
+            PanelBox(color=SoftSea,pad=16) {
+                Strong("播放网络",17,Tide)
+                BookSwitch("仅 Wi-Fi 或有线播放",wifi,"播放网络音频时生效。切到移动数据会暂停，手机文件仍可播放。") {
+                    wifi=it;prefs.edit().putBoolean("wifiOnly",it).apply()
+                }
+            }
+            Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
+            BookSwitch("记录听歌",record,"关闭后暂停新增听歌时长与最近听过，仍保留继续播放所需的队列。"){
+                record=it;prefs.edit().putBoolean("record",it).apply()
+            }
+            BookSwitch("隐藏桌面曲名",privacy,"桌面播放组件仅显示播放状态。"){
+                privacy=it;prefs.edit().putBoolean("hide-song",it).apply();site.litzs.pulse.widget.PlaybackCard.redraw(c)
+            }
+            Small("手机队列最多 20,000 项，允许重复。服务器歌单按曲目去重，单张上限 1,000 首。",lines=3)
+        }
+    }
+    if(nas)NasListening({nas=false}) {songs,start->
+        if(LitzPlayer.play(c,songs,start).accepted){nas=false;close()}
     }
 }

@@ -60,6 +60,7 @@ class MusicShelfUiTest {
                 "getPlaylists" -> root.put("playlists",JSONObject().put("playlist",
                     JSONArray().put(JSONObject().put("name","午间").put("id","one").put("songCount",1))))
                 "getPlaylist" -> root.put("playlist",JSONObject().put("entry",JSONArray().put(song)))
+                "getSong" -> root.put("song",song)
                 "search3" -> root.put("searchResult3",JSONObject().put("song",JSONArray().put(song)))
                 "getLyricsBySongId" -> root.put("lyricsList",JSONObject().put("structuredLyrics",JSONArray()
                     .put(JSONObject().put("synced",true).put("line",JSONArray()
@@ -95,6 +96,31 @@ class MusicShelfUiTest {
             NasAccess.select(c,direct)
             assertEquals(NasRoute.HOME,NasAccess.route(c))
             assertEquals(gate,NasAccess.resolve(c,track).stream(track).header("X-Litz-Gate"))
+            assertFalse(MusicRoutes.paired(c))
+            assertTrue(runCatching {MusicRoutes.change(c,RoutePreference.HOME)}.isFailure)
+            MusicRoutes.pair(c,true)
+            assertTrue(MusicRoutes.paired(c))
+            MusicRoutes.change(c,RoutePreference.HOME)
+            val viaDirect=NasAccess.resolve(c,track).stream(track)
+            assertEquals(direct.url.host,viaDirect.url.host)
+            assertNull(viaDirect.header("X-Litz-Gate"))
+            assertFalse(body(viaDirect).contains("apiKey="))
+            val duplicate=track.copy(document="litz-nas:"+direct.identity+":"+id,
+                key="nas-"+site.litzs.pulse.reader.digest("litz-nas:"+direct.identity+":"+id))
+            MusicRoutes.change(c,RoutePreference.AUTO)
+            val relayClient=NasMusic(remote,network,direct.identity)
+            assertFalse(MusicRoutes.editAllowed(c,direct))
+            assertTrue(runCatching {relayClient.verifyRecording(duplicate.copy(artist="另一个合唱团"))}.isFailure)
+            relayClient.verifyRecording(duplicate)
+            val viaRelay=NasAccess.resolve(c,duplicate,NasRoute.RELAY).stream(duplicate)
+            assertEquals(gate,viaRelay.header("X-Litz-Gate"))
+            assertTrue(body(viaRelay).contains("apiKey="))
+            assertTrue(runCatching {remote.request("updatePlaylist")}.isFailure)
+            assertTrue(runCatching {relayClient.star(c,duplicate,true)}.isFailure)
+            NasAccess.select(c,NasProfile(NasRoute.HOME,"https://library.invalid","other",password,"",false))
+            assertFalse(MusicRoutes.paired(c))
+            assertTrue(runCatching {NasAccess.resolve(c,duplicate)}.isFailure)
+            assertEquals(NasRoute.RELAY,NasAccess.resolve(c,track).profile.mode)
             val data=File(c.noBackupFilesDir,"litz-private-playback-relay.bin").readBytes().decodeToString()
             assertFalse(data.contains(password))
             assertFalse(data.contains(gate))
@@ -135,6 +161,36 @@ class MusicShelfUiTest {
         }
         assertEquals(listOf(first.name,second.name,third.name),test.wholePlaylist(SongGroup(list,"出发",3),null,1).map{it.name})
         assertEquals(2,pages)
+    }
+
+    @Test fun desktopTransportHidesMetadataAndDoesNotStartPlayback() {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs=MusicRoutes.prefs(c)
+        val prior=prefs.getBoolean("hide-song",false)
+        val state=Part.MUSIC.enabled(c)
+        val on=c.getSharedPreferences("sections_v3",0)
+        val service=LitzPlayer.service
+        val track=Track(key,"私密曲名","私人歌手","合辑","本机",45,"song","","",0,"")
+        try {
+            on.edit().putBoolean(Part.MUSIC.name,true).apply()
+            ui.runOnUiThread {
+                val container=android.widget.FrameLayout(c)
+                fun title(width:Int):String {
+                    val view=site.litzs.pulse.widget.PlaybackCard.view(c,Deck(listOf(track)),width).apply(c,container)
+                    return view.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title).text.toString()
+                }
+                prefs.edit().putBoolean("hide-song",false).apply()
+                assertEquals(track.name,title(355))
+                prefs.edit().putBoolean("hide-song",true).apply()
+                assertEquals("随身听",title(202))
+                on.edit().putBoolean(Part.MUSIC.name,false).apply()
+                assertEquals("音乐已关闭",title(290))
+            }
+            assertSame(service,LitzPlayer.service)
+        } finally {
+            prefs.edit().putBoolean("hide-song",prior).apply()
+            on.edit().putBoolean(Part.MUSIC.name,state).apply()
+        }
     }
 
     @Test fun duplicateOccurrencesLongQueueAndWindowEdges() {
