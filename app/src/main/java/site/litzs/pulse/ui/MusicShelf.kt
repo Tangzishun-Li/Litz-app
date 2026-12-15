@@ -350,6 +350,7 @@ internal fun PlaylistsPanel(
     play: ((List<Track>,Track?)->Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var ordering by remember {mutableStateOf<List<Track>?>(null)}
     var copyMix by remember {mutableStateOf<List<Track>?>(null)}
     copyMix?.let {songs->SaveMix(songs,{copyMix=null})}
     fun start(songs:List<Track>,track:Track?) {
@@ -378,7 +379,8 @@ internal fun PlaylistsPanel(
         busy = true
         scope.launch {
             try {
-                val out = api.lists(op, id, title, to, keys)
+                val base=selected?.takeIf {it.id==id && op!="list"}?.revision.orEmpty()
+                val out = api.lists(op, id, title, to, keys,base)
                 issue = ""
                 open = ""
                 if (adding && op in setOf("create", "add")) {
@@ -406,6 +408,12 @@ internal fun PlaylistsPanel(
         if (current.isEmpty()) back() else if (!busy) load(id = "", to = 0)
     }
     BackHandler(enabled = current.isNotEmpty()) { close() }
+    if(selected!=null)ordering?.let {songs->
+        ServerMixOrder(api,selected,songs,{ordering=null}){result->
+            ordering=null;issue="";response=result;page=0;open=""
+            scope.launch {scroll.scrollToItem(0)}
+        }
+    }
     Column(
         Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding().padding(horizontal = 17.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp),
@@ -494,6 +502,17 @@ internal fun PlaylistsPanel(
                                 Text("删除", color = Apricot)
                             }
                         }
+                        if(tracks.isNotEmpty() && selected.revision.isNotBlank()) {
+                            TextButton(onClick={
+                                busy=true
+                                scope.launch {
+                                    try {ordering=api.wholePlaylist(selected,response,page)}
+                                    catch(e:CancellationException){throw e}
+                                    catch(_:Exception){issue="歌单有变化，请重新读取后再整理"}
+                                    finally {busy=false}
+                                }
+                            },enabled=!busy){Text("拖动排序与批量管理",color=Foam)}
+                        } else if(tracks.isNotEmpty())Small("升级服务器后可批量排序与移除",Cloud)
                         if (tracks.isNotEmpty()) {
                             Spacer(Modifier.height(10.dp))
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

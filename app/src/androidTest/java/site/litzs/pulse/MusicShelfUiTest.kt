@@ -161,6 +161,21 @@ class MusicShelfUiTest {
         }
         assertEquals(listOf(first.name,second.name,third.name),test.wholePlaylist(SongGroup(list,"出发",3),null,1).map{it.name})
         assertEquals(2,pages)
+        val group=SongGroup(list,"出发",1000,"a".repeat(64))
+        val rows=List(1000){first.copy(key=it.toString(16).padStart(24,'0'))}
+        val order=ShelfRequest {path,data->
+            assertEquals("/music/playlists",path)
+            assertEquals(group.revision,data.getString("base"))
+            assertTrue(data.toString().toByteArray().size<=4096)
+            val raw=android.util.Base64.decode(data.getString("order"),android.util.Base64.NO_WRAP)
+            val codes=java.nio.ByteBuffer.wrap(raw)
+            assertEquals(2000,raw.size)
+            for(i in 999 downTo 0)assertEquals(i,codes.short.toInt())
+            JSONObject().put("selected",list).put("revision","b".repeat(64)).put("lists",
+                JSONArray().put(JSONObject().put("id",list).put("title",group.title).put("count",group.count)))
+        }
+        assertNotEquals(group.revision,order.revise(group,rows,rows.reversed()).current?.revision)
+        assertTrue(runCatching {order.revise(group,rows,listOf(first,first))}.isFailure)
     }
 
     @Test fun desktopTransportHidesMetadataAndDoesNotStartPlayback() {
@@ -191,6 +206,46 @@ class MusicShelfUiTest {
             prefs.edit().putBoolean("hide-song",prior).apply()
             on.edit().putBoolean(Part.MUSIC.name,state).apply()
         }
+    }
+
+    @Test fun musicFinderScopesNeverFallThroughOrSelectTheWrongEdition():Unit=kotlinx.coroutines.runBlocking {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val id=java.util.UUID.randomUUID().toString().take(9)
+        val song=Track("local-"+id,"录音"+id,"歌者"+id,"专辑"+id,"手机",108,"song","","",1728000,"","content://example.invalid/"+id)
+        val other=song.copy(key="online",source="qq",document="",artist="另一人")
+        val exact=song.copy(key="same",source="netease",document="")
+        val remix=exact.copy(key="remix",duration=170)
+        val nas=song.copy(key="nas",document="litz-nas:source:track",source="飞牛")
+        val mix=ListeningLibrary.save(c,"歌单"+id,listOf(song,song))
+        try {
+            var remotes=0
+            var connections=0
+            val finder=SongSearch(c,{connections++;null}) {q,_->
+                remotes++
+                if(q.provider=="mix")throw java.io.IOException()
+                listOf(exact,other,remix,exact.copy(key="another",source="qq"))
+            }
+            val home=finder.submit(SongQuery(id))
+            assertEquals(listOf(song),home.songs)
+            assertEquals(setOf(SongKind.ARTIST,SongKind.ALBUM,SongKind.MIX),home.groups.map {it.kind}.toSet())
+            assertEquals(listOf(song,song),home.groups.single{it.kind==SongKind.MIX}.open().songs)
+            assertEquals(0,remotes);assertEquals(0,connections)
+            assertTrue(runCatching {finder.submit(SongQuery(id,MusicScope.NAS))}.exceptionOrNull() is NasError)
+            assertEquals(0,remotes);assertEquals(1,connections)
+            assertTrue(runCatching {finder.submit(SongQuery(id,MusicScope.ONLINE))}.isFailure)
+            assertEquals(1,remotes);assertEquals(listOf(song),home.songs)
+            val web=finder.submit(SongQuery(id,MusicScope.ONLINE,SongKind.ARTIST,"qq"))
+            assertEquals(2,web.groups.count {it.title==song.artist})
+            assertFalse(song.sameRecording(other))
+            assertFalse(song.sameRecording(remix))
+            assertEquals(listOf(song,nas,remix,other,exact),musicVersionOrder(exact,listOf(other,remix,nas,exact,song)))
+            assertTrue(song.soundInfo().contains("128 kbps"))
+            val now=Deck(listOf(song,other,exact),2,82000L,108000L)
+            val next=now.substitute(song,now.position)
+            assertEquals(now.ids.take(2),next.ids.take(2))
+            assertEquals(82000L,next.position)
+            assertNotEquals(now.currentId,next.currentId)
+        }finally {ListeningLibrary.remove(c,mix)}
     }
 
     @Test fun portableQueueRejectsPathsSkipsUnknownAndRemainsPaused():Unit=kotlinx.coroutines.runBlocking {

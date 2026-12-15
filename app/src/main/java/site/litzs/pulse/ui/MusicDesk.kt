@@ -90,6 +90,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var confirmUnlink by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf<LinkCode?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
+    var finder by remember {mutableStateOf(false)}
     var controls by remember {mutableStateOf(false)}
     if(controls)MusicPreferences {controls=false}
     var mine by remember {mutableStateOf<MusicView?>(null)}
@@ -251,7 +252,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             item {
-                Heading("音乐库", "服务器选曲  ·  飞牛入库") {
+                Heading("音乐库", "手机曲库  ·  飞牛  ·  在线") {
                     Tool(Mark.SETTINGS,"音乐设置",Tide,SoftSea){controls=true}
                     Spacer(Modifier.width(7.dp))
                     Tool(Mark.ADD, "打开本地音频", Tide, SoftSea) { localPicker.launch(arrayOf("audio/*")) }
@@ -259,6 +260,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     Tool(Mark.SERVER, "连接飞牛", Color.White, Navy) { nasOpen = true }
                 }
             }
+            item {SearchMusicButton {finder=true}}
             if(tab==0 && detail==null && search.isEmpty() && !tried) item {
                 ListeningHome({mine=it},{phoneMixes=true},{files=true},{fullPlayer=true},::play)
             }
@@ -333,7 +335,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                             { q = it.take(72) },
                             Modifier.fillMaxWidth(),
                             singleLine = true,
-                            placeholder = { Text("搜索歌手或作品") },
+                            placeholder = { Text("在线发现 · 搜索歌手或作品") },
                             trailingIcon = {
                                 Tool(Mark.SEARCH, "搜索", Color.White, Navy) { loadSearch() }
                             },
@@ -747,6 +749,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     mine?.let {category->ListeningShelf(category,{mine=null},::play)}
     if(phoneMixes)PhoneMixes({phoneMixes=false},::play)
     trackInfo?.let {t->TrackSheet(t,{trackInfo=null}){play(listOf(t),t)}}
+    if(finder)MusicFinder(p,{finder=false},play=::play)
     if (fullPlayer && active) PlayerRoom(p) { fullPlayer=false }
 }
 

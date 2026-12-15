@@ -163,6 +163,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
         return
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
+    var versions by remember {mutableStateOf(false)}
     var details by remember(t.key){mutableStateOf(false)}
     val rev by ListeningLibrary.revision.collectAsState()
     val liked by produceState(false,t.key,rev){value=ListeningLibrary.lookup(c,t.key)?.liked==true}
@@ -234,8 +235,10 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                         }
                         SkipButton(1) { LitzPlayer.next(c,1) }
                     }
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.SpaceBetween) {
                         TextButton({LitzPlayer.changeMode(c)}) { Text(deck.mode.label,color=Tide) }
+                        TextButton({versions=true},modifier=Modifier.defaultMinSize(minWidth=44.dp),
+                        contentPadding=PaddingValues(horizontal=4.dp)){Text("版本")}
                         TextButton({page=if(page==1)0 else 1}) { Text(if(page==1)"封面" else "歌词") }
                         TextButton({page=if(page==2)0 else 2}) { Text(if(page==2)"封面" else "队列 "+deck.songs.size) }
                     }
@@ -279,8 +282,9 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     }
                 }
                 if(deck.stopAfter) Small("播完这首暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
-            if(details)TrackSheet(t,{details=false}){if(!deck.playing)LitzPlayer.toggle(c)}
-            if(controls)MusicPreferences {controls=false}
+                if(versions)MusicFinder(pairing,{versions=false},t){_,_->}
+                if(details)TrackSheet(t,{details=false}){if(!deck.playing)LitzPlayer.toggle(c)}
+                if(controls)MusicPreferences {controls=false}
                 if(customTimer)AlertDialog(onDismissRequest={customTimer=false},title={Text("定时暂停")},
                 text={OutlinedTextField(minutesText,{minutesText=it.filter(Char::isDigit).take(3)},
                     singleLine=true,label={Text("1 至 720 分钟")},keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(

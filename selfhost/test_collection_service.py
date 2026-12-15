@@ -82,6 +82,46 @@ class Flow(unittest.TestCase):
             self.lib.worker("/agent/claim", nas, "{}")
         self.assertEqual(1, self.lib.control(dict(op="cancel",keys=[self.key]))["count"])
 
+    def test_repeated_finish_is_idempotent_and_conflicting_receipt_rejected(self):
+        _, nas = self.pair("nas")
+        self.queue()
+        claim = self.lib.worker("/agent/claim", nas, "{}")
+        body = {"job": claim["job"], "lease": claim["lease"], "bytes": 3000, "detail": "saved"}
+        def finish(data):
+            return self.lib.worker("/agent/finish", nas, json.dumps(data))
+        with ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(finish, [body]*3))
+        self.assertEqual(2, sum(r.get("repeated") is True for r in results))
+        self.assertEqual(1, self.lib.status()["counts"]["done"])
+        self.assertNotIn("job",self.lib.worker("/agent/claim", nas, "{}"))
+        for different in (dict(body,detail="storage"),dict(body,bytes=3001),dict(body,lease="other")):
+            with self.assertRaises(Problem) as error:
+                finish(different)
+            self.assertEqual(409,error.exception.status)
+        self.assertEqual(3000,self.lib.status({"group":"done"})["items"][0]["size"])
+
+    def test_out_of_space_and_network_retry_only_send_one_file(self):
+        _, nas = self.pair("nas")
+        self.queue()
+        with patch.object(receiver.shutil,"disk_usage") as disk, patch.object(receiver.client,"open") as conn:
+            disk.return_value.free = 0
+            self.assertEqual(("storage",0),receiver.receive(self.lib.track(self.key),self.root))
+            conn.assert_not_called()
+        def call(action, data, token):
+            result = self.lib.worker("/agent/"+action,"Bearer "+token,json.dumps(data))
+            if action == "finish" and not result.get("repeated"):
+                raise TimeoutError()
+            return result
+        with patch.object(receiver,"call",call), patch.object(receiver,"receive",return_value=("saved",4096)) as save:
+            receiver.cycle(nas[7:], self.root)
+            with self.assertRaises(TimeoutError):
+                receiver.cycle(nas[7:], self.root)
+            self.assertTrue((self.root/"receipt.json").is_file())
+            receiver.cycle(nas[7:], self.root)
+            self.assertFalse((self.root/"receipt.json").exists())
+            self.assertEqual(1,save.call_count)
+        self.assertEqual(1, self.lib.status()["counts"]["done"])
+
     def test_end_to_end(self):
         key, nas = self.pair("nas")
         self.queue()

@@ -61,6 +61,7 @@ internal object Seoul {
                         "list_limit" -> "最多 80 张歌单，每张最多 1000 首"
                         "list_exists" -> "已有同名歌单，请换个名字"
                         "list_missing" -> "歌单已移除，请返回列表"
+                        "list_conflict" -> "其他设备已修改歌单，请先另存手机副本，或重新读取再编辑"
                         "already_bound" -> "已有接收端，请先解除绑定"
                         "limit" -> "最多可连接 32 台额外设备"
                         "queue_full" -> "队列已满，请先处理待下载任务"
