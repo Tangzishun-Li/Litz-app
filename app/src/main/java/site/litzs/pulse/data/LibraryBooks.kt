@@ -33,6 +33,8 @@ internal object LibraryBooks {
         put("tags",v.tags).put("memo",v.memo).put("summary",v.summary)
         put("marks",JSONArray(v.marks.toList()))
         put("favorite",v.favorite)
+        put("pinned",v.pinned)
+        put("quiet",v.quiet).put("noWatch",!v.watch).put("noRecord",!v.recordTime)
         put("finished",v.finished)
         put("notes",JSONArray(Notebook.all(c,v).map { it.json() }))
         if (v.online) put("serial",Serials.exportIndex(c,v))
@@ -50,6 +52,7 @@ internal object LibraryBooks {
             val id = row.getString("id")
             check(id.matches(Regex("[a-f0-9]{32}")) && ids.add(id))
             require(row.getString("title").isNotBlank() && row.getLong("at") >= 0)
+            row.optJSONObject("filters")?.let {FilterPlan.read(it)}
             val kind = row.getString("kind")
             if (kind in listOf("图漫","连载")) require(row.has("serial") && !row.has("file"))
             else {
@@ -170,11 +173,18 @@ internal object LibraryBooks {
         val notes = row.optJSONArray("notes")?.objects().orEmpty().take(30000)
             .map { Jot.read(it) }.filter { it.point.section in book.pages.indices }
         if (notes.isNotEmpty()) Notebook.save(c,book,(Notebook.all(c,book)+notes).distinctBy { it.id })
+        if(fresh) {
+            ReaderStore.prefs(c).edit().putBoolean(id+"pinned",row.optBoolean("pinned"))
+                .putBoolean(id+"quiet",row.optBoolean("quiet")).putBoolean(id+"noRecord",row.optBoolean("noRecord"))
+                .putBoolean(id+"noWatch",row.optBoolean("noWatch")).apply()
+            row.optJSONObject("filters")?.let { FilterPlan.read(it).save(c,id) }
+        }
         if (fresh) row.optJSONObject("style")?.let { ReadingStyle.load(c,id,it).save(c,id) }
     }
 
     fun mergeRules(c: Context, root: JSONObject) {
         root.optJSONObject("rules")?.let { RuleStore(c).restore(it) }
+        root.optJSONArray("typography")?.let {TypePresets.merge(c,it)}
         val others = root.optJSONArray("sources")?.objects().orEmpty().map { ReadingSource(it) }
         if (others.isNotEmpty()) synchronized(Sources) {
             val known = Sources.list(c).map { it.id }.toHashSet()

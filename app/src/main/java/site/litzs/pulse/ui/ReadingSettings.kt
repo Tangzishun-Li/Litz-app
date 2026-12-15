@@ -187,6 +187,7 @@ private fun DisplaySettings(r: ReadingSession) {
 private fun TapGrid(r:ReadingSession){
     var selected by rememberSaveable {mutableIntStateOf(-1)}
     val grid=gridValues(r.style.tapZones)
+    Small("屏幕左右两侧为系统返回保留，内侧区域响应翻页。",Tide,lines=3)
     Section("轻点格子更换操作","重置"){r.set(r.style.copy(tapZones=DEFAULT_GRID))}
     Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
         for(row in 0..2)Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
@@ -288,14 +289,8 @@ internal fun ReadingSettings(r: ReadingSession) {
                 }
         }
     val fixed = r.book.fixed
-    val groups = if (fixed) listOf("图片", "翻页", "屏幕") else listOf("字体", "间距", "纸张", "翻页", "屏幕")
-    BookSwitch(
-        "本书单独设置",
-        r.individual,
-        if (r.individual) "关闭后恢复通用设置" else "开启后，更改只对《" + r.book.title.take(12) + "》生效",
-    ) {
-        r.isolate(it)
-    }
+    val groups=if(fixed)listOf("图片","翻页","屏幕","方案") else listOf("字体","间距","纸张","翻页","屏幕","方案")
+    PreviewToolbar(r)
     ChoiceRow(groups, index) { index = it }
     key(index) {
         Column(
@@ -356,7 +351,7 @@ internal fun ReadingSettings(r: ReadingSession) {
                             r.set(s.copy(original = it))
                         }
                     StepSetting("字号", s.size, 12..44) { r.set(s.copy(size = it, original = false)) }
-                    Section("正文字体", "导入 TTF / OTF") { pick.launch(arrayOf("*/*")) }
+                    Section("正文字体", if(r.previewing)"" else "导入 TTF / OTF") { if(!r.previewing)pick.launch(arrayOf("*/*")) }
                     val self = File(c.filesDir, "reader-font").isFile
                     fonts.chunked(2).forEachIndexed { j, pair ->
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -422,10 +417,11 @@ internal fun ReadingSettings(r: ReadingSession) {
                 "翻页" -> PageSettings(r)
                 "纸张" -> Palette(r)
                 "屏幕" -> DisplaySettings(r)
+                "方案" -> TypeDesk(r)
             }
             HorizontalDivider(color = Line)
-            TextButton(onClick = { r.reset(ReadingStyle()) }) {
-                Text(if (r.individual) "恢复本书默认设置" else if (fixed) "恢复此类画面默认设置" else "恢复阅读默认设置")
+            TextButton(onClick = { r.preview(ReadingStyle());index=groups.lastIndex }) {
+                Text("预览默认设置")
             }
         }
     }
@@ -435,6 +431,8 @@ internal fun ReadingSettings(r: ReadingSession) {
 internal fun ReadingTools(r: ReadingSession) {
     var page by remember { mutableStateOf("") }
     var text by remember { mutableStateOf(r.style.clean) }
+    var chapterEdit by remember {mutableStateOf(false)}
+    if(chapterEdit)LocalChapterEditor(r){chapterEdit=false}
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(bottom = 26.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
@@ -469,7 +467,11 @@ internal fun ReadingTools(r: ReadingSession) {
         }
         if (!r.book.fixed) {
             BookSwitch("阅读尺", r.style.ruler, "拖动绿色横条，逐行定位") { r.set(r.style.copy(ruler = it)) }
-            Section("正文替换")
+            if(r.book.kind in listOf("TXT","连载")){
+                Shortcut(Mark.READ,"编辑本章内容","修订段落、调整顺序或恢复原文") {chapterEdit=true}
+                Shortcut(Mark.EDIT,"本书替换","预览、排序、查看冲突或停用本书替换规则") {r.filterSeed=""}
+            }
+            Section("快速替换 · 当前排版方案")
             Small("每行一条，使用 原词=>新词。右侧留空可隐藏重复文案。仅影响本机文字书的显示和检索，保留原件。", lines = 4)
             OutlinedTextField(
                 text,

@@ -174,17 +174,24 @@ internal fun NativePaper(r:ReadingSession){
         }
         .pointerInput(current){
             try{
-                detectHorizontalDragGestures(
-                    onDragEnd={
-                        if(abs(drag)>=size.width*.12f)r.turn(drag<0)
-                        drag=0f
-                    },
-                    onDragCancel={drag=0f}
-                ){p,dx->
-                    if(r.selection==null && !r.visible){
-                        drag=(drag+dx).coerceIn(-size.width.toFloat(),size.width.toFloat())
-                        p.consume()
+                awaitEachGesture {
+                    val down=awaitFirstDown(requireUnconsumed=false)
+                    if(r.reserved(down.position.x/size.width) || r.selection!=null || r.visible)
+                        return@awaitEachGesture
+                    val first=awaitHorizontalTouchSlopOrCancellation(down.id){p,dx->
+                        if(r.selection==null && !r.visible) {
+                            drag=dx
+                            p.consume()
+                        }
+                    }?:return@awaitEachGesture
+                    val complete=horizontalDrag(first.id){change->
+                        if(r.selection==null && !r.visible){
+                            drag=(drag+change.positionChange().x).coerceIn(-size.width.toFloat(),size.width.toFloat())
+                            change.consume()
+                        }
                     }
+                    if(complete && abs(drag)>=size.width*.12f)r.turn(drag<0)
+                    drag=0f
                 }
             }finally{drag=0f}
         }

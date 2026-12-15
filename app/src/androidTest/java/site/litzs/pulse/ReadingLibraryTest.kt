@@ -16,6 +16,7 @@ import org.junit.Assert.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.sample
+import site.litzs.pulse.ui.PageAnchor
 
 class ReadingLibraryTest {
     private val c = InstrumentationRegistry.getInstrumentation().targetContext
@@ -143,6 +144,19 @@ class ReadingLibraryTest {
         Notebook.save(c, book, listOf(note))
         val reading = ReadingSession(c, book, this)
         val defaults = reading.style
+        reading.preview(defaults.copy(size=24))
+        reading.set(reading.style.copy(tap=3,side=9))
+        assertEquals(defaults,ReadingSession(c,book,this).style)
+        reading.cancelPreview()
+        assertEquals(defaults,reading.style)
+        reading.preview(defaults.copy(size=27))
+        reading.acceptPreview(true)
+        assertEquals(27,ReadingStyle.load(c,book.id).size)
+        assertEquals(defaults,ReadingStyle.load(c,"main").copy(original=false))
+        reading.leftReserve=.04f;reading.rightReserve=.05f
+        assertTrue(reading.reserved(.012f))
+        assertTrue(reading.reserved(.98f))
+        assertFalse(reading.reserved(.09f))
         reading.isolate(true)
         reading.set(reading.style.copy(size = 32, side = 12))
         assertEquals(32, ReadingSession(c, book, this).style.size)
@@ -155,6 +169,11 @@ class ReadingLibraryTest {
         Notebook.log(c, book, 0, 38)
         val day = "day-" + java.time.LocalDate.now()
         val original = ReaderStore.prefs(c).getLong(day, 0L)
+        val stylePreset=TypePresets.copy(c,book,"小径-"+sessionKey,reading.style.copy(clean="隐私词=>另一词"))
+        assertFalse(TypePresets.archive(c).toString().contains("隐私词"))
+        val localPlan=FilterPlan(own=listOf(BookFilter("路径","小路","小径")))
+        localPlan.save(c,book.id)
+        ShelfFolders.flags(c,listOf(book),"pinned",true)
         val zip = File(c.cacheDir, "往返.zip")
         BookTransfer.pack(c, listOf(book), Uri.fromFile(zip))
         assertTrue(
@@ -164,6 +183,7 @@ class ReadingLibraryTest {
                 }
             }
         )
+        TypePresets.remove(c,stylePreset.id)
         ReaderStore.remove(c, book)
         assertFalse(ReaderStore.meta(c, book.id).isFile)
         assertFalse(ReadingStyle.hasBook(c, book.id))
@@ -171,6 +191,9 @@ class ReadingLibraryTest {
         val restored = ReaderStore.load(c, book.id)
         assertEquals(report, "私人书架", restored.shelf)
         assertTrue(restored.favorite)
+        assertTrue(restored.pinned)
+        assertEquals(localPlan,FilterPlan.load(c,restored.id))
+        assertEquals(stylePreset,TypePresets.all(c).single {it.id==stylePreset.id})
         assertEquals(71, restored.progress)
         assertEquals(38L, restored.seconds)
         assertEquals(original, ReaderStore.prefs(c).getLong(day, 0L))
@@ -181,6 +204,8 @@ class ReadingLibraryTest {
         Notebook.update(c, restored, group = "改名")
         BookTransfer.restore(c, Uri.fromFile(zip))
         assertEquals("改名", ReaderStore.load(c, book.id).shelf)
+        assertEquals(1,TypePresets.all(c).count {it.id==stylePreset.id})
+        TypePresets.remove(c,stylePreset.id)
         ReaderStore.remove(c, restored)
         Unit
     }
@@ -420,12 +445,25 @@ class ReadingLibraryTest {
             Serials.cache(c, pic, -1) {}
             val complete = ReaderStore.load(c, pic.id)
             assertEquals(3, complete.pages.size)
+            val broken=File(ReaderStore.folder(c,complete.id),complete.pages[1].src)
+            broken.writeBytes(byteArrayOf(9,8,7))
+            assertNull(ReaderStore.image(c,complete,complete.pages[1].src,180))
+            Serials.page(c,complete,1)
+            assertEquals(image.size.toLong(),broken.length())
             server.close()
             assertTrue(ReaderStore.content(c, updated, 2).contains("月亮"))
             assertNotNull(ReaderStore.image(c, complete, complete.pages[1].src, 240))
             val out = File(c.cacheDir, "离线测试.cbz")
             Serials.export(c, complete, Uri.fromFile(out))
             assertEquals(3, ZipFile(out).use { it.size() })
+            ReaderStore.rememberAt(c,complete,page=1,offset=480,location="strip/1080",percent=66)
+            ShelfFolders.assign(c,listOf(complete),"图漫离线回归",Membership.ADD)
+            val reopened=ReaderStore.load(c,complete.id)
+            assertEquals(1,reopened.page)
+            assertEquals(320,PageAnchor.offset(Pointer(1,reopened.location,offset=reopened.offset),720))
+            assertEquals(1,PageAnchor.keepPage(0,2,reopened.page,3))
+            assertEquals(2,PageAnchor.keepPage(2,2,1,3))
+            ShelfFolders.assign(c,listOf(complete),"图漫离线回归",Membership.REMOVE)
             ReaderStore.remove(c, updated)
             ReaderStore.remove(c, complete)
         } finally {
@@ -458,5 +496,84 @@ class ReadingLibraryTest {
         assertTrue(ReaderStore.content(c, ReaderStore.load(c, v.id), 2).contains("日影向西"))
         ReaderStore.remove(c, new)
         Unit
+    }
+    @Test fun substitutionsKeepRawAnchorsThroughRemovalReorderAndRestore():Unit=runBlocking {
+        val v=local("替换定位回归.txt","第一章 漫步\n开头的标识前言，林间的小径尽头有一只灰鸽。\n雨落在屋顶上。\n最后一行")
+        val first=BookFilter("清理前言","开头的标识前言，","")
+        val later=BookFilter("补充","林间","绿意融融的树林中")
+        val same=BookFilter("另一处","林间","远处")
+        val original=ChapterText.read(c,v,0)
+        val start=original.body.indexOf("灰鸽")
+        assertTrue(start>=0)
+        val at=original.cfi(start,start+2)
+        val note=Jot(Pointer(0,at),text="灰鸽",note="锚点")
+        Notebook.save(c,v,listOf(note))
+        val exact=ChapterInput.load(c,v,0)
+        val plan=FilterPlan(own=listOf(first,later,same),priority=listOf(first.id,later.id,same.id))
+        try {
+            assertEquals(later.name,ReadingCleanup.visible(c,v,plan).single {it.id==same.id}.conflict)
+            assertEquals(plan,FilterPlan.read(plan.json()))
+            fun assertQuote() {
+                val shown=ChapterText.read(c,v,0)
+                val span=checkNotNull(shown.range(Notebook.all(c,v).single().point.cfi))
+                assertEquals("灰鸽",shown.body.substring(span))
+                assertEquals(at,shown.cfi(span.first,span.last+1))
+            }
+            plan.save(c,v.id)
+            val view=ChapterText.read(c,v,0)
+            assertTrue(view.body.contains("绿意融融的树林中"))
+            assertFalse(view.body.contains("前言"))
+            assertQuote()
+            val edited=plan.copy(fixes=mapOf(exact.id to ChapterFix(true,mapOf(1 to "雨声未歇。"))))
+            edited.save(c,v.id)
+            assertQuote()
+            assertTrue(ChapterText.read(c,v,0).body.indexOf("最后一行")<ChapterText.read(c,v,0).body.indexOf("灰鸽"))
+            assertTrue(BookFiles.html(c,v,0,reading=true).contains("雨声未歇"))
+            assertTrue(BookFiles.html(c,v,0).contains("雨落在屋顶上"))
+            assertNull(ChapterInput(exact.title,exact.content+"更新").change(edited))
+            plan.copy(blocked=setOf(later.id)).save(c,v.id)
+            assertTrue(ChapterText.read(c,v,0).body.contains("远处"))
+            assertQuote()
+            plan.copy(enabled=false).save(c,v.id)
+            assertEquals(original.body,ChapterText.read(c,v,0).body)
+            assertQuote()
+            assertTrue(runCatching { BookFilter("不合法","a*","b",true).checked() }.isFailure)
+        }finally {ReaderStore.remove(c,v)}
+    }
+    @Test fun activeClockDoesNotReplayTimeAcrossPauses():Unit=runBlocking {
+        val v=local("时长暂停测试.txt","第一章 小溪\n是日天晴。\n第二章 远岸\n芦苇正绿。")
+        try {
+            var credited=0L
+            val ledger=ReadingClock {section,seconds->
+                credited+=seconds
+                ActivityTime.read(c,v.id,section,seconds)
+            }
+            ledger.sample(0L,0)
+            ledger.sample(5300L,1)
+            ledger.sample(8100L,null)
+            ledger.sample(8100L,null)
+            ledger.sample(98100L,1)
+            ledger.sample(100100L,1)
+            ledger.sample(100100L,null)
+            assertEquals(10L,credited)
+            val p=ReaderStore.prefs(c)
+            assertEquals(10L,p.getLong(v.id+"seconds",0))
+            assertEquals(5L,p.getLong(v.id+"chapter-0",0))
+            assertEquals(5L,p.getLong(v.id+"chapter-1",0))
+            ShelfFolders.flags(c,listOf(v),"noRecord",true)
+            ReaderStore.rememberAt(c,v,page=1,percent=65)
+            ActivityTime.read(c,v.id,1,12)
+            assertEquals(10L,ReaderStore.load(c,v.id).seconds)
+            assertEquals(65,ReaderStore.load(c,v.id).progress)
+            ShelfFolders.flags(c,listOf(v),"noRecord",false)
+            PrivateShelf.open()
+            ShelfFolders.flags(c,listOf(v),"private",true)
+            ActivityTime.read(c,v.id,1,12)
+            assertEquals(10L,ReaderStore.load(c,v.id).seconds)
+            assertFalse(ReaderStore.books(c).any {it.id==v.id})
+        }finally {
+            ReaderStore.remove(c,v)
+            PrivateShelf.lock()
+        }
     }
 }

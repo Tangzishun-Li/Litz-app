@@ -260,7 +260,7 @@ internal object BookFiles {
         }
     }
 
-    fun html(c: Context, book: Volume, i: Int): String {
+    fun html(c: Context, book: Volume, i: Int, reading:Boolean=false): String {
         val leaf = book.pages[i]
         val dir = ReaderStore.folder(c, book.id)
         return when (book.kind) {
@@ -273,8 +273,13 @@ internal object BookFiles {
                         raw.substringAfter('\n', "")
                     else raw
                 buildString {
-                    append("<h2>").append(escape(leaf.title)).append("</h2>")
-                    for (line in text.lineSequence()) {
+                    val heading=if(reading)ReadingCleanup.apply(c,book,leaf.title,true) else leaf.title
+                    val body=if(reading) {
+                        val input=ChapterInput(leaf.title,raw)
+                        ReadingCleanup.apply(c,book,input.text(input.change(ReadingCleanup.plan(c,book))),false)
+                    } else text
+                    append("<h2>").append(escape(heading)).append("</h2>")
+                    for (line in body.lineSequence()) {
                         if (line.isNotBlank())
                             append("<p>").append(escape(line.trim())).append("</p>")
                         else append("<br>")

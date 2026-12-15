@@ -124,6 +124,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
     var notes by mutableStateOf(Notebook.all(context, initial))
     var draft by mutableStateOf<Jot?>(null)
+    var filterSeed by mutableStateOf<String?>(null)
     var selection by mutableStateOf<Jot?>(null)
     var footnote by mutableStateOf<Pair<String, String>?>(null)
     var external by mutableStateOf("")
@@ -219,12 +220,34 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             "fallback" to fallback,
         )
 
+    private var trialStart by mutableStateOf<ReadingStyle?>(null)
+    val previewing get()=trialStart!=null
+    var leftReserve=0f
+    var rightReserve=0f
+    fun reserved(x:Float)=x<leftReserve || x>1f-rightReserve
+
+    fun preview(s:ReadingStyle=style){
+        if(trialStart==null)trialStart=style
+        val adjusted=s.copy(clean=style.clean,original=s.original && book.kind !in setOf("TXT","连载"))
+        set(adjusted)
+    }
+    fun cancelPreview(){
+        val first=trialStart?:return
+        set(first)
+        trialStart=null
+    }
+    fun acceptPreview(onlyHere:Boolean) {
+        if(trialStart==null)return
+        if(onlyHere)individual=true
+        style.save(context,profile)
+        trialStart=null
+    }
     fun set(s: ReadingStyle) {
         if (s == style) return
         val wasNative=native
         val rotate = style.vertical != s.vertical || style.original != s.original
         style = s
-        style.save(context, profile)
+        if(!previewing)style.save(context, profile)
         if (!book.fixed) {
             if (rotate || wasNative!=native) reload(fallback) else if(!native)port.send("style", "style" to style.json())
         }
@@ -235,7 +258,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
 
     fun isolate(enable: Boolean) {
-        if (enable == individual) return
+        if (enable == individual || previewing) return
         individual = enable
         if (enable) style.save(context, book.id)
         else {
@@ -367,6 +390,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
 
     fun tap(x: Float, y: Float) {
+        if(reserved(x))return
         if (selection != null) {
             endSelection()
             return

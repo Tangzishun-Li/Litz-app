@@ -62,6 +62,14 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
     val scope = rememberCoroutineScope()
     val r = remember(v.id) { ReadingSession(c, v, scope) }
     ReaderLifecycle(r)
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val layoutDirection=androidx.compose.ui.platform.LocalLayoutDirection.current
+    val system=WindowInsets.systemGestures
+    val width=androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
+    val margin=with(density){16.dp.toPx()}
+    val left=maxOf(margin,system.getLeft(density,layoutDirection).toFloat())/width
+    val right=maxOf(margin,system.getRight(density,layoutDirection).toFloat())/width
+    SideEffect {r.leftReserve=left.coerceAtMost(.12f);r.rightReserve=right.coerceAtMost(.12f)}
     LaunchedEffect(r.busy) {
         val request = LibraryRequest.query
         if (!r.busy && r.error.isEmpty() && request?.first == v.id) {
@@ -184,6 +192,7 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
     }
     if (v.online) SerialReader(r)
     ReadingPanels(r)
+    r.filterSeed?.let { FilterDesk(r,it){ r.filterSeed=null } }
 }
 
 @Composable
@@ -392,6 +401,7 @@ private fun SelectionTools(r: ReadingSession, modifier: Modifier) {
         modifier
             .padding(12.dp)
             .background(Navy, RoundedCornerShape(20.dp))
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -407,6 +417,10 @@ private fun SelectionTools(r: ReadingSession, modifier: Modifier) {
             Text("划线", color = Apricot)
         }
         TextButton(onClick = { r.draft = selected }) { Text("笔记", color = Foam) }
+        if(r.book.kind in listOf("TXT","连载"))TextButton({
+            r.endSelection()
+            r.filterSeed=selected.text
+        }){Text("替换", color=Foam)}
         TextButton(
             onClick = {
                 r.query = selected.text.take(120)

@@ -28,55 +28,51 @@ internal fun ReaderLifecycle(r: ReadingSession) {
         snapshotFlow { r.position }.drop(1).debounce(550).collect { r.persist(false) }
     }
     DisposableEffect(r, owner) {
-        fun active() = resumed && !r.busy && r.error.isBlank() && r.pendingSection < 0
-        var start = if (active()) SystemClock.elapsedRealtime() else -1L
-        var i = r.position.section
-        fun tally() {
-            if (start < 0) return
-            val now = SystemClock.elapsedRealtime()
-            val d = (now - start) / 1000
-            if (d > 0) {
-                Notebook.log(r.context, r.book, i, d)
-                start += d * 1000
-            }
-            i = r.position.section
+        val ctx=r.context
+        val power=ctx.getSystemService(android.os.PowerManager::class.java)
+        val lock=ctx.getSystemService(android.app.KeyguardManager::class.java)
+        val clock=ReadingClock {chapter,duration->Notebook.log(ctx,r.book,chapter,duration)}
+        fun reading()=resumed && !r.busy && r.error.isBlank() && r.pendingSection<0 &&
+            r.page==null && r.draft==null && !r.visible && r.filterSeed==null &&
+            r.changeAt<0 && r.external.isEmpty() && r.footnote==null
+        fun observe(paused:Boolean=false) {
+            val eligible=!paused && reading() && power?.isInteractive!=false && lock?.isKeyguardLocked!=true
+            clock.sample(SystemClock.elapsedRealtime(),if(eligible)r.position.section else null)
         }
-        val job =
-            r.scope.launch {
-                while (isActive) {
-                    delay(10000)
-                    tally()
-                }
+        val screen=object:android.content.BroadcastReceiver(){
+            override fun onReceive(c:android.content.Context?,event:android.content.Intent?){
+                observe(event?.action==android.content.Intent.ACTION_SCREEN_OFF)
             }
-        val pager =
-            r.scope.launch {
-                snapshotFlow { r.position.section to active() }
-                    .collect { (section, reading) ->
-                        tally()
-                        if (!reading) start = -1
-                        else if (start < 0) start = SystemClock.elapsedRealtime()
-                        i = section
-                    }
-            }
-        val obs = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    resumed = true
-                    if (active()) start = SystemClock.elapsedRealtime()
-                }
-                Lifecycle.Event.ON_PAUSE -> {
-                    tally()
-                    start = -1
-                    resumed = false
+        }
+        val filter=android.content.IntentFilter().apply {
+            addAction(android.content.Intent.ACTION_SCREEN_OFF)
+            addAction(android.content.Intent.ACTION_USER_PRESENT)
+            addAction(android.content.Intent.ACTION_SCREEN_ON)
+        }
+        androidx.core.content.ContextCompat.registerReceiver(ctx,screen,filter,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        val job=r.scope.launch {
+            while(isActive){delay(10000);observe()}
+        }
+        val pager=r.scope.launch {
+            snapshotFlow { r.position.section to reading() }.collect {observe()}
+        }
+        val obs=LifecycleEventObserver { _,event->
+            when(event){
+                Lifecycle.Event.ON_RESUME->{resumed=true;observe()}
+                Lifecycle.Event.ON_PAUSE->{
+                    resumed=false
+                    observe(true)
                     r.persist(true)
                 }
-                else -> Unit
+                Lifecycle.Event.ON_STOP->{resumed=false;observe(true)}
+                else->Unit
             }
         }
         owner.lifecycle.addObserver(obs)
         onDispose {
             owner.lifecycle.removeObserver(obs)
-            tally()
+            ctx.unregisterReceiver(screen)
+            observe(true)
             pager.cancel()
             job.cancel()
             r.persist(true)

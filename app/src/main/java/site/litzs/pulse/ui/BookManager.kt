@@ -299,9 +299,20 @@ internal fun ManageBook(
 @Composable
 internal fun ReadingHistory(all: List<Volume>, close: () -> Unit, read: (Volume) -> Unit) {
     val c = LocalContext.current
-    val list = all.filter { it.opened > 0 }.sortedByDescending { it.opened }
+    val list = remember(all){all.filter { it.opened > 0 && !it.quiet && !it.secret && !it.archived }.sortedByDescending { it.opened }}
+    var byName by rememberSaveable {mutableStateOf(false)}
     var tab by remember { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf("") }
+    val history by produceState(list,list,tab,search,byName) {
+        value=withContext(Dispatchers.Default){
+            val matching=list.filter {it.title.contains(search.trim(),true) || it.author.contains(search.trim(),true)}
+            when {
+                byName->ShelfLogic.order(matching,"全部",1,false,FolderStyle())
+                tab==0->matching
+                else->matching.sortedByDescending {it.seconds}
+            }
+        }
+    }
     val notes by
         produceState<List<Pair<Volume, Jot>>>(emptyList(), all, tab) {
             if (tab == 1)
@@ -321,6 +332,14 @@ internal fun ReadingHistory(all: List<Volume>, close: () -> Unit, read: (Volume)
         }
     LibrarySheet("阅读足迹", close) {
         ChoiceRow(listOf("最近", "笔记散页", "阅读排行", "日历"), tab) { tab = it }
+        if(tab==0 || tab==2)Row(
+            Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(10.dp)
+        ){
+            OutlinedTextField(search,{search=it.take(120)},Modifier.weight(1f),
+                placeholder={Text("按书名或作者查找")},singleLine=true,shape=RoundedCornerShape(17.dp))
+            TextButton({byName=!byName}){Text(if(byName)"按书名" else if(tab==0)"按最近阅读" else "按累计时长")}
+        }
         if (tab == 1)
             OutlinedTextField(
                 search,
@@ -335,11 +354,12 @@ internal fun ReadingHistory(all: List<Volume>, close: () -> Unit, read: (Volume)
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(vertical = 10.dp),
         ) {
-            if (tab == 0) item { WeekChart() }
+            if (tab == 0 && search.isBlank()) item { WeekChart() }
             if (tab == 3) item { Column { ReadingCalendar(all, read) } }
             else if (tab != 1) {
                 if (list.isEmpty()) item { Small("第一次阅读后，这里会记录你读过的书。") }
-                items(if (tab == 0) list else list.sortedByDescending { it.seconds }) { v ->
+                if(list.isNotEmpty() && history.isEmpty())item {Small("没有匹配的阅读记录。")}
+                items(history,key={it.id}) { v ->
                     val date =
                         Instant.ofEpochSecond(v.opened)
                             .atZone(ZoneId.systemDefault())

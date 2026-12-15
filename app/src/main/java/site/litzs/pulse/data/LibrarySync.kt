@@ -235,6 +235,7 @@ internal class LibrarySync(
                     val rows = root.getJSONArray("books")
                     if (opt.rules) {
                         root.put("rules",RuleStore(c).transfer())
+                root.put("typography",TypePresets.archive(c))
                         root.put("sources",JSONArray(Sources.list(c).map { it.raw }))
                     }
                     if (books.isEmpty() && (root.optJSONObject("rules")?.length() ?: 0)==0 &&
@@ -252,6 +253,7 @@ internal class LibrarySync(
                         val label = "整理藏书  "+(i+1)+" / "+books.size
                         notice(label)
                         val row = LibraryBooks.record(c,v)
+                    if(opt.rules && v.kind in listOf("TXT","连载"))FilterPlan.load(c,v.id).takeUnless {it==FilterPlan()}?.let {row.put("filters",it.json())}
                         if (!v.online) {
                             val existing = previousBooks[v.id]?.optJSONObject("file")
                             val ref = if (existing != null) BlobId.read(existing)

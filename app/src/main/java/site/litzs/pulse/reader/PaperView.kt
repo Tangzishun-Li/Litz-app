@@ -163,7 +163,7 @@ private class LocalPublication(private val c: Context, private val v: Volume) {
                             text.toString(Charsets.UTF_8),
                             org.jsoup.safety.Safelist.basic(),
                         )
-                    } else BookFiles.html(c, v, i)
+                    } else BookFiles.html(c, v, i,reading=true)
                 body(html, "text/plain")
             }
             path.startsWith("/entry/") && v.kind == "EPUB" -> {

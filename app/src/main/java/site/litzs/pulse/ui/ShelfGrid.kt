@@ -69,7 +69,7 @@ private fun ShelfCell(
             v.failed -> "查更失败"
             v.finished -> "读完"
             v.online -> "未读 "+v.unread+" 章"+if(v.newChapters>0)"  ·  新增 "+v.newChapters else ""
-            else -> v.kind
+            else -> if(v.fixed)v.kind+" · "+v.pages.size+" 页" else v.kind
         }
         Small(state,if(checking)Tide else if(v.failed || v.newChapters>0) Copper else Quiet,lines=2)
         if(o.percent && (v.opened>0 || v.progress>0)) {
@@ -88,6 +88,7 @@ private fun ShelfCell(
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(if(compact)1.dp else 4.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Strong(v.title,if(compact)16 else 18,modifier=Modifier.weight(1f),lines=2)
+                    if(v.pinned)Glyph(Mark.BOOKMARK,Tide,15.dp,"已置顶")
                     if(v.favorite)Glyph(Mark.HEART,Copper,15.dp)
                 }
                 lines()
@@ -105,12 +106,13 @@ private fun ShelfCell(
                     Small(badge,Color.White)
                 }
             }
-            if(selected || v.favorite || managing || artwork)
+            if(selected || v.favorite || v.pinned || managing || artwork)
                 Box(Modifier.align(Alignment.TopEnd).padding(4.dp).background(Panel,CircleShape)
                     .size(if(artwork)32.dp else 23.dp),contentAlignment=Alignment.Center) {
                     if(artwork && !managing) icon()
                     else if(managing) Checkbox(selected,null)
-                    else Glyph(Mark.HEART,Copper,14.dp)
+                    else if(v.pinned)Glyph(Mark.BOOKMARK,Tide,14.dp,"已置顶")
+                else Glyph(Mark.HEART,Copper,14.dp)
                 }
         }
         if(!artwork) {

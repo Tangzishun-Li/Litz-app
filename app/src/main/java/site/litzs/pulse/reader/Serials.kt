@@ -272,7 +272,10 @@ internal object Serials {
                 val key = v.pages[i].src
                 val current = ReaderStore.load(c, v.id)
                 require(current.pages.getOrNull(i)?.src==key) {"目录已更新，请重新打开"}
-                if(File(ReaderStore.folder(c,v.id),key).isFile)return@withLock current
+                val local=File(ReaderStore.folder(c,v.id),key)
+                if (local.isFile && local.length()>0 &&
+                    (!v.comic || runCatching { BookFiles.bitmap(local,80) }.getOrNull()!=null))return@withLock current
+                // An undecodable page remains untouched until the new response was decoded.
                 val n=if(v.comic)indexOf(info,key) else i
                 require(n>=0) {"请更新目录后重试"}
                 val source = source(c, Editions.entry(info,n).optJSONObject("using")?:info)

@@ -97,7 +97,11 @@ internal object ReadingExport {
         }
         val body=if(content.substringBefore('\n').trim()==leaf.title)content.substringAfter('\n',"") else content
         if(!raw.clean)return leaf.title to body
-        return ReadingCleanup.apply(c,v,leaf.title,true) to ReadingCleanup.apply(c,v,body,false)
+        val adjusted=if(v.online || v.kind=="TXT") {
+            val input=ChapterInput(leaf.title,content)
+            input.text(input.change(ReadingCleanup.plan(c,v)))
+        }else body
+        return ReadingCleanup.apply(c,v,leaf.title,true) to ReadingCleanup.apply(c,v,adjusted,false)
     }
 
     private fun ZipOutputStream.entry(name:String,data:ByteArray,plain:Boolean=false) {

@@ -152,6 +152,7 @@ internal fun ReadingPanels(r: ReadingSession) {
     val page = r.page
     if (page != null) {
         val close = {
+            if(page==ReaderSheet.SETTINGS)r.cancelPreview()
             r.page = null
             Unit
         }
@@ -629,6 +630,9 @@ internal fun BookReport(v: Volume) {
     val c = LocalContext.current
     val p = ReaderStore.prefs(c)
     val values = remember(v.id) { p.all }
+    var byDuration by rememberSaveable(v.id) { mutableStateOf(true) }
+    var shown by rememberSaveable(v.id) {mutableIntStateOf(24)}
+    var logging by remember(v.id) {mutableStateOf(!p.getBoolean(v.id+"noRecord",false))}
     val duration = values[v.id + "seconds"] as? Long ?: 0L
     val pages =
         remember(v.id) { v.pages.indices.filter { values.containsKey(v.id + "chapter-" + it) } }
@@ -641,19 +645,23 @@ internal fun BookReport(v: Volume) {
             Strong(Notebook.duration(duration), 27, Tide)
             Small("读过 " + pages.size + " 个章节或页面  ·  " + Notebook.all(c, v).size + " 条标记")
         }
+        if(!v.secret)BookSwitch("累计阅读时长",logging,"关闭后保留之前的记录和阅读进度。"){
+            logging=it;ShelfFolders.flags(c,listOf(v),"noRecord",!it)
+        }
         WeekChart(v.id)
         if (pages.isNotEmpty()) {
-            Section("阅读用时")
-            pages
-                .sortedByDescending { values[v.id + "chapter-" + it] as? Long ?: 0L }
-                .take(24)
+            Section("阅读用时 · "+pages.size,if(byDuration)"切到目录顺序" else "按累计时长"){byDuration=!byDuration;shown=24}
+            remember(pages,byDuration){
+                if(byDuration)pages.sortedByDescending { values[v.id+"chapter-"+it] as? Long?:0L } else pages
+            }.take(shown)
                 .forEach { i ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Strong(v.pages[i].title, 16, modifier = Modifier.weight(1f))
                         Small(Notebook.duration(values[v.id + "chapter-" + i] as? Long ?: 0L))
                     }
                 }
-        } else Small("离开阅读页会保存这一段阅读时间。")
+            if(shown<pages.size)TextButton({shown+=48}) {Text("查看更多章节 · 还剩 "+(pages.size-shown))}
+        } else Small(if(v.secret)"私密书仅记录本机进度。" else "阅读内容时累计用时，锁屏和切到后台会暂停。",lines=3)
         Spacer(Modifier.height(25.dp))
     }
 }
