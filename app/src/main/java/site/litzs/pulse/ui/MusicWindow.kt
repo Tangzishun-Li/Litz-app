@@ -67,19 +67,21 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
     val window = LocalMusicWindow.current
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     val song = deck.track ?: return
+    val directionality = androidx.compose.ui.platform.LocalLayoutDirection.current
     val threshold = with(LocalDensity.current) { 32.dp.toPx() }
     val travel = threshold * 5
     var widthPx by remember { mutableIntStateOf(0) }
     var pull by remember(deck.currentId) { mutableFloatStateOf(0f) }
     var held by remember(deck.currentId) { mutableStateOf(false) }
-    val settle by animateFloatAsState(pull, label = "放回播放栏")
+    val settle by animateFloatAsState(pull, animationSpec = if (held) androidx.compose.animation.core.snap()
+        else androidx.compose.animation.core.tween(165), label = "放回播放栏")
     val lift = if (held) pull else settle
     val fraction = lift / travel
     val expand by rememberUpdatedState(open)
     // The pointer surface never moves. Only its children follow the finger, including on reversal.
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 5.dp)
         .onSizeChanged { widthPx = it.width }.testTag("music-strip")
-        .pointerInput(threshold, deck.currentId, widthPx) {
+        .pointerInput(threshold, deck.currentId, widthPx, directionality) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 var delta = Offset.Zero
@@ -103,7 +105,7 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                                     val k = pull / travel
                                     val dx = (size.width / 2f - 31.dp.toPx()) * k
                                     val radius = start.width * (.5f + k)
-                                    val sign = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
+                                    val sign = if (directionality == LayoutDirection.Ltr) 1 else -1
                                     window?.lifted = Rect(start.center + Offset(sign * dx, -pull), radius)
                                 }
                                 expand()
@@ -130,7 +132,7 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (width >= 212.dp) Box(Modifier.zIndex(1f).onGloballyPositioned { window?.anchor = it.boundsInWindow() }) {
                     Box(Modifier.graphicsLayer {
-                        val sign = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
+                        val sign = if (directionality == LayoutDirection.Ltr) 1 else -1
                         translationX = sign * (widthPx / 2f - 31.dp.toPx()) * fraction
                         translationY = -lift
                         scaleX = 1f + 2f * fraction

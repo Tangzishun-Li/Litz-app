@@ -341,7 +341,7 @@ class PlayerJourneyTest {
         fun pickup() {
             first.performTouchInput {
                 down(Offset(height * .45f, center.y))
-                advanceEventTime(viewConfiguration.longPressTimeoutMillis + 150)
+                advanceEventTime(900L)
                 moveBy(Offset(0f, height * 2.35f))
             }
             waitTag("queue-drag")
@@ -392,6 +392,32 @@ class PlayerJourneyTest {
         } finally {
             runBlocking { ListeningLibrary.remove(c, seed) }
         }
+    }
+
+    @Test fun pausedServicePersistsSeekAndShuffleEditsWithoutWaitingForAnotherPlay() {
+        val songsWithCopies = listOf(songs[0], songs[1], songs[0].copy(), songs[2])
+        ui.runOnIdle { LitzPlayer.play(c, songsWithCopies, songsWithCopies[2]) }
+        until("playing the later occurrence") { LitzPlayer.state.value.let { it.playing && it.index == 2 } }
+        ui.runOnIdle { LitzPlayer.toggle(c) }
+        until("paused service stays active") { !LitzPlayer.state.value.playing && LitzPlayer.service != null }
+        val id = LitzPlayer.state.value.currentId
+        val file = File(c.filesDir, "last_music_queue.json")
+        fun saved() = runCatching { LitzPlayer.readQueue(org.json.JSONObject(file.readText())) }.getOrNull()
+        ui.runOnIdle { LitzPlayer.seek(c, 42000L) }
+        until("paused seek reached disk") {
+            saved()?.let { it.currentId == id && it.position in 41900L..42100L } == true
+        }
+        ui.runOnIdle { repeat(3) { LitzPlayer.changeMode(c) } }
+        until("shuffle order reached disk") { saved()?.shuffled?.firstOrNull() == id }
+        val expected = LitzPlayer.state.value.moveVisible(1, 3)
+        ui.runOnIdle { LitzPlayer.relocate(c, 1, 3) }
+        until("paused reordering reached disk") { saved()?.shuffled == expected.shuffled }
+        val restored = requireNotNull(saved())
+        assertEquals(id, restored.currentId)
+        assertEquals(2, restored.index)
+        assertFalse(restored.playing)
+        assertFalse(LitzPlayer.state.value.playing)
+        assertTrue(restored.position in 41900L..42100L)
     }
 
     @Test fun waveformUsesDecodedLocalAudioAndRejectsPartialOrRemoteInput() = runBlocking {

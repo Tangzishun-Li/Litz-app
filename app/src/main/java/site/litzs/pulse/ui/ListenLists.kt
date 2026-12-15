@@ -132,10 +132,15 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
     }
     val duration = remember(batch) { batch.sumOf { it.duration.coerceAtLeast(0).toLong() } }
     // An identical ordered list has an unambiguous occurrence even if a song appears twice.
-    val current by remember(deck.songs) {
+    val current by remember(deck.songs, items) {
         val songs = deck.songs
         LitzPlayer.state.map { it.songs to it.index }.distinctUntilChanged().map { (active, index) ->
-            if (active.size == songs.size && songs.indices.all { songs[it].key == active[it].key }) index else -1
+            when {
+                active.size == songs.size && songs.indices.all { songs[it].key == active[it].key } -> index
+                active.size == batch.size && batch.indices.all { batch[it].key == active[it].key } ->
+                    items.getOrNull(index) ?: -1
+                else -> -1
+            }
         }
     }.collectAsStateWithLifecycle(-1)
     val matchesState = rememberLazyListState()

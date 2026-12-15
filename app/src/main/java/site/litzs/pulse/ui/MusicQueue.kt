@@ -69,6 +69,7 @@ private suspend fun LazyListState.follow(slot: Int) {
 @Composable
 internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
     val c = LocalContext.current
+    val directionality = androidx.compose.ui.platform.LocalLayoutDirection.current
     val order = remember(deck.ids, deck.shuffled) { deck.playbackIndices() }
     val position = remember(order, deck.index) { order.indexOf(deck.index).coerceAtLeast(0) }
     val state = rememberLazyListState((position - 1).coerceAtLeast(0))
@@ -149,10 +150,10 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
         }, if (warning.isNotEmpty()) Copper else Quiet, Modifier.padding(bottom = 6.dp), lines = 1)
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
             // Own the gesture on the viewport so scrolling the picked row off screen does not end the drag.
-            LazyColumn(Modifier.fillMaxSize().testTag("queue-list").pointerInput(deck.ids, deck.shuffled, browser) {
+            LazyColumn(Modifier.fillMaxSize().testTag("queue-list").pointerInput(deck.ids, deck.shuffled, browser, directionality) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val handle = if (layoutDirection == LayoutDirection.Ltr) down.position.x else size.width - down.position.x
+                    val handle = if (directionality == LayoutDirection.Ltr) down.position.x else size.width - down.position.x
                     if (handle > 48.dp.toPx()) return@awaitEachGesture
                     val pressed = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
                     val y = pressed.position.y
