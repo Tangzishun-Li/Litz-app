@@ -1,0 +1,56 @@
+package site.litzs.pulse.data
+
+import android.content.Context
+import org.json.JSONObject
+import site.litzs.pulse.reader.*
+
+/** Compare only position fields. Neither direction is a replacement of the rest of the archive. */
+internal data class ReadingLocation(
+    val page:Int,val section:String,val offset:Int,val cfi:String,val percent:Int,val finished:Boolean,val at:Long
+) {
+    fun caption()=buildString {
+        append("第 ").append(page+1).append(" 节")
+        if(finished)append("  ·  已读完") else if(percent>=0)append("  ·  ").append(percent).append("%")
+    }
+    fun write(row:JSONObject,time:Long) {
+        row.put("page",page).put("section",section).put("offset",offset).put("location",cfi)
+            .put("percent",percent).put("finished",finished).put("at",time)
+    }
+    fun restore(c:Context,id:String,time:Long) {
+        ReaderStore.prefs(c).edit().putInt(id+"page",page).putInt(id+"offset",offset)
+            .putString(id+"location",cfi).putInt(id+"percent",percent).putLong(id+"at",time)
+            .putBoolean(id+"finished",finished).remove(id+"tiny").apply()
+    }
+    companion object {
+        fun of(v:Volume)=ReadingLocation(v.page,v.pages[v.page].src,v.offset,v.location,v.percent,v.finished,v.at)
+        fun of(o:JSONObject)=ReadingLocation(o.optInt("page",-1),o.optString("section"),
+            o.optInt("offset").coerceIn(0,50000000),o.optString("location").take(8192),
+            o.optInt("percent",-1).coerceIn(-1,100),o.optBoolean("finished"),o.optLong("at").coerceIn(0,8_000_000_000))
+    }
+}
+
+internal data class ProgressReview(
+    val id:String,val head:String,val local:ReadingLocation,val remote:ReadingLocation?,val compatible:Boolean
+) {
+    val same get()=remote?.copy(at=local.at)==local
+    companion object {
+        fun enabled(v:Volume)=!v.secret && !v.archived && v.syncBook
+        fun inspect(c:Context,v:Volume,head:String,row:JSONObject?):ProgressReview {
+            if(!enabled(v))throw LibraryIssue("这本书已下架、设为私密或关闭同步")
+            val local=ReadingLocation.of(v)
+            if(row==null)return ProgressReview(v.id,head,local,null,true)
+            require(row.getString("id")==v.id)
+            val remote=ReadingLocation.of(row)
+            // Do not transfer an index from a different edition. URLs stay inside
+            // the decrypted index. A source switch or a TXT split can shift pages.
+            val aligned=row.optString("kind")==v.kind &&
+                v.pages.getOrNull(remote.page)?.src==remote.section &&
+                (v.kind!="TXT" || TextIndex.setting(c,v)==Division.parse(row.optJSONObject("division"))) &&
+                (!v.online || Serials.indexed(row.getJSONObject("serial"),v.comic).let { leaves->
+                    leaves.getOrNull(local.page)?.src==local.section &&
+                        leaves.getOrNull(remote.page)?.src==remote.section
+                })
+            return ProgressReview(v.id,head,local,remote,aligned)
+        }
+    }
+}

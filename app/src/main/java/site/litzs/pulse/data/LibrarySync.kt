@@ -117,6 +117,84 @@ internal class LibrarySync(
             }
         }
 
+
+    private suspend fun bookProgress(password:String,id:String,expected:String,
+        apply:suspend (LibraryState,CharArray,Volume,JSONObject,JSONObject?,ProgressReview)->LibraryReport):LibraryReport =
+        withContext(Dispatchers.IO) {
+            guard.withLock {
+                require(id.matches(Regex("[a-f0-9]{32}")) && password.length in 10..256)
+                checkReader()
+                if(!ProgressReview.enabled(ReaderStore.load(c,id)))throw LibraryIssue("这本书不参与同步")
+                val state=net.status()
+                if(state.head!=expected)throw LibraryHttp(409)
+                val pass=password.toCharArray()
+                try {
+                    val root=state.editions.firstOrNull()?.let { index(it,pass) }?:run {
+                        val key=ByteArray(32).also {SecureRandom().nextBytes(it)}
+                        try {
+                            JSONObject().put("version",1).put("books",JSONArray())
+                                .put("key",Base64.encodeToString(key,Base64.NO_WRAP))
+                        } finally {key.fill(0)}
+                    }
+                    val row=root.getJSONArray("books").objects().firstOrNull {it.getString("id")==id}
+                    val v=ReaderStore.load(c,id)
+                    val review=ProgressReview.inspect(c,v,state.head,row)
+                    checkReader()
+                    apply(state,pass,v,root,row,review)
+                } finally {pass.fill('\u0000')}
+            }
+        }
+
+    suspend fun compareBook(password:String,id:String,expected:String):ProgressReview {
+        var diff:ProgressReview?=null
+        bookProgress(password,id,expected) {state,_,_,_,_,review->
+            diff=review
+            LibraryReport(state,"")
+        }
+        return checkNotNull(diff)
+    }
+    suspend fun choosePosition(password:String,preview:ProgressReview,usePhone:Boolean):LibraryReport =
+        bookProgress(password,preview.id,preview.head) {state,pass,book,root,row,current->
+            if(preview!=current)throw LibraryIssue("阅读位置已变化，请重新比较")
+            if(!current.compatible)throw LibraryIssue("两端分章或版本不同，请核对书籍后重试")
+            val now=System.currentTimeMillis()/1000
+            if(!usePhone) {
+                val other=checkNotNull(current.remote)
+                // Reconfirm the server version and local snapshot just before changing the phone.
+                if(net.status().head!=state.head)throw LibraryHttp(409)
+                checkReader()
+                if(ProgressReview.inspect(c,ReaderStore.load(c,book.id),state.head,row)!=current)
+                    throw LibraryIssue("阅读位置已变化，请重新比较")
+                other.restore(c,book.id,now)
+                ReaderStore.updated(c)
+                return@bookProgress LibraryReport(state,"已使用服务器进度，其他资料未改动")
+            }
+            val added=row==null
+            if(added) {
+                val entry=LibraryBooks.record(c,book)
+                if(!book.online) {
+                    val key=master(root)
+                    try { entry.put("file",uploadFile(book,key,"上传本书原件").json()) }
+                    finally { key.fill(0) }
+                }
+                root.getJSONArray("books").put(entry)
+            } else current.local.write(checkNotNull(row),now)
+            val files=LibraryBooks.validate(root).mapNotNull {it.optJSONObject("file")?.let { f->BlobId.read(f) }}
+            val tmp=File.createTempFile("one-book-",".part",pending)
+            val ref=try {
+                LibraryBooks.saveIndex(tmp,root,pass)
+                net.upload(tmp,"上传加密目录")
+            } finally {tmp.delete()}
+            checkReader()
+            val latest=ReaderStore.load(c,book.id)
+            if(!ProgressReview.enabled(latest) || ReadingLocation.of(latest)!=current.local)
+                throw LibraryIssue("本机阅读资料已变化，请重新比较")
+            val next=net.publish(ref,state.head,files)
+            check(next.head==ref.id)
+            if(lastHead==state.head)prefs.edit().putString("head",next.head).apply()
+            LibraryReport(next,if(added)"已添加到云端书库" else "已用手机进度更新这本书，其他资料未改动",if(added)1 else 0)
+        }
+
     fun outcome(msg: String) {
         prefs.edit().putString("outcome",msg).apply()
     }
@@ -325,16 +403,8 @@ internal class LibrarySync(
             } finally {
                 key.fill(0)
                 pass.fill('\u0000')
-                val list = ReaderStore.books(c)
-                val last = list.firstOrNull { it.id == current } ?: list.firstOrNull()
-                val edit = ReaderStore.prefs(c).edit().putInt("count",list.size)
-                if (last != null) {
-                    edit.putString("current",last.id)
-                    Highlights.put(c,Part.READER,
-                        Glimpse(last.title,last.pages[last.page].title,last.at,last.progress,list.size))
-                }
-                edit.apply()
-                ReaderStore.rev.value++
+                ReaderStore.prefs(c).edit().putString("current",current).apply()
+                ReaderStore.updated(c)
             }
         }
     }

@@ -298,12 +298,20 @@ internal object ReaderStore {
 
     internal suspend fun updated(c: Context) {
         val list = books(c)
-        prefs(c).edit().putInt("count", list.size).apply()
+        // Refresh the shelf without fabricating a read. A cover change, restore or
+        // group edit must not win a progress conflict solely because it ran last.
         val first = list.find { it.id == last(c) } ?: list.firstOrNull()
-        if (first == null) {
-            Highlights.put(c, Part.READER, Glimpse())
-            rev.update { it + 1 }
-        } else remember(c, first)
+        val edit=prefs(c).edit().putInt("count",list.size)
+        if(first==null)edit.remove("current") else edit.putString("current",first.id)
+        val card=first?.takeUnless {it.quiet || ShelfFolders.hidden(c,it.id)}?.let {
+            Glimpse(it.title,it.pages[it.page].title,it.at,it.progress,list.size)
+        }
+        if(first!=null) {
+            if(card==null)edit.remove(first.id+"tiny") else edit.putString(first.id+"tiny",card.json())
+        }
+        edit.apply()
+        Highlights.put(c,Part.READER,card?:Glimpse())
+        rev.update { it+1 }
     }
 
     private fun InputStream.bounded(limit: Int): ByteArray {

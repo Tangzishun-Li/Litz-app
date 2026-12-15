@@ -136,6 +136,7 @@ internal fun ManageBook(
     var memo by remember(v.id) {mutableStateOf(v.memo)}
     var summary by remember(v.id) {mutableStateOf(v.summary)}
     var advanced by remember {mutableStateOf(false)}
+    var comparison by remember {mutableStateOf(false)}
     var division by remember { mutableStateOf(false) }
     var clean by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -234,6 +235,8 @@ internal fun ManageBook(
                 SerialActions(v)
                 BookSwitch("允许自动查更",v.watch,"仍遵守全局与分组开关"){ShelfFolders.flags(c,listOf(v),"noWatch",!it)}
             }
+            if(ProgressReview.enabled(v))
+                Shortcut(Mark.CLOUD,"本书进度","对照手机与服务器，选择保留的位置或上传本书",Tide,SoftSea){comparison=true}
             TextButton({advanced=!advanced}) {Text(if(advanced)"收起记录与同步设置" else "记录与同步设置")}
             if(advanced && !v.secret) {
                 BookSwitch("累计阅读时长",v.recordTime){ShelfFolders.flags(c,listOf(v),"noRecord",!it)}
@@ -267,6 +270,7 @@ internal fun ManageBook(
             }
         }
     }
+    if(comparison && ProgressReview.enabled(v))BookProgressDesk(v){comparison=false}
     if (division) TextOptions(v) { division = false }
     if (clean)
         AlertDialog(
