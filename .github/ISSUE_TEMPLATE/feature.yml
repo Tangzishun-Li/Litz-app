@@ -1,0 +1,51 @@
+name: 功能与体验建议
+description: 从实际使用场景出发，列出期望结果、限制和验收方式。
+title: "[建议] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容会公开。请用虚构资料举例，不要粘贴订阅链接、账号、密钥或私人收藏。
+        对已有方案的补充可以附上公开的 Issue、PR 或仓库内文档。
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及哪些模块
+      multiple: true
+      options:
+        - 音乐
+        - 阅读与书源
+        - 兴趣馆
+        - RSS 与视频订阅
+        - 工作台、导航与小组件
+        - 服务器、NAS 与同步
+        - 连接、设备与用量
+        - 安装、更新与存档
+        - 其他或暂不确定
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 你从哪里开始，想完成什么
+      placeholder: 例如在音乐库打开一张歌单，我想直接回到上次正在听的位置。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 怎样判断它已经好用
+      description: 给出一次可以重现的操作和结果，也可以补充离线、重启或停用时的期望。
+      placeholder: 同一首歌出现两次时，第二次暂停后重启，仍停在第二条且不会自动播放。
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: 要保留的行为和本次不做的部分
+      description: 可说明与其他模块的依赖、迁移限制或哪些数据只能留在本机。
+  - type: input
+    id: related
+    attributes:
+      label: 相关提案、Issue 或 PR
+      placeholder: 仓库内的文档路径或公开编号
