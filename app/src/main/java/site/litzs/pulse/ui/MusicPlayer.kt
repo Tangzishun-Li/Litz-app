@@ -250,7 +250,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
             @Composable fun Controls(modifier:Modifier) {
                 Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
-                        Text(t.name,Modifier.weight(1f,fill=false).clickable{details=true},fontSize=if(compact)18.sp else 23.sp,
+                        Text(t.name,Modifier.weight(1f,fill=false).testTag("player-song-details").clickable{details=true},fontSize=if(compact)18.sp else 23.sp,
                             fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,color=Print,maxLines=1,
                             overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         IconButton({
@@ -488,7 +488,7 @@ internal fun MusicPreferences(close:()->Unit) {
             BookSwitch("记录听歌",record,"关闭后暂停新增听歌时长与最近听过，仍保留继续播放所需的队列。"){
                 record=it;prefs.edit().putBoolean("record",it).apply()
             }
-            BookSwitch("隐藏桌面曲名",privacy,"桌面播放组件仅显示播放状态。"){
+            BookSwitch("隐藏桌面曲名",privacy,"所有播放卡隐藏曲名、歌手、封面与歌词。"){
                 privacy=it;prefs.edit().putBoolean("hide-song",it).apply();site.litzs.pulse.widget.PlaybackCard.redraw(c)
             }
             Small("手机队列最多 20,000 项，允许重复。服务器歌单按曲目去重，单张上限 1,000 首。",lines=3)

@@ -170,6 +170,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
             } else {
                 Button({play(deck.songs,null)},enabled=deck.track!=null){Text("播放全部")}
                 TextButton({issue=LitzPlayer.append(c,deck.songs).hint},enabled=deck.track!=null){Text("加到队尾")}
+                OfflineButton(deck.songs)
                 TextButton({editing=true;term=""},enabled=!busy){Text("编辑")}
                 TextButton({picking=true},enabled=!busy && deck.songs.size<QueueIds.LIMIT){Text("添加歌曲")}
                 if(!attached && AudioBooks.enabled(c))TextButton({AudioBooks.mark(c,mix.id,true)},
@@ -480,13 +481,15 @@ internal fun MusicFolders(close:()->Unit) {
     val files=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){values->
         if(values.isNotEmpty())run {"已添加 "+PhoneAudio.readDocuments(c,values).size+" 首"}
     }
-    LibrarySheet("文件夹与空间",close,"只读取你授权的媒体和同名 LRC 歌词") {
+    var manage by remember { mutableStateOf(false) }
+    LibrarySheet("文件夹与空间",close,"读取已授权的音频和同名 LRC、YRC、TTML") {
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             item {
                 PanelBox(color=SoftSea,pad=16) {
                     Small("离线副本",Tide)
                     Strong(space?.let {audioBytes(it.copies)}?:"…",26,Tide)
                     Small("封面缓存 "+audioBytes(space?.covers?:0)+"  ·  可用 "+audioBytes(space?.free?:0))
+                    TextButton({manage=true}){Text("管理离线歌曲")}
                     TextButton({run {PhoneAudio.clearCovers(c);"已清理封面，原音频保持不变"}},enabled=!busy){Text("清理封面")}
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -509,6 +512,7 @@ internal fun MusicFolders(close:()->Unit) {
             }
         }
     }
+    if(manage) OfflinePanel(null) {manage=false;run {"已刷新离线用量"}}
     target?.let {row->AlertDialog(onDismissRequest={target=null},title={Text("停止访问「"+row.second+"」？")},
         text={Text("仅移除本应用的目录访问权限，不删除原文件。其他使用同一授权的功能也可能需要重新选择目录。")},
         confirmButton={TextButton({

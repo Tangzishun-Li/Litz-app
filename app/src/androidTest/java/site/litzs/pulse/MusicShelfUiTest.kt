@@ -207,6 +207,7 @@ class MusicShelfUiTest {
             assertNull(PhoneAudio.artwork(c,album))
             assertEquals(1,fetched.get())
         } finally {
+            PlaybackTransport.radio=null
             PlaybackTransport.fixture=null
             NasAccess.forget(c,NasRoute.HOME)
             PhoneAudio.cover(c,album).delete()
@@ -283,6 +284,7 @@ class MusicShelfUiTest {
             assertEquals(0 to 0,cursor.place(NasRoutePage(),albums))
         } finally {
             NasAccess.forget(c,NasRoute.HOME)
+            PlaybackTransport.radio=null
             PlaybackTransport.fixture=null
         }
     }
@@ -342,8 +344,24 @@ class MusicShelfUiTest {
                 }
                 prefs.edit().putBoolean("hide-song",false).apply()
                 assertEquals(track.name,title(355))
+                val style=site.litzs.pulse.widget.RecordStyle.LYRICS
+                val words=LyricTimeline.parse("[00:01]第一行\n[00:02]第二行")
+                fun lyrics(id:Int):String {
+                    val view=site.litzs.pulse.widget.RecordCards.content(c,style,id,300,Deck(listOf(track)),words,1,null).apply(c,container)
+                    return view.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title).text.toString()
+                }
+                assertEquals("第二行",lyrics(82187))
+                prefs.edit().putBoolean("hide-record-82187",true).apply()
+                assertEquals(style.label,lyrics(82187))
+                assertEquals("第二行",lyrics(82188))
+                prefs.edit().remove("hide-record-82187").apply()
+                val album=site.litzs.pulse.widget.RecordCards.content(c,site.litzs.pulse.widget.RecordStyle.ALBUM,82188,221,
+                    Deck(listOf(track)),emptyList(),-1,null).apply(c,container)
+                assertEquals(track.name,album.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title).text.toString())
+
                 prefs.edit().putBoolean("hide-song",true).apply()
                 assertEquals("随身听",title(202))
+                assertEquals(style.label,lyrics(82188))
                 on.edit().putBoolean(Part.MUSIC.name,false).apply()
                 assertEquals("音乐已关闭",title(290))
             }
@@ -726,6 +744,22 @@ class MusicShelfUiTest {
             ui.runOnIdle { LitzPlayer.play(c,listOf(track)) }
             ui.waitUntil(15000){ LitzPlayer.state.value.playing && LitzPlayer.route.value==NasRoute.HOME }
             val current=LitzPlayer.state.value.currentId
+            ui.waitUntil(9000){LitzPlayer.format.value?.sampleRate==8000}
+            assertEquals("PCM",LitzPlayer.format.value?.codec)
+            assertEquals(1,LitzPlayer.format.value?.channels)
+            assertTrue(LitzPlayer.format.value?.seekable==true)
+            ui.runOnIdle {LitzPlayer.seek(c,12500)}
+            ui.waitUntil(9000){LitzPlayer.state.value.position>=12500 && LitzPlayer.state.value.playing}
+            PlaybackTransport.radio=false
+            ui.runOnIdle {LitzPlayer.service!!.transportChanged(false)}
+            ui.waitUntil(13000){LitzPlayer.route.value==NasRoute.RELAY && LitzPlayer.state.value.playing}
+            assertEquals(current,LitzPlayer.state.value.currentId)
+            assertTrue(LitzPlayer.state.value.position>=12500)
+            PlaybackTransport.radio=true
+            ui.runOnIdle {LitzPlayer.service!!.transportChanged(true)}
+            ui.waitUntil(13000){LitzPlayer.route.value==NasRoute.HOME && LitzPlayer.state.value.playing}
+            assertEquals(current,LitzPlayer.state.value.currentId)
+            PlaybackTransport.radio=null
             ui.runOnIdle {
                 LitzPlayer.seek(c,21000)
                 LitzPlayer.seek(c,17200)
@@ -766,6 +800,7 @@ class MusicShelfUiTest {
             assertFalse(bad.get())
         } finally {
             ui.runOnIdle { LitzPlayer.stop(c,true) }
+            PlaybackTransport.radio=null
             PlaybackTransport.fixture=null
             NasAccess.forget(c,NasRoute.HOME)
             NasAccess.forget(c,NasRoute.RELAY)

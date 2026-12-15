@@ -37,7 +37,7 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
     val inside by SongLyrics.embedded.collectAsStateWithLifecycle()
     val nas by NasAccess.changes.collectAsStateWithLifecycle()
     var page by remember { mutableStateOf<WordsPage?>(null) }
-    var choice by rememberSaveable(t.key) { mutableIntStateOf(0) }
+    var choice by rememberSaveable(t.key) { mutableIntStateOf(prefs.getInt("version:"+t.key,0)) }
     var sub by rememberSaveable(t.key) { mutableIntStateOf(-1) }
     var offset by remember(t.key) { mutableIntStateOf(prefs.getInt(t.key,0)) }
     var sing by rememberSaveable { mutableStateOf(prefs.getBoolean("sing-view",false)) }
@@ -50,6 +50,7 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
     fun change(n:Int) {
         offset=n.coerceIn(-30000,30000)
         prefs.edit().putInt(t.key,offset).apply()
+        site.litzs.pulse.widget.RecordCards.refresh(c)
     }
     fun install(uri:android.net.Uri?) {
         problem=""
@@ -88,19 +89,23 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
         confirmButton={TextButton({removing=false;install(null)}){ Text("移除副本") }},
         dismissButton={TextButton({removing=false}){Text("取消")}})
     Column(Modifier.fillMaxSize().testTag("player-lyrics")) {
+        val accent=ButtonDefaults.textButtonColors(contentColor=Tide)
+        val neutral=ButtonDefaults.textButtonColors(contentColor=Navy)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment=Alignment.CenterVertically) {
-            TextButton(expand) { Text(if(focus)"退出全屏" else "全屏") }
+            FilledTonalButton(expand,Modifier.heightIn(min=36.dp),
+                colors=ButtonDefaults.filledTonalButtonColors(containerColor=Navy,contentColor=Color.White),
+                contentPadding=PaddingValues(horizontal=15.dp,vertical=7.dp)) { Text(if(focus)"退出全屏" else "全屏") }
             if(lines.isNotEmpty()) {
-                TextButton({adjust=!adjust}) {
+                TextButton({adjust=!adjust},colors=if(adjust)accent else neutral) {
                     Text(if(offset==0)"校准歌词" else (if(offset>0)"提前 " else "延后 ")+kotlin.math.abs(offset)+" ms")
                 }
-                TextButton({sing=!sing;prefs.edit().putBoolean("sing-view",sing).apply()}) {
+                TextButton({sing=!sing;prefs.edit().putBoolean("sing-view",sing).apply()},colors=if(sing)accent else neutral) {
                     Text(if(sing)"标准模式" else "跟唱")
                 }
             }
             Box {
-                TextButton({menu=true}) { Text("歌词选项") }
+                IconButton({menu=true}) { Glyph(Mark.MORE,Navy,20.dp,"歌词选项") }
                 DropdownMenu(menu,{menu=false}) {
                     if (primary!=null) DropdownMenuItem(text={Text("当前 · "+primary.label)}, onClick={menu=false})
                     if (all.size>1) DropdownMenuItem(text={Text("选择主歌词")},onClick={menu=false;source=true})
@@ -124,7 +129,7 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
                 }
                 DropdownMenu(source,{source=false}) {
                     all.forEachIndexed { i,item ->
-                        DropdownMenuItem(text={Text(item.label)},onClick={choice=i;sub=-1;source=false})
+                        DropdownMenuItem(text={Text(item.label)},onClick={choice=i;sub=-1;source=false;prefs.edit().putInt("version:"+t.key,i).apply();site.litzs.pulse.widget.RecordCards.refresh(c)})
                     }
                 }
             }

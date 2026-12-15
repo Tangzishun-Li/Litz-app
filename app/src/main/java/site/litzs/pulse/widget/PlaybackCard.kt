@@ -79,14 +79,19 @@ class PlaybackCard:AppWidgetProvider() {
                 setViewVisibility(R.id.playback_prev,if(width>=218)View.VISIBLE else View.GONE)
                 setImageViewResource(R.id.playback_toggle,if(playing)R.drawable.transport_pause else R.drawable.transport_play)
                 setContentDescription(R.id.playback_toggle,if(playing)"暂停" else if(t==null)"打开音乐库" else "继续播放")
-                buttons.forEachIndexed {i,button->
-                    val command=PendingIntent.getBroadcast(c,306+i,
-                        Intent(c,PlaybackCard::class.java).setAction(commands[i]),flags)
-                    setOnClickPendingIntent(button,if(t==null)open else command)
-                }
+                bind(c,this,t==null,open)
             }
         }
-        fun redraw(c:Context) {
+        internal fun bind(c:Context,view:RemoteViews,empty:Boolean,open:PendingIntent) {
+            val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            buttons.forEachIndexed {i,button->
+                val command=PendingIntent.getBroadcast(c,306+i,
+                    Intent(c,PlaybackCard::class.java).setAction(commands[i]),flags)
+                view.setOnClickPendingIntent(button,if(empty)open else command)
+            }
+        }
+        fun redraw(c:Context,includeRecordCards:Boolean=true) {
+            if(includeRecordCards)RecordCards.refresh(c)
             runCatching {
                 val manager=AppWidgetManager.getInstance(c)
                 for(id in manager.getAppWidgetIds(name(c))) {

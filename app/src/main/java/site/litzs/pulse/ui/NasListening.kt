@@ -261,6 +261,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Strong(if(rows.total>rows.tracks.size) "共 "+rows.total+" 首" else rows.tracks.size.toString()+" 首",16,
                         modifier=Modifier.weight(1f))
+                    OfflineButton(rows.tracks,compact=true)
                     IconButton({savingList=rows.tracks}){Glyph(Mark.BOOKMARK,Tide,19.dp,"复制到手机歌单")}
                     TextButton({message=LitzPlayer.append(c,rows.tracks).hint}){Text("加到队尾")}
                     Button({if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,null)}) {

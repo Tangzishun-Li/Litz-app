@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.activity.ComponentActivity
@@ -98,10 +99,30 @@ class GalleryTest {
         var target by mutableStateOf(Destination.HOME)
         var start by mutableStateOf(false)
         var player by mutableStateOf(false)
+        var extra by mutableStateOf(0)
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0,0)) }
         ui.setContent {
             ChajianTheme {
-                if (start) StartingPanel()
+                if(extra==1) LabelStudio {}
+                else if(extra==2) {
+                    val deck=LitzPlayer.state.value
+                    val parts=LyricTimeline.parse("[00:01]有一只小小的白船\n[00:02]绕过长满青草的岛屿")
+                    Column(Modifier.fillMaxSize().background(Paper).systemBarsPadding().padding(22.dp),
+                        verticalArrangement=Arrangement.spacedBy(21.dp)) {
+                        Strong("桌面音乐",26)
+                        for(style in RecordStyle.entries) {
+                            Small(style.label+"  ·  4 × 2",Tide)
+                            androidx.compose.ui.viewinterop.AndroidView(
+                                factory={ app ->RecordCards.content(app,style,0,340,deck,parts,0,null).apply(app,android.widget.FrameLayout(app)) },
+                                modifier=Modifier.fillMaxWidth().height(151.dp))
+                        }
+                        Small("随身听  ·  4 × 1",Tide)
+                        androidx.compose.ui.viewinterop.AndroidView(
+                            factory={ app->PlaybackCard.view(app,deck,340).apply(app,android.widget.FrameLayout(app)) },
+                            modifier=Modifier.fillMaxWidth().height(76.dp))
+                    }
+                }
+                else if (start) StartingPanel()
                 else if (player) PlayerRoom(null) { player=false }
                 else key(target) {
                     Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars)) {
@@ -186,7 +207,18 @@ class GalleryTest {
             parentFile!!.mkdirs()
             writeText(listOf("潮水写下一行字","搁浅在灯塔的影子里","我沿着弯曲的堤岸","听昨夜的风慢慢停","有一只小小的白船",
                 "绕过长满青草的岛屿","你说海的那一边","也是这样明亮的清晨","信纸折成一只飞鸟","越过一片蓝色的屋顶","落在你的窗前")
-                .mapIndexed {i,line->"[01:"+((i+3)*4).toString()+".00]"+line}.joinToString("\n"))
+                .mapIndexed { i,line->
+                    val sec=(i+3)*4
+                    val stamp="[01:$sec.00]"
+                    val main=line.mapIndexed { k,letter->
+                        val ms=k*450
+                        "<01:"+ (sec+ms/1000) + "."+(ms%1000).toString().padStart(3,'0')+">"+letter
+                    }.joinToString("")
+                    val sub=listOf("The tide writes a line","Stranded in the light","Along the winding shore",
+                        "Yesterday's wind falls silent","A little white boat","Around a grassy island",
+                        "Across the water","The same bright morning","Folded paper wings","Over blue roofs","Outside your window")[i]
+                    stamp+main+"\n"+stamp+sub
+                }.joinToString("\n"))
         }
         val path=androidx.core.content.FileProvider.getUriForFile(c,c.packageName+".install",lyrics).toString()
         val track = Track("123456789012345678901234", "潮汐信笺", "十二月的回声", "海边三重奏", "本机", 245, "song", "", "", 0, "", path)
@@ -235,10 +267,22 @@ class GalleryTest {
         ui.onNodeWithText("歌词").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty()}
         capture("lyrics")
+        ui.onNodeWithText("全屏").performClick()
+        ui.onNodeWithText("跟唱").performClick()
+        ui.waitUntil(8000) {ui.onAllNodesWithText("标准模式").fetchSemanticsNodes().isNotEmpty()}
+        capture("karaoke")
+        ui.onNodeWithText("标准模式").performClick()
+        ui.onNodeWithText("退出全屏").performClick()
         ui.onNodeWithText("队列 6").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithText("小城夜航").fetchSemanticsNodes().isNotEmpty()}
         capture("queue")
-        ui.runOnIdle { player=false; LitzPlayer.publish(c,Deck()) }
+        ui.runOnIdle {player=false;extra=2}
+        ui.waitUntil(8000){ui.onAllNodesWithText("桌面音乐").fetchSemanticsNodes().isNotEmpty()}
+        capture("record-cards")
+        ui.runOnIdle {extra=1}
+        ui.waitUntil(8000){ui.onAllNodesWithText("雨前慢车").fetchSemanticsNodes().isNotEmpty()}
+        capture("labels")
+        ui.runOnIdle { extra=0; player=false; LitzPlayer.publish(c,Deck()) }
         ui.runOnIdle { target = Destination.HOME }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("时光统计").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("时光统计").performScrollTo().performClick()

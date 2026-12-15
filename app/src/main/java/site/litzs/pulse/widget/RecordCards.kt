@@ -1,0 +1,177 @@
+package site.litzs.pulse.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Bundle
+import android.view.View
+import android.widget.RemoteViews
+import java.io.File
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import site.litzs.pulse.MainActivity
+import site.litzs.pulse.R
+import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.Destination
+
+class AlbumCard: RecordCard()
+class LyricCard: RecordCard()
+
+open class RecordCard: AppWidgetProvider() {
+    override fun onUpdate(context:Context,manager:AppWidgetManager,ids:IntArray) {
+        val pending=goAsync()
+        val app=context.applicationContext
+        CoroutineScope(Dispatchers.Main.immediate).launch {
+            try {
+                if(Part.MUSIC.enabled(app)) LitzPlayer.restore(app)
+                RecordCards.refresh(app)
+                WidgetListChanges.invalidate()
+            } finally {pending?.finish()}
+        }
+    }
+    override fun onAppWidgetOptionsChanged(c:Context,m:AppWidgetManager,id:Int,b:Bundle) = RecordCards.refresh(c)
+    override fun onDeleted(c:Context,ids:IntArray) {
+        ids.forEach {MusicRoutes.prefs(c).edit().remove("hide-record-$it").apply()}
+        RecordCards.refresh(c)
+        WidgetListChanges.invalidate()
+    }
+    override fun onDisabled(context:Context)=RecordCards.refresh(context)
+}
+
+internal enum class RecordStyle(val label:String,val component:Class<out RecordCard>,val layout:Int) {
+    ALBUM("唱片封面", AlbumCard::class.java,R.layout.card_sleeve),
+    LYRICS("同步歌词",LyricCard::class.java,R.layout.card_words);
+    fun ids(c:Context)=AppWidgetManager.getInstance(c).getAppWidgetIds(ComponentName(c,component))
+    fun pin(c:Context):Boolean {
+        val manager=AppWidgetManager.getInstance(c)
+        return manager.isRequestPinAppWidgetSupported && manager.requestPinAppWidget(ComponentName(c,component),null,null)
+    }
+}
+
+internal object RecordCards {
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private var watcher:Job?=null
+    private val generation=java.util.concurrent.atomic.AtomicLong()
+    private data class Source(val t:Track?,val embedded:String?,val revision:Long,val profile:Long)
+    private data class Line(val id:Long?,val action:Boolean,val index:Int,val status:String)
+    fun hidden(c:Context,id:Int)=MusicRoutes.prefs(c).getBoolean("hide-song",false) ||
+        MusicRoutes.prefs(c).getBoolean("hide-record-$id",false)
+
+    @Synchronized fun ensure(c:Context) {
+        if(watcher==null)refresh(c)
+    }
+    /** Widget-triggered changes include binding, resize and privacy. Position updates
+     * arrive only through the existing session. No alarm, timer or polling job. */
+    @Synchronized fun refresh(c:Context) {
+        val app=c.applicationContext
+        val token=generation.incrementAndGet()
+        watcher?.cancel()
+        watcher=scope.launch {
+            val manager=AppWidgetManager.getInstance(app)
+            val widgets=runCatching {RecordStyle.entries.flatMap {style->style.ids(app).map {it to style} }}.getOrNull().orEmpty()
+            if(widgets.isEmpty())return@launch
+            fun render(d:Deck,lines:List<LyricLine>,i:Int,art:Bitmap?,lyricsOnly:Boolean=false) {
+                for ((id,style) in widgets) {
+                    if(token!=generation.get())return
+                    if(lyricsOnly && style!=RecordStyle.LYRICS)continue
+                    runCatching {
+                        val w=manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,280)
+                        val view=content(app,style,id,w,d,lines,i,art)
+                        if(token==generation.get())manager.updateAppWidget(id,view)
+                    }
+                }
+            }
+            if(!Part.MUSIC.enabled(app)) {
+                render(Deck(),emptyList(),-1,null)
+                return@launch
+            }
+            val needsWords=widgets.any {it.second==RecordStyle.LYRICS && !hidden(app,it.first)}
+            val needsAlbum=widgets.any {it.second==RecordStyle.ALBUM && !hidden(app,it.first)}
+            combine(LitzPlayer.state.map { it.track }.distinctUntilChanged(),SongLyrics.embedded,SongLyrics.revision,NasAccess.changes) {
+                t,inside,rev,profile -> Source(t,inside?.takeIf { it.first==t?.key }?.second,rev,profile)
+            }.distinctUntilChanged().collectLatest { source ->
+                val track=source.t
+                render(LitzPlayer.state.value,emptyList(),-1,null)
+                if(track==null)return@collectLatest
+                val art=if(needsAlbum)runCatching {PhoneAudio.artwork(app,track)?.let(::thumbnail)}.getOrNull() else null
+                ensureActive()
+                val page=if(needsWords)try {SongLyrics.page(app,track)}catch(e:CancellationException){throw e}
+                    catch(_:Exception){null} else null
+                val preferred=SongLyrics.prefs(app).getInt("version:"+track.key,0)
+                val lines=(page?.versions?.getOrNull(preferred) ?: page?.versions?.firstOrNull())?.lines.orEmpty()
+                var last:Line?=null
+                LitzPlayer.state.collect { deck ->
+                    if(deck.track!=track)return@collect
+                    val offset=SongLyrics.prefs(app).getInt(track.key,0)
+                    val current=LyricTimeline.index(lines,(deck.position+offset).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt())
+                    val updated=Line(deck.currentId,deck.playing || deck.loading,current,deck.error)
+                    val old=last
+                    if(old!=updated) {
+                        render(deck,lines,current,art,old!=null && old.copy(index=current)==updated)
+                        last=updated
+                    }
+                }
+            }
+        }
+    }
+
+    private fun thumbnail(f:File):Bitmap? {
+        val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+        BitmapFactory.decodeFile(f.path,opts)
+        val edge=maxOf(opts.outWidth,opts.outHeight)
+        if(edge !in 1..8000)return null
+        opts.inJustDecodeBounds=false
+        while(edge/opts.inSampleSize.coerceAtLeast(1)>320)opts.inSampleSize=opts.inSampleSize.coerceAtLeast(1)*2
+        return BitmapFactory.decodeFile(f.path,opts)
+    }
+
+    internal fun content(c:Context,style:RecordStyle,id:Int,width:Int,deck:Deck,lines:List<LyricLine>,
+                         index:Int,art:Bitmap?):RemoteViews {
+        val enabled=Part.MUSIC.enabled(c)
+        val song=deck.track.takeIf { enabled }
+        val masked=hidden(c,id)
+        val active=enabled && (deck.playing || deck.loading)
+        val lyrics=style==RecordStyle.LYRICS
+        val command=if(enabled)Destination.MUSIC else Destination.SETTINGS
+        val open=PendingIntent.getActivity(c,if(enabled)317 else 318,
+            Intent(c,MainActivity::class.java).setAction(command.action),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val title=when {
+            !enabled -> "音乐已关闭"
+            song==null || masked -> style.label
+            lyrics -> lines.getOrNull(index)?.text?.substringBefore('\n') ?: song.name
+            else -> song.name
+        }
+        val sub=when {
+            !enabled -> "前往设置"
+            song==null -> "从音乐库选一首歌"
+            masked -> if(active)"正在播放" else "已暂停"
+            deck.error.isNotBlank() -> "播放中断，点按重试"
+            lyrics -> lines.getOrNull(index+1)?.text?.substringBefore('\n') ?: song.artist.ifBlank {song.provider}
+            else -> listOf(song.artist,song.album).filter(String::isNotBlank).joinToString(" · ").ifEmpty {song.provider}
+        }
+        return RemoteViews(c.packageName,style.layout).apply {
+            setOnClickPendingIntent(R.id.playback_panel,open)
+            setTextViewText(R.id.playback_title,title.take(180))
+            setTextViewText(R.id.playback_sub,sub.take(180))
+            setTextViewText(R.id.music_badge,when {
+                masked || song==null -> "LITZ"
+                lyrics -> if(index>=0) song.name else "LITZ  /  随身听"
+                else -> "LP    "+(deck.index+1).toString().padStart(2,'0')+"    /    "+deck.songs.size
+            })
+            if(!lyrics) {
+                if(!masked && song!=null && art!=null)setImageViewBitmap(R.id.album_window,art)
+                else setImageViewResource(R.id.album_window,R.drawable.player_disk)
+                setViewVisibility(R.id.playback_prev,if(width<265) View.GONE else View.VISIBLE)
+            }
+            setImageViewResource(R.id.playback_toggle,if(active)R.drawable.transport_pause else R.drawable.transport_play)
+            setContentDescription(R.id.playback_toggle,if(active)"暂停" else if(song==null)"打开音乐库" else "继续播放")
+            PlaybackCard.bind(c,this,song==null,open)
+        }
+    }
+}

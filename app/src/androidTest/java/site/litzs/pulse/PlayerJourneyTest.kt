@@ -182,7 +182,7 @@ class PlayerJourneyTest {
         val current=songs[1]
         ui.onNodeWithTag("open-player").performClick()
         waitTag("player-cover")
-        ui.onNodeWithText(current.name).performClick()
+        ui.onNodeWithTag("player-song-details").assertTextContains(current.name).performClick()
         ui.waitUntil(10000) {ui.onAllNodesWithText("整理歌曲资料").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("整理歌曲资料").performScrollTo().performClick()
         waitTag("label-editor")

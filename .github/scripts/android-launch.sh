@@ -218,7 +218,7 @@ case "$SUITE" in
         run_tests screenFixtures
         run_tests screens -e gallery 1
         adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/gallery"
-        for name in home devices library widgets settings feeds books traffic book-sources book-subscriptions time schedule dial sunrise player music catalog albums music-search lyrics queue; do
+        for name in home devices library widgets settings feeds books traffic book-sources book-subscriptions time schedule dial sunrise player music catalog albums music-search lyrics karaoke labels record-cards queue; do
             test -s "$report/gallery/$name.png"
         done
         ;;

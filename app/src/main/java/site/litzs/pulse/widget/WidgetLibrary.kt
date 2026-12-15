@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -85,6 +86,11 @@ internal fun WidgetLibrary(
     val traffic = rememberHighlight(Part.TRAFFIC)
     var adding by rememberSaveable { mutableStateOf("") }
     var playbackCount by remember {mutableIntStateOf(0)}
+    var recordIds by remember {mutableStateOf<Map<RecordStyle,List<Int>>>(emptyMap())}
+    fun addRecord(style:RecordStyle) {
+        help=if(runCatching {style.pin(context)}.getOrDefault(false))"请在桌面确认添加"+style.label
+            else "长按桌面空白处，在「小组件 → Litz」中选择"+style.label+"。"
+    }
     fun addPlayer() {
         help=if(runCatching {PlaybackCard.pin(context)}.getOrDefault(false))"请在桌面确认添加随身听"
             else "长按桌面空白处，在「小组件 → Litz」中选择随身听。"
@@ -117,6 +123,7 @@ internal fun WidgetLibrary(
                     trafficIds =
                         ShelfCards.ids(context, Part.TRAFFIC).sorted()
                     playbackCount=system.getAppWidgetIds(ComponentName(context,PlaybackCard::class.java)).size
+                    recordIds=RecordStyle.entries.associateWith { it.ids(context).sorted() }
                     counts =
                         parts.associateWith {
                             if (it == Part.AI)
@@ -199,6 +206,9 @@ internal fun WidgetLibrary(
                     if(p==Part.MUSIC){
                         Spacer(Modifier.height(12.dp))
                         PlaybackSample(playbackCount,::addPlayer)
+                        RecordStyle.entries.forEach { style ->
+                            RecordSample(style,recordIds[style].orEmpty(),false){addRecord(style)}
+                        }
                     }
                     if(p==Part.TRAFFIC){
                         Spacer(Modifier.height(12.dp))
@@ -261,7 +271,11 @@ internal fun WidgetLibrary(
         } else if (choice == 1) {
             item { Section("管理桌面卡片", "刷新列表") { WidgetListChanges.invalidate() } }
             if(Part.MUSIC in active && playbackCount>0) item {PlaybackSample(playbackCount,::addPlayer)}
-            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0)
+            if(Part.MUSIC in active)RecordStyle.entries.forEach { style->
+                val existing=recordIds[style].orEmpty()
+                if(existing.isNotEmpty()) item { RecordSample(style,existing,true){addRecord(style)} }
+            }
+            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0 && recordIds.values.all { it.isEmpty() })
                 item { Shortcut(Mark.ADD, "还没有卡片", "浏览样式库，添加第一张") { choice = 0 } }
             if (Part.DEVICES in active)
                 items(cards.orEmpty(), key = { it.id }) { card ->
@@ -682,6 +696,54 @@ private fun PlaybackSample(count:Int,add:()->Unit) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Small("播放控制 · "+if(count>0)"桌面已有 "+count+" 张" else "4 × 1",Tide,Modifier.weight(1f))
             TextButton(add){Text(if(count==0)"添加到桌面" else "再加一张")}
+        }
+    }
+}
+
+@Composable
+private fun RecordSample(style:RecordStyle,ids:List<Int>,manage:Boolean,add:()->Unit) {
+    val c=LocalContext.current
+    val album=style==RecordStyle.ALBUM
+    PanelBox(color=Panel,pad=14) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(23.dp))
+            .background(androidx.compose.ui.graphics.Brush.linearGradient(if(album)
+                listOf(Color(0xff392f44),Color(0xff95543c)) else listOf(Color(0xff142f39),Color(0xff1a504a))))
+            .padding(16.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                if(album) {
+                    androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(site.litzs.pulse.R.drawable.player_disk),
+                        null,Modifier.size(94.dp))
+                    Spacer(Modifier.width(16.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    if(album)Small("LP    01   /   06",Apricot)
+                    Strong(if(album)"潮汐信笺" else "有一只小小的白船",19,Color.White,lines=2)
+                    Small(if(album)"十二月的回声" else "绕过长满青草的岛屿",if(album)Apricot else Foam)
+                    Row(Modifier.fillMaxWidth().padding(top=11.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(17.dp)) {
+                        if(!album)Small("潮汐信笺",Apricot,Modifier.weight(1f),lines=1)
+                        Box(Modifier.graphicsLayer {scaleX=-1f}) {Glyph(Mark.NEXT,Color.White,17.dp)}
+                        Glyph(Mark.PLAY,Foam,22.dp)
+                        Glyph(Mark.NEXT,Color.White,17.dp)
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Small(style.label+"  ·  4 × 2",Tide,Modifier.weight(1f))
+            TextButton(add){Text(if(ids.isEmpty())"添加到桌面" else "再加一张")}
+        }
+        if(manage) {
+            val prefs=MusicRoutes.prefs(c)
+            if(prefs.getBoolean("hide-song",false))Small("音乐设置已统一隐藏播放资料。",Copper)
+            ids.forEachIndexed { i,id ->
+                var on by remember(id) { mutableStateOf(prefs.getBoolean("hide-record-$id",false)) }
+                BookSwitch("第 ${i+1} 张 · 隐私模式",on,"隐藏歌曲、歌词与专辑图片") {
+                    on=it
+                    prefs.edit().putBoolean("hide-record-$id",it).apply()
+                    RecordCards.refresh(c)
+                }
+            }
         }
     }
 }

@@ -317,14 +317,16 @@ internal fun GroupDetails(g: LibraryGroup, close: () -> Unit, play: PlaySelectio
     val canSave = g.id.facet in listOf(LibraryFacet.ARTIST, LibraryFacet.ALBUM) && g.id.name.isNotEmpty()
     LibrarySheet(g.title, close, listOf(g.subtitle, g.id.facet.title, g.songs.size.toString() + " 首")
         .filter(String::isNotBlank).joinToString("  ·  ")) {
-        if (canSave && g.songs.isNotEmpty()) CollectionButtons(g.songs.first(), listOf(g.id.facet))
+        if (canSave && g.songs.isNotEmpty()) CollectionButtons(g.songs.first(), listOf(g.id.facet),g.songs)
+        else OfflineButton(g.songs)
         if (g.songs.isEmpty()) Notice("这些歌曲尚未收录到手机曲库。")
         else SongIndex(g.songs, rememberLazyListState(), play)
     }
 }
 
 @Composable
-internal fun CollectionButtons(t: Track, facets: List<LibraryFacet> = listOf(LibraryFacet.ALBUM, LibraryFacet.ARTIST)) {
+internal fun CollectionButtons(t: Track, facets: List<LibraryFacet> = listOf(LibraryFacet.ALBUM, LibraryFacet.ARTIST),
+    offline:List<Track> = emptyList()) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val revision by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
@@ -336,6 +338,7 @@ internal fun CollectionButtons(t: Track, facets: List<LibraryFacet> = listOf(Lib
     var issue by remember(t.key) { mutableStateOf(false) }
     var busy by remember(t.key) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OfflineButton(offline)
         facets.forEach { facet ->
             val key = t.collectionKey(facet) ?: return@forEach
             val checked = saved?.contains(key) == true

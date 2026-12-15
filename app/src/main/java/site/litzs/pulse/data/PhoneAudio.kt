@@ -228,6 +228,8 @@ internal object PhoneAudio {
             var count=0L
             while(true){
                 currentCoroutineContext().ensureActive()
+                check(Part.MUSIC.enabled(c)) { "音乐模块已关闭" }
+                if(t.onNas)MusicRoutes.ensureNetwork(c)
                 val n=input.read(buf)
                 if(n<0)break
                 count+=n
@@ -236,6 +238,7 @@ internal object PhoneAudio {
                 if(count%(512*1024)<n)withContext(Dispatchers.Main){onBytes(count)}
             }
             require(count>0 && (total<=0 || total==count)){"音频不完整，请重试"}
+            currentCoroutineContext().ensureActive()
             file.finishWrite(out)
         }catch(e:Throwable){file.failWrite(out);throw e}
         ListeningLibrary.local(c,t,true)
@@ -252,11 +255,13 @@ internal object PhoneAudio {
                     MusicRoutes.ensureNetwork(c)
                     val api=NasAccess.resolve(c,t)
                     api.verifyRecording(t)
-                    client.newCall(api.stream(t)).execute().use {res->
+                    PlaybackTransport.use(client).newCall(api.stream(t)).execute().use {res->
                         val body=requireNotNull(res.body)
                         require(res.isSuccessful && body.contentType()?.let {it.type=="audio" || it.toString()=="application/octet-stream"}==true) {
                             "未收到可离线保存的音频"
                         }
+                        val head=res.peekBody(128).bytes()
+                        require(head.size>=16 && head.decodeToString().trimStart().firstOrNull() !in listOf('<','{','[')){"音频内容无效"}
                         body.byteStream().use {copyFile(c,t,it,body.contentLength(),progress)}
                     }
                 }
@@ -266,7 +271,10 @@ internal object PhoneAudio {
     }
     suspend fun clear(c:Context,t:Track)=withContext(Dispatchers.IO) {
         val file=offline(c,t)
-        check(!copying.contains(t.key) && (!file.exists() || file.delete())){"暂时无法清除此副本"}
-        ListeningLibrary.local(c,t,false)
+        check(copying.add(t.key)){"副本正在处理"}
+        try {
+            check(!file.exists() || file.delete()){"暂时无法清除此副本"}
+            ListeningLibrary.local(c,t,false)
+        } finally {copying.remove(t.key)}
     }
 }

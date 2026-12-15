@@ -45,7 +45,10 @@ internal object LitzPlayer {
     private val writes = kotlinx.coroutines.channels.Channel<Pair<Context, Deck>>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private fun refreshWidget(c:Context) {
         val app=c.applicationContext
-        scope.launch {site.litzs.pulse.widget.PlaybackCard.redraw(app)}
+        scope.launch {
+            site.litzs.pulse.widget.PlaybackCard.redraw(app,includeRecordCards=false)
+            site.litzs.pulse.widget.RecordCards.ensure(app)
+        }
     }
     private var loaded = false
     private var prior:Deck?=null
@@ -341,6 +344,68 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private var pendingPosition:ResumePoint?=null
     private var failedPosition:ResumePoint?=null
     private var lastNetworkCheck=0L
+    private var transportJob:Job?=null
+    private var onHomeNetwork:Boolean?=null
+    private val network=object:android.net.ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network:android.net.Network,caps:android.net.NetworkCapabilities) {
+            val home=PlaybackTransport.home(caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))
+            scope.launch {transportChanged(home)}
+        }
+    }
+
+    /** A radio handoff should not wait for the old HTTP read to time out. Never
+     * start a paused item, replace a different recording or drop a good buffer
+     * until the destination can actually supply the recording. */
+    fun transportChanged(home:Boolean) {
+        val previous=onHomeNetwork
+        onHomeNetwork=home
+        if(stopping || previous==home)return
+        transportJob?.cancel()
+        val before=LitzPlayer.state.value
+        val t=before.track ?: return
+        val token=before.currentId ?:return
+        if(t.phoneAudio || offlinePlaying.contains(t.key))return
+        if(!home && MusicRoutes.onlyWifi(this)) {
+            if(player.playWhenReady || pendingPosition?.autoplay==true) {
+                pendingPosition=pendingPosition?.copy(autoplay=false)
+                retryJob?.cancel()
+                player.pause()
+                failure=PlaybackIssue.LIMITED
+                notice="已切到移动网络，等待 Wi-Fi 后可继续"
+                update()
+            }
+            return
+        }
+        if (previous==null || !t.onNas || !player.playWhenReady ||
+            MusicRoutes.preference(this)!=RoutePreference.AUTO || failure!=PlaybackIssue.NONE)return
+        val destination=if(home)NasRoute.HOME else NasRoute.RELAY
+        if(attempts[t.key]==destination || pendingPosition!=null)return
+        transportJob=scope.launch {
+            delay(750)
+            val c=this@LitzPlaybackService
+            if(!player.playWhenReady || player.currentMediaItem?.mediaId!=token.toString())return@launch
+            val ok=try {
+                withContext(Dispatchers.IO) {
+                    if(!MusicRoutes.paired(c))return@withContext false
+                    MusicRoutes.ensureNetwork(c)
+                    val next=NasAccess.resolve(c,t,destination)
+                    if(next.profile.mode!=destination)return@withContext false
+                    next.confirmAudio(t)
+                    MusicRoutes.paired(c) && NasAccess.read(c,destination)?.identity==next.profile.identity
+                }
+            } catch(e:CancellationException){throw e} catch(_:Exception){false}
+            val latest=LitzPlayer.state.value
+            if(!ok || stopping || !Part.MUSIC.enabled(c) || latest.currentId!=token || latest.track?.key!=t.key ||
+                player.currentMediaItem?.mediaId!=token.toString() || pendingPosition!=null ||
+                attempts[t.key]==destination || !player.playWhenReady || failure!=PlaybackIssue.NONE ||
+                MusicRoutes.preference(c)!=RoutePreference.AUTO || !player.isCurrentMediaItemSeekable)return@launch
+            val position=player.currentPosition.coerceAtLeast(0)
+            // Re-resolve and recheck in the data source after the preflight.
+            transportJob=null
+            load(latest.copy(position=position),autoplay=true)
+        }
+    }
     private var sampledFormat:androidx.media3.common.Format?=null
     private var sampledId:String?=null
     private var lyricsJob:Job?=null
@@ -399,6 +464,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             }).build()
         addSession(session)
         LitzPlayer.service=this
+        onHomeNetwork=PlaybackTransport.home(MusicRoutes.wifi(this))
+        runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network) }
     }
 
     private fun resolve(spec:DataSpec):DataSpec {
@@ -497,7 +564,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         if(stopping || d.track==null)return
         meter.stop()
         rebuild {
-            retryJob?.cancel();overrideRoute=null;attempts.clear()
+            transportJob?.cancel();retryJob?.cancel();overrideRoute=null;attempts.clear()
             playlist=d.songs
             occurrences=d.ids
             bookMix=d.bookMix
@@ -555,6 +622,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     }
 
     fun toggle() {
+        transportJob?.cancel()
         retryJob?.cancel()
         val waiting=pendingPosition
         if(waiting!=null) {
@@ -599,6 +667,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     }
 
     fun jump(index:Int) {
+        transportJob?.cancel()
         if(index !in playlist.indices)return
         retryJob?.cancel()
         failedPosition=null
@@ -768,6 +837,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     fun finishPlayback() {
         if(stopping) return
         stopping=true
+        runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(network) }
         scope.cancel()
         meter.stop()
         val state=LitzPlayer.state.value

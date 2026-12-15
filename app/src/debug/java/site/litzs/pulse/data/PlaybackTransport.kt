@@ -6,5 +6,6 @@ import okhttp3.OkHttpClient
 internal object PlaybackTransport {
     @Volatile var fixture:OkHttpClient?=null
     fun use(client:OkHttpClient)=fixture?:client
-    fun home(wifi:Boolean)=fixture!=null || wifi
+    @Volatile var radio:Boolean?=null
+    fun home(wifi:Boolean)=radio ?: (fixture!=null || wifi)
 }
