@@ -9,10 +9,6 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -211,7 +207,15 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val edition=t.album.ifBlank {t.name}.hashCode()
     val tint=remember(t.key){ mutableStateOf(sleeveTone(edition)) }
     val ordinal=remember(deck.shuffled,deck.index){if(deck.shuffled.isEmpty())deck.index else deck.shuffled.indexOf(deck.ids[deck.index])}
-    fun exitPage() { if (focusWords) focusWords=false else if (page==0) close() else page=0 }
+    val browser = remember { QueueBrowser() }
+    fun exitPage() {
+        when {
+            focusWords -> focusWords = false
+            page == 2 && browser.back() -> Unit
+            page == 0 -> close()
+            else -> page = 0
+        }
+    }
     fun up() { motion.complete(::exitPage) }
     PlayerStage(motion,page,!versions && !details && !controls && !timer && !customTimer,
         ::exitPage,tint.value,bounds) {
@@ -246,7 +250,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                         focusWords = !focusWords
                                     }
                                 }
-                                else -> QueueList(deck) { page=0 }
+                                else -> QueueList(deck, browser) { page=0 }
                             }
                         }
                     }
@@ -360,7 +364,22 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     enabled=(minutesText.toIntOrNull()?:0) in 1..720){Text("开始倒计时")}},
                 dismissButton={TextButton({customTimer=false}){Text("取消")}})
             if(deck.stopAt>0) Small(clockText(deck.stopAt-SystemClock.elapsedRealtime())+" 后暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
-                if (page==1 && focusWords) {
+                if (page == 2) {
+                    Centerpiece(Modifier.fillMaxWidth().weight(1f))
+                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                            .clickable { browser.reset(); page = 0 }.padding(6.dp)) {
+                            Strong(t.name, 15)
+                            Small(deck.error.ifBlank { (if (playing) "播放中" else "已暂停") + "  ·  " + clockText(pos) },
+                                if (deck.error.isBlank()) Tide else Copper, lines = 1)
+                        }
+                        SkipButton(-1, edge = 46.dp) { LitzPlayer.next(c,-1) }
+                        FilledIconButton({LitzPlayer.toggle(c)}, colors=IconButtonDefaults.filledIconButtonColors(containerColor=Navy)) {
+                            Glyph(if(playing) Mark.PAUSE else Mark.PLAY, Color.White, 21.dp, if(playing) "暂停播放" else "播放")
+                        }
+                        SkipButton(1, edge = 46.dp) { LitzPlayer.next(c,1) }
+                    }
+                } else if (page==1 && focusWords) {
                     Centerpiece(Modifier.fillMaxWidth().weight(1f))
                     Row(Modifier.fillMaxWidth().padding(bottom=6.dp), verticalAlignment=Alignment.CenterVertically,
                         horizontalArrangement=Arrangement.SpaceEvenly) {
@@ -381,75 +400,6 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     Controls(Modifier.fillMaxWidth().padding(horizontal=4.dp))
                 }
             }
-    }
-}
-
-@Composable
-private fun QueueList(deck:Deck,show:()->Unit) {
-    val c=LocalContext.current
-    val order=remember(deck.ids,deck.shuffled) {deck.playbackIndices()}
-    val position=remember(order,deck.index){order.indexOf(deck.index).coerceAtLeast(0)}
-    val state=rememberLazyListState((position-2).coerceAtLeast(0))
-    val scope=rememberCoroutineScope()
-    val undo by LitzPlayer.canUndo.collectAsStateWithLifecycle()
-    var handoff by remember {mutableStateOf(false)}
-    if(handoff)QueueHandoff {handoff=false}
-    var save by remember {mutableStateOf(false)}
-    if(save)SaveMix(remember(order,deck.songs){order.map(deck.songs::get)},{save=false})
-    var dragging by remember {mutableLongStateOf(0L)}
-    var y by remember {mutableFloatStateOf(0f)}
-    var target by remember {mutableIntStateOf(-1)}
-    fun finish(apply:Boolean) {
-        val from=order.indexOf(deck.ids.indexOf(dragging))
-        if(apply && target>=0 && from>=0)LitzPlayer.relocate(c,from,target)
-        dragging=0L;target=-1
-    }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
-            TextButton({scope.launch {state.animateScrollToItem(position)}}){Text("当前曲目")}
-            TextButton({LitzPlayer.undo(c)},enabled=undo){Text("撤销")}
-            TextButton({save=true}){Text("存为歌单")}
-            TextButton({handoff=true}){Text("续播交接")}
-            Small("长按序号拖动",Quiet)
-        }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(order,key={_,i->deck.ids[i]}) {slot,i->
-                val t=deck.songs[i]
-                val id=deck.ids[i]
-                Row(Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(17.dp))
-                    .background(when {slot==target->SoftOrange; i==deck.index || dragging==id->SoftSea;else->Panel})
-                    .clickable { LitzPlayer.go(c,i);show() }.padding(top=6.dp,bottom=6.dp),
-                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(44.dp).semantics {contentDescription="拖动排序 "+t.name}
-                        .pointerInput(id,deck.ids,order){
-                            detectDragGesturesAfterLongPress(
-                                onDragStart={start->
-                                    val info=state.layoutInfo.visibleItemsInfo.firstOrNull {it.key==id}
-                                    y=(info?.offset?:0)+start.y
-                                    dragging=id;target=slot
-                                },onDragCancel={finish(false)},onDragEnd={finish(true)}
-                            ) {change,amount->
-                                change.consume()
-                                val height=state.layoutInfo.viewportEndOffset.toFloat()
-                                y=(y+amount.y).coerceIn(0f,height)
-                                val delta=when {y<52f->-45f;y>height-52f->45f;else->0f}
-                                if(delta!=0f)scope.launch {state.scrollBy(delta)}
-                                state.layoutInfo.visibleItemsInfo.minByOrNull {k->kotlin.math.abs(k.offset+k.size/2f-y)}
-                                    ?.let {target=it.index}
-                            }
-                        },contentAlignment=Alignment.Center) {Small((slot+1).toString(),Tide,lines=1)}
-                    Cover(t,38.dp)
-                    Column(Modifier.weight(1f)) {
-                        Strong(t.name,15,if(i==deck.index)Tide else Print)
-                        Small(t.artist.ifEmpty { t.provider },lines=1)
-                    }
-                    if(i!=deck.index) IconButton({LitzPlayer.relocate(c,slot,if(slot<position)position else position+1)}) {
-                        Glyph(Mark.NEXT,Tide,18.dp,"移到下一首")
-                    }
-                    IconButton({LitzPlayer.remove(c,i)}) { Glyph(Mark.CLOSE,Quiet,17.dp,"从队列移除") }
-                }
-            }
-        }
     }
 }
 

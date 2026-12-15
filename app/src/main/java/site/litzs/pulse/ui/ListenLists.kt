@@ -17,6 +17,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
@@ -114,10 +118,29 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
     val chosen=remember(deck,picked) {
         if(picked.isEmpty())deck.songs else deck.songs.filterIndexed {i,_->deck.ids[i] in picked}
     }
-    val items=remember(deck,term,editing){
-        if(editing || term.isBlank())deck.songs.indices.toList()
-        else deck.songs.indices.filter {(deck.songs[it].name+" "+deck.songs[it].subtitle).contains(term,true)}
+    val items=remember(deck,term,editing) {
+        val text = term.trim()
+        if(editing || text.isBlank())deck.songs.indices.toList()
+        else deck.songs.indices.filter { i ->
+            val t = deck.songs[i]
+            t.name.contains(text,true) || t.artist.contains(text,true) || t.album.contains(text,true)
+        }
     }
+    val filtered = !editing && term.isNotBlank()
+    val batch = remember(deck, items, filtered) {
+        if (filtered) items.map(deck.songs::get) else deck.songs
+    }
+    val duration = remember(batch) { batch.sumOf { it.duration.coerceAtLeast(0).toLong() } }
+    // An identical ordered list has an unambiguous occurrence even if a song appears twice.
+    val current by remember(deck.songs) {
+        val songs = deck.songs
+        LitzPlayer.state.map { it.songs to it.index }.distinctUntilChanged().map { (active, index) ->
+            if (active.size == songs.size && songs.indices.all { songs[it].key == active[it].key }) index else -1
+        }
+    }.collectAsStateWithLifecycle(-1)
+    val matchesState = rememberLazyListState()
+    val listState = if (filtered) matchesState else state
+    LaunchedEffect(term) { if (filtered) matchesState.scrollToItem(0) }
     LaunchedEffect(version) {
         busy=true
         try {
@@ -144,12 +167,14 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
     }
     val audioRevision by AudioBooks.revision.collectAsState()
     val attached=remember(mix.id,audioRevision){mix.id in AudioBooks.ids(c)}
-    fun up(){if(dirty)discard=true else if(editing){editing=false;picked=emptySet()}else close()}
+    fun up(){if(dirty)discard=true else if(editing){editing=false;picked=emptySet()}else if(filtered) term="" else close()}
     LibrarySheet(if(editing)"编辑手机歌单" else mix.title,::up,"手机 · "+deck.songs.size+" 项 · 版本 "+mix.version) {
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(issue.isNotBlank())Notice(issue,true)
         if(editing)OutlinedTextField(name,{name=it.take(80);dirty=true},Modifier.fillMaxWidth(),enabled=!busy,label={Text("歌单名称")},singleLine=true)
-        else if(deck.songs.size>8)OutlinedTextField(term,{term=it.take(80)},Modifier.fillMaxWidth(),placeholder={Text("筛选歌曲、专辑、歌手")},singleLine=true)
+        else if(deck.songs.size>8)OutlinedTextField(term,{term=it.take(80)},Modifier.fillMaxWidth().testTag("mix-filter"),
+            placeholder={Text("筛选歌曲、专辑、歌手")},singleLine=true,
+            trailingIcon = { if (term.isNotEmpty()) IconButton({ term = "" }) { Glyph(Mark.CLOSE, Tide, 18.dp, "清空歌单筛选") } })
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
             if(editing) {
@@ -168,15 +193,24 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
                 TextButton({picking=true},enabled=!busy && deck.songs.size<QueueIds.LIMIT){Text("添加歌曲")}
                 TextButton({version++},enabled=!busy){Text("重新加载")}
             } else {
-                Button({play(deck.songs,null)},enabled=deck.track!=null){Text("播放全部")}
-                TextButton({issue=LitzPlayer.append(c,deck.songs).hint},enabled=deck.track!=null){Text("加到队尾")}
-                OfflineButton(deck.songs)
+                Button({play(batch,null)},enabled=batch.isNotEmpty()){Text(if(filtered) "播放匹配项" else "播放全部")}
                 TextButton({editing=true;term=""},enabled=!busy){Text("编辑")}
+                TextButton({issue=LitzPlayer.append(c,batch,true).hint},enabled=batch.isNotEmpty()){Text("下一首播")}
+                TextButton({issue=LitzPlayer.append(c,batch).hint},enabled=batch.isNotEmpty()){Text("加到队尾")}
+                OfflineButton(batch)
                 TextButton({picking=true},enabled=!busy && deck.songs.size<QueueIds.LIMIT){Text("添加歌曲")}
                 if(!attached && AudioBooks.enabled(c))TextButton({AudioBooks.mark(c,mix.id,true)},
                     enabled=!busy && deck.track!=null){Text("放入有声书")}
             }
-            TextButton({copy=true},enabled=chosen.isNotEmpty()){Text("另存"+if(picked.isNotEmpty())"选中" else "副本")}
+            TextButton({copy=true},enabled=if(filtered) batch.isNotEmpty() else chosen.isNotEmpty()) {
+                Text("另存"+when { filtered -> "匹配项"; picked.isNotEmpty() -> "选中"; else -> "副本" })
+            }
+        }
+        if (!editing && deck.songs.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val summary = if (filtered) "匹配 " + items.size + " 项  ·  仅对结果操作" else "按歌单顺序"
+            Small(summary + if (duration > 0) "  ·  " + clockText(duration * 1000L) else "", Quiet, Modifier.weight(1f))
+            val slot = items.indexOf(current)
+            if (slot >= 0) TextButton({ scope.launch { listState.scrollToItem(slot) } }) { Text("定位第 " + (current + 1) + " 项") }
         }
         if(attached && AudioBooks.enabled(c) && !editing)Small("已放入书房的有声书组。在书房里可以按集续听或移出。",Tide,lines=3)
         if(editing)Small("长按序号拖动排序。移除只影响这份歌单，保存前可以放弃改动。",lines=3)
@@ -190,14 +224,15 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
         // Compose can ask for a key from the previous measurement while a removal
         // is being animated. Capture the same immutable edition as the row indices.
         val visible=deck
-        LazyColumn(Modifier.weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        LazyColumn(Modifier.weight(1f),state=listState,verticalArrangement=Arrangement.spacedBy(4.dp)) {
             items(items,key={visible.ids[it]}) {i->
                 val t=visible.songs[i]
                 val id=visible.ids[i]
                 fun toggle(){picked=if(id in picked)picked-id else picked+id}
-                Row(Modifier.fillMaxWidth().animateItem()
-                    .background(if(target==i)SoftOrange else if(id in picked)SoftSea else Panel,RoundedCornerShape(14.dp))
-                    .clickable(enabled=!busy){if(editing)toggle() else play(visible.songs,t)}.padding(vertical=5.dp),
+                val active = !editing && i == current
+                Row(Modifier.fillMaxWidth().animateItem().testTag("mix-slot-$i")
+                    .background(if(target==i)SoftOrange else if(id in picked || active)SoftSea else Panel,RoundedCornerShape(14.dp))
+                    .clickable(enabled=!busy){if(editing)toggle() else play(batch,t)}.padding(vertical=5.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     if(editing) {
                         Box(Modifier.size(45.dp).pointerInput(id,visible.ids,busy) {
@@ -216,10 +251,15 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
                                 state.layoutInfo.visibleItemsInfo.minByOrNull {k->abs(k.offset+k.size/2f-y)}?.let {target=it.index}
                             }
                         },contentAlignment=Alignment.Center) {Small((i+1).toString(),Tide)}
-                    } else Cover(t,43.dp)
-                    Column(Modifier.weight(1f).padding(horizontal=8.dp)) {
-                        Strong(t.name,16);Small(t.subtitle,lines=1)
+                    } else {
+                        Small((i+1).toString(), if (active) Tide else Quiet, Modifier.width(38.dp), lines = 1)
+                        Cover(t,43.dp)
                     }
+                    Column(Modifier.weight(1f).padding(horizontal=8.dp)) {
+                        Strong(t.name,16,if (active) Tide else Print)
+                        Small((if (active) "当前  ·  " else "") + t.subtitle,lines=1)
+                    }
+                    if (!editing) Small(t.length, lines = 1)
                     if(editing)Checkbox(id in picked,{toggle()})
                     else IconButton({selected=t}){Glyph(Mark.MORE,Tide,18.dp,"歌曲详情")}
                 }
@@ -236,11 +276,11 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
             scope.launch {state.scrollToItem(start)}
         }
     }
-    if(copy)SaveMix(chosen,{copy=false})
+    if(copy)SaveMix(if(filtered) batch else chosen,{copy=false})
     if(discard)AlertDialog(onDismissRequest={discard=false},title={Text("放弃本次编辑？")},
         confirmButton={TextButton({discard=false;dirty=false;editing=false;picked=emptySet();name=mix.title;undo=null;deck=Deck(original)}){Text("放弃")}},
         dismissButton={TextButton({discard=false}){Text("继续编辑")}})
-    selected?.let {t->TrackSheet(t,{selected=null}) {play(deck.songs,t)}}
+    selected?.let {t->TrackSheet(t,{selected=null}) {play(batch,t)}}
 }
 
 @Composable

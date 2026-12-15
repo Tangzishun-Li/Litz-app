@@ -38,6 +38,8 @@ internal fun MusicLibrary(
 ) {
     val c = LocalContext.current
     val revision by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
+    var order by rememberSaveable { mutableStateOf(SongOrder.TITLE) }
+    var sorting by remember { mutableStateOf(false) }
     var origin by rememberSaveable { mutableStateOf(MusicOrigin.ALL) }
     var term by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(false) }
@@ -58,14 +60,15 @@ internal fun MusicLibrary(
     val albums = rememberLazyGridState()
     val artists = rememberLazyGridState()
     val gridState = if (facet == LibraryFacet.ARTIST) artists else albums
-    val results by key(facet, origin) { produceState<LibraryIndex?>(null, records, term) {
+    val results by key(facet, origin) { produceState<LibraryIndex?>(null, records, term, order) {
         if (!isMix) {
             val query = term
             val source = origin
+            val sort = order
             val snapshot = records
             if (query.isNotBlank()) delay(120)
             try {
-                val indexed = withContext(Dispatchers.Default) { LibraryIndex.build(snapshot, facet, source, query) }
+                val indexed = withContext(Dispatchers.Default) { LibraryIndex.build(snapshot, facet, source, query, sort) }
                 ensureActive()
                 value = indexed
             } catch (e: CancellationException) { throw e }
@@ -119,6 +122,17 @@ internal fun MusicLibrary(
             }
             Spacer(Modifier.weight(1f))
             if (origin == MusicOrigin.NAS && !isMix) TextButton(doors.nas) { Text("浏览飞牛") }
+            if (facet == LibraryFacet.TRACK) Box {
+                IconButton({ sorting = true }) { Glyph(Mark.SORT, Tide, 20.dp, "单曲排序") }
+                DropdownMenu(sorting, { sorting = false }) {
+                    SongOrder.entries.forEach { option ->
+                        DropdownMenuItem({ Text(option.title) }, onClick = {
+                            sorting = false
+                            if (order != option) { order = option; toTop() }
+                        }, trailingIcon = { if (order == option) Glyph(Mark.DONE, Tide, 16.dp, "已选") })
+                    }
+                }
+            }
             if (cased) IconButton({
                 grid = !grid
                 MusicRoutes.prefs(c).edit { putBoolean("covers-grid", grid) }
@@ -138,7 +152,7 @@ internal fun MusicLibrary(
             error.isNotBlank() -> Notice(error, true)
             isMix -> PlaylistIndex(term, list, doors, play)
             !ready || index == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            index.letters.isEmpty() -> {
+            index.rows.isEmpty() && index.groups.isEmpty() -> {
                 PanelBox {
                     Strong(if (term.isBlank()) "还没有收录音乐" else "没有匹配的音乐", 18)
                     Spacer(Modifier.height(6.dp))

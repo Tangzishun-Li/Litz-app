@@ -132,6 +132,11 @@ class MusicJourneyTest {
             waitFor("江上秋月")
             tab(0)
             waitFor("收藏专辑")
+            ui.onNodeWithContentDescription("查找收藏").performClick()
+            ui.onNodeWithTag("saved-filter").performTextInput("桥与月")
+            val result = hasText("桥与月") and hasAnyAncestor(hasTestTag("saved-results"))
+            ui.onNode(result).assertExists().performClick()
+            waitFor("取消收藏专辑")
         } finally {
             previous.save(c)
             runBlocking { ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, false) }
@@ -171,6 +176,56 @@ class MusicJourneyTest {
         } finally {
             runBlocking { ListeningLibrary.mixes(c).find { it.id == seed.id }?.let { ListeningLibrary.remove(c, it) } }
         }
+    }
+
+    @Test fun filteredMixKeepsTheOriginalNumbersAndPlaysOnlyTheMatchingOccurrences() {
+        val a = Track("5".repeat(24), "午后渡口", "合成", "短途", "本机", 93, "song", "", "", 0, "",
+            "content://fixture.invalid/dock")
+        val b = a.copy(key = "6".repeat(24), name = "江心", document = "content://fixture.invalid/river")
+        val seed = runBlocking { ListeningLibrary.save(c, "摆渡", listOf(a) + List(7) { b } + a) }
+        try {
+            var selection = emptyList<Track>()
+            var at = -1
+            ui.setContent {
+                ChajianTheme {
+                    LocalMixEditor(seed, {}) { list, start ->
+                        selection = list
+                        at = list.indexOfFirst { it === start }
+                    }
+                }
+            }
+            waitFor("筛选歌曲、专辑、歌手")
+            ui.onNodeWithTag("mix-filter").performTextReplacement("午后渡口")
+            waitFor("播放匹配项")
+            ui.onNodeWithTag("mix-slot-8").performClick()
+            ui.runOnIdle {
+                Assert.assertEquals(listOf(a.key, a.key), selection.map { it.key })
+                Assert.assertEquals(1, at)
+            }
+            ui.onNodeWithContentDescription("清空歌单筛选").performClick()
+            waitFor("播放全部")
+            Assert.assertEquals(9, runBlocking { ListeningLibrary.tracks(c, seed) }.size)
+        } finally {
+            runBlocking { ListeningLibrary.remove(c, seed) }
+        }
+    }
+
+    @Test fun mismatchedCandidateStartsEmptyAndCannotReplaceALockedField() {
+        val a = Track("8".repeat(24), "风向", "合成", "", "本机", 120, "song", "", "", 0, "")
+        val live = ReleaseCandidate("风向 Live", "合成", "海边", "", "2020", 135, "", "", "two", "stage")
+        var choice = emptySet<LabelField>()
+        ui.setContent {
+            ChajianTheme {
+                CandidateReview(a, live, LabelField.entries.associateWith(a::field), setOf(LabelField.NAME), {}) {
+                    choice = it
+                }
+            }
+        }
+        ui.onNodeWithTag("candidate-apply").assertIsNotEnabled()
+        ui.onNodeWithTag("candidate-NAME").assertIsNotEnabled()
+        ui.onNodeWithTag("candidate-ALBUM").performScrollTo().performClick()
+        ui.onNodeWithTag("candidate-apply").performClick()
+        ui.runOnIdle { Assert.assertEquals(setOf(LabelField.ALBUM), choice) }
     }
 
     @Test fun dialogPredictiveBackFollowsBothEdgesAndCanBeCancelledBeforeCommit() {

@@ -85,6 +85,36 @@ class PlayerJourneyTest {
         lyrics.delete()
     }
 
+    @Test fun reversingTheDockAndCancellingCoverGesturesKeepThePausedOccurrence() {
+        val before = LitzPlayer.state.value
+        val strip = ui.onNodeWithTag("music-strip")
+        strip.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -height * 1.4f))
+            moveTo(center)
+            up()
+        }
+        ui.waitForIdle()
+        ui.onNodeWithTag("player-stage").assertDoesNotExist()
+        strip.performTouchInput { down(center); moveBy(Offset(0f, -height * 1.5f)); cancel() }
+        ui.onNodeWithTag("player-stage").assertDoesNotExist()
+        strip.performTouchInput { swipeUp() }
+        waitTag("player-cover")
+        ui.onNodeWithTag("player-cover").performTouchInput {
+            down(center)
+            moveBy(Offset(-width * .4f, 0f))
+            cancel()
+        }
+        ui.onNodeWithTag("player-cover").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, height * .35f))
+            cancel()
+        }
+        ui.onNodeWithTag("player-cover").assertIsDisplayed()
+        assertEquals(before, LitzPlayer.state.value)
+        assertNull(LitzPlayer.service)
+    }
+
     @Test fun oneDockAcrossTabsQueueBackCancelAndLyricsOwnTheirScroll() {
         val id = LitzPlayer.state.value.currentId
         for (label in listOf("收藏馆","音乐","工作台")) {
@@ -276,6 +306,62 @@ class PlayerJourneyTest {
         assertSame(service, LitzPlayer.service)
         assertEquals(original.ids, LitzPlayer.state.value.ids)
         ui.runOnIdle { assertEquals(1, service.sessions.size) }
+    }
+
+    @Test fun queueSearchPlaysTheSecondOccurrenceWithoutReplacingTheOtherSongs() {
+        val d = Deck(listOf(songs[0], songs[1], songs[0], songs[2]), 1, 5200, 120000)
+        ui.runOnIdle { LitzPlayer.adopt(c, d) }
+        ui.onNodeWithContentDescription("打开播放队列").performClick()
+        waitTag("queue-list")
+        ui.onNodeWithContentDescription("搜索队列").performClick()
+        ui.onNodeWithTag("queue-query").performTextReplacement("雨前")
+        ui.waitUntil(6000) { ui.onAllNodesWithTag("queue-result-2").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("queue-result-0").assertExists()
+        ui.onNodeWithTag("queue-result-1").assertDoesNotExist()
+        ui.onNodeWithContentDescription("移到下一首").assertDoesNotExist()
+        ui.onNodeWithTag("queue-result-2").performClick()
+        waitTag("player-cover")
+        until("the second copy plays") { LitzPlayer.state.value.playing && LitzPlayer.state.value.currentId == d.ids[2] }
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+    }
+
+    @Test fun queueBrowseDoesNotStealScrollAndDragCommitsOnceAgainstTheLiveItem() {
+        val d = Deck(List(60) { songs[it % 3] }, 0, 5200, 120000)
+        ui.runOnIdle { LitzPlayer.adopt(c, d) }
+        ui.onNodeWithContentDescription("打开播放队列").performClick()
+        waitTag("queue-list")
+        ui.onNodeWithTag("queue-list").performTouchInput { swipeUp() }
+        ui.waitForIdle()
+        ui.onNodeWithText("↑ 回到当前").assertExists()
+        ui.runOnIdle { LitzPlayer.publish(c, d.at(1, 12000L), true) }
+        ui.onNodeWithTag("queue-slot-1").assertDoesNotExist()
+        ui.onNodeWithTag("queue-current").performClick()
+        waitTag("queue-slot-1")
+        val first = ui.onNodeWithTag("queue-slot-0")
+        fun pickup() {
+            first.performTouchInput {
+                down(Offset(height * .45f, center.y))
+                advanceEventTime(viewConfiguration.longPressTimeoutMillis + 150)
+                moveBy(Offset(0f, height * 2.35f))
+            }
+            waitTag("queue-drag")
+        }
+        pickup()
+        first.performTouchInput { cancel() }
+        waitTag("queue-drag", false)
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+        pickup()
+        ui.runOnIdle { LitzPlayer.publish(c, d.at(3, 18000L), true) }
+        first.performTouchInput { up() }
+        waitTag("queue-drag", false)
+        val moved = LitzPlayer.state.value
+        assertEquals(d.moveVisible(0, 2).ids, moved.ids)
+        assertEquals(d.ids[3], moved.currentId)
+        assertEquals(18000L, moved.position)
+        ui.onNodeWithText("撤销").performScrollTo().performClick()
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+        assertEquals(d.ids[3], LitzPlayer.state.value.currentId)
+        assertFalse(LitzPlayer.state.value.playing)
     }
 
     @Test fun openTheSecondCopyOfASongAndReturnToItsPlaylist() {

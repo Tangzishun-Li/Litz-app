@@ -54,6 +54,20 @@ class MusicCatalogTest {
         assertTrue(result.tracks[result.letters.getValue("H")].name.startsWith("海"))
     }
 
+    @Test fun trackSortingUsesNumericDiscAndTrackAndPreservesTheSourceScope() {
+        val songs = listOf("11", "2", "1").mapIndexed { i, number ->
+            val track = song(500 + i).copy(duration = 200 + i,
+                pressing = Pressing(disc = if (i == 2) "2" else "1", number = number))
+            CatalogSong(track, false, SongTags())
+        }
+        val source = songs + CatalogSong(song(505).copy(document = "", duration = 300), false, SongTags())
+        fun sorted(order: SongOrder) = LibraryIndex.build(source, LibraryFacet.TRACK, MusicOrigin.PHONE, "", order)
+        assertEquals(listOf("2", "11", "1"), sorted(SongOrder.ALBUM).tracks.map { it.pressing.number })
+        assertEquals(listOf(202, 201, 200), sorted(SongOrder.DURATION).tracks.map { it.duration })
+        assertEquals(setOf("Q"), sorted(SongOrder.ARTIST).letters.keys)
+        assertEquals(listOf("11", "2", "1"), songs.map { it.track.pressing.number })
+    }
+
     @Test fun shelfPreferencesSurviveAndNeverDropNewSections() {
         val saved = ShelfPlan.read(c)
         try {
@@ -118,6 +132,11 @@ class MusicCatalogTest {
         assertEquals("",diff.after.pressing.year)
         assertEquals("2",diff.after.pressing.number)
         assertTrue(ReleaseLookup.albumEdits(listOf(row),listOf(candidate,candidate.copy(number="3"))).isEmpty())
+        val linked = t.copy(pressing = Pressing(recordingId = "one"))
+        assertTrue(ReleaseLookup.albumEdits(listOf(LabelRow(linked)), listOf(candidate.copy(seconds = 0))).isEmpty())
+        assertTrue(ReleaseLookup.albumEdits(listOf(LabelRow(linked.copy(duration = 0))), listOf(candidate)).isEmpty())
+        val differentRelease = linked.copy(pressing = linked.pressing.copy(releaseId = "other"))
+        assertTrue(ReleaseLookup.albumEdits(listOf(LabelRow(differentRelease)), listOf(candidate)).isEmpty())
         assertFalse(ReleaseLookup.safeHost("archive.org.invalid"))
         assertFalse(ReleaseLookup.safeHost("private.invalid"))
         val response=org.json.JSONObject("""{"recordings":[{"id":"12345678-1234-1234-1234-123456789abc","title":"秋水","length":211000,"artist-credit":[{"name":"落日"}],"releases":[{"id":"a2345678-1234-1234-1234-123456789abc","title":"浅滩","date":"2022-07-01"}]}]}""")
