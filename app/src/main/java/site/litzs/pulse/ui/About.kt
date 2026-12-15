@@ -86,8 +86,9 @@ internal fun visit(c: Context, url: String) {
         item{ PanelBox {
             Small("阅读模块沿用「阅读」的排版、手势、规则订阅、选择器和搜索定位。EPUB 由 Readium 解析，foliate-js 负责书页显示与原有定位。霞鹜文楷提供常规和中等字重。",lines=5)
             Spacer(Modifier.height(8.dp))
-            Small("音频播放与系统媒体控件使用 AndroidX Media3，随机队列移植自 NeriPlayer。经用户授权的书源脚本由 AndroidX JavaScriptEngine 隔离处理。",lines=5)
+            Small("音频播放与系统媒体控件使用 AndroidX Media3，随机队列移植自 NeriPlayer，YRC 逐字解析改编自 Accompanist Lyrics Core。经用户授权的书源脚本由 AndroidX JavaScriptEngine 隔离处理。",lines=5)
             TextButton(onClick={visit(c,"https://github.com/cwuom/NeriPlayer/tree/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299")}){Text("NeriPlayer · 播放顺序")}
+            TextButton(onClick={visit(c,"https://github.com/cwuom/accompanist-lyrics-core/tree/825661a10101b6b17cdcf8f39e0d5a12ff8d21fd")}){Text("Accompanist Lyrics Core · 逐字歌词")}
             TextButton(onClick={visit(c,"https://developer.android.com/media/media3")}){Text("AndroidX Media3 · 音乐播放")}
             TextButton(onClick={visit(c,"https://developer.android.com/develop/ui/views/layout/webapps/jsengine")}){Text("AndroidX JavaScriptEngine · 脚本隔离")}
             TextButton(onClick={visit(c,Releases.PROJECT+"/blob/main/docs/open-source.md")}){Text("代码来源与修改说明")}

@@ -25,7 +25,7 @@ official_start() {
 
 official_upgrade() {
     local cert='6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724'
-    [[ "$version:$code" == 5.2:34 || "$version:$code" == 5.2.1:35 ]]
+    [[ "$version:$code" == 5.2:34 || "$version:$code" == 5.2.1:35 || "$version:$code" == 5.2.2:36 ]]
     for app in "$work/previous.apk" "$release"; do
         "$tools/apksigner" verify --print-certs "$app" > "$work/public-certificate"
         [[ "$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$work/public-certificate")" == "$cert" ]]

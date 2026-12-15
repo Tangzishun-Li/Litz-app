@@ -1,32 +1,99 @@
 package site.litzs.pulse.data
 
-internal data class LyricLine(val at: Int, val text: String)
+/** Offsets are UTF-16 offsets used directly by Compose. No synthetic word times. */
+internal data class LyricCue(val from: Int, val until: Int, val start: Int, val end: Int?)
+internal data class LyricLine(
+    val at: Int, val text: String, val cues: List<LyricCue> = emptyList(),
+    val translation: String = "", val phonetic: String = "", val end: Int? = null
+) {
+    fun wordAt(position: Int): Int {
+        val match = cues.binarySearchBy(position) { it.start }
+        val i = if (match < 0) -match - 2 else match
+        return if (i < 0 || (cues[i].end ?: end ?: Int.MAX_VALUE) <= position) -1 else i
+    }
+}
 
 internal object LyricTimeline {
     private val stamp = Regex("""\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?]""")
-    private val words = Regex("""<\d{1,3}:[0-5]\d(?:[.:]\d{1,3})?>""")
+    private val words = Regex("""<(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?>""")
     private val adjust = Regex("""(?i)\[offset:([+-]?\d{1,6})]""")
+    const val LIMIT = 768 * 1024
+    private fun millis(m: MatchResult) = (m.groupValues[1].toInt() * 60 + m.groupValues[2].toInt()) * 1000 +
+        m.groupValues[3].padEnd(3, '0').toInt()
 
     fun parse(raw: String): List<LyricLine> {
+        if (raw.isBlank() || raw.length > LIMIT) return emptyList()
+        if (raw.trimStart('\uFEFF',' ','\t','\n','\r').startsWith("<") && raw.contains("<tt",true)) {
+            return try { TtmlWords.read(raw).sortedBy { it.at } } catch (_: Exception) { emptyList() }
+        }
         val offset = adjust.find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         val lines = mutableListOf<LyricLine>()
-        for (line in raw.lineSequence()) {
+        for (input in raw.lineSequence().take(5000)) {
             if (lines.size >= 1600) break
-            val clean = line.replace(stamp, "").replace(words, "").trim().take(500)
-            if (clean.isEmpty()) continue
-            for (m in stamp.findAll(line).take(10)) {
-                val min = m.groupValues[1].toInt()
-                val sec = m.groupValues[2].toInt()
-                val ms = m.groupValues[3].padEnd(3, '0').toInt()
-                lines += LyricLine(((min * 60 + sec) * 1000 + ms - offset).coerceAtLeast(0), clean)
+            val line = input.trim().removePrefix("\uFEFF")
+            if (line.length !in 4..12288 || !line.startsWith('[')) continue
+            val times = stamp.findAll(line).take(10).map { millis(it) }.toList()
+            if (times.isEmpty()) {
+                YrcWords.parse(line)?.let { lines += it }
+                continue
+            }
+            val body = line.substring(stamp.find(line)!!.range.last + 1).trim()
+            val inner = stamp.find(body)
+            // Consecutive leading timestamps repeat a line. Interleaved stamps time its words.
+            val inline = inner != null && inner.range.first > 0 && !words.containsMatchIn(body)
+            val fragment = if (inline) stamp.replace(line) { "<" + it.value.drop(1).dropLast(1) + ">" }
+                else stamp.replace(line, "").trim()
+            val text = fragment.replace(words,"").trimEnd().take(640)
+            if (text.isBlank()) continue
+            val markers = words.findAll(fragment).take(640).toList()
+            val base = times.min()
+            for (time in if (inline) times.take(1) else times) {
+                val delta = time - base - offset
+                val start = (time - offset).coerceAtLeast(0)
+                val cues = ArrayList<LyricCue>()
+                var removed = 0
+                for ((i,m) in markers.withIndex()) {
+                    val here = millis(m) + delta
+                    val next = markers.getOrNull(i+1)
+                    val from = m.range.first - removed
+                    removed += m.value.length
+                    val until = ((next?.range?.first ?: fragment.length) - removed).coerceAtMost(text.length)
+                    if (until <= from) continue
+                    val end = next?.let { millis(it) + delta }
+                    if (here < (cues.lastOrNull()?.start ?: Int.MIN_VALUE) || (end != null && end < here)) {
+                        cues.clear()
+                        break
+                    }
+                    cues += LyricCue(from,until,here.coerceAtLeast(0),end?.coerceAtLeast(0))
+                }
+                lines += LyricLine(start,text,cues)
             }
         }
-        return lines
-            .groupBy { it.at }
-            .map { (ms, same) ->
-                LyricLine(ms, same.map { it.text }.distinct().take(3).joinToString("\n"))
-            }
-            .sortedBy { it.at }
+        return lines.groupBy { it.at }.map { (_,same) ->
+            val unique = same.distinctBy { it.text }
+            val main = unique.maxBy { it.cues.size }
+            val rest = unique.filterNot { it === main }.take(2)
+            if (rest.isEmpty()) main else main.copy(
+                text = (listOf(main.text)+rest.map { it.text }).joinToString("\n"),
+                translation = rest.first().text, phonetic = rest.getOrNull(1)?.text.orEmpty()
+            )
+        }.sortedBy { it.at }
+    }
+
+    /** Only pair lines at matching timecodes. A missing translation cannot shift later lines. */
+    fun pair(lines: List<LyricLine>, other: List<LyricLine>): Map<Int,String> {
+        if (lines.isEmpty() || other.isEmpty()) return emptyMap()
+        val available = java.util.TreeMap<Int,String>()
+        other.forEach { available[it.at] = it.text }
+        val result = mutableMapOf<Int,String>()
+        for (line in lines) available.remove(line.at)?.let { result[line.at] = it }
+        for (line in lines) {
+            if (line.at in result) continue
+            val near = listOfNotNull(available.floorKey(line.at), available.ceilingKey(line.at))
+                .minByOrNull { kotlin.math.abs(it-line.at) } ?: continue
+            if (kotlin.math.abs(near-line.at) <= 180) result[line.at] = available.remove(near)!!
+        }
+        return result
     }
 
     fun index(lines: List<LyricLine>, position: Int): Int {

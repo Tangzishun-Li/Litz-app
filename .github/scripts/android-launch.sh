@@ -14,7 +14,7 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-t
 tools=$ANDROID_HOME/build-tools/36.0.0
 api=35
 image='system-images;android-35;default;x86_64'
-if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.1 ) ]]; then
+if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.[12] ) ]]; then
     api=37
     image='system-images;android-37.0;google_apis;x86_64'
 fi
@@ -48,6 +48,10 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed ]]; then
     if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "$version" == 5.2.1 ) ]]; then
         predecessor=5.2
         digest=e555393e7df0278bb5d9e6501e08650a68c2f1fa6ecb9c98bddbd6e7d62b354b
+    fi
+    if [[ "$SUITE" == signed && "$version" == 5.2.2 ]]; then
+        predecessor=5.2.1
+        digest=b173ea9272cf61d9ffa78319b6fdfa7bfc43849d76843e9f47de96f65f33ec7c
     fi
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
         "https://github.com/Tangzishun-Li/Litz-app/releases/download/v$predecessor/Litz-$predecessor.apk" \
