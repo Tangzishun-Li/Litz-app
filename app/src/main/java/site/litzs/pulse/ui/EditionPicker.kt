@@ -1,0 +1,334 @@
+package site.litzs.pulse.ui
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import java.time.*
+import kotlin.math.*
+import kotlinx.coroutines.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.*
+import site.litzs.pulse.ui.theme.WenKai
+
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import org.json.JSONObject
+
+
+@Composable
+internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,done:(Volume)->Unit) {
+    val c=LocalContext.current
+    val scope=rememberCoroutineScope()
+    var old by remember(v.id,at){mutableStateOf<OriginalWork?>(null)}
+    var sites by remember {mutableStateOf(emptyList<ReadingSource>())}
+    var keyword by remember {mutableStateOf("")}
+    var filter by remember {mutableStateOf("")}
+    var group by remember {mutableStateOf("")}
+    var exactAuthor by remember {mutableStateOf(true)}
+    var choices by remember {mutableStateOf(emptyList<SearchEdition>())}
+    var current by remember {mutableStateOf<EditionPreview?>(null)}
+    var loading by remember {mutableStateOf("读取原版目录")}
+    var note by remember {mutableStateOf("")}
+    var job by remember {mutableStateOf<Job?>(null)}
+    var confirm by remember {mutableStateOf("")}
+    var selected by remember {mutableIntStateOf(-1)}
+    var sample by remember {mutableStateOf("")}
+    var total by remember {mutableIntStateOf(0)}
+    var failed by remember {mutableIntStateOf(0)}
+    var doneCount by remember {mutableIntStateOf(0)}
+    LaunchedEffect(v.id,at) {
+        try {
+            val info=withContext(Dispatchers.IO){ Editions.details(c,v,at) }
+            old=info
+            keyword=info.title
+            sites=withContext(Dispatchers.IO){Editions.available(c,info)}
+            if(sites.isEmpty())note="暂无启用的同类型书源，请先在书源管理检查搜索规则及授权"
+        } catch(e:CancellationException){throw e}
+        catch(e:Exception){note=sourceError(e)}
+        finally {loading=""}
+    }
+    fun work(message:String,block:suspend ()->Unit) {
+        if(loading.isNotBlank())return
+        note="";loading=message
+        job=scope.launch {
+            try {block()}
+            catch(e:CancellationException){note="已停止，已找到的结果仍可选";throw e}
+            catch(e:Exception){note=sourceError(e)}
+            finally {loading="";job=null}
+        }
+    }
+    fun back() {
+        if(job!=null) {job?.cancel();return}
+        if(current!=null) {current=null;sample="";note="";selected=-1}
+        else close()
+    }
+    val original=old
+    val preview=current
+    val shown=remember(choices,exactAuthor,original,filter) {
+        choices.filter {item->
+            (!exactAuthor || original==null || original.author.isBlank() || item.author==original.author.searchText()) &&
+                (item.hit.title.contains(filter,true) || item.hit.author.contains(filter,true) || item.site.name.contains(filter,true))
+        }.sortedBy {if(original?.matches(it)==true)0 else 1}
+    }
+    val listState=rememberLazyListState()
+    LibrarySheet(if(preview==null)"切换书源" else "核对新目录",::back,v.title+" · "+v.pages[at].title) {
+        if(note.isNotBlank())Small(note,Tide,lines=3)
+        if(loading.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(19.dp), strokeWidth=2.dp)
+            Spacer(Modifier.width(10.dp));Small(loading,Tide,modifier=Modifier.weight(1f))
+            if(job!=null)TextButton({job?.cancel()}){Text("停止")}
+        }
+        if(original==null)return@LibrarySheet
+        if(preview==null) {
+            val groups=remember(sites){sites.flatMap {it.groups}.distinct().sorted()}
+            val searchSites=remember(group,sites){sites.filter {group.isEmpty() || group in it.groups}}
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                OutlinedTextField(keyword,{keyword=it.take(120)},Modifier.weight(1f),singleLine=true,
+                    label={Text("用原书名搜索")},shape=RoundedCornerShape(17.dp))
+                TextButton({
+                    work("正在搜索") {
+                        choices=emptyList();failed=0;doneCount=0;filter=""
+                        total=searchSites.size
+                        Editions.candidates(c,original,searchSites,keyword.trim()) {items,error->
+                            doneCount++
+                            if(error)failed++
+                            if(items.isNotEmpty())choices=choices+items
+                            loading="已搜索 "+doneCount+" / "+total+" 个书源"
+                        }
+                        if(choices.isEmpty())note="未找到其他版本。可修改书名或换组重试"
+                    }
+                },enabled=loading.isBlank() && keyword.isNotBlank() && searchSites.isNotEmpty()){Text("找版本")}
+            }
+            LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                if(original.author.isNotBlank()) item {
+                    FilterChip(exactAuthor,{exactAuthor=!exactAuthor},label={Text("同作者")})
+                }
+                item {FilterChip(group=="",{group=""},label={Text("全部书源 · "+sites.size)})}
+                items(groups){g->FilterChip(g==group,{group=g},label={Text(g)})}
+            }
+            if(original.undoable || original.overrideName.isNotBlank())Row(Modifier.horizontalScroll(rememberScrollState())) {
+                if(original.overrideName.isNotBlank())TextButton({confirm="还原本章"},enabled=loading.isBlank()){Text("还原本章 · "+original.overrideName)}
+                if(original.undoable)TextButton({confirm="撤销整本换源"},enabled=loading.isBlank()){Text("撤销整本换源")}
+            }
+            if(total>0)Small("显示 "+shown.size+" / "+choices.size+" 个版本 · "+failed+" 个书源请求失败",Tide)
+            if(choices.isNotEmpty()) OutlinedTextField(filter,{filter=it.take(120)},Modifier.fillMaxWidth(),
+                placeholder={Text("过滤书名、作者或书源")},singleLine=true,shape=RoundedCornerShape(16.dp))
+            else if(loading.isBlank()) Small("只在选中书源中查书名。打开候选后读取目录，确定替换时先缓存目标章节。",lines=3)
+            if(shown.isEmpty() && choices.isNotEmpty())TextButton({exactAuthor=false;filter=""}){Text("取消筛选，显示全部版本")}
+            LazyColumn(Modifier.weight(1f),state=listState) {
+                items(shown){edition->
+                    Column(Modifier.fillMaxWidth().clickable(enabled=loading.isEmpty()){
+                        work("正在核对章节") {
+                            val plan=Editions.preview(c,original,edition)
+                            selected=plan.suggested?:-1
+                            current=plan
+                        }
+                    }.padding(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                        Strong(edition.hit.title,17)
+                        Small(edition.hit.author.ifBlank {"作者未知"}+" · "+edition.site.name,Tide)
+                        if(!original.matches(edition))Small("书名或作者待核对",Copper)
+                        if(edition.hit.latest.isNotBlank())Small(edition.hit.latest)
+                    }
+                    HorizontalDivider(color=Line)
+                }
+            }
+        } else {
+            var term by remember {mutableStateOf("")}
+            val toc=remember(preview,term) {preview.toc.indices.filter {it+1==term.toIntOrNull() || preview.toc[it].name.contains(term,true)}}
+            val state=rememberLazyListState()
+            LaunchedEffect(preview,term) {
+                if(toc.isNotEmpty())state.scrollToItem(
+                    if(term.isNotEmpty())0 else ((preview.suggested?:original.chapter)-1).coerceIn(toc.indices))
+            }
+            Strong(preview.edition.hit.title,18)
+            Small(preview.edition.site.name+" · "+preview.edition.hit.author.ifBlank {"作者未知"}+" · 共 "+preview.toc.size+" 章")
+            if(!original.matches(preview.edition))Small("作者或书名不一致，请核对版本",Copper)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                OutlinedTextField(term,{term=it.take(120)},Modifier.weight(1f),placeholder={Text("搜章名或序号")},singleLine=true)
+                TextButton({
+                    work("读取样章") {
+                        val data=Editions.sample(c,preview,selected)
+                        sample=if(v.comic)"本章共 "+data.images.size+" 张图片" else data.body.take(1600)
+                    }
+                },enabled=selected>=0 && loading.isBlank()){Text("试读")}
+            }
+            if(sample.isNotBlank())PanelBox(color=SoftSea,pad=12) {
+                Column(Modifier.heightIn(max=124.dp).verticalScroll(rememberScrollState())) { Text(sample) }
+                TextButton({sample=""}){Text("收起试读")}
+            }
+            LazyColumn(Modifier.weight(1f),state=state) {
+                items(toc,key={it}) {i->
+                    Row(Modifier.fillMaxWidth().background(if(i==selected)SoftSea else Color.Transparent,RoundedCornerShape(12.dp))
+                        .clickable(enabled=loading.isBlank()){selected=i;sample=""}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                        RadioButton(i==selected,null,Modifier.padding(horizontal=10.dp))
+                        Text((i+1).toString()+"   "+preview.toc[i].name,Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
+                        if(i==preview.suggested)Small("匹配",Tide)
+                    }
+                }
+            }
+            if(selected<0)Small("没有唯一匹配，请点选继续阅读的位置",Copper)
+            else Small("将从「"+preview.toc[selected].name+"」继续",Tide,lines=2)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                listOf("只换这一章","整本换源","另存为新书").forEach {action->
+                    FilledTonalButton({confirm=action},enabled=selected>=0 && loading.isBlank()){Text(action)}
+                }
+            }
+        }
+    }
+    if(confirm.isNotEmpty() && original!=null)AlertDialog(onDismissRequest={confirm=""},title={Text(confirm+"？")},
+        text={Text(when(confirm){
+            "只换这一章"->"保留原章文件。下一章继续使用原来的书源。"
+            "整本换源"->"保留书籍、分组和阅读时长。未定位的笔记单独标记。可撤销最近一次整本换源。"
+            "还原本章"->"取消本章的替换，恢复默认目录。"
+            "撤销整本换源"->"恢复换源前的目录和进度，保留新写的笔记。"
+            else->"原书不变，新版本单独加入书架。如果已在书架中，将保留已有进度。"
+        })},confirmButton={TextButton({
+            val action=confirm;confirm=""
+            work("正在保存版本") {
+                when(action) {
+                    "撤销整本换源","还原本章"->done(Editions.revert(c,original,action=="还原本章"))
+                    "另存为新书"-> if(preview!=null) {
+                        Serials.add(c,preview.edition.site,preview.edition.hit,preview.toc,selected,startReading=false)
+                        note="已保留两版，可在书架查看";current=null
+                    }
+                    else->if(preview!=null)done(Editions.replace(c,preview,selected,action=="只换这一章"))
+                }
+            }
+        }){Text("确认")}},dismissButton={TextButton({confirm=""}){Text("取消")}})
+}
+
+private data class BatchEdition(val volume:Volume,val status:String,val plan:EditionPreview?=null)
+
+@Composable
+internal fun BatchEditions(books:List<Volume>,close:()->Unit) {
+    val c=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val initial=remember {books.filter {it.online}.distinctBy {it.id}}
+    var rows by remember {mutableStateOf(initial.map {BatchEdition(it,"等待搜索")})}
+    var active by remember {mutableStateOf<Volume?>(null)}
+    var selected by remember {mutableStateOf(setOf<String>())}
+    var task by remember {mutableStateOf<Job?>(null)}
+    var confirm by remember {mutableStateOf(false)}
+    var copies by remember {mutableStateOf(false)}
+    var filter by remember {mutableStateOf("")}
+    var updates by remember {mutableStateOf("")}
+    val sources by produceState(emptyList<ReadingSource>()) {
+        value=withContext(Dispatchers.IO){Sources.list(c).filter {it.mode=="legado" && it.participation(c)==Participation.READY}}
+    }
+    val groups=remember(sources){sources.flatMap {it.groups}.distinct().sorted()}
+    val sites=remember(sources,filter){sources.filter {filter.isBlank() || filter in it.groups}}
+    fun update(row:BatchEdition) {
+        rows=rows.map {if(it.volume.id==row.volume.id)row else it}
+    }
+    fun run(items:List<BatchEdition>,work:suspend (BatchEdition)->BatchEdition) {
+        if(task!=null || items.isEmpty())return
+        task=scope.launch {
+            try {
+                for((i,row) in items.withIndex()) {
+                    ensureActive()
+                    updates=(i+1).toString()+" / "+items.size+" · "+row.volume.title
+                    val result=try {work(row)} catch(e:CancellationException){throw e}
+                        catch(e:Exception){BatchEdition(row.volume,sourceError(e))}
+                    update(result)
+                    selected=selected-row.volume.id
+                }
+            } finally {updates="";task=null}
+        }
+    }
+    LibrarySheet("批量换源",{if(task!=null)task?.cancel() else close()},"只处理连载 · "+initial.size+" 本") {
+        Small("每本先查候选，再核对同名同作者的唯一版本。没有唯一匹配时点书名手动选择。",lines=3)
+        LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            items(listOf("")+groups) {g->FilterChip(g==filter,{filter=g},enabled=task==null,label={Text(g.ifEmpty {"全部书源"})})}
+        }
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            if(task!=null) {
+                Small(updates,Tide,Modifier.weight(1f))
+                TextButton({task?.cancel()}){Text("停止")}
+            } else {
+                TextButton({
+                    run(rows.filter {it.status!="已换源" && it.status!="已另存"}) {row->
+                        val old=withContext(Dispatchers.IO){Editions.details(c,row.volume)}
+                        val options=mutableListOf<SearchEdition>()
+                        var failed=0
+                        Editions.candidates(c,old,sites.filter {it.comic==row.volume.comic}) {items,error->
+                            options.addAll(items.filter {it.name==old.title.searchText()}); if(error)failed++
+                        }
+                        val option=options.filter {old.matches(it)}.singleOrNull()
+                        if(option==null) BatchEdition(row.volume,when{
+                            options.isNotEmpty()->"版本需确认"
+                            failed>0->"部分请求失败 · 可重试"
+                            else->"无同名结果"
+                        }) else {
+                            val test=Editions.preview(c,old,option)
+                            if(test.exact) BatchEdition(row.volume,"精确匹配 · "+option.site.name,test)
+                            else BatchEdition(row.volume,"章节需确认")
+                        }
+                    }
+                },enabled=sites.isNotEmpty()){Text("预览换源")}
+                TextButton({selected=rows.filter {it.plan!=null}.mapTo(mutableSetOf()){it.volume.id}}){Text("勾选精确项")}
+            }
+        }
+        LazyColumn(Modifier.weight(1f)) {
+            items(rows,key={it.volume.id}) {row->
+                Row(Modifier.fillMaxWidth().clickable(enabled=task==null){active=row.volume}.padding(vertical=8.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    val id=row.volume.id
+                    Checkbox(id in selected,{on->selected=if(on)selected+id else selected-id},
+                        enabled=row.plan?.exact==true && task==null)
+                    Column(Modifier.weight(1f)) {
+                        Strong(row.volume.title,16)
+                        Small(row.status,if(row.plan!=null)Tide else Quiet)
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            FilterChip(copies,{copies=!copies},label={Text("保留两版")},enabled=task==null)
+            Spacer(Modifier.weight(1f))
+            Button({confirm=true},enabled=selected.isNotEmpty() && task==null) {Text("提交 "+selected.size+" 本")}
+        }
+    }
+    active?.let {v->EditionPicker(v,v.page,{active=null}){changed->
+        selected=selected-changed.id
+        update(BatchEdition(changed,"已换源"));active=null
+    }}
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text(if(copies)"保留原书并另存？" else "切换选定的版本？")},
+        text={Text("只提交勾选的精确匹配项。任何一本失败都不会覆盖该书。")},
+        confirmButton={TextButton({
+            confirm=false
+            run(rows.filter {it.volume.id in selected && it.plan?.exact==true}){row->
+                val plan=requireNotNull(row.plan)
+                val i=requireNotNull(plan.suggested)
+                if(copies){
+                    Serials.add(c,plan.edition.site,plan.edition.hit,plan.toc,i,startReading=false)
+                    BatchEdition(row.volume,"已另存")
+                } else BatchEdition(Editions.replace(c,plan,i,false),"已换源")
+            }
+        }){Text("确认")}},dismissButton={TextButton({confirm=false}){Text("取消")}})
+}

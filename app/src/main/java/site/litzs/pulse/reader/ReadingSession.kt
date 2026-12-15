@@ -139,6 +139,31 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     var regexSearch by mutableStateOf(false)
     var viewingPicture by mutableStateOf(false)
     var pendingSection by mutableIntStateOf(-1)
+    var changeAt by mutableIntStateOf(-1)
+    fun swap(at:Int=position.section) {
+        if(!book.online || at !in book.pages.indices)return
+        auto=false
+        page=null
+        pendingSection=-1
+        persist(false)
+        changeAt=at
+    }
+    fun applyEdition(changed:Volume) {
+        changeAt=-1
+        book=changed
+        chapters=changed.pages.mapIndexed {i,leaf->Chapter(i,leaf.title)}
+        count=changed.pages.size
+        position=Pointer(changed.page,changed.location,changed.progress,
+            changed.pages[changed.page].title,offset=changed.offset)
+        notes=Notebook.all(context,changed)
+        visible=false
+        pendingSection=-1
+        clearImages()
+        if(changed.fixed) {version++;jumping=position;busy=false;error=""} else reload(fallback)
+        if(!java.io.File(ReaderStore.folder(context,changed.id),changed.pages[changed.page].src).isFile)
+            pendingSection=changed.page
+        message("已切换至 "+changed.pages[changed.page].title)
+    }
     private var token = 0
     private var searchJob: Job? = null
     private var oldCfi = ""

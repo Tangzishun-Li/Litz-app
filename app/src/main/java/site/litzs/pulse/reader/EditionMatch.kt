@@ -1,0 +1,213 @@
+package site.litzs.pulse.reader
+
+import android.content.Context
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+import site.litzs.pulse.data.*
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.*
+
+/** Ignore a publisher's chapter numbering, never use a bare chapter number as a fuzzy match. */
+internal class TocAlignment(private val before:List<String>,private val after:List<String>) {
+    companion object {
+        private val number=Regex("""^(?:第[0-9一二三四五六七八九十百千万零〇两]+[章话回节卷篇集]|[0-9]+[.、:：)）-])[\s.:：、-]*""")
+        private val separators=Regex("""[\s\p{P}]+""")
+        private fun key(title:String):String {
+            val value=title.trim().take(300)
+            return separators.replace(number.replaceFirst(value,"").searchText(),"")
+                .ifEmpty {value.searchText()}
+        }
+    }
+    private val a=before.map {key(it)}
+    private val b=after.map {key(it)}
+    private val indices=b.indices.groupBy {b[it]}
+    private val oldIndices=a.indices.groupBy {a[it]}
+    private val memo=mutableMapOf<Int,Int>()
+    fun target(i:Int):Int? = memo.getOrPut(i) { find(i) ?: -1 }.takeIf {it>=0}
+    private fun find(i:Int):Int? {
+        val name=a.getOrNull(i)?.takeIf {it.isNotBlank()} ?:return null
+        val candidates=indices[name] ?: return null
+        if (candidates.size==1 && oldIndices[name]?.size==1) return candidates.first()
+        if (candidates.size>200) return null
+        fun score(at:Int)=listOf(-1,1,-2,2).sumOf { d->
+            val neighbour=a.getOrNull(i+d)
+            if (!neighbour.isNullOrBlank() && neighbour!=name && neighbour==b.getOrNull(at+d)) 3-abs(d) else 0
+        }
+        val scores=candidates.associateWith {score(it)}
+        val best=scores.values.maxOrNull()?:0
+        if (best==0) return null
+        return scores.filterValues {it==best}.keys.singleOrNull()
+    }
+    /** A proportional estimate is only used to scroll the chooser and is never auto-submitted. */
+    fun near(i:Int)=((i.toLong()*after.size/max(before.size,1)).toInt()).coerceIn(0,max(after.lastIndex,0))
+    fun alignOffset(old:String,new:String,position:Int):Int? {
+        if(position==0)return 0
+        if(old==new)return position.coerceIn(0,new.length)
+        val pivot=position.coerceIn(0,old.length)
+        for (radius in listOf(36,18,9,5)) {
+            val start=max(0,pivot-radius)
+            val anchor=old.substring(start,min(old.length,pivot+radius))
+            if(anchor.trim().length<4)continue
+            val at=new.indexOf(anchor)
+            if(at>=0 && new.indexOf(anchor,at+1)<0)return at+pivot-start
+        }
+        val lineStart=old.lastIndexOf('\n',pivot-1)+1
+        val lineEnd=old.indexOf('\n',pivot).takeIf {it>=0}?:old.length
+        val line=old.substring(lineStart,lineEnd)
+        if(line.trim().length>=4) {
+            val at=new.indexOf(line)
+            if(at>=0 && new.indexOf(line,at+1)<0)return at+pivot-lineStart
+        }
+        for(anchor in listOf(old.substring(pivot,min(old.length,pivot+28)),old.substring(max(0,pivot-28),pivot))) {
+            if(anchor.trim().length<5)continue
+            val at=new.indexOf(anchor)
+            if(at>=0 && new.indexOf(anchor,at+1)<0)return if(old.startsWith(anchor,pivot))at else at+anchor.length
+        }
+        return null
+    }
+}
+
+internal data class OriginalWork(
+    val book:Volume,val title:String,val author:String,val site:String,val url:String,
+    val names:List<String>,val chapter:Int,val page:Int,val stamp:String,val overrideName:String,
+    val undoable:Boolean,
+) {
+    fun matches(option:SearchEdition)=title.searchText()==option.name && author.isNotBlank() &&
+        author.searchText()==option.author
+}
+
+internal data class EditionPreview(
+    val old:OriginalWork,val edition:SearchEdition,val toc:List<WebChapter>,val suggested:Int?,
+) {
+    val exact get()=suggested!=null && old.matches(edition)
+}
+
+internal object Editions {
+    private fun undo(c:Context,id:String)=java.io.File(ReaderStore.folder(c,id),"previous-edition.json")
+    fun entry(info:JSONObject,i:Int)=info.getJSONArray("chapters").getJSONObject(i)
+    fun effective(record:JSONObject):JSONObject=record.optJSONObject("using")?:record
+    fun fileKey(entry:JSONObject):String="web-"+digest(entry.field("variant")+entry.field("url"))
+    fun details(c:Context,v:Volume,index:Int=v.page):OriginalWork {
+        val info=Serials.exportIndex(c,v)
+        val i=Serials.indexOf(info,v.pages[index].src)
+        require(i>=0){"目录已变化，请重新打开"}
+        val p=ReaderStore.prefs(c)
+        return OriginalWork(v,p.getString(v.id+"searchName",null).orEmpty().ifBlank {v.title},
+            p.getString(v.id+"searchAuthor",null).orEmpty().ifBlank {v.author},
+            info.field("site"),info.field("book"),info.getJSONArray("chapters").objects().map {it.field("title")},
+            i,index,digest(info.toString()),entry(info,i).obj("using").field("name"),undo(c,v.id).isFile)
+    }
+    fun available(c:Context,old:OriginalWork):List<ReadingSource> = Sources.list(c).filter { s ->
+        s.mode=="legado" && s.comic==old.book.comic && s.participation(c)==Participation.READY &&
+            ReadingStep.TOC.problem(s).isBlank() && ReadingStep.BODY.problem(s).isBlank()
+    }
+
+    suspend fun candidates(c:Context,old:OriginalWork,sites:List<ReadingSource>,keyword:String=old.title,
+                           each:(List<SearchEdition>,Boolean)->Unit) = coroutineScope {
+        val next=AtomicInteger()
+        val delivery=Mutex()
+        repeat(min(3,sites.size)) {
+            launch {
+                while(isActive) {
+                    val source=sites.getOrNull(next.getAndIncrement())?:break
+                    var failed=false
+                    val choices=try {
+                        withTimeoutOrNull(22000) {
+                            withContext(Dispatchers.IO) {
+                                WebRules.search(c,source,keyword,1,"").items.asSequence()
+                                    .filter { it.url.isNotBlank() && !it.sub && (source.id!=old.site || it.url!=old.url) }
+                                    .distinctBy {it.url}.map { SearchEdition(source,it) }
+                                    .sortedBy { it.rank(keyword.searchText()) }.take(60).toList()
+                            }
+                        }?:emptyList<SearchEdition>().also {failed=true}
+                    } catch(e:CancellationException){throw e}
+                      catch(_:Exception){failed=true;emptyList()}
+                    delivery.withLock {each(choices,failed)}
+                }
+            }
+        }
+    }
+
+    suspend fun preview(c:Context,old:OriginalWork,edition:SearchEdition):EditionPreview =
+        withContext(Dispatchers.IO) {
+            val toc=WebRules.chapters(c,edition.site,edition.hit.url)
+            require(toc.size in 1..30000){"目录为空或章节超过 3 万"}
+            val match=TocAlignment(old.names,toc.map {it.name}).target(old.chapter)
+            EditionPreview(old,edition,toc,match)
+        }
+
+    suspend fun sample(c:Context,preview:EditionPreview,i:Int):Segment =
+        withContext(Dispatchers.IO) {
+            WebRules.read(c,preview.edition.site,preview.toc[i],preview.toc.mapTo(hashSetOf()){it.url})
+        }
+
+    suspend fun replace(c:Context,plan:EditionPreview,to:Int,onlyChapter:Boolean):Volume = withContext(Dispatchers.IO) {
+        val old=plan.old
+        require(to in plan.toc.indices)
+        val v=old.book
+        val edition=plan.edition
+        val site=edition.site
+        val hit=edition.hit
+        require(site.comic==v.comic)
+        val active=Sources.list(c).firstOrNull {it.id==site.id && it.enabled}
+        require(active!=null && active.ruleVersion==site.ruleVersion){"书源已变动，请重新搜索"}
+        val segment=sample(c,plan,to)
+        val part=plan.toc[to]
+        val new=JSONObject().put("site",site.id).put("name",site.name).put("book",hit.url)
+        fun chapter(ch:WebChapter)=JSONObject().put("title",ch.name).put("url",ch.url).put("variant",site.id+"|")
+        val now=chapter(part)
+        if(v.comic) {
+            require(segment.images.isNotEmpty()){"此章没有图片，已保留原版"}
+            now.put("images",org.json.JSONArray(segment.images))
+        } else require(segment.body.isNotBlank() && segment.body.toByteArray().size<=2_000_000){"新章节为空或过长，已保留原版"}
+        Serials.exclusive(v.id) {
+            val before=verified(c,old)
+            val existing=ReaderStore.load(c,v.id)
+            val dir=ReaderStore.folder(c,v.id)
+            if(v.comic) {
+                val image=segment.images.first()
+                val path=java.io.File(dir,"web-"+digest(image))
+                if(!path.isFile) BookNet.download(c,site,image,path,true)
+            } else BookFiles.atomic(java.io.File(dir,fileKey(now)),segment.body.toByteArray())
+            val after=if(onlyChapter) {
+                val copy=JSONObject(before.toString())
+                entry(copy,old.chapter).put("using",now.put("site",site.id).put("name",site.name).put("book",hit.url))
+                copy
+            } else new
+                .put("originSite",before.field("originSite").ifBlank {before.field("site")})
+                .put("originBook",before.field("originBook").ifBlank {before.field("book")})
+                .put("chapters",org.json.JSONArray().apply {
+                    plan.toc.forEachIndexed {i,item->put(if(i==to)now else chapter(item))}
+                })
+            currentCoroutineContext().ensureActive()
+            EditionJournal.install(c,existing,before,after,old.page,if(onlyChapter)old.chapter else to,
+                preserveSections=onlyChapter,undoFile=if(onlyChapter)null else undo(c,v.id))
+        }
+    }
+    private fun verified(c:Context,old:OriginalWork):JSONObject {
+        val v=ReaderStore.load(c,old.book.id)
+        require(!v.archived && (!v.secret || PrivateShelf.unlocked.value)){"请先打开书架并解锁"}
+        val info=Serials.exportIndex(c,v)
+        check(digest(info.toString())==old.stamp && v.pages==old.book.pages){"目录已有变化，请刷新后重试"}
+        return info
+    }
+    suspend fun revert(c:Context,old:OriginalWork,chapter:Boolean):Volume=withContext(Dispatchers.IO) {
+        Serials.exclusive(old.book.id) {
+            val v=ReaderStore.load(c,old.book.id)
+            val before=verified(c,old)
+            if(chapter) {
+                val after=JSONObject(before.toString())
+                require(entry(after,old.chapter).remove("using")!=null){"本章没有替换记录"}
+                EditionJournal.install(c,v,before,after,old.page,old.chapter,preserveSections=true)
+            } else {
+                val file=undo(c,v.id)
+                val saved=JSONObject(android.util.AtomicFile(file).readFully().decodeToString())
+                val result=EditionJournal.restore(c,v,before,saved)
+                file.delete()
+                result
+            }
+        }
+    }
+}

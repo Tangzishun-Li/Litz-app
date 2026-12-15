@@ -211,6 +211,7 @@ internal fun BatchActions(
                 }
                 if(books.any {it.online}) {
                     Shortcut(Mark.REFRESH,"检查所选连载","只请求已选的网络书",click=check)
+                    Shortcut(Mark.LIBRARY,"批量换源","按作者与章节匹配，选定后逐本切换"){show(ShelfPanel.EDITIONS)}
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         TextButton({change("noWatch",true)}){Text("暂停自动查更")}
                         TextButton({change("noWatch",false)}){Text("恢复自动查更")}

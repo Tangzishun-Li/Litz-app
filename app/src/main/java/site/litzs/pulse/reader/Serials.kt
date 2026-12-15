@@ -33,23 +33,25 @@ internal object Serials {
 
     private fun parts(info: JSONObject) = info.getJSONArray("chapters").objects()
 
-    private fun indexed(info: JSONObject, comic: Boolean): List<Leaf> =
+    internal fun indexed(info: JSONObject, comic: Boolean): List<Leaf> =
         parts(info).flatMap { chapter ->
             val label = chapter.field("title")
-            val images = chapter.optJSONArray("images")
+            val active=Editions.effective(chapter)
+            val images = active.optJSONArray("images")
             if (comic && images != null && images.length() > 0)
                 List(images.length()) { i ->
                     Leaf(label + " · " + (i + 1), "web-" + digest(images.getString(i)), true)
                 }
-            else listOf(Leaf(label, "web-" + digest(chapter.field("url")), comic))
+            else listOf(Leaf(label, Editions.fileKey(active), comic))
         }
 
     private fun record(ch: WebChapter) = JSONObject().put("title", ch.name).put("url", ch.url)
 
-    private fun indexOf(info: JSONObject, key: String) =
+    internal fun indexOf(info: JSONObject, key: String) =
         parts(info).indexOfFirst { ch ->
-            val images = ch.optJSONArray("images")
-            key == "web-" + digest(ch.field("url")) ||
+            val active=Editions.effective(ch)
+            val images = active.optJSONArray("images")
+            key == Editions.fileKey(active) ||
                 images != null &&
                     (0 until images.length()).any { key == "web-" + digest(images.getString(it)) }
         }
@@ -101,7 +103,9 @@ internal object Serials {
         val id = row.getString("id")
         val info = row.getJSONObject("serial")
         val comic = row.getString("kind") == "图漫"
-        require(id == digest("serial:" + info.field("site") + "|" + info.field("book")))
+        val initialSite=info.field("originSite").ifBlank {info.field("site")}
+        val initialBook=info.field("originBook").ifBlank {info.field("book")}
+        require(initialSite.matches(Regex("[0-9a-f]{32}")) && id==digest("serial:"+initialSite+"|"+initialBook))
         require(info.field("site").matches(Regex("[0-9a-f]{32}")))
         require(parts(info).size in 1..30000)
         lock(id).withLock {
@@ -114,6 +118,7 @@ internal object Serials {
             check(dir.mkdirs() || dir.isDirectory)
             write(c,id,info)
             ReaderStore.write(c,v)
+            EditionJournal.remember(c,info,id)
         }
     }
 
@@ -129,7 +134,7 @@ internal object Serials {
     ): Volume =
         withContext(Dispatchers.IO) {
             require(start in chapters.indices && chapters.size <= 30000) { "目录为空或章节太多" }
-            val id = id(site,hit)
+            val id = EditionJournal.resolve(c,id(site,hit))
             if (startReading) ReadingStep.BODY.requireReady(c,site)
             lock(id).withLock {
                 if (ReaderStore.meta(c, id).exists()) {
@@ -228,13 +233,14 @@ internal object Serials {
         chapterUrls: Set<String> = entries.map { it.field("url") }.toSet(),
     ) {
         val dir = ReaderStore.folder(c, v.id)
-        val entry = entries[i]
+        val entry = Editions.effective(entries[i])
+        val actual=if (entry!==entries[i]) source(c,entry) else site
         val ch = WebChapter(entry.field("title"), entry.field("url"))
-        val target = File(dir, "web-" + digest(ch.url))
+        val target = File(dir, Editions.fileKey(entry))
         if (!v.comic && target.isFile) return
         var images = entry.optJSONArray("images")
         if (images == null) {
-            val segment = WebRules.read(c, site, ch, chapterUrls)
+            val segment = WebRules.read(c, actual, ch, chapterUrls)
             if (!v.comic) {
                 BookFiles.atomic(target, segment.body.toByteArray())
                 return
@@ -248,7 +254,7 @@ internal object Serials {
             val href = images.getString(k)
             val local = File(dir, "web-" + digest(href))
             if (!local.isFile) {
-                BookNet.download(c, site, href, local, true)
+                BookNet.download(c, actual, href, local, true)
                 if (!firstOnly) delay(280)
             }
         }
@@ -258,14 +264,18 @@ internal object Serials {
         withContext(Dispatchers.IO) {
             lock(v.id).withLock {
                 val info = meta(c, v.id)
-                val source = source(c, info)
                 val key = v.pages[i].src
                 val current = ReaderStore.load(c, v.id)
+                require(current.pages.getOrNull(i)?.src==key) {"目录已更新，请重新打开"}
+                if(File(ReaderStore.folder(c,v.id),key).isFile)return@withLock current
+                val n=if(v.comic)indexOf(info,key) else i
+                require(n>=0) {"请更新目录后重试"}
+                val source = source(c, Editions.entry(info,n).optJSONObject("using")?:info)
                 if (!v.comic) cacheChapter(c, current, info, source, i, true)
                 else {
                     val k = indexOf(info, key)
                     require(k >= 0) { "请更新目录后重试" }
-                    val entry = parts(info)[k]
+                    val entry = Editions.effective(parts(info)[k])
                     val images = entry.optJSONArray("images")
                     if (images == null) cacheChapter(c, current, info, source, k, true)
                     else {
@@ -299,12 +309,12 @@ internal object Serials {
                 val end = if (n < 0) count else minOf(count, start + n)
                 for (i in start until end) {
                     ensureActive()
-                    val needsIndex = v.comic && entries[i].optJSONArray("images") == null
+                    val needsIndex = v.comic && Editions.effective(entries[i]).optJSONArray("images") == null
                     val cached =
                         !v.comic &&
                             File(
                                     ReaderStore.folder(c, v.id),
-                                    "web-" + digest(entries[i].field("url")),
+                                    Editions.fileKey(Editions.effective(entries[i])),
                                 )
                                 .isFile
                     if (!cached || i % 40 == 0 || i + 1 == end)

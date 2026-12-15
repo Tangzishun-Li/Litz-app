@@ -30,7 +30,7 @@ import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
-    SERIES, BATCH, CHECK,
+    SERIES, BATCH, CHECK, EDITIONS,
     ADD,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
@@ -419,6 +419,7 @@ internal fun Bookshelf(read: () -> Unit) {
             var monitor by remember { mutableStateOf(Serials.monitoring(c)) }
             BookSwitch("自动检查",monitor,"约每 8 小时，跳过私密、已读完、暂停查更和停用分组的书"){monitor=it;Serials.schedule(c,it)}
         }
+        ShelfPanel.EDITIONS -> BatchEditions(targets,::close)
         ShelfPanel.BATCH -> BatchActions(targets,category,::close,show={panel=it},
             check={check(targets)},authenticate=::authenticate,done={msg=it;exitManagement();close()})
         ShelfPanel.REMOVE ->

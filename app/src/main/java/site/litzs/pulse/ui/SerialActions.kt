@@ -39,6 +39,7 @@ internal fun sourceError(e: Exception) =
 @Composable
 internal fun SerialReader(r: ReadingSession) {
     val index = r.pendingSection
+    if(r.changeAt in r.book.pages.indices)EditionPicker(r.book,r.changeAt,{r.changeAt=-1},r::applyEdition)
     var fail by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
     LaunchedEffect(index, retry) {
@@ -68,7 +69,10 @@ internal fun SerialReader(r: ReadingSession) {
         AlertDialog(
             onDismissRequest = { r.pendingSection = -1 },
             title = { Text("这一节尚未缓存") },
-            text = { Text(fail) },
+            text = { Column {
+                Text(fail)
+                TextButton({r.swap(index)}) {Text("只换这一章或整本换源")}
+            } },
             confirmButton = { TextButton(onClick = { retry++ }) { Text("重试") } },
             dismissButton = {
                 TextButton(
@@ -105,6 +109,8 @@ internal fun SerialActions(v: Volume) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val rev by ReaderStore.rev.collectAsState()
+    var swapping by remember {mutableStateOf(false)}
+    if(swapping)EditionPicker(v,v.page,{swapping=false}){swapping=false}
     var label by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
@@ -144,6 +150,7 @@ internal fun SerialActions(v: Volume) {
         if (running) TextButton(onClick = { job?.cancel() }) { Text("停止") }
         else {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                TextButton({swapping=true}){Text("换源")}
                 TextButton(onClick = { go { "新增 " + Serials.update(c, v.id) + " 章" } }) {
                     Text("查更新")
                 }

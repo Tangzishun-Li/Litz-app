@@ -135,6 +135,7 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
                         Text(r.error, color = r.foreground)
                         Spacer(Modifier.height(12.dp))
                         Button(onClick = { r.reload(r.fallback) }) { Text("重新打开") }
+                        if(v.online)TextButton({r.swap()}){Text("换源")}
                         if (v.kind == "EPUB")
                             TextButton(onClick = { r.reload(!r.fallback) }) {
                                 Text(
@@ -275,6 +276,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                 Strong(r.book.title, 17, text)
                 Small(r.position.title, faint, lines = 1)
             }
+            if(r.book.online)TextButton({r.swap()}){Text("换源",color=text)}
             if (!r.book.comic)
                 IconButton(onClick = { r.page = ReaderSheet.LOOKUP }) {
                     Glyph(Mark.SEARCH, text, 22.dp, "书内搜索")

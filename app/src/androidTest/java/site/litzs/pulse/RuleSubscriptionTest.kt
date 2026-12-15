@@ -56,7 +56,9 @@ internal class ShelfFixture: Closeable {
                     "/find" -> "<div class='book'><a href='/title'>远山来信</a><i>阿青</i></div>"
                     "/title" -> "<div id='toc'><a href='/one'>第一章 初夏</a><a href='/two'>第二章 山风</a>"+
                         (if(extraChapter)"<a href='/three'>第三章 海面</a>" else "")+"</div>"
-                    "/one" -> "<article><p>初夏的风从山谷穿过。</p></article>"
+                    "/edition" -> "<div id='toc'><a href='/front'>序</a><a href='/front2'>卷首</a><a href='/one'>第三章 初夏</a><a href='/alt'>第四章 山风</a><a href='/three'>第五章 海面</a></div>"
+                "/alt" -> "<article><p>新版本的树梢藏着一封信。</p></article>"
+                "/one" -> "<article><p>初夏的风从山谷穿过。</p></article>"
                     "/two" -> "<article><p>树梢藏着一封信。</p></article>"
                     "/three" -> "<article><p>入夜，海面上的灯塔亮了。</p></article>"
                     else -> "{}"
@@ -413,6 +415,63 @@ class RuleSubscriptionTest {
         } finally {
             p.edit().remove(v.id+"shelf").remove(v.id+"favorite").remove(v.id+"percent").apply()
             ShelfFolders.save(c,before)
+        }
+    }
+
+    @Test fun editionAlignmentInterruptionUndoAndChapterOverlay():Unit=runBlocking {
+        assertNull(TocAlignment(listOf("序","结局"),listOf("结局","结局")).target(1))
+        assertEquals(3,TocAlignment(listOf("初夏","山风","海面"),listOf("山风","序","初夏","山风","海面")).target(1))
+        ShelfFixture().use {f->
+            f.extraChapter=true
+            val a=ReadingSource(fixtureBook(f.origin+"/","初版"))
+            val b=ReadingSource(fixtureBook(f.origin+"/other/","修订版"))
+            Sources.change(c,listOf(a,b))
+            val hit=WebRules.search(c,a,"远山",1,"").items.single()
+            val novel=Serials.add(c,a,hit,WebRules.chapters(c,a,hit.url),1)
+            try {
+                val page=ChapterText.read(c,novel,1)
+                val at=page.body.indexOf("藏着")
+                assertTrue(at>0)
+                ShelfFolders.move(c,listOf(novel),"新旧")
+                ReaderStore.rememberAt(c,novel,1,at)
+                Notebook.save(c,novel,listOf(Jot(Pointer(1,offset=at),"藏着","换源笔记",bookmark=true)))
+                Notebook.log(c,novel,1,32)
+                val old=Editions.details(c,ReaderStore.load(c,novel.id))
+                val choice=SearchEdition(b,hit.copy(url=f.origin+"/edition"))
+                val plan=Editions.preview(c,old,choice)
+                assertTrue(plan.exact)
+                assertEquals(3,plan.suggested)
+                assertFalse(plan.copy(edition=SearchEdition(b,hit.copy(author="同名异作"))).exact)
+                assertTrue(runCatching{Editions.replace(c,plan,0,false)}.isFailure)
+                assertEquals(novel.pages,ReaderStore.load(c,novel.id).pages)
+                val alt=Editions.replace(c,plan,3,true)
+                assertEquals(3,alt.pages.size)
+                assertEquals("修订版",Editions.details(c,alt).overrideName)
+                assertTrue(ReaderStore.content(c,alt,1).contains("新版本"))
+                assertEquals(novel.pages[2],alt.pages[2])
+                assertTrue(ReaderStore.content(c,Serials.page(c,alt,2),2).contains("灯塔"))
+                val prior=Editions.revert(c,Editions.details(c,alt),true)
+                assertFalse(ReaderStore.content(c,prior,1).contains("新版本"))
+                val migrated=Editions.replace(c,plan,3,false)
+                assertEquals(novel.id,migrated.id)
+                assertEquals(novel.id,EditionJournal.resolve(c,Serials.id(b,choice.hit)))
+                assertEquals(3,migrated.page)
+                assertEquals("新旧",migrated.shelf)
+                assertEquals(32L,migrated.seconds)
+                assertEquals(3,Notebook.all(c,migrated).single().point.section)
+                assertTrue(ChapterText.read(c,migrated,3).body.substring(migrated.offset).startsWith("藏着"))
+                val undone=Editions.revert(c,Editions.details(c,migrated),false)
+                assertEquals(1,undone.page)
+                assertEquals(novel.pages,undone.pages)
+                assertEquals("换源笔记",Notebook.all(c,undone).single().note)
+                val draft=Editions.replace(c,plan,3,false)
+                val folder=ReaderStore.folder(c,draft.id)
+                java.io.File(folder,"previous-edition.json").copyTo(java.io.File(folder,"edition-pending.json"))
+                val recovered=ReaderStore.load(c,draft.id)
+                assertEquals(prior.pages,recovered.pages)
+                assertEquals(1,recovered.page)
+                assertEquals("初版",recovered.sourceName)
+            } finally {ReaderStore.remove(c,novel)}
         }
     }
 

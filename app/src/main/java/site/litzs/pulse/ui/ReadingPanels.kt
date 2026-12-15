@@ -284,6 +284,7 @@ private fun ColumnScope.Contents(r: ReadingSession) {
             leadingIcon = { Glyph(Mark.SEARCH, Quiet, 19.dp) },
             shape = RoundedCornerShape(17.dp),
         )
+        if(r.book.online)TextButton({r.swap()}) {Text("换源")}
         TextButton(onClick = { backwards = !backwards }) { Text(if (backwards) "正序" else "倒序") }
     }
     Section("共 " + list.size + (if (r.book.fixed) " 页" else " 项"), "定位当前") {
@@ -472,7 +473,10 @@ private fun ColumnScope.Notes(r: ReadingSession) {
             Row(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(13.dp))
-                    .clickable { r.jump(n.point) }
+                    .clickable {
+                            if(n.point.section<0)r.message("这条笔记暂未匹配新目录，原文和笔记仍已保留")
+                            else r.jump(n.point)
+                        }
                     .padding(vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
@@ -487,7 +491,7 @@ private fun ColumnScope.Notes(r: ReadingSession) {
                             )
                     )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Small(n.point.title + "  ·  " + n.point.percent + "%", Tide, lines = 1)
+                    Small(n.point.title + "  ·  " + if(n.point.section<0)"原版未定位" else n.point.percent.toString()+"%", Tide, lines = 1)
                     if (n.text.isNotEmpty())
                         Text(
                             n.text,

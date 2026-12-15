@@ -137,6 +137,7 @@ internal object ReaderStore {
     internal fun load(c: Context, id: String): Volume = progress(c,index(c,id))
 
     @Synchronized private fun index(c: Context,id: String): Volume {
+        EditionJournal.recover(c,id)
         val path=meta(c,id)
         val time=path.lastModified()
         val cached=indices.get(path.path)
