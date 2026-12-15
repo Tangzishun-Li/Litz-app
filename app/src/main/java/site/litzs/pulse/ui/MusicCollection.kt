@@ -48,6 +48,7 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
     var more by remember { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
     var edit by remember { mutableStateOf(false) }
+    var organize by remember { mutableStateOf(false) }
     val titles = listOf("在线发现", "服务器收藏", "入库任务", "已写入")
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp).heightIn(min = 58.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -84,6 +85,7 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
             IconButton({ more = true }) { Glyph(Mark.MORE, Print, 22.dp, "整理与任务") }
             DropdownMenu(more, { more = false }) {
                 fun run(action: () -> Unit) { more = false; action() }
+                DropdownMenuItem({ Text("曲库整理") }, { run { organize=true } })
                 DropdownMenuItem({ Text("编辑音乐首页") }, { run { edit = true } })
                 DropdownMenuItem({ Text("音乐设置") }, { run(doors.settings) })
                 DropdownMenuItem({ Text("飞牛播放") }, { run(doors.nas) })
@@ -99,6 +101,7 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
             }
         }
     }
+    if (organize) LabelStudio { organize=false }
     if (edit) ShelfSettings { edit = false }
 }
 

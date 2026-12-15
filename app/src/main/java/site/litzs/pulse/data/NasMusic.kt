@@ -135,7 +135,11 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         return Track("nas-"+digest(item),row.optString("title").ifBlank { "无标题" }.take(200),
             row.optString("artist").take(160),row.optString("album").take(160),"飞牛",
             row.optInt("duration").coerceAtLeast(0),"song","","",row.optLong("size"),
-            "",item,row.optString("coverArt").take(240))
+            "",item,row.optString("coverArt").take(240),Pressing(
+                year=row.optString("year").takeIf { (it.toIntOrNull() ?: 0) in 1..9999 }.orEmpty(),
+                credit=row.optString("albumArtist").take(180), number=row.optInt("track").takeIf { it>0 }?.toString().orEmpty(),
+                disc=row.optInt("discNumber").takeIf { it>0 }?.toString().orEmpty(),
+                releaseId=row.optString("musicBrainzAlbumId").take(36),recordingId=row.optString("musicBrainzId").take(36)))
     }
     private fun identifier(t: Track): String {
         val prefix = "litz-nas:"+original+":"
@@ -154,7 +158,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         } catch(e:NasError) {
             if(!e.hint.startsWith("找不到播放接口"))throw e
             // Read-only relays from 5.1 can verify against a search result.
-            browse(NasList.SEARCH,0,t.name).tracks.firstOrNull {
+            browse(NasList.SEARCH,0,t.originalLabel.title).tracks.firstOrNull {
                 it.document=="litz-nas:"+profile.identity+":"+source
             }?:throw RecordingConflict()
         }

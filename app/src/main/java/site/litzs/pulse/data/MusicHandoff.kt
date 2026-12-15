@@ -48,8 +48,8 @@ internal object MusicHandoff {
             .put("songs",JSONArray().apply {
                 for(t in d.songs){
                     val kind=kind(t)
-                    val data=JSONObject().put("kind",kind).put("title",safe(t.name).ifBlank {"无标题"})
-                        .put("artist",safe(t.artist)).put("album",safe(t.album)).put("seconds",t.duration)
+                    val data=JSONObject().put("kind",kind).put("title",safe(t.originalLabel.title).ifBlank {"无标题"})
+                        .put("artist",safe(t.originalLabel.artist)).put("album",safe(t.originalLabel.album)).put("seconds",t.duration)
                     if(kind=="station" && t.key.matches(remote)) {
                         data.put("ref",t.key).put("provider",t.source.takeIf {it in Track.origins}.orEmpty())
                     }
@@ -60,7 +60,7 @@ internal object MusicHandoff {
                 }
             })
     }
-    private fun matchKey(t:Track)=t.name.musicKey()+"\u0000"+t.artist.musicKey()
+    private fun matchKey(t:Track)=t.originalLabel.title.musicKey()+"\u0000"+t.originalLabel.artist.musicKey()
     fun preview(input:JSONObject,known:List<Track>,connected:Boolean):QueuePreview {
         val values=input.getJSONArray("songs")
         require(input.getInt("version")==1 && values.length() in 1..QueueIds.LIMIT)

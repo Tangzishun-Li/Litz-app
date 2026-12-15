@@ -64,4 +64,62 @@ class MusicCatalogTest {
             assertEquals(ShelfSection.entries.size,ShelfPlan.read(c).order.size)
         } finally { saved.save(c) }
     }
+
+    @Test fun locksOriginalRecordingStaleQueuesAndBatchRollback():Unit = runBlocking {
+        val a=song(407).copy(name="海风",artist="Wave feat. Salt",album="")
+        val b=song(408).copy(name="山风",album="")
+        val mix=ListeningLibrary.save(c,"审校测试",listOf(a,b,a))
+        try {
+            val first=ListeningLibrary.label(c,a)
+            val second=ListeningLibrary.label(c,b)
+            val initial=first.change(mapOf(LabelField.ARTIST to "Wave、Salt"),setOf(LabelField.ARTIST))!!
+            val batch=ListeningLibrary.applyLabels(c,listOf(initial))
+            ListeningLibrary.register(c,listOf(a))
+            ListeningLibrary.record(c,a,1020L,System.currentTimeMillis())
+            val corrected=ListeningLibrary.label(c,a)
+            assertEquals("Wave、Salt",corrected.track.artist)
+            assertTrue(corrected.track.sameRecording(a))
+            assertNull(corrected.change(mapOf(LabelField.ARTIST to "意外覆盖")))
+            val change=second.change(mapOf(LabelField.ALBUM to "海边"))!!
+            val stale=first.change(mapOf(LabelField.ALBUM to "旧值"))!!
+            assertTrue(runCatching {ListeningLibrary.applyLabels(c,listOf(change,stale))}.exceptionOrNull() is LabelConflict)
+            assertEquals("",ListeningLibrary.label(c,b).track.album)
+            val album=mapOf(LabelField.ALBUM to "两岸",LabelField.ARTIST to "意外覆盖")
+            val secondBatch=ListeningLibrary.applyLabels(c,listOf(corrected.change(album,fill=true)!!,second.change(album,fill=true)!!))
+            assertTrue(runCatching { ListeningLibrary.undoLabels(c,batch) }.exceptionOrNull() is LabelConflict)
+            val updated=ListeningLibrary.tracks(c,mix)
+            assertEquals(listOf("两岸","两岸","两岸"),updated.map { it.album })
+            assertEquals("Wave、Salt",updated[2].artist)
+            val persisted=LitzPlayer.readQueue(LitzPlayer.savedQueue(Deck(updated,2,2000)))
+            assertTrue(persisted.track!!.sameRecording(a))
+            assertEquals("Wave feat. Salt",persisted.track!!.originalLabel.artist)
+            ListeningLibrary.undoLabels(c,secondBatch)
+            assertEquals("",ListeningLibrary.label(c,b).track.album)
+            ListeningLibrary.undoLabels(c,batch)
+            ListeningLibrary.register(c,updated)
+            assertEquals(listOf(a,b,a),ListeningLibrary.tracks(c,mix))
+            assertTrue(ListeningLibrary.label(c,a).locked.isEmpty())
+        } finally { ListeningLibrary.remove(c,mix) }
+    }
+
+    @Test fun editionAwareLookupKeepsVersionsAndNeverFillsAConflict() {
+        val t=song(409).copy(name="秋水",artist="落日",album="")
+        val candidate=ReleaseCandidate("秋水","落日","浅滩","落日","2022",211,"1","2","one","edition")
+        val stage=candidate.copy(remark="Live",recording="other")
+        assertTrue(candidate.matches(t))
+        assertFalse(stage.matches(t))
+        assertFalse(candidate.copy(seconds=224).matches(t))
+        assertEquals("AC/DC",CreditRules.normalize("AC/DC"))
+        assertEquals("日、月",CreditRules.normalize("日 feat. 月"))
+        val row=LabelRow(t,setOf(LabelField.YEAR))
+        val diff=ReleaseLookup.albumEdits(listOf(row),listOf(candidate,stage)).single()
+        assertEquals("浅滩",diff.after.album)
+        assertEquals("",diff.after.pressing.year)
+        assertEquals("2",diff.after.pressing.number)
+        assertTrue(ReleaseLookup.albumEdits(listOf(row),listOf(candidate,candidate.copy(number="3"))).isEmpty())
+        assertFalse(ReleaseLookup.safeHost("archive.org.invalid"))
+        assertFalse(ReleaseLookup.safeHost("private.invalid"))
+        val response=org.json.JSONObject("""{"recordings":[{"id":"12345678-1234-1234-1234-123456789abc","title":"秋水","length":211000,"artist-credit":[{"name":"落日"}],"releases":[{"id":"a2345678-1234-1234-1234-123456789abc","title":"浅滩","date":"2022-07-01"}]}]}""")
+        assertTrue(ReleaseLookup.candidates(response).single().matches(t))
+    }
 }

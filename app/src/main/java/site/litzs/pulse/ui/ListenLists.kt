@@ -294,11 +294,13 @@ internal fun heardText(ms:Long):String = when {
 }
 
 @Composable
-internal fun TrackSheet(t:Track,close:()->Unit,play:()->Unit) {
+internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     val rev by ListeningLibrary.revision.collectAsState()
-    val song by produceState<CollectionEntry?>(null,t.key,rev){value=ListeningLibrary.lookup(c,t.key)}
+    val song by produceState<CollectionEntry?>(null,original.key,rev){value=ListeningLibrary.lookup(c,original.key)}
+    val t=song?.track ?: original
+    var editingLabels by remember(t.key){mutableStateOf(false)}
     val history by produceState<TrackHistory?>(null,t.key,rev){value=ListeningLibrary.history(c,t)}
     var save by remember {mutableStateOf(false)}
     var delete by remember {mutableStateOf(false)}
@@ -344,7 +346,13 @@ internal fun TrackSheet(t:Track,close:()->Unit,play:()->Unit) {
                     Small(format.delivery+"  ·  "+if(format.seekable)"支持拖动" else "当前流无法定位",lines=3)
                 }
             }
+            val credits=listOfNotNull(t.pressing.year.takeIf { it.isNotBlank() },
+                t.pressing.credit.takeIf { it.isNotBlank() }?.let { "专辑艺人 "+it },
+                t.pressing.disc.takeIf { it.isNotBlank() }?.let { "碟 "+it },
+                t.pressing.number.takeIf { it.isNotBlank() }?.let { "第 "+it+" 首" })
+            if(credits.isNotEmpty())Small(credits.joinToString("  ·  "),lines=3)
             CollectionButtons(t)
+            Shortcut(Mark.EDIT,"整理歌曲资料","校对歌名、专辑和封面，保留原文件"){editingLabels=true}
             if(issue.isNotBlank())Small(issue,Tide,lines=3)
             Shortcut(Mark.LIBRARY,"加入手机歌单","保留来源，移动设备上的歌曲不会上传"){save=true}
             if(t.onNas || t.phoneAudio) {
@@ -373,6 +381,7 @@ internal fun TrackSheet(t:Track,close:()->Unit,play:()->Unit) {
             }
         }
     }
+    if(editingLabels) LabelEditor(t) {editingLabels=false}
     if(save)SaveMix(listOf(t),{save=false}){save=false;issue="已保存到「"+it.title+"」"}
     if(delete)AlertDialog(onDismissRequest={delete=false},title={Text("清除离线副本？")},
         text={Text("不会删除手机原文件或飞牛曲库里的音乐。")},

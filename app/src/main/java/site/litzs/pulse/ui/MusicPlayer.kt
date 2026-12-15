@@ -66,9 +66,9 @@ private fun Sleeve(t:Track,playing:Boolean,bounds:SleeveBounds,setTone:(Color)->
     val app=LocalContext.current.applicationContext
     val artScope=rememberCoroutineScope()
     var angleAtPause by remember(t.key) { mutableFloatStateOf(0f) }
-    val poster by key(t.key) {
+    val poster by key(t.key,t.pressing.art) {
         produceState<java.io.File?>(PhoneAudio.cached(t),t.key) {
-            value=if(t.phoneAudio || t.onNas)PhoneAudio.playingArt(app,t) else null
+            value=if(t.phoneAudio || t.onNas || t.pressing.art.isNotEmpty())PhoneAudio.playingArt(app,t) else null
         }
     }
     val spinning=playing && poster==null && t.cover.isBlank()

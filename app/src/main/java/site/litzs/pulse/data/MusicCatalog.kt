@@ -146,7 +146,10 @@ internal class LibraryIndex(
                     }
                 }
                 LibraryGroup(key, title, if (facet == LibraryFacet.ALBUM) t.artist else "",
-                    entries.map { it.track })
+                    entries.map { it.track }.let { tracks ->
+                        if(facet!=LibraryFacet.ALBUM)tracks else tracks.sortedWith(compareBy(
+                            {it.pressing.disc.toIntOrNull() ?: 1}, {it.pressing.number.toIntOrNull() ?: Int.MAX_VALUE}))
+                    })
             }
             return LibraryIndex(groups = sorted(groups) { it.title }, letters = positions)
         }

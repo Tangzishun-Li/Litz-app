@@ -70,7 +70,8 @@ internal object LitzPlayer {
                 .put("artist",t.artist.take(200)).put("album",t.album.take(160))
                 .put("source",t.source.take(50)).put("duration",t.duration)
                 .put("kind","song").put("cover",t.cover.take(800)).put("document",t.document)
-                .put("nasCover",t.nasCover).put("size",t.bytes))
+                .put("nasCover",t.nasCover).put("size",t.bytes)
+                .also { if(t.pressing!=Pressing.Empty)it.put("pressing",t.pressing.json()) })
         }
         return JSONObject().put("items",tracks).put("mode",deck.mode.name)
             .put("index",deck.index).put("position",if (deck.ended) 0L else deck.position)
@@ -84,7 +85,8 @@ internal object LitzPlayer {
         require(items.length() in 1..QueueIds.LIMIT)
         val songs = Track.parse(j).mapIndexed { i,t ->
             t.copy(document = items.getJSONObject(i).optString("document"),
-                nasCover = items.getJSONObject(i).optString("nasCover"))
+                nasCover = items.getJSONObject(i).optString("nasCover"),
+                pressing=Pressing.read(items.getJSONObject(i).optJSONObject("pressing")))
         }
         val selected = j.getInt("index").coerceIn(songs.indices)
         val duration = j.optLong("durationMs").takeIf { it > 0 }
@@ -144,7 +146,7 @@ internal object LitzPlayer {
             AudioBooks.capture(c,old)
         updates.value=deck
         if(old.currentId!=deck.currentId || old.playing!=deck.playing || old.loading!=deck.loading ||
-            old.index!=deck.index || old.ids!==deck.ids || old.error!=deck.error)refreshWidget(c)
+            old.index!=deck.index || old.ids!==deck.ids || old.songs!==deck.songs || old.error!=deck.error)refreshWidget(c)
         loaded=true
         val time=SystemClock.elapsedRealtime()
         if(force || old.ended!=deck.ended || old.loading!=deck.loading && deck.bookMix!=null ||
@@ -218,6 +220,33 @@ internal object LitzPlayer {
         if(next.track==null) {stop(c);publish(c,next,true)}
         else service?.replace(next) ?: editPaused(c,next.copy(playing=false,loading=false))
     }
+    /** Re-label every occurrence, without seeking, touching the shuffle order or restarting a session. */
+    suspend fun refreshLabels(c:Context,changed:List<Track>?=null) {
+        if(state.value.songs.isEmpty())return
+        val index=withContext(Dispatchers.IO) {
+            (changed ?: ListeningLibrary.catalog(c).map {it.track}).associateBy {it.key}
+        }
+        withContext(Dispatchers.Main.immediate) {
+            fun refresh(old:Deck):Deck {
+                val titles=old.songs.map { t ->
+                    index[t.key]?.takeIf { it.document==t.document && it.source==t.source }?.let {
+                        t.copy(name=it.name,artist=it.artist,album=it.album,pressing=it.pressing)
+                    } ?: t
+                }
+                return old.copy(songs=titles)
+            }
+            prior=prior?.let(::refresh)
+            val d=state.value
+            if (d.track!=null && d.bookMix==null) {
+                val edited=refresh(d)
+                if (d.songs!=edited.songs) {
+                    service?.relabel(edited)
+                    publish(c,edited,true)
+                }
+            }
+        }
+    }
+
     fun undo(c:Context) {
         val old=prior?:return
         val live=state.value
@@ -488,6 +517,15 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             if(pendingPosition==null)player.playWhenReady=autoplay
         }
         update()
+    }
+    fun relabel(d:Deck) {
+        if (d.ids!=occurrences || stopping)return
+        rebuild {
+            playlist=d.songs
+            for ((slot,i) in frame.withIndex()) {
+                if (slot<player.mediaItemCount)player.replaceMediaItem(slot,media(i))
+            }
+        }
     }
     fun replace(d:Deck) {
         val current=player.currentMediaItem?.mediaId

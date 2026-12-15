@@ -177,6 +177,33 @@ class PlayerJourneyTest {
         }
     }
 
+    @Test fun labelCorrectionKeepsCurrentPositionAndAudioBytes() {
+        val before=file.readBytes()
+        val current=songs[1]
+        ui.onNodeWithTag("open-player").performClick()
+        waitTag("player-cover")
+        ui.onNodeWithText(current.name).performClick()
+        ui.waitUntil(10000) {ui.onAllNodesWithText("整理歌曲资料").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("整理歌曲资料").performScrollTo().performClick()
+        waitTag("label-editor")
+        ui.onNodeWithTag("label-NAME").performTextReplacement("新夜航")
+        ui.onNodeWithText("预览修改").performClick()
+        waitTag("apply-labels")
+        ui.onNodeWithTag("apply-labels").performClick()
+        waitTag("label-editor",false)
+        try {
+            assertEquals("新夜航",LitzPlayer.state.value.track!!.name)
+            assertEquals(5200L,LitzPlayer.state.value.position)
+            assertEquals(current.document,LitzPlayer.state.value.track!!.document)
+            assertArrayEquals(before,file.readBytes())
+        } finally {
+            runBlocking {
+                val batch=ListeningLibrary.batches(c).first()
+                ListeningLibrary.undoLabels(c,batch.id)
+            }
+        }
+    }
+
     @Test fun scrubWhilePausedAndSwipeBothWaysKeepTheSameSessionAndQueue() {
         val original = LitzPlayer.state.value
         ui.onNodeWithTag("open-player").performClick()

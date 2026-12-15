@@ -15,8 +15,11 @@ internal val NasRoute.other get()=if(this==NasRoute.HOME)NasRoute.RELAY else Nas
 internal fun String.musicKey()=java.text.Normalizer.normalize(trim(),java.text.Normalizer.Form.NFKC)
     .lowercase(Locale.ROOT).replace(Regex("\\s+")," ")
 internal fun Track.sameRecording(t:Track,strict:Boolean=true):Boolean {
-    if(name.musicKey()!=t.name.musicKey() || artist.musicKey()!=t.artist.musicKey())return false
-    if(strict && (artist.isBlank() || duration<=0 || t.duration<=0))return false
+    val a=originalLabel
+    val b=t.originalLabel
+    if(a.title.musicKey()!=b.title.musicKey() || a.artist.musicKey()!=b.artist.musicKey())return false
+    if(!CreditRules.sameEdition(a.album,b.album) && a.album.isNotBlank() && b.album.isNotBlank())return false
+    if(strict && (a.artist.isBlank() || duration<=0 || t.duration<=0))return false
     return duration<=0 || t.duration<=0 || abs(duration.toLong()-t.duration.toLong())<=maxOf(4L,duration/50L)
 }
 internal class StreamRestricted:java.io.IOException("当前仅限 Wi-Fi 或有线网络")

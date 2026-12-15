@@ -66,7 +66,7 @@ internal object SongLyrics {
         }
     }
 
-    private fun personal(c: Context,t: Track) = File(c.noBackupFilesDir,"music-words/"+digest(t.key))
+    internal fun personal(c: Context,t: Track) = File(c.noBackupFilesDir,"music-words/"+digest(t.key))
     suspend fun replace(c: Context, t: Track, uri: Uri?) = withContext(Dispatchers.IO) {
         val target=personal(c,t)
         if (uri==null) { check(!target.exists() || target.delete()) }

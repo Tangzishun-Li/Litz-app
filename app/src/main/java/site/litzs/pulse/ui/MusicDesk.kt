@@ -35,12 +35,12 @@ internal fun Cover(t: Track, size: Dp) {
         contentAlignment = Alignment.Center,
     ) {
         AlbumPrint(t.album.ifBlank {t.name}.hashCode(),Modifier.matchParentSize())
-        if(t.phoneAudio || t.onNas) key(t.key) {
+        if(t.phoneAudio || t.onNas || t.pressing.art.isNotEmpty()) key(t.key,t.pressing.art) {
             val c=LocalContext.current
             val art by produceState(PhoneAudio.cached(t),t.key){value=PhoneAudio.artwork(c,t)}
             art?.let {AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
         }
-        if (t.cover.isNotBlank())
+        if (t.cover.isNotBlank() && t.pressing.art.isEmpty())
             AsyncImage(t.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }

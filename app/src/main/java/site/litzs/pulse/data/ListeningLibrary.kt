@@ -24,7 +24,7 @@ internal data class TrackHistory(val millis:Long,val week:Long,val month:Long,va
 
 /** The phone's index is separate from the active queue, remote catalog and NAS acknowledgements. */
 internal object ListeningLibrary {
-    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"listening.db",null,2) {
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"listening.db",null,3) {
         override fun onConfigure(db:SQLiteDatabase) {db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase) {
             db.execSQL("""CREATE TABLE songs(uid TEXT PRIMARY KEY,meta TEXT NOT NULL,
@@ -41,6 +41,15 @@ internal object ListeningLibrary {
             db.execSQL("CREATE INDEX by_day ON listening(day)")
             db.execSQL("CREATE TABLE folders(uri TEXT PRIMARY KEY,label TEXT,updated INTEGER)")
             addCatalog(db)
+            addLabels(db)
+        }
+        private fun addLabels(db:SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE label_notes(uid TEXT PRIMARY KEY REFERENCES songs(uid),
+                locks TEXT NOT NULL, source TEXT NOT NULL, changed INTEGER NOT NULL)""")
+            db.execSQL("CREATE TABLE label_batches(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, source TEXT NOT NULL)")
+            db.execSQL("""CREATE TABLE label_undo(batch INTEGER REFERENCES label_batches(id) ON DELETE CASCADE,
+                uid TEXT REFERENCES songs(uid), oldmeta TEXT NOT NULL, locks TEXT NOT NULL, source TEXT NOT NULL,
+                changed INTEGER NOT NULL, PRIMARY KEY(batch,uid))""")
         }
         private fun addCatalog(db:SQLiteDatabase) {
             db.execSQL("""CREATE TABLE tags(uid TEXT PRIMARY KEY REFERENCES songs(uid) ON DELETE CASCADE,
@@ -55,6 +64,7 @@ internal object ListeningLibrary {
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
             // Additive schema migrations only. Never rebuild a user's playlists.
             if(oldVersion<2)addCatalog(db)
+            if(oldVersion<3)addLabels(db)
         }
     }
     private var open:Store?=null
@@ -72,22 +82,27 @@ internal object ListeningLibrary {
         result
     }
     private fun <T> Cursor.rows(read:(Cursor)->T):List<T> = use {cursor->buildList {while(cursor.moveToNext())add(read(cursor))}}
+    private fun encode(t:Track) = JSONObject().put("key",t.key).put("name",t.name).put("artist",t.artist).put("album",t.album)
+            .put("source",t.source).put("duration",t.duration).put("cover",t.cover).put("nasCover",t.nasCover)
+            .put("document",t.document).put("size",t.bytes)
+            .also { if(t.pressing!=Pressing.Empty)it.put("pressing",t.pressing.json()) }.toString()
     private fun store(db:SQLiteDatabase,t:Track,added:Boolean=false) {
         require(t.song && t.key.isNotBlank())
-        val meta=JSONObject().put("key",t.key).put("name",t.name).put("artist",t.artist).put("album",t.album)
-            .put("source",t.source).put("duration",t.duration).put("cover",t.cover).put("nasCover",t.nasCover)
-            .put("document",t.document).put("size",t.bytes).toString()
+        val meta=encode(t)
         val time=if(added)System.currentTimeMillis() else 0L
         db.execSQL("INSERT OR IGNORE INTO songs(uid,meta,name,artist,album,phone,added) VALUES(?,?,?,?,?,?,?)",
             arrayOf<Any>(t.key,meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),if(t.document.startsWith("content://"))1 else 0,time))
-        db.execSQL("UPDATE songs SET meta=?,name=?,artist=?,album=?,added=CASE WHEN added=0 THEN ? ELSE added END WHERE uid=?",
-            arrayOf<Any>(meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),time,t.key))
+        // A stale play queue must never reinstate a reverted edit or overwrite a correction.
+        if (added) db.execSQL("UPDATE songs SET added=? WHERE uid=? AND added=0",arrayOf<Any>(time,t.key))
+        if (t.pressing.original==null) db.execSQL("""UPDATE songs SET meta=?,name=?,artist=?,album=? WHERE uid=?
+            AND NOT EXISTS(SELECT 1 FROM label_notes WHERE uid=?)""",
+            arrayOf<Any>(meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),t.key,t.key))
     }
     private fun parse(raw:String):Track {
         val j=JSONObject(raw)
         return Track(j.getString("key"),j.optString("name"),j.optString("artist"),j.optString("album"),
             j.optString("source"),j.optInt("duration"),"song","","",j.optLong("size"),j.optString("cover"),
-            j.optString("document"),j.optString("nasCover"))
+            j.optString("document"),j.optString("nasCover"),Pressing.read(j.optJSONObject("pressing")))
     }
     private fun item(it:Cursor)=CollectionEntry(parse(it.getString(0)),it.getInt(1)==1,it.getLong(2),
         it.getLong(3),it.getLong(4),it.getInt(5)==1)
@@ -295,4 +310,76 @@ internal object ListeningLibrary {
         checkVersion(db,m)
         db.execSQL("DELETE FROM mixes WHERE uid=?",arrayOf(m.id))
     }.also {AudioBooks.mark(c,m.id,false)}
+
+    private const val details="""SELECT s.meta,n.locks,s.lyrics,n.source,n.changed
+        FROM songs s LEFT JOIN label_notes n USING(uid)"""
+    private fun Cursor.label():LabelRow {
+        val values=getString(1).orEmpty().split(',')
+        return LabelRow(parse(getString(0)),LabelField.entries.filter { it.name in values }.toSet(),
+            !getString(2).isNullOrBlank(),getString(3).orEmpty(),getLong(4))
+    }
+    private fun row(db: SQLiteDatabase,uid:String)=db.rawQuery("$details WHERE s.uid=?",arrayOf(uid)).use {
+        if(it.moveToFirst())it.label() else null
+    }
+    suspend fun label(c:Context,t:Track)=read(c){db->row(db,t.key) ?: LabelRow(t)}
+    suspend fun labels(c:Context)=read(c) { db ->
+        db.rawQuery("$details ORDER BY s.rowid DESC LIMIT ${QueueIds.LIMIT}",null).rows {it.label()}
+    }
+    suspend fun batches(c:Context)=read(c) { db->
+        db.rawQuery("""SELECT b.id,b.at,b.source,count(*) FROM label_batches b JOIN label_undo u ON u.batch=b.id
+            GROUP BY b.id ORDER BY b.id DESC""",null).rows {LabelBatch(it.getLong(0),it.getLong(1),it.getString(2),it.getInt(3))}
+    }
+    private fun flags(set:Set<LabelField>)=set.sortedBy { it.ordinal }.joinToString(",") {it.name}
+    private fun updateLabel(db:SQLiteDatabase,old:Track,t:Track,locks:String,source:String,at:Long) {
+        require(t.key==old.key && t.document==old.document && t.source==old.source && t.originalLabel==old.originalLabel)
+        db.execSQL("UPDATE songs SET meta=?,name=?,artist=?,album=? WHERE uid=?",
+            arrayOf(encode(t),t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),t.key))
+        if (at==0L) db.execSQL("DELETE FROM label_notes WHERE uid=?",arrayOf(t.key))
+        else db.execSQL("INSERT OR REPLACE INTO label_notes(uid,locks,source,changed) VALUES(?,?,?,?)",
+            arrayOf<Any>(t.key,locks,source,at))
+        // A bookmark follows its selected cover when its display labels change.
+        for (kind in listOf(LibraryFacet.ALBUM,LibraryFacet.ARTIST)) {
+            val a=old.collectionKey(kind) ?: continue
+            val b=t.collectionKey(kind) ?: continue
+            if (a==b)continue
+            db.execSQL("""UPDATE OR IGNORE bookmarks SET name=?,credit=?
+                WHERE cover=? AND kind=? AND name=? AND credit=?""",
+                arrayOf(b.name,b.credit,t.key,kind.name,a.name,a.credit))
+        }
+    }
+
+    private fun applyLabels(db:SQLiteDatabase,edits:List<LabelChange>):Long {
+        require(edits.isNotEmpty() && edits.size<=QueueIds.LIMIT && edits.distinctBy {it.after.key}.size==edits.size)
+        val now=System.currentTimeMillis()
+        db.execSQL("INSERT INTO label_batches(at,source) VALUES(?,?)",arrayOf<Any>(now,edits.first().source))
+        val batch=db.rawQuery("SELECT last_insert_rowid()",null).use {it.moveToFirst();it.getLong(0)}
+        for (edit in edits) {
+            val t=edit.before.track
+            var current=row(db,t.key)
+            if(current==null && edit.before.changed==0L) {
+                store(db,t,true)
+                current=row(db,t.key)
+            }
+            if(current==null || current.changed!=edit.before.changed || current.locked!=edit.before.locked ||
+                current.track.copy(state=t.state,detail=t.detail)!=t) throw LabelConflict()
+            db.execSQL("INSERT INTO label_undo(batch,uid,oldmeta,locks,source,changed) VALUES(?,?,?,?,?,?)",
+                arrayOf<Any>(batch,t.key,encode(current.track),flags(current.locked),current.source,current.changed))
+            updateLabel(db,current.track,edit.after,flags(edit.locks),edit.source,now)
+        }
+        db.execSQL("DELETE FROM label_batches WHERE id NOT IN(SELECT id FROM label_batches ORDER BY id DESC LIMIT 50)")
+        return batch
+    }
+    suspend fun applyLabels(c:Context,edits:List<LabelChange>)=change(c) {db -> applyLabels(db,edits)}
+    suspend fun undoLabels(c:Context,batch:Long)=change(c) { db->
+        val newest=db.rawQuery("SELECT max(id) FROM label_batches",null).use {it.moveToFirst();it.getLong(0)}
+        if(newest!=batch || batch<=0L)throw LabelConflict()
+        db.rawQuery("SELECT oldmeta,locks,source,changed FROM label_undo WHERE batch=?",arrayOf(batch.toString())).use { rows->
+            while(rows.moveToNext()) {
+                val old=parse(rows.getString(0))
+                val current=row(db,old.key) ?: throw LabelConflict()
+                updateLabel(db,current.track,old,rows.getString(1),rows.getString(2),rows.getLong(3))
+            }
+        }
+        db.execSQL("DELETE FROM label_batches WHERE id=?",arrayOf<Any>(batch))
+    }
 }

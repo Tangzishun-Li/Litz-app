@@ -56,6 +56,10 @@ internal object PhoneAudio {
         artwork.remember(t,f)
     }
     suspend fun artwork(c:Context,t:Track):File? = withContext(Dispatchers.IO) {
+        if(t.pressing.art.isNotEmpty()) {
+            val personal=ReleaseLookup.coverFile(c,t.pressing.art)
+            if(personal.isFile)return@withContext personal
+        }
         val f=cover(c,t)
         if(f.isFile) {artwork.remember(t,f);return@withContext f}
         if(!t.phoneAudio && !offline(c,t).isFile)return@withContext null
@@ -97,9 +101,15 @@ internal object PhoneAudio {
             fun text(id:Int)=reader.extractMetadata(id)?.trim()?.take(180).orEmpty()
             if(text(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="no")return null
             val duration=(text(MediaMetadataRetriever.METADATA_KEY_DURATION).toLongOrNull()?:0L)/1000
+            fun number(id:Int)=text(id).substringBefore('/').toIntOrNull()?.takeIf {it in 1..9999}?.toString().orEmpty()
+            val pressing=Pressing(year=number(MediaMetadataRetriever.METADATA_KEY_YEAR),
+                credit=text(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
+                number=number(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER),
+                disc=number(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER),
+                embeddedCover=runCatching { reader.embeddedPicture!=null }.getOrDefault(false))
             val t=Track(key,text(MediaMetadataRetriever.METADATA_KEY_TITLE).ifBlank {fileLabel},
                 text(MediaMetadataRetriever.METADATA_KEY_ARTIST),text(MediaMetadataRetriever.METADATA_KEY_ALBUM),
-                "本机",duration.coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),"song","","",bytes,"",uri.toString())
+                "本机",duration.coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),"song","","",bytes,"",uri.toString(),pressing=pressing)
             tags[key]=SongTags.from(uri,runCatching {text(MediaMetadataRetriever.METADATA_KEY_GENRE)}.getOrDefault(""))
             return t
         } catch(e:SecurityException){throw e}
