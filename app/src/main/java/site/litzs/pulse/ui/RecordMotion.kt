@@ -1,6 +1,8 @@
 package site.litzs.pulse.ui
 
 import androidx.activity.BackEventCompat
+import androidx.core.graphics.get
+import androidx.core.graphics.scale
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
@@ -136,14 +138,14 @@ internal fun Modifier.recordDrag(
 /** Bounded sampling, off the UI thread. The result only tints the light background. */
 internal fun artworkTone(bitmap: android.graphics.Bitmap): Color? {
     if (bitmap.isRecycled || bitmap.config == android.graphics.Bitmap.Config.HARDWARE) return null
-    val pixels = android.graphics.Bitmap.createScaledBitmap(bitmap, 18, 18, true)
+    val pixels = bitmap.scale(18, 18, true)
     return try {
         var weight = 0f
         var red = 0f
         var green = 0f
         var blue = 0f
         for (x in 0..17) for (y in 0..17) {
-            val pixel = Color(pixels.getPixel(x, y))
+            val pixel = Color(pixels[x, y])
             if (pixel.alpha < .65f) continue
             val low = minOf(pixel.red, pixel.green, pixel.blue)
             val high = maxOf(pixel.red, pixel.green, pixel.blue)

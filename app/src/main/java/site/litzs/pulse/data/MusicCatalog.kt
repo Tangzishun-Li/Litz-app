@@ -4,6 +4,7 @@ import android.content.Context
 import android.icu.text.AlphabeticIndex
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.content.edit
 import java.text.Collator
 import java.util.Locale
 
@@ -23,8 +24,10 @@ internal data class ShelfPlan(
     fun show(section: ShelfSection, on: Boolean) =
         copy(hidden = if (on) hidden - section else hidden + section)
     fun save(c: Context) {
-        MusicRoutes.prefs(c).edit().putString("shelf", order.joinToString(",") { it.name })
-            .putStringSet("hidden-shelves", hidden.map { it.name }.toSet()).apply()
+        MusicRoutes.prefs(c).edit {
+            putString("shelf", order.joinToString(",") { it.name })
+            putStringSet("hidden-shelves", hidden.map { it.name }.toSet())
+        }
     }
     companion object {
         fun read(c: Context): ShelfPlan {

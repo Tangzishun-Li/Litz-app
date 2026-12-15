@@ -1,6 +1,7 @@
 package site.litzs.pulse.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.core.content.edit
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
@@ -120,7 +121,7 @@ internal fun MusicLibrary(
             if (origin == MusicOrigin.NAS && !isMix) TextButton(doors.nas) { Text("浏览飞牛") }
             if (cased) IconButton({
                 grid = !grid
-                MusicRoutes.prefs(c).edit().putBoolean("covers-grid", grid).apply()
+                MusicRoutes.prefs(c).edit { putBoolean("covers-grid", grid) }
             }) {
                 Glyph(if (grid) Mark.LIBRARY else Mark.GRID, Tide, 20.dp, if (grid) "改用列表" else "改用封面墙")
             }

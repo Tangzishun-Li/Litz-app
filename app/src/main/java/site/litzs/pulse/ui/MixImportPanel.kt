@@ -97,7 +97,7 @@ internal fun AddFromCatalog(room: Int, close: () -> Unit, add: (List<Track>) -> 
     val c = LocalContext.current
     var term by rememberSaveable { mutableStateOf("") }
     var issue by remember { mutableStateOf("") }
-    var chosen by remember { mutableStateOf(linkedMapOf<String, Track>()) }
+    var chosen by remember { mutableStateOf<Map<String, Track>>(emptyMap()) }
     val records by produceState<List<Track>?>(null, term) {
         val q = term
         if (q.isNotEmpty()) delay(130)
