@@ -52,7 +52,17 @@ class GatewayRoundTripTest {
         assertEquals(15.0,sample.cpu,0.01)
         val quota=providerReading(AiProvider.CODEX,read(edge,"/codex"),System.currentTimeMillis()/1000)
         assertEquals(63.0,quota.windows.single().remaining,0.01)
-        val release=checkNotNull(Releases.parse(read(edge,"/updates/latest"),"4.0"))
+        val version = checkNotNull(args.getString("targetVersion"))
+        val choices = Releases.parsePreviews(org.json.JSONArray(
+            send(request(edge, "/updates/previews"), 200).decodeToString()))
+        val release = if (checkNotNull(LitzVersion.read(version)).channel != null) {
+            send(request(edge, "/updates/latest"), 404)
+            choices.single()
+        } else {
+            assertTrue(choices.isEmpty())
+            checkNotNull(Releases.parse(read(edge,"/updates/latest"),"4.0"))
+        }
+        assertEquals(version, release.name)
         assertEquals(args.getString("targetDigest"),release.digest)
         val path="/updates/apk/"+release.digest
         val initial=request(edge,path)

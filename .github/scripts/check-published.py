@@ -16,8 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"selfhost"))
 import update_cache
 
 tag=os.environ["PUBLIC_TAG"]
-if not re.fullmatch(r"v[0-9]+(?:[.][0-9]+){1,2}", tag):
-    raise ValueError("Stable releases only")
+preview=bool(update_cache.PREVIEW.fullmatch(tag))
+if not preview and not update_cache.STABLE.fullmatch(tag):
+    raise ValueError("Expected a stable release or a recognized module preview")
+stable_kits = ("v5.2", "v5.2.1", "v5.2.2", "v5.2.3", "v5.3.0")
 tools=Path(os.environ["ANDROID_HOME"])/"build-tools"/"36.0.0"
 certificate="6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724"
 # Shared runner IPs can exhaust the anonymous metadata quota. The separate
@@ -26,7 +28,7 @@ certificate="6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724"
 if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
     raise RuntimeError("Unexpected credentials in the public download step")
 metadata=Path(os.environ["RUNNER_TEMP"])/"published-release.json"
-release=update_cache.manifest(json.loads(metadata.read_text(encoding="utf-8")))
+release=update_cache.manifest(json.loads(metadata.read_text(encoding="utf-8")), preview=preview)
 if release["tag_name"] != tag:
     raise ValueError("Mismatched release tag")
 http=urllib.request.build_opener(update_cache.OfficialOnly)
@@ -37,7 +39,7 @@ with tempfile.TemporaryDirectory() as work:
     for attempt in range(4):
         try:
             with http.open(request, timeout=45) as response:
-                resolved=update_cache.store(root, release, response)
+                resolved=update_cache.store(root, release, response, preview=preview)
             break
         except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
             if attempt == 3:
@@ -45,7 +47,15 @@ with tempfile.TemporaryDirectory() as work:
             time.sleep(8*(attempt+1))
     if resolved != tag:
         raise RuntimeError("Unexpected tag")
-    asset=update_cache.latest(root)["assets"][0]
+    if preview:
+        cached, = update_cache.previews(root)
+        if update_cache.latest(root) is not None:
+            raise ValueError("Preview reached stable cache")
+    else:
+        cached=update_cache.latest(root)
+        if update_cache.previews(root):
+            raise ValueError("Stable reached preview cache")
+    asset=cached["assets"][0]
     sha=asset["digest"].removeprefix("sha256:")
     apk=root/"updates"/(sha+".apk")
     report=subprocess.check_output([tools/"apksigner","verify","--verbose","--print-certs",apk],text=True)
@@ -66,7 +76,7 @@ with tempfile.TemporaryDirectory() as work:
         result.update(block)
     if result.hexdigest()!=sha:
         raise RuntimeError("Resumed download differs from official release")
-    if tag in ("v5.2", "v5.2.1", "v5.2.2", "v5.2.3"):
+    if tag in stable_kits or tag.startswith("v5.2.4-"):
         output = Path("out/test")
         output.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(apk, output/"release.apk")
@@ -78,7 +88,7 @@ with tempfile.TemporaryDirectory() as work:
 # kit separately so an extra ZIP can never be mistaken for an application.
 kit_name = f"Litz-{tag[1:]}-fnOS.zip"
 kits = [row for row in json.loads(metadata.read_bytes())["assets"] if row["name"] == kit_name]
-if tag in ("v5.2", "v5.2.1", "v5.2.2", "v5.2.3") and not kits:
+if tag in stable_kits and not kits:
     raise ValueError("Missing fnOS kit")
 if kits:
     import io

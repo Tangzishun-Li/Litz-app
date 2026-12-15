@@ -14,7 +14,7 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-t
 tools=$ANDROID_HOME/build-tools/36.0.0
 api=35
 image='system-images;android-35;default;x86_64'
-if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.[123] ) ]]; then
+if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" != v5.2 ) ]]; then
     api=37
     image='system-images;android-37.0;google_apis;x86_64'
 fi
@@ -41,7 +41,7 @@ fi
 "$tools/aapt" dump badging out/test/release.apk > "$work/info"
 code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
-[[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ ]]
+[[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss))?)?$ ]]
 if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed ]]; then
     predecessor=5.1.10
     digest=8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914
@@ -56,6 +56,10 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed ]]; then
     if [[ "$SUITE" == signed && "$version" == 5.2.3 ]]; then
         predecessor=5.2.2
         digest=196fdc2e227fb71a8d351c828010abf0db99b6e2e17ff3a86716012913040710
+    fi
+    if [[ "$SUITE" == signed && ( "$version" == 5.2.4-* || "$version" == 5.3.0 ) ]]; then
+        predecessor=5.2.3
+        digest=c9303326eddea685dccd5b0d8050e2792605aae02d4f46a80fa43f649ca628e1
     fi
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
         "https://github.com/Tangzishun-Li/Litz-app/releases/download/v$predecessor/Litz-$predecessor.apk" \
@@ -247,7 +251,7 @@ case "$SUITE" in
         done
         grep -q 'offline fixture ready' "$work/host.log"
         adb reverse tcp:19838 tcp:19838
-        run_tests gateway -e roundtrip 1 -e targetDigest "$sha"
+        run_tests gateway -e roundtrip 1 -e targetVersion "$version" -e targetDigest "$sha"
         adb reverse --remove tcp:19838
         wait "$gateway_pid"
         unset gateway_pid

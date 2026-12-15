@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Stable release tag, for example v5.1
+        description: Public stable or module preview tag
         required: true
         type: string
 permissions:
@@ -26,7 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$PUBLIC_TAG" =~ ^v[0-9]+[.][0-9]+([.][0-9]+)?$ ]]
+          [[ "$PUBLIC_TAG" =~ ^v[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss))?)?$ ]]
           metadata="$RUNNER_TEMP/published-release.json"
           for attempt in 1 2 3 4; do
             if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$PUBLIC_TAG" > "$metadata" &&
@@ -49,7 +49,7 @@ jobs:
           fi
           python3 -B .github/scripts/check-published.py
       - name: Install the two unmodified public APKs on a clean offline device
-        if: env.PUBLIC_TAG == 'v5.2' || env.PUBLIC_TAG == 'v5.2.1' || env.PUBLIC_TAG == 'v5.2.2' || env.PUBLIC_TAG == 'v5.2.3'
+        if: env.PUBLIC_TAG == 'v5.2' || env.PUBLIC_TAG == 'v5.2.1' || env.PUBLIC_TAG == 'v5.2.2' || env.PUBLIC_TAG == 'v5.2.3' || env.PUBLIC_TAG == 'v5.3.0' || startsWith(env.PUBLIC_TAG, 'v5.2.4-')
         env:
           HOSTED_RUNNER: ${{ runner.environment }}
           SUITE: signed
