@@ -17,7 +17,8 @@ enum class Part(val title: String, val explanation: String) {
     READER("阅读", "书库、书源、漫画与读书笔记"),
     TOOLS("电脑工具", "电脑采样、远程桌面与可选中转"),
     TRAFFIC("节点管理", "订阅流量、快速复制与到期提醒"),
-    BLOG("博客工作室", "文章、草稿与发布记录");
+    BLOG("博客工作室", "文章、草稿与发布记录"),
+    INTERESTS("兴趣馆", "跨平台收藏、项目动态与兴趣时间线");
 
     fun enabled(ctx: Context) = ctx.getSharedPreferences("sections_v3", 0).getBoolean(name, true)
 
@@ -39,6 +40,7 @@ enum class Part(val title: String, val explanation: String) {
                 dismissChannel(app, TrafficAlerts.CHANNEL)
             }
             if (this == BLOG) BlogStudio.forget()
+            if (this == INTERESTS) site.litzs.pulse.interests.InterestSessions.stop()
             if (this == MUSIC) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                 InboxMonitor.stop(app)
                 SongLyrics.invalidate()

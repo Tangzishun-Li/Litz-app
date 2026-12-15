@@ -53,6 +53,7 @@ private data class Launch(
     val book: android.net.Uri? = null,
     val bookMime: String? = null,
     val ruleLink: String? = null,
+    val sharedText: String? = null,
 )
 
 class MainActivity : ComponentActivity() {
@@ -131,8 +132,17 @@ class MainActivity : ComponentActivity() {
             intent.action==Intent.ACTION_VIEW && link.length <= 12_288 && link.startsWith("legado://import/",true) &&
                 runCatching { site.litzs.pulse.reader.RuleLinks.parse(link) }.isSuccess
         }
-        val target =
-            if (source != null || ruleLink != null) Destination.BOOKS else Destination.fromAction(intent.action)
+        val shared = if (intent.action == Intent.ACTION_SEND &&
+            intent.type?.substringBefore(';')?.trim().equals("text/plain", true)) {
+            runCatching {
+                intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.takeIf { it.length in 1..65_536 }?.toString()
+            }.getOrNull()
+        } else null
+        val target = when {
+            source != null || ruleLink != null -> Destination.BOOKS
+            shared != null -> Destination.INTERESTS
+            else -> Destination.fromAction(intent.action)
+        }
         if (target != Destination.HOME)
             launchTarget =
                 Launch(
@@ -142,6 +152,7 @@ class MainActivity : ComponentActivity() {
                     source,
                     source?.let { IncomingBook.mime(intent.type) },
                     ruleLink,
+                    shared?.takeIf { Part.INTERESTS.enabled(this) },
                 )
     }
 }
@@ -166,6 +177,7 @@ private fun RemoteControlApp(
     val musicWindow = rememberSaveable(saver = MusicWindow.saver) { MusicWindow() }
     var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     var incomingRule by remember { mutableStateOf<String?>(null) }
+    var sharedText by remember { mutableStateOf<String?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
     var bookWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
@@ -218,6 +230,7 @@ private fun RemoteControlApp(
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
+            sharedText = it.sharedText?.takeIf { Part.INTERESTS in activeParts }
             incomingRule = it.ruleLink?.takeIf { Part.READER in activeParts }
             incomingMime = it.bookMime
             incomingBook = it.book?.takeIf { Part.READER in activeParts }
@@ -459,6 +472,11 @@ private fun RemoteControlApp(
                                     when (tab) {
                                         Destination.ABOUT -> About(open)
                                         Destination.BLOG -> BlogDesk(!behind,settings)
+                                        Destination.INTERESTS -> site.litzs.pulse.interests.InterestDesk(
+                                            active = !behind,
+                                            shared = sharedText,
+                                            consumed = { sharedText = null },
+                                        )
                                         Destination.HOME -> Workspace(settings, status, open)
                                         Destination.LIBRARY ->
                                             Workspace(settings, status, open, true)
