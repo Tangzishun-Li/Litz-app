@@ -5,7 +5,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import java.nio.ByteBuffer
 import java.util.Base64
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -107,6 +108,56 @@ class MusicSetupTest {
             NasAccess.forget(c,NasRoute.RELAY)
             NasAccess.forget(c,NasRoute.HOME)
         }
+    }
+
+    @Test fun rawJpegFallbackIsScaledBeforeCachingAndTinyCoversStayUntouched():Unit=runBlocking {
+        val profile=NasProfile(NasRoute.RELAY,"https://art.invalid","demo","demo","r".repeat(48),false)
+        val row=NasGroup("album","example","offline",1,true,cover="album-cover")
+        fun make(width:Int,height:Int):ByteArray {
+            val bitmap=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.RGB_565)
+            try {
+                bitmap.eraseColor(0xff336688.toInt())
+                val out=java.io.ByteArrayOutputStream()
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG,90,out))
+                return out.toByteArray()
+            } finally {bitmap.recycle()}
+        }
+        suspend fun fetch(raw:ByteArray):ByteArray {
+            val client=okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                val req=chain.request()
+                if(req.url.encodedPath!="/rest/getCoverArt.view") throw java.io.IOException("fixture")
+                okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("OK").body(raw.toResponseBody()).build()
+            }.build()
+            return NasMusic(profile,client).thumbnail(row)
+        }
+        val small=make(164,164)
+        assertArrayEquals(small,fetch(small))
+        val limited=fetch(make(2048,1024))
+        val opt=android.graphics.BitmapFactory.Options().apply {inJustDecodeBounds=true}
+        android.graphics.BitmapFactory.decodeByteArray(limited,0,limited.size,opt)
+        assertEquals(164,opt.outWidth)
+        assertEquals(82,opt.outHeight)
+        assertTrue(runCatching {fetch(byteArrayOf(1,2,3))}.isFailure)
+        assertTrue(runCatching {fetch(ByteArray((2 shl 20)+1))}.isFailure)
+    }
+
+    @Test fun leavingAnAlbumCancelsTheInFlightCoverRequest():Unit=runBlocking {
+        val profile=NasProfile(NasRoute.RELAY,"https://art.invalid","demo","demo","r".repeat(48),false)
+        val group=NasGroup("album","sample","demo",1,true,cover="sample-id")
+        val started=CompletableDeferred<okhttp3.Call>()
+        val release=java.util.concurrent.CountDownLatch(1)
+        val client=okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            started.complete(chain.call())
+            release.await(10,java.util.concurrent.TimeUnit.SECONDS)
+            throw java.io.IOException("fixture closed")
+        }.build()
+        val reader=launch { NasMusic(profile,client).thumbnail(group) }
+        try {
+            val request=withTimeout(8000) { started.await() }
+            withTimeout(3000) {reader.cancelAndJoin()}
+            assertTrue(request.isCanceled())
+        } finally { release.countDown(); reader.cancel() }
     }
 
     @Test fun pagePreviewIsBoundedAndNeverFollowsAnotherUser() {

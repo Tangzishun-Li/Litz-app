@@ -1,7 +1,9 @@
 package site.litzs.pulse.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -301,18 +303,36 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 throw NasError("没有收到可播放的音频，尚未关联")
         }
     }
-    private suspend fun bytes(req: Request, cap: Int = 6 shl 20): ByteArray = withContext(Dispatchers.IO) {
-        client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) throw NasError(when (res.code) {
-                401,403 -> "访问被拒绝，请检查音乐账号或中转访问码"
-                404 -> "找不到播放接口，请填写 Navidrome 根地址并检查中转访问码"
-                502,503,504 -> "中转尚未连到飞牛，请检查家庭侧服务"
-                else -> "音乐服务暂不可用，请核对连接"
-            },res.code)
-            val raw = res.peekBody(cap+1L).bytes()
-            if (raw.size !in 1..cap) throw NasError("结果过大或为空，试试更具体的关键词")
-            raw
-        }
+    private fun bounded(res:Response,cap:Int):ByteArray {
+        if (!res.isSuccessful) throw NasError(when (res.code) {
+            401,403 -> "访问被拒绝，请检查音乐账号或中转访问码"
+            404 -> "找不到播放接口，请填写 Navidrome 根地址并检查中转访问码"
+            502,503,504 -> "中转尚未连到飞牛，请检查家庭侧服务"
+            else -> "音乐服务暂不可用，请核对连接"
+        },res.code)
+        if(res.body.contentLength()>cap) throw NasError("结果过大，试试更具体的关键词")
+        val raw = res.peekBody(cap+1L).bytes()
+        if (raw.size !in 1..cap) throw NasError("结果过大或为空，试试更具体的关键词")
+        return raw
+    }
+    private suspend fun bytes(req:Request):ByteArray = withContext(Dispatchers.IO) {
+        client.newCall(req).execute().use { bounded(it,6 shl 20) }
+    }
+    // A row scrolled out of view must release its transfer and its cover slot.
+    // Keep metadata and playlist writes on their existing execution path.
+    private suspend fun artwork(req:Request):ByteArray = suspendCancellableCoroutine { wait ->
+        val job=client.newCall(req)
+        wait.invokeOnCancellation { job.cancel() }
+        job.enqueue(object:Callback {
+            override fun onFailure(call:Call,e:IOException) {
+                wait.resumeWith(Result.failure(e))
+            }
+            override fun onResponse(call:Call,response:Response) {
+                val value=try { Result.success(response.use { bounded(it,2 shl 20) }) }
+                    catch(e:Exception) { Result.failure(e) }
+                wait.resumeWith(value)
+            }
+        })
     }
     private suspend fun query(name: String, vararg args: Pair<String,String>): JSONObject =
         withContext(Dispatchers.IO) {
@@ -416,13 +436,39 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         identifier(t)
         image(t.nasCover,560)
     }
-    suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,if(profile.mode==NasRoute.RELAY)128 else 164) }
+    // Keep the same thumbnail key on both routes and reuse the server's existing cache.
+    suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,164) }
     private suspend fun image(art:String,edge:Int):ByteArray {
-        val data=bytes(profile.request("getCoverArt",mapOf("id" to id(art),"size" to edge.toString())),2 shl 20)
-        val opt = BitmapFactory.Options().apply { inJustDecodeBounds=true }
+        val data=artwork(profile.request("getCoverArt",mapOf("id" to id(art),"size" to edge.toString())))
+        currentCoroutineContext().ensureActive()
+        val opt=BitmapFactory.Options().apply { inJustDecodeBounds=true }
         BitmapFactory.decodeByteArray(data,0,data.size,opt)
-        check(opt.outWidth in 1..1536 && opt.outHeight in 1..1536)
-        return data
+        val w=opt.outWidth
+        val h=opt.outHeight
+        check(w>0 && h>0)
+        if(maxOf(w,h)<=1536)return data
+        // Some servers return the embedded original when their thumbnailer
+        // cannot resize a large JPEG. Bound the compressed input and pixels,
+        // sample at decode time, and cache only the requested size.
+        check(opt.outMimeType=="image/jpeg" && maxOf(w,h)<=12288 && w.toLong()*h<=100_000_000L)
+        var sample=1
+        while(maxOf(w,h)/sample>=2*edge)sample*=2
+        val sampled=checkNotNull(BitmapFactory.decodeByteArray(data,0,data.size,BitmapFactory.Options().apply {
+            inSampleSize=sample
+            inPreferredConfig=Bitmap.Config.RGB_565
+        }))
+        try {
+            currentCoroutineContext().ensureActive()
+            val longEdge=maxOf(sampled.width,sampled.height)
+            val result=Bitmap.createScaledBitmap(sampled,
+                (sampled.width*edge/longEdge).coerceAtLeast(1),
+                (sampled.height*edge/longEdge).coerceAtLeast(1),true)
+            try {
+                val sink=ByteArrayOutputStream()
+                check(result.compress(Bitmap.CompressFormat.JPEG,90,sink))
+                return sink.toByteArray()
+            } finally { if(result!==sampled)result.recycle() }
+        } finally { sampled.recycle() }
     }
     suspend fun lyrics(t:Track)=lyricVersions(t).firstOrNull()?.second.orEmpty()
 

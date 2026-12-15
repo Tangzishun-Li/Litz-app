@@ -96,7 +96,8 @@ graphics=(-gpu swangle -feature -Vulkan -memory 3000)
 # API 37 needs the Vulkan path for task snapshots. Do not reuse the API 35 workaround.
 if [[ $api == 37 ]]; then graphics=(-gpu swiftshader -memory 4096 -partition-size 8192); fi
 if [[ "$SUITE" == music17 ]]; then
-    graphics+=(-camera-back "imagefile:$PWD/.github/fixtures/music-camera.png")
+    test -s "$PWD/.github/fixtures/music-camera.png"
+    graphics+=(-camera-back "imagefile:$PWD/.github/fixtures/music-camera.png" -camera-front none)
 fi
 emulator -avd LitzTest -port 5582 -no-window -no-snapshot -no-boot-anim -no-audio \
     "${graphics[@]}" -cores 2 -accel on -no-metrics > "$work/boot.log" 2>&1 &
@@ -278,6 +279,15 @@ case "$SUITE" in
             timeout 5 adb exec-out screencap -p > "$report/$1-screen.png" 2>/dev/null || true
         }
         adb shell pm grant "$pkg" android.permission.CAMERA
+        adb shell pm list features | grep -F 'hardware.camera' || true
+        adb logcat -c
+        (run_tests camera17) || {
+            save_music_failure camera
+            grep -iE 'camera|imagefile' "$work/boot.log" | tail -n 20 || true
+            adb shell dumpsys media.camera | grep -iE 'device [0-9]|Open Camera|camera devices|error' | head -n 20 || true
+            adb logcat -d -s CameraX Camera2CameraImpl CameraProvider CameraController CameraService CameraDeviceClient PreviewView | tail -n 70 || true
+        }
+        seed
         (run_tests music17) || save_music_failure library
         seed
         (run_tests transport17 -e hosted 1) || save_music_failure transport
