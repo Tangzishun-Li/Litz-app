@@ -1,5 +1,6 @@
 """Use the same public GitHub metadata and range reader as the optional gateway."""
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -41,7 +42,7 @@ with tempfile.TemporaryDirectory() as work:
             with http.open(request, timeout=45) as response:
                 resolved=update_cache.store(root, release, response, preview=preview)
             break
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError):
+        except (urllib.error.URLError, ConnectionError, IncompleteRead, TimeoutError, ValueError, KeyError):
             if attempt == 3:
                 raise
             time.sleep(8*(attempt+1))
@@ -107,7 +108,7 @@ if kits:
             if len(raw) != item["size"] or "sha256:" + hashlib.sha256(raw).hexdigest() != item["digest"]:
                 raise ValueError("Starter kit digest mismatch")
             break
-        except (urllib.error.URLError, TimeoutError, ValueError):
+        except (urllib.error.URLError, ConnectionError, IncompleteRead, TimeoutError, ValueError):
             if attempt == 3:
                 raise
             time.sleep(8 * (attempt + 1))

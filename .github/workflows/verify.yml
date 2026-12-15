@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
       - name: Check local guide links and screenshot metadata
         run: python3 ../.github/scripts/check-docs.py
+      - name: Exercise interrupted baseline downloads with offline responses
+        run: python3 -B ../.github/scripts/test_baseline.py -v
       - name: Check Compose profiles
         run: |
           docker compose --profile '*' config --quiet

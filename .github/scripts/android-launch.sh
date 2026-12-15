@@ -61,9 +61,7 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUIT
         predecessor=5.2.3
         digest=c9303326eddea685dccd5b0d8050e2792605aae02d4f46a80fa43f649ca628e1
     fi
-    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
-        "https://github.com/Tangzishun-Li/Litz-app/releases/download/v$predecessor/Litz-$predecessor.apk" \
-        -o "$work/previous.apk"
+    python3 -B .github/scripts/fetch_baseline.py "$predecessor" "$digest" "$work/previous.apk"
     echo "$digest  $work/previous.apk" | sha256sum -c -
   "$tools/apksigner" verify "$work/previous.apk"
 fi
