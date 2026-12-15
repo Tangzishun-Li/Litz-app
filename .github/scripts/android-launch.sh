@@ -96,6 +96,8 @@ graphics=(-gpu swangle -feature -Vulkan -memory 3000)
 # API 37 needs the Vulkan path for task snapshots. Do not reuse the API 35 workaround.
 if [[ $api == 37 ]]; then graphics=(-gpu swiftshader -memory 4096 -partition-size 8192); fi
 if [[ "$SUITE" == music17 ]]; then
+    # The API 37 imagefile camera can crop the input off-centre in portrait.
+    # A calibration sheet repeats the same synthetic QR along both axes.
     test -s "$PWD/.github/fixtures/music-camera.png"
     graphics+=(-camera-back "imagefile:$PWD/.github/fixtures/music-camera.png" -camera-front emulated)
 fi

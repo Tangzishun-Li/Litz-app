@@ -75,10 +75,14 @@ internal class ScanLuma {
             }
         }
         val source = PlanarYUVLuminanceSource(square,side,side,0,0,side,side,false)
-        return try {
-            reader.decode(BinaryBitmap(HybridBinarizer(source)), hints).text
+        fun decode(area:com.google.zxing.LuminanceSource):String? = try {
+            reader.decode(BinaryBitmap(HybridBinarizer(area)), hints).text
         } catch (_: com.google.zxing.ReaderException) { null }
         finally { reader.reset() }
+        // A configuration sheet can put more than one code in the field of
+        // view. Prefer the one the user is aiming at, then try the whole frame.
+        val pad=side/5
+        return decode(source.crop(pad,pad,side-2*pad,side-2*pad)) ?: decode(source)
     }
 
     fun release() { square.fill(0) }
@@ -105,12 +109,18 @@ internal object PreviewScan {
         }
         val gray=source.matrix
         try {
-            val global=BinaryBitmap(com.google.zxing.common.GlobalHistogramBinarizer(source))
-            for(image in listOf(BinaryBitmap(HybridBinarizer(source)),global)) {
-                try { return QRCodeReader().decode(image,hints).text }
-                catch (_:com.google.zxing.ReaderException) { /* try the other threshold */ }
+            val x=source.width/5
+            val y=source.height/5
+            for(area in listOf(source.crop(x,y,source.width-2*x,source.height-2*y),source)) {
+                val global=BinaryBitmap(com.google.zxing.common.GlobalHistogramBinarizer(area))
+                for(image in listOf(BinaryBitmap(HybridBinarizer(area)),global)) {
+                    try { return QRCodeReader().decode(image,hints).text }
+                    catch (_:com.google.zxing.ReaderException) { /* try the other threshold */ }
+                }
+                try { straight(global.blackMatrix)?.let { return it } }
+                catch (_:com.google.zxing.ReaderException) { /* low contrast */ }
             }
-            return try { straight(global.blackMatrix) } catch (_:com.google.zxing.ReaderException) { null }
+            return null
         } finally { gray.fill(0) }
     }
 
