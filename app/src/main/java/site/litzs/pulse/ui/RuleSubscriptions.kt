@@ -18,6 +18,9 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -260,8 +263,15 @@ private fun ColumnScope.SubscriptionList(
 ) {
     val multi=state.selectedIds.isNotEmpty()
     val formatter=remember { SimpleDateFormat("MM-dd HH:mm",Locale.getDefault()) }
-    if (state.isSearch) OutlinedTextField(state.searchKey,{onIntent(RuleSubIntent.Search(it))},
-        Modifier.fillMaxWidth(),singleLine=true,shape=RoundedCornerShape(16.dp),placeholder={Text("搜索订阅名或网址")})
+    if (state.isSearch) {
+        // Keep the IME's latest input local while the repository filters on its IO dispatcher.
+        var typed by remember {mutableStateOf(state.searchKey)}
+        val focus=remember {FocusRequester()}
+        OutlinedTextField(typed,{typed=it;onIntent(RuleSubIntent.Search(it))},
+            Modifier.fillMaxWidth().testTag("subscription-filter").focusRequester(focus),
+            singleLine=true,shape=RoundedCornerShape(16.dp),placeholder={Text("搜索订阅名或网址")})
+        LaunchedEffect(focus){focus.requestFocus()}
+    }
     if (multi) {
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             TextButton({onIntent(RuleSubIntent.SelectAll)}) { Text("全选") }

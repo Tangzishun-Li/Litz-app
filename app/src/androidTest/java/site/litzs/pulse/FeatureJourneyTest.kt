@@ -380,9 +380,13 @@ class FeatureJourneyTest {
                 tap("取消")
                 waitText("林间书单")
                 ui.onNodeWithContentDescription("搜索订阅").performClick()
-                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("无结果")
+                ui.waitUntil(5000) {
+                    ui.onAllNodesWithTag("subscription-filter").fetchSemanticsNodes().size==1
+                }
+                ui.onNodeWithTag("subscription-filter").assertIsDisplayed().performTextReplacement("无结果")
                 waitText("没有匹配的订阅")
                 ui.onNodeWithContentDescription("清除搜索").performClick()
+                ui.waitUntil(5000){ui.onAllNodesWithTag("subscription-filter").fetchSemanticsNodes().isEmpty()}
                 waitText("林间书单")
                 ui.onNodeWithContentDescription("关闭面板").performClick()
                 tap("书源")
