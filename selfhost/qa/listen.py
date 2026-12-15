@@ -127,7 +127,7 @@ def queue_roundtrip():
                  'data-album="海岸录音室" data-duration="4" data-source="netease"></li>')
     lib.engine.query=lambda *_:list(listing.items.values())
     def phone(path,**fields):
-        return lib.phone(path,json.dumps(fields))
+        return lib.phone(path,json.dumps(fields) if fields else None)
     def post(action,data,token=None):
         result=lib.worker("/agent/"+action,"Bearer "+token if token else "",json.dumps(data))
         if action=="finish" and not result.get("repeated"):
