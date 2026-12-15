@@ -108,14 +108,17 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var phoneMixes by remember {mutableStateOf(false)}
     var files by remember {mutableStateOf(false)}
     var trackInfo by remember {mutableStateOf<Track?>(null)}
-    var fullPlayer by rememberSaveable { mutableStateOf(false) }
+    val parentWindow=LocalMusicWindow.current
+    val fallback=rememberSaveable(saver=MusicWindow.saver){MusicWindow()}
+    val window=parentWindow?:fallback
+    val fullPlayer=window.page>=0
     fun play(tracks: List<Track>, start: Track? = null) {
         val result=LitzPlayer.play(c,tracks,start)
         if(!result.accepted){issue=result.hint;return}
         expanded = null
         if(shelf!="stream")shelf = ""
         selection = emptySet()
-        fullPlayer = true
+        window.expand()
     }
     val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) scope.launch {
@@ -605,7 +608,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     Text("交给飞牛  ·  " + selection.size + " 首")
                 }
             }
-        if (selection.isEmpty()) PlayerStrip { fullPlayer=true }
+        if (parentWindow==null && selection.isEmpty()) PlayerStrip(window::queue,window::expand)
     }
     if (shelf == "stream")
         NasListening(close = { shelf="" },trail=trail, play = ::play)
@@ -842,12 +845,12 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     if(phoneMixes)PhoneMixes({phoneMixes=false},::play)
     trackInfo?.let {t->TrackSheet(t,{trackInfo=null}){play(listOf(t),t)}}
     if(finder)MusicFinder(p,{finder=false},play=::play)
-    if (fullPlayer && active) PlayerRoom(p) { fullPlayer=false }
+    if (parentWindow==null && fullPlayer && active) PlayerRoom(p,window.page,window::close)
 }
 
 @Composable
-internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Boolean = false, adjust:Int=0, seek: (Int) -> Unit) {
-    val lines = remember(raw) { LyricTimeline.parse(raw.orEmpty()) }
+internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Boolean = false, adjust:Int=0, parsed:List<LyricLine>?=null, seek: (Int) -> Unit) {
+    val lines = parsed ?: remember(raw) { LyricTimeline.parse(raw.orEmpty()) }
     val active = if (ready) LyricTimeline.index(lines,(position.toLong()+adjust).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt()) else -1
     val state = rememberLazyListState()
     var manual by remember(raw){mutableStateOf(false)}
@@ -863,8 +866,8 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Bool
     Box(
         Modifier.fillMaxWidth()
             .heightIn(max = if(large) 490.dp else 230.dp)
-            .background(Paper, RoundedCornerShape(16.dp))
-            .padding(13.dp)
+            .background(if(large)Color.Transparent else Paper, RoundedCornerShape(16.dp))
+            .padding(if(large)6.dp else 13.dp)
     ) {
         if (lines.isEmpty())
             Text(
@@ -889,7 +892,8 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Bool
                             .background(if (current) SoftSea else Color.Transparent)
                             .clickable(enabled = ready) { manual=false;seek((line.at-adjust).coerceAtLeast(0)) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
-                        color = if (current) Tide else Print,
+                        color = if (current) Tide else if(large) Quiet else Print,
+                        fontWeight=if(current)androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Medium,
                         fontSize = if(large) { if(current) 21.sp else 17.sp } else if (current) 16.sp else 14.sp,
                         lineHeight = if(large) 31.sp else 23.sp,
                     )

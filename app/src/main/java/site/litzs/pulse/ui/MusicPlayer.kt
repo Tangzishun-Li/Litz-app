@@ -24,11 +24,11 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.*
@@ -59,54 +59,27 @@ internal fun PlayActions(t:Track, play:()->Unit, done:()->Unit) {
     if(issue.isNotBlank())Small(issue,Copper)
 }
 
-@Composable
-internal fun PlayerStrip(open:()->Unit) {
-    val c=LocalContext.current
-    val deck by LitzPlayer.state.collectAsStateWithLifecycle()
-    val song=deck.track ?: return
-    Column(Modifier.padding(horizontal=15.dp,vertical=5.dp).fillMaxWidth()
-        .clip(RoundedCornerShape(23.dp)).background(Navy).clickable(onClick=open)) {
-        Row(Modifier.padding(start=10.dp,end=7.dp,top=7.dp,bottom=7.dp),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            Cover(song,43.dp)
-            Column(Modifier.weight(1f)) {
-                Strong(song.name,15,Color.White)
-                Small(when {
-                    deck.error.isNotBlank() -> deck.error
-                    deck.loading -> "正在缓冲"
-                    deck.ended -> "播放结束"
-                    else -> song.artist.ifBlank { song.provider }+"  ·  "+clockText(deck.position)
-                },if(deck.error.isEmpty()) Cloud else Apricot,lines=1)
-            }
-            Tool(if(deck.playing || deck.loading)Mark.PAUSE else Mark.PLAY,
-                if(deck.playing || deck.loading)"暂停" else "继续播放",Navy,Foam) { LitzPlayer.toggle(c) }
-            Tool(Mark.NEXT,"下一首",Color.White,Navy) { LitzPlayer.next(c,1) }
-        }
-        Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(.12f))) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth((if(deck.duration>0) deck.position.toFloat()/deck.duration else 0f)
-                .coerceIn(0f,1f)).background(Foam))
-        }
-    }
-}
-
 // One original sleeve for untitled and local documents. A stationary label sits
 // over the record. Only the grooves and the reflected highlight rotate.
 @Composable
-private fun Sleeve(t:Track,playing:Boolean) {
+private fun Sleeve(t:Track,playing:Boolean,bounds:SleeveBounds,setTone:(Color)->Unit) {
     val app=LocalContext.current.applicationContext
-    val spin=remember(t.key) { Animatable(0f) }
+    val artScope=rememberCoroutineScope()
+    var angleAtPause by remember(t.key) { mutableFloatStateOf(0f) }
     val poster by key(t.key) {
         produceState<java.io.File?>(PhoneAudio.cached(t),t.key) {
             value=if(t.phoneAudio || t.onNas)PhoneAudio.playingArt(app,t) else null
         }
     }
     val spinning=playing && poster==null && t.cover.isBlank()
-    LaunchedEffect(t.key,spinning) {
-        if(spinning) while (isActive) {
-            spin.animateTo(360f,tween(((360f-spin.value)*50).toInt().coerceAtLeast(1),easing=LinearEasing))
-            spin.snapTo(0f)
-        }
-    }
+    val spin=if(spinning) {
+        val start=remember(t.key){angleAtPause}
+        val transition=rememberInfiniteTransition(label="播放唱片")
+        val angle=transition.animateFloat(start,start+360f,
+            infiniteRepeatable(tween(18_000,easing=LinearEasing)),label="唱片角度")
+        DisposableEffect(t.key) { onDispose {angleAtPause=angle.value%360f} }
+        angle
+    } else rememberUpdatedState(angleAtPause)
     val tint=when(Math.floorMod(t.key.hashCode(),3)){
         0 -> Color(0xfff1bfa2)
         1 -> Color(0xffacd4c4)
@@ -114,7 +87,7 @@ private fun Sleeve(t:Track,playing:Boolean) {
     }
     Box(Modifier.padding(8.dp).sizeIn(maxWidth=345.dp,maxHeight=345.dp).aspectRatio(1f)
         .shadow(10.dp,RoundedCornerShape(26.dp)).background(tint,RoundedCornerShape(26.dp))
-        .clip(RoundedCornerShape(26.dp)),contentAlignment=Alignment.Center) {
+        .clip(RoundedCornerShape(26.dp)).onGloballyPositioned(bounds::placed),contentAlignment=Alignment.Center) {
         val edition=t.album.ifBlank{t.name}.hashCode()
         val angle by animateFloatAsState(if(playing)12f else -4f,tween(550),label="唱臂")
         Canvas(Modifier.matchParentSize()){
@@ -167,8 +140,19 @@ private fun Sleeve(t:Track,playing:Boolean) {
                 drawCircle(Navy,4*u,pin)
             }
         }
-        poster?.let {AsyncImage(it,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
-        if(t.cover.isNotEmpty()) AsyncImage(t.cover,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+        val art:Any?=poster?:t.cover.takeIf {it.startsWith("https://")}
+        if(art!=null) {
+            val request=remember(art) {coil.request.ImageRequest.Builder(app)
+                .data(art).allowHardware(false).build()}
+            AsyncImage(request,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
+                onSuccess={image->
+                    val picture=(image.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    if(picture!=null)artScope.launch {
+                        val sampled=withContext(Dispatchers.Default){runCatching {artworkTone(picture)}.getOrNull()}
+                        if(isActive && sampled!=null)setTone(sampled)
+                    }
+                })
+        }
     }
 }
 
@@ -188,7 +172,7 @@ private fun SkipButton(by:Int,action:()->Unit) {
 }
 
 @Composable
-internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
+internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val c=LocalContext.current
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     val t=deck.track
@@ -196,7 +180,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
         LaunchedEffect(Unit) { close() }
         return
     }
-    var page by rememberSaveable { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableIntStateOf(initialPage.coerceIn(0,2)) }
     var versions by remember {mutableStateOf(false)}
     var details by remember(t.key){mutableStateOf(false)}
     val rev by ListeningLibrary.revision.collectAsState()
@@ -211,21 +195,42 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
     val playing=deck.playing || deck.loading
     val total=deck.duration.coerceAtLeast(1)
     val pos = (drag?.toLong() ?: deck.position).coerceIn(0, deck.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
-    fun up() { if (page==0) close() else page=0 }
-    Dialog(onDismissRequest=::up,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        PanelSystemBars(lightTop = true)
-        BoxWithConstraints(Modifier.fillMaxSize().background(
-            Brush.verticalGradient(listOf(Color(0xffe4efe9),Paper,Color(0xfff8f3ed))))
-            .windowInsetsPadding(WindowInsets.safeDrawing)) {
+    val motion=remember(scope){ ReturnMotion(scope) }
+    val bounds=remember { SleeveBounds() }
+    val edition=t.album.ifBlank {t.name}.hashCode()
+    val tint=remember(t.key){ mutableStateOf(sleeveTone(edition)) }
+    val ordinal=remember(deck.shuffled,deck.index){if(deck.shuffled.isEmpty())deck.index else deck.shuffled.indexOf(deck.ids[deck.index])}
+    fun exitPage() { if (page==0) close() else page=0 }
+    fun up() { motion.complete(::exitPage) }
+    PlayerStage(motion,page,!versions && !details && !controls && !timer && !customTimer,
+        ::exitPage,tint.value,bounds) {
             val compact=maxHeight<610.dp
             val landscape=maxWidth>maxHeight && maxWidth>540.dp
             @Composable fun Centerpiece(modifier:Modifier) {
                 Box(modifier,contentAlignment=Alignment.Center) {
-                    Crossfade(page,label="播放内容") { section ->
-                        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                    if (page!=0 && motion.active) {
+                        key(t.key, "preview") { Sleeve(t,false,bounds){tint.value=it} }
+                    }
+                    Crossfade(page,animationSpec=tween(170),label="播放内容") { section ->
+                        val nested=section!=0 && section==page
+                        Box(Modifier.fillMaxSize().graphicsLayer {
+                            if(nested) {
+                                val frame=returnFrame(motion.fraction,motion.edge,false)
+                                translationX=frame.x*size.width
+                                translationY=frame.y*size.height
+                                scaleX=frame.scale
+                                scaleY=frame.scale
+                                alpha=1f-motion.fraction
+                            }
+                        },contentAlignment=Alignment.Center) {
                             when(section) {
-                                0 -> Sleeve(t,deck.playing)
-                                1 -> SongWords(t,pairing,deck.position)
+                                0 -> Box(Modifier.fillMaxSize().testTag("player-cover")
+                                    .recordDrag(motion,{LitzPlayer.next(c,-1)},{LitzPlayer.next(c,1)},
+                                        {page=1},::exitPage).clickable(onClickLabel="显示歌词"){page=1},
+                                    contentAlignment=Alignment.Center) {
+                                    key(t.key) { Sleeve(t,deck.playing,bounds){tint.value=it} }
+                                }
+                                1 -> key(t.key) { SongWords(t,pairing,deck.position) }
                                 else -> QueueList(deck) { page=0 }
                             }
                         }
@@ -288,6 +293,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                         Glyph(if(page==0)Mark.DOWN else Mark.BACK,Print,22.dp,
                             if(page==0)"收起播放器" else "返回封面")
                     }
+                    Spacer(Modifier.width(48.dp))
                     Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
                         Strong(when {
                             page == 1 -> "歌词"
@@ -299,8 +305,12 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                             deck.position > 0 -> "已暂停"
                             else -> "准备播放"
                         },16)
-                        Small((deck.index+1).toString()+"  /  "+deck.songs.size,Tide)
+                        Small((ordinal+1).toString()+"  /  "+deck.songs.size,Tide)
                     }
+                    IconButton({
+                        if(!chooseSoundOutput(c)) android.widget.Toast.makeText(c,
+                            "请在系统声音设置中选择输出设备",android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Glyph(Mark.HEADSET,Tide,21.dp,"选择音频输出") }
                     Box {
                         IconButton({ timer=true }) { Glyph(Mark.CLOCK,if(deck.stopAt>0 || deck.stopAfter)Tide else Print,22.dp,"定时停止") }
                         DropdownMenu(timer,{timer=false}) {
@@ -339,7 +349,6 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     Controls(Modifier.fillMaxWidth().padding(horizontal=4.dp))
                 }
             }
-        }
     }
 }
 
@@ -445,10 +454,15 @@ private fun SongWords(t:Track,p:Pairing?,position:Long) {
     val data=versions
     val current=data?.getOrNull(choice)
     val text=current?.second?:when {data==null->null;failed->"歌词加载失败";else->"暂无歌词"}
-    val hasCues=remember(text){LyricTimeline.parse(text.orEmpty()).isNotEmpty()}
-    Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
+    val lines by key(t.key,choice,text) {
+        produceState<List<LyricLine>?>(null) {
+            value=withContext(Dispatchers.Default) { LyricTimeline.parse(text.orEmpty()) }
+        }
+    }
+    val hasCues=lines?.isNotEmpty()==true
+    Column(Modifier.fillMaxSize().testTag("player-lyrics"),horizontalAlignment=Alignment.CenterHorizontally) {
         if(failed)TextButton({retry++}){Text("重试")}
-        if(current!=null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        if(current!=null && lines!=null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             if((data?.size?:0)>1)Box {
                 TextButton({language=true}){Text(current.first)}
@@ -466,7 +480,8 @@ private fun SongWords(t:Track,p:Pairing?,position:Long) {
             } else Small("纯文本歌词")
         }
         key(t.key,choice) {
-            TimedLyrics(text,position.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),true,large=true,adjust=offset) {
+            if(lines==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+            else TimedLyrics(text,position.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),true,large=true,adjust=offset,parsed=lines) {
                 LitzPlayer.seek(c,it.toLong())
             }
         }

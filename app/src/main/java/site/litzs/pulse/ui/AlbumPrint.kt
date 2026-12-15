@@ -108,3 +108,5 @@ internal fun AlbumPrint(seed:Int,modifier:Modifier) {
         }
     })
 }
+
+internal fun sleeveTone(seed: Int): Color = sleevePalettes[seed.floorDiv(6).mod(6)][1]

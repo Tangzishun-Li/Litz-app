@@ -20,9 +20,19 @@ if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.1
 fi
 pkg=site.litzs.pulse
 (cd out/test && sha256sum -c SHA256SUMS)
+if [[ $api == 37 ]]; then
+    # Hosted runners may have an avdmanager that writes target=android-0 for a
+    # dotted SDK. This breaks graphics readback even when ro.build.version.sdk=37.
+    # https://github.com/actions/runner-images/issues/14484
+    sdkmanager "cmdline-tools;22.0" >/dev/null
+    export PATH="$ANDROID_HOME/cmdline-tools/22.0/bin:$PATH"
+    hash -r
+    test "$(command -v avdmanager)" == "$ANDROID_HOME/cmdline-tools/22.0/bin/avdmanager"
+fi
 sdkmanager "platform-tools" "emulator" "build-tools;36.0.0" "$image" >/dev/null
 echo no | avdmanager create avd --name LitzTest --package "$image" >/dev/null
 if [[ $api == 37 ]]; then
+    grep -Ex 'target=android-37[.]0' "$ANDROID_AVD_HOME/LitzTest.ini"
     avd="$ANDROID_AVD_HOME/LitzTest.avd/config.ini"
     sed -i '/^disk.dataPartition.size[ =]/d' "$avd"
     echo 'disk.dataPartition.size=8G' >> "$avd"
@@ -250,6 +260,8 @@ case "$SUITE" in
     music17)
         seed
         run_tests music17
+        seed
+        run_tests transport17 -e hosted 1
         adb uninstall "$pkg"
         adb install "$work/baseline.apk"
         adb install -r -t "$work/tests.apk"

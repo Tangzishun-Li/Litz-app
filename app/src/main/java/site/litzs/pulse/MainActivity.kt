@@ -163,7 +163,7 @@ private fun RemoteControlApp(
     }
     val tab = Destination.valueOf(path.last())
     LaunchedEffect(activeParts) { if(Part.MUSIC in activeParts)LitzPlayer.restore(context) }
-    var showPlayer by rememberSaveable {mutableStateOf(false)}
+    val musicWindow = rememberSaveable(saver = MusicWindow.saver) { MusicWindow() }
     var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     var incomingRule by remember { mutableStateOf<String?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
@@ -386,8 +386,10 @@ private fun RemoteControlApp(
             }
     }
     UpdateNotice(open)
-    if(showPlayer && Part.MUSIC in activeParts)PlayerRoom(settings.pairing){showPlayer=false}
-    CompositionLocalProvider(LocalParts provides activeParts, LocalDock provides roots) {
+    val musicAllowed = Part.MUSIC in activeParts
+    val showMusicBar = musicAllowed && tab !in setOf(Destination.READING, Destination.CARD)
+    LaunchedEffect(musicAllowed) { if (!musicAllowed) musicWindow.close() }
+    CompositionLocalProvider(LocalParts provides activeParts, LocalDock provides roots, LocalMusicWindow provides musicWindow) {
         val previewing = motion.active
         Column(Modifier.fillMaxSize().background(Paper)){
         Box(Modifier.weight(1f).fillMaxWidth().background(Paper)
@@ -614,15 +616,12 @@ private fun RemoteControlApp(
                                     }
                             }
                         }
-                        if(Part.MUSIC in activeParts && tab !in setOf(Destination.MUSIC,Destination.READING) &&
-                                (tab in roots || tab in setOf(Destination.BOOKS,Destination.LIBRARY,Destination.HOME))) {
-                                PlayerStrip {showPlayer=true}
-                            }
                             if (!rootActive && tab in roots) Dock(tab, open)
                     }
                 }
             }
         }
+        if (showMusicBar) GlobalPlayback(musicWindow, rootActive)
         if(rootActive) Box(Modifier.navigationBarsPadding().background(Panel)){
             Dock(rootTab, slide, motion) { dest ->
                 if (slideTarget == null && !motion.active) {
@@ -631,6 +630,9 @@ private fun RemoteControlApp(
                 }
             }
         }
+        }
+        if (musicAllowed && musicWindow.page >= 0) {
+            PlayerRoom(settings.pairing, initialPage = musicWindow.page, close = musicWindow::close)
         }
     }
 }

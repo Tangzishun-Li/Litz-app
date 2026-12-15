@@ -1,0 +1,160 @@
+package site.litzs.pulse
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.KeyEvent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.content.FileProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.runBlocking
+import org.junit.*
+import org.junit.Assert.*
+import site.litzs.pulse.data.*
+
+/** Only runs on the isolated API 37 job. No remote requests, real headphones or private music. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+class PlayerJourneyTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private val driver = InstrumentationRegistry.getInstrumentation()
+    private val c get() = driver.targetContext
+    private val audio get() = c.getSystemService(AudioManager::class.java)
+    private val power get() = c.getSystemService(PowerManager::class.java)
+    private val file get() = File(c.cacheDir, "install/music-journey.wav")
+    private val lyrics get() = File(c.cacheDir, "install/music-journey.lrc")
+    private lateinit var songs: List<Track>
+
+    private fun shell(command: String) {
+        ParcelFileDescriptor.AutoCloseInputStream(driver.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
+    }
+    private fun until(phase: String, check: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + 15000L
+        while (!check() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(80)
+        assertTrue(phase, check())
+    }
+    private fun waitTag(tag: String, visible: Boolean = true) {
+        ui.waitUntil(12000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() == visible }
+        ui.waitForIdle()
+    }
+    private fun mediaKey(code: Int) {
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+    private fun uri(f: File) = FileProvider.getUriForFile(c, c.packageName + ".install", f).toString()
+
+    @Before fun setup() {
+        check(Build.VERSION.SDK_INT == 37 && Build.HARDWARE in setOf("ranchu", "goldfish"))
+        check(InstrumentationRegistry.getArguments().getString("hosted") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        ui.waitUntil(15_000) { ui.onAllNodesWithText("今日时光").fetchSemanticsNodes().isNotEmpty() }
+        file.parentFile!!.mkdirs()
+        val n = 16000 * 120
+        val buf = ByteBuffer.allocate(44+n).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray()).putInt(36+n).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2)
+            .putShort(16).put("data".toByteArray()).putInt(n)
+        file.writeBytes(buf.array())
+        lyrics.writeText((0..49).joinToString("\n") { "[00:" + it.toString().padStart(2, '0') + ".00]唱词 " + it })
+        songs = listOf("雨前", "夜航", "岸边").mapIndexed { i, name ->
+            Track((300+i).toString().padStart(24, '1'), name, "纸船", "清晨", "本机", 120, "song",
+                "", "", file.length(), "", uri(file))
+        }
+        runBlocking { ListeningLibrary.register(c, songs, songs.associate { it.key to uri(lyrics) }) }
+        ui.runOnIdle { LitzPlayer.adopt(c, Deck(songs, 1, 5200, 120_000)) }
+        waitTag("music-strip")
+    }
+
+    @After fun cleanup() {
+        if (!::songs.isInitialized) return
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        driver.runOnMainSync { LitzPlayer.stop(c, true) }
+        file.delete()
+        lyrics.delete()
+    }
+
+    @Test fun oneDockAcrossTabsQueueBackCancelAndLyricsOwnTheirScroll() {
+        val id = LitzPlayer.state.value.currentId
+        for (label in listOf("收藏馆","音乐","工作台")) {
+            ui.onNodeWithText(label).performClick()
+            ui.waitForIdle()
+            ui.onAllNodesWithTag("music-strip").assertCountEquals(1)
+            assertEquals(id, LitzPlayer.state.value.currentId)
+        }
+        ui.onNodeWithContentDescription("打开播放队列").performClick()
+        waitTag("player-stage")
+        ui.onNodeWithText("播放队列").assertIsDisplayed()
+        driver.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        waitTag("player-cover")
+        ui.onNodeWithContentDescription("选择音频输出").assertExists()
+        ui.onNodeWithTag("player-cover").performTouchInput {
+            swipe(center, center + Offset(0f, 30f), durationMillis = 400)
+        }
+        ui.waitForIdle()
+        ui.onNodeWithTag("player-cover").assertIsDisplayed()
+        ui.onNodeWithTag("player-cover").performTouchInput { swipeUp() }
+        ui.waitUntil(8000) { ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("player-lyrics").performTouchInput { swipeUp() }
+        ui.waitUntil(8000) { ui.onAllNodesWithText("回到当前").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("回到当前").performClick()
+        ui.onNodeWithContentDescription("返回封面").performClick()
+        waitTag("player-cover")
+        ui.onNodeWithTag("player-cover").performTouchInput { swipeDown() }
+        waitTag("player-stage", false)
+        assertEquals(id, LitzPlayer.state.value.currentId)
+        assertEquals(5200L, LitzPlayer.state.value.position)
+        assertNull(LitzPlayer.service)
+        ui.onNodeWithTag("music-strip").performTouchInput { swipeUp() }
+        waitTag("player-cover")
+        driver.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        waitTag("player-stage", false)
+        ui.onNodeWithTag("music-strip").assertIsDisplayed()
+    }
+
+    @Test fun transientAudioFocusAndScreenOffTransportKeepOneSession() {
+        ui.onNodeWithContentDescription("继续播放").performClick()
+        until("local audio started") { LitzPlayer.state.value.playing }
+        val service = requireNotNull(LitzPlayer.service)
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).build())
+            .setOnAudioFocusChangeListener { }.build()
+        try {
+            assertEquals(AudioManager.AUDIOFOCUS_REQUEST_GRANTED, audio.requestAudioFocus(focus))
+            until("pause for temporary loss") { !LitzPlayer.state.value.playing }
+        } finally { audio.abandonAudioFocusRequest(focus) }
+        until("resume after focus returns") { LitzPlayer.state.value.playing }
+        shell("input keyevent KEYCODE_SLEEP")
+        until("display off") { !power.isInteractive }
+        val start = LitzPlayer.state.value.position
+        until("time advances while screen is off") {
+            LitzPlayer.state.value.let { it.playing && it.position > start + 1400L }
+        }
+        mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+        until("media next in background") { LitzPlayer.state.value.let { it.index == 2 && it.playing } }
+        mediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        until("media pause") { !LitzPlayer.state.value.playing }
+        val paused = LitzPlayer.state.value.currentId
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        until("display on") { power.isInteractive }
+        waitTag("music-strip")
+        assertFalse(LitzPlayer.state.value.playing)
+        assertEquals(paused, LitzPlayer.state.value.currentId)
+        mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+        until("explicit resume") { LitzPlayer.state.value.playing }
+        assertSame(service, LitzPlayer.service)
+        ui.runOnIdle { assertEquals(1, service.sessions.size) }
+    }
+}

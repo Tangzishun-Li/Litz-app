@@ -21,6 +21,7 @@ groups = {
     "gateway": "GatewayRoundTripTest",
     "startup": "LaunchFixtureTest",
     "music17": "MusicShelfUiTest MusicCatalogTest MusicJourneyTest",
+    "transport17": "PlayerJourneyTest",
     "previousMusic": "MusicUpgradeTest#saveOnFiveTwo",
     "musicCurrent": "MusicUpgradeTest#checkSingleUpdate",
     "musicRestart": "MusicUpgradeTest#checkSecondLaunch",
@@ -41,7 +42,7 @@ suites = {
     "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered",
                 "original", "direct", "restarted"},
     "startup": {"startup"},
-    "music17": {"identity", "music17", "previousMusic", "musicCurrent", "musicRestart"},
+    "music17": {"identity", "music17", "transport17", "previousMusic", "musicCurrent", "musicRestart"},
 }
 if set().union(*suites.values()) != set(groups):
     raise SystemExit("Assign each group to an emulator suite")
