@@ -166,6 +166,44 @@ class FeatureJourneyTest {
         ui.onNodeWithText("书房").assertIsDisplayed()
     }
 
+    @Test fun shelfDetailsManagementAndSectionSelection() {
+        val sample=kotlinx.coroutines.runBlocking {site.litzs.pulse.ui.sample(c)}
+        val groups=ShelfFolders.names(c)
+        val p=ReaderStore.prefs(c)
+        val edition=c.getSharedPreferences("library_edition",0)
+        try {
+            ui.onAllNodesWithText("阅读").onLast().performClick()
+            waitText("书房")
+            val tag="shelf-volume-"+sample.id
+            ui.waitUntil(10000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag(tag).performTouchInput { longClick() }
+            waitText("书籍详情")
+            ui.onNodeWithContentDescription("关闭面板").performClick()
+            ui.onNodeWithContentDescription("管理书架").performClick()
+            ui.onNodeWithTag(tag).performClick()
+            waitText("已选 1")
+            tap("分组")
+            waitText("确定加入")
+            ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("春季")
+            tap("确定加入")
+            ui.waitUntil(10000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
+            Assert.assertTrue("春季" in ReaderStore.progress(c,sample).groups)
+            ui.onNodeWithContentDescription("切换列表").performClick()
+            ui.onNodeWithTag(tag).performTouchInput {longClick()}
+            waitText("书籍详情")
+            ui.onNodeWithContentDescription("关闭面板").performClick()
+            ui.onNodeWithContentDescription("返回书架首页").performClick()
+            waitText("书房")
+            ui.onNodeWithContentDescription("切换封面墙").performClick()
+            shot("shelf-group")
+        } finally {
+            ShelfFolders.save(c,groups)
+            edition.edit().remove("rows").remove("shelf_display_v2").apply()
+            p.edit().remove(sample.id+"shelf").remove(sample.id+"groups").apply()
+            kotlinx.coroutines.runBlocking {ReaderStore.remove(c,sample)}
+        }
+    }
+
     @Test fun addPreviewSearchAndBatchEdit(){
         val store=RuleStore(c)
         val before=Sources.list(c)

@@ -123,9 +123,10 @@ internal fun BookLandscape(seed: Int, modifier: Modifier) {
 @Composable
 internal fun CoverBook(v: Volume, modifier: Modifier) {
     val c = LocalContext.current
+    val coverRevision by BookFiles.coverVersion.collectAsState()
     val poster by
-        produceState<android.graphics.Bitmap?>(null, v.id, v.cover, v.customCover, v.at) {
-            value = BookFiles.cover(c, v, 430)
+        produceState<android.graphics.Bitmap?>(null, v.id, v.cover, v.customCover, coverRevision) {
+            value = BookFiles.shelfCover(c,v,350)
         }
     val shape = RoundedCornerShape(3.dp, 10.dp, 10.dp, 3.dp)
     Box(modifier.shadow(4.dp, shape).clip(shape)) {

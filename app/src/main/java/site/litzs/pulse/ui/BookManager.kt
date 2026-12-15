@@ -109,12 +109,19 @@ internal fun ManageBook(
     cover: () -> Unit,
     delete: () -> Unit,
     export: () -> Unit,
+    search:(String)->Unit,
+    series:()->Unit,
+    archive:()->Unit,
     edit: (String, String) -> Unit,
 ) {
     val c = LocalContext.current
     var editing by remember { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf(v.title) }
     var author by rememberSaveable { mutableStateOf(v.author) }
+    var tags by remember(v.id) {mutableStateOf(v.tags)}
+    var memo by remember(v.id) {mutableStateOf(v.memo)}
+    var summary by remember(v.id) {mutableStateOf(v.summary)}
+    var advanced by remember {mutableStateOf(false)}
     var division by remember { mutableStateOf(false) }
     var clean by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -150,7 +157,7 @@ internal fun ManageBook(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onRead, modifier = Modifier.weight(1f)) { Text("阅读") }
                 TextButton(onClick = cover) { Text("换封面") }
-                TextButton(onClick = { editing = !editing }) { Text("改书名") }
+                TextButton(onClick = { editing = !editing }) { Text("编辑资料") }
             }
             if (editing) {
                 OutlinedTextField(
@@ -167,20 +174,55 @@ internal fun ManageBook(
                     label = { Text("作者") },
                     singleLine = true,
                 )
+                OutlinedTextField(tags,{tags=it.take(512)},Modifier.fillMaxWidth(),label={Text("标签")})
+                OutlinedTextField(summary,{summary=it.take(8192)},Modifier.fillMaxWidth(),label={Text("简介")},maxLines=6)
+                OutlinedTextField(memo,{memo=it.take(8192)},Modifier.fillMaxWidth(),label={Text("我的备注")},maxLines=6)
                 Button(
-                    onClick = { edit(name.trim(), author.trim()) },
+                    onClick = {
+                        val pref=ReaderStore.prefs(c)
+                        pref.edit().putString(v.id+"tags",tags).putString(v.id+"memo",memo)
+                            .putString(v.id+"summary",summary)
+                            .putString(v.id+"searchName",pref.getString(v.id+"searchName",v.title))
+                            .putString(v.id+"searchAuthor",pref.getString(v.id+"searchAuthor",v.author)).apply()
+                        edit(name.trim(), author.trim())
+                    },
                     enabled = name.isNotBlank(),
                 ) {
                     Text("保存修改")
                 }
             }
+            if(!editing) {
+                if(v.tags.isNotBlank())Small(v.tags,Tide)
+                if(v.summary.isNotBlank())Small(v.summary,Print,lines=8)
+                if(v.memo.isNotBlank())Small("备注  "+v.memo,Plum,lines=6)
+            }
+            if(v.online) {
+                Small("读到第 "+(v.page+1)+" 节   ·   未读 "+v.unread+"   ·   新增 "+v.newChapters,Tide)
+                Small("最新  "+v.pages.last().title)
+                if(v.failed) Small("上次查更失败，原目录与缓存已保留",Copper)
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                if(v.author.isNotBlank())TextButton({search(v.author)}){Text("找同作者")}
+                TextButton(series){Text(v.series.ifBlank {"加入系列"}.take(12))}
+                if(v.customCover) TextButton({scope.launch { runCatching {BookFiles.restoreCover(c,v)} }}){Text("恢复原封面")}
+            }
             HorizontalDivider(color = Line)
             BookSwitch("加入收藏", v.favorite) { Notebook.update(c, v, fav = it) }
             BookSwitch("标为读完", v.finished) { Notebook.update(c, v, done = it) }
-            if (v.online) SerialActions(v)
+            if (v.online) {
+                SerialActions(v)
+                BookSwitch("允许自动查更",v.watch,"仍遵守全局与分组开关"){ShelfFolders.flags(c,listOf(v),"noWatch",!it)}
+            }
+            TextButton({advanced=!advanced}) {Text(if(advanced)"收起记录与同步设置" else "记录与同步设置")}
+            if(advanced && !v.secret) {
+                BookSwitch("累计阅读时长",v.recordTime){ShelfFolders.flags(c,listOf(v),"noRecord",!it)}
+                BookSwitch("在工作台和足迹显示",!v.quiet){ShelfFolders.flags(c,listOf(v),"quiet",!it)}
+                BookSwitch("参与书库同步",v.syncBook,"关闭后不再传送，不删除已有云端版本"){ShelfFolders.flags(c,listOf(v),"noSync",!it)}
+            }
+            if(v.secret) Small("私密书仅保留本机阅读进度，不同步，不新增时长记录。",Tide,lines=3)
             if (v.kind == "TXT")
                 Shortcut(Mark.SORT, "编码与分章", "修正乱码、选择标题规则和预览新目录") { division = true }
-            Shortcut(Mark.LIBRARY, "管理分组", v.shelf.ifBlank { "未分组" }, Iris, SoftSea, click = group)
+            Shortcut(Mark.LIBRARY, "管理分组", v.groups.joinToString("、").ifBlank { "未分组" }, Iris, SoftSea, click = group)
             Shortcut(
                 Mark.CHART,
                 "阅读记录",
@@ -199,7 +241,8 @@ internal fun ManageBook(
                 )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { clean = true }) { Text("重置进度") }
-                TextButton(onClick = delete) { Text("移除本书", color = Copper) }
+                TextButton(onClick = archive) {Text("临时下架")}
+                TextButton(onClick = delete) { Text("删除副本", color = Copper) }
             }
         }
     }

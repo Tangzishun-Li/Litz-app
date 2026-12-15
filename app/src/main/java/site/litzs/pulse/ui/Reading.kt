@@ -29,7 +29,8 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.theme.WenKai
 
-private enum class ShelfPanel {
+internal enum class ShelfPanel {
+    SERIES, BATCH, CHECK,
     ADD,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
@@ -53,12 +54,33 @@ internal fun Bookshelf(read: () -> Unit) {
     val scope = rememberCoroutineScope()
     val p = remember { c.getSharedPreferences("library_edition", 0) }
     val rev by ReaderStore.rev.collectAsState()
-    val books by produceState<List<Volume>?>(null, rev) { value = ReaderStore.books(c) }
-    val all = books.orEmpty()
+    val unlocked by PrivateShelf.unlocked.collectAsState()
+    var migrationMessage by remember {mutableStateOf("")}
+    val books by produceState<List<Volume>?>(null,rev) {
+        value=withContext(Dispatchers.IO) {
+            runCatching {ShelfFolders.snapshotLegacy(c)}.onFailure {migrationMessage="整理分组前未能保存快照，仍沿用原书架"}
+            ReaderStore.inventory(c)
+        }
+    }
+    val inventory=books.orEmpty()
+    val visibleBooks=remember(inventory) {inventory.filterNot { it.archived || it.secret }}
+    var controls by remember {mutableStateOf(ShelfOptions.read(p))}
+    fun prefs(value:ShelfOptions) {
+        controls=value
+        value.save(p)
+    }
     var query by rememberSaveable { mutableStateOf("") }
-    var sort by rememberSaveable { mutableIntStateOf(p.getInt("order", 0)) }
-    var rows by rememberSaveable { mutableStateOf(p.getBoolean("rows", false)) }
-    var filter by rememberSaveable { mutableStateOf("全部") }
+    var filter by rememberSaveable { mutableStateOf(if(controls.folders)"文件夹" else "全部") }
+    var managing by rememberSaveable {mutableStateOf(false)}
+    var sorting by rememberSaveable {mutableStateOf(false)}
+    var refreshing by remember {mutableStateOf(false)}
+    val all=remember(inventory,filter,unlocked) {
+        when(filter) {
+            "私密" -> if(unlocked) inventory.filter {it.secret && !it.archived} else emptyList()
+            "已下架" -> inventory.filter {it.archived && (!it.secret || unlocked)}
+            else -> visibleBooks
+        }
+    }
     var keywords by rememberSaveable { mutableStateOf(false) }
     var panel by remember { mutableStateOf<ShelfPanel?>(null) }
     var focused by remember { mutableStateOf<Volume?>(null) }
@@ -67,57 +89,65 @@ internal fun Bookshelf(read: () -> Unit) {
     var busy by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
-    val groups = remember(all,rev) { ShelfFolders.list(c,all) }
-    val tabs = remember(groups) { listOf("全部", "在读", "收藏", "未读", "读完", "连载", "漫画", "文档", "未归档") +
-        groups.map { "架 · " + it } }
-    val term=query.trim()
-    val category=filter.takeIf { it in tabs } ?: "全部"
-    val order=sort
-    // Sort only when the order or the library changes. A keystroke only filters that order.
-    val sorted by produceState(all,all,order) {
-        value=withContext(Dispatchers.Default) {
-            when (order) {
-                1 -> all.map { ReaderStore.natural(it.title) to it }.sortedBy { it.first }.map { it.second }
-                2 -> all.sortedBy { it.author.ifEmpty { "\uffff" } }
-                3 -> all.sortedByDescending { it.progress }
-                4 -> all.sortedByDescending { it.seconds }
-                5 -> all.sortedByDescending { it.newChapters }
-                else -> all.sortedByDescending { it.opened }
-            }
+    val groups=remember(inventory,rev,unlocked) { ShelfFolders.list(c,inventory,unlocked) }
+    val visible=remember(groups,rev){groups.filter { ShelfFolders.style(c,it).visible && it !in ShelfFolders.confidential(c) }}
+    val tabs=remember(visibleBooks,visible,controls) {
+        buildList {
+            if (controls.folders) add("文件夹")
+            addAll(ShelfLogic.builtin.filter { g->
+                !controls.hideEmpty || g=="全部" || visibleBooks.any {ShelfLogic.matches(it,g)}
+            })
+            if(visibleBooks.any {it.series.isNotBlank()})add("系列")
+            if(!controls.folders)addAll(visible.map {FOLDER+it})
         }
     }
-    val ordered=sorted
-    val show by produceState(ordered,ordered,term,category) {
-        if (term.isBlank() && category=="全部") value=ordered
-        else {
-            if (term.isNotBlank() && ordered.size>100) delay(95)
-            value=withContext(Dispatchers.Default) {
-                ordered.filter { v ->
-                    (term.isEmpty() || v.title.contains(term,true) || v.author.contains(term,true) ||
-                        v.shelf.contains(term,true) || v.kind.contains(term,true)) &&
-                    when (category) {
-                        "在读" -> !v.finished && (v.opened>0 || v.progress>0)
-                        "收藏" -> v.favorite
-                        "未读" -> v.opened==0L && v.progress==0 && !v.finished
-                        "读完" -> v.finished
-                        "连载" -> v.online
-                        "漫画" -> v.comic
-                        "文档" -> v.kind=="PDF" || v.kind=="MD" || v.kind=="HTML"
-                                "未归档" -> v.shelf.isBlank()
-                        else -> category=="全部" || category=="架 · "+v.shelf
-                    }
-                }
-            }
-        }
+    val category=filter.takeIf {it in tabs || it.startsWith(FOLDER) || it.startsWith(SERIES) ||
+        it=="系列" || it=="已下架" || (it=="私密" && unlocked)} ?: "全部"
+    val style=remember(category,rev){ShelfFolders.style(c,ShelfLogic.key(category))}
+    val term=query.trim()
+    val ordered by key(category,unlocked) { produceState(emptyList<Volume>(),all,category,controls,style) {
+        val selection=if(category=="文件夹" || category=="系列")"全部" else category
+        value=withContext(Dispatchers.Default){ShelfLogic.order(all,selection,controls.sort,controls.reversed,style)}
+    }
+    }
+    val show by key(category,unlocked) { produceState(emptyList<Volume>(),ordered,term) {
+        if(term.isNotBlank() && ordered.size>200) delay(80)
+        value=withContext(Dispatchers.Default) {ShelfLogic.search(ordered,term)}
+    }
     }
     val last = ReaderStore.last(c)
-    val recent = remember(all,last) { all.firstOrNull { it.id==last } ?: all.firstOrNull() }
-    val selectedBooks = remember(all,selected) {
-        val keys=selected.toSet()
-        if (keys.isEmpty()) emptyList() else all.filter { it.id in keys }
+    val recent=remember(visibleBooks,last) { visibleBooks.find {it.id==last && !it.quiet} ?: visibleBooks.firstOrNull {it.opened>0 && !it.quiet} }
+    val selectedBooks=remember(inventory,selected,unlocked) {
+        val byId=inventory.associateBy { it.id }
+        selected.mapNotNull { byId[it] }.filterNot { it.secret && !unlocked }
     }
-    val chosen = all.firstOrNull { it.id == focused?.id } ?: focused
-    val targets = if (selectedBooks.isNotEmpty()) selectedBooks else listOfNotNull(chosen)
+    val chosen=(inventory.firstOrNull {it.id==focused?.id} ?: focused)?.takeUnless { it.secret && !unlocked }
+    val targets=if(managing)selectedBooks else listOfNotNull(chosen)
+    var pendingUnlock by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val unlock=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){ result->
+        val action=pendingUnlock
+        pendingUnlock=null
+        if (result.resultCode==android.app.Activity.RESULT_OK && action!=null) {PrivateShelf.open();action()}
+        else msg="未解锁私密书架"
+    }
+    @Suppress("DEPRECATION")
+    fun authenticate(action:()->Unit) {
+        if(PrivateShelf.unlocked.value){action();return}
+        val keyguard=c.getSystemService(android.app.KeyguardManager::class.java)
+        val intent=keyguard?.createConfirmDeviceCredentialIntent("私密书架","使用本机锁屏凭据确认")
+        if(intent==null) { msg="请先在手机里设置锁屏密码，再使用私密书架";return }
+        pendingUnlock=action
+        runCatching {unlock.launch(intent)}.onFailure {pendingUnlock=null;msg="无法启动系统验证"}
+    }
+    fun exitManagement() {managing=false;selected=emptyList();sorting=false}
+    LaunchedEffect(unlocked) {
+        if (!unlocked && filter=="私密") {filter="全部";panel=null;focused=null;exitManagement()}
+    }
+    fun changeCategory(next:String) {
+        if (next!=filter && managing) {selected=emptyList();sorting=false}
+        filter=next
+        if(next in setOf("文件夹","系列"))exitManagement()
+    }
     fun close() {
         panel = null
     }
@@ -147,7 +177,7 @@ internal fun Bookshelf(read: () -> Unit) {
         selected = if (v.id in selected) selected - v.id else selected + v.id
     }
     fun start(v: Volume) {
-        if (selected.isNotEmpty()) {
+        if (managing) {
             toggle(v)
             return
         }
@@ -218,7 +248,7 @@ internal fun Bookshelf(read: () -> Unit) {
         rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/zip")
         ) { uri ->
-            if (uri != null) work("正在备份本地书库") { BookTransfer.pack(c, all, uri) }
+            if (uri != null) work("正在备份本地书库") { BookTransfer.pack(c, visibleBooks, uri) }
         }
     val restore =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -248,183 +278,63 @@ internal fun Bookshelf(read: () -> Unit) {
                     "已导出 " + v.title
                 }
         }
-    BackHandler(panel == null && (selected.isNotEmpty() || keywords)) {
-        if (selected.isNotEmpty()) selected = emptyList()
-        else {
-            keywords = false
-            query = ""
+    fun check(list:List<Volume>) {
+        work("正在查更") {
+            refreshing=true
+            try {ShelfLogic.check(c,list,onProgress={busy=it})}
+            finally { refreshing=false }
         }
     }
-
-    val columns = if (rows) GridCells.Fixed(1) else GridCells.Adaptive(99.dp)
-    val grid = rememberLazyGridState()
-    LaunchedEffect(filter, sort, query) { if (grid.firstVisibleItemIndex > 0) grid.scrollToItem(0) }
+    fun refresh()=check(if(category=="文件夹" || category=="系列") visibleBooks else show)
+    BackHandler(panel==null && (managing || keywords || category !in setOf("全部","文件夹") ||
+        (controls.folders && category!="文件夹"))) {
+        when {
+            managing -> exitManagement()
+            keywords -> {keywords=false;query=""}
+            category.startsWith(SERIES) -> filter="系列"
+            else -> filter=if(controls.folders)"文件夹" else "全部"
+        }
+    }
     Column(Modifier.fillMaxSize()) {
-        if (selected.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().background(SoftSea).padding(horizontal = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { selected = emptyList() }) {
-                    Glyph(Mark.CLOSE, Print, 19.dp, "退出多选")
-                }
-                Strong("已选 " + selected.size, 16, modifier = Modifier.weight(1f))
-                TextButton(onClick = { selected = show.map { it.id } }) { Text("全选") }
-                TextButton(onClick = { panel = ShelfPanel.GROUP }) { Text("分组") }
-                TextButton(onClick = { panel = ShelfPanel.REMOVE }) { Text("移除", color = Copper) }
-            }
+        ShelfHeader(visibleBooks,show,category,tabs,controls,style,managing,sorting,selected,keywords,query,unlocked,
+            select={selected=it},manage={if(managing)exitManagement() else {
+                if(category=="文件夹" || category=="系列")filter="全部"
+                managing=true
+            }},sortMode={sorting=!sorting;selected=emptyList()},
+            categoryChange=::changeCategory,show={panel=it},keyword={keywords=it;if(!it)query=""},search={query=it},
+            update=::prefs,unlock={authenticate {changeCategory("私密")}},
+            recent=recent,read=::start)
+        if (busy.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+            Small(busy,modifier=Modifier.weight(1f).padding(8.dp))
+            TextButton({job?.cancel()}){Text("停止")}
         }
-        if (busy.isNotBlank()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                Small(busy, modifier = Modifier.weight(1f).padding(10.dp))
-                TextButton(onClick = { job?.cancel() }) { Text("停止") }
-            }
+        val message=msg.ifBlank {migrationMessage}
+        if(message.isNotBlank()) Row(Modifier.fillMaxWidth().padding(horizontal=16.dp).background(SoftSea,RoundedCornerShape(12.dp)),
+            verticalAlignment=Alignment.CenterVertically) {
+            Small(message,Tide,Modifier.weight(1f).padding(10.dp),lines=4)
+            IconButton({msg="";migrationMessage=""}) { Glyph(Mark.CLOSE,Tide,17.dp,"关闭消息") }
         }
-        LazyVerticalGrid(
-            columns,
-            Modifier.weight(1f).fillMaxWidth(),
-            state = grid,
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 38.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(13.dp),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Heading("书房", all.size.toString() + " 本  ·  " + groups.size + " 个文件夹") {
-                        IconButton(onClick = { panel = ShelfPanel.SYNC }) {
-                            Glyph(Mark.CLOUD, desc = "云端书库")
-                        }
-                        IconButton(
-                            onClick = {
-                                keywords = !keywords
-                                if (!keywords) query = ""
-                            }
-                        ) {
-                            Glyph(if (keywords) Mark.CLOSE else Mark.SEARCH, desc = "搜索书架")
-                        }
-                        IconButton(onClick = { panel = ShelfPanel.ADD }) {
-                            Glyph(Mark.ADD, desc = "添加书籍")
-                        }
-                    }
-                    if (keywords) {
-                        OutlinedTextField(
-                            query,
-                            { query = it },
-                            Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            placeholder = { Text("书名、作者、分组或格式") },
-                            shape = RoundedCornerShape(18.dp),
-                        )
-                        TextButton(onClick = { panel = ShelfPanel.SEARCH }) { Text("在本地书籍正文中查找") }
-                    } else if (selected.isEmpty()) {
-                        Column(Modifier.fillMaxWidth().clip(Corners).background(Panel)) {
-                            if (recent != null) ContinueReading(recent) { start(recent) }
-                            else if (books != null) EmptyLibrary { panel = ShelfPanel.ADD }
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                            listOf(
-                                    Triple(Mark.ADD, "导入", ShelfPanel.ADD),
-                                    Triple(Mark.SEARCH, "找书", ShelfPanel.REMOTE),
-                                    Triple(Mark.CLOUD, "书源", ShelfPanel.SOURCES),
-                                    Triple(Mark.BOOKMARK, "订阅", ShelfPanel.RULES),
-                                    Triple(Mark.CLOCK, "足迹", ShelfPanel.HISTORY),
-                                )
-                                .forEachIndexed { i, (icon, title, dest) ->
-                                    Column(
-                                        Modifier.weight(1f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable { panel = dest }
-                                            .padding(vertical = 9.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Glyph(icon, listOf(Tide, Copper, Lime, Plum, Tide)[i], 21.dp)
-                                        Strong(title, 13)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (msg.isNotBlank())
-                        Row(
-                            Modifier.fillMaxWidth().background(SoftSea, RoundedCornerShape(14.dp)),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Small(msg, Tide, Modifier.weight(1f).padding(10.dp), lines = 6)
-                            IconButton(onClick = { msg = "" }) {
-                                Glyph(Mark.CLOSE, Tide, 17.dp, "关闭消息")
-                            }
-                        }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Strong("藏书", 21, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { panel = ShelfPanel.FOLDERS }) {
-                            Glyph(Mark.FOLDER, Tide, 22.dp, "管理文件夹")
-                        }
-                        TextButton(onClick = { panel = ShelfPanel.ORDER }) {
-                            Glyph(Mark.SORT, Quiet, 17.dp)
-                            Spacer(Modifier.width(4.dp))
-                            Small(bookSort[sort.coerceIn(bookSort.indices)])
-                        }
-                        IconButton(
-                            onClick = {
-                                rows = !rows
-                                p.edit().putBoolean("rows", rows).apply()
-                            }
-                        ) {
-                            Glyph(
-                                if (rows) Mark.GRID else Mark.LIBRARY,
-                                Quiet,
-                                21.dp,
-                                if (rows) "切换封面墙" else "切换列表",
-                            )
-                        }
-                    }
-                    ChoiceRow(tabs, tabs.indexOf(filter).coerceAtLeast(0)) { filter = tabs[it] }
-                }
-            }
-            items(show, key = { it.id }) { v ->
-                BookTile(
-                    v,
-                    rows,
-                    v.id in selected,
-                    { start(v) },
-                    { toggle(v) },
-                    {
-                        focused = v
-                        panel = ShelfPanel.ENTRY
-                    },
-                )
-            }
-            if (show.isEmpty() && all.isNotEmpty())
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.fillMaxWidth().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (category.startsWith("架 · ") && query.isBlank()) {
-                        Strong(category.removePrefix("架 · "), 18)
-                        Small("这个文件夹还是空的")
-                        TextButton({ panel = ShelfPanel.FOLDERS }) { Text("从藏书中添加") }
-                    } else Text("没有符合条件的书", color = Quiet)
-                }
-                }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Small(
-                        if (all.isEmpty()) "可以先导入书籍或配置书源" else "长按多选，轻触书名旁的菜单管理单本",
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { panel = ShelfPanel.BACKUP }) { Text("书库备份") }
-                }
-            }
-        }
+        if (books==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+        else ShelfGrid(show,visibleBooks,visible,category,controls,category=="文件夹" && !keywords,category=="系列" && !keywords,
+            managing,sorting,selected,refreshing,select={selected=it},details={focused=it;panel=ShelfPanel.ENTRY},read={v->
+                if(category=="已下架" && !managing){managing=true;toggle(v)}
+                else if(!sorting)start(v)
+            },hold={v->
+                if(controls.longSelect || category=="已下架"){managing=true;toggle(v)}
+                else {focused=v;panel=ShelfPanel.ENTRY}
+            },categoryChange=::changeCategory,show={panel=it},refresh=::refresh)
     }
     when (panel) {
         ShelfPanel.SYNC -> CloudLibrary(::close)
         ShelfPanel.CREATE_FOLDER, ShelfPanel.FOLDERS ->
-            FolderManager(all, groups, panel == ShelfPanel.CREATE_FOLDER, category.removePrefix("架 · "), ::close) { name ->
-                filter = if (name.isBlank()) "全部" else "架 · " + name
-                selected = emptyList()
+            FolderManager(inventory.filter { !it.archived && (!it.secret || unlocked) }, groups, panel == ShelfPanel.CREATE_FOLDER, category.removePrefix(FOLDER), ::close,::authenticate) { name ->
+                filter = when {
+                    name.isBlank()->"全部"
+                    name in ShelfFolders.confidential(c)->"私密"
+                    else->FOLDER+name
+                }
+                exitManagement()
                 keywords = false
                 query = ""
                 close()
@@ -485,23 +395,32 @@ internal fun Bookshelf(read: () -> Unit) {
                 }
                 Notice("备份为未加密的 ZIP，请妥善保管。可选择系统文件选择器里的网盘或 NAS 目录。在线连载、书源和连接凭据不在备份中。")
             }
-        ShelfPanel.ORDER ->
-            LibrarySheet("排列方式", ::close) {
-                bookSort.forEachIndexed { i, t ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable {
-                                sort = i
-                                p.edit().putInt("order", i).apply()
-                                close()
-                            }
-                            .padding(vertical = 16.dp)
-                    ) {
-                        Strong(t, 17, modifier = Modifier.weight(1f))
-                        if (i == sort) Glyph(Mark.DONE, Tide)
-                    }
-                }
-            }
+        ShelfPanel.ORDER -> ShelfOptionsSheet(controls,category,style,::close){ options,local ->
+            if(options.folders!=controls.folders)filter=if(options.folders)"文件夹" else "全部"
+            prefs(options)
+            ShelfFolders.customize(c,ShelfLogic.key(category),local)
+            close()
+        }
+        ShelfPanel.SERIES -> SeriesDialog(targets,::close) { list,name->
+            ShelfFolders.series(c,list,name)
+            exitManagement()
+            if(name.isNotBlank())filter=SERIES+name
+            close()
+        }
+        ShelfPanel.CHECK -> LibrarySheet("连载查更",::close) {
+            val failed=visibleBooks.filter {it.failed}
+            Shortcut(Mark.REFRESH,"检查当前组",category+"  ·  "+show.count { it.online }+" 本连载"){refresh()}
+            Shortcut(Mark.LIBRARY,"检查全部连载","合并重复分组，每本只请求一次"){check(visibleBooks)}
+            Shortcut(Mark.ALERT,"重试失败项","共 "+failed.size+" 本"){check(failed)}
+            TextButton({
+                ReaderStore.prefs(c).edit().apply { show.forEach {putInt(it.id+"new",0)} }.apply()
+                ReaderStore.rev.value++;close()
+            }){Text("清除当前组新增标记")}
+            var monitor by remember { mutableStateOf(Serials.monitoring(c)) }
+            BookSwitch("自动检查",monitor,"约每 8 小时，跳过私密、已读完、暂停查更和停用分组的书"){monitor=it;Serials.schedule(c,it)}
+        }
+        ShelfPanel.BATCH -> BatchActions(targets,category,::close,show={panel=it},
+            check={check(targets)},authenticate=::authenticate,done={msg=it;exitManagement();close()})
         ShelfPanel.REMOVE ->
             AlertDialog(
                 onDismissRequest = ::close,
@@ -513,7 +432,7 @@ internal fun Bookshelf(read: () -> Unit) {
                         onClick = {
                             work("正在移除") {
                                 targets.forEach { ReaderStore.remove(c, it) }
-                                selected = emptyList()
+                                exitManagement()
                                 "已移除 " + targets.size + " 本书"
                             }
                         }
@@ -523,10 +442,11 @@ internal fun Bookshelf(read: () -> Unit) {
                 },
             )
         ShelfPanel.GROUP ->
-            GroupChooser(groups, targets.firstOrNull()?.shelf.orEmpty(), ::close) { new ->
-                ShelfFolders.move(c, targets, new)
-                selected = emptyList()
-                filter = if (new.isEmpty()) "全部" else "架 · " + new
+            MembershipDialog(groups,targets,::close) { new,how ->
+                ShelfFolders.assign(c,targets,new,how)
+                exitManagement()
+                if (how!=Membership.REMOVE && new.isNotBlank())
+                    filter=if(new in ShelfFolders.confidential(c))"私密" else FOLDER+new
                 close()
             }
         ShelfPanel.INFO ->
@@ -542,6 +462,9 @@ internal fun Bookshelf(read: () -> Unit) {
                     cover = { cover.launch(arrayOf("image/*")) },
                     delete = { panel = ShelfPanel.REMOVE },
                     export = { export.launch(v.title + "." + v.kind.lowercase()) },
+                    series={panel=ShelfPanel.SERIES},
+                    archive={ShelfFolders.flags(c,listOf(v),"archived",true);close();msg="已下架，在书架菜单中可恢复"},
+                    search={value->keywords=true;query=value;panel=ShelfPanel.REMOTE},
                     edit = { title, author ->
                         work("保存书籍信息") {
                             withContext(Dispatchers.IO) {
@@ -553,9 +476,9 @@ internal fun Bookshelf(read: () -> Unit) {
                     },
                 )
             }
-        ShelfPanel.HISTORY -> ReadingHistory(all, ::close, ::start)
+        ShelfPanel.HISTORY -> ReadingHistory(visibleBooks.filterNot { it.quiet }, ::close, ::start)
         ShelfPanel.SEARCH ->
-            LibrarySearch(all, query, ::close) { v, i, keyword ->
+            LibrarySearch(visibleBooks.filterNot { it.quiet }, query, ::close) { v, i, keyword ->
                 ReaderStore.rememberAt(
                     c,
                     v,
@@ -573,7 +496,7 @@ internal fun Bookshelf(read: () -> Unit) {
             RuleSubscriptions(addImmediately = panel == ShelfPanel.ADD_RULE, openBook=::start) { close() }
         ShelfPanel.SOURCES, ShelfPanel.ADD_SOURCE,
         ShelfPanel.REMOTE -> OnlineLibrary(panel != ShelfPanel.REMOTE, ::close, ::start,
-            newSource = panel == ShelfPanel.ADD_SOURCE)
+            newSource = panel == ShelfPanel.ADD_SOURCE,term=if(keywords)query else "")
         else -> Unit
     }
 }
@@ -582,114 +505,13 @@ internal object LibraryRequest {
     var query: Pair<String, String>? = null
 }
 
-private val bookSort = listOf("最近阅读", "书名", "作者", "阅读进度", "阅读时长", "更新优先")
-
 @Composable
-private fun ContinueReading(v: Volume, read: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(Corners).background(Color(0xff193a3b))
-        .clickable(onClick = read).padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        CoverBook(v, Modifier.width(46.dp).height(67.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Small(if (v.opened > 0 || v.progress > 0) "继续阅读" else "开始阅读",
-                    Color(0xffbed8c4), Modifier.weight(1f))
-                Small(v.progress.toString() + "%", Color(0xffebc894))
-            }
-            Text(v.title, color = Color(0xfffff7e7), fontSize = 19.sp, lineHeight = 24.sp,
-                fontFamily = WenKai, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Small(v.pages.getOrNull(v.page)?.title.orEmpty(), Color(0xffd1deda), lines = 1)
-            Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(.18f), CircleShape)) {
-                Box(Modifier.fillMaxWidth((v.progress / 100f).coerceIn(0f,1f))
-                    .fillMaxHeight().background(Color(0xffebc894), CircleShape))
-            }
-        }
-        Glyph(Mark.NEXT, Color(0xffebc894), 18.dp)
-    }
-}
-
-@Composable
-private fun EmptyLibrary(add: () -> Unit) {
+internal fun EmptyLibrary(add: () -> Unit) {
     Box(Modifier.fillMaxWidth().height(96.dp).clip(Corners).clickable(onClick = add)) {
         BookLandscape(15, Modifier.matchParentSize())
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("打开第一本书", fontSize = 25.sp, fontFamily = WenKai, color = Color.White)
             Small("从文件、文件夹或在线书库开始", Color.White)
-        }
-    }
-}
-
-@Composable
-private fun BookTile(
-    v: Volume,
-    row: Boolean,
-    on: Boolean,
-    open: () -> Unit,
-    select: () -> Unit,
-    menu: () -> Unit,
-) {
-    val modifier =
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (on) SoftSea else if (row) Panel else Color.Transparent)
-            .combinedClickable(onClick = open, onLongClick = select)
-    @Composable
-    fun menuButton() {
-        IconButton(onClick = menu, modifier = Modifier.size(31.dp)) {
-            Glyph(Mark.MORE, Quiet, 18.dp, "管理" + v.title)
-        }
-    }
-    @Composable
-    fun info() {
-        val text =
-            when {
-                v.newChapters > 0 -> "更新 " + v.newChapters + " 节"
-                v.finished -> "读完"
-                v.progress > 0 -> v.kind + " · " + v.progress + "%"
-                else -> v.kind
-            }
-        Text(text, fontSize = 12.sp, color = if (v.newChapters > 0) Copper else Quiet, maxLines = 1)
-    }
-    if (row) {
-        Row(
-            modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            CoverBook(v, Modifier.size(68.dp, 94.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Strong(v.title, 18, lines = 2)
-                Small(v.author.ifBlank { v.pages[v.page].title }, lines = 1)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    info()
-                    if (v.shelf.isNotBlank()) Caption(v.shelf, Tide)
-                    if (v.favorite) Glyph(Mark.HEART, Copper, 15.dp)
-                }
-            }
-            if (on) Glyph(Mark.DONE, Tide, 17.dp)
-            menuButton()
-        }
-    } else {
-        Column(modifier.padding(horizontal = 2.dp, vertical = 4.dp)) {
-            Box {
-                CoverBook(v, Modifier.fillMaxWidth().aspectRatio(.72f))
-                if (v.favorite || on)
-                    Box(
-                        Modifier.align(Alignment.TopEnd)
-                            .padding(5.dp)
-                            .size(26.dp)
-                            .background(Panel, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Glyph(if (on) Mark.DONE else Mark.HEART, if (on) Tide else Copper, 16.dp)
-                    }
-            }
-            Spacer(Modifier.height(8.dp))
-            Strong(v.title, 15, lines = 1)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { info() }
-                menuButton()
-            }
         }
     }
 }

@@ -89,8 +89,8 @@ internal object BookTransfer {
                                 .put("title", v.title)
                                 .put("author", v.author)
                                 .put("state", p)
-                                .put("groups",JSONArray(v.groups))
-                                .put("marks",JSONArray(v.marks.toList()))
+                                .put("groups",JSONArray(ShelfFolders.groups(ReaderStore.prefs(c), v.id)))
+                                .put("marks",JSONArray(ReaderStore.prefs(c).getStringSet(v.id+"marks",emptySet()).orEmpty().mapNotNull(String::toIntOrNull)))
                                 .put(
                                     "notes",
                                     JSONArray().apply {

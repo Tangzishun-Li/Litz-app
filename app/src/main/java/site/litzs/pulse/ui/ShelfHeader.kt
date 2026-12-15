@@ -1,0 +1,230 @@
+package site.litzs.pulse.ui
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.*
+import androidx.compose.ui.unit.*
+import java.time.*
+import kotlin.math.*
+import kotlinx.coroutines.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.*
+import site.litzs.pulse.ui.theme.WenKai
+
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import org.json.JSONObject
+
+@Composable
+internal fun ShelfHeader(
+    inventory:List<Volume>,shown:List<Volume>,category:String,tabs:List<String>,options:ShelfOptions,
+    style:FolderStyle,managing:Boolean,sorting:Boolean,selected:List<String>,keywords:Boolean,query:String,unlocked:Boolean,
+    select:(List<String>)->Unit,manage:()->Unit,sortMode:()->Unit,categoryChange:(String)->Unit,
+    show:(ShelfPanel)->Unit,keyword:(Boolean)->Unit,search:(String)->Unit,update:(ShelfOptions)->Unit,
+    unlock:()->Unit,recent:Volume?,read:(Volume)->Unit,
+) {
+    var menu by remember {mutableStateOf(false)}
+    var range by remember {mutableStateOf(false)}
+    val keys=remember(shown){shown.map {it.id}}
+    val folder=category.startsWith(FOLDER) || category.startsWith(SERIES)
+    Column(Modifier.fillMaxWidth().padding(horizontal=15.dp)) {
+        if(managing) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                IconButton(manage){Glyph(Mark.CLOSE,desc="退出多选")}
+                Strong(if(sorting)"拖动排序" else "已选 "+selected.size,17,modifier=Modifier.weight(1f))
+                if(!sorting) {
+                    TextButton({select(keys)}){Text("全选")}
+                    TextButton({select(keys-selected.toSet())}){Text("反选")}
+                    TextButton({select(emptyList())}){Text("清空")}
+                }
+            }
+            Small(if(sorting)"长按封面拖放，保存为本组手动顺序" else "长按并滑动可连续选书，切换分组会清空选择",Tide)
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                if(!sorting) {
+                    TextButton({range=true},enabled=keys.isNotEmpty()){Text("区间")}
+                    TextButton({show(ShelfPanel.GROUP)},enabled=selected.isNotEmpty()){Text("分组")}
+                    TextButton({show(ShelfPanel.SERIES)},enabled=selected.isNotEmpty()){Text("系列")}
+                    Button({show(ShelfPanel.BATCH)},enabled=selected.isNotEmpty()){Text("批量操作")}
+                }
+                TextButton(sortMode,enabled=keys.size>1 && query.isBlank()){Text(if(sorting)"完成排序" else "拖动排序")}
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().heightIn(min=57.dp),verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Strong("书房",27)
+                    Small(if(category=="私密")"仅本机" else inventory.size.toString()+" 本藏书",lines=1)
+                }
+                IconButton({show(ShelfPanel.SYNC)},Modifier.size(40.dp)){Glyph(Mark.CLOUD,Tide,21.dp,"云端书库")}
+                IconButton({keyword(!keywords)},Modifier.size(40.dp)) { Glyph(if(keywords)Mark.CLOSE else Mark.SEARCH,desc="搜索书架") }
+                IconButton(manage,Modifier.size(40.dp)) {Glyph(Mark.EDIT,desc="管理书架")}
+                IconButton({show(ShelfPanel.ADD)},Modifier.size(40.dp)) {Glyph(Mark.ADD,desc="添加书籍")}
+                Box {
+                    IconButton({menu=true},Modifier.size(40.dp)){Glyph(Mark.MORE,desc="书架菜单")}
+                    DropdownMenu(menu,{menu=false}) {
+                        fun action(next:ShelfPanel){menu=false;show(next)}
+                        DropdownMenuItem(text={Text("管理文件夹")},onClick={action(ShelfPanel.FOLDERS)})
+                        DropdownMenuItem(text={Text("书架显示")},onClick={action(ShelfPanel.ORDER)})
+                        DropdownMenuItem(text={Text("连载查更")},onClick={action(ShelfPanel.CHECK)})
+                        DropdownMenuItem(text={Text("书库备份")},onClick={action(ShelfPanel.BACKUP)})
+                        DropdownMenuItem(text={Text("系列")},onClick={menu=false;categoryChange("系列")})
+                        DropdownMenuItem(text={Text("已下架")},onClick={menu=false;categoryChange("已下架")})
+                        DropdownMenuItem(text={Text("私密书架")},onClick={menu=false;unlock()})
+                        if(unlocked)DropdownMenuItem(text={Text("立即锁定")},onClick={menu=false;PrivateShelf.lock()})
+                    }
+                }
+            }
+            if(keywords) {
+                OutlinedTextField(query,search,Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("书名、作者、标签或系列")},
+                    shape=RoundedCornerShape(18.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                    FilterChip(true,{},{Text("书架  "+shown.size)})
+                    TextButton({show(ShelfPanel.REMOTE)}){Text("用此词找书")}
+                    TextButton({show(ShelfPanel.SEARCH)}) {Text("正文查找")}
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().padding(top=5.dp).clip(RoundedCornerShape(16.dp)).background(Panel),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    listOf("导入" to ShelfPanel.ADD,"找书" to ShelfPanel.REMOTE,"书源" to ShelfPanel.SOURCES,
+                        "订阅" to ShelfPanel.RULES,"足迹" to ShelfPanel.HISTORY).forEachIndexed {i,(label,dest)->
+                        if(i!=0)Box(Modifier.size(1.dp,13.dp).background(Line))
+                        Box(Modifier.weight(1f).clickable {show(dest)}.padding(vertical=11.dp),contentAlignment=Alignment.Center) {
+                            Strong(label,15,if(i==1)Tide else Print)
+                        }
+                    }
+                }
+                if(recent!=null && !options.collapsed && category=="全部") {
+                    Spacer(Modifier.height(9.dp))
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(Navy)
+                        .clickable {read(recent)}.padding(start=12.dp,end=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Glyph(Mark.READ,Color(0xffe1c491),19.dp)
+                        Spacer(Modifier.width(9.dp))
+                        Column(Modifier.weight(1f).padding(vertical=7.dp)) {
+                            Strong(recent.title,16,Color.White)
+                            Small(recent.pages.getOrNull(recent.page)?.title.orEmpty(),Color(0xffd3e2df),lines=1)
+                        }
+                        Small("续读  "+recent.progress+"%",Color(0xfff6d69b))
+                        IconButton({update(options.copy(collapsed=true))},Modifier.size(37.dp)){Glyph(Mark.CLOSE,Color.White,14.dp,"收起续读")}
+                    }
+                }
+            }
+        }
+        val order=if(style.sort>=0)style.sort else options.sort
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            if (folder || category in setOf("私密","已下架")) {
+                IconButton({categoryChange(if(category.startsWith(SERIES))"系列" else if(options.folders)"文件夹" else "全部")},Modifier.size(36.dp)) {
+                    Glyph(Mark.BACK,Tide,19.dp,"返回书架首页")
+                }
+                Strong(category.removePrefix(FOLDER).removePrefix(SERIES),17,modifier=Modifier.weight(1f))
+            } else {
+                val state=rememberLazyListState()
+                LaunchedEffect(category,tabs) {
+                    val i=tabs.indexOf(category)
+                    if(i>=0 && state.layoutInfo.visibleItemsInfo.none {it.index==i})state.scrollToItem(i)
+                }
+                LazyRow(Modifier.weight(1f),state=state,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    items(tabs,key={it}) { group ->
+                        val on=group==category
+                        Column(Modifier.clickable {categoryChange(group)}.padding(top=11.dp,bottom=5.dp),
+                            horizontalAlignment=Alignment.CenterHorizontally) {
+                            Strong(group.removePrefix(FOLDER),16,if(on)Tide else Quiet)
+                            Spacer(Modifier.height(4.dp))
+                            Box(Modifier.width(19.dp).height(3.dp).background(if(on)Tide else Color.Transparent,CircleShape))
+                        }
+                    }
+                }
+            }
+            if(!managing) {
+                IconButton({show(ShelfPanel.CHECK)},Modifier.size(38.dp)) {Glyph(Mark.REFRESH,Tide,19.dp,"连载查更")}
+                IconButton({show(ShelfPanel.ORDER)},Modifier.size(38.dp)) {Glyph(Mark.SORT,Quiet,20.dp,"书架显示 · "+shelfSorts[order])}
+                IconButton({update(options.copy(layout=if(options.layout in setOf(1,3))0 else 1))},Modifier.size(38.dp)) {
+                    val list=options.layout in setOf(1,3)
+                    Glyph(if(list)Mark.GRID else Mark.LIBRARY,Quiet,20.dp,if(list)"切换封面墙" else "切换列表")
+                }
+            }
+        }
+    }
+    if(range) {
+        var first by remember {mutableStateOf("1")}
+        var last by remember {mutableStateOf(keys.size.toString())}
+        val from=first.toIntOrNull() ?: 0
+        val end=last.toIntOrNull() ?: 0
+        AlertDialog(onDismissRequest={range=false},title={Text("选择区间")},text={
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(first,{first=it.filter(Char::isDigit).take(6)},Modifier.weight(1f),singleLine=true,label={Text("从第几本")})
+                OutlinedTextField(last,{last=it.filter(Char::isDigit).take(6)},Modifier.weight(1f),singleLine=true,label={Text("到第几本")})
+            }
+        },confirmButton={TextButton({select((selected+ShelfLogic.range(keys,from-1,end-1)).distinct());range=false},
+            enabled=from in 1..keys.size && end in 1..keys.size){Text("选中 "+(abs(end-from)+1)+" 本")}},
+            dismissButton={TextButton({range=false}){Text("取消")}})
+    }
+}
+
+@Composable
+internal fun BatchActions(
+    books:List<Volume>,category:String,close:()->Unit,show:(ShelfPanel)->Unit,
+    check:()->Unit,authenticate:(()->Unit)->Unit,done:(String)->Unit,
+) {
+    val c=LocalContext.current
+    val count=books.size
+    var confirm by remember {mutableStateOf(false)}
+    fun change(key:String,on:Boolean) {
+        ShelfFolders.flags(c,books,key,on)
+        done("已更新 "+count+" 本")
+    }
+    LibrarySheet("批量操作",close,"本次将影响 "+count+" 本书") {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(category=="已下架") {
+                Shortcut(Mark.BOOKMARK,"重新上架","恢复分组、进度和笔记"){change("archived",false)}
+            } else {
+                Shortcut(Mark.FOLDER,"管理分组","加入、移出或移动至其他分组"){show(ShelfPanel.GROUP)}
+                Shortcut(Mark.LIBRARY,"整理系列","调整分册顺序，保留原组关系"){show(ShelfPanel.SERIES)}
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TextButton({change("favorite",true)}){Text("收藏")}
+                    TextButton({change("favorite",false)}){Text("取消收藏")}
+                    TextButton({change("finished",true)}){Text("标为已读")}
+                    TextButton({change("finished",false)}){Text("恢复在读")}
+                }
+                if(books.any {it.online}) {
+                    Shortcut(Mark.REFRESH,"检查所选连载","只请求已选的网络书",click=check)
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        TextButton({change("noWatch",true)}){Text("暂停自动查更")}
+                        TextButton({change("noWatch",false)}){Text("恢复自动查更")}
+                    }
+                }
+                if(category=="私密")
+                    Shortcut(Mark.EYE,"移回普通书架","仍在私密分组中的书继续隐藏，需另行移出该组"){authenticate {change("private",false)}}
+                else Shortcut(Mark.EYE,"转入私密书架","需系统锁屏验证。隐藏于工作台、桌面卡、普通搜索及后续同步。"){authenticate {change("private",true)}}
+                Shortcut(Mark.CLOSE,"临时下架","保留本机副本和笔记，在书架菜单的「已下架」恢复",Copper,SoftOrange){confirm=true}
+            }
+            TextButton({show(ShelfPanel.REMOVE)}) { Text("删除 "+count+" 本的本机副本与笔记",color=Copper) }
+        }
+    }
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("临时下架 "+count+" 本？")},
+        text={Text("保留文件、分组和笔记，后续可恢复。不会更改其他设备上的原件。")},
+        confirmButton={TextButton({change("archived",true)}){Text("下架")}},dismissButton={TextButton({confirm=false}){Text("取消")}})
+}

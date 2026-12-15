@@ -285,6 +285,35 @@ internal object BookFiles {
         }
     }
 
+    private val covers=object:android.util.LruCache<String,Bitmap>(16*1024*1024) {
+        override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount.coerceAtLeast(1)
+    }
+    val coverVersion=kotlinx.coroutines.flow.MutableStateFlow(0L)
+    fun invalidateCover(id:String) {
+        covers.snapshot().keys.filter {it.startsWith(id+":")}.forEach {covers.remove(it)}
+        coverVersion.value++
+    }
+    suspend fun shelfCover(c:Context,v:Volume,width:Int):Bitmap? {
+        val key=v.id+":"+width+":"+v.cover+":"+v.customCover
+        covers.get(key)?.let {return it}
+        if(v.cover.isEmpty() && !v.customCover && !v.online && v.kind!="PDF")return null
+        val bitmap=cover(c,v,width) ?: return null
+        if(bitmap.allocationByteCount<=4*1024*1024)covers.put(key,bitmap)
+        return bitmap
+    }
+    suspend fun restoreCover(c:Context,v:Volume)=withContext(Dispatchers.IO) {
+        val dir=ReaderStore.folder(c,v.id)
+        val original=File(dir,"poster-original")
+        val poster=File(dir,"poster")
+        if(original.isFile) { atomic(poster,original.readBytes()); original.delete() }
+        else if(v.customCover)poster.delete()
+        File(dir,"widget-cover").delete()
+        ReaderStore.prefs(c).edit().putBoolean(v.id+"customCover",false).apply()
+        invalidateCover(v.id)
+        thumbnail(c,v)
+        site.litzs.pulse.widget.ShelfCards.redraw(c,Part.READER)
+        ReaderStore.rev.value++
+    }
     suspend fun cover(c: Context, v: Volume, width: Int): Bitmap? =
         withContext(Dispatchers.IO) {
             val local = File(ReaderStore.folder(c, v.id), "poster")
@@ -334,7 +363,11 @@ internal object BookFiles {
                 val image = bitmap(tmp, 900) ?: error("无法解码封面")
                 val out = ByteArrayOutputStream()
                 image.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                atomic(File(dir, "poster"), out.toByteArray())
+                val original=File(dir,"poster-original")
+                val existing=File(dir,"poster")
+                if(!v.customCover && existing.isFile && !original.exists()) atomic(original,existing.readBytes())
+                atomic(existing, out.toByteArray())
+                invalidateCover(v.id)
                 File(dir, "widget-cover").delete()
                 thumbnail(c, v)
                 ReaderStore.prefs(c).edit().putBoolean(v.id + "customCover", true).apply()

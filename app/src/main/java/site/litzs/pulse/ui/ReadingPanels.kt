@@ -369,8 +369,9 @@ private fun ColumnScope.Finder(r: ReadingSession) {
     }
     if (r.searchStatus.isNotBlank()) Small(r.searchStatus)
     if (r.book.kind == "PDF") Small("仅检索有文字层的页面，扫描图片没有可检索文字。", lines = 2)
+    val hits = r.results.toList()
     LazyColumn(Modifier.weight(1f)) {
-        items(r.results) { row ->
+        items(hits) { row ->
             Column(
                 Modifier.fillMaxWidth()
                     .clickable {

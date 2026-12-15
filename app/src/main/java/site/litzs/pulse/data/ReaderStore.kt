@@ -272,6 +272,7 @@ internal object ReaderStore {
                 require(dir.canonicalFile.parentFile == root(c).canonicalFile)
                 require(dir.deleteRecursively()) { "移除失败" }
                 indices.remove(meta(c,v.id).path)
+            BookFiles.invalidateCover(v.id)
                 val p = prefs(c)
                 val e = p.edit()
                 p.all.keys
