@@ -1,0 +1,111 @@
+package site.litzs.pulse.data
+
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.min
+
+internal enum class QueueMode(val label: String) {
+    ORDERED("顺序"), ALL("列表循环"), ONE("单曲循环"), RANDOM("随机")
+}
+internal enum class QueueChange(val hint:String) {
+    NEXT("已加入下一首"), ADDED("已添加至队尾"), REPEATED("已添加另一播放位置"), PLAY("已加入播放队列"),
+    DISABLED("音乐模块已关闭"), EMPTY("没有可播放的歌曲"), FULL("队列最多 20,000 项，原队列未更改"),
+    INVALID("这项已不在队列中"), RESTRICTED("当前网络不允许播放，请在音乐设置中更改"),
+    FAILED("请在前台点播放重试");
+    val accepted get()=this in setOf(NEXT,ADDED,REPEATED,PLAY)
+}
+
+internal object QueueIds {
+    const val LIMIT=20000
+    private val counter=AtomicLong(System.currentTimeMillis()*1000L)
+    fun create(n:Int)=List(n){counter.incrementAndGet()}
+    fun restore(read:List<Long>):List<Long> {
+        if(read.any {it<=0 || it>Long.MAX_VALUE/2} || read.distinct().size!=read.size)return create(read.size)
+        val last=read.maxOrNull()?:0L
+        counter.updateAndGet { maxOf(last,it) }
+        return read
+    }
+}
+
+internal enum class PlaybackIssue { NONE, NETWORK, ACCOUNT, TRACK, LOCAL, LIMITED, OTHER }
+
+/** An occurrence identifies a position in this queue, not a file, service or user. */
+internal data class Deck(
+    val songs:List<Track>,val index:Int,val position:Long,val duration:Long,val buffered:Long,
+    val playing:Boolean,val loading:Boolean,val mode:QueueMode,val stopAt:Long,val error:String,val ended:Boolean,
+    val ids:List<Long>,val stopAfter:Boolean=false,val seekable:Boolean=true,val failure:PlaybackIssue=PlaybackIssue.NONE,
+) {
+    // Preserve the 5.1 constructor as well as the old queue file format on direct updates.
+    constructor(songs: List<Track> = emptyList(), index: Int = 0, position: Long = 0,
+                duration: Long = 0, buffered: Long = 0, playing: Boolean = false,
+                loading: Boolean = false, mode: QueueMode = QueueMode.ORDERED,
+                stopAt: Long = 0, error: String = "", ended: Boolean = false) :
+        this(songs,index,position,duration,buffered,playing,loading,mode,stopAt,error,ended,QueueIds.create(songs.size))
+    init {require(ids.size==songs.size)}
+    val track get() = songs.getOrNull(index)
+    val currentId get() = ids.getOrNull(index)
+    fun at(i:Int,offset:Long=0L)=copy(index=i,position=offset,buffered=0,
+        duration=songs[i].duration.coerceAtLeast(0)*1000L, ended=false,error="",failure=PlaybackIssue.NONE,seekable=true)
+    fun withNext(t:Track):List<Track> {
+        val selected=track?:return listOf(t)
+        if(selected.key==t.key)return songs
+        val existing=songs.indices.firstOrNull {songs[it].key==t.key}
+        return if(existing==null) insert(listOf(t),true)?.songs?:songs
+        else move(existing,index+if(existing<index)0 else 1).songs
+    }
+    fun insert(more:List<Track>,next:Boolean):Deck? {
+        if(more.isEmpty() || more.size>QueueIds.LIMIT-songs.size || more.any {!it.song})return null
+        if(songs.isEmpty())return Deck(more,mode=mode).at(0)
+        val slot=if(next)index+1 else songs.size
+        return copy(songs=songs.toMutableList().apply {addAll(slot,more)},
+            ids=ids.toMutableList().apply {addAll(slot,QueueIds.create(more.size))})
+    }
+    fun move(from:Int,to:Int):Deck {
+        if(from !in songs.indices || to !in songs.indices || from==to)return this
+        val order=ids.toMutableList().apply {add(to,removeAt(from))}
+        return copy(songs=songs.toMutableList().apply {add(to,removeAt(from))},
+            ids=order,index=order.indexOf(ids[index]))
+    }
+    fun without(i:Int):Deck {
+        if(i !in ids.indices)return this
+        if(ids.size==1)return Deck(mode=mode)
+        val order=ids.toMutableList().apply {removeAt(i)}
+        val next=order.indexOf(ids[index]).takeIf {it>=0}?:min(i,order.lastIndex)
+        val list=copy(ids=order,index=next,songs=songs.toMutableList().apply {removeAt(i)})
+        return if(i==index)list.at(next) else list
+    }
+    fun substitute(t:Track,offset:Long):Deck {
+        require(index in songs.indices)
+        return copy(ids=ids.toMutableList().also {it[index]=QueueIds.create(1).first()},
+            songs=songs.toMutableList().also {it[index]=t}).at(index,offset)
+    }
+    fun undoAgainst(newer:Deck):Deck {
+        val live=newer.currentId?.let {ids.indexOf(it)}?:-1
+        if(live>=0)return newer.copy(ids=ids,songs=songs,index=live)
+        return copy(playing=newer.playing,loading=false,mode=newer.mode,stopAt=newer.stopAt,stopAfter=newer.stopAfter)
+    }
+}
+
+/** Bound the number of actual media sources, even for a 20,000-item list.
+ * Repeat and shuffle apply to the entire queue, not just a loaded page. */
+internal class PlaybackWindow(val count:Int,val mode:QueueMode,val start:Int) {
+    private val order=if(mode==QueueMode.RANDOM) listOf(start)+(0 until count).filterNot {it==start}.shuffled()
+        else (0 until count).toList()
+    private val inverse=IntArray(count).also {slots->order.forEachIndexed {i,k->slots[k]=i}}
+    private val loop=mode==QueueMode.ALL || mode==QueueMode.RANDOM
+    fun around(index:Int):List<Int> {
+        require(index in order.indices)
+        if(count<=SIZE)return order
+        val pivot=inverse[index]
+        val from=if(loop)pivot-LEFT else (pivot-LEFT).coerceIn(0,count-SIZE)
+        return List(SIZE){i->order[Math.floorMod(from+i,count)]}
+    }
+    fun shouldExtend(shown:List<Int>,at:Int):Boolean {
+        if(count<=SIZE || at !in shown.indices)return false
+        return at<=3 && (loop || shown.first()!=0) || at>=shown.lastIndex-4 && (loop || shown.last()!=count-1)
+    }
+    fun skip(index:Int,by:Int)=order[Math.floorMod(inverse[index]+by,count)]
+    companion object {
+        const val SIZE=48
+        private const val LEFT=14
+    }
+}

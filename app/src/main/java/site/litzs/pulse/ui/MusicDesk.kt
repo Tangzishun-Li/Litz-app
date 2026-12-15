@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -86,7 +87,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var filter by rememberSaveable { mutableStateOf("") }
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     fun play(tracks: List<Track>, start: Track? = null) {
-        LitzPlayer.play(c,tracks,start)
+        val result=LitzPlayer.play(c,tracks,start)
+        if(!result.accepted){issue=result.hint;return}
         expanded = null
         shelf = ""
         selection = emptySet()
@@ -94,6 +96,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     }
     val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) scope.launch {
+            if (uris.size>QueueIds.LIMIT){issue=QueueChange.FULL.hint;return@launch}
             val tracks = localSongs(c,uris)
             if (tracks.isEmpty()) issue = "无法打开所选音频，请确认文件可读"
             else play(tracks)
@@ -727,12 +730,19 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
 }
 
 @Composable
-internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Boolean = false, seek: (Int) -> Unit) {
+internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Boolean = false, adjust:Int=0, seek: (Int) -> Unit) {
     val lines = remember(raw) { LyricTimeline.parse(raw.orEmpty()) }
-    val active = if (ready) LyricTimeline.index(lines, position) else -1
+    val active = if (ready) LyricTimeline.index(lines,(position.toLong()+adjust).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt()) else -1
     val state = rememberLazyListState()
-    LaunchedEffect(active) {
-        if (active >= 0) state.animateScrollToItem((active - 1).coerceAtLeast(0))
+    var manual by remember(raw){mutableStateOf(false)}
+    val dragging by state.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging) {if(dragging)manual=true}
+    LaunchedEffect(active,manual,raw) {
+        if (!manual && active>=0) {
+            val target=(active-1).coerceAtLeast(0)
+            if(kotlin.math.abs(target-state.firstVisibleItemIndex)>20)state.scrollToItem(target)
+            else state.animateScrollToItem(target)
+        }
     }
     Box(
         Modifier.fillMaxWidth()
@@ -761,7 +771,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Bool
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (current) SoftSea else Color.Transparent)
-                            .clickable(enabled = ready) { seek(line.at) }
+                            .clickable(enabled = ready) { manual=false;seek((line.at-adjust).coerceAtLeast(0)) }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         color = if (current) Tide else Print,
                         fontSize = if(large) { if(current) 21.sp else 17.sp } else if (current) 16.sp else 14.sp,
@@ -769,5 +779,8 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large:Bool
                     )
                 }
             }
+        if(manual && lines.isNotEmpty())FilledTonalButton({manual=false},Modifier.align(Alignment.BottomEnd)) {
+            Text("回到当前")
+        }
     }
 }

@@ -137,6 +137,50 @@ class MusicShelfUiTest {
         assertEquals(2,pages)
     }
 
+    @Test fun duplicateOccurrencesLongQueueAndWindowEdges() {
+        val first=Track(key,"听潮","青山","合辑","网易云",45,"song","","",0,"")
+        val second=first.copy(key="c".repeat(24),name="等风")
+        val base=Deck(listOf(first,second,first),2,2540L)
+        val reduced=base.without(0)
+        assertEquals(1,reduced.index)
+        assertEquals(base.ids.last(),reduced.currentId)
+        assertEquals(2540L,reduced.position)
+        val reordered=base.move(0,2)
+        assertEquals(base.currentId,reordered.currentId)
+        assertEquals(listOf(second,first,first),reordered.songs)
+        val undo=base.undoAgainst(reordered.copy(position=4200L))
+        assertEquals(base.ids,undo.ids)
+        assertEquals(4200L,undo.position)
+        val plus=requireNotNull(base.insert(listOf(second,first),true))
+        assertEquals(plus.songs.size,plus.ids.distinct().size)
+        val full=Deck(List(QueueIds.LIMIT){first})
+        assertNull(full.insert(listOf(second),true))
+        assertEquals(QueueIds.LIMIT,full.songs.size)
+        val songs=List(1205){i->first.copy(name="歌曲"+(i+1))}
+        val saved=Deck(songs,998,83_000L,120_000L)
+        val back=LitzPlayer.readQueue(LitzPlayer.savedQueue(saved))
+        assertEquals(saved.ids,back.ids)
+        assertEquals(1205,back.songs.size)
+        assertEquals(83_000L,back.position)
+        for(mode in QueueMode.entries) {
+            val path=PlaybackWindow(songs.size,mode,998)
+            var position=998
+            val played=mutableSetOf<Int>()
+            repeat(1205) {
+                assertTrue(played.add(position))
+                val sub=path.around(position)
+                assertEquals(PlaybackWindow.SIZE,sub.size)
+                val i=sub.indexOf(position)
+                assertTrue(i>=0)
+                val next=path.skip(position,1)
+                if(i<sub.lastIndex)assertEquals(next,sub[i+1])
+                if(mode!=QueueMode.RANDOM && position==999)assertEquals(1000,next)
+                position=next
+            }
+            assertEquals(998,position)
+        }
+    }
+
     @Test fun restoredQueueSeeksBeforePlaybackWithoutStartingAService() {
         val c = InstrumentationRegistry.getInstrumentation().targetContext
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1" && PhoneIdentity.HUB == "https://test.invalid/pulse")
@@ -204,6 +248,24 @@ class MusicShelfUiTest {
             ui.runOnIdle { LitzPlayer.next(c,1) }
             ui.waitUntil(8000) { LitzPlayer.state.value.index==1 && LitzPlayer.state.value.playing }
             ui.onNodeWithText("南亭").assertIsDisplayed()
+            val long=List(1205){n->one.copy(name="曲目"+(n+1))}
+            ui.runOnIdle { LitzPlayer.play(c,long,long[998]) }
+            ui.waitUntil(12000){ LitzPlayer.state.value.index==998 && LitzPlayer.state.value.playing }
+            ui.runOnIdle { LitzPlayer.next(c,1) }
+            ui.waitUntil(8000){ LitzPlayer.state.value.index==999 && LitzPlayer.state.value.playing }
+            ui.runOnIdle { LitzPlayer.next(c,1) }
+            ui.waitUntil(8000){ LitzPlayer.state.value.index==1000 && LitzPlayer.state.value.playing }
+            val chosen=LitzPlayer.state.value.currentId
+            ui.runOnIdle { LitzPlayer.seek(c,6200);LitzPlayer.relocate(c,0,1204) }
+            ui.waitUntil(8000){ LitzPlayer.state.value.index==999 && LitzPlayer.state.value.position>=6200 }
+            assertEquals(chosen,LitzPlayer.state.value.currentId)
+            ui.runOnIdle { LitzPlayer.undo(c);LitzPlayer.sleep(-1) }
+            ui.waitUntil(6000){ LitzPlayer.state.value.index==1000 && LitzPlayer.state.value.stopAfter }
+            ui.runOnIdle { LitzPlayer.sleep(2) }
+            assertFalse(LitzPlayer.state.value.stopAfter)
+            assertTrue(LitzPlayer.state.value.stopAt>0)
+            ui.runOnIdle { LitzPlayer.sleep(0) }
+            assertEquals(0L,LitzPlayer.state.value.stopAt)
             pref.edit().putBoolean(Part.MUSIC.name,false).apply()
             ui.waitUntil(5000){ !LitzPlayer.state.value.playing && LitzPlayer.service==null }
         } finally {
@@ -344,6 +406,20 @@ class MusicShelfUiTest {
         ui.onNodeWithText("整张歌单交给飞牛").performClick()
         ui.onNodeWithText("加入队列").performClick()
         ui.runOnIdle { assertEquals(listOf(key, "c".repeat(24)), queue) }
+    }
+
+    @Test fun manualLyricsDoNotJumpBackUntilRequested() {
+        val position=androidx.compose.runtime.mutableIntStateOf(2000)
+        val raw=(0..48).joinToString("\n"){ "[00:"+it.toString().padStart(2,'0')+"]第 "+it+" 句" }
+        var seek=-1
+        ui.setContent {ChajianTheme { TimedLyrics(raw,position.intValue,true,adjust=200){seek=it} }}
+        ui.onNode(hasScrollAction()).performTouchInput {swipeUp(durationMillis=520)}
+        ui.onNodeWithText("回到当前").assertIsDisplayed()
+        ui.runOnIdle {position.intValue=3000}
+        ui.onNodeWithText("回到当前").assertIsDisplayed().performClick()
+        ui.onNodeWithText("第 3 句").assertIsDisplayed().performClick()
+        ui.runOnIdle {assertEquals(2800,seek)}
+        ui.onNodeWithText("回到当前").assertDoesNotExist()
     }
 
     @Test

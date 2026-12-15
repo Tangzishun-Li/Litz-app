@@ -32,26 +32,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import site.litzs.pulse.MainActivity
 
-internal enum class QueueMode(val label: String) {
-    ORDERED("顺序"), ALL("列表循环"), ONE("单曲循环"), RANDOM("随机")
-}
-
-internal data class Deck(
-    val songs: List<Track> = emptyList(), val index: Int = 0, val position: Long = 0,
-    val duration: Long = 0, val buffered: Long = 0, val playing: Boolean = false,
-    val loading: Boolean = false, val mode: QueueMode = QueueMode.ORDERED,
-    val stopAt: Long = 0, val error: String = "", val ended: Boolean = false,
-) {
-    val track get() = songs.getOrNull(index)
-    fun withNext(t: Track): List<Track> {
-        val selected = track ?: return listOf(t)
-        if (selected.key == t.key) return songs
-        val list = songs.filterNot { it.key == t.key }.toMutableList()
-        list.add(list.indexOf(selected) + 1,t)
-        return list
-    }
-}
-
 /** Keep the unsigned IDs and labels only. Every open and every range seek gets
  * a fresh short-lived proof on the media loader thread, never in a playlist URI. */
 internal object LitzPlayer {
@@ -62,6 +42,10 @@ internal object LitzPlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writes = kotlinx.coroutines.channels.Channel<Pair<Context, Deck>>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private var loaded = false
+    private var prior:Deck?=null
+    private val reversible=MutableStateFlow(false)
+    val canUndo=reversible.asStateFlow()
+    private fun undoPoint(d:Deck?) {prior=d;reversible.value=d!=null}
     private var lastSave = 0L
 
     init {
@@ -75,12 +59,12 @@ internal object LitzPlayer {
     internal fun savedQueue(deck: Deck): JSONObject {
         requireNotNull(deck.track)
         val tracks=JSONArray()
-        deck.songs.forEach { t ->
-            tracks.put(JSONObject().put("key",t.key).put("name",t.name.take(240))
+        deck.songs.forEachIndexed {i,t->
+            tracks.put(JSONObject().put("occurrence",deck.ids[i]).put("key",t.key).put("name",t.name.take(240))
                 .put("artist",t.artist.take(200)).put("album",t.album.take(160))
                 .put("source",t.source.take(50)).put("duration",t.duration)
                 .put("kind","song").put("cover",t.cover.take(800)).put("document",t.document)
-                .put("nasCover",t.nasCover))
+                .put("nasCover",t.nasCover).put("size",t.bytes))
         }
         return JSONObject().put("items",tracks).put("mode",deck.mode.name)
             .put("index",deck.index).put("position",if (deck.ended) 0L else deck.position)
@@ -89,7 +73,7 @@ internal object LitzPlayer {
 
     internal fun readQueue(j: JSONObject): Deck {
         val items = j.getJSONArray("items")
-        require(items.length() in 1..1000)
+        require(items.length() in 1..QueueIds.LIMIT)
         val songs = Track.parse(j).mapIndexed { i,t ->
             t.copy(document = items.getJSONObject(i).optString("document"),
                 nasCover = items.getJSONObject(i).optString("nasCover"))
@@ -98,7 +82,8 @@ internal object LitzPlayer {
         val duration = j.optLong("durationMs").takeIf { it > 0 }
             ?: songs[selected].duration.coerceAtLeast(0) * 1000L
         val position = j.optLong("position").coerceIn(0, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
-        return Deck(songs,selected,position,duration, mode=QueueMode.valueOf(j.getString("mode")))
+        val ids=QueueIds.restore(songs.indices.map {items.getJSONObject(it).optLong("occurrence")})
+        return Deck(songs,selected,position,duration,mode=QueueMode.valueOf(j.getString("mode"))).copy(ids=ids)
     }
 
     private fun save(c:Context,deck:Deck) {
@@ -133,65 +118,94 @@ internal object LitzPlayer {
         }
     }
 
-    fun play(c:Context, choices:List<Track>, start:Track?=null, offset:Long=0) {
-        if (!Part.MUSIC.enabled(c)) return
-        val items=choices.filter { it.song }.distinctBy { it.key }.take(1000)
-        if (items.isEmpty()) return
-        val position=items.indexOfFirst { it.key==start?.key }.coerceAtLeast(0)
-        val duration = state.value.takeIf { it.track?.key == items[position].key && it.duration > 0 }?.duration
-            ?: items[position].duration.coerceAtLeast(0) * 1000L
-        val deck=Deck(items,position,offset.coerceAtLeast(0),duration=duration,mode=state.value.mode,
+    fun play(c:Context,choices:List<Track>,start:Track?=null,offset:Long=0):QueueChange {
+        if(!Part.MUSIC.enabled(c))return QueueChange.DISABLED
+        val items=choices.filter {it.song}
+        if(items.isEmpty())return QueueChange.EMPTY
+        if(items.size>QueueIds.LIMIT)return QueueChange.FULL
+        val i=items.indexOfFirst { it===start }.takeIf {it>=0}
+            ?:items.indexOfFirst {it.key==start?.key}.coerceAtLeast(0)
+        val duration=state.value.takeIf {it.track?.key==items[i].key && it.duration>0}?.duration
+            ?:items[i].duration.coerceAtLeast(0)*1000L
+        val deck=Deck(items,i,offset.coerceAtLeast(0),duration=duration,mode=state.value.mode,
             stopAt=state.value.stopAt,loading=true)
+        undoPoint(state.value.takeIf {it.track!=null})
+        return activate(c,deck)
+    }
+    private fun activate(c:Context,d:Deck):QueueChange {
+        if(!Part.MUSIC.enabled(c))return QueueChange.DISABLED
+        if(d.track==null)return QueueChange.EMPTY
+        val deck=d.copy(error="",failure=PlaybackIssue.NONE,loading=true,playing=false,ended=false)
         val active=service
-        if (active!=null) { active.load(deck); return }
+        if(active!=null) {active.load(deck);return QueueChange.PLAY}
         pending=deck
         publish(c,deck)
-        try {
+        return try {
             c.startService(Intent(c,LitzPlaybackService::class.java).setAction("site.litzs.pulse.PLAY"))
+            QueueChange.PLAY
         } catch (_:Exception) {
             pending=null
-            publish(c,deck.copy(loading=false,error="请在前台点播放重试"))
+            publish(c,deck.copy(loading=false,error=QueueChange.FAILED.hint))
+            QueueChange.FAILED
         }
     }
-
     fun toggle(c:Context) {
         val d=updates.value
-        if (service==null) play(c,d.songs,d.track,if (d.ended) 0 else d.position)
+        if(service==null) activate(c,d.copy(position=if(d.ended)0L else d.position))
         else service?.toggle()
     }
-
     fun next(c:Context,by:Int) {
         val d=state.value
-        if (d.songs.isEmpty()) return
-        service?.skip(by) ?: play(c,d.songs,d.songs[Math.floorMod(d.index+by,d.songs.size)])
+        if(d.songs.isEmpty())return
+        service?.skip(by) ?: activate(c,d.at(Math.floorMod(d.index+by,d.songs.size)))
     }
-
     fun go(c:Context,index:Int) {
         val d=state.value
-        val item=d.songs.getOrNull(index) ?: return
-        service?.jump(index) ?: play(c,d.songs,item)
+        if(index !in d.songs.indices)return
+        service?.jump(index) ?: activate(c,d.at(index))
     }
-
-    fun queueNext(c:Context,t:Track) {
-        if(!Part.MUSIC.enabled(c)) return
+    private fun applyEdit(c:Context,old:Deck,next:Deck,remember:Boolean=true) {
+        if(old===next)return
+        if(remember)undoPoint(old.takeIf {it.track!=null})
+        if(next.track==null) {stop(c);publish(c,next,true)}
+        else service?.replace(next) ?: editPaused(c,next.copy(playing=false,loading=false))
+    }
+    fun undo(c:Context) {
+        val old=prior?:return
+        val live=state.value
+        undoPoint(null)
+        applyEdit(c,live,old.undoAgainst(live),false)
+    }
+    fun queueNext(c:Context,t:Track)=append(c,listOf(t),true)
+    fun append(c:Context,items:List<Track>,next:Boolean=false):QueueChange {
+        if(!Part.MUSIC.enabled(c))return QueueChange.DISABLED
+        if(items.isEmpty() || items.any {!it.song})return QueueChange.EMPTY
+        val old=state.value
+        val deck=old.insert(items,next)?:return QueueChange.FULL
+        applyEdit(c,old,deck)
+        return when {
+            items.size==1 && old.songs.any {it.key==items.first().key}->QueueChange.REPEATED
+            next && old.track!=null->QueueChange.NEXT
+            else->QueueChange.ADDED
+        }
+    }
+    fun relocate(c:Context,from:Int,to:Int) {
         val d=state.value
-        if (d.track==null) { play(c,listOf(t));return }
-        val songs=d.withNext(t)
-        if(songs.size>1000) return
-        val next=d.copy(songs=songs,index=songs.indexOfFirst { it.key==d.track?.key })
-        service?.replace(next) ?: editPaused(c,next)
+        applyEdit(c,d,d.move(from,to))
     }
-
     fun remove(c:Context,index:Int) {
         val d=state.value
-        if (index !in d.songs.indices) return
-        if (d.songs.size==1) { stop(c,true);return }
-        val songs=d.songs.toMutableList().apply { removeAt(index) }
-        val next=songs.indexOfFirst { it.key==d.track?.key }.takeIf { it>=0 } ?: index.coerceAtMost(songs.lastIndex)
-        val updated = if (index == d.index) d.copy(songs=songs,index=next,position=0,buffered=0,
-            duration = songs[next].duration.coerceAtLeast(0) * 1000L, ended=false,error="")
-            else d.copy(songs=songs,index=next)
-        service?.replace(updated) ?: editPaused(c,updated)
+        applyEdit(c,d,d.without(index))
+    }
+    fun replaceTrack(c:Context,t:Track,offset:Long) {
+        val d=state.value
+        if(d.track!=null && t.song)applyEdit(c,d,d.substitute(t,offset))
+    }
+    fun adopt(c:Context,deck:Deck) {
+        val old=state.value
+        stop(c)
+        undoPoint(old.takeIf {it.track!=null})
+        publish(c,deck.copy(playing=false,loading=false,stopAt=0L,stopAfter=false),true)
     }
 
     fun changeMode(c:Context) {
@@ -217,7 +231,7 @@ internal object LitzPlayer {
         pending=null
         service?.finishPlayback()
         c.stopService(Intent(c,LitzPlaybackService::class.java))
-        if (forget) publish(c,Deck(),true)
+        if (forget) {undoPoint(null);publish(c,Deck(),true)}
     }
 }
 
@@ -229,6 +243,12 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private val meter=ListeningMeter { ms -> ActivityTime.heard(applicationContext,ms) }
     @Volatile private var playlist=emptyList<Track>()
     private var mode=QueueMode.ORDERED
+    private var occurrences=emptyList<Long>()
+    private var frame=emptyList<Int>()
+    private var path=PlaybackWindow(0,QueueMode.ORDERED,0)
+    private var rebuilding=false
+    private var after=false
+    private var failure=PlaybackIssue.NONE
     private var end=0L
     private var notice=""
     private var stopping=false
@@ -304,52 +324,82 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         return START_NOT_STICKY
     }
 
-    private fun media(t:Track):MediaItem {
+    private fun media(i:Int):MediaItem {
+        val t=playlist[i]
         val uri=if (t.document.startsWith("content://")) Uri.parse(t.document)
             else Uri.Builder().scheme("litz").authority("station").appendPath(t.key).build()
-        return MediaItem.Builder().setMediaId(t.key).setUri(uri)
+        return MediaItem.Builder().setMediaId(occurrences[i].toString()).setUri(uri)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(t.name)
                 .setArtist(t.artist).setAlbumTitle(t.album).build()).build()
     }
 
-    fun load(d:Deck) {
-        if(stopping) return
-        meter.stop()
-        playlist=d.songs
-        end=d.stopAt
-        notice=""
-        player.setMediaItems(playlist.map(::media),d.index,d.position)
-        mode(d.mode)
-        player.prepare()
-        player.play()
-        update()
-    }
-
-    fun replace(d:Deck) {
-        val current=player.currentMediaItem?.mediaId
-        if (d.track?.key!=current) {
-            val keep=player.playWhenReady
-            load(d)
-            if(!keep) player.pause()
-            return
-        }
-        playlist=d.songs
-        val before=player.currentMediaItemIndex
-        player.removeMediaItems(before+1,player.mediaItemCount)
-        player.removeMediaItems(0,before)
-        if (d.index>0) player.addMediaItems(0,playlist.take(d.index).map(::media))
-        player.addMediaItems(playlist.drop(d.index+1).map(::media))
-        update()
-    }
-
-    fun mode(to:QueueMode) {
-        mode=to
-        player.repeatMode=when(to) {
+    private fun repeat() {
+        player.repeatMode=when(mode) {
             QueueMode.ORDERED -> Player.REPEAT_MODE_OFF
             QueueMode.ONE -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_ALL
         }
-        player.shuffleModeEnabled=to==QueueMode.RANDOM
+        player.shuffleModeEnabled=false // PlaybackWindow shuffles the entire library.
+        player.setPauseAtEndOfMediaItems(after)
+    }
+    private fun replaceFrame(i:Int,keep:Boolean,position:Long=0L) {
+        val indices=path.around(i)
+        val slot=indices.indexOf(i)
+        check(slot>=0)
+        frame=indices
+        if(keep) {
+            val current=player.currentMediaItemIndex
+            player.removeMediaItems(current+1,player.mediaItemCount)
+            if(current>0)player.removeMediaItems(0,current)
+            if(slot>0)player.addMediaItems(0,indices.take(slot).map(::media))
+            if(slot<indices.lastIndex)player.addMediaItems(indices.drop(slot+1).map(::media))
+        } else player.setMediaItems(indices.map(::media),slot,position)
+    }
+    private inline fun rebuild(block:()->Unit) {
+        rebuilding=true
+        try {block()} finally {rebuilding=false}
+    }
+    fun load(d:Deck,autoplay:Boolean=true) {
+        if(stopping || d.track==null)return
+        meter.stop()
+        rebuild {
+            playlist=d.songs
+            occurrences=d.ids
+            mode=d.mode
+            path=PlaybackWindow(playlist.size,mode,d.index)
+            end=d.stopAt
+            after=d.stopAfter
+            notice=""
+            failure=PlaybackIssue.NONE
+            replaceFrame(d.index,false,d.position)
+            repeat()
+            player.prepare()
+            player.playWhenReady=autoplay
+        }
+        update()
+    }
+    fun replace(d:Deck) {
+        val current=player.currentMediaItem?.mediaId
+        if (d.currentId?.toString()!=current) {
+            load(d,player.playWhenReady && player.playbackState!=Player.STATE_ENDED)
+            return
+        }
+        rebuild {
+            playlist=d.songs
+            occurrences=d.ids
+            path=PlaybackWindow(playlist.size,mode,d.index)
+            replaceFrame(d.index,true)
+        }
+        update()
+    }
+    fun mode(to:QueueMode) {
+        val current=frame.getOrNull(player.currentMediaItemIndex)?:return
+        rebuild {
+            mode=to
+            path=PlaybackWindow(playlist.size,mode,current)
+            replaceFrame(current,true)
+            repeat()
+        }
         update()
     }
 
@@ -358,6 +408,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             player.pause()
         } else {
             notice=""
+            failure=PlaybackIssue.NONE
             if (player.playbackState==Player.STATE_ENDED) player.seekTo(0L)
             if (player.playbackState==Player.STATE_IDLE) player.prepare()
             player.play()
@@ -372,32 +423,57 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     }
 
     fun jump(index:Int) {
-        if (index !in playlist.indices) return
+        if(index !in playlist.indices)return
         meter.stop()
         notice=""
-        player.seekToDefaultPosition(index)
-        if(player.playbackState==Player.STATE_IDLE) player.prepare()
-        player.play()
+        failure=PlaybackIssue.NONE
+        rebuild {
+            val current=frame.indexOf(index)
+            if(current>=0)player.seekToDefaultPosition(current)
+            else replaceFrame(index,false)
+            if(player.playbackState==Player.STATE_IDLE)player.prepare()
+            player.play()
+        }
         update()
     }
-
     fun skip(by:Int) {
-        if(playlist.isEmpty()) return
-        val next=if (by<0) player.previousMediaItemIndex else player.nextMediaItemIndex
-        jump(if (next==C.INDEX_UNSET) Math.floorMod(player.currentMediaItemIndex+by,playlist.size) else next)
+        val current=frame.getOrNull(player.currentMediaItemIndex)?:return
+        jump(path.skip(current,by))
     }
-
     fun sleep(minutes:Int) {
-        end=if (minutes in 1..240) SystemClock.elapsedRealtime()+minutes*60_000L else 0L
+        end=if(minutes in 1..720)SystemClock.elapsedRealtime()+minutes*60_000L else 0L
+        after=minutes==-1
+        player.setPauseAtEndOfMediaItems(after)
         update()
     }
-
+    override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int) {
+        if(reason==Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && after) {
+            after=false
+            player.setPauseAtEndOfMediaItems(false)
+        }
+    }
     override fun onPlayerError(error:PlaybackException) {
-        notice="暂时无法播放，可重试、切歌或换源"
+        val http=generateSequence<Throwable>(error){it.cause}
+            .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        val actual=frame.getOrNull(player.currentMediaItemIndex)?.let {playlist.getOrNull(it)}
+        failure=when {
+            actual?.document?.startsWith("content://")==true -> PlaybackIssue.LOCAL
+            http==401 || http==403 -> PlaybackIssue.ACCOUNT
+            http==404 || http==410 -> PlaybackIssue.TRACK
+            error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackIssue.NETWORK
+            else -> PlaybackIssue.OTHER
+        }
+        notice=when(failure){
+            PlaybackIssue.ACCOUNT->"连接授权已失效，请重新连接"
+            PlaybackIssue.LOCAL->"手机文件不可用，请重新授权或选择其他版本"
+            PlaybackIssue.NETWORK->"网络连接中断，已为你保留进度"
+            PlaybackIssue.TRACK->"音频已不可用，请换个版本"
+            else->"暂时无法播放，可重试、切歌或换源"
+        }
         meter.stop()
         update()
     }
-
     override fun onPositionDiscontinuity(oldPosition:Player.PositionInfo,newPosition:Player.PositionInfo,reason:Int) {
         meter.stop()
     }
@@ -405,17 +481,20 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     override fun onEvents(player:Player,events:Player.Events) { update() }
 
     private fun update() {
-        if (stopping || playlist.isEmpty()) return
+        if (stopping || rebuilding || playlist.isEmpty()) return
         val now=SystemClock.elapsedRealtime()
         if (end>0 && now>=end) { end=0L; player.pause() }
         val pos=player.currentPosition.coerceAtLeast(0)
-        val track=playlist.getOrNull(player.currentMediaItemIndex) ?: return
+        val index=frame.getOrNull(player.currentMediaItemIndex)?:return
+        val track=playlist.getOrNull(index) ?: return
+        if(path.shouldExtend(frame,player.currentMediaItemIndex))rebuild {replaceFrame(index,true)}
         val duration=player.duration.takeIf { it>0 } ?: track.duration.coerceAtLeast(0)*1000L
         val loading=player.playbackState==Player.STATE_BUFFERING && player.playWhenReady
         meter.tick(now,pos.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),player.isPlaying)
-        LitzPlayer.publish(this,Deck(playlist,player.currentMediaItemIndex,pos,duration,
+        LitzPlayer.publish(this,Deck(playlist,index,pos,duration,
             player.bufferedPosition.coerceAtLeast(0),player.isPlaying,loading,mode,end,notice,
-            player.playbackState==Player.STATE_ENDED))
+            player.playbackState==Player.STATE_ENDED,occurrences,after,
+            player.isCurrentMediaItemSeekable || player.playbackState==Player.STATE_IDLE && duration>0,failure))
         val ticking=player.isPlaying || loading || end>0
         if (ticking && sampler?.isActive!=true) sampler=scope.launch {
             while (isActive) {
@@ -431,7 +510,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         scope.cancel()
         meter.stop()
         val state=LitzPlayer.state.value
-        LitzPlayer.publish(this,state.copy(playing=false,loading=false,stopAt=0),true)
+        LitzPlayer.publish(this,state.copy(playing=false,loading=false,stopAt=0,stopAfter=false),true)
         if (LitzPlayer.service===this) LitzPlayer.service=null
         player.stop()
         stopSelf()

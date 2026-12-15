@@ -233,7 +233,10 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Strong(if(rows.total>rows.tracks.size) "共 "+rows.total+" 首" else rows.tracks.size.toString()+" 首",16,
                         modifier=Modifier.weight(1f))
-                    Button({play(rows.tracks,null)}) { Text(if (page>0 || rows.more) "播放本页" else "播放全部") }
+                    TextButton({message=LitzPlayer.append(c,rows.tracks).hint}){Text("加到队尾")}
+                    Button({if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,null)}) {
+                        Text(if (page>0 || rows.more) "播放本页" else "播放全部")
+                    }
                 }
                 if (message.isNotEmpty()) Small(message,Tide)
             }
@@ -254,17 +257,17 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
                             Glyph(Mark.NEXT,Tide,17.dp)
                         }
                     }
-                    itemsIndexed(rows.tracks,key={_,t->t.key}) { i,t ->
+                    itemsIndexed(rows.tracks,key={i,t->i.toString()+":"+t.key}) { i,t ->
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
-                            play(rows.tracks,t)
+                            if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,t)
                         }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
                             horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             Small((i+1).toString().padStart(2,'0'),Quiet,Modifier.width(32.dp))
                             Column(Modifier.weight(1f)) { Strong(t.name,16);Small(t.subtitle,lines=1) }
                             Small(t.length)
                             IconButton({
-                                LitzPlayer.queueNext(c,t)
-                                message="下一首  ·  "+t.name
+                                val result=LitzPlayer.queueNext(c,t)
+                                message=if(result.accepted)result.hint+" · "+t.name else result.hint
                             }) { Glyph(Mark.ADD,Tide,21.dp,"下一首播 "+t.name) }
                         }
                     }

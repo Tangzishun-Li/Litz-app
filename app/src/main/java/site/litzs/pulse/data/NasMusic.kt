@@ -159,10 +159,11 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                         row.optString(if (album) "artist" else "owner").take(150),row.optInt("songCount"),album)
                 }
             fun songs(obj: JSONObject?, key: String) = obj?.optJSONArray(key)?.objects().orEmpty()
-                .filter { !it.optBoolean("isDir") && !it.optBoolean("isVideo") }.map { song(it) }.distinctBy { it.key }
+                .filter { !it.optBoolean("isDir") && !it.optBoolean("isVideo") }.map { song(it) }
             fun tracks(list: List<Track>): NasPage {
-                val from = page*1000
-                return NasPage(tracks=list.drop(from).take(1000),more=list.size>from+1000,total=list.size)
+                // Navidrome returns the full playlist. Keep its order and duplicate occurrences.
+            // The player limits the active media-source window independently from the LazyColumn.
+            return NasPage(tracks=list,total=list.size)
             }
             when {
                 group != null -> {
@@ -196,19 +197,30 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         check(opt.outWidth in 1..1536 && opt.outHeight in 1..1536)
         BitmapFactory.decodeByteArray(data,0,data.size)
     }
-    suspend fun lyrics(t: Track): String = withContext(Dispatchers.IO) {
-        val row = query("getLyricsBySongId","id" to identifier(t))
-        val variants = row.optJSONObject("lyricsList")?.optJSONArray("structuredLyrics")?.objects().orEmpty()
-        val best = variants.firstOrNull { it.optBoolean("synced") } ?: variants.firstOrNull()
-        val lines = best?.optJSONArray("line")?.objects().orEmpty()
-        if (lines.isEmpty()) return@withContext query("getLyrics","artist" to t.artist,"title" to t.name)
-            .optJSONObject("lyrics")?.optString("value").orEmpty().trim()
-        val offset = best?.optInt("offset") ?: 0
-        lines.take(1600).joinToString("\n") { line ->
-            val time = (line.optLong("start")-offset).coerceIn(0,59_999_999)
-            val stamp = if (line.has("start") && best?.optBoolean("synced")==true)
-                String.format(Locale.ROOT,"[%02d:%02d.%03d]",time/60000,time/1000%60,time%1000) else ""
-            stamp+line.optString("value").take(512).replace('\n',' ')
+    suspend fun lyrics(t:Track)=lyricVersions(t).firstOrNull()?.second.orEmpty()
+
+    suspend fun lyricVersions(t:Track):List<Pair<String,String>> = withContext(Dispatchers.IO) {
+        val row=try {query("getLyricsBySongId","id" to identifier(t))}
+            catch(e:NasError) {if(e.hint.contains("账号") || e.hint.contains("权限"))throw e else JSONObject()}
+        val variants=row.optJSONObject("lyricsList")?.optJSONArray("structuredLyrics")?.objects().orEmpty()
+        val versions=variants.sortedByDescending {it.optBoolean("synced")}.take(12).mapIndexedNotNull {i,v->
+            val lines=v.optJSONArray("line")?.objects().orEmpty()
+            if(lines.isEmpty())return@mapIndexedNotNull null
+            val offset=v.optInt("offset")
+            val text=lines.take(1600).joinToString("\n") {line->
+                val time=(line.optLong("start")-offset).coerceIn(0,59_999_999)
+                val stamp=if(line.has("start") && v.optBoolean("synced"))
+                    String.format(Locale.ROOT,"[%02d:%02d.%03d]",time/60000,time/1000%60,time%1000) else ""
+                stamp+line.optString("value").take(512).replace('\n',' ')
+            }
+            val label=listOf(v.optString("lang"),v.optString("displayTitle")).filter {it.isNotBlank() && it!="und"}
+                .joinToString(" · ").take(38).ifBlank {"版本 "+(i+1)}
+            label to text
+        }.distinctBy {it.second}
+        if(versions.isNotEmpty())versions else {
+            val raw=query("getLyrics","artist" to t.artist,"title" to t.name)
+                .optJSONObject("lyrics")?.optString("value").orEmpty().trim()
+            if(raw.isBlank())emptyList() else listOf("原词" to raw)
         }
     }
     companion object {
