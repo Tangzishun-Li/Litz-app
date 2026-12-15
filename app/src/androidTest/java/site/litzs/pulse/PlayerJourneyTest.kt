@@ -320,6 +320,21 @@ class PlayerJourneyTest {
         ui.onNodeWithTag("queue-result-1").assertDoesNotExist()
         ui.onNodeWithContentDescription("移到下一首").assertDoesNotExist()
         ui.onNodeWithTag("queue-result-2").performClick()
+        waitTag("queue-list")
+        ui.onNodeWithTag("queue-slot-2").assertIsDisplayed()
+        val handle = hasContentDescription("拖动排序 雨前") and hasAnyAncestor(hasTestTag("queue-slot-2"))
+        ui.onNode(handle).performClick()
+        ui.onNodeWithText("移到末尾").performClick()
+        assertEquals(d.ids[2], LitzPlayer.state.value.ids.last())
+        ui.onNodeWithText("撤销").performScrollTo().performClick()
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+        assertEquals(d.currentId, LitzPlayer.state.value.currentId)
+        assertEquals(5200L, LitzPlayer.state.value.position)
+        assertNull(LitzPlayer.service)
+        ui.onNodeWithContentDescription("搜索队列").performScrollTo().performClick()
+        ui.onNodeWithTag("queue-query").performTextReplacement("雨前")
+        waitTag("queue-play-2")
+        ui.onNodeWithTag("queue-play-2").performClick()
         waitTag("player-cover")
         until("the second copy plays") { LitzPlayer.state.value.playing && LitzPlayer.state.value.currentId == d.ids[2] }
         assertEquals(d.ids, LitzPlayer.state.value.ids)
@@ -434,6 +449,11 @@ class PlayerJourneyTest {
             val peaks = requireNotNull(MusicWaveform.load(c, t, 12000))
             assertTrue(peaks.size == 480 && peaks.all { it in 0f..1f })
             assertTrue(peaks.first() > 0 && peaks.last() > 0)
+            driver.context.assets.open("codec-fixture/River.mp3").use { source ->
+                demo.outputStream().use { source.copyTo(it) }
+            }
+            val decoded = requireNotNull(MusicWaveform.load(c, t.copy(bytes = demo.length()), 12000))
+            assertTrue(decoded.count { it > 0f } > 450)
         } finally {
             demo.delete()
         }

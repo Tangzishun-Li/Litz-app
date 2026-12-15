@@ -80,6 +80,7 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
     if (save) SaveMix(remember(order, deck.songs) { order.map(deck.songs::get) }, { save = false })
     var browsing by remember { mutableStateOf(false) }
     var center by remember { mutableIntStateOf(0) }
+    var locate by remember { mutableStateOf<Long?>(null) }
     var warning by remember { mutableStateOf("") }
     val dragging = browser.drag
     val searching = browser.searching
@@ -99,6 +100,14 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
     }
     LaunchedEffect(position, browsing, center, searching, dragging) {
         if (!browsing && !searching && dragging == null) state.follow(position)
+    }
+    LaunchedEffect(locate, searching) {
+        val id = locate ?: return@LaunchedEffect
+        if (!searching) {
+            val slot = order.indexOf(deck.ids.indexOf(id))
+            if (slot >= 0) state.scrollToItem(slot)
+            else warning = "这项已从队列移除"
+        }
     }
     val edge = with(LocalDensity.current) { 58.dp.toPx() }
     LaunchedEffect(drag) {
@@ -123,7 +132,10 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         if (searching) {
-            QueueSearch(deck, order, { browser.searching = false }) { index ->
+            QueueSearch(deck, order, { browser.searching = false }, { id ->
+                locate = id
+                browser.searching = false
+            }) { index ->
                 browser.reset()
                 LitzPlayer.go(c, index)
                 show()
@@ -131,10 +143,10 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
             return@Column
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ browsing = true; browser.searching = true }, enabled = drag == null) {
+            IconButton({ locate = null; browsing = true; browser.searching = true }, enabled = drag == null) {
                 Glyph(Mark.SEARCH, Tide, 19.dp, "搜索队列")
             }
-            TextButton({ browsing = false; center++ }, Modifier.testTag("queue-current"), enabled = drag == null) {
+            TextButton({ locate = null; browsing = false; center++ }, Modifier.testTag("queue-current"), enabled = drag == null) {
                 Text(direction + if (browsing) "回到当前" else "当前曲目")
             }
             TextButton({ LitzPlayer.changeMode(c) }, enabled = drag == null) { Text(deck.mode.label) }
@@ -191,13 +203,22 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
                         tween(if (drag == null) 0 else 135), label = "队列让位")
                     val id = deck.ids[i]
                     val hidden = drag?.from == slot
-                    QueueRow(deck.songs[i], slot, i == deck.index, Modifier
+                    QueueRow(deck.songs[i], slot, order.lastIndex, i == deck.index, id == locate, Modifier
                         .testTag("queue-slot-$slot").graphicsLayer {
                             alpha = if (hidden) 0f else 1f
                             translationY = shift * ((drag?.height ?: 0) + 5.dp.toPx())
                         }, drag == null, onPlay = {
                             val index = LitzPlayer.state.value.ids.indexOf(id)
                             if (index >= 0) { LitzPlayer.go(c, index); show() }
+                        }, onMove = { by ->
+                            val live = LitzPlayer.state.value
+                            val ids = live.shuffled.ifEmpty { live.ids }
+                            val from = ids.indexOf(id)
+                            if (from >= 0) {
+                                locate = null
+                                browsing = true
+                                LitzPlayer.relocate(c, from, if (by == null) ids.lastIndex else from + by)
+                            }
                         }, onNext = {
                             val live = LitzPlayer.state.value
                             val ids = live.shuffled.ifEmpty { live.ids }
@@ -226,16 +247,26 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
 }
 
 @Composable
-private fun QueueRow(t: Track, slot: Int, current: Boolean, modifier: Modifier, enabled: Boolean,
-    onPlay: () -> Unit, onNext: () -> Unit, onRemove: () -> Unit) {
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (current) SoftSea else Panel)
+private fun QueueRow(t: Track, slot: Int, last: Int, current: Boolean, located: Boolean, modifier: Modifier,
+    enabled: Boolean, onPlay: () -> Unit, onMove: (Int?) -> Unit, onNext: () -> Unit, onRemove: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+        .background(when { current -> SoftSea; located -> SoftOrange; else -> Panel })
         .clickable(enabled = enabled, onClick = onPlay).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(48.dp).semantics { contentDescription = "拖动排序 " + t.name },
-            contentAlignment = Alignment.Center) { Small((slot + 1).toString(), Tide, lines = 1) }
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled,
+            onClickLabel = "调整顺序") { menu = true }.semantics { contentDescription = "拖动排序 " + t.name },
+            contentAlignment = Alignment.Center) {
+            Small((slot + 1).toString(), Tide, lines = 1)
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("上移一项") }, { menu = false; onMove(-1) }, enabled = slot > 0)
+                DropdownMenuItem({ Text("下移一项") }, { menu = false; onMove(1) }, enabled = slot < last)
+                DropdownMenuItem({ Text("移到末尾") }, { menu = false; onMove(null) }, enabled = slot < last)
+            }
+        }
         Cover(t, 38.dp)
         Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
             Strong(t.name, 15, if (current) Tide else Print)
-            Small((if (current) "当前  ·  " else "") + t.artist.ifEmpty { t.provider }, lines = 1)
+            Small((when { current -> "当前  ·  "; located -> "找到  ·  "; else -> "" }) + t.artist.ifEmpty { t.provider }, lines = 1)
         }
         if (!current) IconButton(onNext, enabled = enabled) { Glyph(Mark.NEXT, Tide, 18.dp, "移到下一首") }
         IconButton(onRemove, enabled = enabled) { Glyph(Mark.CLOSE, Quiet, 17.dp, "从队列移除") }
@@ -243,7 +274,8 @@ private fun QueueRow(t: Track, slot: Int, current: Boolean, modifier: Modifier, 
 }
 
 @Composable
-private fun ColumnScope.QueueSearch(deck: Deck, order: List<Int>, close: () -> Unit, play: (Int) -> Unit) {
+private fun ColumnScope.QueueSearch(deck: Deck, order: List<Int>, close: () -> Unit,
+    locate: (Long) -> Unit, play: (Int) -> Unit) {
     var query by remember { mutableStateOf("") }
     // Throw away stale search indices before rendering a new or shortened queue.
     val edition = remember(deck.songs, order) { Any() }
@@ -254,7 +286,8 @@ private fun ColumnScope.QueueSearch(deck: Deck, order: List<Int>, close: () -> U
             value = withContext(Dispatchers.Default) {
                 order.indices.filter { slot ->
                     val t = deck.songs[order[slot]]
-                    t.name.contains(text, true) || t.artist.contains(text, true) || t.album.contains(text, true)
+                    t.name.contains(text, true) || t.subtitle.contains(text, true) ||
+                        t.originalLabel.title.contains(text, true)
                 }
             }
         }
@@ -265,17 +298,16 @@ private fun ColumnScope.QueueSearch(deck: Deck, order: List<Int>, close: () -> U
     val found = result
     if (found == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     else {
-        Small(if (found.isEmpty()) "队列里没有匹配的歌曲" else "找到 " + found.size + " 项  ·  按原队列序号播放",
+        Small(if (found.isEmpty()) "队列里没有匹配的歌曲" else "找到 " + found.size + " 项  ·  点行定位，点播放键换歌，退出搜索后排序",
             Tide, Modifier.padding(vertical = 8.dp))
         LazyColumn(Modifier.weight(1f), state = key(query) { rememberLazyListState() }) {
             items(found, key = { deck.ids[order[it]] }) { slot ->
                 val i = order[slot]
                 val id = deck.ids[i]
                 val t = deck.songs[i]
-                Row(Modifier.fillMaxWidth().testTag("queue-result-$slot").clickable {
-                    val actual = LitzPlayer.state.value.ids.indexOf(id)
-                    if (actual >= 0) play(actual)
-                }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().testTag("queue-result-$slot")
+                    .clickable(onClickLabel = "定位到完整队列") { locate(id) }
+                    .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Small((slot + 1).toString(), Tide, Modifier.width(44.dp))
                     Cover(t, 42.dp)
                     Column(Modifier.weight(1f).padding(start = 10.dp)) {
@@ -283,6 +315,12 @@ private fun ColumnScope.QueueSearch(deck: Deck, order: List<Int>, close: () -> U
                         Small(t.subtitle, lines = 1)
                     }
                     if (i == deck.index) Small("当前", Tide)
+                    IconButton({
+                        val actual = LitzPlayer.state.value.ids.indexOf(id)
+                        if (actual >= 0) play(actual)
+                    }, Modifier.testTag("queue-play-$slot")) {
+                        Glyph(Mark.PLAY, Tide, 19.dp, "播放队列第 " + (slot + 1) + " 项")
+                    }
                 }
             }
         }
