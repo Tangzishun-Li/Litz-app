@@ -13,7 +13,7 @@ Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内
 | [PreferencesDesk.kt](../app/src/main/java/site/litzs/pulse/ui/PreferencesDesk.kt) | 连接与独立检测、设备、桌面小组件、底栏及模块管理、刷新、恢复和更新 |
 | [ActivityTime.kt](../app/src/main/java/site/litzs/pulse/data/ActivityTime.kt) | 工作台复用本机阅读时长，听歌按实际播放进度累计，暂停和拖动进度条不计入 |
 | [TimeSlices.kt](../app/src/main/java/site/litzs/pulse/data/TimeSlices.kt) | 将当次有效时长拆到本地日期和整点，按日历、小时和星期聚合。只存日总数的旧记录独立显示 |
-| [SourceSchedule.kt](../app/src/main/java/site/litzs/pulse/widget/SourceSchedule.kt) | 单源计划按服务器隔离，同类到期的订阅共用一次状态读取。文章 API、AI 路由和桌面内容边界见[后续接入设计](reader-integration.md) |
+| [SourceSchedule.kt](../app/src/main/java/site/litzs/pulse/widget/SourceSchedule.kt) | 单源计划按服务器隔离，同类到期的订阅共用一次状态读取。文章 API、AI 路由和桌面内容边界见[后续接入设计](exploration/reading/reader-integration.md) |
 | [MusicPlayback.kt](../app/src/main/java/site/litzs/pulse/data/MusicPlayback.kt) | 手机发起播放，Media3 会话维护队列。与服务器入库队列、飞牛下载进程分离 |
 | [云端书库](library.md) | 加密原件按内容复用，索引保存订阅、文件夹与进度，按版本合并。独立副本只取密文 |
 | [进程摘要](../selfhost/process_stats.py) | 手动请求、短期缓存。远端主机利用常规采样回执领取一次性任务 |
