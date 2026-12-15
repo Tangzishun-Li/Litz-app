@@ -61,7 +61,11 @@ android {
 if (providers.gradleProperty("litzHostedFixture").orNull == "1") {
     require(providers.environmentVariable("GITHUB_ACTIONS").orNull == "true" && migrationFile == null)
     androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
-        variant.outputs.forEach { it.versionCode.set(1) }
+        variant.outputs.forEach {
+            // Hosted download tests use an intentionally older identity for both channels.
+            it.versionCode.set(1)
+            it.versionName.set("5.0.0")
+        }
     }
 }
 

@@ -14,6 +14,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -109,10 +110,24 @@ internal fun visit(c: Context, url: String) {
 
 @Composable
 internal fun UpdatesPage() {
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item { Heading("应用更新","当前版本  "+BuildConfig.VERSION_NAME) }
+    val c = LocalContext.current
+    val status by AppUpdate.state.collectAsState()
+    val catalog by AppUpdate.previews.collectAsState()
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    LazyColumn(Modifier.fillMaxSize().testTag("litz-updates"), state = list, contentPadding = screenPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Heading("应用更新", "当前版本  " + BuildConfig.VERSION_NAME) }
         item { UpdatePanel() }
-        item { Small("优先从已绑定服务器读取正式包。没有缓存时自动尝试 GitHub，下载和安装前均不需要打开浏览器。",lines=5) }
+        item {
+            PreviewDesk(BuildConfig.VERSION_NAME, catalog, status.fetching || status.checking,
+                refresh = { AppUpdate.browse(c) },
+                choose = { release ->
+                    AppUpdate.choosePreview(c, release)
+                    scope.launch { list.animateScrollToItem(0) }
+                })
+        }
+        item { Small("优先用已绑定服务器缓存的安装包，未缓存时尝试 GitHub。查询预览版不影响正式更新提醒。", lines = 5) }
     }
 }
 
@@ -122,16 +137,17 @@ internal fun UpdatePanel() {
     val settings=remember{ c.getSharedPreferences("litz_updates",0) }
     var auto by remember{mutableStateOf(settings.getBoolean("check",false))}
     val status by AppUpdate.state.collectAsState()
+    val catalog by AppUpdate.previews.collectAsState()
     val r = status.release
     var installError by remember(status.file) { mutableStateOf("") }
     PanelBox {
-        Strong("应用更新",18)
+        Strong(r?.channel?.let { it.title + "预览版" } ?: "正式版",18)
         if(BuildConfig.VERSION_CODE==18) Small(
             if(ServiceProfile.migrated)"本机服务地址已保留。可继续覆盖更新，切勿卸载。"
             else "本机地址还未保存，请先检查连接设置。",Tide,lines=3)
         Small("安装前会校验 SHA-256、包名、版本和签名。更新保留本机数据。",lines=4)
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("每天首次启动时检查", modifier=Modifier.weight(1f))
+            Text("每天首次启动时检查正式版", modifier=Modifier.weight(1f))
             Switch(auto,{ auto=it;settings.edit().putBoolean("check",it).apply() })
         }
         if(status.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -160,7 +176,7 @@ internal fun UpdatePanel() {
                     Button(onClick={
                         if(file.isFile) runCatching { Releases.install(c,file) }.onFailure {
                             installError="系统无法打开安装器，请检查安装权限。"
-                        } else AppUpdate.check(c)
+                        } else AppUpdate.download(c)
                     }){Text("安装更新")}
                 }
                 status.fetching -> {
@@ -179,7 +195,7 @@ internal fun UpdatePanel() {
                         }
                     } else Small("正在校验安装包并保存设置…",Tide)
                 }
-                else -> Button(onClick={AppUpdate.download(c)}) {
+                else -> Button(onClick={AppUpdate.download(c)}, enabled = !catalog.loading && (r.channel == null || !catalog.unavailable)) {
                     Text(when(status.bytes) {
                         r.bytes -> "校验安装包"
                         0L -> "下载并校验"
@@ -189,7 +205,7 @@ internal fun UpdatePanel() {
             }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            FilledTonalButton(enabled=!status.checking && !status.fetching,
+            FilledTonalButton(enabled=!status.checking && !status.fetching && !catalog.loading,
                 onClick={ AppUpdate.check(c) }){ Text("检查更新") }
             TextButton(onClick={visit(c,Releases.PAGE)}){Text("版本记录")}
         }
@@ -217,7 +233,7 @@ internal fun UpdateNotice(open:(Destination)->Unit) {
         onDismissRequest={next=""},
         title={Text("Litz $next 已发布")},
         text={Text("打开版本页查看下载与安装选项。应用不会自行安装更新。")},
-        confirmButton={TextButton(onClick={next="";open(Destination.ABOUT)}){Text("查看")}},
+        confirmButton={TextButton(onClick={next="";open(Destination.UPDATES)}){Text("查看")}},
         dismissButton={TextButton(onClick={prefs.edit().putString("seen",next).apply();next=""}){Text("忽略此版本")}}
     )
 }

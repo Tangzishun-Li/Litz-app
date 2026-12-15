@@ -8,7 +8,7 @@ groups = {
     "reader": "ReadingLibraryTest RuleSubscriptionTest CoverArtTest ReaderUiTest LegadoPagesTest",
     "pagination": "TypesetterTest",
     "performance": "ReadingPerformanceTest ReaderPaintTest",
-    "navigation": "NavigationTest PhoneStudioTest",
+    "navigation": "NavigationTest PhoneStudioTest PreviewDeskTest",
     "feeds": "RssWorkflowTest",
     "features": "FeatureJourneyTest",
     "interactions": "InteractionRegressionTest",
