@@ -1,8 +1,10 @@
-"""Small FreshRSS Google Reader adapter. Does not store feed URLs or read article bodies."""
+"""FreshRSS Google Reader adapter. Only an explicit preview reads entries, never the origin."""
 from hashlib import sha256
+from html.parser import HTMLParser
 from http.client import HTTPException
 import json
 import re
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request
 
@@ -44,9 +46,112 @@ def service(health):
     return dict(id="freshrss", status="running" if health=="healthy" else "unknown", health=health)
 
 
-def unavailable(reason):
+def unavailable(reason, account=None):
     return {"feedUnavailable": True, "feeds": [], "categories": [], "capabilities": [],
-            "services": [service(reason)]}
+            "services": [service(reason)], "account": account, "problems": [reason]}
+
+
+def failure(error):
+    if isinstance(error, HTTPError):
+        if error.code in (401, 403):
+            return "auth"
+        if error.code == 404:
+            return "api"
+        if error.code == 429:
+            return "limited"
+        return "upstream"
+    if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+        return "timeout"
+    if isinstance(error, (URLError, OSError, HTTPException)):
+        return "network"
+    if isinstance(error, Problem) and error.code == "auth":
+        return "auth"
+    return "format"
+
+
+class Excerpt(HTMLParser):
+    """Extract bounded text only. Do not forward markup, media, links or hidden content."""
+    ignore = {"script", "style", "head", "template", "svg", "iframe", "noscript", "object", "form"}
+    void = {"br", "hr", "img", "meta", "link", "input", "source", "wbr", "track", "area",
+            "base", "col", "embed", "param"}
+    blocks = {"p", "div", "li", "br", "hr", "blockquote", "article", "tr", "h1", "h2", "h3"}
+
+    def __init__(self):
+        super().__init__()
+        self.text = []
+        self.hidden = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        hide = (tag in self.ignore or "hidden" in a or a.get("aria-hidden") == "true"
+                or re.search(r"(display\s*:\s*none|visibility\s*:\s*hidden)", a.get("style") or "", re.I))
+        if self.hidden or hide:
+            if tag not in self.void:
+                self.hidden.append(tag)
+        elif tag in self.blocks:
+            self.text.append("\n")
+
+    def handle_endtag(self, tag):
+        if self.hidden:
+            if self.hidden[-1] == tag:
+                self.hidden.pop()
+        elif tag in self.blocks:
+            self.text.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.text.append(re.sub(r"\s+", " ", data))
+
+
+def plain(value, limit):
+    parser = Excerpt()
+    parser.feed(str(value or "")[:64000])
+    parser.close()
+    parts = (" ".join(p.split()) for p in "".join(parser.text).splitlines())
+    text = "\n".join(p for p in parts if p)
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def preview(api, request, rows, account):
+    # Only a subscribed numeric feed ID can select a stream. No caller-supplied URL or API path.
+    feed = request.get("feed")
+    check(type(feed) is int and any(row["id"] == feed for row in rows), 404, "feed_missing")
+    limit = request.get("limit", 12)
+    cursor = request.get("cursor", "")
+    view = request.get("view", "recent")
+    check(type(limit) is int and 1 <= limit <= 12 and view in ("recent", "unread", "starred"))
+    check(isinstance(cursor, str) and re.fullmatch(r"[0-9]{0,64}", cursor))
+    query = dict(output="json", n=limit)
+    if cursor:
+        query["c"] = cursor
+    if view == "unread":
+        query["xt"] = "user/-/state/com.google/read"
+    elif view == "starred":
+        query["it"] = "user/-/state/com.google/starred"
+    stream = "feed/" + str(feed)
+    data = json.loads(api("stream/contents/" + stream + "?" + urlencode(query)))
+    items, seen = [], set()
+    for entry in data["items"][:limit]:
+        if entry.get("origin", {}).get("streamId") != stream:
+            continue
+        key = entry.get("id")
+        if not isinstance(key, str) or not key.strip() or len(key) > 1024 or key in seen:
+            continue
+        seen.add(key)
+        states = entry.get("categories", [])
+        unread = not any(s.endswith("/state/com.google/read") for s in states)
+        starred = any(s.endswith("/state/com.google/starred") for s in states)
+        if (view == "unread" and not unread) or (view == "starred" and not starred):
+            continue
+        content = entry.get("summary") or entry.get("content") or {}
+        published = entry.get("published")
+        items.append(dict(id=key, feed=feed, title=plain(entry.get("title"), 240) or "无标题",
+                          published=published if type(published) is int and 0 < published < 253402300800 else 0,
+                          unread=unread, starred=starred, summary=plain(content.get("content"), 4000)))
+    after = data.get("continuation")
+    if not isinstance(after, str) or not re.fullmatch(r"[0-9]{1,64}", after) or after == cursor:
+        after = None
+    return {"account": account, "feed": feed, "items": items, "next": after}
 
 
 def collect(items, counts, tags=()):
@@ -90,40 +195,57 @@ class Feeds:
             if fetching:
                 return 200, unavailable("unconfigured")
             raise Problem(503, "rss")
+        account = None
         try:
             cfg = json.loads(self.config.read_text("utf-8-sig"))
-            return self.handle(cfg, path, body, fetching)
+            # Namespace, not authentication. Password rotation keeps the same account.
+            owner = secure(cfg["base"]) + "\0" + cfg["user"]
+            account = sha256(owner.encode()).hexdigest()
+            return self.handle(cfg, path, body, fetching, account)
         except (HTTPException, OSError, ValueError, KeyError, IndexError, TypeError,
-                AttributeError, RecursionError, Problem):
+                AttributeError, RecursionError, Problem) as error:
             if fetching:
-                return 200, unavailable("unhealthy")
+                return 200, unavailable(failure(error) if account else "config", account)
             raise
 
-    def handle(self, cfg, path, body, fetching):
+    def handle(self, cfg, path, body, fetching, account):
         check(fetching or body is not None, 405)
         base = secure(cfg["base"]) + "/api/greader.php"
+        request = decode(body) if not fetching else {}
+        if "account" in request or path == "/rss/preview" or path.startswith("/rss/rename-category/"):
+            check(request.get("account") == account, 409, "rss_account")
         if path == "/rss/channel":
-            return 200, {"id": youtube(decode(body).get("handle"))}
+            return 200, {"id": youtube(request.get("handle"))}
         login = read(base + "/accounts/ClientLogin",
                      {"Email": cfg["user"], "Passwd": cfg["password"]}, limit=8192)
         auth = next((line[5:] for line in login.splitlines() if line.startswith("Auth=")), "")
-        check(auth and auth.isprintable(), 502)
+        check(auth and auth.isprintable(), 502, "auth")
         def api(action, form=None):
             return read(base + API + action, form, "GoogleLogin auth=" + auth)
         items = json.loads(api("subscription/list?output=json"))["subscriptions"]
-        counts, tags = None, []
+        if path == "/rss/preview":
+            return 200, preview(api, request, collect(items, None)[0], account)
+        counts, tags, problems = None, [], []
         try:
             tags = json.loads(api("tag/list?output=json")).get("tags", [])
-        except (OSError, ValueError, HTTPException):
-            pass  # Older instances may not expose empty folders.
+            if not isinstance(tags, list) or any(not isinstance(t, dict) for t in tags):
+                raise ValueError
+        except (OSError, ValueError, HTTPException, AttributeError, Problem):
+            tags = []
+            problems.append("folders")
         if fetching:
             try:
                 data = json.loads(api("unread-count?output=json"))["unreadcounts"]
-                counts = {r["id"]: r["count"] for r in data}
-            except (OSError, ValueError, KeyError, HTTPException):
-                pass
+                counts = {r["id"]: int(r["count"]) for r in data}
+            except (OSError, ValueError, KeyError, TypeError, HTTPException, Problem):
+                problems.append("counts")
         rows, groups = collect(items, counts, tags)
-        caps = ["youtube", "rename", "move"]
+        caps = ["youtube", "rename", "move", "preview"]
+        # A legacy tag with no explicit type could be an article label. Never rename it.
+        folders = {t["id"].split("/", 3)[-1] for t in tags if t.get("type") == "folder"
+                   and re.fullmatch(r"user/[^/]+/label/.+", t.get("id", ""))}
+        if folders:
+            caps.append("renameCategory")
         if cfg.get("bili"):
             secure(cfg["bili"])
             caps.append("bili")
@@ -132,17 +254,26 @@ class Feeds:
             caps.append("refresh")
         if fetching:
             return 200, {"capabilities": caps, "feeds": rows, "services": [service("healthy")],
-                         "categories": [dict(id=k, title=v) for k, v in groups.items()]}
+                         "account": account, "problems": problems,
+                         "categories": [dict(id=k, title=v, canRename=v in folders) for k, v in groups.items()]}
         if path == "/rss/refresh":
             check("refresh" in caps, 409)
             # Only a preconfigured endpoint can be called. Do not reflect the request body.
             secret = cfg.get("refreshToken")
             read(cfg["refresh"], {}, "Bearer " + secret if secret else None, limit=4096)
             return 202, {"ok": True}
-        title = decode(body).get("title", "")
+        title = request.get("title", "")
         check(isinstance(title, str) and len(title) <= 48 and
               (not title or title.isprintable()) and not re.search("[<>]", title))
         title = title.strip()
+        if match := re.fullmatch(r"/rss/rename-category/(" + NUM + ")", path):
+            current = groups.get(int(match[1]))
+            check(current in folders, 404, "folder_missing")
+            check(title and "/" not in title and title != "Uncategorized")
+            check(title.casefold() not in {name.casefold() for name in groups.values()}, 409, "folder_exists")
+            form = dict(s="user/-/label/" + current, dest="user/-/label/" + title, T=api("token").strip())
+            check(form["T"] and api("rename-tag", form).strip() == "OK", 502)
+            return 200, {"ok": True}
         if match := re.fullmatch(r"/rss/add/(youtube|bili)/([^/]+)/("+NUM+")", path):
             platform, identifier, group = match.groups()
             check(platform in caps and int(group) in groups)

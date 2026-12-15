@@ -365,3 +365,112 @@ class ServerTest(unittest.TestCase):
             status,data=self.api("/rss")
             self.assertNotIn(b"secret",data)
             self.assertTrue(json.loads(data)["feedUnavailable"])
+            self.assertEqual(["network"], json.loads(data)["problems"])
+
+    def test_rss_preview_is_signed_scoped_paginated_and_read_only(self):
+        path = self.root / "rss.json"
+        config = dict(base="https://rss.invalid", user="first", password="fixture")
+        path.write_text(json.dumps(config))
+        self.assertEqual(401, self.send("/pulse-edge/rss/preview", "POST", b"{}")[0])
+        self.activate()
+        streams = []
+        def fixture(url, form=None, auth=None, limit=0):
+            if url.endswith("ClientLogin"):
+                return "Auth=fake"
+            self.assertIsNone(form)
+            if "subscription/list" in url:
+                return json.dumps({"subscriptions": [dict(id="feed/41", title="一周观察")]})
+            if "tag/list" in url or "unread-count" in url:
+                raise TimeoutError("private")
+            self.assertIn("/stream/contents/feed/41?", url)
+            streams.append(url)
+            row = dict(id="tag:article/00001", title="甲 &amp; 乙", published=123456,
+                       origin={"streamId": "feed/41", "feedUrl": "private"},
+                       categories=["user/-/state/com.google/starred"],
+                       summary={"content": '<p>第一段</p><script>private</script><span hidden>private</span>'
+                                '<p style="display: none">private</p><img src="private"><p>第二段</p>'})
+            return json.dumps({"items": [row, row, dict(row, id="other", origin={"streamId": "feed/42"}),
+                                         dict(row, id="read", categories=["user/-/state/com.google/read"])],
+                               "continuation": "00099"})
+        with patch.object(feeds, "read", fixture):
+            state = json.loads(self.api("/rss")[1])
+            self.assertFalse(streams)
+            self.assertIn("preview", state["capabilities"])
+            self.assertEqual(["folders", "counts"], state["problems"])
+            self.assertNotIn("unread", state["feeds"][0])
+            body = dict(feed=41, account=state["account"], view="unread")
+            url = "/rss/preview"
+            self.assertEqual(405, self.api(url)[0])
+            self.assertEqual(409, self.api(url, {"feed": 41})[0])
+            self.assertEqual(404, self.api(url, dict(body, feed=42))[0])
+            for invalid in [dict(limit=13), dict(limit=True), dict(view="delete"), dict(cursor="../1")]:
+                self.assertEqual(400, self.api(url, dict(body, **invalid))[0])
+            self.assertFalse(streams)
+            status, raw = self.api(url, body)
+            self.assertEqual(200, status)
+            self.assertNotIn(b"private", raw)
+            batch = json.loads(raw)
+            self.assertEqual(body["account"], batch["account"])
+            self.assertEqual(["tag:article/00001"], [item["id"] for item in batch["items"]])
+            self.assertEqual("第一段\n第二段", batch["items"][0]["summary"])
+            self.assertEqual("甲 & 乙", batch["items"][0]["title"])
+            self.assertEqual("00099", batch["next"])
+            self.assertIn("xt=user%2F-%2Fstate%2Fcom.google%2Fread", streams[0])
+            second = json.loads(self.api(url, dict(body, cursor=batch["next"], view="starred"))[1])
+            self.assertIsNone(second["next"])
+            self.assertIn("c=00099", streams[1])
+            self.assertIn("it=user%2F-%2Fstate%2Fcom.google%2Fstarred", streams[1])
+            path.write_text(json.dumps(dict(config, user="second")))
+            self.assertEqual(409, self.api(url, body)[0])
+            self.assertEqual(409, self.api("/rss/rename/41", dict(body, title="旧请求"))[0])
+            self.assertNotEqual(state["account"], json.loads(self.api("/rss")[1])["account"])
+            self.assertEqual(2, len(streams))
+
+    def test_rss_only_renames_confirmed_folders_and_never_expands_a_refresh(self):
+        self.activate()
+        config = dict(base="https://rss.invalid", user="fixture", password="test",
+                      refresh="https://refresh.invalid/all")
+        (self.root / "rss.json").write_text(json.dumps(config))
+        changes = []
+        def fixture(url, form=None, auth=None, limit=0):
+            if url.endswith("ClientLogin"):
+                return "Auth=fake"
+            if "subscription/list" in url:
+                return json.dumps({"subscriptions": [dict(id="feed/41", categories=[dict(label="周报")])]})
+            if "tag/list" in url:
+                return json.dumps({"tags": [{"id": "user/-/label/周报", "type": "folder"},
+                                            {"id": "user/-/label/旧标签"}]})
+            if "unread-count" in url:
+                return '{"unreadcounts":[]}'
+            if url.endswith("token"):
+                return "form-token"
+            if url.endswith("rename-tag") or url == config["refresh"]:
+                changes.append((url, form))
+                return "OK"
+            self.fail("unexpected write")
+        with patch.object(feeds, "read", fixture):
+            state = json.loads(self.api("/rss")[1])
+            self.assertNotIn("single", state["capabilities"])
+            self.assertIn("renameCategory", state["capabilities"])
+            current, label = state["categories"]
+            self.assertTrue(current["canRename"])
+            self.assertFalse(label["canRename"])
+            prefix = "/rss/rename-category/"
+            route = prefix + str(current["id"])
+            body = dict(account=state["account"], title="每周观察")
+            self.assertEqual(404, self.api(prefix + str(label["id"]), body)[0])
+            self.assertEqual(409, self.api(route, dict(body, title="旧标签"))[0])
+            self.assertEqual(400, self.api(route, dict(body, title="  "))[0])
+            self.assertEqual(404, self.api("/rss/refresh/41", {})[0])
+            self.assertFalse(changes)
+            self.assertEqual(200, self.api(route, body)[0])
+            self.assertEqual({"s": "user/-/label/周报", "dest": "user/-/label/每周观察",
+                              "T": "form-token"}, changes[0][1])
+            self.assertEqual(202, self.api("/rss/refresh", {"account": state["account"]})[0])
+            self.assertEqual((config["refresh"], {}), changes[1])
+            self.assertEqual(2, len(changes))
+        for error, expected in [(TimeoutError(), "timeout"), (ValueError(), "format")]:
+            with patch.object(feeds, "read", side_effect=error):
+                self.assertEqual([expected], json.loads(self.api("/rss")[1])["problems"])
+        with patch.object(feeds, "read", return_value="Error=BadAuthentication"):
+            self.assertEqual(["auth"], json.loads(self.api("/rss")[1])["problems"])
