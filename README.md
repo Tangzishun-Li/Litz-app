@@ -61,13 +61,17 @@
 
 飞牛上已经有音乐时，从[正式发布页](https://github.com/Tangzishun-Li/Litz-app/releases/latest)下载 `-fnOS.zip` 模板包，按[飞牛 Docker 指南](selfhost/fnos/README.md)启动 Navidrome。在 **音乐库 → 飞牛播放** 选家庭直连，或给外出时的手机另配一条服务器中转。家里无需公网 IP。想把服务器上的任务交给 NAS，请再按[入库指南](docs/server.md#音乐库与飞牛-fnos)配置接收端。
 
+| 曲库单曲 | 专辑封面墙 | 按来源搜索 |
+| :---: | :---: | :---: |
+| ![单曲、筛选与多选](docs/screens/catalog.png) | ![以封面浏览专辑](docs/screens/albums.png) | ![仅在手机曲库内搜索](docs/screens/music-search.png) |
+
 | 我的收藏集 | 播放器 | 同步歌词 |
 | :---: | :---: | :---: |
-| ![手机音频和最近播放](docs/screens/music.png) | ![进度和播放操作](docs/screens/player.png) | ![同步歌词](docs/screens/lyrics.png) |
+| ![我喜欢、置顶歌单和收藏专辑](docs/screens/music.png) | ![进度和播放操作](docs/screens/player.png) | ![同步歌词](docs/screens/lyrics.png) |
 
 | 队列 | 时光统计 | 刷新计划 |
 | :---: | :---: | :---: |
-| ![当前队列和重复歌曲](docs/screens/queue.png) | ![按小时查看阅读和听歌](docs/screens/time.png) | ![指定星期和时刻](docs/screens/schedule.png) |
+| ![当前曲目和播放次序](docs/screens/queue.png) | ![按小时查看阅读和听歌](docs/screens/time.png) | ![指定星期和时刻](docs/screens/schedule.png) |
 
 ## 让桌面只留下常用的东西
 
