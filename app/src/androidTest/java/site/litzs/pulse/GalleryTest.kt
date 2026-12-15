@@ -197,7 +197,16 @@ class GalleryTest {
         runBlocking {
             ListeningLibrary.register(c,songs,mapOf(track.key to path))
             ListeningLibrary.save(c,"潮间带",songs)
-            ListeningLibrary.save(c,"夜航电台",songs.reversed().take(4))
+            val pinned=ListeningLibrary.save(c,"夜航电台",songs.reversed().take(4))
+            ListeningLibrary.pin(c,pinned)
+            ListeningLibrary.save(c,"午后散步",songs.drop(2))
+            ListeningLibrary.save(c,"松间来信",songs.drop(4))
+            ListeningLibrary.save(c,"春日来临",songs.drop(1))
+            songs.take(4).forEach { t ->
+                ListeningLibrary.like(c,t,true)
+                ListeningLibrary.bookmark(c,t,LibraryFacet.ALBUM,true)
+                ListeningLibrary.bookmark(c,t,LibraryFacet.ARTIST,true)
+            }
             songs.forEachIndexed {i,t->ListeningLibrary.record(c,t,22500,System.currentTimeMillis()-i*5000)}
         }
         ui.runOnIdle {
@@ -207,9 +216,19 @@ class GalleryTest {
         }
         ui.waitUntil(10_000) {ui.onAllNodesWithText("潮间带").fetchSemanticsNodes().isNotEmpty()}
         capture("music")
-        ui.onNodeWithText("发现").performClick()
+        ui.onNodeWithTag("music-tab-1").performClick()
         ui.onNodeWithText("单曲").assertExists()
-        ui.onNodeWithText("听歌").performClick()
+        ui.waitUntil(10_000) {ui.onAllNodesWithTag("music-results").fetchSemanticsNodes().isNotEmpty()}
+        capture("catalog")
+        ui.onNodeWithText("专辑").performClick()
+        ui.waitUntil(10_000) {ui.onAllNodesWithText("海边三重奏").fetchSemanticsNodes().isNotEmpty()}
+        capture("albums")
+        ui.onNodeWithTag("music-tab-2").performClick()
+        ui.onNodeWithTag("music-finder-query").performTextInput("潮汐")
+        ui.onNodeWithContentDescription("在手机搜索").performClick()
+        ui.waitUntil(10_000) {ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().size>=2}
+        capture("music-search")
+        ui.onNodeWithTag("music-tab-0").performClick()
         ui.runOnIdle {player=true}
         ui.waitUntil(10_000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
         capture("player")

@@ -20,7 +20,7 @@ groups = {
     "download": "PackageStreamTest",
     "gateway": "GatewayRoundTripTest",
     "startup": "LaunchFixtureTest",
-    "music17": "MusicShelfUiTest MusicCatalogTest",
+    "music17": "MusicShelfUiTest MusicCatalogTest MusicJourneyTest",
     "previousMusic": "MusicUpgradeTest#saveOnFiveTwo",
     "musicCurrent": "MusicUpgradeTest#checkSingleUpdate",
     "musicRestart": "MusicUpgradeTest#checkSecondLaunch",

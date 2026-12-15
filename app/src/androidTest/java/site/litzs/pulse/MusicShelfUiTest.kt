@@ -521,7 +521,11 @@ class MusicShelfUiTest {
             ui.onNodeWithText("编辑").performClick()
             ui.onAllNodesWithText("纸窗")[0].performClick()
             ui.onNodeWithText("移除 1").performClick()
-            ui.onNodeWithText("保存").performClick()
+            ui.onNodeWithText("撤销移除").performScrollTo().performClick()
+            ui.waitUntil(8000){ui.onAllNodesWithText("纸窗").fetchSemanticsNodes().size==2}
+            ui.onAllNodesWithText("纸窗")[0].performClick()
+            ui.onNodeWithText("移除 1").performScrollTo().performClick()
+            ui.onNodeWithText("保存").performScrollTo().performClick()
             ui.waitUntil(8000){ui.onAllNodesWithText("编辑").fetchSemanticsNodes().isNotEmpty()}
             kotlinx.coroutines.runBlocking {
                 val saved=ListeningLibrary.mixes(c).single {it.id==seed.id}

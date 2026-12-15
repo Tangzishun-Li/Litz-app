@@ -22,6 +22,12 @@ pkg=site.litzs.pulse
 (cd out/test && sha256sum -c SHA256SUMS)
 sdkmanager "platform-tools" "emulator" "build-tools;36.0.0" "$image" >/dev/null
 echo no | avdmanager create avd --name LitzTest --package "$image" >/dev/null
+if [[ $api == 37 ]]; then
+    avd="$ANDROID_AVD_HOME/LitzTest.avd/config.ini"
+    sed -i '/^disk.dataPartition.size[ =]/d' "$avd"
+    echo 'disk.dataPartition.size=8G' >> "$avd"
+    df -h "$work"
+fi
 "$tools/aapt" dump badging out/test/release.apk > "$work/info"
 code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
@@ -70,7 +76,7 @@ sha=$(sha256sum "$release" | cut -d' ' -f1)
 adb start-server
 graphics=(-gpu swangle -feature -Vulkan -memory 3000)
 # API 37 needs the Vulkan path for task snapshots. Do not reuse the API 35 workaround.
-if [[ $api == 37 ]]; then graphics=(-gpu swiftshader -memory 4096); fi
+if [[ $api == 37 ]]; then graphics=(-gpu swiftshader -memory 4096 -partition-size 8192); fi
 emulator -avd LitzTest -port 5582 -no-window -no-snapshot -no-boot-anim -no-audio \
     "${graphics[@]}" -cores 2 -accel on -no-metrics > "$work/boot.log" 2>&1 &
 emulator_pid=$!
@@ -104,6 +110,7 @@ adb emu avd name > "$work/avd-name"
 grep -q '^LitzTest' "$work/avd-name"
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
+adb shell df -h /data
 adb shell wm dismiss-keyguard
 adb shell wm size 864x1840
 adb shell wm density 320
@@ -197,7 +204,7 @@ case "$SUITE" in
         run_tests screenFixtures
         run_tests screens -e gallery 1
         adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/gallery"
-        for name in home devices library widgets settings feeds books traffic book-sources book-subscriptions time schedule dial sunrise player music lyrics queue; do
+        for name in home devices library widgets settings feeds books traffic book-sources book-subscriptions time schedule dial sunrise player music catalog albums music-search lyrics queue; do
             test -s "$report/gallery/$name.png"
         done
         ;;

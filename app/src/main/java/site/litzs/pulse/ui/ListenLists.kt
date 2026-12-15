@@ -99,6 +99,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
     var issue by remember {mutableStateOf("")}
     var editing by remember {mutableStateOf(false)}
     var dirty by remember {mutableStateOf(false)}
+    var undo by remember {mutableStateOf<Deck?>(null)}
     var busy by remember {mutableStateOf(false)}
     var discard by remember {mutableStateOf(false)}
     var copy by remember {mutableStateOf(false)}
@@ -122,6 +123,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
             mix=ListeningLibrary.mixes(c).first {it.id==mix.id}
             original=ListeningLibrary.tracks(c,mix)
             deck=Deck(original)
+            undo=null
             name=mix.title
             picked=emptySet();dirty=false;issue=""
         }catch(e:CancellationException){throw e}
@@ -133,7 +135,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
         scope.launch {
             try {
                 mix=ListeningLibrary.save(c,name,deck.songs,mix)
-                original=deck.songs;editing=false;dirty=false;picked=emptySet();issue=""
+                original=deck.songs;undo=null;editing=false;dirty=false;picked=emptySet();issue=""
             }catch(e:CancellationException){throw e}
             catch(e:Exception){issue=issueText(e)}
             finally{busy=false}
@@ -153,9 +155,15 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
                 FilledTonalButton(::save,enabled=!busy && name.isNotBlank()){Text("保存")}
                 TextButton({picked=if(picked.size==deck.ids.size)emptySet() else deck.ids.toSet()}){Text(if(picked.size==deck.ids.size)"取消全选" else "全选")}
                 TextButton({
-                    deck=Deck(deck.songs.filterIndexed {i,_->deck.ids[i] !in picked})
+                    undo=deck
+                    val retained=deck.ids.indices.filter {deck.ids[it] !in picked}
+                    deck=deck.copy(songs=retained.map(deck.songs::get),ids=retained.map(deck.ids::get),index=0)
                     dirty=true;picked=emptySet()
                 },enabled=!busy && picked.isNotEmpty()){Text("移除 "+picked.size)}
+                if(undo!=null) TextButton({
+                    undo?.let {deck=it}
+                    undo=null;picked=emptySet()
+                },enabled=!busy){Text("撤销移除")}
                 TextButton({version++},enabled=!busy){Text("重新加载")}
             } else {
                 Button({play(deck.songs,null)},enabled=deck.track!=null){Text("播放全部")}
@@ -210,7 +218,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
     }
     if(copy)SaveMix(chosen,{copy=false})
     if(discard)AlertDialog(onDismissRequest={discard=false},title={Text("放弃本次编辑？")},
-        confirmButton={TextButton({discard=false;dirty=false;editing=false;picked=emptySet();name=mix.title;deck=Deck(original)}){Text("放弃")}},
+        confirmButton={TextButton({discard=false;dirty=false;editing=false;picked=emptySet();name=mix.title;undo=null;deck=Deck(original)}){Text("放弃")}},
         dismissButton={TextButton({discard=false}){Text("继续编辑")}})
     selected?.let {t->TrackSheet(t,{selected=null}) {play(deck.songs,t)}}
 }
@@ -306,6 +314,7 @@ internal fun TrackSheet(t:Track,close:()->Unit,play:()->Unit) {
                 IconButton({work {ListeningLibrary.like(c,t,!liked)}}){Glyph(Mark.HEART,if(liked)Copper else Quiet,21.dp,if(liked)"取消喜欢" else "喜欢")}
             }
             PlayActions(t,{close();play()},close)
+            CollectionButtons(t)
             if(issue.isNotBlank())Small(issue,Tide,lines=3)
             Shortcut(Mark.LIBRARY,"加入手机歌单","保留来源，移动设备上的歌曲不会上传"){save=true}
             if(t.onNas || t.phoneAudio) {
@@ -472,81 +481,4 @@ internal fun MusicFolders(close:()->Unit) {
                 "已移除授权"
             }
         }){Text("确认移除")}},dismissButton={TextButton({target=null}){Text("取消")}})}
-}
-
-@Composable
-internal fun ListeningHome(open:(MusicView)->Unit,mixes:()->Unit,folders:()->Unit,player:()->Unit,
-                           play:(List<Track>,Track?)->Unit) {
-    val c=LocalContext.current
-    val rev by ListeningLibrary.revision.collectAsState()
-    val recent by produceState(emptyList<CollectionEntry>(),rev){value=ListeningLibrary.entries(c,MusicView.RECENT,limit=10)}
-    val localLists by produceState(emptyList<Mix>(),rev){value=ListeningLibrary.mixes(c)}
-    var chosenMix by remember {mutableStateOf<Mix?>(null)}
-    chosenMix?.let {m->LocalMixEditor(m,{chosenMix=null},play)}
-    val current by LitzPlayer.state.collectAsState()
-    val song=current.track
-    if(song!=null){
-        Row(Modifier.fillMaxWidth().clip(Corners).background(Navy).clickable(onClick=player).padding(16.dp),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-            Cover(song,68.dp)
-            Column(Modifier.weight(1f)) {
-                Small(if(current.playing)"正在播放" else "继续听",Foam)
-                Strong(song.name,20,Color.White)
-                Small(song.subtitle,Cloud,lines=1)
-            }
-            Tool(if(current.playing)Mark.PAUSE else Mark.PLAY,"控制播放",Navy,Foam){LitzPlayer.toggle(c)}
-        }
-        Spacer(Modifier.height(11.dp))
-    }
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        listOf(Triple(Mark.HEART,"我喜欢",{open(MusicView.FAVORITES)}),
-            Triple(Mark.LIBRARY,"手机歌单",mixes),
-            Triple(Mark.FOLDER,"手机文件",{open(MusicView.LOCAL)}),
-            Triple(Mark.CLOCK,"最近常听",{open(MusicView.FREQUENT)})).forEachIndexed {i,(icon,label,click)->
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Panel).clickable{click()}
-                .padding(vertical=12.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                Glyph(icon,when(i){0->Copper;1->Plum;else->Tide},22.dp)
-                Spacer(Modifier.height(5.dp))
-                Text(label,fontSize=13.sp,color=Print,maxLines=1)
-            }
-        }
-    }
-    Spacer(Modifier.height(5.dp))
-    if(localLists.isNotEmpty()) {
-        Section("我的歌单","全部",mixes)
-        LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            items(localLists.take(10),key={it.id}) {list->
-                Row(Modifier.width(175.dp).clip(RoundedCornerShape(16.dp)).background(Panel)
-                    .clickable {chosenMix=list}.padding(10.dp),
-                    horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Box(Modifier.size(52.dp).clip(RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center) {
-                        AlbumPrint(list.title.hashCode(),Modifier.fillMaxSize())
-                        Box(Modifier.fillMaxSize().background(Navy.copy(.26f)))
-                        Glyph(if(list.pinned)Mark.HEART else Mark.MUSIC,Color.White,20.dp)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Strong(list.title,15,lines=1)
-                        Small(list.size.toString()+" 首",lines=1)
-                    }
-                }
-            }
-        }
-    }
-    if(recent.isNotEmpty()) {
-        Section("最近听过","全部"){open(MusicView.RECENT)}
-        val songs=remember(recent){recent.map {it.track}}
-        LazyRow(horizontalArrangement=Arrangement.spacedBy(11.dp)) {
-            items(songs,key={it.key}){t->
-                Column(Modifier.width(98.dp).clickable {play(songs,t)}) {
-                    Cover(t,98.dp);Spacer(Modifier.height(5.dp))
-                    Strong(t.name,14);Small(t.artist.ifBlank {t.provider},lines=1)
-                }
-            }
-        }
-    } else {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            TextButton({open(MusicView.NEW)},modifier=Modifier.weight(1f)){Text("最近添加")}
-            TextButton(folders){Text("授权文件夹与管理空间")}
-        }
-    }
 }
