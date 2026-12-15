@@ -34,7 +34,8 @@ internal fun Cover(t: Track, size: Dp) {
         Modifier.size(size).clip(RoundedCornerShape(size * .2f)).background(SoftOrange),
         contentAlignment = Alignment.Center,
     ) {
-        Vinyl(Modifier.size(size * .84f))
+        BookLandscape(t.album.ifBlank {t.name}.hashCode(),Modifier.matchParentSize())
+        Vinyl(Modifier.size(size * .60f))
         if(t.phoneAudio){
             val c=LocalContext.current
             val art by produceState(PhoneAudio.cached(t),t.key){value=PhoneAudio.artwork(c,t)}
@@ -53,8 +54,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = listOf("发现", "收藏", "任务", "已写入")
+    var tab by rememberSaveable { mutableIntStateOf(4) }
+    val tabs = listOf("听歌","发现","收藏","任务","已写入")
+    val order=listOf(4,0,1,2,3)
+    val trail=rememberNasTrail()
     var q by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableIntStateOf(0) }
     var source by rememberSaveable { mutableIntStateOf(0) }
@@ -133,12 +136,14 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     val counts = queue.optJSONObject("counts")
     val status = rememberHighlight(Part.MUSIC)
     val displayed =
-        if (tab == 0) detail ?: search
+        if(tab==4)emptyList()
+        else if (tab == 0) detail ?: search
         else
             library.filter {
                 (it.name + " " + it.artist + " " + it.album).contains(filter.trim(), true)
             }
-    val state = rememberLazyListState()
+    val sections=order.map {key(it){rememberLazyListState()}}
+    val state=sections[order.indexOf(tab)]
     fun execute(task: suspend () -> Unit) {
         if (busy) return
         focus.clearFocus()
@@ -158,6 +163,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
         }
     }
     fun selectTab(i: Int) {
+        if(i==tab){scope.launch {state.animateScrollToItem(0)};return}
         tab = i
         page = 0
         selection = emptySet()
@@ -166,7 +172,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
         info = ""
         detail = null
         collection = ""
-        scope.launch { state.scrollToItem(0) }
     }
     fun loadSearch(detailItem: Track? = null) {
         if (detailItem == null && kind != 3 && q.isBlank()) {
@@ -190,7 +195,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     detail = null
                     collection = ""
                 }
-                state.scrollToItem(0)
+                sections[order.indexOf(0)].scrollToItem(0)
             }
         }
     }
@@ -236,7 +241,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                                     JSONObject().put("group", group).put("page", page),
                                 )
                         queue = data
-                        if (tab != 0) {
+                        if (tab in 1..3) {
                             library = Track.parse(data)
                             more = data.optBoolean("more")
                         }
@@ -256,27 +261,39 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
         selection = emptySet()
         collection = ""
     }
+    val showMini by remember(state,tab) {derivedStateOf {tab!=4 || state.firstVisibleItemIndex>0}}
     Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(start=18.dp,end=18.dp,top=7.dp,bottom=3.dp)) {
+            Heading("音乐库", "") {
+                Tool(Mark.SETTINGS,"音乐设置",Tide,SoftSea){controls=true}
+                Spacer(Modifier.width(7.dp))
+                Tool(Mark.ADD, "打开本地音频", Tide, SoftSea) { localPicker.launch(arrayOf("audio/*")) }
+                Spacer(Modifier.width(7.dp))
+                Tool(Mark.SERVER, "连接飞牛", Color.White, Navy) { nasOpen = true }
+            }
+            Row(Modifier.fillMaxWidth().padding(top=5.dp).clip(RoundedCornerShape(22.dp)).background(Panel).padding(4.dp),
+                horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically) {
+                tabs.forEachIndexed { i,title->
+                    val selected=tab==order[i]
+                    Box(Modifier.weight(if(i==4)1.24f else 1f).clip(RoundedCornerShape(19.dp))
+                        .background(if(selected)Navy else Panel).clickable(enabled=!busy){selectTab(order[i])}
+                        .padding(vertical=9.dp),contentAlignment=Alignment.Center) {
+                        Text(title,color=if(selected)Foam else Quiet,fontSize=14.sp,maxLines=1)
+                    }
+                }
+            }
+        }
         LazyColumn(
             Modifier.weight(1f),
             state = state,
             contentPadding = screenPadding,
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
-            item {
-                Heading("音乐库", "手机曲库  ·  飞牛  ·  在线") {
-                    Tool(Mark.SETTINGS,"音乐设置",Tide,SoftSea){controls=true}
-                    Spacer(Modifier.width(7.dp))
-                    Tool(Mark.ADD, "打开本地音频", Tide, SoftSea) { localPicker.launch(arrayOf("audio/*")) }
-                    Spacer(Modifier.width(7.dp))
-                    Tool(Mark.SERVER, "连接飞牛", Color.White, Navy) { nasOpen = true }
-                }
-            }
-            item {SearchMusicButton {finder=true}}
-            if(tab==0 && detail==null && search.isEmpty() && !tried) item {
+            if(tab==4)item { SearchMusicButton {finder=true} }
+            if(tab==4)item {
                 ListeningHome({mine=it},{phoneMixes=true},{files=true},{fullPlayer=true},::play)
             }
-            item {
+            if(tab==4 || tab==2)item {
                 Box(
                     Modifier.fillMaxWidth().clip(Corners).background(Color(0xfff5dfd1)).clickable {
                         nasOpen = true
@@ -319,7 +336,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     }
                 }
             }
-            item {
+            if(tab==4 || tab==1 || tab==3)item {
                 MusicShelfLinks { nasTab ->
                     if (!busy) {
                         adding = emptyList()
@@ -327,7 +344,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     }
                 }
             }
-            item { Options(tabs, tab) { if (!busy) selectTab(it) } }
             if (tab == 0 && detail == null) {
                 item {
                     Options(listOf("单曲", "专辑", "歌单", "榜单"), kind) {
@@ -404,7 +420,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                         TextButton(enabled = !busy, onClick = { revision++ }) { Text("更新进度") }
                     }
                 }
-            } else
+            } else if(tab!=4)
                 item {
                     OutlinedTextField(
                         filter,
@@ -419,7 +435,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
             if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if (info.isNotBlank()) item { Notice(info) }
             if (issue.isNotBlank()) item { Notice(issue, true) }
-            if (displayed.isEmpty() && !busy)
+            if (tab!=4 && displayed.isEmpty() && !busy)
                 item {
                     PanelBox {
                         val title =
@@ -521,7 +537,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     else Tool(Mark.MORE, "曲目操作", Print, Paper) { expanded = t }
                 }
             }
-            if (tab != 0 && (more || page > 0))
+            if (tab in 1..3 && (more || page > 0))
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(
@@ -567,10 +583,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     Text("交给飞牛  ·  " + selection.size + " 首")
                 }
             }
-        if (selection.isEmpty()) PlayerStrip { fullPlayer=true }
+        if (selection.isEmpty() && showMini) PlayerStrip { fullPlayer=true }
     }
     if (shelf == "stream")
-        NasListening(close = { shelf="" }, play = ::play)
+        NasListening(close = { shelf="" },trail=trail, play = ::play)
     else if (shelf.isNotEmpty()) {
         fun close() {
             shelf = ""

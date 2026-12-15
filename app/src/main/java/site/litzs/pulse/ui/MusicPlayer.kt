@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
@@ -102,8 +103,12 @@ private fun Sleeve(t:Track,playing:Boolean) {
         }
     }
     val spin=remember(t.key) { Animatable(0f) }
-    LaunchedEffect(t.key,playing) {
-        if(playing) while (isActive) {
+    val poster by produceState<java.io.File?>(null,t.key) {
+        value=if(t.phoneAudio || t.onNas)PhoneAudio.artwork(app,t) else null
+    }
+    val spinning=playing && poster==null && picture==null && t.cover.isBlank()
+    LaunchedEffect(t.key,spinning) {
+        if(spinning) while (isActive) {
             spin.animateTo(360f,tween(((360f-spin.value)*50).toInt().coerceAtLeast(1),easing=LinearEasing))
             spin.snapTo(0f)
         }
@@ -116,7 +121,21 @@ private fun Sleeve(t:Track,playing:Boolean) {
     Box(Modifier.padding(8.dp).sizeIn(maxWidth=345.dp,maxHeight=345.dp).aspectRatio(1f)
         .shadow(10.dp,RoundedCornerShape(26.dp)).background(tint,RoundedCornerShape(26.dp))
         .clip(RoundedCornerShape(26.dp)),contentAlignment=Alignment.Center) {
-        Canvas(Modifier.fillMaxSize(.83f).graphicsLayer { rotationZ=spin.value }) {
+        val edition=t.album.ifBlank{t.name}.hashCode()
+        val angle by animateFloatAsState(if(playing)12f else -4f,tween(550),label="唱臂")
+        Canvas(Modifier.matchParentSize()){
+            drawRect(Brush.linearGradient(listOf(Color.White.copy(.50f),tint,Color.Black.copy(.07f))))
+            val u=size.minDimension/320f
+            repeat(9){i->
+                drawLine(Navy.copy(.055f),Offset((12+i*7)*u,0f),Offset(0f,(12+i*7)*u),2*u)
+            }
+            val r=size.minDimension*.414f
+            drawCircle(Navy.copy(.10f),r+2*u,Offset(size.width*.46f,size.height*.516f))
+            drawCircle(Navy.copy(.22f),r,Offset(size.width*.46f,size.height*.51f))
+            repeat(4) { i->drawCircle(Navy.copy(.43f),2.1f*u,Offset((265+i*9)*u,292*u)) }
+        }
+        Box(Modifier.fillMaxSize().padding(end=22.dp),contentAlignment=Alignment.Center) {
+        Canvas(Modifier.fillMaxSize(.885f).aspectRatio(1f).graphicsLayer { rotationZ=spin.value }) {
             val radius=size.minDimension*.5f
             drawCircle(Color(0xff17283d),radius)
             repeat(14) { i ->
@@ -124,11 +143,35 @@ private fun Sleeve(t:Track,playing:Boolean) {
             }
             drawCircle(Brush.sweepGradient(listOf(Color.Transparent,Color.White.copy(.17f),Color.Transparent,
                 Color.Transparent,Color.White.copy(.08f),Color.Transparent)),radius)
-            drawCircle(tint,radius*.37f)
-            drawCircle(Navy,radius*.048f)
+            drawCircle(tint,radius*.406f)
+            drawCircle(Color.White.copy(.55f),radius*.38f)
         }
-        val poster by produceState<java.io.File?>(null,t.key) {
-            value=if(t.phoneAudio || t.onNas)PhoneAudio.artwork(app,t) else null
+        Box(Modifier.fillMaxWidth(.32f).aspectRatio(1f).clip(CircleShape),contentAlignment=Alignment.Center) {
+            BookLandscape(edition,Modifier.fillMaxSize())
+            Canvas(Modifier.fillMaxSize()){drawCircle(Foam,size.width*.038f);drawCircle(Navy,size.width*.026f)}
+        }
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val u=size.minDimension/320f
+            val gold=Color(0xffe6bb7e)
+            val pin=Offset(283*u,50*u)
+            withTransform({
+                rotate(angle,pin)
+            }) {
+                val bend=Offset(279*u,166*u)
+                val tip=Offset(254*u,202*u)
+                val shadow=Offset(2*u,3*u)
+                drawLine(Navy.copy(.14f),pin+shadow,bend+shadow,8*u,StrokeCap.Round)
+                drawLine(Navy.copy(.14f),bend+shadow,tip+shadow,8*u,StrokeCap.Round)
+                drawLine(Navy,pin,bend,7*u,StrokeCap.Round)
+                drawLine(Navy,bend,tip,7*u,StrokeCap.Round)
+                drawLine(Foam,pin,bend,3.7f*u,StrokeCap.Round)
+                drawLine(Foam,bend,tip,3.7f*u,StrokeCap.Round)
+                drawLine(gold,Offset(264*u,188*u),tip,11*u,StrokeCap.Round)
+                drawCircle(Navy,16*u,pin)
+                drawCircle(gold,10*u,pin)
+                drawCircle(Navy,4*u,pin)
+            }
         }
         poster?.let {AsyncImage(it,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
         picture?.let { bitmap ->

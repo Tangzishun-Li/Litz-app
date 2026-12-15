@@ -164,6 +164,63 @@ class MusicShelfUiTest {
         ui.onNodeWithText("测试连接并保存").assertIsNotEnabled()
     }
 
+    @Test fun nasTrailKeepsAlbumAndScrollOnlyForOriginalLibrary() {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
+        val home=NasProfile(NasRoute.HOME,"https://home.invalid","listener","offline-profile","",false)
+        val cursor=NasTrail()
+        val stream=androidx.compose.runtime.mutableStateOf(true)
+        val catalogCount=java.util.concurrent.atomic.AtomicInteger()
+        PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
+            val req=chain.request()
+            val root=JSONObject().put("status","ok")
+            if(req.url.encodedPath.endsWith("getAlbumList2.view")) {
+                val albums=JSONArray()
+                repeat(36) { i->albums.put(JSONObject().put("id","r"+i).put("name","唱片 $i").put("songCount",128)) }
+                root.put("albumList2",JSONObject().put("album",albums))
+                catalogCount.incrementAndGet()
+            } else {
+                val tracks=JSONArray()
+                repeat(128) {i->tracks.put(JSONObject().put("id","s"+i).put("title","歌曲 $i").put("artist","春日乐队"))}
+                root.put("album",JSONObject().put("song",tracks))
+            }
+            okhttp3.Response.Builder().protocol(okhttp3.Protocol.HTTP_1_1).request(req).code(200).message("OK")
+                .body(JSONObject().put("subsonic-response",root).toString().toResponseBody()).build()
+        }.build()
+        try {
+            NasAccess.select(c,home)
+            ui.setContent {ChajianTheme {
+                if(stream.value)NasListening({stream.value=false},cursor){_,_->}
+            }}
+            fun loaded(text:String) {
+                ui.waitUntil(12000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
+                ui.onNodeWithText(text).assertIsDisplayed()
+            }
+            loaded("唱片 0")
+            ui.onNodeWithTag("nas-recordings").performScrollToIndex(20)
+            loaded("唱片 20")
+            ui.onNodeWithText("唱片 20").performClick()
+            loaded("歌曲 0")
+            ui.onNodeWithTag("nas-recordings").performScrollToIndex(70)
+            loaded("歌曲 70")
+            ui.runOnIdle {stream.value=false}
+            ui.waitForIdle()
+            ui.runOnIdle {stream.value=true}
+            loaded("歌曲 70")
+            assertEquals(1,catalogCount.get())
+            ui.onNodeWithContentDescription("返回专辑或歌单列表").performClick()
+            loaded("唱片 20")
+            ui.runOnIdle {stream.value=false}
+            ui.waitForIdle()
+            assertEquals(NasRoutePage(),cursor.read("new connection"))
+            val albums=NasPage(groups=List(36){NasGroup("r"+it,"唱片 $it","",128,true)})
+            assertEquals(0 to 0,cursor.place(NasRoutePage(),albums))
+        } finally {
+            NasAccess.forget(c,NasRoute.HOME)
+            PlaybackTransport.fixture=null
+        }
+    }
+
     @Test fun playQueuePreservesSelectionAndLoadsEverySongPage():Unit = kotlinx.coroutines.runBlocking {
         val first=Track(key,"听潮","青山","合辑","网易云",45,"song","","",0,"")
         val second=first.copy(key="c".repeat(24),name="等风")

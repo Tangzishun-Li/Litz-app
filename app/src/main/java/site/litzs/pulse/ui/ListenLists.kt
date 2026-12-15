@@ -476,6 +476,8 @@ internal fun ListeningHome(open:(MusicView)->Unit,mixes:()->Unit,folders:()->Uni
     val rev by ListeningLibrary.revision.collectAsState()
     val recent by produceState(emptyList<CollectionEntry>(),rev){value=ListeningLibrary.entries(c,MusicView.RECENT,limit=10)}
     val localLists by produceState(emptyList<Mix>(),rev){value=ListeningLibrary.mixes(c)}
+    var chosenMix by remember {mutableStateOf<Mix?>(null)}
+    chosenMix?.let {m->LocalMixEditor(m,{chosenMix=null},play)}
     val current by LitzPlayer.state.collectAsState()
     val song=current.track
     if(song!=null){
@@ -505,6 +507,25 @@ internal fun ListeningHome(open:(MusicView)->Unit,mixes:()->Unit,folders:()->Uni
         }
     }
     Spacer(Modifier.height(5.dp))
+    if(localLists.isNotEmpty()) {
+        Section("我的歌单","全部",mixes)
+        LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+            items(localLists.take(10),key={it.id}) {list->
+                Row(Modifier.width(175.dp).clip(RoundedCornerShape(16.dp)).background(Panel)
+                    .clickable {chosenMix=list}.padding(10.dp),
+                    horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(52.dp).clip(RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center) {
+                        BookLandscape(list.id.hashCode(),Modifier.fillMaxSize())
+                        Glyph(if(list.pinned)Mark.HEART else Mark.MUSIC,Color.White,20.dp)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Strong(list.title,15,lines=1)
+                        Small(list.size.toString()+" 首",lines=1)
+                    }
+                }
+            }
+        }
+    }
     if(recent.isNotEmpty()) {
         Section("最近听过","全部"){open(MusicView.RECENT)}
         val songs=remember(recent){recent.map {it.track}}
@@ -518,7 +539,7 @@ internal fun ListeningHome(open:(MusicView)->Unit,mixes:()->Unit,folders:()->Uni
         }
     } else {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Small("手机歌单 "+localLists.size+" 张",modifier=Modifier.weight(1f))
+            TextButton({open(MusicView.NEW)},modifier=Modifier.weight(1f)){Text("最近添加")}
             TextButton(folders){Text("授权文件夹与管理空间")}
         }
     }

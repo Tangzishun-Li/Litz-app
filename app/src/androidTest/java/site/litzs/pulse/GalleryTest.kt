@@ -38,7 +38,22 @@ class GalleryTest {
         val state=runBlocking {
             TrafficStore.load(c)
             val book=sample(c)
-            ReaderStore.rememberAt(c,book,1,0,percent=32)
+            // Synthetic editions with different jacket palettes. No private titles, files or accounts.
+            val titles=listOf("暗礁以北","林中车站","松风记","月光的刻度","晚潮","空港手札","拾光集","远山来信","慢船到春天")
+            val authors=listOf("林晚","陆行之","宋野","南桥","闻秋","徐知","顾时","卫川","陈舟")
+            titles.forEachIndexed {i,name->
+                val f=File(c.cacheDir,"volume-$i.txt")
+                f.writeText((1..12).joinToString("\n"){"第$it 章  $name\n清晨，阳光沿着山脊慢慢升起。"})
+                ReaderStore.importBook(c,android.net.Uri.fromFile(f),"$name.txt")
+                val item=checkNotNull(ReaderStore.current(c))
+                ReaderStore.write(c,item.copy(title=name,author=authors[i]))
+                ReaderStore.prefs(c).edit().putLong(item.id+"at",1_700_000_000L-300*i)
+                    .putLong(item.id+"opened",1_700_000_000L-300*i)
+                    .putInt(item.id+"page",(i*5)%item.pages.size)
+                    .putInt(item.id+"percent",listOf(71,26,39,16,96,54,85,20,9)[i])
+                    .putString(item.id+"shelf",if(i%2==0)"旅行" else "随笔").apply()
+            }
+            ReaderStore.rememberAt(c,book,1,0,percent=32,opened=true)
             repo.current()
         }
         check(state.fleet?.linked?.size==2)
@@ -89,6 +104,7 @@ class GalleryTest {
                                 Destination.RSS -> FeedsScreen(state.pairing,status,0,{},{},{},{})
                                 Destination.WIDGETS -> WidgetLibrary(state,{},{_,_,_->},0,{})
                                 Destination.BOOKS -> Bookshelf{}
+                                Destination.MUSIC -> MusicDesk(state,active=false)
                                 Destination.SETTINGS -> PreferencesDesk(state){}
                                 Destination.TRAFFIC -> TrafficDesk(active=false)
                                 else -> Unit
@@ -158,14 +174,43 @@ class GalleryTest {
         }
         ui.runOnIdle { start = true }
         capture("sunrise")
-        val track = Track("123456789012345678901234", "潮汐信笺", "十二月的回声", "海边三重奏", "本机", 0, "song", "", "", 0, "", "")
-        ui.runOnIdle {
-            start = false
-            LitzPlayer.publish(c, Deck(songs=listOf(track),position=91_000L, duration=245_000L, buffered=179_000L))
-            player = true
+        val lyrics=File(c.cacheDir,"install/gallery.lrc").apply {
+            parentFile!!.mkdirs()
+            writeText(listOf("潮水写下一行字","搁浅在灯塔的影子里","我沿着弯曲的堤岸","听昨夜的风慢慢停","有一只小小的白船",
+                "绕过长满青草的岛屿","你说海的那一边","也是这样明亮的清晨","信纸折成一只飞鸟","越过一片蓝色的屋顶","落在你的窗前")
+                .mapIndexed {i,line->"[01:"+((i+3)*4).toString()+".00]"+line}.joinToString("\n"))
         }
+        val path=androidx.core.content.FileProvider.getUriForFile(c,c.packageName+".install",lyrics).toString()
+        val track = Track("123456789012345678901234", "潮汐信笺", "十二月的回声", "海边三重奏", "本机", 245, "song", "", "", 0, "", path)
+        val songs=listOf(track)+listOf("小城夜航","白昼漫游","山海明信片","无声的河","雨前慢车").mapIndexed {i,s->
+            track.copy(key=(i+44).toString().padStart(24,'0'),name=s,artist=listOf("暮野","南山","阿野","水岸","春日乐队")[i],
+                album=s,duration=191+i*13)
+        }
+        runBlocking {
+            ListeningLibrary.register(c,songs,mapOf(track.key to path))
+            ListeningLibrary.save(c,"潮间带",songs)
+            ListeningLibrary.save(c,"夜航电台",songs.reversed().take(4))
+            songs.forEachIndexed {i,t->ListeningLibrary.record(c,t,22500,System.currentTimeMillis()-i*5000)}
+        }
+        ui.runOnIdle {
+            start=false
+            target=Destination.MUSIC
+            LitzPlayer.publish(c, Deck(songs=songs,position=91_000L, duration=245_000L, buffered=179_000L))
+        }
+        ui.waitUntil(10_000) {ui.onAllNodesWithText("潮间带").fetchSemanticsNodes().isNotEmpty()}
+        capture("music")
+        ui.onNodeWithText("发现").performClick()
+        ui.onNodeWithText("单曲").assertExists()
+        ui.onNodeWithText("听歌").performClick()
+        ui.runOnIdle {player=true}
         ui.waitUntil(10_000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
         capture("player")
+        ui.onNodeWithText("歌词").performClick()
+        ui.waitUntil(10_000){ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty()}
+        capture("lyrics")
+        ui.onNodeWithText("队列 6").performClick()
+        ui.waitUntil(10_000){ui.onAllNodesWithText("小城夜航").fetchSemanticsNodes().isNotEmpty()}
+        capture("queue")
         ui.runOnIdle { player=false; LitzPlayer.publish(c,Deck()) }
         ui.runOnIdle { target = Destination.HOME }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("时光统计").fetchSemanticsNodes().isNotEmpty() }

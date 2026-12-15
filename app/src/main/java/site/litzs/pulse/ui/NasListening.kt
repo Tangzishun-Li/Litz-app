@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -137,7 +138,7 @@ private fun NasSettings(current: NasProfile?, connected: (NasProfile) -> Unit, r
 }
 
 @Composable
-internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit) {
+internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), play: (List<Track>,Track?) -> Unit) {
     val c=LocalContext.current.applicationContext
     var active by remember { mutableStateOf<NasProfile?>(null) }
     var editing by remember { mutableStateOf(false) }
@@ -152,14 +153,33 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
     var query by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var version by remember { mutableIntStateOf(0) }
-    var content by remember { mutableStateOf<NasPage?>(null) }
+
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val focus=LocalFocusManager.current
-    val scroll=rememberLazyListState()
     val p=active
     val group=detail
+    val address=NasRoutePage(section,group,artist,page,groupPage,search)
+    val scroll=key(p?.identity,address){rememberLazyListState()}
+    var content by remember(p?.identity,address,version) { mutableStateOf<NasPage?>(null) }
+    fun select(value:NasProfile?) {
+        val old=trail.read(value?.identity.orEmpty())
+        section=old.section
+        detail=old.group
+        artist=old.artist
+        page=old.page
+        groupPage=old.parent
+        query=old.term
+        search=old.term
+        active=value
+    }
+    val entries=content
+    if(entries!=null && p!=null) DisposableEffect(entries,address,p.identity) {
+        onDispose {
+            trail.keep(p.identity,address,entries,scroll.firstVisibleItemIndex,scroll.firstVisibleItemScrollOffset)
+        }
+    }
     fun up() {
         when {
             editing && p!=null -> editing=false
@@ -168,21 +188,22 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
         }
     }
     LaunchedEffect(Unit) {
-        active=withContext(Dispatchers.IO) { runCatching { NasAccess.read(c) }.getOrNull() }
+        select(withContext(Dispatchers.IO) { runCatching { NasAccess.read(c) }.getOrNull() })
         editing=active==null
         ready=true
     }
-    LaunchedEffect(p,editing,section,group,page,version) {
-        content=null
+    LaunchedEffect(p,editing,address,version) {
         if (p==null || editing || !Part.MUSIC.enabled(c)) return@LaunchedEffect
         error="";message=""
+        trail.visit(p.identity,address)
         if (section==NasList.SEARCH && search.isEmpty()) return@LaunchedEffect
         busy=true
         try {
             val result=NasMusic(p).browse(section,page,search,group)
             if (!isActive) return@LaunchedEffect
+            val (i,offset)=trail.place(address,result)
+            scroll.requestScrollToItem(i,offset)
             content=result
-            scroll.scrollToItem(0)
         } catch(e:CancellationException) { throw e }
           catch(e:Exception) { error=playbackIssue(e) }
           finally { busy=false }
@@ -198,9 +219,9 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
         if(editing) "Navidrome  ·  独立播放账号" else p?.mode?.label.orEmpty()) {
         if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
         else if (editing || p==null) NasSettings(p,{ value ->
-            active=value
-            page=0;groupPage=0;detail=null;artist=null;editing=false;version++
-        },{ if (p?.mode==it) active=null })
+            select(value)
+            editing=false;version++
+        },{ if (p?.mode==it) select(null) })
         else Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 if (group!=null) {
@@ -213,7 +234,7 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                         horizontalArrangement=Arrangement.spacedBy(7.dp)) {
                         NasList.entries.forEach { item ->
-                            FilterChip(section==item,{section=item;page=0;version++},{Text(item.title)})
+                            FilterChip(section==item,{section=item;page=0;groupPage=0;version++},{Text(item.title)})
                         }
                     }
                 }
@@ -245,7 +266,7 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
                 }
                 if (message.isNotEmpty()) Small(message,Tide)
             }
-            LazyColumn(Modifier.weight(1f),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            LazyColumn(Modifier.weight(1f).testTag("nas-recordings"),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 if (rows!=null) {
                     if (rows.groups.isEmpty() && rows.tracks.isEmpty())
                         item { Notice(if(section==NasList.SEARCH) "没有匹配的歌，换个关键词试试" else "还没有内容，在 Navidrome 扫描曲库后再来查看。") }
