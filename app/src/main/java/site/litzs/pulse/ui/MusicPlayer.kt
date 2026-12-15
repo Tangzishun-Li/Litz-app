@@ -481,7 +481,7 @@ internal fun MusicPreferences(close:()->Unit) {
             }
             Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}
             Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
-            BookSwitch("自动核对飞牛入库",follow,"只跟进本机提交的任务。写入后等飞牛完成索引，核对到唯一录音和可读音频才会关联。关闭后可在已写入中手动核对。"){
+            BookSwitch("自动核对飞牛入库",follow,"后台仅跟进本机提交的任务，最长一天。打开已写入页时也会核对当前页。只关联唯一且可读的录音，关闭后仍可手动核对。"){
                 follow=it; InboxMonitor.toggle(c,it)
             }
             Shortcut(Mark.CLOCK,"跨设备续播","预览或交接加密队列，不传账号与路径"){handoff=true}

@@ -57,8 +57,9 @@ internal object RecordCards {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private var watcher:Job?=null
     private val generation=java.util.concurrent.atomic.AtomicLong()
-    private data class Source(val t:Track?,val embedded:String?,val revision:Long,val profile:Long)
-    private data class Line(val id:Long?,val action:Boolean,val index:Int,val status:String)
+    private data class Source(val t:Track?,val active:Boolean,val embedded:String?,val revision:Long,val profile:Long)
+    private data class Line(val id:Long?,val action:Boolean,val index:Int,val status:String,val art:Bitmap?,val words:List<LyricLine>)
+    private data class Frame(val deck:Deck,val art:Bitmap?,val lines:List<LyricLine>)
     fun hidden(c:Context,id:Int)=MusicRoutes.prefs(c).getBoolean("hide-song",false) ||
         MusicRoutes.prefs(c).getBoolean("hide-record-$id",false)
 
@@ -92,28 +93,43 @@ internal object RecordCards {
             }
             val needsWords=widgets.any {it.second==RecordStyle.LYRICS && !hidden(app,it.first)}
             val needsAlbum=widgets.any {it.second==RecordStyle.ALBUM && !hidden(app,it.first)}
-            combine(LitzPlayer.state.map { it.track }.distinctUntilChanged(),SongLyrics.embedded,SongLyrics.revision,NasAccess.changes) {
-                t,inside,rev,profile -> Source(t,inside?.takeIf { it.first==t?.key }?.second,rev,profile)
+            val session=LitzPlayer.state.map {it.track to (it.playing || it.loading)}.distinctUntilChanged()
+            combine(session,SongLyrics.embedded,SongLyrics.revision,NasAccess.changes) {
+                now,inside,rev,profile -> Source(now.first,now.second,inside?.takeIf { it.first==now.first?.key }?.second,rev,profile)
             }.distinctUntilChanged().collectLatest { source ->
                 val track=source.t
-                render(LitzPlayer.state.value,emptyList(),-1,null)
-                if(track==null)return@collectLatest
-                val art=if(needsAlbum)runCatching {PhoneAudio.artwork(app,track)?.let(::thumbnail)}.getOrNull() else null
-                ensureActive()
-                val page=if(needsWords)try {SongLyrics.page(app,track)}catch(e:CancellationException){throw e}
-                    catch(_:Exception){null} else null
-                val preferred=SongLyrics.prefs(app).getInt("version:"+track.key,0)
-                val lines=(page?.versions?.getOrNull(preferred) ?: page?.versions?.firstOrNull())?.lines.orEmpty()
-                var last:Line?=null
-                LitzPlayer.state.collect { deck ->
-                    if(deck.track!=track)return@collect
-                    val offset=SongLyrics.prefs(app).getInt(track.key,0)
-                    val current=LyricTimeline.index(lines,(deck.position+offset).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt())
-                    val updated=Line(deck.currentId,deck.playing || deck.loading,current,deck.error)
-                    val old=last
-                    if(old!=updated) {
-                        render(deck,lines,current,art,old!=null && old.copy(index=current)==updated)
-                        last=updated
+                if(track==null) {
+                    render(LitzPlayer.state.value,emptyList(),-1,null)
+                    return@collectLatest
+                }
+                coroutineScope {
+                    val art=MutableStateFlow<Bitmap?>(null)
+                    val words=MutableStateFlow(emptyList<LyricLine>())
+                    if(needsAlbum)launch {
+                        try {
+                            val file=if(source.active)PhoneAudio.playingArt(app,track) else PhoneAudio.artwork(app,track)
+                            ensureActive()
+                            art.value=file?.let(::thumbnail)
+                        } catch(e:CancellationException){throw e} catch(_:Exception){ }
+                    }
+                    if(needsWords)launch {
+                        try {
+                            val page=SongLyrics.page(app,track,allowNetwork=source.active)
+                            val preferred=SongLyrics.preferred(app,track,page.versions)
+                            words.value=page.versions.getOrNull(preferred)?.lines.orEmpty()
+                        } catch(e:CancellationException){throw e} catch(_:Exception){ }
+                    }
+                    var last:Line?=null
+                    combine(LitzPlayer.state,art,words,::Frame).collect { (deck,cover,lines)->
+                        if(deck.track!=track)return@collect
+                        val offset=SongLyrics.prefs(app).getInt(track.key,0)
+                        val current=LyricTimeline.index(lines,(deck.position+offset).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt())
+                        val updated=Line(deck.currentId,deck.playing || deck.loading,current,deck.error,cover,lines)
+                        val old=last
+                        if(old!=updated) {
+                            render(deck,lines,current,cover,old!=null && old.copy(index=current,words=lines)==updated)
+                            last=updated
+                        }
                     }
                 }
             }

@@ -24,6 +24,20 @@ internal object SongLyrics {
     val embedded = MutableStateFlow<Pair<String,String>?>(null)
     fun invalidate() { recent = null; revision.update { it+1 } }
     fun prefs(c: Context) = c.getSharedPreferences("lyric-offsets",0)
+    fun preferred(c:Context,t:Track,variants:List<WordsVersion>):Int {
+        val pref=prefs(c)
+        val saved=pref.getString("version-name:"+t.key,null)
+        if(saved!=null)return variants.indexOfFirst {it.label==saved}.coerceAtLeast(0)
+        return pref.getInt("version:"+t.key,0).takeIf {it in variants.indices} ?: 0
+    }
+    fun select(c:Context,t:Track,version:WordsVersion) {
+        prefs(c).edit().putString("version-name:"+t.key,version.label).remove("version:"+t.key)
+            .remove("sub:"+t.key).apply()
+    }
+    fun secondary(c:Context,t:Track,variants:List<WordsVersion>):Int {
+        val value=prefs(c).getString("sub:"+t.key,null) ?: return -1
+        return value.toIntOrNull()?.takeIf {it in -4..-1} ?: variants.indexOfFirst {it.label==value}
+    }
     fun instrumental(c: Context, t: Track, on: Boolean) {
         prefs(c).edit().putBoolean("no-words:"+t.key,on).apply()
         invalidate()
@@ -84,11 +98,11 @@ internal object SongLyrics {
             BookFiles.atomic(target,value.toByteArray())
             prefs(c).edit().remove("no-words:"+t.key).apply()
         }
-        prefs(c).edit().remove("version:"+t.key).apply()
+        prefs(c).edit().remove("version:"+t.key).remove("version-name:"+t.key).remove("sub:"+t.key).apply()
         invalidate()
     } }
 
-    suspend fun page(c:Context,t:Track,p:Pairing?=null,force:Boolean=false): WordsPage = withContext(Dispatchers.IO) {
+    suspend fun page(c:Context,t:Track,p:Pairing?=null,force:Boolean=false,allowNetwork:Boolean=true): WordsPage = withContext(Dispatchers.IO) {
         if (!Part.MUSIC.enabled(c)) return@withContext WordsPage()
         if (prefs(c).getBoolean("no-words:"+t.key,false)) return@withContext WordsPage(instrumental=true)
         val inside=embedded.value?.takeIf { it.first==t.key }?.second
@@ -102,7 +116,7 @@ internal object SongLyrics {
             if(manual.isFile) runCatching { variants+="我的歌词" to manual.readText() }.onFailure { failed=true }
             if(!inside.isNullOrBlank()) variants+="内嵌" to inside
             if (t.phoneAudio) variants+=sidecars(c,t)
-            if (variants.isEmpty() && (t.document.isEmpty() || t.onNas)) {
+            if (allowNetwork && variants.isEmpty() && (t.document.isEmpty() || t.onNas)) {
                 try {
                     MusicRoutes.ensureNetwork(c)
                     if (t.onNas) {
@@ -131,7 +145,7 @@ internal object SongLyrics {
                 } else WordsVersion(label,raw,lines)
             }
             val result=WordsPage(rows,failed && rows.isEmpty(),manual.isFile)
-            if (rev==revision.value && Part.MUSIC.enabled(c)) recent=Snapshot(tag,result)
+            if ((allowNetwork || rows.isNotEmpty()) && rev==revision.value && Part.MUSIC.enabled(c)) recent=Snapshot(tag,result)
             result
         }
     }

@@ -13,6 +13,8 @@ import java.io.File
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import site.litzs.pulse.reader.BookFiles
 import site.litzs.pulse.reader.digest
@@ -73,22 +75,24 @@ internal object PhoneAudio {
         }
         f.takeIf {it.isFile}
     }
-    // Only the large playing view may fetch an uncached NAS cover. Queue cells
-    // and recent items read the local file, without broadcasting a long playlist.
+    // The current song's sleeve and its album widget share one request. Lists remain local.
+    private val coverRequests=Array(8){Mutex()}
     suspend fun playingArt(c:Context,t:Track):File? = withContext(Dispatchers.IO) {
-        artwork(c,t)?.let { return@withContext it }
-        if(!t.onNas || t.nasCover.isBlank() || offline(c,t).isFile || !Part.MUSIC.enabled(c))
-            return@withContext null
-        try {
-            MusicRoutes.ensureNetwork(c)
-            val library=NasAccess.resolve(c,t)
-            library.verifyRecording(t)
-            val data=library.coverBytes(t)
-            ensureActive()
-            if(!Part.MUSIC.enabled(c))return@withContext null
-            readCover(c,t,data)
-            cached(t)
-        } catch(e:CancellationException){throw e} catch(_:Exception){null}
+        coverRequests[t.key.hashCode() and 7].withLock {
+            artwork(c,t)?.let { return@withLock it }
+            if(!t.onNas || t.nasCover.isBlank() || offline(c,t).isFile || !Part.MUSIC.enabled(c))
+                return@withLock null
+            try {
+                MusicRoutes.ensureNetwork(c)
+                val library=NasAccess.resolve(c,t,LitzPlayer.route.value.takeIf {LitzPlayer.state.value.track?.key==t.key})
+                library.verifyRecording(t)
+                val data=library.coverBytes(t)
+                ensureActive()
+                if(!Part.MUSIC.enabled(c))return@withLock null
+                readCover(c,t,data)
+                cached(t)
+            } catch(e:CancellationException){throw e} catch(_:Exception){null}
+        }
     }
 
     private fun metadata(c:Context,uri:Uri,name:String,bytes:Long,tags:MutableMap<String,SongTags>):Track? {
@@ -213,6 +217,7 @@ internal object PhoneAudio {
         }
         flush()
         ListeningLibrary.rememberFolder(c,tree.toString(),label)
+        SongLyrics.invalidate()
         FolderScan(label,count,skipped,limited)
     }
     suspend fun lyrics(c:Context,t:Track):String = SongLyrics.sidecars(c,t).firstOrNull()?.second.orEmpty()

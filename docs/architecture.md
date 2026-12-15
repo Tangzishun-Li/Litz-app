@@ -127,6 +127,13 @@ Android 仪器测试覆盖导入与翻页、批注、桌面卡片、多份订阅
 
 本地 EPUB 阅读会在空闲时尝试准备受大小限制的下一章。切章期间保留已显示的正文，新章节就绪后再交换。连续翻页时丢弃重复的位置回传，避免旧位置覆盖当前进度。阅读测试会记录样书换章耗时和位置回传次数。
 
+## 5.2.2 歌词、曲库和入库
+
+- [SongLyrics](../app/src/main/java/site/litzs/pulse/data/SongLyrics.kt) 按录音标识读手选、内嵌、同名文件与曲库歌词。[SongWords](../app/src/main/java/site/litzs/pulse/ui/SongWords.kt) 与 [RecordCards](../app/src/main/java/site/litzs/pulse/widget/RecordCards.kt) 共用解析结果、版本选择和校准，桌面卡只在播放状态或行号等发生变化时更新。
+- [MusicLabels](../app/src/main/java/site/litzs/pulse/data/MusicLabels.kt) 将显示文字与原录音标识分开。曲库数据库第 3 版以新增表保存锁定字段、修改批次和回滚资料。[MusicVault](../app/src/main/java/site/litzs/pulse/data/MusicVault.kt) 复用加密封装，版本化索引将歌单成员对应到已确认的录音。恢复不会替换播放地址、账号或书库。
+- [InboxMonitor](../app/src/main/java/site/litzs/pulse/data/InboxMonitor.kt) 使用有次数和时间限制的 WorkManager 任务查看新回执。[DownloadReview](../app/src/main/java/site/litzs/pulse/data/DownloadReview.kt) 只关联唯一的可读录音。用户已确认同库时，读取可在直连和中转之间切换。写入权限仍限定到原来获准的直连账号。
+- [PlayingFormat](../app/src/main/java/site/litzs/pulse/data/PlayingFormat.kt) 从当前音频流提取实际参数。[OfflineAudio](../app/src/main/java/site/litzs/pulse/ui/OfflineAudio.kt) 以去重后的曲目列表逐项保存独立手机副本。
+
 ## 5.2.1 音乐数据与播放
 
 [MusicCollection](../app/src/main/java/site/litzs/pulse/ui/MusicCollection.kt)、[MusicLibrary](../app/src/main/java/site/litzs/pulse/ui/MusicLibrary.kt) 和 [MusicSearch](../app/src/main/java/site/litzs/pulse/ui/MusicSearch.kt) 分别承载收藏、索引浏览和搜索。首页只读取收藏记录、歌单首曲和少量近期曲目。曲库筛选、分组和中文索引在工作线程完成。

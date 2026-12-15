@@ -10,6 +10,17 @@
 | 听已有歌曲、歌单和专辑 | 飞牛播放 | `listen.yaml` 启动只读挂载的 Navidrome |
 | 在外面听歌 | 飞牛播放 → 服务器中转 | 在播放服务上加 `relay` 配置。飞牛主动出站，家里无需公网地址 |
 
+## 已有曲库怎样升级到 5.2.2
+
+手机可以单独覆盖安装。飞牛已经能播放时，可在方便时再更新模板。第一次安装请从下一节开始。
+
+1. 等接收中的任务完成，在新文件夹解压。记下原 Compose 项目名、用户编号和音乐目录挂载，另存旧 `listen.yaml`、`compose.yaml` 与 `receiver.py`。保留原 `.env`、`config`、`identity` 数据卷、`player-data`、中转配置与曲库。不要删除卷或重新配对。
+2. 在原播放项目的 `listen.yaml` 中核对 `radio.environment`，合并新版的三个 `ND_SCANNER_` 选项。保留各自原来的路径。模板开启[文件变化监听](https://www.navidrome.org/docs/usage/configuration/options/)，收到变化后等待 5 秒再扫描，另有两小时一次的计划扫描。文件系统上报、曲库大小与服务器负载都会影响出现时间。
+3. 在飞牛 Docker 里只重新部署原来的播放服务。命令行可在原目录执行 `docker compose -f listen.yaml up -d radio`。使用中转的项目请保留原有 `relay` 配置和出站容器。
+4. 装有下载接收端时，更新原接收项目挂载的 `receiver.py` 并重新创建 `receiver` 服务。命令行可在原目录执行 `docker compose -f compose.yaml up -d --no-deps --force-recreate receiver`。两个任务同时完成时会复用已落盘的完整文件。没有下载需求可跳过此步。
+5. 用一首有权使用的歌曲试播。接收端的 `/library` 和播放端的 `/music/downloads` 应指向同一个飞牛目录，后者只读。在手机的「已写入」等待索引，出现「已关联 · 飞牛播放」后试播并拖动。疑似同名版本需手动选择。若没有文件变化通知，可在 Navidrome 手动扫描。
+6. 如需回退，恢复之前保存的模板和接收脚本，使用原项目重建对应容器。保留曲库、数据卷和配对资料。
+
 ## 第一步　只在家里试播
 
 1. 把解压出的 `Litz-fnOS` 目录复制到 fnOS。从源码安装时，对应 `selfhost/fnos`。保留现有的 `library` 和 `existing`，没有时再创建。前者用于接收端下载，后者可挂已有曲库。在 `listen.yaml` 里替换左侧路径，右侧保持 `/music/…:ro`。播放服务只扫描和读取音乐。

@@ -734,6 +734,11 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             upstream?.hint?.let {it.contains("账号") || it.contains("拒绝") || it.contains("权限") || it.contains("重新选择")}==true->PlaybackIssue.ACCOUNT
             http in setOf(502,503,504) || upstream?.code in setOf(502,503,504) || causes.any {it is java.net.SocketTimeoutException || it is java.net.ConnectException ||
                 it is java.net.UnknownHostException || it is java.net.NoRouteToHostException} -> PlaybackIssue.NETWORK
+            error.errorCode in setOf(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED) -> PlaybackIssue.OTHER
             actual?.document?.startsWith("content://")==true -> PlaybackIssue.LOCAL
             http==401 || http==403 -> PlaybackIssue.ACCOUNT
             http==404 || http==410 -> PlaybackIssue.TRACK
@@ -750,6 +755,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             else -> when(error.errorCode) {
                 PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
                 PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> "设备不支持这条音轨，请换一个版本"
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "无法识别音频格式，请检查文件或换一个版本"
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
                 PlaybackException.ERROR_CODE_DECODING_FAILED -> "音频数据损坏或不完整，请核对原文件"
                 else -> "暂时无法播放，可重试、切歌或换源"

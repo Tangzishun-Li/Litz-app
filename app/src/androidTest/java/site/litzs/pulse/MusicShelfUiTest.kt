@@ -568,6 +568,55 @@ class MusicShelfUiTest {
         assertEquals(previous,AudioBooks.ids(c))
     }
 
+    @Test fun offlineBatchDeduplicatesKeepsSuccessAndRetriesOnlyMissingFiles() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        val folder=File(c.cacheDir,"install").apply {mkdirs()}
+        val one=File(folder,"batch-one.wav")
+        val two=File(folder,"batch-two.wav")
+        val bytes=driver.context.assets.open("codec-fixture/Canyon.wav").use {it.readBytes()}
+        one.writeBytes(bytes)
+        two.writeBytes(bytes.copyOf(3000))
+        fun song(file:File,id:Char)=Track("batch-"+id.toString().repeat(24),file.name,"试听","原件","本机",12,
+            "song","","",bytes.size.toLong(),"",androidx.core.content.FileProvider.getUriForFile(c,c.packageName+".install",file).toString())
+        val a=song(one,'a')
+        val b=song(two,'b')
+        val web=song(one,'c').copy(document="",source="online")
+        fun waitText(text:String)=ui.waitUntil(14000) {ui.onAllNodesWithText(text,substring=true).fetchSemanticsNodes().isNotEmpty()}
+        try {
+            ui.setContent { ChajianTheme { OfflinePanel(listOf(a,b,a,web)){} } }
+            waitText("排除 1 首")
+            ui.onNodeWithText("全选").performClick()
+            ui.onNodeWithText("保存到手机 2").performClick()
+            waitText("1 首已保存")
+            waitText("选择失败项")
+            val saved=PhoneAudio.offline(c,a)
+            assertArrayEquals(bytes,saved.readBytes())
+            assertFalse(PhoneAudio.offline(c,b).isFile)
+            assertFalse(PhoneAudio.offline(c,web).isFile)
+            val version=saved.lastModified()
+            two.writeBytes(bytes)
+            ui.onNodeWithText("选择失败项").performClick()
+            ui.onNodeWithText("保存到手机 1").performClick()
+            waitText("2 首已保存")
+            assertEquals(version,saved.lastModified())
+            assertArrayEquals(bytes,PhoneAudio.offline(c,b).readBytes())
+            ui.onNodeWithText("全选").performClick()
+            ui.onNodeWithText("清除副本 2").performClick()
+            ui.onNodeWithText("清除副本").performClick()
+            waitText("0 首已保存")
+            assertFalse(saved.exists())
+            assertFalse(PhoneAudio.offline(c,b).exists())
+            assertArrayEquals(bytes,one.readBytes())
+            assertArrayEquals(bytes,two.readBytes())
+        } finally {
+            kotlinx.coroutines.runBlocking {
+                listOf(a,b).forEach {runCatching{PhoneAudio.clear(c,it)}}
+            }
+            one.delete();two.delete()
+        }
+    }
+
     @Test fun editingOneDuplicateInPhonePlaylistPreservesOthers() {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val item=Track("z"+"f".repeat(23),"纸窗","午后","山房","本机",14,"song","","",0,"")

@@ -16,11 +16,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,9 +41,9 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
     val inside by SongLyrics.embedded.collectAsStateWithLifecycle()
     val nas by NasAccess.changes.collectAsStateWithLifecycle()
     var page by remember { mutableStateOf<WordsPage?>(null) }
-    var choice by rememberSaveable(t.key) { mutableIntStateOf(prefs.getInt("version:"+t.key,0)) }
-    var sub by rememberSaveable(t.key) { mutableIntStateOf(-1) }
-    var offset by remember(t.key) { mutableIntStateOf(prefs.getInt(t.key,0)) }
+    var choice by remember(t.key) { mutableIntStateOf(0) }
+    var sub by remember(t.key) { mutableIntStateOf(-1) }
+    var offset by remember(t.key,revision) { mutableIntStateOf(prefs.getInt(t.key,0)) }
     var sing by rememberSaveable { mutableStateOf(prefs.getBoolean("sing-view",false)) }
     var adjust by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -67,8 +71,15 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
         page=try { SongLyrics.page(c,t,p,retry>0) }
         catch(e:CancellationException){throw e}
         catch(_:Exception){WordsPage(failed=true)}
+        val versions=page?.versions.orEmpty()
+        choice=SongLyrics.preferred(c,t,versions)
+        sub=SongLyrics.secondary(c,t,versions)
     }
     val all=page?.versions.orEmpty()
+    fun companionLine(which:Int) {
+        sub=which;menu=false
+        prefs.edit().putString("sub:"+t.key,all.getOrNull(which)?.label ?: which.toString()).apply()
+    }
     val primary=all.getOrNull(choice) ?: all.firstOrNull()
     val lines=primary?.lines.orEmpty()
     val translated=remember(lines) { lines.any { it.translation.isNotBlank() } }
@@ -112,12 +123,12 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
                     if(translated || phonetic || timed.isNotEmpty()) {
                         HorizontalDivider()
                         fun label(i:Int,s:String)=s+if(companion==i)"  ·  已选" else ""
-                        if(translated) DropdownMenuItem(text={Text(label(-2,"副行 · 翻译"))},onClick={sub=-2;menu=false})
-                        if(phonetic) DropdownMenuItem(text={Text(label(-3,"副行 · 音译"))},onClick={sub=-3;menu=false})
+                        if(translated) DropdownMenuItem(text={Text(label(-2,"副行 · 翻译"))},onClick={companionLine(-2)})
+                        if(phonetic) DropdownMenuItem(text={Text(label(-3,"副行 · 音译"))},onClick={companionLine(-3)})
                         timed.forEach { i ->
-                            DropdownMenuItem(text={Text(label(i,"副行 · "+all[i].label))},onClick={sub=i;menu=false})
+                            DropdownMenuItem(text={Text(label(i,"副行 · "+all[i].label))},onClick={companionLine(i)})
                         }
-                        DropdownMenuItem(text={Text(label(-4,"关闭副行"))},onClick={sub=-4;menu=false})
+                        DropdownMenuItem(text={Text(label(-4,"关闭副行"))},onClick={companionLine(-4)})
                         HorizontalDivider()
                     }
                     DropdownMenuItem(text={Text("导入本机歌词")},onClick={menu=false;pickFile.launch(arrayOf("*/*"))})
@@ -129,7 +140,7 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
                 }
                 DropdownMenu(source,{source=false}) {
                     all.forEachIndexed { i,item ->
-                        DropdownMenuItem(text={Text(item.label)},onClick={choice=i;sub=-1;source=false;prefs.edit().putInt("version:"+t.key,i).apply();site.litzs.pulse.widget.RecordCards.refresh(c)})
+                        DropdownMenuItem(text={Text(item.label)},onClick={choice=i;sub=-1;source=false;SongLyrics.select(c,t,item);site.litzs.pulse.widget.RecordCards.refresh(c)})
                     }
                 }
             }
@@ -189,7 +200,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
             Text(raw.orEmpty(),Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),
                 color=Print,fontSize=if(focus)24.sp else 18.sp,lineHeight=if(focus)39.sp else 30.sp)
         } else LazyColumn(state = state,
-            modifier=if(large)Modifier.fillMaxSize() else Modifier.fillMaxWidth().heightIn(max=198.dp),
+            modifier=if(large)Modifier.fillMaxSize().fadeLyrics(state) else Modifier.fillMaxWidth().heightIn(max=198.dp),
             contentPadding=PaddingValues(top=6.dp,bottom=if(large)100.dp else 8.dp)) {
             itemsIndexed(lines) { index,line ->
                 val current=index==active
@@ -205,19 +216,9 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                     .clickable(enabled=ready) {manual=false;seek((line.at-adjust).coerceAtLeast(0))}
                     .padding(horizontal=10.dp,vertical=if(focus)12.dp else if(large)8.dp else 6.dp)) {
-                    val cursor=if(current && line.cues.isNotEmpty()) wordCursor(time,playing,line) else -1
-                    val content=remember(main,cursor) {
-                        buildAnnotatedString {
-                            append(main)
-                            line.cues.getOrNull(cursor)?.let { cue ->
-                                if(cue.from<cue.until && cue.until<=main.length) {
-                                    addStyle(SpanStyle(color=Tide),0,cue.from)
-                                    addStyle(SpanStyle(color=Copper,background=Apricot.copy(alpha=.30f)),cue.from,cue.until)
-                                }
-                            }
-                        }
-                    }
-                    Text(content,color=ink,fontSize=size.sp,fontWeight=if(current || sing)FontWeight.Bold else FontWeight.Medium,
+                    if(current && line.cues.isNotEmpty()) {
+                        HighlightedLine(line,main,time,playing,ink,size,focus)
+                    } else Text(main,color=ink,fontSize=size.sp,fontWeight=if(current || sing)FontWeight.Bold else FontWeight.Medium,
                         lineHeight=(size+if(focus)12 else 8).sp)
                     if(sub.isNotBlank() && sub!=main) Text(sub,Modifier.padding(top=5.dp),
                         color=if(current)Tide else Quiet,fontSize=if(focus)18.sp else 14.sp,lineHeight=if(focus)27.sp else 21.sp)
@@ -230,23 +231,75 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
     }
 }
 
-/** Smooth the playhead only inside a timed line. Never invent missing timestamps. */
+
+/** Limit the fade to the scrolling viewport, leaving controls and the first/last line fully opaque. */
+private fun Modifier.fadeLyrics(state:LazyListState)=graphicsLayer {
+    compositingStrategy=CompositingStrategy.Offscreen
+}.drawWithCache {
+    val width=minOf(32.dp.toPx(),size.height*.14f)
+    if(width<=0f) return@drawWithCache onDrawBehind {}
+    val top=Brush.verticalGradient(listOf(Color.Transparent,Color.Black),endY=width)
+    val bottom=Brush.verticalGradient(listOf(Color.Black,Color.Transparent),startY=size.height-width,endY=size.height)
+    onDrawWithContent {
+        drawContent()
+        if(state.canScrollBackward)drawRect(top,blendMode=BlendMode.DstIn)
+        if(state.canScrollForward)drawRect(bottom,blendMode=BlendMode.DstIn)
+    }
+}
+
+/** Only the active line repaints. Measured glyphs and paths are reused until a new cue starts.
+ * Rendering stops on pause and never extrapolates a stalled player's clock beyond one sample. */
 @Composable
-private fun wordCursor(time:Int, playing:Boolean, line:LyricLine):Int {
-    val cursor by produceState(line.wordAt(time),line,time,playing) {
+private fun HighlightedLine(line:LyricLine,main:String,time:Int,playing:Boolean,ink:Color,size:Int,focus:Boolean) {
+    val clock=remember(line) { mutableIntStateOf(time) }
+    var layout by remember(main,size,focus){mutableStateOf<TextLayoutResult?>(null)}
+    LaunchedEffect(line,time,playing) {
+        clock.intValue=time
+        if(!playing)return@LaunchedEffect
         val start=SystemClock.elapsedRealtime()
-        value=line.wordAt(time)
-        if (playing) while (isActive) {
+        while(isActive) {
+            withFrameNanos { }
             val elapsed=SystemClock.elapsedRealtime()-start
             if(elapsed>550)break
-            val at=time+elapsed.toInt()
-            value=line.wordAt(at)
-            val boundary=line.cues.firstOrNull { it.start>at }?.start
-            val end=line.cues.getOrNull(value)?.end
-            val next=minOf(boundary ?: Int.MAX_VALUE,end ?: Int.MAX_VALUE)
-            if (next==Int.MAX_VALUE || next-at>550)break
-            delay((next-at).coerceAtLeast(12).toLong())
+            clock.intValue=(time+elapsed).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
     }
-    return cursor
+    val motion=Modifier.drawWithCache {
+        val text=layout
+        if(text==null || text.layoutInput.text.text!=main) return@drawWithCache onDrawWithContent {drawContent()}
+        var last=-2
+        var complete:Path?=null
+        var current:Path?=null
+        var rtl=false
+        onDrawWithContent {
+            drawContent()
+            val at=clock.intValue
+            val i=line.cues.binarySearchBy(at){it.start}.let {if(it<0)-it-2 else it}
+            val cue=line.cues.getOrNull(i) ?: return@onDrawWithContent
+            if(cue.from !in main.indices || cue.until !in (cue.from+1)..main.length)return@onDrawWithContent
+            if(last!=i) {
+                complete=if(cue.from>0)text.getPathForRange(0,cue.from) else null
+                current=text.getPathForRange(cue.from,cue.until)
+                rtl=text.getBidiRunDirection(cue.from)==ResolvedTextDirection.Rtl
+                last=i
+            }
+            complete?.let {path-> clipPath(path) { drawText(text,Tide) } }
+            current?.let {path->
+                val end=cue.end ?: line.cues.getOrNull(i+1)?.start ?: line.end
+                val bounds=path.getBounds()
+                val fraction=if(end!=null && end>cue.start)((at-cue.start).toFloat()/(end-cue.start)).coerceIn(0f,1f) else 0f
+                clipPath(path) {
+                    drawText(text,if(fraction==1f)Tide else Copper)
+                    if(fraction>0f && fraction<1f) {
+                        val distance=fraction*bounds.width
+                        val left=if(rtl)bounds.right-distance else bounds.left
+                        val right=if(rtl)bounds.right else bounds.left+distance
+                        clipRect(left,bounds.top,right,bounds.bottom) { drawText(text,Tide) }
+                    }
+                }
+            }
+        }
+    }
+    Text(main,modifier=motion,color=ink,fontSize=size.sp,fontWeight=FontWeight.Bold,
+        lineHeight=(size+if(focus)12 else 8).sp,onTextLayout={layout=it})
 }
