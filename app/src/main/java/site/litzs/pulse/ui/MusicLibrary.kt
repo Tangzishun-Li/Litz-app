@@ -17,6 +17,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -365,13 +366,19 @@ private fun ColumnScope.SongIndex(
     letters: Map<String, Int> = emptyMap(), active: Boolean = true
 ) {
     val c = LocalContext.current
-    var chosen by remember(songs) { mutableStateOf<Set<String>>(emptySet()) }
-    var marking by remember(songs) { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    // Filtering finishes asynchronously. Only prune missing tracks, never close a selection in progress.
+    var chosen by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var marking by remember { mutableStateOf(false) }
+    LaunchedEffect(songs) {
+        if (chosen.isNotEmpty()) chosen = songs.mapNotNullTo(mutableSetOf()) { it.key.takeIf(chosen::contains) }
+    }
     var save by remember { mutableStateOf<List<Track>?>(null) }
     var details by remember { mutableStateOf<Track?>(null) }
     var info by remember { mutableStateOf("") }
     fun clear() { marking = false; chosen = emptySet() }
     fun toggle(t: Track) {
+        if (!marking) focus.clearFocus()
         marking = true
         chosen = if (t.key in chosen) chosen - t.key else chosen + t.key
     }
@@ -382,8 +389,8 @@ private fun ColumnScope.SongIndex(
         horizontalArrangement = Arrangement.SpaceBetween) {
         if (marking) {
             TextButton({ clear() }) { Text("取消") }
-            TextButton({ chosen = if (chosen.size >= songs.size) emptySet() else songs.map { it.key }.toSet() }) {
-                Text(if (chosen.size == songs.size) "全不选" else "全选")
+            TextButton({ chosen = if (batch.size == songs.size) emptySet() else songs.map { it.key }.toSet() }) {
+                Text(if (batch.size == songs.size) "全不选" else "全选")
             }
         }
         FilledTonalButton({ play(batch, null) }, enabled = batch.isNotEmpty(),
@@ -393,7 +400,7 @@ private fun ColumnScope.SongIndex(
             Text(if (marking) "播放 " + batch.size else "播放全部", maxLines = 1)
         }
         if (!marking) {
-            TextButton({ marking = true }) { Text("多选") }
+            TextButton({ focus.clearFocus(); marking = true }) { Text("多选") }
             TextButton({ save = batch }) { Text("加入歌单") }
         }
         Box {

@@ -139,7 +139,7 @@ printf '## %s · Litz %s\n\n| 测试组 | 结果 | 耗时 |\n| --- | --- | --- |
 run_tests() {
     local group=$1 log="$report/$1.log" classes result seconds
     shift
-    classes=$(python3 .github/scripts/test-plan.py "$group")
+    classes=$(python3 .github/scripts/test-plan.py "$group") || exit 1
     echo "::group::$group • $classes"
     # On some emulator boots the Wi-Fi subsystem starts after sys.boot_completed.
     # Reassert the offline fixture before using it. The loopback fixtures remain available.
@@ -259,9 +259,16 @@ case "$SUITE" in
         ;;
     music17)
         seed
-        run_tests music17
+        # Run independent trials on fresh installs, retaining every failure.
+        failed=0
+        save_music_failure() {
+            failed=1
+            timeout 8 adb pull "/sdcard/Android/data/$pkg/files/test-failures" "$report/$1-failures" >/dev/null 2>&1 || true
+            timeout 5 adb exec-out screencap -p > "$report/$1-screen.png" 2>/dev/null || true
+        }
+        (run_tests music17) || save_music_failure library
         seed
-        run_tests transport17 -e hosted 1
+        (run_tests transport17 -e hosted 1) || save_music_failure transport
         adb uninstall "$pkg"
         adb install "$work/baseline.apk"
         adb install -r -t "$work/tests.apk"
@@ -272,6 +279,7 @@ case "$SUITE" in
         cmp "$work/installed-before" "$work/installed-after"
         scenario musicCurrent
         scenario musicRestart
+        if ((failed)); then exit 1; fi
         ;;
     startup)
         run_tests startup -e newLaunchLab 1

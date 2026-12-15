@@ -79,6 +79,10 @@ class MusicJourneyTest {
             ui.onNodeWithText("多选").performClick()
             ui.onNodeWithText("江上秋月").performClick()
             waitFor("播放 1")
+            // Complete a second filter while selected. Keep rows that still match.
+            ui.onNodeWithTag("filter-library").performTextReplacement("江上")
+            waitFor("1 首")
+            ui.onNodeWithText("播放 1").assertIsEnabled()
             ui.onNodeWithText("取消").performClick()
             tab(2)
             waitFor("从手机开始")
