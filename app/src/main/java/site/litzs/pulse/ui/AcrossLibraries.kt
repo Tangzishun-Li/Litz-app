@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
@@ -58,6 +59,7 @@ internal class AcrossLibraries(initial: SearchScope? = null, initialTerm:String=
     }
     var picking by mutableStateOf(false)
     var explain by mutableStateOf(false)
+    var scopeTab by mutableIntStateOf(0)
     var exact by mutableStateOf(false)
     var filter by mutableStateOf("")
     var selectedSite by mutableStateOf("")
@@ -98,8 +100,8 @@ internal class AcrossLibraries(initial: SearchScope? = null, initialTerm:String=
 
     fun back():Boolean = when {
         localOnly -> { localOnly=false; true }
-        picking -> { picking=false; true }
-        explain -> { explain=false; true }
+        picking -> { picking=false; filter=""; scopeTab=0; true }
+        explain -> { explain=false; filter=""; true }
         sent.isNotEmpty() -> { home(); true }
         else -> false
     }
@@ -181,6 +183,7 @@ internal class AcrossLibraries(initial: SearchScope? = null, initialTerm:String=
 internal fun ColumnScope.SearchLibraries(
     state: AcrossLibraries,
     index: SourceIndex,
+    localShelf:SearchShelf?,
     onList: (SearchPage) -> Unit,
     onBook: (SearchPage, ShelfHit) -> Unit,
     onLocal:(Volume)->Unit,
@@ -206,9 +209,7 @@ internal fun ColumnScope.SearchLibraries(
         current.title(index)+"  ·  "+ready.size+" / "+selected.size+" 可搜"
     }
     val rev by ReaderStore.rev.collectAsState()
-    val shelf by produceState(emptyList<Volume>(),rev) {
-        value=ReaderStore.books(c)
-    }
+    val shelf=localShelf?.visible.orEmpty()
     fun start() {
         if (stale || ready.isEmpty()) { state.explain=true; return }
         focus.clearFocus()
@@ -223,7 +224,7 @@ internal fun ColumnScope.SearchLibraries(
         val q=state.localTerm
         val matches by produceState(if(state.localRevision==rev)state.previousLocal else emptyList(),shelf,q) {
             if(shelf.size>250)delay(75)
-            val filtered=withContext(Dispatchers.Default){ShelfLogic.search(shelf.filterNot {it.quiet},q.trim())}
+            val filtered=withContext(Dispatchers.Default){ShelfLogic.search(shelf,q.trim())}
             value=filtered
             state.previousLocal=filtered
             state.localRevision=rev
@@ -247,14 +248,14 @@ internal fun ColumnScope.SearchLibraries(
         return
     }
     if (state.sent.isNotEmpty()) {
-        val obsolete=remember(index,state.sent,state.works){state.invalid(index)}
+        val obsolete=remember(index,state.sent,state.works,stale){stale || state.invalid(index)}
         if(obsolete){
             LaunchedEffect(index){state.stop()}
             Notice("本次搜索的部分来源或权限已经改变，关键词和范围已保留。请核对后重新搜索。",true)
             TextButton({state.home()}){Text("核对搜索范围")}
             return
         }
-        SearchResults(state,caption,shelf,onList,onBook,onAccess,onLogin,onEdit,onLocal)
+        SearchResults(state,caption,localShelf,onList,onBook,onAccess,onLogin,onEdit,onLocal)
         return
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -279,8 +280,15 @@ internal fun ColumnScope.SearchLibraries(
         FilterChip(state.exact,{state.exact=!state.exact},label={Text("精确")})
     }
     val term=state.terms.trim()
-    val local=remember(shelf,term) { if (term.isBlank()) emptyList() else
-        shelf.filter { !it.quiet && (it.title.contains(term,true) || it.author.contains(term,true)) } }
+    val local by key(term) { produceState(emptyList<Volume>(),shelf) {
+        if(term.isNotBlank()) {
+            if(shelf.size>250)delay(75)
+            value=withContext(Dispatchers.Default) {
+                shelf.filter { it.title.contains(term,true) || it.author.contains(term,true) }
+            }
+        }
+    } }
+    val duplicates=remember(current,index) {current.repeatedLinks(index)}
     var recent by remember { mutableStateOf(memory.recent) }
     var record by remember { mutableStateOf(memory.rememberTerms) }
     var pinned by remember { mutableStateOf(memory.categories) }
@@ -298,8 +306,15 @@ internal fun ColumnScope.SearchLibraries(
     LazyColumn(Modifier.weight(1f),state=state.homeScroll,contentPadding=PaddingValues(bottom=26.dp),
         verticalArrangement=Arrangement.spacedBy(8.dp)) {
         if(stale) item {
-            Notice("上次固定的范围有内容已移除。请选择其他范围，确认后再搜索。",true)
-            TextButton({ state.range=SearchScope.default(index); memory.pinned=null }) {Text("切回默认范围")}
+            Notice(if(current.empty)"还没有选择书源，请先选择搜索范围。"
+                else "范围中的来源或订阅已移除，请重新选择。",true)
+            TextButton({
+                if(memory.pinned==current)memory.pinned=null
+                state.range=memory.pinned ?: SearchScope.default(index)
+            }) {Text("切回默认范围")}
+        }
+        if(!stale && current.batches.size>1)item {
+            Small("合并 "+current.batches.size+" 份订阅  ·  已去重 "+duplicates+" 条关联",Tide,lines=2)
         }
         if (local.isNotEmpty()) {
             item { Section("书架里有 "+local.size+" 本") }
@@ -370,10 +385,6 @@ private fun ColumnScope.ScopePicker(
     val readOnly=state.explain
     var filter by remember { mutableStateOf<Participation?>(null) }
     var pinned by remember { mutableStateOf(memory.pinned) }
-    val candidates=remember(index,readOnly,selected,filter) {
-        index.pool.filter { (!readOnly || it.id in selected) && (filter==null || index.participation[it.id]==filter) }
-    }
-    val rows=matchingSources(candidates,state.filter)
     val count=remember(index,selected) { selected.groupingBy { index.participation[it] }.eachCount() }
     fun set(range:SearchScope) { state.range=range; state.homeScroll.requestScrollToItem(0) }
     fun use(ids:Set<String>)=set(SearchScope(sites=ids))
@@ -385,33 +396,100 @@ private fun ColumnScope.ScopePicker(
         },enabled=selected.isNotEmpty() && !current.stale(index)) { Text(if (pinned==current)"取消固定" else "固定为默认") }
         TextButton({state.back()}) {Text(if (readOnly)"返回" else "完成")}
     }
-    if (!readOnly) LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-        item { FilterChip(current.all,{set(SearchScope(all=true))},label={Text("全部书源")}) }
-        items(index.batches.values.toList(),key={"sub"+it.id}) { b ->
-            val active=b.id in current.batches
-            FilterChip(active,{set(current.copy(all=false,batches=if(active)current.batches-b.id else current.batches+b.id))},
-                label={Text("订阅 · "+b.title)})
-        }
-        items(index.groups,key={"group"+it}) { g ->
-            val active=g in current.groups
-            FilterChip(active,{set(current.copy(all=false,groups=if(active)current.groups-g else current.groups+g))},
-                label={Text(g)})
+    val page=if(readOnly)0 else state.scopeTab
+    if(!readOnly)ChoiceRow(listOf("书源 "+index.pool.size,"订阅 "+index.batches.size,"分组 "+index.groups.size),page) {
+        if(it!=page) {
+            state.scopeTab=it
+            state.filter=""
+            filter=null
         }
     }
-    OutlinedTextField(state.filter,{state.filter=it.take(100)},Modifier.fillMaxWidth(),singleLine=true,
-        placeholder={Text("筛选名称、类型、域名或分组")},shape=RoundedCornerShape(15.dp),
-        trailingIcon={ if(state.filter.isNotBlank()) IconButton({state.filter=""}){Glyph(Mark.CLOSE,desc="清除筛选")} })
+    val query=state.filter.trim()
+    OutlinedTextField(state.filter,{state.filter=it.take(100);state.scopeScroll.requestScrollToItem(0)},
+        Modifier.fillMaxWidth().testTag("search-scope-filter"),singleLine=true,
+        placeholder={Text(when(page){
+            1 -> "筛选订阅名称"
+            2 -> "筛选书源分组"
+            else -> "筛选名称、类型、域名或分组"
+        },maxLines=1)},shape=RoundedCornerShape(15.dp),
+        trailingIcon={ if(state.filter.isNotEmpty()) IconButton({state.filter=""}){Glyph(Mark.CLOSE,desc="清除筛选")} })
+    if(page!=0) {
+        val subscriptions=page==1
+        val sections=remember(index,subscriptions,query) {
+            if(subscriptions)index.batches.values.filter {it.title.contains(query,true)}
+            else index.groupIds.entries.filter {it.key.contains(query,true)}.map {SourceBatch(0L,it.key,it.value)}
+        }
+        val scroll=rememberLazyListState()
+        LaunchedEffect(page,query){scroll.requestScrollToItem(0)}
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Small("可搜 "+(count[Participation.READY]?:0)+" / "+selected.size+"  ·  多选自动去重",
+                Tide,Modifier.weight(1f))
+            TextButton({use(emptySet())}){Text("清空")}
+        }
+        LazyColumn(Modifier.weight(1f).testTag("search-scope-groups"),state=scroll,
+            contentPadding=PaddingValues(bottom=24.dp)) {
+            if(sections.isEmpty())item {
+                Notice(if(subscriptions && index.batches.isEmpty())"请在书源订阅里先预览并导入书源。"
+                    else "没有匹配项，请尝试其他关键词。")
+            }
+            items(sections,key={if(subscriptions)"sub"+it.id else "group"+it.title}) { section->
+                val id=section.id
+                val title=section.title
+                val checked=if(subscriptions)id in current.batches else title in current.groups
+                val searchable=remember(index,section) {section.ids.count {index.participation[it]==Participation.READY}}
+                val overlap=remember(selected,section){section.ids.count {it in selected}}
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(if(checked)SoftSea else Color.Transparent)
+                    .clickable {
+                        if(subscriptions)set(current.copy(all=false,batches=if(checked)current.batches-id else current.batches+id))
+                        else set(current.copy(all=false,groups=if(checked)current.groups-title else current.groups+title))
+                    }.padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(checked,null,Modifier.padding(horizontal=10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Strong(title,16,lines=2)
+                        Small("可搜 "+searchable+" / "+section.ids.size+when {
+                            checked -> "  ·  已选"
+                            current.all || overlap==0 -> ""
+                            else -> "  ·  重合 "+overlap
+                        },Tide)
+                    }
+                    TextButton({
+                        set(if(subscriptions)SearchScope(batches=setOf(id)) else SearchScope(groups=setOf(title)))
+                        state.back()
+                    }) {Text(if(subscriptions)"只搜这份" else "只搜这组")}
+                }
+            }
+        }
+        return
+    }
+    var onlySelected by remember { mutableStateOf(false) }
+    val restrict=readOnly || onlySelected
+    val candidates=remember(index,restrict,if(restrict)selected else null,filter) {
+        index.pool.filter { (!restrict || it.id in selected) && (filter==null || index.participation[it.id]==filter) }
+    }
+    val filtered by key(candidates,query) {produceState<List<ReadingSource>?>(if(query.isEmpty())candidates else null) {
+        if(query.isNotEmpty()){
+            if(candidates.size>120)delay(100)
+            value=withContext(Dispatchers.Default){candidates.filter {it.matchesQuery(query)}}
+        }
+    }}
+    val rows=filtered.orEmpty()
+    val subscriptions=remember(index,current.batches){current.batches.mapNotNull {index.batches[it]}}
     LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         if (!readOnly) {
-            item { TextButton({use(selected+rows.map { it.id })}) {Text("全选当前")} }
+            item { FilterChip(current.all,{set(SearchScope(all=true))},label={Text("全部书源")}) }
+            item { FilterChip(onlySelected,{onlySelected=!onlySelected},label={Text("只看已选")}) }
+            item { TextButton({use(selected+rows.map { it.id })},enabled=rows.isNotEmpty()) {Text("全选当前")} }
             item { TextButton({use(emptySet())}) {Text("清空")} }
         }
         items(Participation.entries) { p ->
-            FilterChip(filter==p,{ filter=if (filter==p)null else p },label={Text(p.label+" "+(count[p] ?: 0))})
+            FilterChip(filter==p,{ filter=if (filter==p)null else p;state.scopeScroll.requestScrollToItem(0) },
+                label={Text(p.label+" "+(count[p] ?: 0))})
         }
     }
+    if(filtered==null)LinearProgressIndicator(Modifier.fillMaxWidth())
     LazyColumn(Modifier.weight(1f),state=state.scopeScroll,contentPadding=PaddingValues(bottom=24.dp)) {
-        if (rows.isEmpty()) item { Small("此范围没有符合条件的书源") }
+        if (filtered!=null && rows.isEmpty()) item { Small("此范围没有符合条件的书源") }
         items(rows,key={it.id}) { site ->
             val chosen=site.id in selected
             val status=index.participation.getValue(site.id)
@@ -428,6 +506,12 @@ private fun ColumnScope.ScopePicker(
                     Strong(site.name)
                     Small(problem+"  ·  "+site.host,if(status==Participation.READY)Tide else Copper)
                     if(site.group.isNotBlank()) Small(site.group,lines=1)
+                    if(subscriptions.isNotEmpty()) {
+                        val labels=remember(subscriptions,site.id) {
+                            subscriptions.filter {site.id in it.ids}.joinToString("、",limit=3) {it.title}
+                        }
+                        if(labels.isNotBlank()) Small("订阅 · "+labels,Tide,lines=2)
+                    }
                 }
                 when(status) {
                     Participation.ASK -> TextButton({onAccess(site,"")}) {Text("授权")}
@@ -445,7 +529,7 @@ private fun ColumnScope.ScopePicker(
 
 @Composable
 private fun ColumnScope.SearchResults(
-    state:AcrossLibraries,caption:String,shelf:List<Volume>,onList:(SearchPage)->Unit,
+    state:AcrossLibraries,caption:String,shelf:SearchShelf?,onList:(SearchPage)->Unit,
     onBook:(SearchPage,ShelfHit)->Unit,onAccess:(ReadingSource,String)->Unit,
     onLogin:(ReadingSource)->Unit,onEdit:(ReadingSource)->Unit,onLocal:(Volume)->Unit,
 ) {
@@ -471,13 +555,20 @@ private fun ColumnScope.SearchResults(
         }
     }
     val bySite=remember(rows) { rows.associateBy { it.site.id } }
-    val owned=remember(shelf) { shelf.groupBy { it.title.searchText() } }
     val errors=remember(rows,selected) { rows.filter { it.problem.isNotEmpty() && (selected.isEmpty() || selected==it.site.id) } }
     val next=remember(rows,selected) { rows.filter { it.problem.isEmpty() && it.hasNext && (selected.isEmpty() || selected==it.site.id) } }
     val untried=if (active) emptyList() else state.remaining
     var journal by remember {mutableStateOf(false)}
     if(journal)ReadingJournalDesk({journal=false},initial=ReadingStep.SEARCH.label)
     fun fetch(pages:List<SearchPage>) { state.fetch(c,scope,pages) }
+    fun enter(one:SearchEdition) {
+        val row=bySite[one.site.id] ?: return
+        state.stop()
+        if (one.hit.sub) onList(row) else onBook(row,one.hit)
+    }
+    val expanded=remember(results,state.expanded) {
+        if(state.expanded.isEmpty())-1 else results.indexOfFirst {it.key==state.expanded && it.editions.size>1}
+    }
     Row(verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f).clickable { state.home() }) {
             Strong(term,19)
@@ -523,50 +614,59 @@ private fun ColumnScope.SearchResults(
         if(!active && results.isEmpty() && errors.isEmpty()) item {
             Notice(if(exact)"没有完全相同的书名或作者，试试关闭精确搜索。" else "没有找到匹配书籍，可修改关键词或调整范围。")
         }
-        items(results,key={it.key}) { work ->
-            val edition=work.editions.first()
-            val hit=edition.hit
-            val local=owned[edition.name]?.firstOrNull { edition.author.isNotBlank() && it.author.searchText()==edition.author }
-            val many=work.editions.size>1
-            fun enter(one:SearchEdition) {
-                val row=bySite[one.site.id] ?: return
-                state.stop()
-                if (one.hit.sub) onList(row) else onBook(row,one.hit)
-            }
-            Row(Modifier.fillMaxWidth().clickable {
-                if (many) state.expanded=if (state.expanded==work.key) "" else work.key
-                else enter(edition)
-            }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
-                horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                BookLandscape(hit.title.hashCode(),Modifier.size(46.dp,64.dp).clip(RoundedCornerShape(7.dp)))
-                Column(Modifier.weight(1f)) {
-                    Strong(hit.title,17,lines=2)
-                    Small(listOf(hit.author,if(many) ""+work.editions.size+" 个版本" else edition.site.name)
-                        .filter {it.isNotBlank()}.joinToString("  ·  "),Tide,lines=1)
-                    if (hit.latest.isNotBlank()) Small("最新  "+hit.latest,lines=1)
-                    if(!many && hit.file.isEmpty()) {
-                        val missing=ReadingStep.TOC.problem(edition.site).ifBlank {ReadingStep.BODY.problem(edition.site)}
-                        if(missing.isNotEmpty()) Small(missing,Copper)
-                    }
-                }
-                if(local!=null) TextButton({onLocal(local)}) {Text("在架")}
-                Glyph(if (many) Mark.DOWN else Mark.NEXT,Quiet,17.dp)
-            }
-            if (many && state.expanded==work.key) {
-                work.editions.forEach { one ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Paper)
-                        .clickable {enter(one)}.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Strong(one.site.name,15)
-                            Small(one.hit.latest.ifBlank {one.site.host})
-                            val issue=ReadingStep.TOC.problem(one.site).ifBlank {ReadingStep.BODY.problem(one.site)}
-                            if(issue.isNotEmpty()) Small(issue,Copper)
+        // Split around the one expanded work so even hundreds of editions are individual lazy rows.
+        fun works(from:Int,end:Int) {
+            items(end-from,key={results[from+it].key},contentType={"work"}) { offset->
+                val work=results[from+offset]
+                val edition=work.editions.first()
+                val hit=edition.hit
+                val matches=shelf?.sameWork(edition).orEmpty()
+                val local=remember(shelf,edition) {shelf?.original(edition) ?: matches.singleOrNull()}
+                val many=work.editions.size>1
+                val open=work.key==state.expanded
+                Row(Modifier.fillMaxWidth().clickable {
+                    if(many) {
+                        state.expanded=if(open)"" else work.key
+                    } else enter(edition)
+                }.padding(vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    BookLandscape(hit.title.hashCode(),Modifier.size(46.dp,64.dp).clip(RoundedCornerShape(7.dp)))
+                    Column(Modifier.weight(1f)) {
+                        Strong(hit.title,17,lines=2)
+                        Small(listOf(hit.author,if(many) ""+work.editions.size+" 个版本" else edition.site.name)
+                            .filter {it.isNotBlank()}.joinToString("  ·  "),Tide,lines=1)
+                        if(hit.latest.isNotBlank())Small("最新  "+hit.latest,lines=1)
+                        if(!many && hit.file.isEmpty()) {
+                            val missing=ReadingStep.TOC.problem(edition.site).ifBlank {ReadingStep.BODY.problem(edition.site)}
+                            if(missing.isNotEmpty()) Small(missing,Copper)
                         }
-                        Small(one.hit.file.ifEmpty {one.site.kind}+" · "+(bySite[one.site.id]?.millis ?: 0)+" ms",Tide)
                     }
+                    if(local!=null) TextButton({onLocal(local)}) {Text("在架")}
+                    else if(matches.size>1)TextButton({
+                        state.shelf();state.localTerm=hit.title;state.localScroll.requestScrollToItem(0)
+                    }){Text("在架 "+matches.size)}
+                    Glyph(if(many)Mark.DOWN else Mark.NEXT,Quiet,17.dp,
+                        modifier=if(many && open)Modifier.rotate(180f) else Modifier)
+                }
+                HorizontalDivider(color=Line)
+            }
+        }
+        if(expanded<0)works(0,results.size) else {
+            works(0,expanded+1)
+            items(results[expanded].editions,key={"edition-"+it.site.id+"|"+it.hit.url},contentType={"edition"}) { one ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Paper)
+                    .testTag("result-edition-"+one.site.id).clickable {enter(one)}.padding(12.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Strong(one.site.name,15)
+                        Small(one.hit.latest.ifBlank {one.site.host})
+                        val issue=ReadingStep.TOC.problem(one.site).ifBlank {ReadingStep.BODY.problem(one.site)}
+                        if(issue.isNotEmpty())Small(issue,Copper)
+                    }
+                    Small(one.hit.file.ifEmpty {one.site.kind}+" · "+(bySite[one.site.id]?.millis ?: 0)+" ms",Tide)
                 }
             }
-            HorizontalDivider(color=Line)
+            works(expanded+1,results.size)
         }
         if (!active && next.isNotEmpty()) item {
             Button({fetch(next)},Modifier.fillMaxWidth().padding(vertical=8.dp)) { Text("加载更多  ·  "+next.size+" 个书源") }

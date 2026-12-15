@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import io.legado.app.data.entities.RuleSub
 import java.io.File
 import org.junit.*
 import site.litzs.pulse.data.*
@@ -355,6 +356,76 @@ class FeatureJourneyTest {
         }
     }
 
+    @Test fun combineSubscriptionsAndCheckAnotherEditionWithoutMovingProgress() {
+        val store=RuleStore(c)
+        val before=Sources.list(c)
+        val memory=SearchMemory(c)
+        val pin=memory.pinned
+        val recent=memory.recent
+        ShelfFixture().use { local->
+            val a=RuleSub(51321L,"晨读",local.origin+"/morning")
+            val b=RuleSub(51322L,"夜读",local.origin+"/evening")
+            val rows=(1..3).map {n->fixtureBook(local.origin+"/s"+n+"/","山间书屋 "+n).put("enabled",n!=3)}
+            val sites=rows.map {ReadingSource(it)}
+            val hit=ShelfHit("远山来信","阿青",local.origin+"/title")
+            val directory=listOf(WebChapter("第一章 初夏",local.origin+"/one"),WebChapter("第二章 山风",local.origin+"/two"))
+            val id=Serials.id(sites[0],hit)
+            try {
+                store.insert(a,b)
+                kotlinx.coroutines.runBlocking {
+                    for((sub,items) in listOf(a to rows.take(2),b to rows.drop(1))) {
+                        val doc=RuleLinks.read(c,org.json.JSONArray(items).toString())
+                        val plan=RuleImport.preview(c,sub,doc)
+                        RuleImport.apply(c,plan,plan.visible.ids,KeepOptions())
+                    }
+                    Serials.add(c,sites[0],hit,directory,1,startReading=false)
+                    ReaderStore.prefs(c).edit().putInt(id+"page",1).putInt(id+"offset",3).putInt(id+"percent",71).apply()
+                }
+                memory.pinned=SearchScope.single(sites[2])
+                ui.onAllNodesWithText("阅读").onLast().performClick()
+                tap("订阅")
+                ui.waitUntil(10000){ui.onAllNodesWithContentDescription("搜索订阅 晨读").fetchSemanticsNodes().isNotEmpty()}
+                ui.onNodeWithTag("rule-sub-"+a.id).performTouchInput {longClick()}
+                waitText("已选 1 项")
+                ui.onNodeWithTag("rule-sub-"+b.id).performClick()
+                waitText("已选 2 项")
+                tap("合并搜书")
+                waitText("2 / 3 可搜",true)
+                waitText("合并 2 份订阅  ·  已去重 1 条关联")
+                tap("明细")
+                waitText("订阅 · ",true)
+                waitText("已停用  ·  ",true)
+                tap("返回")
+                Assert.assertTrue(local.requests.isEmpty())
+                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("远山")
+                tap("搜索")
+                waitText("2 个版本",true)
+                Assert.assertEquals(2,local.requests.count {it=="/find"})
+                tap("远山来信")
+                ui.onNodeWithTag("result-edition-"+sites[1].id).performClick()
+                waitText("目录 · 2 章")
+                tap("核对换源")
+                waitText("核对新目录")
+                waitText("将从「第二章 山风」继续")
+                tap("整本换源")
+                tap("取消")
+                Assert.assertEquals(1,local.requests.count {it=="/title"})
+                Assert.assertFalse(local.requests.contains("/two"))
+                Assert.assertEquals(SearchScope.single(sites[2]),memory.pinned)
+                val saved=ReaderStore.load(c,id)
+                Assert.assertEquals(3,saved.offset)
+                Assert.assertEquals(71,saved.percent)
+                Assert.assertEquals(sites[0].name,saved.sourceName)
+            } finally {
+                if(ReaderStore.meta(c,id).exists())kotlinx.coroutines.runBlocking {ReaderStore.remove(c,ReaderStore.load(c,id))}
+                store.delete(a,b)
+                Sources.change(c,before,sites.mapTo(hashSetOf()){it.id})
+                memory.pinned=pin
+                memory.recent=recent
+            }
+        }
+    }
+
     @Test fun addPreviewSearchAndBatchEdit(){
         val store=RuleStore(c)
         val before=Sources.list(c)
@@ -375,10 +446,15 @@ class FeatureJourneyTest {
                 waitText("已选 2 / 3  ·  66.7%")
                 waitText("原始 4  ·  重复 1",true)
                 shot("rule-preview")
-                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("云上")
+                tap("旅行 3")
+                tap("只看已选")
+                waitText("当前显示 2")
+                ui.onNodeWithTag("rule-preview-filter").performTextReplacement("云上")
                 waitText("云上书房")
                 ui.waitUntil(4000) { ui.onAllNodesWithText("林间书屋").fetchSemanticsNodes().isEmpty() }
+                waitText("筛选外 1",true)
                 tap("清空")
+                waitText("当前显示 1")
                 tap("全选")
                 tap("导入所选  1")
                 waitText("已导入 1 条书源",true)

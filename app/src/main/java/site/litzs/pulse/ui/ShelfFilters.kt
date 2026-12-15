@@ -34,10 +34,10 @@ internal fun ShelfFilters(
             tags.keys.sortedByDescending {tags[it]} to sites.keys.sortedByDescending {sites[it]}
         }
     }
-    val count by produceState<Int?>(null,books,query,draft) {
-        val filter=draft
+    val filter=draft
+    val count by key(books,query,filter) {produceState<Int?>(null) {
         value=withContext(Dispatchers.Default) {ShelfLogic.search(books,query.trim(),filter).size}
-    }
+    }}
     LibrarySheet("筛选书架",close,"仅在当前书组内筛选，保留已有的勾选") {
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(query.isNotBlank())item { Small("关键词  "+query,Tide) }

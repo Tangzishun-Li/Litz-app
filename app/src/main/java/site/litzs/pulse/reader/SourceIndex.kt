@@ -1,6 +1,7 @@
 package site.litzs.pulse.reader
 
 import android.content.Context
+import io.legado.app.data.entities.RuleSubType
 import java.text.Collator
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -20,9 +21,12 @@ internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Cont
     val participation = pool.associate { it.id to it.participation(c) }
     val batches: Map<Long,SourceBatch> = if (!includeBatches || c==null) emptyMap() else runCatching {
         val root=RuleStore(c).snapshot()
-        root.optJSONArray("subscriptions")?.objects().orEmpty().map { item ->
+        val local=sites.mapTo(hashSetOf()) {it.id}
+        root.optJSONArray("subscriptions")?.objects().orEmpty().mapNotNull { item ->
+            val type=item.optInt("type",RuleSubType.BOOK_SOURCE)
+            if(type!=RuleSubType.BOOK_SOURCE && type!=RuleSubType.AUTO)return@mapNotNull null
             val id=item.getLong("id")
-            SourceBatch(id,item.field("name"),root.obj("sync-"+id).memberIds().intersect(byId.keys))
+            SourceBatch(id,item.field("name"),root.obj("sync-"+id).memberIds().intersect(local))
         }.filter { it.ids.isNotEmpty() }.associateBy { it.id }
     }.getOrDefault(emptyMap())
     private val loggedIn=sites.filter { c!=null && (if(it.mode=="opds") CatalogAccess.saved(c,it)
@@ -33,7 +37,10 @@ internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Cont
     fun canRun(site: ReadingSource) = site.id in runnable
     val libraries = pool.filter { it.enabled && (participation[it.id]==Participation.READY ||
         (it.discover.isNotEmpty() && ReadingStep.DISCOVER.problem(it).isEmpty())) }
-    val groups = sites.flatMap { it.groups }.distinct()
+    val groupIds=buildMap<String,MutableSet<String>> {
+        for(site in sites)for(group in site.groups)getOrPut(group){linkedSetOf()}.add(site.id)
+    }
+    val groups = groupIds.keys.toList()
     val ungrouped = sites.any { it.groups.isEmpty() }
     private val repeats by lazy {
         val names=sites.groupingBy {it.name.trim().lowercase()}.eachCount()

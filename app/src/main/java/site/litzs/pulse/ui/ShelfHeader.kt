@@ -58,9 +58,8 @@ internal fun ShelfHeader(
     val low=viewport.screenHeightDp < 480
     val large=LocalDensity.current.fontScale>1.25f || viewport.screenWidthDp<350
     val keys=remember(shown){shown.map {it.id}}
-    val outside=remember(keys,selected) {
-        if(selected.isEmpty())0 else (selected.toSet()-keys.toSet()).size
-    }
+    val visibleIds=remember(keys,managing){if(managing)keys.toHashSet() else emptySet()}
+    val outside=remember(visibleIds,selected) {selected.count {it !in visibleIds}}
     val folder=category.startsWith(FOLDER) || category.startsWith(SERIES)
     @Composable fun searchBox() {
         OutlinedTextField(query,search,Modifier.fillMaxWidth().testTag("shelf-query"),
