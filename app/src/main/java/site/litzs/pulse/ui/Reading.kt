@@ -30,8 +30,8 @@ import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
-    SERIES, BATCH, CHECK, EDITIONS,
-    ADD,
+    SERIES, BATCH, CHECK, EDITIONS, DIAGNOSE, JOURNAL,
+    ADD, DETAILS, LISTS, CACHE, DAV, EXPORT, AUDIO,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
     ORDER,
@@ -84,37 +84,52 @@ internal fun Bookshelf(read: () -> Unit) {
     var keywords by rememberSaveable { mutableStateOf(false) }
     var panel by remember { mutableStateOf<ShelfPanel?>(null) }
     var focused by remember { mutableStateOf<Volume?>(null) }
+    var testing by remember {mutableStateOf<ReadingSource?>(null)}
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var scanDetails by remember {mutableStateOf(emptyMap<Uri,ScanInfo>())}
     var scan by remember { mutableStateOf(listOf<Pair<String, Uri>>()) }
     var busy by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
     val groups=remember(inventory,rev,unlocked) { ShelfFolders.list(c,inventory,unlocked) }
     val visible=remember(groups,rev){groups.filter { ShelfFolders.style(c,it).visible && it !in ShelfFolders.confidential(c) }}
-    val tabs=remember(visibleBooks,visible,controls) {
+    val audioRevision by AudioBooks.revision.collectAsState()
+    val parts by Part.revision.collectAsState()
+    val audioOn=remember(parts){AudioBooks.enabled(c)}
+    val hasBooks=remember(audioRevision,audioOn){audioOn && AudioBooks.ids(c).isNotEmpty()}
+    val tabs=remember(visibleBooks,visible,controls,hasBooks) {
         buildList {
             if (controls.folders) add("文件夹")
-            addAll(ShelfLogic.builtin.filter { g->
+            val defaults=ShelfLogic.builtin.filter {g->
                 !controls.hideEmpty || g=="全部" || visibleBooks.any {ShelfLogic.matches(it,g)}
-            })
-            if(visibleBooks.any {it.series.isNotBlank()})add("系列")
+            }
+            addAll(defaults.filter { it=="全部" || it=="在读" })
             if(!controls.folders)addAll(visible.map {FOLDER+it})
+            if(visibleBooks.any {it.series.isNotBlank()})add("系列")
+            if(hasBooks)add("有声书")
+            addAll(defaults.filterNot { it=="全部" || it=="在读" })
         }
     }
     val category=filter.takeIf {it in tabs || it.startsWith(FOLDER) || it.startsWith(SERIES) ||
         it=="系列" || it=="已下架" || (it=="私密" && unlocked)} ?: "全部"
     val style=remember(category,rev){ShelfFolders.style(c,ShelfLogic.key(category))}
     val term=query.trim()
-    val ordered by key(category,unlocked) { produceState(emptyList<Volume>(),all,category,controls,style) {
+    val retainedSearch=remember(keywords,term,unlocked) {
+        if(keywords && !unlocked)AcrossLibraries(initialTerm=term) else null
+    }
+    // Do not display an empty one-cell placeholder while a group is being
+    // projected. That resets LazyGridState before it can restore a deep position.
+    val ordered by key(category,unlocked) { produceState<List<Volume>?>(null,all,category,controls,style,books==null) {
+        if(books==null)return@produceState
         val selection=if(category=="文件夹" || category=="系列")"全部" else category
         value=withContext(Dispatchers.Default){ShelfLogic.order(all,selection,controls.sort,controls.reversed,style)}
-    }
-    }
-    val show by key(category,unlocked) { produceState(emptyList<Volume>(),ordered,term) {
-        if(term.isNotBlank() && ordered.size>200) delay(80)
-        value=withContext(Dispatchers.Default) {ShelfLogic.search(ordered,term)}
-    }
-    }
+    } }
+    val matches by key(category,unlocked,term.isBlank()) { produceState<List<Volume>?>(null,ordered,term) {
+        val list=ordered ?: return@produceState
+        if(term.isNotBlank() && list.size>200)delay(80)
+        value=if(term.isBlank())list else withContext(Dispatchers.Default){ShelfLogic.search(list,term)}
+    } }
+    val show=matches.orEmpty()
     val last = ReaderStore.last(c)
     val recent=remember(visibleBooks,last) { visibleBooks.find {it.id==last && !it.quiet} ?: visibleBooks.firstOrNull {it.opened>0 && !it.quiet} }
     val selectedBooks=remember(inventory,selected,unlocked) {
@@ -122,7 +137,7 @@ internal fun Bookshelf(read: () -> Unit) {
         selected.mapNotNull { byId[it] }.filterNot { it.secret && !unlocked }
     }
     val chosen=(inventory.firstOrNull {it.id==focused?.id} ?: focused)?.takeUnless { it.secret && !unlocked }
-    val targets=if(managing)selectedBooks else listOfNotNull(chosen)
+    val targets=if(managing && focused==null)selectedBooks else listOfNotNull(chosen)
     var pendingUnlock by remember { mutableStateOf<(() -> Unit)?>(null) }
     val unlock=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){ result->
         val action=pendingUnlock
@@ -144,11 +159,13 @@ internal fun Bookshelf(read: () -> Unit) {
         if (!unlocked && filter=="私密") {filter="全部";panel=null;focused=null;exitManagement()}
     }
     fun changeCategory(next:String) {
+        if(next=="有声书"){panel=ShelfPanel.AUDIO;return}
         if (next!=filter && managing) {selected=emptyList();sorting=false}
         filter=next
         if(next in setOf("文件夹","系列"))exitManagement()
     }
     fun close() {
+        focused = null
         panel = null
     }
     fun work(label: String, task: suspend () -> String) {
@@ -177,7 +194,7 @@ internal fun Bookshelf(read: () -> Unit) {
         selected = if (v.id in selected) selected - v.id else selected + v.id
     }
     fun start(v: Volume) {
-        if (managing) {
+        if (managing && panel==null) {
             toggle(v)
             return
         }
@@ -185,7 +202,7 @@ internal fun Bookshelf(read: () -> Unit) {
         ReaderStore.rememberAt(c, ReaderStore.progress(c, v), opened = true)
         read()
     }
-    fun add(items: List<Pair<String?, Uri>>) {
+    fun add(items: List<Pair<String?, Uri>>,byName:Boolean=false) {
         if (items.isEmpty()) return
         work("准备导入") {
             var count = 0
@@ -194,7 +211,7 @@ internal fun Bookshelf(read: () -> Unit) {
             for ((i, pair) in items.distinctBy { it.second }.withIndex()) {
                 busy = "导入 " + (i + 1) + " / " + items.size
                 try {
-                    val state = ReaderStore.importBook(c, pair.second, pair.first)
+                    val state = ReaderStore.importBook(c, pair.second, pair.first,preferFileName=byName)
                     if (state.startsWith("已在书架")) dup++ else count++
                 } catch (e: CancellationException) {
                     throw e
@@ -226,7 +243,9 @@ internal fun Bookshelf(read: () -> Unit) {
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null)
                 work("扫描所选文件夹") {
-                    scan = BookFiles.scan(c, uri)
+                    val metadata=hashMapOf<Uri,ScanInfo>()
+                    scan=BookFiles.scan(c,uri,records=metadata)
+                    scanDetails=metadata
                     if (scan.isNotEmpty()) {
                         panel = ShelfPanel.SCAN
                         ""
@@ -261,21 +280,6 @@ internal fun Bookshelf(read: () -> Unit) {
                 work("保存封面") {
                     BookFiles.setCover(c, v, uri)
                     "封面已更新"
-                }
-        }
-    val export =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("application/octet-stream")
-        ) { uri ->
-            val v = chosen
-            if (uri != null && v != null)
-                work("正在导出") {
-                    withContext(Dispatchers.IO) {
-                        requireNotNull(c.contentResolver.openOutputStream(uri, "wt")).use {
-                            BookTransfer.original(c, v, it)
-                        }
-                    }
-                    "已导出 " + v.title
                 }
         }
     fun check(list:List<Volume>) {
@@ -323,10 +327,13 @@ internal fun Bookshelf(read: () -> Unit) {
             },hold={v->
                 if(controls.longSelect || category=="已下架"){managing=true;toggle(v)}
                 else {focused=v;panel=ShelfPanel.ENTRY}
-            },categoryChange=::changeCategory,show={panel=it},refresh=::refresh)
+            },categoryChange=::changeCategory,show={panel=it},refresh=::refresh,preparing=matches==null,
+            searching=term.isNotBlank())
     }
     when (panel) {
+        ShelfPanel.JOURNAL -> ReadingJournalDesk(::close,public=remember(visibleBooks){visibleBooks.mapTo(hashSetOf()){it.id}})
         ShelfPanel.SYNC -> CloudLibrary(::close)
+        ShelfPanel.AUDIO -> AudioShelf(::close)
         ShelfPanel.CREATE_FOLDER, ShelfPanel.FOLDERS ->
             FolderManager(inventory.filter { !it.archived && (!it.secret || unlocked) }, groups, panel == ShelfPanel.CREATE_FOLDER, category.removePrefix(FOLDER), ::close,::authenticate) { name ->
                 filter = when {
@@ -339,34 +346,32 @@ internal fun Bookshelf(read: () -> Unit) {
                 query = ""
                 close()
             }
+        ShelfPanel.EXPORT -> ExportCenter(targets,::close)
+        ShelfPanel.DAV -> RemoteLibraryDesk(::close,goShelf=::close)
+        ShelfPanel.CACHE -> CacheCenter(visibleBooks,if(managing)targets else show,::close)
+        ShelfPanel.DETAILS -> DetailLinksDesk(::close,::start)
+        ShelfPanel.LISTS -> BookListDesk(visibleBooks,if(managing)targets else show,::close,::start)
         ShelfPanel.ADD ->
             LibrarySheet("添加到书房", ::close) {
                 Column(
                     Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Shortcut(Mark.ADD, "选择文件", "一次导入多本书，自动跳过重复项") { pick.launch(arrayOf("*/*")) }
-                    Shortcut(Mark.CLOUD, "添加书源", "粘贴链接、JSON 或填写自建书库", Tide, SoftSea) {
-                        panel = ShelfPanel.ADD_SOURCE
-                    }
-                    Shortcut(Mark.BOOKMARK, "添加订阅", "保存订阅地址，按需更新规则", Plum, SoftPlum) {
-                        panel = ShelfPanel.ADD_RULE
-                    }
-                    Shortcut(Mark.FOLDER, "新建文件夹", "分类整理本地藏书和连载", Copper, SoftOrange) {
-                        panel = ShelfPanel.CREATE_FOLDER
-                    }
-                    Shortcut(Mark.LIBRARY, "扫描文件夹", "包含子文件夹，扫描后勾选导入", Tide, SoftSea) {
-                        tree.launch(null)
-                    }
-                    Shortcut(Mark.GRID, "漫画文件夹成册", "按子目录和图片文件名排序，保留原图", Copper, SoftOrange) {
-                        comicTree.launch(null)
-                    }
-                    Shortcut(Mark.CLOUD, "在线找书", "通过已启用的书源搜索和缓存", Plum, SoftPlum) {
-                        panel = ShelfPanel.REMOTE
-                    }
-                    Shortcut(Mark.COPY, "导入或导出备份", "保存本地书、阅读位置和批注", Copper, SoftOrange) {
-                        panel = ShelfPanel.BACKUP
-                    }
+                    Strong("添加书",17,Tide)
+                    Shortcut(Mark.ADD,"选择文件","支持多选，自动跳过重复书籍"){pick.launch(arrayOf("*/*"))}
+                    Shortcut(Mark.SEARCH,"在线找书","从已启用的书源或 OPDS 书库挑选",Plum,SoftPlum){panel=ShelfPanel.REMOTE}
+                    Shortcut(Mark.SERVER,"远程书库","浏览 WebDAV 文件夹，批量导入图书",Tide,SoftSea){panel=ShelfPanel.DAV}
+                    Shortcut(Mark.READ,"详情地址加书","一行一个链接，逐条匹配书源",Tide,SoftSea){panel=ShelfPanel.DETAILS}
+                    Shortcut(Mark.LIBRARY,"扫描文件夹","包含子文件夹，预览后勾选导入"){tree.launch(null)}
+                    Shortcut(Mark.GRID,"漫画文件夹成册","按子目录和图片文件名排序，保留原图",Copper,SoftOrange){comicTree.launch(null)}
+                    if(audioOn)Shortcut(Mark.MUSIC,"添加有声书","从手机歌单选择，按集保存续听位置",Tide,SoftSea){panel=ShelfPanel.AUDIO}
+                    Strong("添加来源",17,Tide)
+                    Shortcut(Mark.CLOUD,"添加书源","粘贴链接、JSON 或填写自建书库",Tide,SoftSea){panel=ShelfPanel.ADD_SOURCE}
+                    Shortcut(Mark.BOOKMARK,"添加订阅","保存规则订阅，按需更新",Plum,SoftPlum){panel=ShelfPanel.ADD_RULE}
+                    Strong("整理与备份",17,Tide)
+                    Shortcut(Mark.FOLDER,"新建文件夹","分类整理本地藏书和连载",Copper,SoftOrange){panel=ShelfPanel.CREATE_FOLDER}
+                    Shortcut(Mark.SEND,"书单互通","导入或分享「阅读」书单，只含书名、作者和简介"){panel=ShelfPanel.LISTS}
+                    Shortcut(Mark.COPY,"导入或导出备份","保存本地书、阅读位置和批注",Copper,SoftOrange){panel=ShelfPanel.BACKUP}
                     TextButton(onClick = {
                         work("准备试读") {
                             val v = sample(c)
@@ -378,15 +383,17 @@ internal fun Bookshelf(read: () -> Unit) {
                 }
             }
         ShelfPanel.SCAN ->
-            ScanList(scan, ::close) { items ->
-                add(items)
-                scan = emptyList()
+            ScanList(scan,scanDetails,::close) {items,byName->
+                add(items,byName)
+                scanDetails=emptyMap()
+                scan=emptyList()
             }
         ShelfPanel.BACKUP ->
             LibrarySheet("书库备份", ::close) {
                 Shortcut(Mark.CLOUD, "云端书库", "加密同步收藏、书源与阅读进度", Tide, SoftSea) {
                     panel = ShelfPanel.SYNC
                 }
+                Shortcut(Mark.LIBRARY,"书单互通","导入书目、查找版本、导出阅读书单"){panel=ShelfPanel.LISTS}
                 Shortcut(Mark.SEND, "导出本地书库", "原书、封面、分组、进度、阅读时长和笔记") {
                     backup.launch("Litz-书库-" + LocalDate.now() + ".zip")
                 }
@@ -462,10 +469,11 @@ internal fun Bookshelf(read: () -> Unit) {
                     report = { panel = ShelfPanel.INFO },
                     cover = { cover.launch(arrayOf("image/*")) },
                     delete = { panel = ShelfPanel.REMOVE },
-                    export = { export.launch(v.title + "." + v.kind.lowercase()) },
+                    export = { panel=ShelfPanel.EXPORT },
                     series={panel=ShelfPanel.SERIES},
                     archive={ShelfFolders.flags(c,listOf(v),"archived",true);close();msg="已下架，在书架菜单中可恢复"},
                     search={value->keywords=true;query=value;panel=ShelfPanel.REMOTE},
+                            diagnostic={testing=it;panel=ShelfPanel.DIAGNOSE},
                     edit = { title, author ->
                         work("保存书籍信息") {
                             withContext(Dispatchers.IO) {
@@ -495,9 +503,13 @@ internal fun Bookshelf(read: () -> Unit) {
             }
         ShelfPanel.RULES, ShelfPanel.ADD_RULE ->
             RuleSubscriptions(addImmediately = panel == ShelfPanel.ADD_RULE, openBook=::start) { close() }
+        ShelfPanel.DIAGNOSE -> testing?.let { site->
+            OnlineLibrary(true,{panel=ShelfPanel.ENTRY},::start,initialDiagnostic=site)
+        }
         ShelfPanel.SOURCES, ShelfPanel.ADD_SOURCE,
         ShelfPanel.REMOTE -> OnlineLibrary(panel != ShelfPanel.REMOTE, ::close, ::start,
-            newSource = panel == ShelfPanel.ADD_SOURCE,term=if(keywords)query else "")
+            newSource = panel == ShelfPanel.ADD_SOURCE,term=if(keywords && category!="私密")query else "",
+                retained=if(panel==ShelfPanel.REMOTE)retainedSearch else null)
         else -> Unit
     }
 }

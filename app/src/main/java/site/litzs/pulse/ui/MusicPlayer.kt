@@ -22,12 +22,13 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.*
@@ -58,56 +59,27 @@ internal fun PlayActions(t:Track, play:()->Unit, done:()->Unit) {
     if(issue.isNotBlank())Small(issue,Copper)
 }
 
-@Composable
-internal fun PlayerStrip(open:()->Unit) {
-    val c=LocalContext.current
-    val deck by LitzPlayer.state.collectAsStateWithLifecycle()
-    val song=deck.track ?: return
-    Column(Modifier.padding(horizontal=15.dp,vertical=5.dp).fillMaxWidth()
-        .clip(RoundedCornerShape(23.dp)).background(Navy).clickable(onClick=open)) {
-        Row(Modifier.padding(start=10.dp,end=7.dp,top=7.dp,bottom=7.dp),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-            Cover(song,43.dp)
-            Column(Modifier.weight(1f)) {
-                Strong(song.name,15,Color.White)
-                Small(when {
-                    deck.error.isNotBlank() -> deck.error
-                    deck.loading -> "正在缓冲"
-                    deck.ended -> "播放结束"
-                    else -> song.artist.ifBlank { song.provider }+"  ·  "+clockText(deck.position)
-                },if(deck.error.isEmpty()) Cloud else Apricot,lines=1)
-            }
-            Tool(if(deck.playing || deck.loading)Mark.PAUSE else Mark.PLAY,
-                if(deck.playing || deck.loading)"暂停" else "继续播放",Navy,Foam) { LitzPlayer.toggle(c) }
-            Tool(Mark.NEXT,"下一首",Color.White,Navy) { LitzPlayer.next(c,1) }
-        }
-        Box(Modifier.fillMaxWidth().height(3.dp).background(Color.White.copy(.12f))) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth((if(deck.duration>0) deck.position.toFloat()/deck.duration else 0f)
-                .coerceIn(0f,1f)).background(Foam))
-        }
-    }
-}
-
 // One original sleeve for untitled and local documents. A stationary label sits
 // over the record. Only the grooves and the reflected highlight rotate.
 @Composable
-private fun Sleeve(t:Track,playing:Boolean) {
+private fun Sleeve(t:Track,playing:Boolean,bounds:SleeveBounds,setTone:(Color)->Unit) {
     val app=LocalContext.current.applicationContext
-    val picture by produceState<android.graphics.Bitmap?>(null,t.key) {
-        value=null
-        if (t.onNas && t.nasCover.isNotEmpty() && withContext(Dispatchers.IO){!PhoneAudio.offline(app,t).isFile}) value=withContext(Dispatchers.IO) {
-            try { NasAccess.resolve(app,t).cover(t) }
-            catch (e:CancellationException) { throw e }
-            catch (_:Exception) { null }
+    val artScope=rememberCoroutineScope()
+    var angleAtPause by remember(t.key) { mutableFloatStateOf(0f) }
+    val poster by key(t.key,t.pressing.art) {
+        produceState<java.io.File?>(PhoneAudio.cached(t),t.key) {
+            value=if(t.phoneAudio || t.onNas || t.pressing.art.isNotEmpty())PhoneAudio.playingArt(app,t) else null
         }
     }
-    val spin=remember(t.key) { Animatable(0f) }
-    LaunchedEffect(t.key,playing) {
-        if(playing) while (isActive) {
-            spin.animateTo(360f,tween(((360f-spin.value)*50).toInt().coerceAtLeast(1),easing=LinearEasing))
-            spin.snapTo(0f)
-        }
-    }
+    val spinning=playing && poster==null && t.cover.isBlank()
+    val spin=if(spinning) {
+        val start=remember(t.key){angleAtPause}
+        val transition=rememberInfiniteTransition(label="播放唱片")
+        val angle=transition.animateFloat(start,start+360f,
+            infiniteRepeatable(tween(18_000,easing=LinearEasing)),label="唱片角度")
+        DisposableEffect(t.key) { onDispose {angleAtPause=angle.value%360f} }
+        angle
+    } else rememberUpdatedState(angleAtPause)
     val tint=when(Math.floorMod(t.key.hashCode(),3)){
         0 -> Color(0xfff1bfa2)
         1 -> Color(0xffacd4c4)
@@ -115,8 +87,22 @@ private fun Sleeve(t:Track,playing:Boolean) {
     }
     Box(Modifier.padding(8.dp).sizeIn(maxWidth=345.dp,maxHeight=345.dp).aspectRatio(1f)
         .shadow(10.dp,RoundedCornerShape(26.dp)).background(tint,RoundedCornerShape(26.dp))
-        .clip(RoundedCornerShape(26.dp)),contentAlignment=Alignment.Center) {
-        Canvas(Modifier.fillMaxSize(.83f).graphicsLayer { rotationZ=spin.value }) {
+        .clip(RoundedCornerShape(26.dp)).onGloballyPositioned(bounds::placed),contentAlignment=Alignment.Center) {
+        val edition=t.album.ifBlank{t.name}.hashCode()
+        val angle by animateFloatAsState(if(playing)12f else -4f,tween(550),label="唱臂")
+        Canvas(Modifier.matchParentSize()){
+            drawRect(Brush.linearGradient(listOf(Color.White.copy(.50f),tint,Color.Black.copy(.07f))))
+            val u=size.minDimension/320f
+            repeat(9){i->
+                drawLine(Navy.copy(.055f),Offset((12+i*7)*u,0f),Offset(0f,(12+i*7)*u),2*u)
+            }
+            val r=size.minDimension*.414f
+            drawCircle(Navy.copy(.10f),r+2*u,Offset(size.width*.46f,size.height*.516f))
+            drawCircle(Navy.copy(.22f),r,Offset(size.width*.46f,size.height*.51f))
+            repeat(4) { i->drawCircle(Navy.copy(.43f),2.1f*u,Offset((265+i*9)*u,292*u)) }
+        }
+        Box(Modifier.fillMaxSize().padding(end=22.dp),contentAlignment=Alignment.Center) {
+        Canvas(Modifier.fillMaxSize(.885f).aspectRatio(1f).graphicsLayer { rotationZ=spin.value }) {
             val radius=size.minDimension*.5f
             drawCircle(Color(0xff17283d),radius)
             repeat(14) { i ->
@@ -124,37 +110,69 @@ private fun Sleeve(t:Track,playing:Boolean) {
             }
             drawCircle(Brush.sweepGradient(listOf(Color.Transparent,Color.White.copy(.17f),Color.Transparent,
                 Color.Transparent,Color.White.copy(.08f),Color.Transparent)),radius)
-            drawCircle(tint,radius*.37f)
-            drawCircle(Navy,radius*.048f)
+            drawCircle(tint,radius*.406f)
+            drawCircle(Color.White.copy(.55f),radius*.38f)
         }
-        val poster by produceState<java.io.File?>(null,t.key) {
-            value=if(t.phoneAudio || t.onNas)PhoneAudio.artwork(app,t) else null
+        Box(Modifier.fillMaxWidth(.32f).aspectRatio(1f).clip(CircleShape),contentAlignment=Alignment.Center) {
+            AlbumPrint(edition,Modifier.fillMaxSize())
+            Canvas(Modifier.fillMaxSize()){drawCircle(Foam,size.width*.038f);drawCircle(Navy,size.width*.026f)}
         }
-        poster?.let {AsyncImage(it,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
-        picture?.let { bitmap ->
-            Image(bitmap.asImageBitmap(),t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
         }
-        if(t.cover.isNotEmpty()) AsyncImage(t.cover,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+        Canvas(Modifier.fillMaxSize()) {
+            val u=size.minDimension/320f
+            val gold=Color(0xffe6bb7e)
+            val pin=Offset(283*u,50*u)
+            withTransform({
+                rotate(angle,pin)
+            }) {
+                val bend=Offset(279*u,166*u)
+                val tip=Offset(254*u,202*u)
+                val shadow=Offset(2*u,3*u)
+                drawLine(Navy.copy(.14f),pin+shadow,bend+shadow,8*u,StrokeCap.Round)
+                drawLine(Navy.copy(.14f),bend+shadow,tip+shadow,8*u,StrokeCap.Round)
+                drawLine(Navy,pin,bend,7*u,StrokeCap.Round)
+                drawLine(Navy,bend,tip,7*u,StrokeCap.Round)
+                drawLine(Foam,pin,bend,3.7f*u,StrokeCap.Round)
+                drawLine(Foam,bend,tip,3.7f*u,StrokeCap.Round)
+                drawLine(gold,Offset(264*u,188*u),tip,11*u,StrokeCap.Round)
+                drawCircle(Navy,16*u,pin)
+                drawCircle(gold,10*u,pin)
+                drawCircle(Navy,4*u,pin)
+            }
+        }
+        val art:Any?=poster?:t.cover.takeIf {it.startsWith("https://")}
+        if(art!=null) {
+            val request=remember(art) {coil.request.ImageRequest.Builder(app)
+                .data(art).allowHardware(false).build()}
+            AsyncImage(request,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop,
+                onSuccess={image->
+                    val picture=(image.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    if(picture!=null)artScope.launch {
+                        val sampled=withContext(Dispatchers.Default){runCatching {artworkTone(picture)}.getOrNull()}
+                        if(isActive && sampled!=null)setTone(sampled)
+                    }
+                })
+        }
     }
 }
 
 @Composable
-private fun SkipButton(by:Int,action:()->Unit) {
-    IconButton(action,Modifier.size(52.dp)) {
+internal fun SkipButton(by: Int, ink: Color = Navy, edge: Dp = 52.dp, action: () -> Unit) {
+    IconButton(action,Modifier.size(edge)) {
         Canvas(Modifier.size(24.dp).semantics { contentDescription=if(by<0)"上一首" else "下一首" }
             .graphicsLayer { scaleX=if(by<0)-1f else 1f }) {
             val u=size.width/24
             val triangle=Path().apply {
                 moveTo(4*u,4*u);lineTo(16*u,12*u);lineTo(4*u,20*u);close()
             }
-            drawPath(triangle,Navy)
-            drawLine(Navy,Offset(19*u,5*u),Offset(19*u,19*u),3*u,StrokeCap.Round)
+            drawPath(triangle,ink)
+            drawLine(ink,Offset(19*u,5*u),Offset(19*u,19*u),3*u,StrokeCap.Round)
         }
     }
 }
 
 @Composable
-internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
+internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val c=LocalContext.current
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     val t=deck.track
@@ -162,36 +180,67 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
         LaunchedEffect(Unit) { close() }
         return
     }
-    var page by rememberSaveable { mutableIntStateOf(0) }
-    var versions by remember {mutableStateOf(false)}
-    var details by remember(t.key){mutableStateOf(false)}
-    val rev by ListeningLibrary.revision.collectAsState()
-    val liked by produceState(false,t.key,rev){value=ListeningLibrary.lookup(c,t.key)?.liked==true}
+    var page by rememberSaveable { mutableIntStateOf(initialPage.coerceIn(0,2)) }
+    var focusWords by rememberSaveable { mutableStateOf(false) }
+    var versions by remember(deck.currentId) { mutableStateOf(false) }
+    var details by remember(deck.currentId) { mutableStateOf(false) }
+    val rev by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
+    var liked by remember(t.key) { mutableStateOf<Boolean?>(null) }
+    var savingLike by remember(t.key) { mutableStateOf(false) }
+    LaunchedEffect(t.key, rev, savingLike) {
+        if (!savingLike) {
+            try { liked = ListeningLibrary.lookup(c,t.key)?.liked == true }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { liked = null }
+        }
+    }
     val scope=rememberCoroutineScope()
     var timer by rememberSaveable { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
     val activePath by LitzPlayer.route.collectAsStateWithLifecycle()
+    val sound by LitzPlayer.format.collectAsStateWithLifecycle()
     var customTimer by remember {mutableStateOf(false)}
     var minutesText by remember {mutableStateOf("25")}
     var drag by remember(deck.currentId) { mutableStateOf<Float?>(null) }
     val playing=deck.playing || deck.loading
     val total=deck.duration.coerceAtLeast(1)
     val pos = (drag?.toLong() ?: deck.position).coerceIn(0, deck.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
-    fun up() { if (page==0) close() else page=0 }
-    Dialog(onDismissRequest=::up,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        PanelSystemBars(lightTop = true)
-        BoxWithConstraints(Modifier.fillMaxSize().background(
-            Brush.verticalGradient(listOf(Color(0xffe4efe9),Paper,Color(0xfff8f3ed))))
-            .windowInsetsPadding(WindowInsets.safeDrawing)) {
+    val motion=remember(scope){ ReturnMotion(scope) }
+    val bounds=remember { SleeveBounds() }
+    val edition=t.album.ifBlank {t.name}.hashCode()
+    val tint=remember(t.key){ mutableStateOf(sleeveTone(edition)) }
+    val ordinal=remember(deck.shuffled,deck.index){if(deck.shuffled.isEmpty())deck.index else deck.shuffled.indexOf(deck.ids[deck.index])}
+    fun exitPage() { if (focusWords) focusWords=false else if (page==0) close() else page=0 }
+    fun up() { motion.complete(::exitPage) }
+    PlayerStage(motion,page,!versions && !details && !controls && !timer && !customTimer,
+        ::exitPage,tint.value,bounds) {
             val compact=maxHeight<610.dp
             val landscape=maxWidth>maxHeight && maxWidth>540.dp
             @Composable fun Centerpiece(modifier:Modifier) {
                 Box(modifier,contentAlignment=Alignment.Center) {
-                    Crossfade(page,label="播放内容") { section ->
-                        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                    if (page!=0 && motion.active) {
+                        key(t.key, "preview") { Sleeve(t,false,bounds){tint.value=it} }
+                    }
+                    Crossfade(page,animationSpec=tween(170),label="播放内容") { section ->
+                        val nested=section!=0 && section==page
+                        Box(Modifier.fillMaxSize().graphicsLayer {
+                            if(nested) {
+                                val frame=returnFrame(motion.fraction,motion.edge,false)
+                                translationX=frame.x*size.width
+                                translationY=frame.y*size.height
+                                scaleX=frame.scale
+                                scaleY=frame.scale
+                                alpha=1f-motion.fraction
+                            }
+                        },contentAlignment=Alignment.Center) {
                             when(section) {
-                                0 -> Sleeve(t,deck.playing)
-                                1 -> SongWords(t,pairing,deck.position)
+                                0 -> Box(Modifier.fillMaxSize().testTag("player-cover")
+                                    .recordDrag(motion,{LitzPlayer.next(c,-1)},{LitzPlayer.next(c,1)},
+                                        {page=1},::exitPage).clickable(onClickLabel="显示歌词"){page=1},
+                                    contentAlignment=Alignment.Center) {
+                                    key(t.key) { Sleeve(t,deck.playing,bounds){tint.value=it} }
+                                }
+                                1 -> key(t.key) { SongWords(t,pairing,deck,focusWords) { focusWords = !focusWords } }
                                 else -> QueueList(deck) { page=0 }
                             }
                         }
@@ -201,16 +250,34 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
             @Composable fun Controls(modifier:Modifier) {
                 Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
-                        Text(t.name,Modifier.weight(1f,fill=false).clickable{details=true},fontSize=if(compact)18.sp else 23.sp,
+                        Text(t.name,Modifier.weight(1f,fill=false).testTag("player-song-details").clickable{details=true},fontSize=if(compact)18.sp else 23.sp,
                             fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,color=Print,maxLines=1,
                             overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                        IconButton({scope.launch {ListeningLibrary.like(c,t,!liked)}},Modifier.size(38.dp)){
-                            Glyph(Mark.HEART,if(liked)Copper else Quiet,21.dp,if(liked)"取消喜欢" else "喜欢")
+                        IconButton({
+                            savingLike = true
+                            scope.launch {
+                                try {
+                                    val wasLiked = liked ?: (ListeningLibrary.lookup(c,t.key)?.liked == true)
+                                    ListeningLibrary.like(c,t,!wasLiked)
+                                    liked = !wasLiked
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) {
+                                    android.widget.Toast.makeText(c,"保存喜欢时出错，请重试",android.widget.Toast.LENGTH_SHORT).show()
+                                } finally { savingLike = false }
+                            }
+                        }, Modifier.size(42.dp), enabled = !savingLike) {
+                            Glyph(Mark.HEART, if (liked == true) Copper else Quiet, 21.dp,
+                                if (liked == true) "取消喜欢" else "喜欢")
                         }
                     }
-                    Small(listOfNotNull(t.artist.takeIf(String::isNotBlank),if(t.onNas)activePath?.label?:"飞牛" else t.provider)
-                        .joinToString("  ·  "),modifier=Modifier.padding(top=3.dp),lines=1)
-                    if(deck.error.isNotEmpty()) Text(deck.error+"  ·  设置",Modifier.clickable {controls=true},color=Copper,fontSize=13.sp,maxLines=2)
+                    Small(listOfNotNull(t.artist.takeIf(String::isNotBlank),if(t.onNas)activePath?.label?:"飞牛" else t.provider,
+                        sound?.takeIf { it.key==t.key }?.codec)
+                        .joinToString("  ·  "),modifier=Modifier.clickable {details=true}.padding(top=3.dp),lines=1)
+                    if(deck.error.isNotEmpty()) {
+                        val offerVersion=deck.failure in setOf(PlaybackIssue.TRACK,PlaybackIssue.POSITION,PlaybackIssue.LOCAL)
+                        Text(deck.error+(if(offerVersion)"  ·  选版本" else "  ·  设置"),
+                            Modifier.clickable {if(offerVersion)versions=true else controls=true},color=Copper,fontSize=13.sp,maxLines=3)
+                    }
                     else if (deck.loading) Small("正在缓冲",Tide)
                     Spacer(Modifier.height(if(compact) 1.dp else 10.dp))
                     Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
@@ -231,7 +298,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                         Box(Modifier.size(if(compact)54.dp else 70.dp).clip(CircleShape).background(Navy)
                             .clickable { LitzPlayer.toggle(c) },contentAlignment=Alignment.Center) {
                             Glyph(if(playing)Mark.PAUSE else Mark.PLAY,Foam,29.dp,
-                                if(playing)"暂停播放" else if(deck.error.isBlank())"播放" else "重试播放")
+                                if(playing)"暂停播放" else if(deck.error.isBlank())"播放" else if(deck.failure==PlaybackIssue.POSITION)"从头播放" else "重试播放")
                         }
                         SkipButton(1) { LitzPlayer.next(c,1) }
                     }
@@ -248,10 +315,12 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     IconButton(onClick=::up) {
                         Glyph(if(page==0)Mark.DOWN else Mark.BACK,Print,22.dp,
-                            if(page==0)"收起播放器" else "返回封面")
+                            if(page==0)"收起播放器" else if(focusWords)"退出全屏歌词" else "返回封面")
                     }
+                    Spacer(Modifier.width(48.dp))
                     Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
                         Strong(when {
+                            page == 1 && focusWords -> t.name
                             page == 1 -> "歌词"
                             page == 2 -> "播放队列"
                             deck.error.isNotBlank() -> "播放中断"
@@ -261,8 +330,12 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                             deck.position > 0 -> "已暂停"
                             else -> "准备播放"
                         },16)
-                        Small((deck.index+1).toString()+"  /  "+deck.songs.size,Tide)
+                        Small((ordinal+1).toString()+"  /  "+deck.songs.size,Tide)
                     }
+                    IconButton({
+                        if(!chooseSoundOutput(c)) android.widget.Toast.makeText(c,
+                            "请在系统声音设置中选择输出设备",android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Glyph(Mark.HEADSET,Tide,21.dp,"选择音频输出") }
                     Box {
                         IconButton({ timer=true }) { Glyph(Mark.CLOCK,if(deck.stopAt>0 || deck.stopAfter)Tide else Print,22.dp,"定时停止") }
                         DropdownMenu(timer,{timer=false}) {
@@ -293,7 +366,20 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     enabled=(minutesText.toIntOrNull()?:0) in 1..720){Text("开始倒计时")}},
                 dismissButton={TextButton({customTimer=false}){Text("取消")}})
             if(deck.stopAt>0) Small(clockText(deck.stopAt-SystemClock.elapsedRealtime())+" 后暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
-                if(landscape) Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically) {
+                if (page==1 && focusWords) {
+                    Centerpiece(Modifier.fillMaxWidth().weight(1f))
+                    Row(Modifier.fillMaxWidth().padding(bottom=6.dp), verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.SpaceEvenly) {
+                        Small(clockText(pos),Tide)
+                        SkipButton(-1) { LitzPlayer.next(c,-1) }
+                        FilledIconButton({LitzPlayer.toggle(c)}, Modifier.size(52.dp),
+                            colors=IconButtonDefaults.filledIconButtonColors(containerColor=Navy)) {
+                            Glyph(if(playing)Mark.PAUSE else Mark.PLAY,Color.White,22.dp,if(playing)"暂停" else "继续播放")
+                        }
+                        SkipButton(1) { LitzPlayer.next(c,1) }
+                        Small(clockText(deck.duration))
+                    }
+                } else if(landscape) Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically) {
                     Centerpiece(Modifier.weight(1f).fillMaxHeight())
                     Controls(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp))
                 } else {
@@ -301,50 +387,52 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     Controls(Modifier.fillMaxWidth().padding(horizontal=4.dp))
                 }
             }
-        }
     }
 }
 
 @Composable
 private fun QueueList(deck:Deck,show:()->Unit) {
     val c=LocalContext.current
-    val state=rememberLazyListState((deck.index-2).coerceAtLeast(0))
+    val order=remember(deck.ids,deck.shuffled) {deck.playbackIndices()}
+    val position=remember(order,deck.index){order.indexOf(deck.index).coerceAtLeast(0)}
+    val state=rememberLazyListState((position-2).coerceAtLeast(0))
     val scope=rememberCoroutineScope()
     val undo by LitzPlayer.canUndo.collectAsStateWithLifecycle()
     var handoff by remember {mutableStateOf(false)}
     if(handoff)QueueHandoff {handoff=false}
     var save by remember {mutableStateOf(false)}
-    if(save)SaveMix(deck.songs,{save=false})
+    if(save)SaveMix(remember(order,deck.songs){order.map(deck.songs::get)},{save=false})
     var dragging by remember {mutableLongStateOf(0L)}
     var y by remember {mutableFloatStateOf(0f)}
     var target by remember {mutableIntStateOf(-1)}
     fun finish(apply:Boolean) {
-        val from=deck.ids.indexOf(dragging)
+        val from=order.indexOf(deck.ids.indexOf(dragging))
         if(apply && target>=0 && from>=0)LitzPlayer.relocate(c,from,target)
         dragging=0L;target=-1
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
-            TextButton({scope.launch {state.animateScrollToItem(deck.index)}}){Text("当前曲目")}
+            TextButton({scope.launch {state.animateScrollToItem(position)}}){Text("当前曲目")}
             TextButton({LitzPlayer.undo(c)},enabled=undo){Text("撤销")}
             TextButton({save=true}){Text("存为歌单")}
             TextButton({handoff=true}){Text("续播交接")}
             Small("长按序号拖动",Quiet)
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(deck.songs,key={i,_->deck.ids[i]}) {i,t->
+            itemsIndexed(order,key={_,i->deck.ids[i]}) {slot,i->
+                val t=deck.songs[i]
                 val id=deck.ids[i]
                 Row(Modifier.animateItem().fillMaxWidth().clip(RoundedCornerShape(17.dp))
-                    .background(when {i==target->SoftOrange; i==deck.index || dragging==id->SoftSea;else->Panel})
+                    .background(when {slot==target->SoftOrange; i==deck.index || dragging==id->SoftSea;else->Panel})
                     .clickable { LitzPlayer.go(c,i);show() }.padding(top=6.dp,bottom=6.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     Box(Modifier.size(44.dp).semantics {contentDescription="拖动排序 "+t.name}
-                        .pointerInput(id,deck.ids){
+                        .pointerInput(id,deck.ids,order){
                             detectDragGesturesAfterLongPress(
                                 onDragStart={start->
                                     val info=state.layoutInfo.visibleItemsInfo.firstOrNull {it.key==id}
                                     y=(info?.offset?:0)+start.y
-                                    dragging=id;target=i
+                                    dragging=id;target=slot
                                 },onDragCancel={finish(false)},onDragEnd={finish(true)}
                             ) {change,amount->
                                 change.consume()
@@ -355,78 +443,17 @@ private fun QueueList(deck:Deck,show:()->Unit) {
                                 state.layoutInfo.visibleItemsInfo.minByOrNull {k->kotlin.math.abs(k.offset+k.size/2f-y)}
                                     ?.let {target=it.index}
                             }
-                        },contentAlignment=Alignment.Center) {Small((i+1).toString(),Tide,lines=1)}
+                        },contentAlignment=Alignment.Center) {Small((slot+1).toString(),Tide,lines=1)}
                     Cover(t,38.dp)
                     Column(Modifier.weight(1f)) {
                         Strong(t.name,15,if(i==deck.index)Tide else Print)
                         Small(t.artist.ifEmpty { t.provider },lines=1)
                     }
-                    if(i!=deck.index) IconButton({LitzPlayer.relocate(c,i,if(i<deck.index)deck.index else deck.index+1)}) {
+                    if(i!=deck.index) IconButton({LitzPlayer.relocate(c,slot,if(slot<position)position else position+1)}) {
                         Glyph(Mark.NEXT,Tide,18.dp,"移到下一首")
                     }
                     IconButton({LitzPlayer.remove(c,i)}) { Glyph(Mark.CLOSE,Quiet,17.dp,"从队列移除") }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SongWords(t:Track,p:Pairing?,position:Long) {
-    val c=LocalContext.current
-    var versions by remember(t.key){mutableStateOf<List<Pair<String,String>>?>(null)}
-    var choice by remember(t.key){mutableIntStateOf(0)}
-    var retry by remember(t.key){mutableIntStateOf(0)}
-    var failed by remember(t.key){mutableStateOf(false)}
-    val prefs=remember {c.getSharedPreferences("lyric-offsets",0)}
-    var offset by remember(t.key) {mutableIntStateOf(prefs.getInt(t.key,0))}
-    var adjusting by remember(t.key) {mutableStateOf(false)}
-    var language by remember(t.key){mutableStateOf(false)}
-    LaunchedEffect(t.key,retry) {
-        failed=false;versions=null;choice=0
-        versions=try {
-            when {
-                !Part.MUSIC.enabled(c)->emptyList()
-                t.onNas->withContext(Dispatchers.IO) {NasAccess.resolve(c,t).lyricVersions(t)}
-                t.phoneAudio->PhoneAudio.lyrics(c,t).takeIf {it.isNotBlank()}?.let { listOf("本机 LRC" to it) }.orEmpty()
-                t.document.isNotEmpty()->emptyList()
-                else->{
-                    val response=Station.call(p,"/music/lyric/"+t.key)
-                    listOf("原词" to "lyric","译词" to "translation","音译" to "romanization").mapNotNull { (name,key)->
-                        response.optString(key).trim().takeIf {it.isNotBlank()}?.let {name to it}
-                    }.distinctBy {it.second}
-                }
-            }
-        } catch(e:CancellationException){throw e}
-        catch(_:Exception){failed=true;emptyList()}
-    }
-    fun change(n:Int){offset=n.coerceIn(-30000,30000);prefs.edit().putInt(t.key,offset).apply()}
-    val data=versions
-    val current=data?.getOrNull(choice)
-    val text=current?.second?:when {data==null->null;failed->"歌词加载失败";else->"暂无歌词"}
-    val hasCues=remember(text){LyricTimeline.parse(text.orEmpty()).isNotEmpty()}
-    Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally) {
-        if(failed)TextButton({retry++}){Text("重试")}
-        if(current!=null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            if((data?.size?:0)>1)Box {
-                TextButton({language=true}){Text(current.first)}
-                DropdownMenu(language,{language=false}) {
-                    data.orEmpty().forEachIndexed {i,item->DropdownMenuItem(text={Text(item.first)},onClick={choice=i;language=false})}
-                }
-            }
-            if(hasCues){
-                TextButton({adjusting=!adjusting}){Text(if(offset==0)"校准歌词" else (if(offset>0)"提前 " else "延后 ")+kotlin.math.abs(offset)+" ms")}
-                if(adjusting) {
-                    TextButton({change(offset-200)}){Text("晚 0.2 秒")}
-                    TextButton({change(offset+200)}){Text("早 0.2 秒")}
-                    TextButton({change(0)}){Text("复位")}
-                }
-            } else Small("纯文本歌词")
-        }
-        key(t.key,choice) {
-            TimedLyrics(text,position.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),true,large=true,adjust=offset) {
-                LitzPlayer.seek(c,it.toLong())
             }
         }
     }
@@ -438,6 +465,8 @@ internal fun MusicPreferences(close:()->Unit) {
     val prefs=remember {MusicRoutes.prefs(c)}
     var wifi by remember {mutableStateOf(MusicRoutes.onlyWifi(c))}
     var record by remember {mutableStateOf(prefs.getBoolean("record",true))}
+    var follow by remember {mutableStateOf(InboxMonitor.enabled(c))}
+    var sleeves by remember {mutableStateOf(prefs.getBoolean("showNasArt",true))}
     var privacy by remember {mutableStateOf(prefs.getBoolean("hide-song",false))}
     var nas by remember {mutableStateOf(false)}
     var folders by remember {mutableStateOf(false)}
@@ -452,12 +481,19 @@ internal fun MusicPreferences(close:()->Unit) {
                 }
             }
             Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}
+            MusicSetupButton { nas=true }
             Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
+            BookSwitch("读取飞牛列表封面",sleeves,"浏览时从已连接的曲库读取当前可见的封面。关闭后列表只用本机图片。"){
+                sleeves=it;prefs.edit().putBoolean("showNasArt",it).apply()
+            }
+            BookSwitch("自动核对飞牛入库",follow,"后台仅跟进本机提交的任务，最长一天。打开已写入页时也会核对当前页。只关联唯一且可读的录音，关闭后仍可手动核对。"){
+                follow=it; InboxMonitor.toggle(c,it)
+            }
             Shortcut(Mark.CLOCK,"跨设备续播","预览或交接加密队列，不传账号与路径"){handoff=true}
             BookSwitch("记录听歌",record,"关闭后暂停新增听歌时长与最近听过，仍保留继续播放所需的队列。"){
                 record=it;prefs.edit().putBoolean("record",it).apply()
             }
-            BookSwitch("隐藏桌面曲名",privacy,"桌面播放组件仅显示播放状态。"){
+            BookSwitch("隐藏桌面曲名",privacy,"所有播放卡隐藏曲名、歌手、封面与歌词。"){
                 privacy=it;prefs.edit().putBoolean("hide-song",it).apply();site.litzs.pulse.widget.PlaybackCard.redraw(c)
             }
             Small("手机队列最多 20,000 项，允许重复。服务器歌单按曲目去重，单张上限 1,000 首。",lines=3)

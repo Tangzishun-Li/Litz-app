@@ -1,0 +1,219 @@
+package site.litzs.pulse
+
+import android.os.SystemClock
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.*
+import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.*
+import site.litzs.pulse.ui.theme.ChajianTheme
+
+class MusicJourneyTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
+    @get:Rule val ui = createComposeRule()
+    private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private fun waitFor(title: String) {
+        ui.waitUntil(12_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+        ui.waitForIdle()
+    }
+    private fun tab(i: Int) = ui.onNodeWithTag("music-tab-" + i).performClick()
+
+    @Test fun repeatingTheSelectedScopeKeepsItsSearchAndChangingScopeCancelsIt() {
+        val session = SearchShelf()
+        val active = kotlinx.coroutines.Job()
+        session.previous = "河流"
+        session.job = active
+        try {
+            session.change(MusicOrigin.PHONE)
+            Assert.assertTrue(active.isActive)
+            Assert.assertEquals("河流", session.previous)
+            session.change(MusicOrigin.ALL)
+            Assert.assertTrue(active.isCancelled)
+            Assert.assertEquals("", session.previous)
+            session.refreshProfiles(0)
+            session.term = "未发送"
+            session.results = listOf(SearchHit(MusicTarget(MusicScope.NAS), error = "上次的曲库"))
+            session.refreshProfiles(1)
+            Assert.assertTrue(session.results.isEmpty())
+            Assert.assertEquals("未发送", session.term)
+        } finally { active.cancel() }
+    }
+
+    @Test fun activeNasSelectionUpdatesOnTheOpenSearchPageWithoutSubmitting() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        check(NasAccess.read(c, NasRoute.HOME) == null && NasAccess.read(c, NasRoute.RELAY) == null)
+        val home = NasProfile(NasRoute.HOME, "https://fixture.invalid", "listener", "x", "", false)
+        try {
+            ui.setContent { ChajianTheme { MusicDesk(SettingsState(), true) } }
+            tab(2)
+            waitFor("从手机开始")
+            ui.onNodeWithText("飞牛").performClick()
+            waitFor("家庭曲库")
+            fun ready(value: Boolean) {
+                val button = hasContentDescription("在飞牛搜索") and isEnabled()
+                ui.waitUntil(8_000) { ui.onAllNodes(button).fetchSemanticsNodes().isNotEmpty() == value }
+                if (!value) ui.onNodeWithContentDescription("在飞牛搜索").assertIsNotEnabled()
+            }
+            ready(false)
+            ui.onNodeWithTag("music-finder-query").performTextInput("夜航")
+            NasAccess.select(c, home)
+            ready(true)
+            ui.onNodeWithText("夜航").assertExists()
+            ui.onNodeWithText("家庭曲库").assertExists()
+            NasAccess.forget(c, NasRoute.HOME)
+            ready(false)
+            ui.onNodeWithText("夜航").assertExists()
+        } finally { NasAccess.forget(c, NasRoute.HOME) }
+    }
+
+    @Test fun anUnpairedLibraryCanBeSortedFilteredAndSearchedWithoutNetwork() {
+        val song = Track("8".repeat(24), "江上秋月", "乐手甲", "桥与月", "本机", 245,
+            "song", "", "", 0, "", "content://fixture.invalid/river")
+        val previous = ShelfPlan.read(c)
+        try {
+            runBlocking { ListeningLibrary.register(c, listOf(song)) }
+            ui.setContent { ChajianTheme { MusicDesk(SettingsState(), true) } }
+            waitFor("我喜欢")
+            ui.onNodeWithContentDescription("整理与任务").performClick()
+            ui.onNodeWithText("入库任务").assertDoesNotExist()
+            ui.onNodeWithText("编辑音乐首页").performClick()
+            ui.onNodeWithContentDescription("上移收藏专辑").performClick()
+            ui.onNodeWithContentDescription("显示关注歌手").performClick()
+            ui.onNodeWithText("保存布局").performClick()
+            ui.waitUntil(5000) { ShelfSection.ARTISTS in ShelfPlan.read(c).hidden }
+            Assert.assertEquals(ShelfSection.ALBUMS, ShelfPlan.read(c).order.first())
+            tab(1)
+            ui.onNodeWithText("专辑").performClick()
+            waitFor("桥与月")
+            ui.onNodeWithContentDescription("改用列表").performClick()
+            ui.onNodeWithText("桥与月").assertIsDisplayed()
+            ui.onNodeWithContentDescription("改用封面墙").performClick()
+            ui.onNodeWithText("桥与月").performClick()
+            waitFor("收藏专辑")
+            ui.waitUntil(6000) { ui.onAllNodes(hasText("收藏专辑") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("收藏专辑").performClick()
+            waitFor("取消收藏专辑")
+            ui.onNodeWithContentDescription("关闭面板").performClick()
+            ui.onNodeWithText("单曲").performClick()
+            ui.onNodeWithContentDescription("筛选曲库").performClick()
+            ui.onNodeWithTag("filter-library").performTextInput("秋月")
+            waitFor("江上秋月")
+            ui.onNodeWithText("多选").performClick()
+            ui.onNodeWithText("江上秋月").performClick()
+            waitFor("播放 1")
+            // Complete a second filter while selected. Keep rows that still match.
+            ui.onNodeWithTag("filter-library").performTextReplacement("江上")
+            waitFor("1 首")
+            ui.onNodeWithText("播放 1").assertIsEnabled()
+            ui.onNodeWithText("取消").performClick()
+            tab(2)
+            waitFor("从手机开始")
+            ui.onNodeWithText("在线").assertDoesNotExist()
+            ui.onNodeWithTag("music-finder-query").performTextInput("秋月")
+            ui.onNodeWithContentDescription("在手机搜索").performClick()
+            waitFor("江上秋月")
+            ui.onNodeWithText("全部").performClick()
+            ui.onNodeWithContentDescription("在全部搜索").performClick()
+            waitFor("江上秋月")
+            tab(0)
+            waitFor("收藏专辑")
+        } finally {
+            previous.save(c)
+            runBlocking { ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, false) }
+        }
+    }
+    @Test fun addFromLibraryKeepsTapOrderAcrossFiltersAndAllowsAnotherOccurrence() {
+        val a = Track("9".repeat(24), "小舟入港", "试音", "旅程", "本机", 123, "song", "", "", 0, "",
+            "content://fixture.invalid/boat")
+        val b = a.copy(key = "7".repeat(24), name = "小舟起航", document = "content://fixture.invalid/wake")
+        val seed = runBlocking {
+            ListeningLibrary.register(c, listOf(a, b))
+            ListeningLibrary.save(c, "航线", emptyList())
+        }
+        try {
+            ui.setContent { ChajianTheme { LocalMixEditor(seed, {}) { _, _ -> } } }
+            waitFor("从曲库选择")
+            ui.onNodeWithText("从曲库选择").performClick()
+            fun choose(t: Track) {
+                ui.onNodeWithTag("add-song-filter").performTextReplacement(t.name)
+                val row = hasText(t.name) and hasAnyAncestor(hasTestTag("songs-to-add"))
+                ui.waitUntil(8_000) { ui.onAllNodes(row).fetchSemanticsNodes().size == 1 }
+                ui.onNode(row).performClick()
+            }
+            choose(b)
+            choose(a)
+            ui.onNodeWithText("添加 2 首").performClick()
+            waitFor("编辑手机歌单")
+            ui.onNodeWithText("添加歌曲").performScrollTo().performClick()
+            choose(b)
+            ui.onNodeWithText("添加 1 首").performClick()
+            ui.onNodeWithText("保存").performScrollTo().performClick()
+            waitFor("编辑")
+            runBlocking {
+                val mix = ListeningLibrary.mixes(c).single { it.id == seed.id }
+                Assert.assertEquals(listOf(b.key,a.key,b.key), ListeningLibrary.tracks(c, mix).map { it.key })
+            }
+        } finally {
+            runBlocking { ListeningLibrary.mixes(c).find { it.id == seed.id }?.let { ListeningLibrary.remove(c, it) } }
+        }
+    }
+
+    @Test fun dialogPredictiveBackFollowsBothEdgesAndCanBeCancelledBeforeCommit() {
+        lateinit var dispatcher: OnBackPressedDispatcher
+        lateinit var motion: ReturnMotion
+        lateinit var frame: LayoutCoordinates
+        var completed = 0
+        ui.setContent {
+            ChajianTheme {
+                val scope = rememberCoroutineScope()
+                val back = remember { ReturnMotion(scope) }
+                val bounds = remember { SleeveBounds() }
+                PlayerStage(back, 0, true, { completed++ }, Color.Gray, bounds) {
+                    val owner = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+                    SideEffect { dispatcher = owner.onBackPressedDispatcher; motion = back }
+                    Box(Modifier.fillMaxSize().testTag("stage-content").onGloballyPositioned { frame = it })
+                }
+            }
+        }
+        ui.waitForIdle()
+        // getUnclippedBoundsInRoot uses the original layout size. Map both corners
+        // through the live graphics layer to measure its scale without clipping.
+        fun corners() = ui.runOnIdle {
+            frame.localToRoot(Offset.Zero) to frame.localToRoot(Offset(frame.size.width.toFloat(), 0f))
+        }
+        val before = corners()
+        for (edge in listOf(BackEventCompat.EDGE_LEFT, BackEventCompat.EDGE_RIGHT, BackEventCompat.EDGE_LEFT)) {
+            fun event(f: Float) = BackEventCompat(if (edge == BackEventCompat.EDGE_LEFT) 310f*f else 900f-310f*f,
+                400f, f, edge, SystemClock.uptimeMillis())
+            ui.runOnIdle { dispatcher.dispatchOnBackStarted(event(0f)) }
+            for (p in listOf(.12f, .39f, .62f)) ui.runOnIdle { dispatcher.dispatchOnBackProgressed(event(p)) }
+            ui.waitUntil(5_000) { motion.fraction >= .6f }
+            Assert.assertEquals(if (edge == BackEventCompat.EDGE_LEFT) 1 else -1, motion.edge)
+            val preview = corners()
+            val scale = (preview.second.x - preview.first.x) / (before.second.x - before.first.x)
+            Assert.assertTrue("preview must shrink and descend from $before to $preview",
+                scale in 0.40f..0.75f && preview.first.y > before.first.y)
+            ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+            ui.waitUntil(5_000) { !motion.active }
+            Assert.assertEquals(0, completed)
+            Assert.assertEquals(before, corners())
+        }
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.waitUntil(5_000) { completed == 1 }
+    }
+}

@@ -89,7 +89,7 @@ internal object ArchiveCipher {
     }
 
     /** target is always a disposable private file. Do not parse until this method returns. */
-    suspend fun open(src:InputStream,target:File,password:CharArray,master:ByteArray?=null)=withContext(Dispatchers.IO){
+    suspend fun open(src:InputStream,target:File,password:CharArray,master:ByteArray?=null,limit:Long=MAX)=withContext(Dispatchers.IO){
         try{
             ZipInputStream(src.buffered()).use { envelope->
                 require(envelope.nextEntry?.name==NAME)
@@ -105,7 +105,7 @@ internal object ArchiveCipher {
                         val n=stream.readInt()
                         require(n in 0..CHUNK && seq<Int.MAX_VALUE)
                         total+=n
-                        require(total<=MAX)
+                        require(total<=limit && total<=MAX)
                         val data=ByteArray(n+16).also{stream.readFully(it)}
                         val chunk=cipher(key,header,seq++,n,Cipher.DECRYPT_MODE).doFinal(data)
                         if(n==0)break

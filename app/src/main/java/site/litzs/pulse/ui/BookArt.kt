@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.layout.ContentScale
@@ -34,13 +35,22 @@ internal fun BookLandscape(seed: Int, modifier: Modifier) {
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@drawWithCache onDrawBehind { }
-        val colors = listOf(
+        val ink=woodcut(seed,w,h)
+        onDrawBehind(ink)
+    })
+}
+
+private val skies = listOf(
             listOf(0xff284040, 0xff42635a, 0xff81a188, 0xffffce91, 0xff193634),
             listOf(0xff24375b, 0xff425d89, 0xff879db6, 0xffffdc9a, 0xff152540),
             listOf(0xff624237, 0xffaa604a, 0xffdd9369, 0xfff6d68f, 0xff352d31),
             listOf(0xff3c374e, 0xff735f80, 0xffab8997, 0xffffcb95, 0xff30293f),
             listOf(0xff34515c, 0xff477180, 0xff8cbab6, 0xfff5d2a4, 0xff173845),
-        )[seed.mod(5)].map { Color(it) }
+        ).map { palette->palette.map { Color(it) } }
+
+private fun Density.woodcut(seed:Int,w:Float,h:Float):DrawScope.()->Unit {
+        val colors=skies[seed.mod(skies.size)]
+        if (seed.floorDiv(5).mod(5)!=0) return jacketScene(seed,w,h,colors)
         val rng = kotlin.random.Random(seed)
         val sky = Brush.verticalGradient(colors.take(3))
         val x = w * (.44f + rng.nextFloat() * .35f)
@@ -106,7 +116,7 @@ internal fun BookLandscape(seed: Int, modifier: Modifier) {
         val sunlight = ink(colors[3].copy(.36f), .65.dp)
         val texture = ink(Color.White.copy(.1f), .45.dp)
         val outline = Stroke(.8.dp.toPx())
-        onDrawBehind {
+        return {
             drawRect(sky)
             drawCircle(colors[3], min(h, w) * .145f, Offset(x, y))
             drawIntoCanvas { it.drawRawPoints(PointMode.Lines, rays, sunlight) }
@@ -117,20 +127,61 @@ internal fun BookLandscape(seed: Int, modifier: Modifier) {
             drawPath(birds, colors[3].copy(.8f), style = outline)
             drawIntoCanvas { it.drawRawPoints(PointMode.Lines, grain, texture) }
         }
-    })
+}
+
+/** Books without a jacket share a finite set of landscapes. Their letters, author,
+ * status and progress remain native text. No per-book bitmap or disk lookup for TXT. */
+internal object ShelfLandscapes {
+    const val count=25
+    // Pick from two independent portions of the immutable content id. Retitling,
+    // reordering or changing a folder must not change an unassigned print.
+    fun automatic(id:String):Int {
+        if(id.length!=32)return id.hashCode().mod(count)
+        val palette=id.take(6).toIntOrNull(16)?:return id.hashCode().mod(count)
+        val subject=id.takeLast(6).toIntOrNull(16)?:return id.hashCode().mod(count)
+        return subject.mod(5)*5 + palette.mod(5)
+    }
+    private val images=android.util.LruCache<Int,ImageBitmap>(count)
+    private val queue=Dispatchers.Default.limitedParallelism(1)
+    fun peek(id:Int)=images.get(id.mod(count))
+    suspend fun get(id:Int):ImageBitmap=peek(id)?:withContext(queue) {
+        val seed=id.mod(count)
+        peek(id)?:ImageBitmap(240,336).also {bitmap->
+            val density=Density(2f)
+            val render=density.woodcut(seed,240f,336f)
+            CanvasDrawScope().draw(density,LayoutDirection.Ltr,Canvas(bitmap),Size(240f,336f),render)
+            bitmap.prepareToDraw()
+            images.put(seed,bitmap)
+        }
+    }
+}
+
+@Composable
+internal fun JacketArt(seed:Int,modifier:Modifier){
+    val artId=seed.mod(ShelfLandscapes.count)
+    val available=remember(artId){ShelfLandscapes.peek(artId)}
+    val pic=available ?: key(artId){
+        produceState<ImageBitmap?>(null,artId){
+            value=ShelfLandscapes.get(artId)
+        }.value
+    }
+    if(pic!=null)Image(pic,null,modifier,contentScale=ContentScale.FillBounds)
+    else Spacer(modifier.background(skies[artId.mod(skies.size)][0]))
 }
 
 @Composable
 internal fun CoverBook(v: Volume, modifier: Modifier) {
     val c = LocalContext.current
-    val coverRevision by BookFiles.coverVersion.collectAsState()
-    val poster by
-        produceState<android.graphics.Bitmap?>(null, v.id, v.cover, v.customCover, coverRevision) {
-            value = BookFiles.shelfCover(c,v,350)
+    val pic=if(v.plate>=0 || v.cover.isEmpty() && !v.customCover && !v.online && v.kind!="PDF")null else {
+        val revision by BookFiles.coverVersion.collectAsState()
+        key(v.id,v.cover,v.customCover,revision){
+            produceState<android.graphics.Bitmap?>(null) {
+                value=BookFiles.shelfCover(c,v,350)
+            }.value
         }
-    val shape = RoundedCornerShape(3.dp, 10.dp, 10.dp, 3.dp)
-    Box(modifier.shadow(4.dp, shape).clip(shape)) {
-        val pic = poster
+    }
+    val shape=RoundedCornerShape(3.dp,10.dp,10.dp,3.dp)
+    Box(modifier.shadow(3.dp,shape,clip=true)) {
         if (pic != null)
             Image(
                 pic.asImageBitmap(),
@@ -140,13 +191,8 @@ internal fun CoverBook(v: Volume, modifier: Modifier) {
                 alignment = Alignment.TopCenter,
             )
         else {
-            BookLandscape(
-                (v.id + v.title).hashCode() +
-                    when (v.kind) {
-                        "EPUB" -> 2
-                        "MD" -> 1
-                        else -> 0
-                    },
+            JacketArt(
+                v.plate.takeIf {it>=0}?:ShelfLandscapes.automatic(v.id),
                 Modifier.matchParentSize(),
             )
             Column(

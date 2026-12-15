@@ -62,6 +62,14 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
     val scope = rememberCoroutineScope()
     val r = remember(v.id) { ReadingSession(c, v, scope) }
     ReaderLifecycle(r)
+    val density=androidx.compose.ui.platform.LocalDensity.current
+    val layoutDirection=androidx.compose.ui.platform.LocalLayoutDirection.current
+    val system=WindowInsets.systemGestures
+    val width=androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
+    val margin=with(density){16.dp.toPx()}
+    val left=maxOf(margin,system.getLeft(density,layoutDirection).toFloat())/width
+    val right=maxOf(margin,system.getRight(density,layoutDirection).toFloat())/width
+    SideEffect {r.leftReserve=left.coerceAtMost(.12f);r.rightReserve=right.coerceAtMost(.12f)}
     LaunchedEffect(r.busy) {
         val request = LibraryRequest.query
         if (!r.busy && r.error.isEmpty() && request?.first == v.id) {
@@ -72,11 +80,12 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
             r.page = ReaderSheet.LOOKUP
         }
     }
-    BackHandler(enabled = r.viewingPicture || r.visible || r.selection != null || r.auto) {
+    BackHandler(enabled = r.viewingPicture || r.visible || r.selection != null || r.auto || r.browsingResults) {
         when {
             r.viewingPicture -> r.port.send("close-picture")
             r.selection != null -> r.endSelection()
             r.auto -> r.auto = false
+                !r.visible && r.browsingResults -> r.finishResults(true)
             else -> r.visible = false
         }
     }
@@ -109,7 +118,8 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
                 else if (r.error.isEmpty())
                     key(r.version) {
                         val config = remember { r.config() }
-                        PaperView(r.book, config, r.port, Modifier.fillMaxSize(), r::event)
+                        val viewBook=remember {r.displayCopy()}
+                        PaperView(viewBook, config, r.port, Modifier.fillMaxSize(), r::event)
                     }
                 }
                 if (r.style.ruler && !v.fixed && !r.visible && !r.viewingPicture) FocusBar(r)
@@ -163,6 +173,8 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
             }
         }
         if (r.visible) Controls(r, back)
+        if(r.browsingResults && !r.visible && r.selection==null && r.page==null && r.error.isBlank() && !r.viewingPicture)
+            SearchNavigator(r,Modifier.align(Alignment.BottomCenter))
         if (r.selection != null && !r.visible)
             SelectionTools(r, Modifier.align(Alignment.BottomCenter))
         if (r.notice.isNotBlank() && r.page == null && r.selection == null) {
@@ -181,6 +193,7 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
     }
     if (v.online) SerialReader(r)
     ReadingPanels(r)
+    r.filterSeed?.let { FilterDesk(r,it){ r.filterSeed=null } }
 }
 
 @Composable
@@ -202,6 +215,11 @@ private fun RunningHead(r: ReadingSession, bottom: Boolean) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if(r.pace.comments && !r.book.fixed) {
+                val n=remember(r.notes,p.section){r.chapterComments().size}
+                Text("段评 "+n,Modifier.clickable {r.auto=false;r.page=ReaderSheet.COMMENTS}.padding(horizontal=6.dp),
+                    color=r.foreground,fontSize=12.sp)
+            }
             if (r.fallback) Text("兼容文字", color = color, fontSize = 11.sp)
         } else {
             var now by remember { mutableStateOf("") }
@@ -300,7 +318,8 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
     ) {
         Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 13.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (r.history && !fixed)
+                if(r.browsingResults)TextButton({r.finishResults(true)}){Text("回到查找前",color=accent)}
+                else if (r.history && !fixed)
                     TextButton(
                         onClick = {
                             r.previousLocation()
@@ -333,9 +352,9 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                     fontSize = 14.sp,
                 )
                 Slider(
-                    value = slide ?: r.position.percent.toFloat(),
+                    value = (slide ?: r.position.percent.toFloat()).coerceIn(0f,r.lastPercent),
                     onValueChange = { slide = it },
-                    valueRange = 0f..100f,
+                    valueRange = 0f..r.lastPercent,
                     modifier = Modifier.weight(1f),
                     onValueChangeFinished = {
                         slide?.let { r.seek(it.roundToInt()) }
@@ -388,6 +407,7 @@ private fun SelectionTools(r: ReadingSession, modifier: Modifier) {
         modifier
             .padding(12.dp)
             .background(Navy, RoundedCornerShape(20.dp))
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -403,6 +423,10 @@ private fun SelectionTools(r: ReadingSession, modifier: Modifier) {
             Text("划线", color = Apricot)
         }
         TextButton(onClick = { r.draft = selected }) { Text("笔记", color = Foam) }
+        if(r.book.kind in listOf("TXT","连载"))TextButton({
+            r.endSelection()
+            r.filterSeed=selected.text
+        }){Text("替换", color=Foam)}
         TextButton(
             onClick = {
                 r.query = selected.text.take(120)
@@ -430,5 +454,27 @@ private fun SelectionTools(r: ReadingSession, modifier: Modifier) {
             Text("查词", color = Color.White)
         }
         IconButton(onClick = r::endSelection) { Glyph(Mark.CLOSE, Color.White, 18.dp, "结束选择") }
+    }
+}
+
+@Composable
+private fun SearchNavigator(r:ReadingSession,modifier:Modifier) {
+    val count=r.results.size
+    val index=r.resultIndex
+    val panel=if(r.background.luminance() < .4f)Color(0xff222934) else Color(0xfffcfbf7)
+    val ink=if(r.background.luminance() < .4f)Foam else Tide
+    Surface(modifier.navigationBarsPadding().padding(horizontal=10.dp,vertical=12.dp)
+        .widthIn(max=440.dp),color=panel,shadowElevation=5.dp,shape=RoundedCornerShape(26.dp)){
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=4.dp),verticalAlignment=Alignment.CenterVertically) {
+            IconButton({r.stepResult(-1)},enabled=index>0) {
+                Glyph(Mark.BACK,if(index>0)ink else Quiet,17.dp,"上一处")
+            }
+            TextButton({r.page=ReaderSheet.LOOKUP}){Text("${index+1} / $count",color=ink,maxLines=1)}
+            IconButton({r.stepResult(1)},enabled=index<count-1) {
+                Glyph(Mark.NEXT,if(index<count-1)ink else Quiet,17.dp,"下一处")
+            }
+            TextButton({r.finishResults(true)}){Text("回到原段",color=ink)}
+            IconButton({r.finishResults()}){Glyph(Mark.CLOSE,ink,15.dp,"留在本处")}
+        }
     }
 }

@@ -76,7 +76,7 @@ internal fun BoxScope.BookmarkPull(r: ReadingSession,content:@Composable ()->Uni
 }
 
 @Composable
-internal fun NativePaper(r:ReadingSession){
+internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Unit)?=null){
     var bounds by remember{mutableStateOf(IntSize.Zero)}
     val s=r.style
     val scale=LocalDensity.current.density
@@ -92,19 +92,20 @@ internal fun NativePaper(r:ReadingSession){
     LaunchedEffect(layout) {
         val engine=layout?:return@LaunchedEffect
         suspend fun place(index:Int,at:Int?=null,point:Pointer?=null,fraction:Float?=null,search:Boolean=false){
-            if(index !in book.pages.indices){
+            if(index !in 0 until r.available){
                 r.auto=false
-                r.message(if(index<0)"已经在首页" else "已经到末页")
+                r.message(if(index<0)"已经在首页" else if(r.restricted)r.paceBoundary else "已经到末页")
                 return
             }
             val pages=try{engine.pages(index)}catch(e:java.io.FileNotFoundException){
+                currentCoroutineContext().ensureActive()
                 if(!book.online)throw e
                 r.busy=false
                 r.pendingSection=index
                 r.auto=false
                 return
             }
-            ensureActive()
+            currentCoroutineContext().ensureActive()
             val target=point?.let{pages.first().text.range(it.cfi)}
             val p=when{
                 at!=null -> at
@@ -121,18 +122,31 @@ internal fun NativePaper(r:ReadingSession){
             r.busy=false
         }
         try {
-            place(r.position.section,point=r.position)
-            for(move in r.moves){
-                when(move){
-                    is NativeMove.To->place(move.point.section,point=move.point,search=move.hit)
-                    is NativeMove.Fraction->place(move.index,fraction=move.part)
-                    is NativeMove.By->{
-                        val p=shown?:continue
-                        val next=p.number+move.delta
-                        when{
-                            next<0->place(p.text.index-1,at=Int.MAX_VALUE)
-                            next>=p.count->place(p.text.index+1,at=0)
-                            else->place(p.text.index,at=next)
+            coroutineScope {
+                var currentJob:Job?=launch(start=CoroutineStart.UNDISPATCHED) {
+                    place(r.position.section,point=r.position)
+                }
+                for(move in r.moves) {
+                    when(move) {
+                        is NativeMove.By -> {
+                            currentJob?.join()
+                            val p=shown?:continue
+                            val next=p.number+move.delta
+                            when {
+                                next<0->place(p.text.index-1,at=Int.MAX_VALUE)
+                                next>=p.count->place(p.text.index+1,at=0)
+                                else->place(p.text.index,at=next)
+                            }
+                        }
+                        else->{
+                            currentJob?.cancel()
+                            currentJob=launch(start=CoroutineStart.UNDISPATCHED) {
+                                when(move) {
+                                    is NativeMove.To->place(move.point.section,point=move.point,search=move.hit)
+                                    is NativeMove.Fraction->place(move.index,fraction=move.part)
+                                    else -> Unit
+                                }
+                            }
                         }
                     }
                 }
@@ -146,10 +160,10 @@ internal fun NativePaper(r:ReadingSession){
     val current=shown
     LaunchedEffect(current?.text?.index,layout){
         if(current!=null && layout!=null){
-            delay(180)
+            delay(75)
             val i=current.text.index
             for(next in listOf(i+1,i-1)){
-                if(next !in book.pages.indices)continue
+                if(next !in 0 until r.available)continue
                 try{layout.pages(next)}catch(e:CancellationException){throw e}catch(_:Exception){}
             }
         }
@@ -174,17 +188,24 @@ internal fun NativePaper(r:ReadingSession){
         }
         .pointerInput(current){
             try{
-                detectHorizontalDragGestures(
-                    onDragEnd={
-                        if(abs(drag)>=size.width*.12f)r.turn(drag<0)
-                        drag=0f
-                    },
-                    onDragCancel={drag=0f}
-                ){p,dx->
-                    if(r.selection==null && !r.visible){
-                        drag=(drag+dx).coerceIn(-size.width.toFloat(),size.width.toFloat())
-                        p.consume()
+                awaitEachGesture {
+                    val down=awaitFirstDown(requireUnconsumed=false)
+                    if(r.reserved(down.position.x/size.width) || r.selection!=null || r.visible)
+                        return@awaitEachGesture
+                    val first=awaitHorizontalTouchSlopOrCancellation(down.id){p,dx->
+                        if(r.selection==null && !r.visible) {
+                            drag=dx
+                            p.consume()
+                        }
+                    }?:return@awaitEachGesture
+                    val complete=horizontalDrag(first.id){change->
+                        if(r.selection==null && !r.visible){
+                            drag=(drag+change.positionChange().x).coerceIn(-size.width.toFloat(),size.width.toFloat())
+                            change.consume()
+                        }
                     }
+                    if(complete && abs(drag)>=size.width*.12f)r.turn(drag<0)
+                    drag=0f
                 }
             }finally{drag=0f}
         }
@@ -248,6 +269,7 @@ internal fun NativePaper(r:ReadingSession){
                         for(g in page.glyphs)c.drawText(g.value,g.bounds.left+g.glyphOffsetX,g.baselinePx,
                             if(g.emphasized)layout.titlePaint else layout.paint)
                     }
+                    afterDraw?.invoke(page.text.index,page.number)
                 }
         }
     }

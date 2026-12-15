@@ -33,13 +33,15 @@ internal object WebRules {
         }
     }
 
+    private val numberIndex=Regex("\\[(-?\\d+|\\*)\\]")
     private fun json(root: Any, key: String): List<Any> {
-        val path =
-            key.replace(Regex("(?i)^@?json:"), "")
-                .removePrefix("$")
-                .replace(Regex("\\[['\"]([^'\"]+)['\"]\\]"), ".$1")
-                .replace(Regex("\\[(-?\\d+|\\*)\\]"), ".$1")
-                .trim('.')
+        val query=JsonSelectors.path(key)
+        JsonSelectors.compound(root,query)?.let { return it }
+        val trimmed=query.removePrefix("$").trim('.')
+        if(root is JSONObject && '.' !in trimmed && '[' !in trimmed && trimmed.isNotEmpty()){
+            return sequenceOfValues(root.opt(trimmed))
+        }
+        val path = if ('[' in trimmed) numberIndex.replace(trimmed,".$1").trim('.') else trimmed
         var nodes = listOf(root)
         for (k in path.split('.').filter { it.isNotEmpty() }) {
             val next = mutableListOf<Any>()
@@ -53,6 +55,7 @@ internal object WebRules {
                 }
                 is JSONObject -> o.opt(k)?.let { next.add(it) }
             }
+            require(next.size<=30000) { "书源返回的条目过多" }
             nodes = next.filterNot { it == JSONObject.NULL }
         }
         return nodes.flatMap { v ->
@@ -87,6 +90,10 @@ internal object WebRules {
         }
         return found
     }
+
+    private val cssPrefix=Regex("(?i)^@?css:")
+    private val xpathPrefix=Regex("(?i)^@xpath:")
+    private fun String.isPath()=startsWith('/') || startsWith("./") || startsWith("@xpath:",true)
 
     private val marker = Regex("(?i)@js:|<js>")
     private val expression = Regex("\\{\\{([^{}]+)\\}\\}")
@@ -131,12 +138,12 @@ internal object WebRules {
         for (alt in rule.parts("||")) {
             val results=alt.parts("&&").flatMap { block ->
                 interleave(block.parts("%%").map { item ->
-                    val r=item.trim().replace(Regex("(?i)^@?css:"), "")
+                    val r=item.trim().removePrefix("@@").replace(cssPrefix, "")
                     when {
                         r.isEmpty() -> emptyList()
                         root !is Element -> json(root,r)
-                        r.startsWith("//") || r.startsWith("@xpath:",true) ->
-                            root.selectXpath(r.replace(Regex("(?i)^@xpath:"),"")).toList()
+                        r.isPath() ->
+                            root.selectXpath(r.replace(xpathPrefix,"")).toList()
                         else -> elements(root,r.parts("@"))
                     }
                 })
@@ -168,11 +175,11 @@ internal object WebRules {
         return text
     }
 
-    private fun values(root: Any, rule: String, html: Boolean = false, js:RuleScript?=null): List<String> {
+    internal fun values(root: Any, rule: String, html: Boolean = false, js:RuleScript?=null, fields:RuleFields?=null): List<String> {
         if (rule.isBlank()) return emptyList()
         script(rule)?.let { block ->
             val input = if (block.prefix.isEmpty()) fragment(root)
-                else values(root,block.prefix,html).joinToString("\n")
+                else values(root,block.prefix,html,js,fields).joinToString("\n")
             var output=sequenceOfValues(engine(js).run(block.body,input)).map { it.toString() }
             var suffix=block.suffix
             var limit=4
@@ -199,20 +206,21 @@ internal object WebRules {
                 group.parts("&&").flatMap { item ->
                     val core = item.substringBefore("##").trim()
                     val re = item.substringAfter("##", "")
+                    val expanded=fields?.expand(core)
                     val values =
                         when {
+                            expanded!=null -> listOf(expanded)
                             root is CaptureRow -> listOf(CaptureRules.expand(root,core))
-                                root !is Element -> json(root, core).map { it.toString() }
-                            core.startsWith("http://") || core.startsWith("https://") ->
-                                listOf(core)
+                            core.startsWith("http://") || core.startsWith("https://") -> listOf(core)
+                            root !is Element -> json(root, core).map { it.toString() }
                             else -> {
-                                var simple = core.replace(Regex("(?i)^@?css:"), "")
+                                var simple = core.removePrefix("@@").replace(cssPrefix, "")
                                 val xpath =
-                                    simple.startsWith("@xpath:", true) || simple.startsWith("//")
+                                    simple.isPath()
                                 val attr: String
                                 val nodes: List<Element>
                                 if (xpath) {
-                                    simple = simple.replace(Regex("(?i)^@xpath:"), "")
+                                    simple = simple.replace(xpathPrefix, "")
                                     val suffix = Regex("/(?:text\\(\\)|@([\\w-]+))$").find(simple)
                                     attr = suffix?.groupValues?.get(1).orEmpty().ifEmpty { "text" }
                                     nodes =
@@ -276,19 +284,27 @@ internal object WebRules {
         site: ReadingSource,
         explore: Boolean = false,
         js: RuleScript? = null,
+        keyword:String="",
+        pageNumber:Int=1,
     ): List<ShelfHit> {
         val rules =
             if (explore && site.raw.obj("ruleExplore").length() > 0) site.raw.obj("ruleExplore")
             else site.ruleSearch
         val r = rules.field("bookList")
         require(r.isNotBlank()) { "找不到列表规则" }
-        val selector=r.removePrefix("-")
+        val source=r.removePrefix("-")
+        val root=if(source.startsWith(":")) page.text else parse(page)
+        val scope=RuleFields(root,page.url,js,keyword,pageNumber)
+        val selector=scope.declare(source)
         val list = if(selector.startsWith(":")) CaptureRules.rows(page.text,selector)
-            else nodes(parse(page), selector,js)
+            else nodes(root,selector,js)
         return (if (r.startsWith('-')) list.reversed() else list)
             .mapNotNull { row ->
-                fun read(key: String) = values(row, rules.field(key),js=js).firstOrNull().orEmpty()
+                val fields=scope.row(row)
+                fun read(key:String) = fields.first(rules.field(key))
                 val title = read("name")
+                if(title.isBlank()) return@mapNotNull null
+                val author=read("author")
                 val ref =
                     absolute(
                         page.url,
@@ -296,14 +312,15 @@ internal object WebRules {
                             (row as? Element)?.selectFirst("a[href]")?.attr("href").orEmpty()
                         },
                     )
-                if (title.isEmpty() || ref.isEmpty()) return@mapNotNull null
+                if (ref.isEmpty()) return@mapNotNull null
                 ShelfHit(
                     title.take(120),
-                    read("author").take(90),
+                    author.take(90),
                     ref,
                     read("intro").take(500),
                     cover = absolute(page.url, read("coverUrl")),
                     latest = read("lastChapter").take(140),
+                    words = read("wordCount").take(50),
                 )
             }
             .distinctBy { it.url }
@@ -372,7 +389,7 @@ internal object WebRules {
         val result=BookNet.document(c,site,request.url,request.body,
             headers=request.headers,encoding=request.charset)
         val found = RuleScript.use(c,site,result.url,key,page,step) { js ->
-            searchResults(result, site, choice.isNotEmpty(),js)
+            searchResults(result, site, choice.isNotEmpty(),js,key,page)
         }
         return Listing(
             found,
@@ -385,51 +402,95 @@ internal object WebRules {
     fun toc(page: DocumentPage, site: ReadingSource, js:RuleScript?=null): Pair<List<WebChapter>, String> {
         val root = parse(page)
         val rule = site.ruleToc
-        val selector=rule.field("chapterList").removePrefix("-")
+        val scope=RuleFields(root,page.url,js)
+        val selector=scope.declare(rule.field("chapterList").removePrefix("-"))
         val list=if(selector.startsWith(":")) CaptureRules.rows(page.text,selector) else nodes(root,selector,js)
         val chapters =
             list.mapNotNull { row ->
-                val title =
-                    values(row, rule.field("chapterName"),js=js).firstOrNull() ?: return@mapNotNull null
-                val path =
-                    values(row, rule.field("chapterUrl"),js=js).firstOrNull() ?: return@mapNotNull null
+                val fields=scope.row(row)
+                val title=fields.first(rule.field("chapterName"))
+                val path=fields.first(rule.field("chapterUrl"))
+                if(title.isBlank() || path.isBlank()) return@mapNotNull null
                 val url = absolute(page.url, path)
                 if (url.isBlank()) null else WebChapter(title.take(160), url)
             }
         return chapters to
-            absolute(page.url, values(root, rule.field("nextTocUrl"),js=js).firstOrNull().orEmpty())
+            absolute(page.url, scope.first(rule.field("nextTocUrl")))
     }
 
-    suspend fun chapters(c: Context, site: ReadingSource, book: String): List<WebChapter> = withContext(Dispatchers.IO) {
-        ReadingStep.INFO.requireReady(c,site)
-        ReadingStep.TOC.requireReady(c,site)
-        val info = BookNet.document(c, site, book)
-        val from = RuleScript.use(c,site,info.url,step=ReadingStep.INFO) { js ->
-            values(parse(info), site.ruleInfo.field("tocUrl"),js=js).firstOrNull()
+    private fun detailFields(page:DocumentPage,all:Any,rules:JSONObject,js:RuleScript?):RuleFields {
+        val scope=RuleFields(all,page.url,js)
+        val init=scope.declare(rules.field("init"))
+        if(init.isBlank()) return scope
+        return nodes(all,init,js).firstOrNull()?.let { scope.row(it) } ?: scope
+    }
+
+    internal fun profile(page:DocumentPage,site:ReadingSource,js:RuleScript?=null):BookProfile {
+        val all=parse(page)
+        val rules=site.ruleInfo
+        val scope=detailFields(page,all,rules,js)
+        fun field(name:String)=scope.first(rules.field(name)).trim()
+        val name=field("name").ifEmpty {
+            (all as? Element)?.let {it.selectFirst("h1")?.text()?:it.selectFirst("title")?.text()}.orEmpty()
         }
-        var page =
-            if (from.isNullOrBlank() || absolute(info.url, from) == info.url) info
-            else BookNet.document(c, site, absolute(info.url, from))
-        val visited = mutableSetOf<String>()
-        val output = mutableListOf<WebChapter>()
-        while (visited.add(page.url)) {
-            require(visited.size <= 100 && output.size < 30000) { "目录过长，请缩小书源返回范围" }
-            val (items, next) = RuleScript.use(c,site,page.url,step=ReadingStep.TOC) { js -> toc(page, site, js) }
-            output.addAll(items)
-            if (next.isEmpty() || next in visited) break
-            delay(420)
-            page = BookNet.document(c, site, next)
+        require(name.isNotBlank()){"书源没有解析到书名，请切换书源或补充详情规则"}
+        val hit=ShelfHit(name.take(180),field("author").take(160),page.url,field("intro").take(8192),
+            cover=absolute(page.url,field("coverUrl")),latest=field("lastChapter").take(180),words=field("wordCount").take(50))
+        val link=field("tocUrl")
+        return BookProfile(hit,if(link.isBlank())page.url else absolute(page.url,link).ifBlank {page.url})
+    }
+
+    suspend fun details(c:Context,site:ReadingSource,url:String,bookId:String=""):BookProfile=ReadingJournal.measure(ReadingStep.INFO,site,bookId) {
+        withContext(Dispatchers.IO) {
+            ReadingStep.INFO.requireReady(c,site)
+            val page=BookNet.document(c,site,url)
+            RuleScript.use(c,site,page.url,step=ReadingStep.INFO,bookId=bookId){js->profile(page,site,js)}
         }
-        require(output.isNotEmpty()) { "未能解析章节，请检查目录规则" }
-        output
-            .distinctBy { it.url }
-            .let { if (site.ruleToc.field("chapterList").startsWith("-")) it.reversed() else it }
+    }
+
+    suspend fun chapters(c: Context, site: ReadingSource, book: String,bookId:String=""): List<WebChapter> = ReadingJournal.measure(ReadingStep.TOC,site,bookId) {
+        withContext(Dispatchers.IO) {
+            ReadingStep.INFO.requireReady(c,site)
+            ReadingStep.TOC.requireReady(c,site)
+            val info = BookNet.document(c, site, book)
+            val from = RuleScript.use(c,site,info.url,step=ReadingStep.INFO,bookId=bookId) { js ->
+                val rule=site.ruleInfo
+                val target=rule.field("tocUrl")
+                if(target.isBlank()) "" else {
+                    val fields=detailFields(info,parse(info),rule,js)
+                    // Some sources set ID variables as a side effect of extracting the name.
+                    if(target.contains("@get:",true)) {
+                        for(key in listOf("name","author","intro","lastChapter","coverUrl","wordCount"))
+                            rule.field(key).takeIf { it.contains("@put:",true) }?.let { fields.declare(it) }
+                    }
+                    fields.first(target)
+                }
+            }
+            var page =
+                if (from.isNullOrBlank() || absolute(info.url, from) == info.url) info
+                else BookNet.document(c, site, absolute(info.url, from))
+            val visited = mutableSetOf<String>()
+            val output = mutableListOf<WebChapter>()
+            while (visited.add(page.url)) {
+                require(visited.size <= 100 && output.size < 30000) { "目录过长，请缩小书源返回范围" }
+                val (items, next) = RuleScript.use(c,site,page.url,step=ReadingStep.TOC,bookId=bookId) { js -> toc(page, site, js) }
+                output.addAll(items)
+                if (next.isEmpty() || next in visited) break
+                delay(420)
+                page = BookNet.document(c, site, next)
+            }
+            require(output.isNotEmpty()) { "未能解析章节，请检查目录规则" }
+            output
+                .distinctBy { it.url }
+                .let { if (site.ruleToc.field("chapterList").startsWith("-")) it.reversed() else it }
+        }
     }
 
     fun segment(page: DocumentPage, site: ReadingSource, js:RuleScript?=null): Segment {
         val root = parse(page)
         val rule = site.ruleContent
-        val raw = values(root, rule.field("content"), true,js)
+        val fields=RuleFields(root,page.url,js)
+        val raw = fields.read(rule.field("content"),true)
         var text = raw.joinToString("\n")
         if (text.contains(Regex("<(?:p|div|br|span|body)\\b", RegexOption.IGNORE_CASE))) {
             val doc = Jsoup.parse(text)
@@ -461,7 +522,7 @@ internal object WebRules {
         return Segment(
             text,
             images,
-            absolute(page.url, values(root, rule.field("nextContentUrl"),js=js).firstOrNull().orEmpty()),
+            absolute(page.url, fields.first(rule.field("nextContentUrl"))),
         )
     }
 
@@ -470,24 +531,27 @@ internal object WebRules {
         site: ReadingSource,
         chapter: WebChapter,
         stop: Set<String>,
-    ): Segment = withContext(Dispatchers.IO) {
-        val visited = mutableSetOf<String>()
-        val text = StringBuilder()
-        val images = mutableListOf<String>()
-        var next = chapter.url
-        while (next.isNotBlank() && visited.add(next)) {
-            require(visited.size <= 60 && text.length <= 2000000 && images.size < 4000) { "单章分页过多" }
-            ReadingStep.BODY.requireReady(c,site)
-            val document = BookNet.document(c, site, next)
-            val part = RuleScript.use(c,site,document.url,step=ReadingStep.BODY) { js -> segment(document,site,js) }
-            if (site.comic) images += part.images else text.appendLine(part.body)
-            next = part.next
-            if (next in stop || next.isBlank()) break
-            delay(420)
+        bookId:String="",
+    ): Segment = ReadingJournal.measure(ReadingStep.BODY,site,bookId) {
+        withContext(Dispatchers.IO) {
+            val visited = mutableSetOf<String>()
+            val text = StringBuilder()
+            val images = mutableListOf<String>()
+            var next = chapter.url
+            while (next.isNotBlank() && visited.add(next)) {
+                require(visited.size <= 60 && text.length <= 2000000 && images.size < 4000) { "单章分页过多" }
+                ReadingStep.BODY.requireReady(c,site)
+                val document = BookNet.document(c, site, next)
+                val part = RuleScript.use(c,site,document.url,step=ReadingStep.BODY,bookId=bookId) { js -> segment(document,site,js) }
+                if (site.comic) images += part.images else text.appendLine(part.body)
+                next = part.next
+                if (next in stop || next.isBlank()) break
+                delay(420)
+            }
+            require(if (site.comic) images.isNotEmpty() else text.isNotBlank()) {
+                "未解析到正文。请检查书源，或确认本章是否需要登录。"
+            }
+            Segment(text.toString().trim(), images.distinct())
         }
-        require(if (site.comic) images.isNotEmpty() else text.isNotBlank()) {
-            "未解析到正文。请检查书源，或确认本章是否需要登录。"
-        }
-        Segment(text.toString().trim(), images.distinct())
     }
 }

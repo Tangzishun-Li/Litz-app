@@ -111,7 +111,11 @@ class FeatureJourneyTest {
         waitText("搜索音乐")
         tap("搜索音乐")
         waitText("从手机开始")
+        tap("分源搜索")
+        waitText("搜索音乐")
         ui.onNodeWithContentDescription("关闭面板").performClick()
+        waitText("从手机开始")
+        leave()
         waitText("搜索音乐")
         tap("收藏馆")
         waitText("未固定到底部",true)
@@ -138,6 +142,43 @@ class FeatureJourneyTest {
         waitText("收起明细")
         ui.onNodeWithContentDescription("返回上一级").performClick()
         waitText("今日时光")
+    }
+
+    @Test fun addDeskSeparatesBookListsFromDetailsAndNeverDialsWhileReviewing() {
+        ui.onAllNodesWithText("阅读").onLast().performClick()
+        waitText("书房")
+        ui.onNodeWithContentDescription("添加书籍").performClick()
+        waitText("整理与备份")
+        ui.onNodeWithText("详情地址加书").performScrollTo().performClick()
+        waitText("从详情地址添加")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("https://books.example/a\nhttps://books.example/a")
+        tap("匹配书源")
+        waitText("重复地址")
+        shot("address-review")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        waitText("匹配书源")
+        repeat(2) {
+            tap("匹配书源")
+            waitText("重复地址")
+            tap("修改地址")
+            waitText("匹配书源")
+        }
+        tap("全屏")
+        tap("匹配书源")
+        waitText("重复地址")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        waitText("匹配书源")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
+        waitText("书房")
+        ui.onNodeWithContentDescription("添加书籍").performClick()
+        waitText("书单互通")
+        ui.onNodeWithText("书单互通").performScrollTo().performClick()
+        waitText("预览书单")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("""[{"name":"远山","author":"夏岚"},{"name":"溪流"}]""")
+        tap("预览书单")
+        waitText("无作者",true)
+        waitText("远山")
+        shot("book-list")
     }
 
     @Test fun drawerExpandsThenIgnoresDownwardSwipes() {
@@ -185,9 +226,23 @@ class FeatureJourneyTest {
             ui.waitUntil(10000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
             ui.onNodeWithTag(tag).performTouchInput { longClick() }
             waitText("书籍详情")
+            tap("换封面")
+            waitText("设计书封")
+            tap("夜车")
+            tap("陶红")
+            waitText("夜车 · 陶红")
+            Assert.assertEquals(-1,ReaderStore.progress(c,sample).plate)
+            shot("jacket")
+            tap("应用书封")
+            ui.waitUntil(10000) {ui.onAllNodesWithText("设计书封").fetchSemanticsNodes().isEmpty()}
+            Assert.assertEquals(12,ReaderStore.progress(c,sample).plate)
             ui.onNodeWithContentDescription("关闭面板").performClick()
             ui.onNodeWithContentDescription("管理书架").performClick()
             ui.onNodeWithTag(tag).performClick()
+            waitText("已选 1")
+            ui.onNodeWithTag("shelf-details-"+sample.id).performClick()
+            waitText("书籍详情")
+            ui.onNodeWithContentDescription("关闭面板").performClick()
             waitText("已选 1")
             tap("分组")
             waitText("确定加入")
@@ -203,11 +258,52 @@ class FeatureJourneyTest {
             waitText("书房")
             ui.onNodeWithContentDescription("切换封面墙").performClick()
             shot("shelf-group")
+            ui.onNodeWithContentDescription("切换书组").performClick()
+            waitText("各组独立保留浏览位置")
+            ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("春")
+            ui.onNode(hasText("春季") and hasAnyAncestor(isDialog())).performClick()
+            ui.waitUntil(8000) {ui.onAllNodesWithText("各组独立保留浏览位置").fetchSemanticsNodes().isEmpty()}
+            ui.onNodeWithContentDescription("返回书架首页").assertIsDisplayed()
+            ui.waitUntil(8000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag(tag).assertIsDisplayed()
         } finally {
             ShelfFolders.save(c,groups)
             edition.edit().remove("rows").remove("shelf_display_v2").apply()
             p.edit().remove(sample.id+"shelf").remove(sample.id+"groups").apply()
             kotlinx.coroutines.runBlocking {ReaderStore.remove(c,sample)}
+        }
+    }
+
+    @Test fun sourceManagerRestoresFilterAndRowSixHundredWhenReturningFromEditor() {
+        val original=Sources.list(c)
+        val batch=(1..1000).map {n-> ReadingSource(fixtureBook("https://shelfn$n.invalid/","松间 "+n)
+            .put("bookSourceGroup",if(n<=900)"旅行笔记" else "自然"))}
+        try {
+            Sources.change(c,batch)
+            ui.onAllNodesWithText("阅读").onLast().performClick()
+            tap("书源")
+            tap("旅行笔记")
+            waitText("当前 900 ",true)
+            ui.onNodeWithTag("litz-source-list").performScrollToIndex(600)
+            waitText("松间 600")
+            tap("松间 600")
+            waitText("编辑书源")
+            ui.onNodeWithContentDescription("关闭面板").performClick()
+            waitText("松间 600")
+            ui.onNodeWithText("松间 600").assertIsDisplayed()
+            ui.onNodeWithText("旅行笔记").assertIsSelected()
+            tap("批量")
+            ui.onNodeWithText("选择区间").performScrollTo().performClick()
+            waitText("加入选择")
+            ui.onNodeWithTag("source-range-a").performTextReplacement("600")
+            ui.onNodeWithTag("source-range-b").performTextReplacement("608")
+            tap("加入选择")
+            waitText("已选 9")
+            ui.onNodeWithText("停用").performScrollTo().performClick()
+            waitText("已更新 9 个书源")
+            Assert.assertEquals((600..608).map {"松间 "+it}, Sources.list(c).filter {it.name.startsWith("松间 ") && !it.enabled}.map{it.name})
+        } finally {
+            Sources.change(c,original,batch.mapTo(hashSetOf()){it.id})
         }
     }
 
@@ -246,6 +342,14 @@ class FeatureJourneyTest {
         tap("搜索")
         waitText("远山来信")
         shot("subscription-results")
+        val searched=local.requests.count {it=="/find"}
+        tap("只查书架")
+        waitText("搜索书架")
+        ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("只在本机查找的另一个词")
+        waitText("书架中暂时没有匹配项")
+        tap("已选书源")
+        waitText("远山来信")
+        Assert.assertEquals(searched,local.requests.count {it=="/find"})
         tap("远山来信")
         waitText("目录 · 2 章")
         val beforeTrial=kotlinx.coroutines.runBlocking { site.litzs.pulse.data.ReaderStore.books(c).map {it.id} }
@@ -261,6 +365,12 @@ class FeatureJourneyTest {
         tap("修改搜索")
         ui.onNodeWithContentDescription("关闭面板").performClick()
         waitText("林间书单")
+        waitText("搜书")
+        ui.onNodeWithContentDescription("搜索订阅 林间书单").performClick()
+        waitText("林间书单  ·  1 / 1 可搜")
+        Assert.assertEquals(searched,local.requests.count {it=="/find"})
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        waitText("林间书单")
                 tap("添加订阅")
                 waitText("仅保存")
                 ui.onAllNodes(hasSetTextAction())[1].performTextReplacement(local.subscription)
@@ -274,9 +384,13 @@ class FeatureJourneyTest {
                 tap("取消")
                 waitText("林间书单")
                 ui.onNodeWithContentDescription("搜索订阅").performClick()
-                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("无结果")
+                ui.waitUntil(5000) {
+                    ui.onAllNodesWithTag("subscription-filter").fetchSemanticsNodes().size==1
+                }
+                ui.onNodeWithTag("subscription-filter").assertIsDisplayed().performTextReplacement("无结果")
                 waitText("没有匹配的订阅")
                 ui.onNodeWithContentDescription("清除搜索").performClick()
+                ui.waitUntil(5000){ui.onAllNodesWithTag("subscription-filter").fetchSemanticsNodes().isEmpty()}
                 waitText("林间书单")
                 ui.onNodeWithContentDescription("关闭面板").performClick()
                 tap("书源")

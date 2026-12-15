@@ -45,6 +45,7 @@ internal class LibrarySync(
     val options get() = LibraryOptions(prefs.getBoolean("all",false),prefs.getBoolean("rules",true))
     val lastNotice get() = prefs.getString("outcome","").orEmpty()
     val lastHead get() = prefs.getString("head","").orEmpty()
+    val pendingReview get() = prefs.getStringSet("chapterReview",emptySet()).orEmpty().toSet()
 
     private fun checkReader() {
         if (!Part.READER.enabled(c) || PhoneIdentity.EDGE != net.server || net.server.isBlank())
@@ -91,7 +92,7 @@ internal class LibrarySync(
                         if (deck == null) throw LibraryIssue("服务器上还没有存档")
                         val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
                         try {
-                            JSONObject().put("version",1).put("key",Base64.encodeToString(key, Base64.NO_WRAP))
+                            JSONObject().put("version",LibraryBooks.VERSION).put("key",Base64.encodeToString(key, Base64.NO_WRAP))
                                 .put("books",JSONArray())
                         } finally { key.fill(0) }
                     }
@@ -115,6 +116,84 @@ internal class LibrarySync(
                     next
                 } finally { pass.fill('\u0000') }
             }
+        }
+
+
+    private suspend fun bookProgress(password:String,id:String,expected:String,
+        apply:suspend (LibraryState,CharArray,Volume,JSONObject,JSONObject?,ProgressReview)->LibraryReport):LibraryReport =
+        withContext(Dispatchers.IO) {
+            guard.withLock {
+                require(id.matches(Regex("[a-f0-9]{32}")) && password.length in 10..256)
+                checkReader()
+                if(!ProgressReview.enabled(ReaderStore.load(c,id)))throw LibraryIssue("这本书不参与同步")
+                val state=net.status()
+                if(state.head!=expected)throw LibraryHttp(409)
+                val pass=password.toCharArray()
+                try {
+                    val root=state.editions.firstOrNull()?.let { index(it,pass) }?:run {
+                        val key=ByteArray(32).also {SecureRandom().nextBytes(it)}
+                        try {
+                            JSONObject().put("version",LibraryBooks.VERSION).put("books",JSONArray())
+                                .put("key",Base64.encodeToString(key,Base64.NO_WRAP))
+                        } finally {key.fill(0)}
+                    }
+                    val row=root.getJSONArray("books").objects().firstOrNull {it.getString("id")==id}
+                    val v=ReaderStore.load(c,id)
+                    val review=ProgressReview.inspect(c,v,state.head,row)
+                    checkReader()
+                    apply(state,pass,v,root,row,review)
+                } finally {pass.fill('\u0000')}
+            }
+        }
+
+    suspend fun compareBook(password:String,id:String,expected:String):ProgressReview {
+        var diff:ProgressReview?=null
+        bookProgress(password,id,expected) {state,_,_,_,_,review->
+            diff=review
+            LibraryReport(state,"")
+        }
+        return checkNotNull(diff)
+    }
+    suspend fun choosePosition(password:String,preview:ProgressReview,usePhone:Boolean):LibraryReport =
+        bookProgress(password,preview.id,preview.head) {state,pass,book,root,row,current->
+            if(preview!=current)throw LibraryIssue("阅读位置已变化，请重新比较")
+            if(!current.compatible)throw LibraryIssue("两端分章或版本不同，请核对书籍后重试")
+            val now=System.currentTimeMillis()/1000
+            if(!usePhone) {
+                val other=checkNotNull(current.remote)
+                // Reconfirm the server version and local snapshot just before changing the phone.
+                if(net.status().head!=state.head)throw LibraryHttp(409)
+                checkReader()
+                if(ProgressReview.inspect(c,ReaderStore.load(c,book.id),state.head,row)!=current)
+                    throw LibraryIssue("阅读位置已变化，请重新比较")
+                other.restore(c,book.id,now)
+                ReaderStore.updated(c)
+                return@bookProgress LibraryReport(state,"已使用服务器进度，其他资料未改动")
+            }
+            val added=row==null
+            if(added) {
+                val entry=LibraryBooks.record(c,book)
+                if(!book.online) {
+                    val key=master(root)
+                    try { entry.put("file",uploadFile(book,key,"上传本书原件").json()) }
+                    finally { key.fill(0) }
+                }
+                root.getJSONArray("books").put(entry)
+            } else current.local.write(checkNotNull(row),now)
+            val files=LibraryBooks.validate(root).mapNotNull {it.optJSONObject("file")?.let { f->BlobId.read(f) }}
+            val tmp=File.createTempFile("one-book-",".part",pending)
+            val ref=try {
+                LibraryBooks.saveIndex(tmp,root,pass)
+                net.upload(tmp,"上传加密目录")
+            } finally {tmp.delete()}
+            checkReader()
+            val latest=ReaderStore.load(c,book.id)
+            if(!ProgressReview.enabled(latest) || ReadingLocation.of(latest)!=current.local)
+                throw LibraryIssue("本机阅读资料已变化，请重新比较")
+            val next=net.publish(ref,state.head,files)
+            check(next.head==ref.id)
+            if(lastHead==state.head)prefs.edit().putString("head",next.head).apply()
+            LibraryReport(next,if(added)"已添加到云端书库" else "已用手机进度更新这本书，其他资料未改动",if(added)1 else 0)
         }
 
     fun outcome(msg: String) {
@@ -181,8 +260,9 @@ internal class LibrarySync(
         return result
     }
 
-    private fun record(state: LibraryState, opt: LibraryOptions?, msg: String, count: Int): LibraryReport {
+    private fun record(state: LibraryState, opt: LibraryOptions?, msg: String, count: Int,review:Set<String> = emptySet()): LibraryReport {
         val edit = prefs.edit().putString("head",state.head).putString("outcome",msg)
+            .putStringSet("chapterReview",review.toSet())
         if (opt != null) edit.putBoolean("all",opt.all).putBoolean("rules",opt.rules)
         edit.apply()
         return LibraryReport(state,msg,count)
@@ -193,14 +273,19 @@ internal class LibrarySync(
         pending.listFiles().orEmpty().filter { it.isFile && it.lastModified()<oldest }.forEach { it.delete() }
     }
 
-    suspend fun upload(password: String, opt: LibraryOptions, background: Boolean = false): LibraryReport =
+    suspend fun upload(password: String, opt: LibraryOptions, background: Boolean = false,
+        confirmed:Set<String> = emptySet(),expected:String?=null): LibraryReport =
         withContext(Dispatchers.IO) {
             guard.withLock {
                 require(password.length in 10..256)
                 checkReader()
                 reap()
                 if (background && !automatic) throw CancellationException()
+                val blocked=pendingReview
+                if(blocked.isNotEmpty() && (background || confirmed!=blocked || expected!=lastHead))
+                    throw LibraryIssue("有 "+blocked.size+" 本书目录或分章不同，请先在云端书库核对")
                 val state = net.status()
+                if(expected!=null && expected!=state.head)throw LibraryHttp(409)
                 if (state.head != lastHead && (state.head.isNotBlank() || lastHead.isNotBlank()))
                     throw LibraryHttp(409)
                 val pass = password.toCharArray()
@@ -226,7 +311,7 @@ internal class LibrarySync(
                         }
                         else -> ByteArray(32).also { SecureRandom().nextBytes(it) }
                     }
-                    val root = JSONObject().put("version",1).put("key",Base64.encodeToString(key,Base64.NO_WRAP))
+                    val root = JSONObject().put("version",LibraryBooks.VERSION).put("key",Base64.encodeToString(key,Base64.NO_WRAP))
                         .put("books",JSONArray())
                     val books = ReaderStore.books(c).filter { it.syncBook && (it.favorite || opt.all) }.sortedBy { it.id }
                     if (books.size > 4096) throw LibraryIssue("超过 4096 本，请缩小同步范围")
@@ -235,6 +320,8 @@ internal class LibrarySync(
                     val rows = root.getJSONArray("books")
                     if (opt.rules) {
                         root.put("rules",RuleStore(c).transfer())
+                        root.put("typography",TypePresets.archive(c))
+                        root.put("txtRules",TxtRules.archive(c))
                         root.put("sources",JSONArray(Sources.list(c).map { it.raw }))
                     }
                     if (books.isEmpty() && (root.optJSONObject("rules")?.length() ?: 0)==0 &&
@@ -252,6 +339,7 @@ internal class LibrarySync(
                         val label = "整理藏书  "+(i+1)+" / "+books.size
                         notice(label)
                         val row = LibraryBooks.record(c,v)
+                    if(opt.rules && v.kind in listOf("TXT","连载"))FilterPlan.load(c,v.id).takeUnless {it==FilterPlan()}?.let {row.put("filters",it.json())}
                         if (!v.online) {
                             val existing = previousBooks[v.id]?.optJSONObject("file")
                             val ref = if (existing != null) BlobId.read(existing)
@@ -297,6 +385,7 @@ internal class LibrarySync(
                 val rows = root.getJSONArray("books").objects()
                 LibraryBooks.mergeRules(c,root)
                 var added = 0
+                val conflicts=linkedSetOf<String>()
                 for ((i,row) in rows.withIndex()) {
                     ensureActive()
                     checkReader()
@@ -313,25 +402,22 @@ internal class LibrarySync(
                         } else Serials.restoreIndex(c,row)
                         added++
                     }
-                    LibraryBooks.merge(c,row,fresh)
+                    if(!LibraryBooks.merge(c,row,fresh))conflicts+=id
+                    else if(fresh && row.optInt("plate",-1) in 0..24) {
+                        File(ReaderStore.folder(c,id),"widget-cover").delete()
+                        BookFiles.thumbnail(c,ReaderStore.load(c,id))
+                    }
                 }
-                val msg = "已合并 "+rows.size+" 本  ·  新增 "+added+" 本"
+                val msg = "已处理 "+rows.size+" 本  ·  新增 "+added+" 本"+
+                    if(conflicts.isEmpty())"" else "  ·  "+conflicts.size+" 本目录或分章不同，已保留手机位置与笔记"
                 val head = edition.head == state.head
-                if (head) record(state,null,msg,added)
+                if (head) record(state,null,msg,added,conflicts)
                 else LibraryReport(state,msg+"，未改写云端最新版",added)
             } finally {
                 key.fill(0)
                 pass.fill('\u0000')
-                val list = ReaderStore.books(c)
-                val last = list.firstOrNull { it.id == current } ?: list.firstOrNull()
-                val edit = ReaderStore.prefs(c).edit().putInt("count",list.size)
-                if (last != null) {
-                    edit.putString("current",last.id)
-                    Highlights.put(c,Part.READER,
-                        Glimpse(last.title,last.pages[last.page].title,last.at,last.progress,list.size))
-                }
-                edit.apply()
-                ReaderStore.rev.value++
+                ReaderStore.prefs(c).edit().putString("current",current).apply()
+                ReaderStore.updated(c)
             }
         }
     }

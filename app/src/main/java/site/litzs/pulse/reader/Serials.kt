@@ -93,10 +93,33 @@ internal object Serials {
         ReaderStore.rev.value++
     }
 
+    /** Caller holds the per-book writer lock and has checked the edition stamp. */
+    internal fun storeImages(c:Context,id:String,info:JSONObject) {
+        commit(c,ReaderStore.load(c,id),info)
+    }
+
     /** Restore a catalog without starting any source request or granting script permissions. */
     internal fun exportIndex(c: Context, v: Volume): JSONObject {
         require(v.online)
         return JSONObject(android.util.AtomicFile(file(c,v.id)).readFully().decodeToString())
+    }
+
+    // A chapter-only replacement can live on another site with another account.
+    // Never offer credentials from the book's default source for that chapter.
+    internal class Origin(val site:ReadingSource,val page:String?,val single:Boolean)
+    internal fun origin(info:JSONObject,v:Volume,section:Int?,sources:List<ReadingSource>):Origin? {
+        val target=section?.let {index->
+            val key=v.pages.getOrNull(index)?.src ?: return null
+            val entry=indexOf(info,key)
+            if(entry<0)return null
+            Editions.entry(info,entry)
+        }
+        val replacement=target?.optJSONObject("using")
+        val active=replacement?:info
+        val site=sources.firstOrNull { it.id==active.field("site") && it.mode=="legado" }?:return null
+        val link=sequenceOf(target?.let {Editions.effective(it).field("url")},active.field("book"))
+            .filterNotNull().firstOrNull {SourceSession.sameSite(site,it)}
+        return Origin(site,link,replacement!=null)
     }
 
     internal suspend fun restoreIndex(c: Context, row: JSONObject) {
@@ -201,7 +224,7 @@ internal object Serials {
                 val info = meta(c, id)
                 val site = source(c, info)
                 val old = parts(info).associateBy { it.field("url") }
-                val current = WebRules.chapters(c, site, info.field("book"))
+                val current = WebRules.chapters(c, site, info.field("book"),id)
                 val added = current.filterNot { it.url in old }
                 // Missing chapters can be transient. Do not discard previously downloaded material.
                 val fresh = current.associateBy { it.url }
@@ -240,7 +263,7 @@ internal object Serials {
         if (!v.comic && target.isFile) return
         var images = entry.optJSONArray("images")
         if (images == null) {
-            val segment = WebRules.read(c, actual, ch, chapterUrls)
+            val segment = WebRules.read(c, actual, ch, chapterUrls,v.id)
             if (!v.comic) {
                 BookFiles.atomic(target, segment.body.toByteArray())
                 return
@@ -267,7 +290,10 @@ internal object Serials {
                 val key = v.pages[i].src
                 val current = ReaderStore.load(c, v.id)
                 require(current.pages.getOrNull(i)?.src==key) {"目录已更新，请重新打开"}
-                if(File(ReaderStore.folder(c,v.id),key).isFile)return@withLock current
+                val local=File(ReaderStore.folder(c,v.id),key)
+                if (local.isFile && local.length()>0 &&
+                    (!v.comic || runCatching { BookFiles.bitmap(local,80) }.getOrNull()!=null))return@withLock current
+                // An undecodable page remains untouched until the new response was decoded.
                 val n=if(v.comic)indexOf(info,key) else i
                 require(n>=0) {"请更新目录后重试"}
                 val source = source(c, Editions.entry(info,n).optJSONObject("using")?:info)

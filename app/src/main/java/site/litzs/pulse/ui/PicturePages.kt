@@ -13,7 +13,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlin.math.*
@@ -21,30 +22,46 @@ import kotlinx.coroutines.flow.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
+internal object PageAnchor {
+    fun offset(point:Pointer,width:Int):Int {
+        val old=point.cfi.takeIf {it.startsWith("strip/")}?.substringAfter('/')?.toIntOrNull()
+        if(old==null || old !in 120..24000 || width !in 120..24000)return point.offset.coerceAtLeast(0)
+        return (point.offset.toLong()*width/old).coerceIn(0L,50_000_000L).toInt()
+    }
+    fun spreadStart(section:Int,spread:Int)=section/spread*spread
+    fun keepPage(start:Int,spread:Int,at:Int,count:Int)=
+        at.takeIf {it in start until minOf(start+spread,count)}?:start.coerceIn(0,count-1)
+}
+
 @Composable
 internal fun PicturePages(r: ReadingSession) {
     DisposableEffect(r) { onDispose { r.clearImages() } }
     val s = r.style
     val n = r.count
     val initial = r.position.section.coerceIn(0, n - 1)
+    val windowWidth=LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
     val spread = if (s.pair && !s.strip) 2 else 1
-    fun update(i: Int, y: Int = 0) {
-        val section = i.coerceIn(0, n - 1)
-        val last = min(section + spread, n)
+    fun update(i: Int, y: Int = 0,focus:Int=r.position.section) {
+        val start=i.coerceIn(0,n-1)
+        val section=PageAnchor.keepPage(start,spread,focus,n)
+        val last = min(start + spread, n)
         val current =
-            if (spread == 2 && last > section + 1) "${section+1}–$last" else last.toString()
+            if (spread == 2 && last > start + 1) "${start+1}–$last" else last.toString()
         r.position =
             Pointer(
                 section,
                 percent = last * 100 / n,
                 title = r.book.pages[section].title,
                 offset = y,
+                cfi=if(s.strip)"strip/"+windowWidth else "",
                 counter = "$current / $n",
             )
     }
-    key(s.strip, spread) {
+    key(s.strip, spread,windowWidth) {
         if (s.strip) {
-            val strip = rememberLazyListState(initial, r.position.offset)
+            val origin=remember {initial}
+            val initialY=remember {PageAnchor.offset(r.position,windowWidth)}
+            val strip = rememberLazyListState(initial, initialY)
             LaunchedEffect(strip) {
                 snapshotFlow { strip.firstVisibleItemIndex to strip.firstVisibleItemScrollOffset }
                     .distinctUntilChanged()
@@ -52,11 +69,11 @@ internal fun PicturePages(r: ReadingSession) {
             }
             LaunchedEffect(r.jumping) {
                 val j = r.jumping ?: return@LaunchedEffect
-                strip.scrollToItem(j.section, j.offset)
+                strip.scrollToItem(j.section, PageAnchor.offset(j,windowWidth))
                 r.jumping = null
             }
             LazyColumn(Modifier.fillMaxSize(), state = strip) {
-                items(n, key = { it }) { i -> PageImage(r, i, Modifier.fillMaxWidth(), true) }
+                items(n, key = { it }) { i -> PageImage(r, i, Modifier.fillMaxWidth(), true, if(origin==i)initialY else 0) }
             }
         } else {
             val pager =
@@ -71,6 +88,7 @@ internal fun PicturePages(r: ReadingSession) {
                 if (s.animate && abs(pager.currentPage - j.section / spread) <= 1)
                     pager.animateScrollToPage(j.section / spread, animationSpec = androidx.compose.animation.core.tween(s.turnMs))
                 else pager.scrollToPage(j.section / spread)
+                update(PageAnchor.spreadStart(j.section,spread),focus=j.section)
                 r.jumping = null
             }
             HorizontalPager(
@@ -91,9 +109,9 @@ internal fun PicturePages(r: ReadingSession) {
 }
 
 @Composable
-private fun PageImage(r: ReadingSession, i: Int, modifier: Modifier, strip: Boolean = false) {
+private fun PageImage(r: ReadingSession, i: Int, modifier: Modifier, strip: Boolean = false,initialY:Int=0) {
     val s = r.style
-    val width = LocalResources.current.displayMetrics.widthPixels.coerceIn(480, 2000)
+    val width = LocalWindowInfo.current.containerSize.width.coerceIn(480, 2000)
     var reload by remember { mutableIntStateOf(0) }
     var done by remember { mutableStateOf(false) }
     LaunchedEffect(i, done, r.position.section, r.version) {
@@ -119,7 +137,7 @@ private fun PageImage(r: ReadingSession, i: Int, modifier: Modifier, strip: Bool
     val image = src
     if (image == null) {
         Box(
-            modifier.then(if (strip) Modifier.height(250.dp) else Modifier).clickable {
+            modifier.then(if (strip) Modifier.height(250.dp+with(LocalDensity.current){initialY.coerceIn(0,40000).toDp()}) else Modifier).clickable {
                 r.visible = true
             },
             contentAlignment = Alignment.Center,
@@ -128,7 +146,7 @@ private fun PageImage(r: ReadingSession, i: Int, modifier: Modifier, strip: Bool
             else
                 TextButton(onClick = { if (r.book.online) r.pendingSection = i else reload++ }) {
                     Text(
-                        if (r.book.online) "轻触缓存这一页" else "第 " + (i + 1) + " 页加载失败 · 重试",
+                        if (r.book.online) "第 " + (i + 1) + " 页 · 重新取回" else "第 " + (i + 1) + " 页加载失败 · 重试",
                         color = Color.White,
                     )
                 }

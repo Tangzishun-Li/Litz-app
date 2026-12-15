@@ -83,17 +83,22 @@ internal suspend fun sample(c: Context): Volume =
 
 @Composable
 internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volume) -> Unit,
-                           newSource: Boolean = false, initial:SearchScope?=null, term:String="") {
+                           newSource: Boolean = false, initial:SearchScope?=null, term:String="",
+                           directBook:SearchEdition?=null,fromList:BookCard?=null,initialDiagnostic:ReadingSource?=null,
+                           retained:AcrossLibraries?=null) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
-    var page by remember { mutableStateOf(when { newSource -> PageKind.EDIT
+    var page by remember { mutableStateOf(when { initialDiagnostic!=null -> PageKind.TEST
+        newSource -> PageKind.EDIT
         startManage -> PageKind.SOURCES
         else -> PageKind.HUB }) }
     var showSubscriptions by remember { mutableStateOf(false) }
-    var index by remember { mutableStateOf(SourceIndex()) }
-    var loaded by remember { mutableStateOf(false) }
+    val warm=remember(c) {if(startManage)Sources.warm(c)?.let {SourceIndex(it,c,false)} else null}
+    var index by remember { mutableStateOf(warm?:SourceIndex(includeBatches=false)) }
+    var loaded by remember { mutableStateOf(warm!=null) }
+    var reload by remember {mutableIntStateOf(0)}
     var selection by remember { mutableStateOf<Set<String>?>(null) }
-    var exportList by remember { mutableStateOf<List<ReadingSource>?>(null) }
+    var exportList by remember {mutableStateOf<List<ReadingSource>?>(null)}
     var view by remember { mutableStateOf<CatalogView?>(null) }
     val stack = remember { mutableStateListOf<CatalogView>() }
     var editing by remember { mutableStateOf<ReadingSource?>(null) }
@@ -103,7 +108,8 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     val detailScroll=rememberLazyListState()
     var chapters by remember { mutableStateOf(emptyList<WebChapter>()) }
     val managerScroll=rememberLazyListState()
-    var diagnostic by remember {mutableStateOf<ReadingSource?>(null)}
+    val sourceView=remember { SourceView() }
+    var diagnostic by remember {mutableStateOf(initialDiagnostic)}
     var fromDiagnostic by remember {mutableStateOf(false)}
     var query by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf("") }
@@ -115,7 +121,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
 
     var editorKey by remember { mutableIntStateOf(0) }
     var originManage by remember { mutableStateOf(startManage) }
-    val across = remember { AcrossLibraries(initial,term) }
+    val across = remember(retained) { retained?:AcrossLibraries(initial,term) }
     var fromSearch by remember { mutableStateOf(false) }
     var searchFromManager by remember { mutableStateOf(false) }
     val resultScroll=rememberLazyListState()
@@ -125,11 +131,12 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     val rulesRevision by RuleStore.revision.collectAsState()
     // The local source manager never needs to open the encrypted subscription vault.
     val needsBatches=page==PageKind.HUB
-    LaunchedEffect(c,showSubscriptions,rulesRevision,needsBatches) {
+    LaunchedEffect(c,showSubscriptions,rulesRevision,needsBatches,reload) {
         if (!showSubscriptions) {
+            withFrameNanos { }
             try {
                 val next=withContext(Dispatchers.IO) { SourceIndex(Sources.list(c),c,needsBatches) }
-                index=next
+                if(next.sites!==index.sites || needsBatches!=index.includeBatches || !loaded || reload>0 || !startManage)index=next
                 loaded=true
             } catch (e:CancellationException) { throw e }
             catch (_:Exception) { message="无法读取本机书源，已保留文件。请检查存储后重试。" }
@@ -169,6 +176,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             return
         }
         if (sampleChapter!=null) {sampleChapter=null;return}
+        if(directBook!=null && page==PageKind.BOOK && hit?.url==directBook.hit.url){close();return}
         when (page) {
             PageKind.EDIT, PageKind.IMPORT -> {
                 page=if(fromSearch) PageKind.HUB else PageKind.SOURCES
@@ -179,7 +187,10 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 fromDiagnostic=false
                 multiBook = false
             }
-            PageKind.HUB -> if (!across.back()) {
+            PageKind.HUB -> if (retained!=null && !across.localOnly && !across.picking && !across.explain &&
+                !searchFromManager && across.sent.isNotEmpty()){
+                close()
+            }else if (!across.back()) {
                 if (searchFromManager) {
                     page=PageKind.SOURCES
                     searchFromManager=false
@@ -195,7 +206,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     multiList = false
                 }
             }
-            PageKind.TEST -> page=PageKind.SOURCES
+            PageKind.TEST -> if(initialDiagnostic!=null)close() else {page=PageKind.SOURCES;reload++}
             PageKind.SOURCES -> if (selection!=null) selection=null else if (startManage) close() else page = PageKind.HUB
             else -> close()
         }
@@ -221,7 +232,12 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     }
     fun add(incoming: List<ReadingSource>) {
         go("保存书源") {
-            index = withContext(Dispatchers.IO) { SourceIndex(Sources.change(c, incoming),c) }
+            val previous=editing?.takeIf {page==PageKind.EDIT}
+            index = withContext(Dispatchers.IO) {
+                val next=if(previous==null)Sources.change(c,incoming)
+                    else Sources.replace(c,previous,incoming.single())
+                SourceIndex(next,c)
+            }
             page = if (fromSearch) PageKind.HUB else PageKind.SOURCES
             fromSearch=false
             message = "已保存 " + incoming.size + " 个书源"
@@ -249,30 +265,32 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                     )
                 }
         }
-    val export =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.CreateDocument("application/json")
-        ) { uri ->
-            val selectedSites=exportList
-            exportList=null
-            if (uri != null && selectedSites==null) message="请重新选择要导出的书源"
-            if (uri != null && selectedSites!=null)
-                go("导出书源") {
-                    withContext(Dispatchers.IO) {
-                        requireNotNull(c.contentResolver.openOutputStream(uri, "wt"))
-                            .bufferedWriter()
-                            .use { out ->
-                                out.write(
-                                    JSONArray().apply { selectedSites.forEach { put(it.raw) } }.toString()
-                                )
-                            }
-                    }
-                    message = "书源已导出，可能含私人地址，请妥善保管。"
-                }
+    exportList?.let {sites->SourceFilePreview(sites,{exportList=null}) { message=it;exportList=null } }
+    LaunchedEffect(directBook) {
+        if(directBook!=null){
+            val entry=directBook.hit
+            val source=directBook.site
+            view=CatalogView(source,Listing(listOf(entry)),"",1,"")
+            hit=entry;chapters=emptyList();page=PageKind.BOOK
+            if(entry.file.isBlank())go("正在获取目录"){chapters=WebRules.chapters(c,source,entry.url)}
         }
+    }
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(loaded,fromList) {
+        if(fromList!=null && loaded && !started) {
+            started=true
+            val range=SearchMemory(c).pinned?:SearchScope.default(index)
+            across.range=range
+            across.terms=fromList.name
+            across.exact=true
+            val sites=range.select(index).mapNotNull {index.byId[it]}.filter {it.participation(c)==Participation.READY}
+            if(!range.stale(index) && sites.isNotEmpty())across.start(c,scope,sites) else across.explain=true
+        }
+    }
     val caption =
         when (page) {
             PageKind.HUB -> when {
+                across.localOnly -> "搜索书架"
                 across.picking -> "搜索范围"
                 across.explain -> "参与明细"
                 across.sent.isNotEmpty() -> "搜索结果"
@@ -287,6 +305,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             PageKind.BOOK -> if(sampleChapter==null)"书籍与章节" else "试读"
         }
     LibrarySheet(caption, ::back) {
+        if(fromList!=null)Small("原书单  ·  "+fromList.name+"   "+fromList.author.ifBlank {"未标注作者，请自行核对"},Tide,lines=2)
         if (busy.isNotBlank())
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -315,33 +334,34 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             }
             PageKind.SOURCES -> if (!loaded) {
                 if (message.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                TextButton({message="";reload++}){Text("重新读取书源")}
             } else SourceManagement(index,query,{query=it},selection,{selection=it},busy.isEmpty(),
                 subscriptions={showSubscriptions=true},
                 edit={ editing=it; editorKey++; page=PageKind.EDIT },
                 pick={ pick.launch(arrayOf("*/*")) },
             scan={value -> go("读取书源"){preview(value)}},
-            listState=managerScroll,
+            listState=managerScroll,screen=sourceView,
                 export={ ids ->
                     exportList=if(ids==null) index.sites else index.sites.filter { it.id in ids }
-                    export.launch(if(ids==null) "书源.json" else "所选书源.json")
                 },
                 account={account=it},
                 permission={ permission=it to ""; retry=null },
                 search={site ->
-                across.home()
-                across.range=SearchScope.single(site)
-                searchFromManager=true
-                page=PageKind.HUB
-            },
-            test={site ->
+                    across.home()
+                    across.range=SearchScope.single(site)
+                    searchFromManager=true
+                    page=PageKind.HUB
+                },
+                test={site ->
                     originManage=true
                     if (site.mode=="legado") {diagnostic=site;page=PageKind.TEST}
-                else load(site,"")
+                    else load(site,"")
                 },
                 change={ changes,ids ->
                     val previous=index
                     go("保存书源") {
                         index=changes.apply(c,previous,ids)
+                        if(changes.orderKeys!=null || changes.position!=null){sourceView.sort.value=SiteOrder.SAVED;sourceView.reverse.value=false}
                         selection=null
                         message=(if (changes.remove) "已移除 " else "已更新 ")+ids.size+" 个书源"
                     }
@@ -359,6 +379,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 }
             PageKind.HUB -> if (!loaded || !index.includeBatches) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
+                TextButton({message="";reload++}){Text("重新读取搜索范围")}
             } else SearchLibraries(
                     across,index,
                     onLocal=open,

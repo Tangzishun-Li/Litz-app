@@ -7,10 +7,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal enum class SiteFilter(val title: String) {
-    ALL("全部状态"), AVAILABLE("可用"), OFF("已停用"), ISSUE("待检查"), COMIC("漫画"), OPDS("OPDS"), LOGIN("已登录"), SEARCH("可搜索"), ASK("搜索待授权"), DISCOVERY("含发现")
+    ALL("全部状态"), AVAILABLE("已启用且规则就绪"), OFF("已停用"), ISSUE("待检查"), COMIC("漫画"), OPDS("OPDS"), LOGIN("已登录"), SEARCH("可搜索"), ASK("搜索待授权"), DISCOVERY("已开启发现"), HIDDEN_DISCOVERY("已关闭发现"), ON("已启用"),
+    NEED_LOGIN("可登录 · 未连接"), DUPLICATE("同名或同站")
 }
 internal enum class SiteOrder(val title: String) {
-    SAVED("保存顺序"), NAME("按名称"), LAST("最近更新"), SPEED("上次响应")
+    SAVED("保存顺序"), NAME("按名称"), LAST("最近更新"), SPEED("上次响应"), HOST("按网址"), ENABLED("按启用状态")
 }
 
 internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Context? = null, val includeBatches:Boolean=true) {
@@ -34,6 +35,12 @@ internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Cont
         (it.discover.isNotEmpty() && ReadingStep.DISCOVER.problem(it).isEmpty())) }
     val groups = sites.flatMap { it.groups }.distinct()
     val ungrouped = sites.any { it.groups.isEmpty() }
+    private val repeats by lazy {
+        val names=sites.groupingBy {it.name.trim().lowercase()}.eachCount()
+        val domains=sites.groupingBy {it.host.lowercase()}.eachCount()
+        sites.filter { (names[it.name.trim().lowercase()]?:0)>1 ||
+            (it.host.isNotEmpty() && (domains[it.host.lowercase()]?:0)>1) }.mapTo(hashSetOf()){it.id}
+    }
 
     fun filter(query: String, kind: SiteFilter, group: String?, sort: SiteOrder): List<ReadingSource> {
         val hits = when {
@@ -48,6 +55,10 @@ internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Cont
                         SiteFilter.COMIC -> site.comic
                         SiteFilter.OPDS -> site.mode == "opds"
                         SiteFilter.LOGIN -> site.id in loggedIn
+                        SiteFilter.NEED_LOGIN -> site.id !in loggedIn && (site.mode=="opds" || site.raw.field("loginUrl").isNotBlank())
+                        SiteFilter.ON -> site.enabled
+                        SiteFilter.DUPLICATE -> site.id in repeats
+                        SiteFilter.HIDDEN_DISCOVERY -> site.discover.isNotEmpty() && !site.raw.optBoolean("enabledExplore",true)
                         SiteFilter.SEARCH -> participation[site.id]==Participation.READY
                         SiteFilter.ASK -> participation[site.id]==Participation.ASK
                         SiteFilter.DISCOVERY -> site.discover.isNotEmpty() && site.raw.optBoolean("enabledExplore",true)
@@ -56,6 +67,8 @@ internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Cont
         }
         return when(sort) {
             SiteOrder.SAVED -> hits
+            SiteOrder.HOST -> hits.sortedWith(compareBy<ReadingSource> {it.host}.thenBy {it.url.substringBefore('?')})
+            SiteOrder.ENABLED -> hits.sortedByDescending {it.enabled}
             SiteOrder.SPEED -> hits.sortedBy { latency[it.id]?.takeIf { n -> n>0 } ?: Long.MAX_VALUE }
             SiteOrder.LAST -> hits.sortedByDescending { it.raw.optLong("lastUpdateTime") }
             SiteOrder.NAME -> {
@@ -77,6 +90,8 @@ internal data class SourceChanges(
     val remove: Boolean = false,
     val position: Int? = null,
     val explore:Boolean?=null,
+    val subtract:Boolean=false,
+    val orderKeys:List<String>?=null,
 ) {
     suspend fun apply(c: Context, snapshot: SourceIndex, selection: Set<String>) = withContext(Dispatchers.IO) {
         val originals=snapshot.sites.filter { it.id in selection }.associateBy { it.id }
@@ -93,24 +108,39 @@ internal data class SourceChanges(
                 when {
                     site.id !in selection -> site
                     remove -> null
+                    enabled==null && group==null && explore==null -> site
                     else -> site.modified {
                         explore?.let { put("enabledExplore",it) }
-                    enabled?.let { put("enabled",it) }
+                        enabled?.let { put("enabled",it) }
                         if (group != null) {
-                            val combined = (if (append) site.groups + names else names).distinct().joinToString(",")
+                            val combined = when {
+                                subtract->site.groups.filterNot {it in names}
+                                append->site.groups+names
+                                else->names
+                            }.distinct().joinToString(",")
                             require(combined.length<=512) { "分组内容过长" }
                             put("bookSourceGroup",combined)
                         }
                     }
                 }
             }
-            val ordered = if(position!=null) {
-                require(!remove && selection.size==1)
-                val copy=next.toMutableList()
-                val source=copy.removeAt(copy.indexOfFirst { it.id in selection })
-                copy.add(position.coerceIn(0,copy.size),source)
-                copy
-            } else next
+            val ordered = when {
+                orderKeys!=null -> {
+                    require(!remove && position==null && orderKeys.size==selection.size && orderKeys.toSet()==selection)
+                    require(now.map {it.id}==snapshot.sites.map {it.id}){"保存顺序已变，请重新排列"}
+                    val updated=next.associateBy {it.id}
+                    val keys=orderKeys.iterator()
+                    next.map { if(it.id in selection)updated.getValue(keys.next()) else it }
+                }
+                position!=null -> {
+                    require(!remove)
+                    val group=next.filter {it.id in selection}
+                    val copy=next.filterNot {it.id in selection}.toMutableList()
+                    copy.addAll(position.coerceIn(0,copy.size),group)
+                    copy
+                }
+                else->next
+            }
             Sources.change(c,ordered,if (remove) selection else emptySet())
         }
         SourceIndex(list,c)

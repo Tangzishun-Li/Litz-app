@@ -9,12 +9,13 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import site.litzs.pulse.data.*
 
-internal data class Division(val charset: String = "自动", val expression: String = "") {
-    fun json() = JSONObject().put("encoding", charset).put("headings", expression)
+internal data class Division(val charset: String = "自动", val expression: String = "",val limit:Int=48000,val volumeExpression:String="") {
+    fun json() = JSONObject().put("encoding", charset).put("headings", expression).put("limit",limit).put("volumes",volumeExpression)
 
     companion object {
         fun parse(j: JSONObject?) =
-            Division(j?.field("encoding")?.ifBlank { "自动" } ?: "自动", j?.field("headings").orEmpty())
+            Division(j?.field("encoding")?.ifBlank { "自动" } ?: "自动", j?.field("headings").orEmpty(),
+                j?.optInt("limit",48000)?.coerceIn(4000,48000)?:48000,j?.field("volumes").orEmpty())
     }
 }
 
@@ -66,13 +67,29 @@ internal object TextIndex {
         return src
     }
 
+    suspend fun sample(c:Context,v:Volume,charset:String)=withContext(Dispatchers.IO) {
+        val input=source(c,v)
+        input.reader(choose(input,Division(charset))).buffered().use {
+            val chars=CharArray(128*1024)
+            var n=0
+            while(n<chars.size) {
+                currentCoroutineContext().ensureActive()
+                val count=it.read(chars,n,chars.size-n)
+                if(count<=0)break
+                n+=count
+            }
+            String(chars,0,n)
+        }
+    }
     suspend fun build(dir: File?, src: File, setting: Division = Division()): List<Leaf> {
-        require(setting.expression.length <= 800) { "分章规则最多 800 字" }
-        val pattern =
-            if (setting.expression.isBlank()) null
-            else
-                runCatching { Pattern.compile(setting.expression) }
-                    .getOrElse { error("分章表达式无效，请检查括号和转义字符") }
+        require(setting.limit in 4000..48000)
+        fun checked(raw:String):Pattern? {
+            require(raw.length<=800){"分章规则最多 800 字"}
+            if(raw.isBlank())return null
+            return runCatching {Pattern.compile(raw)}.getOrElse {error("分章表达式无效，请检查括号和转义字符")}
+        }
+        val pattern=checked(setting.expression)
+        val volume=checked(setting.volumeExpression)
         val pages = mutableListOf<Leaf>()
         val name = UUID.randomUUID().toString().replace("-", "").take(12)
         val buf = StringBuilder()
@@ -105,7 +122,7 @@ internal object TextIndex {
                 return
             }
             if (
-                whole && l.length <= 150 && (pattern?.matcher(l)?.find() ?: ReaderStore.chapter(l))
+                whole && l.length <= 150 && (volume?.matcher(l)?.find()==true || (pattern?.matcher(l)?.find() ?: ReaderStore.chapter(l)))
             ) {
                 flush()
                 title = l
@@ -113,7 +130,7 @@ internal object TextIndex {
                 chapter++
             } else {
                 body = true
-                if (buf.length + l.length > 48000 && buf.isNotEmpty()) flush()
+                if (buf.length + l.length > setting.limit && buf.isNotEmpty()) flush()
                 if (chapter == 0 && part > 0) title = "正文"
             }
             buf.append(l).append('\n')
@@ -140,7 +157,7 @@ internal object TextIndex {
                         } else {
                             cr = false
                             if (ch != '\u0000') running.append(ch)
-                            if (running.length >= 20000 && !ch.isHighSurrogate()) {
+                            if (running.length >= minOf(20000,setting.limit) && !ch.isHighSurrogate()) {
                                 line(running.toString(), false)
                                 running.clear()
                                 whole = false
@@ -171,62 +188,44 @@ internal object TextIndex {
             val parts = build(dir, src, setting)
             val oldPrefs = ReaderStore.prefs(c)
             val prev = ReaderStore.progress(c, v)
-            val newByName = parts.withIndex().associate { it.value.title to it.index }
-            fun boundaries(pages: List<Leaf>) =
-                pages.runningFold(0L) { n, p -> n + File(dir, p.src).length() + 1 }
-            val before = boundaries(v.pages)
-            val after = boundaries(parts)
-            fun locate(old: Int): Int {
-                val i = old.coerceIn(v.pages.indices)
-                val matching = newByName[v.pages[i].title]
-                if (matching != null && parts.size == v.pages.size) return matching
-                val approx = before[i] * after.last() / before.last().coerceAtLeast(1)
-                return after
-                    .binarySearch(approx)
-                    .let { if (it < 0) -it - 2 else it }
-                    .coerceIn(parts.indices)
-            }
-            val notes =
-                Notebook.all(c, v).map { note ->
-                    var new = locate(note.point.section)
-                    val phrase = note.text.trim().lineSequence().firstOrNull().orEmpty().take(44)
-                    if (phrase.length >= 4) {
-                        val found =
-                            (maxOf(0, new - 4)..minOf(new + 4, parts.lastIndex))
-                                .sortedBy { kotlin.math.abs(it - new) }
-                                .firstOrNull {
-                                    File(dir, parts[it].src).readText().contains(phrase)
-                                }
-                        if (found != null) new = found
-                    }
-                    note.copy(
-                        point =
-                            note.point.copy(
-                                section = new,
-                                title = parts[new].title,
-                                cfi = "",
-                                offset = 0,
-                            )
-                    )
+            val book=prev.copy(pages=parts)
+            val reflow=TextReflow(c,prev,book)
+            val file=config(c,v)
+            val notes:List<Jot>
+            val rebuilt:Volume
+            try {
+                reflow.prepare()
+                notes=Notebook.all(c,prev).map {note->
+                    currentCoroutineContext().ensureActive()
+                    note.copy(point=reflow.map(note.point,note.text))
                 }
-            val position = locate(prev.page)
-            val rebuilt = prev.copy(pages = parts, page = position, location = "", offset = 0)
-            currentCoroutineContext().ensureActive()
-            ReaderStore.write(c, rebuilt)
-            BookFiles.atomic(config(c, v), setting.json().toString().toByteArray())
+                val point=reflow.map(Pointer(prev.page,prev.location,prev.progress))
+                rebuilt=book.copy(page=point.section,location=point.cfi,offset=0)
+                currentCoroutineContext().ensureActive()
+                val previous=file.takeIf {it.isFile}?.readBytes()
+                BookFiles.atomic(file,setting.json().toString().toByteArray())
+                try { ReaderStore.write(c, rebuilt) }
+                catch(e:Throwable){
+                    if(previous==null)file.delete() else BookFiles.atomic(file,previous)
+                    throw e
+                }
+            }catch(e:Throwable){
+                parts.forEach { File(dir,it.src).delete() }
+                throw e
+            }
             val beforeSeconds = oldPrefs.all.filterKeys { it.startsWith(v.id + "chapter-") }
             val newSeconds = mutableMapOf<Int, Long>()
             beforeSeconds.forEach { (key, value) ->
                 val old = key.substringAfterLast('-').toIntOrNull() ?: return@forEach
-                val k = locate(old)
+                val k = reflow.chapter(old)
                 newSeconds[k] = (newSeconds[k] ?: 0) + (value as? Long ?: 0L)
             }
             oldPrefs
                 .edit()
                 .apply {
-                    remove(v.id + "location")
+                    putString(v.id + "location",rebuilt.location)
                     remove(v.id + "offset")
-                    putInt(v.id + "page", position)
+                    putInt(v.id + "page", rebuilt.page)
                     beforeSeconds.keys.forEach { remove(it) }
                     newSeconds.forEach { (k, time) -> putLong(v.id + "chapter-" + k, time) }
                 }

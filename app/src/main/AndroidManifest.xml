@@ -10,6 +10,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
@@ -129,6 +134,14 @@
         <receiver android:name=".widget.RssCard" android:label="订阅动态" android:exported="false">
           <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
           <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_rss"/>
+        </receiver>
+        <receiver android:name=".widget.AlbumCard" android:label="@string/card_sleeve" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/card_sleeve"/>
+        </receiver>
+        <receiver android:name=".widget.LyricCard" android:label="@string/card_words" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/card_words"/>
         </receiver>
         <receiver android:name=".widget.PlaybackCard" android:label="@string/player_name" android:exported="false">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>

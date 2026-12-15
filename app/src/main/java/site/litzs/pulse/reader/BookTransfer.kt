@@ -23,7 +23,7 @@ internal object BookTransfer {
             "percent",
             "offset",
             "page",
-            "shelf","series","volume","tags","memo","summary","noWatch","noSync","quiet","noRecord",
+            "shelf","series","plate","volume","tags","memo","summary","noWatch","noSync","quiet","noRecord","pinned","searchName","searchAuthor",
             "finished",
             "favorite",
         )
@@ -74,7 +74,8 @@ internal object BookTransfer {
                     }
                     bytes(
                         "pulse-library.json",
-                        JSONObject().put("version", VERSION).put("groupLayout",ShelfFolders.transfer(c)).toString().toByteArray(),
+                        JSONObject().put("version", VERSION).put("groupLayout",ShelfFolders.transfer(c)).put("typography",TypePresets.archive(c))
+                            .put("txtRules",TxtRules.archive(c)).toString().toByteArray(),
                     )
                     for (v in list) {
                         ensureActive()
@@ -99,7 +100,12 @@ internal object BookTransfer {
                                 )
                         if (ReadingStyle.hasBook(c, v.id))
                             obj.put("style", ReadingStyle.load(c, v.id).json())
-                        if (v.kind == "TXT") obj.put("division", TextIndex.setting(c, v).json())
+                BookTurns.get(c,v.id)?.let {obj.put("turns",it.json())}
+                ChapterPace.load(c,v.id).takeUnless {it==ChapterPace()}?.let {obj.put("pace",it.json())}
+                        if (v.kind == "TXT") {
+                        obj.put("division", TextIndex.setting(c, v).json())
+                        FilterPlan.load(c,v.id).takeUnless {it==FilterPlan()}?.let {obj.put("filters",it.json())}
+                    }
                         val root = v.id + "/"
                         bytes(root + "state.json", obj.toString().toByteArray())
                         val poster = File(ReaderStore.folder(c, v.id), "poster")
@@ -127,9 +133,10 @@ internal object BookTransfer {
             if (!supported(key)) continue
             val field = v.id + key
             when (key) {
+                "plate" -> e.putInt(field,fields.optInt(key,-1).takeIf { it in 0..24 }?:-1)
                 "volume" -> e.putInt(field,fields.optInt(key).coerceIn(0,100000))
-                "noWatch","noSync","quiet","noRecord" -> e.putBoolean(field,fields.optBoolean(key))
-                "series","tags","memo","summary","shelf",
+                "noWatch","noSync","quiet","noRecord","pinned" -> e.putBoolean(field,fields.optBoolean(key))
+                "series","tags","memo","summary","shelf","searchName","searchAuthor",
                 "location" -> e.putString(field, fields.optString(key).take(8192))
                 "finished",
                 "favorite" -> e.putBoolean(field, fields.optBoolean(key))
@@ -167,6 +174,9 @@ internal object BookTransfer {
                 }
                 .distinctBy { it.id }
         info.optJSONObject("style")?.let { ReadingStyle.load(c, v.id, it).save(c, v.id) }
+        info.optJSONObject("turns")?.let {BookTurns.read(it).save(c,v.id)}
+        info.optJSONObject("pace")?.let {ChapterPace.read(it).save(c,v.id)}
+        info.optJSONObject("filters")?.let { FilterPlan.read(it).save(c,v.id) }
         Notebook.save(c, v, restored)
     }
 
@@ -186,6 +196,8 @@ internal object BookTransfer {
                     val header=JSONObject(String(z.readLimited(4 shl 20)))
                     require(header.optInt("version")==VERSION) { "备份版本不支持" }
                     header.optJSONObject("groupLayout")?.let { ShelfFolders.restore(c,it) }
+                    header.optJSONArray("typography")?.let {TypePresets.merge(c,it)}
+                    header.optJSONArray("txtRules")?.let {TxtRules.merge(c,it)}
                         while (true) {
                             ensureActive()
                             val name = z.nextEntry?.name ?: break
@@ -245,6 +257,11 @@ internal object BookTransfer {
                                                         TextIndex.apply(c, fresh, rule)
                                                     else fresh
                                                 state(c, v, j, poster)
+                                val restored=ReaderStore.progress(c,v)
+                                if(restored.plate>=0 || restored.customCover){
+                                    File(ReaderStore.folder(c,v.id),"widget-cover").delete()
+                                    BookFiles.thumbnail(c,restored)
+                                }
                                                 count++
                                             }
                                         }

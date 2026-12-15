@@ -44,28 +44,20 @@ import androidx.compose.foundation.text.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 
-@Composable
-internal fun SearchMusicButton(open:()->Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(SoftSea)
-        .clickable(onClick=open).padding(horizontal=16.dp,vertical=13.dp),
-        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)) {
-        Glyph(Mark.SEARCH,Tide,21.dp)
-        Strong("搜索音乐",16,Tide,Modifier.weight(1f))
-        Small("手机   /   飞牛   /   在线",Tide)
-    }
-}
-
 private class SearchFrame(val page:MusicPage,val state:LazyListState=LazyListState())
 
 @Composable
 internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
-                         play:(List<Track>,Track?)->Unit) {
+                         initial:Pair<MusicScope,MusicPage>?=null,play:(List<Track>,Track?)->Unit) {
     val c=LocalContext.current
     val focus=LocalFocusManager.current
     val scope=rememberCoroutineScope()
     val finder=remember(pairing) {SongSearch(c){q,key->MusicApi.search(pairing,q.term,q.provider,q.kind.api,key)}}
-    val pages=remember {mutableStateMapOf<MusicScope,List<SearchFrame>>()}
-    var zone by remember {mutableStateOf(MusicScope.PHONE)}
+    val pages=remember {mutableStateMapOf<MusicScope,List<SearchFrame>>().apply {
+        initial?.let {put(it.first,listOf(SearchFrame(it.second)))}
+    }}
+    var zone by remember {mutableStateOf(initial?.first?:MusicScope.PHONE)}
+    val zones=MusicScope.entries.filter {it!=MusicScope.ONLINE || pairing!=null}
     var term by remember {mutableStateOf(version?.name.orEmpty().take(72))}
     var type by remember {mutableStateOf(SongKind.TRACK)}
     var source by remember {mutableIntStateOf(0)}
@@ -79,7 +71,7 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
     val stack=pages[zone].orEmpty()
     val frame=stack.lastOrNull()
     val page=frame?.page
-    val nested=stack.size>1
+    val nested=stack.size>1 || initial!=null
     val current=remember {LitzPlayer.state.value.currentId}
     val rows=page?.songs.orEmpty()
     val groups=page?.groups.orEmpty()
@@ -115,7 +107,7 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
         }
     }
     fun up() {
-        if(nested && !busy) {pages[zone]=stack.dropLast(1);issue="";filter=null}
+        if(stack.size>1 && !busy) {pages[zone]=stack.dropLast(1);issue="";filter=null}
         else close()
     }
     fun open(group:MusicGroup) {
@@ -140,10 +132,10 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
         if(version!=null)"当前 · "+version.name+"  "+version.artist
         else if(nested)zone.label+"  ·  点击返回上一层" else "仅在点搜索后向选定的服务发送关键词") {
         if(nested) {
-            TextButton(::up,enabled=!busy){Glyph(Mark.BACK,Tide,18.dp);Text("返回 "+stack[stack.size-2].page.heading.take(14))}
+            TextButton(::up,enabled=!busy){Glyph(Mark.BACK,Tide,18.dp);Text("返回 "+(stack.getOrNull(stack.size-2)?.page?.heading?.take(14)?:"搜索结果"))}
         } else {
-            Options(MusicScope.entries.map {it.label},zone.ordinal){i->
-                if(!busy){zone=MusicScope.entries[i];issue="";filter=null}
+            Options(zones.map {it.label},zone.ordinal){i->
+                if(!busy){zone=zones[i];issue="";filter=null}
             }
             OutlinedTextField(term,{term=it.take(72)},Modifier.fillMaxWidth().testTag("music-finder-query"),
                 singleLine=true,shape=Corners,placeholder={Text("歌名、歌手、专辑或歌单")},

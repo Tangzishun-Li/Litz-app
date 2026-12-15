@@ -37,7 +37,9 @@ internal sealed interface NativeMove {
  * Use precisely the h2, p and br sequence used by BookFiles.html. Keep offsets in UTF-16,
  * matching DOM Range. A CFI remains valid after switching between Android and reflow layout.
  */
-internal class ChapterText(val index:Int, val paragraphs:List<String>) {
+internal class ChapterText(val index:Int, val paragraphs:List<String>,
+    private val original:ChapterText?=null, private val map:Projection?=null,
+    private val order:ParagraphOrder?=null) {
     val body=paragraphs.joinToString("\n")
     private val starts=IntArray(paragraphs.size).apply {
         for(i in 1 until size)this[i]=this[i-1]+paragraphs[i-1].length+1
@@ -50,10 +52,34 @@ internal class ChapterText(val index:Int, val paragraphs:List<String>) {
         return "/"+(2*(i+1))+"/1:"+(offset-starts[i])
     }
     fun cfi(from:Int,end:Int=from):String {
+        if(original!=null && order!=null){
+            fun origin(n:Int):Int {
+                val l=line(n)
+                val raw=order.source(l).coerceIn(original.paragraphs.indices)
+                return original.start(raw)+(n-start(l)).coerceIn(0,original.paragraphs[raw].length)
+            }
+            return original.cfi(origin(from),origin(end))
+        }
+        if(original!=null && map!=null)return original.cfi(map.source(from),map.source(end))
         val path="/6/"+(2*(index+1))+"!/4"
         return "epubcfi("+path+(if(end<=from)segment(from) else ","+segment(from)+","+segment(end))+")"
     }
     fun range(cfi:String):IntRange? {
+        if(original!=null && order!=null){
+            fun placed(n:Int):Int{
+                val raw=original.line(n)
+                val i=order.display(raw).coerceIn(paragraphs.indices)
+                return start(i)+(n-original.start(raw)).coerceIn(0,paragraphs[i].length)
+            }
+            val range=original.range(cfi)?:return null
+            val a=placed(range.first)
+            return a..maxOf(a,placed(range.last))
+        }
+        if(original!=null && map!=null){
+            val raw=original.range(cfi)?:return null
+            val a=map.display(raw.first)
+            return a until maxOf(a+1,map.display(raw.last+1))
+        }
         if(!cfi.startsWith("epubcfi(")||'!' !in cfi)return null
         val parts=cfi.substringAfter('!').removeSuffix(")").split(',')
         fun position(path:String):Int? {
@@ -72,16 +98,27 @@ internal class ChapterText(val index:Int, val paragraphs:List<String>) {
     companion object {
         private val ref=Regex("""^/4/(\d+)(?:/1)?(?::(\d+))?""")
         fun read(ctx:Context,v:Volume,i:Int):ChapterText {
-            val leaf=v.pages[i]
-            require(leaf.src.matches(Regex("(?:part-|web-)[0-9a-f]+")))
-            val file=File(ReaderStore.folder(ctx,v.id),leaf.src)
-            require(file.length()<=2_000_000)
-            val raw=file.readText()
-            val text=if(raw.substringBefore('\n').trim()==leaf.title)raw.substringAfter('\n',"") else raw
-            val heading=ReadingCleanup.apply(ctx,v,leaf.title,true)
-            val clean=ReadingCleanup.apply(ctx,v,text,false)
-            return ChapterText(i,listOf(heading)+clean.lineSequence().map{it.trim()}.toList())
+            val input=ChapterInput.load(ctx,v,i)
+            val order=input.change(ReadingCleanup.plan(ctx,v))
+            val rawLines=input.raw
+            val rawText=if(order==null)rawLines.joinToString("\n") else input.text(order)
+            val title=ReadingCleanup.trace(ctx,v,input.title,true,mapping=true)
+            val clean=ReadingCleanup.trace(ctx,v,rawText,false,mapping=true)
+            val source=ChapterText(i,listOf(input.title)+rawLines)
+            val edited=if(order==null)source else ChapterText(i,listOf(input.title)+rawText.split('\n'),source,order=order)
+            if(title.same && clean.same)return edited
+            val mapped=title.join(clean,input.title.length)
+            return ChapterText(i,mapped.value.split('\n'),edited,mapped)
         }
+    }
+}
+
+internal data class ScanSummary(val checked:Int,val missing:Int,val failed:Int,val hits:Int) {
+    fun label()=buildString {
+        append(if(hits>=1000)"已显示前 1000 处" else "找到 $hits 处")
+        append(" · 已查 $checked 节")
+        if(missing>0)append(" · $missing 节未缓存")
+        if(failed>0)append(" · $failed 节读取失败")
     }
 }
 
@@ -91,11 +128,16 @@ internal suspend fun findText(ctx: Context, v: Volume, range: IntRange, needle: 
     val pattern = if (regex) com.google.re2j.Pattern.compile(needle,
         if (exact) 0 else com.google.re2j.Pattern.CASE_INSENSITIVE) else null
     var total=0
+    var missing=0
+    var failed=0
+    var checked=0
     val pending=ArrayList<Found>()
     for (i in range) {
         ensureActive()
-        if (v.online && !File(ReaderStore.folder(ctx,v.id),v.pages[i].src).isFile) continue
-        val s=ChapterText.read(ctx,v,i)
+        if (v.online && !File(ReaderStore.folder(ctx,v.id),v.pages[i].src).isFile) { missing++;continue }
+        val s=try { ChapterText.read(ctx,v,i) } catch(e:CancellationException){ throw e }
+            catch(_:Exception) { failed++;continue }
+        checked++
         var offset=0
         val matcher=pattern?.matcher(s.body)
         val occurrences=mutableMapOf<String,Int>()
@@ -131,6 +173,7 @@ internal suspend fun findText(ctx: Context, v: Volume, range: IntRange, needle: 
         if (total>=1000) break
     }
     if (pending.isNotEmpty()) withContext(Dispatchers.Main){onHits(pending)}
+    ScanSummary(checked,missing,failed,total)
 }
 
 /** Resolve against the current chapter, not the previous layout's page number. */
@@ -185,13 +228,22 @@ internal class NativeLayout(val context: Context, val book:Volume, val style:Rea
     val titlePaint by lazy { TextPaint(paint).apply{textSize*=1.24f;isFakeBoldText=true} }
     private val cache=android.util.LruCache<Int,List<NativePage>>(3)
     private val locks=List(3){kotlinx.coroutines.sync.Mutex()}
-    suspend fun pages(index:Int):List<NativePage> = withContext(Dispatchers.Default) {
-        val mutex=locks[index%3]
-        mutex.lock()
-        try {
-            cache[index] ?: measure(ChapterText.read(context,book,index)).also{cache.put(index,it)}
-        } finally {mutex.unlock()}
+    suspend fun pages(index:Int):List<NativePage> {
+        currentCoroutineContext().ensureActive()
+        cache[index]?.let { return it }
+        return withContext(Dispatchers.Default) {
+            val mutex=locks[index%3]
+            mutex.lock()
+            try {
+                cache[index] ?: run {
+                    val src=withContext(Dispatchers.IO){ ChapterText.read(context,book,index) }
+                    ensureActive()
+                    measure(src).also{ensureActive();cache.put(index,it)}
+                }
+            } finally {mutex.unlock()}
+        }
     }
+
     private suspend fun measure(src:ChapterText):List<NativePage>{
         val columns=if(width/density>=560)style.columns else 1
         val side=(style.side*density).coerceAtMost(width/columns*.23f)

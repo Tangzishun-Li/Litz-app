@@ -23,7 +23,7 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
 @Composable
-internal fun TextOptions(v: Volume, close: () -> Unit) {
+internal fun TextOptions(v: Volume, applied:(Volume)->Unit={}, close: () -> Unit) {
     val c = LocalContext.current
     val current = remember(v.id) { TextIndex.setting(c, v) }
     var charset by remember { mutableStateOf(current.charset) }
@@ -32,10 +32,23 @@ internal fun TextOptions(v: Volume, close: () -> Unit) {
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf(emptyList<Leaf>()) }
-    val rule = Division(charset, expression)
+    val splits=listOf(4000,8000,12000,24000,48000)
+    var size by remember {mutableStateOf(current.limit)}
+    var volume by remember {mutableStateOf(current.volumeExpression)}
+    var manage by remember {mutableStateOf(false)}
+    var previewed by remember {mutableStateOf<Division?>(null)}
+    val rule = Division(charset,expression,size,volume)
     LaunchedEffect(rule) {
         preview = emptyList()
         status = ""
+    }
+    if(manage){
+        TxtRuleDesk(v,rule,{manage=false}){item->
+            expression=item.chapterRule
+            volume=item.volumeRule
+            manage=false
+        }
+        return
     }
     AlertDialog(
         onDismissRequest = { if (!busy) close() },
@@ -49,12 +62,15 @@ internal fun TextOptions(v: Volume, close: () -> Unit) {
                 ChoiceRow(TextIndex.encodings, TextIndex.encodings.indexOf(charset)) {
                     if (!busy) charset = TextIndex.encodings[it]
                 }
-                Small("标题识别")
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Small("标题识别",modifier=Modifier.weight(1f))
+                    TextButton({manage=true},enabled=!busy){Text("分章规则库")}
+                }
                 ChoiceRow(
                     TextIndex.presets.map { it.first },
                     TextIndex.presets.indexOfFirst { it.second == expression },
                 ) {
-                    if (!busy) expression = TextIndex.presets[it].second
+                    if (!busy) {expression=TextIndex.presets[it].second;volume=""}
                 }
                 OutlinedTextField(
                     expression,
@@ -66,6 +82,10 @@ internal fun TextOptions(v: Volume, close: () -> Unit) {
                     shape = RoundedCornerShape(17.dp),
                     enabled = !busy,
                 )
+                OutlinedTextField(volume,{volume=it.take(800)},label={Text("卷名正则 · 可选")},
+                    modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(17.dp),maxLines=3,enabled=!busy)
+                Small("拆分过长章节 · 每节约 "+size+" 字")
+                ChoiceRow(splits.map {(it/1000).toString()+" 千"},splits.indexOf(size)) { if(!busy)size=splits[it] }
                 Small("先检查章节预览。保存后书签和摘记仍在，位置按新目录匹配，可能需要微调。", lines = 4)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (status.isNotBlank()) Small(status, Tide, lines = 4)
@@ -81,15 +101,16 @@ internal fun TextOptions(v: Volume, close: () -> Unit) {
                     busy = true
                     scope.launch {
                         try {
-                            if (preview.isEmpty()) {
+                            if (preview.isEmpty() || rule!=previewed) {
                                 preview = TextIndex.preview(c, v, rule)
+                                previewed=rule
                                 status =
                                     "共 " +
                                         preview.size +
                                         " 节" +
                                         if (preview.size > 18) " · 预览前 18 节" else ""
                             } else {
-                                TextIndex.apply(c, v, rule)
+                                applied(TextIndex.apply(c, v, rule))
                                 close()
                             }
                         } catch (e: CancellationException) {
@@ -102,7 +123,7 @@ internal fun TextOptions(v: Volume, close: () -> Unit) {
                     }
                 },
             ) {
-                Text(if (preview.isEmpty()) "预览目录" else "应用分章")
+                Text(if (preview.isEmpty() || previewed!=rule) "预览目录" else "应用分章")
             }
         },
         dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("取消") } },

@@ -7,11 +7,12 @@ groups = {
     "identity": "StartupAndCardsTest",
     "reader": "ReadingLibraryTest RuleSubscriptionTest CoverArtTest ReaderUiTest LegadoPagesTest",
     "pagination": "TypesetterTest",
+    "performance": "ReadingPerformanceTest ReaderPaintTest",
     "navigation": "NavigationTest PhoneStudioTest",
     "feeds": "RssWorkflowTest",
     "features": "FeatureJourneyTest",
     "interactions": "InteractionRegressionTest",
-    "tools": "PhoneProofTest DistributionTest FeedAndWidgetTest QuotaProvidersTest QuotaStorageTest MobileShelfTest MusicShelfUiTest TrafficDeviceTest ArchiveAndStudioTest",
+    "tools": "PhoneProofTest DistributionTest FeedAndWidgetTest QuotaProvidersTest QuotaStorageTest MobileShelfTest MusicShelfUiTest MusicSetupTest TrafficDeviceTest ArchiveAndStudioTest",
     "data": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
     "widgets": "ReadingWidgetTest VisualChecks",
     "screenFixtures": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
@@ -19,6 +20,11 @@ groups = {
     "download": "PackageStreamTest",
     "gateway": "GatewayRoundTripTest",
     "startup": "LaunchFixtureTest",
+    "music17": "MusicShelfUiTest MusicCatalogTest MusicJourneyTest MusicCameraTest MusicFastStartTest MusicSetupTest",
+    "transport17": "PlayerJourneyTest",
+    "previousMusic": "MusicUpgradeTest#saveOnFiveTwo",
+    "musicCurrent": "MusicUpgradeTest#checkSingleUpdate",
+    "musicRestart": "MusicUpgradeTest#checkSecondLaunch",
     "original": "DirectUpgradeTest#saveOnReleasedBuild",
     "direct": "DirectUpgradeTest#verifyAfterSingleInstall",
     "restarted": "DirectUpgradeTest#verifyAfterRestart",
@@ -30,12 +36,13 @@ groups = {
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.
 suites = {
-    "reader": {"identity", "reader", "pagination", "feeds", "features"},
+    "reader": {"identity", "reader", "pagination", "performance", "feeds", "features"},
     "workspace": {"identity", "navigation", "tools", "data", "widgets", "interactions",
                   "screenFixtures", "screens"},
     "upgrade": {"download", "identity", "gateway", "prepare", "capture", "recover", "recovered",
                 "original", "direct", "restarted"},
     "startup": {"startup"},
+    "music17": {"identity", "music17", "transport17", "previousMusic", "musicCurrent", "musicRestart"},
 }
 if set().union(*suites.values()) != set(groups):
     raise SystemExit("Assign each group to an emulator suite")

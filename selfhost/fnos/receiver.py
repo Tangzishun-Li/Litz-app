@@ -150,7 +150,14 @@ def receive(item, library=LIBRARY):
         # Same-volume hard link is atomic and never overwrites an existing file.
         target = library / (stem + ext)
         tmp.chmod(0o644)
-        os.link(tmp, target)
+        try:
+            os.link(tmp, target)
+        except FileExistsError:
+            # A second lease may finish at exactly the same instant. Use only
+            # the winning complete file. Never replace it or follow a symlink.
+            if not target.is_symlink() and target.is_file() and target.stat().st_size > 0:
+                return "exists", target.stat().st_size
+            return "storage", 0
         return "saved", size
     except (ValueError, OSError):
         return "storage", 0

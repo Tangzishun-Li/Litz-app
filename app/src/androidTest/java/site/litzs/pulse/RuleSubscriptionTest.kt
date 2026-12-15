@@ -10,13 +10,15 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
+import site.litzs.pulse.ui.AcrossLibraries
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
+import site.litzs.pulse.ui.BookCode
 import site.litzs.pulse.ui.sample
 
 internal fun fixtureBook(url: String, name: String, stamp: Long = 0L) = JSONObject()
@@ -35,6 +37,7 @@ internal class ShelfFixture: Closeable {
     private val server=ServerSocket(0,12,InetAddress.getByName("127.0.0.1"))
     val origin="http://127.0.0.1:"+server.localPort
     val subscription=origin+"/subscriptions"
+    val requests=java.util.concurrent.ConcurrentLinkedQueue<String>()
     @Volatile var stamp=1L
     @Volatile var extraChapter=false
     private val worker = thread(isDaemon=true) {
@@ -45,6 +48,7 @@ internal class ShelfFixture: Closeable {
                 val input=client.getInputStream().bufferedReader()
                 val path=input.readLine()?.split(" ")?.getOrNull(1)?.substringBefore('?') ?: return@use
                 while (!input.readLine().isNullOrEmpty()) {}
+                requests.add(path)
                 val data=when (path) {
                     "/subscriptions" -> JSONObject().put("sourceUrls",
                         JSONArray().put(origin+"/novels").put(origin+"/extras")).toString()
@@ -53,6 +57,12 @@ internal class ShelfFixture: Closeable {
                     "/extras" -> JSONArray().put(fixtureBook(origin+"/","旧条目",0))
                         .put(fixtureBook(origin+"/script/","待适配的书源",stamp)
                             .put("searchUrl","@js:ignored")).toString()
+                    "/versions/1" -> (1..351).joinToString("") {n->
+                        "<div class='book'><a href='/v$n'>书籍 $n</a><i>青河</i><b>$n 万字</b></div>"
+                    }
+                    "/versions/2" -> "<div class='book'><a href='/v351'>书籍 351</a><i>青河</i></div>"+
+                        "<div class='book'><a href='/v352'>书籍 352</a><i>青河</i></div>"
+                    "/v352" -> "<h1>书籍 352</h1><b>三万字</b><p>雨夜的微光</p>"
                     "/find" -> "<div class='book'><a href='/title'>远山来信</a><i>阿青</i></div>"
                     "/title" -> "<div id='toc'><a href='/one'>第一章 初夏</a><a href='/two'>第二章 山风</a>"+
                         (if(extraChapter)"<a href='/three'>第三章 海面</a>" else "")+"</div>"
@@ -98,6 +108,137 @@ class RuleSubscriptionTest {
         RuleScheduler.schedule(c)
     }
 
+    @Test fun compoundJsonPathsSupportFiltersSlicesAndLiteralKeysWithoutScripting() {
+        val base="https://books.invalid/"
+        val page=DocumentPage(base,"""{"rows":[
+            {"book.name":"舟","enabled":true,"id":3,"authors":["甲","丙"]},
+            {"book.name":"雨","enabled":false,"id":7,"authors":["庚"]},
+            {"book.name":"海","enabled":true,"id":9,"authors":["乙"]}
+        ]}""")
+        fun from(select:String):List<ShelfHit> {
+            val s=ReadingSource(fixtureBook(base,"筛选书库").put("ruleSearch",JSONObject()
+                .put("bookList",select).put("name","$['book.name']")
+                .put("bookUrl","/view/{{$.id}}").put("author","$.authors[-1]")))
+            assertFalse(s.needsScript)
+            return WebRules.searchResults(page,s)
+        }
+        val enabled=from("@json:$.rows[?(@.enabled == true)]")
+        assertEquals(listOf("舟","海"),enabled.map { it.title })
+        assertEquals(listOf("丙","乙"),enabled.map { it.author })
+        assertEquals(listOf(3,9).map { base+"view/"+it },enabled.map { it.url })
+        assertEquals(listOf("雨","海"),from("$.rows[1:3]").map { it.title })
+        assertEquals(listOf("舟","海"),from("$.rows[0,2]").map { it.title })
+        assertEquals(listOf("3","7","9"),RuleFields(JSONObject(page.text),base,null).read("$..id"))
+        assertTrue(from("$.rows[?(@.id > 20)]").isEmpty())
+        assertTrue(runCatching { from("$.rows[?(@.id =~ /.+/)]") }.isFailure)
+        assertTrue(runCatching { from("$..authors..id") }.isFailure)
+    }
+
+    @Test fun inlineFieldsAndVariablesRemainLocalAcrossResultsAndChapters() {
+        val base="https://books.invalid/"
+        val source=ReadingSource(fixtureBook(base,"变量书库")
+            .put("ruleSearch",JSONObject().put("bookList","""@put:{"tag":"$.section"}$.items[*]""")
+                .put("name","""@put:{"uid":"$.id","note":"$.extra"}$.name""")
+                .put("bookUrl","/@get:{tag}/@get:{uid}.html")
+                .put("author","{{$.author}}##^作者[:：]")
+                .put("intro","@get:{note}").put("lastChapter","{{key}} · {{page}}")
+                .put("coverUrl","/covers/{$.id}.jpg"))
+            .put("ruleToc",JSONObject().put("chapterList","$.chapters[*]")
+                .put("chapterName","""@put:{"part":"$.cid"}$.name""")
+                .put("chapterUrl","/read/@get:{part}").put("nextTocUrl","$.more"))
+            .put("ruleContent",JSONObject().put("content","""@put:{"next":"$.next"}$.text""")
+                .put("nextContentUrl","/read/@get:{next}")))
+        assertFalse(source.needsScript)
+        val response=DocumentPage(base,"""{"section":"story","items":[
+            {"name":"春雨","id":7,"author":"作者：江舟","extra":"<js>throw 1</js>"},
+            {"name":"秋月","id":9,"author":"作者:南山"}
+        ]}""")
+        val titles=WebRules.searchResults(response,source,keyword="小集",pageNumber=4)
+        assertEquals(listOf("春雨","秋月"),titles.map { it.title })
+        assertEquals(listOf("江舟","南山"),titles.map { it.author })
+        assertEquals(listOf(base+"story/7.html",base+"story/9.html"),titles.map { it.url })
+        assertEquals("<js>throw 1</js>",titles.first().info)
+        assertEquals("",titles.last().info)
+        assertEquals("小集 · 4",titles.first().latest)
+        assertEquals(base+"covers/9.jpg",titles.last().cover)
+        val toc=WebRules.toc(DocumentPage(base,"""{"chapters":[{"name":"风","cid":12},{"name":"雪","cid":17}],"more":"p2"}"""),source)
+        assertEquals(listOf(base+"read/12",base+"read/17"),toc.first.map { it.url })
+        assertEquals(base+"p2",toc.second)
+        val part=WebRules.segment(DocumentPage(base,"""{"text":"行至水穷处","next":31}"""),source)
+        assertEquals("行至水穷处",part.body)
+        assertEquals(base+"read/31",part.next)
+        val a=RuleFields(JSONObject("""{"id":3}"""),base,null)
+        val b=a.row(JSONObject())
+        val other=a.row(JSONObject())
+        b.declare("""@put:{"local":"{{baseUrl}}"}""")
+        assertEquals(base,b.first("@get:{local}"))
+        assertEquals("",other.first("@get:{local}"))
+        assertEquals("",a.first("@get:{local}"))
+    }
+
+    @Test fun htmlFieldsAndDetailScopeWorkWithoutGrantingScriptAccess() {
+        val base="https://books.invalid/"
+        val config=fixtureBook(base,"网页书库").put("ruleSearch",JSONObject()
+            .put("bookList","@@.entry").put("name","{{@css:b@text}}").put("bookUrl","/view/{{@css:span@data-id}}")
+            .put("author","{{@xpath:.//i/text()}}"))
+            .put("ruleBookInfo",JSONObject().put("init","article")
+                .put("name","""@put:{"id":"b@data-key"}b@text""").put("tocUrl","/chapters/@get:{id}"))
+        val site=ReadingSource(config)
+        assertFalse(site.needsScript)
+        val page=DocumentPage(base,"""<div class="entry"><b>石桥</b><span data-id="20"></span><i>海棠</i></div>""")
+        val item=WebRules.searchResults(page,site).single()
+        assertEquals("石桥",item.title)
+        assertEquals("海棠",item.author)
+        assertEquals(base+"view/20",item.url)
+        val profile=WebRules.profile(DocumentPage(item.url,"""<b>错误标题</b><article><b data-key="21">山河</b></article>"""),site)
+        assertEquals("山河",profile.hit.title)
+        assertEquals(base+"chapters/21",profile.toc)
+        val dynamic=site.modified { getJSONObject("ruleSearch").put("name","{{result.toUpperCase()}}") }
+        assertTrue(ReadingStep.SEARCH in dynamic.scriptedSteps)
+        assertTrue(runCatching { WebRules.searchResults(page,dynamic) }.isFailure)
+    }
+
+    @Test fun sameBookWithMovedOrReplacedChaptersNeverTrustsAnOrdinal() {
+        fun info(vararg ids:String)=JSONObject().put("chapters",JSONArray(ids.map {name->
+            JSONObject().put("url","https://novel.invalid/"+name).put("title","同名章")
+        }))
+        fun local(vararg ids:String)=Volume(digest("mapped"),"同书","作者","连载",1L,
+            Serials.indexed(info(*ids),false))
+        val cloud=JSONObject().put("serial",info("a","b")).put("kind","连载")
+            .put("page",1).put("section",local("a","b").pages[1].src)
+        val chart=checkNotNull(ChapterMap.resolve(c,local("c","b","a"),cloud))
+        assertEquals(2,chart[0])
+        assertEquals(1,chart[1])
+        assertNull(chart[2])
+        assertNull(ChapterMap.resolve(c,local("b","b","a"),cloud))
+        assertNull(ChapterMap.resolve(c,local("a","replacement"),cloud))
+        assertNull(ChapterMap.resolve(c,local("b","a"),cloud.put("section","wrong")))
+    }
+
+    @Test fun websiteAndLoginFollowOnlyTheActiveChapterSource() {
+        val first=ReadingSource(fixtureBook("https://novel.invalid/","初版"))
+        val other=ReadingSource(fixtureBook("https://chapter.invalid/","替代站点"))
+        val replacement=JSONObject().put("site",other.id).put("url",other.url+"part")
+            .put("book",other.url+"other")
+        val list=JSONArray().put(JSONObject().put("title","甲").put("url",first.url+"a"))
+            .put(JSONObject().put("title","乙").put("url",first.url+"b").put("using",replacement))
+        val info=JSONObject().put("site",first.id).put("chapters",list).put("book",first.url+"book")
+        val sources=listOf(first,other)
+        fun book()=Volume(digest("chapter-only"),"两站","作者","连载",1L,Serials.indexed(info,false))
+        assertEquals(first.url+"book",Serials.origin(info,book(),null,sources)?.page)
+        assertSame(first,Serials.origin(info,book(),0,sources)?.site)
+        val origin=checkNotNull(Serials.origin(info,book(),1,sources))
+        assertSame(other,origin.site)
+        assertTrue(origin.single)
+        assertEquals(other.url+"part",origin.page)
+        assertNull(Serials.origin(info,book(),1,listOf(first)))
+        replacement.put("url",first.url+"b")
+        assertEquals(other.url+"other",Serials.origin(info,book(),1,sources)?.page)
+        replacement.put("book","http://chapter.invalid/other")
+        assertNull(Serials.origin(info,book(),1,sources)?.page)
+        assertNull(Serials.origin(info,book(),-1,sources))
+    }
+
     @Test fun isolatedSessionsBoundedRegexAndPostTemplates() {
         val site=ReadingSource(fixtureBook("https://fiction.invalid/","试读")
             .put("loginUrl","/user").put("ruleSearch",JSONObject()
@@ -129,13 +270,133 @@ class RuleSubscriptionTest {
         assertEquals("冬\"日",JSONObject(requireNotNull(json.body)).getString("name"))
     }
 
+    @Test fun legacyListOnlyTransfersThreeFieldsAndConfirmsIndependentDetailLinks() {
+        val original=BookCard("小岛","临川","一段文字")
+        val json=SharedBooks.export(listOf(original,original,original.copy(author="同名"),original.copy(author="")))
+        val parsed=SharedBooks.parse(json)
+        assertEquals(4,parsed.total)
+        assertEquals(1,parsed.duplicates)
+        assertEquals(3,parsed.books.size)
+        assertEquals(original,parsed.books.first())
+        assertEquals(setOf("name","author","intro"),JSONArray(json).getJSONObject(0).keys().asSequence().toSet())
+        assertFalse(SharedBooks.export(listOf(original.copy(intro="说明 https://private.invalid/a?token=q"))).contains("private"))
+        val suffix="https://stories.example"
+        val source=ReadingSource(fixtureBook(suffix,"纸页")
+            .put("ruleBookInfo",JSONObject().put("name","h1@text").put("author","em@text").put("tocUrl","a@href"))
+            .put("header",JSONObject().put("Cookie","private-123"))
+            .put("loginUrl","private-456").put("variable","private-789")
+            .put("jsLib","let test='private-abc'"))
+        val url=suffix+"/book?id=18&token=private-aa#hidden"
+        val links=SharedBooks.previewLinks(listOf(url,url,"https://other.example/web").joinToString("\n"),listOf(source))
+        assertEquals(source.id,links[0].matched.single().id)
+        assertEquals("重复地址",links[1].problem)
+        assertTrue(links[2].matched.isEmpty())
+        assertEquals(suffix+"/book?id=18",SharedBooks.shareLink(url))
+        val profile=WebRules.profile(DocumentPage(url,"<h1>小岛</h1><em>临川</em><a href='/list'>目录</a>"),source)
+        assertEquals(original.name,profile.hit.title)
+        assertEquals(suffix+"/list",profile.toc)
+        val bad=ReadingSource(fixtureBook(suffix+"?token=private","私有"))
+        val shared=SharedBooks.sources(listOf(source,bad))
+        assertEquals(1,shared.accepted)
+        assertEquals(1,shared.skipped)
+        assertEquals(1,shared.stripped)
+        assertEquals("纸页",Sources.fromText(shared.data).single().name)
+        assertFalse(shared.data.contains("private"))
+        assertFalse(shared.data.contains("Cookie"))
+        assertTrue(source.raw.has("header"))
+    }
+
+    @Test fun sourceFormAndSharePreserveExtensionsWithoutPassingSecrets() {
+        val base=fixtureBook("https://demo.invalid/","阅  ·  天海")
+            .put("ruleBookInfo",JSONObject().put("intro","p@text").put("unknown",27))
+            .put("header",JSONObject().put("Authorization","NeverShare"))
+        base.put("ruleSearch",base.getJSONObject("ruleSearch").toString())
+        val site=ReadingSource(base)
+        val initial=SourceForm.fields(site)
+        val unmodified=SourceForm.merge(site,initial,false,false)
+        assertEquals(site.ruleVersion,unmodified.ruleVersion)
+        assertTrue(unmodified.raw.opt("ruleSearch") is String)
+        val edited=SourceForm.merge(site,initial+mapOf("info.name" to ".title@text","name" to "小书房"),false,false)
+        assertEquals(site.id,edited.id)
+        assertEquals("小书房",edited.name)
+        assertEquals(27,edited.ruleInfo.getInt("unknown"))
+        assertEquals(".title@text",edited.ruleInfo.getString("name"))
+        assertTrue("p@text" in SourceForm.suggestions("info.intro","p@te",""))
+        val export=SharedBooks.sources(listOf(edited))
+        assertEquals(1,export.accepted)
+        assertFalse(export.data.contains("NeverShare"))
+        val qr=BookCode.encode(export.data)
+        try {
+            val decoded=BookCode.decode(qr)
+            assertEquals("小书房",Sources.fromText(decoded).single().name)
+        } finally {qr.recycle()}
+        assertTrue(runCatching {BookCode.encode("大".repeat(800))}.isFailure)
+    }
+
     @Test fun qrPreviewDoesNotFetchTheDecodedUrl() {
         val url="https://books.invalid/subscriptions"
         val code=com.google.zxing.qrcode.QRCodeWriter().encode(url,com.google.zxing.BarcodeFormat.QR_CODE,320,320)
         val bitmap=android.graphics.Bitmap.createBitmap(IntArray(320*320) {
             if(code[it%320,it/320]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
         },320,320,android.graphics.Bitmap.Config.ARGB_8888)
-        try { assertEquals(url,site.litzs.pulse.ui.BookCode.decode(bitmap)) } finally {bitmap.recycle()}
+        try { assertEquals(url,BookCode.decode(bitmap)) } finally {bitmap.recycle()}
+    }
+
+    @Test fun fileActivityNeverCopiesPathsOrServiceMessagesToTheJournal():Unit=runBlocking {
+        ReadingJournal.clear(ReadingJournal.events.value)
+        try {
+            ReadingJournal.files(LibraryOperation.DAV) { listOf("https://example.invalid/books") }
+            val failure=runCatching {
+                ReadingJournal.files<Unit>(LibraryOperation.EXPORT,"hidden"){
+                    throw IOException("file:///private/book.txt")
+                }
+            }
+            assertTrue(failure.isFailure)
+            val log=ReadingJournal.events.value
+            assertEquals(2,log.size)
+            assertEquals(LibraryOperation.DAV.label,log.single {it.belongs(null,null,setOf("open"))}.heading)
+            assertEquals(Outcome.NET,log.single {it.belongs(null,"hidden",null)}.outcome)
+            for(row in log) {
+                assertFalse(row.line().contains("/"))
+                assertFalse(row.line().contains("hidden"))
+                assertFalse(row.line().contains("book"))
+            }
+        } finally {ReadingJournal.clear(ReadingJournal.events.value)}
+    }
+
+    @Test fun diagnosticsAreBoundedOptInAndExportsExcludePersonalContent():Unit=runBlocking {
+        ReadingJournal.clear(ReadingJournal.events.value)
+        ShelfFixture().use { local->
+            val source=ReadingSource(fixtureBook(local.origin+"/","私密源"))
+            val other=ReadingSource(fixtureBook(local.origin+"/second/","另一本"))
+            val window=ResponseWindow(source.id)
+            val title=Catalog.find(c,source,"敏感查询").items.single()
+            assertTrue(window.samples().isEmpty())
+            kotlinx.coroutines.withContext(window) {
+                Catalog.find(c,other,"不应出现在响应里")
+                assertTrue(window.samples().isEmpty())
+                Catalog.find(c,source,"敏感查询")
+                assertTrue(window.samples().single().text.contains("远山来信"))
+                val sections=WebRules.chapters(c,source,title.url,"private")
+                WebRules.read(c,source,sections.first(),emptySet(),"private")
+            }
+            repeat(10){window.take(source,"测".repeat(32_000),200)}
+            assertEquals(4,window.samples().size)
+            assertEquals(24*1024,window.samples().last().text.length)
+            window.clear()
+            assertTrue(window.samples().isEmpty())
+            val rows=ReadingJournal.events.value
+            assertEquals(listOf(ReadingStep.BODY,ReadingStep.TOC),
+                rows.filter {it.belongs(null,"private",null)}.map {it.action})
+            assertTrue(rows.none {it.belongs(null,null,setOf("public")) && it.action==ReadingStep.BODY})
+            val printable=rows.joinToString {it.line()}
+            listOf("测","远山","初夏","敏感查询","private",source.id,source.url,source.name).forEach {
+                assertFalse(printable.contains(it))
+            }
+            assertEquals(Outcome.RULE,Outcome.from(IllegalArgumentException("token=Example")))
+            assertEquals(Outcome.LOGIN,Outcome.from(IllegalArgumentException("HTTP 403 Cookie=Example")))
+            ReadingJournal.clear(rows)
+        }
     }
 
     @Test fun partialSourcesAreSearchableButOnlyTheirActualStageCanRun():Unit=runBlocking {
@@ -157,6 +418,75 @@ class RuleSubscriptionTest {
             assertEquals(Participation.DISCOVER,discover.participation(c))
             assertEquals(Participation.OFF,source.modified {put("enabled",false)}.participation(c))
             assertEquals(Participation.MISSING,source.modified {remove("ruleSearch")}.participation(c))
+        }
+    }
+
+    @Test fun overlappingFourByFourSubscriptionsIssueSixRequestsAndKeepThePin():Unit=runBlocking {
+        ShelfFixture().use { local->
+            val a=RuleSub(id=53231L,name="四本甲",url="https://alpha.invalid/list")
+            val b=RuleSub(id=53232L,name="四本乙",url="https://beta.invalid/list")
+            store.insert(a,b)
+            assertTrue(local.requests.isEmpty())
+            suspend fun apply(owner:RuleSub,n:IntRange){
+                val json=JSONArray(n.map {fixtureBook(local.origin+"/books"+it+"/","书房 "+it)})
+                val plan=RuleImport.preview(c,owner,RuleLinks.read(c,json.toString()))
+                RuleImport.apply(c,plan,plan.choices.mapTo(hashSetOf()){it.item.id},KeepOptions())
+            }
+            apply(a,1..4);apply(b,3..6)
+            val all=SourceIndex(Sources.list(c),c)
+            val one=SearchScope.from(a).select(all)
+            val two=SearchScope.from(b).select(all)
+            assertEquals(4,one.size)
+            assertEquals(4,two.size)
+            assertEquals(2,one.intersect(two).size)
+            val memory=SearchMemory(c)
+            val before=memory.pinned
+            try {
+                memory.pinned=SearchScope(batches=setOf(a.id,b.id))
+                val pinned=requireNotNull(SearchMemory(c).pinned)
+                assertEquals(6,pinned.select(all).size)
+                assertTrue(local.requests.isEmpty())
+                val ids=mutableListOf<String>()
+                Catalog.federated(c,(one.toList()+two.toList()).map {all.byId.getValue(it)},"远山") {s,r,x->
+                    assertNull(x);assertEquals("远山来信",r!!.items.single().title);ids.add(s.id)
+                }
+                assertEquals(6,ids.distinct().size)
+                assertEquals(6,local.requests.count {it=="/find"})
+                store.delete(a)
+                assertTrue(pinned.stale(SourceIndex(Sources.list(c),c)))
+                assertTrue(Sources.list(c).map {it.id}.containsAll(one))
+            } finally {memory.pinned=before}
+        }
+    }
+
+    @Test fun exactParticipantsBeforeAndAfterIsolatedScriptGrant():Unit=runBlocking {
+        ShelfFixture().use { local->
+            fun src(i:Int,change:JSONObject.()->Unit={})=ReadingSource(
+                fixtureBook(local.origin+"/rule"+i+"/","第 "+i+" 个").apply(change))
+            val dynamic=src(5){put("searchUrl","@js:'/find?q='+encodeURIComponent(key)")}
+            val batch=listOf(src(1),src(2),src(3){remove("ruleToc")},
+                src(4){put("ruleContent",JSONObject().put("content","article@text@js:result"))},
+                dynamic,src(6){put("enabled",false)},src(7){remove("searchUrl");put("exploreUrl","读书::/find")})
+            val counts=batch.groupingBy {it.participation(c)}.eachCount()
+            assertEquals(mapOf(Participation.READY to 4,Participation.OFF to 1,Participation.DISCOVER to 1,Participation.ASK to 1),counts)
+            suspend fun verify(n:Int){
+                val used=mutableSetOf<String>()
+                local.requests.clear()
+                Catalog.federated(c,batch,"旅行"){s,r,x->
+                    assertNull(x)
+                    assertTrue(r!!.items.isNotEmpty())
+                    used.add(s.id)
+                }
+                assertEquals(batch.take(n).map {it.id}.toSet(),used)
+                assertEquals(n,local.requests.size)
+                assertTrue(local.requests.all {it=="/find"})
+            }
+            verify(4)
+            try {
+                RuleAccess.save(c,dynamic,true,emptySet())
+                assertFalse(RuleAccess.granted(c,batch[3]))
+                verify(5)
+            }finally {RuleAccess.revoke(c,dynamic.id)}
         }
     }
 
@@ -201,6 +531,56 @@ class RuleSubscriptionTest {
         assertEquals(setOf(id),SearchScope.from(b).select(after))
         store.delete(b)
         assertTrue(Sources.list(c).any { it.id==id })
+    }
+
+    @Test fun sourcesAndLocalToggleWithoutRequeryAndDoNotAcceptLatePages():Unit=runBlocking {
+        val one=ReadingSource(fixtureBook("https://demo.invalid/","山色"))
+        val two=ReadingSource(fixtureBook("https://demo2.invalid/","海天"))
+        val incoming=AcrossLibraries()
+        incoming.sent="旧关键词"
+        incoming.terms=incoming.sent
+        val entered=CompletableDeferred<Unit>()
+        val late=CompletableDeferred<Unit>()
+        incoming.fetch(c,this,listOf(SearchPage(one))) {_,_,_,_->
+            entered.complete(Unit)
+            withContext(NonCancellable){late.await()}
+            Listing(listOf(ShelfHit("不应出现",url="/old")))
+        }
+        val previous=requireNotNull(incoming.running)
+        entered.await()
+        incoming.home()
+        incoming.sent="新词";incoming.terms="新词"
+        val requests=java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val load:suspend (ReadingSource,String,String,Int)->Listing={s,q,_,n->
+            requests.add(s.name+"-"+n)
+            if(s.id==two.id && requests.count {it=="海天-1"}==1)error("模拟单站错误")
+            Listing(listOf(ShelfHit(q+"第"+n+"部",author="青河",url="/n"+n)),next=if(n==1)"page" else "")
+        }
+        incoming.fetch(c,this,listOf(SearchPage(one),SearchPage(two)),load)
+        incoming.running?.join()
+        late.complete(Unit);previous.join()
+        assertEquals(1,incoming.works.results("新词",false).size)
+        assertEquals("新词第1部",incoming.works.results("新词",false).first().editions.first().hit.title)
+        val failed=incoming.pages.values.filter {it.problem.isNotBlank()}
+        assertEquals(listOf(two.id),failed.map {it.site.id})
+        incoming.fetch(c,this,failed,load);incoming.running?.join()
+        assertEquals(2,incoming.works.results("新词",false).single().editions.size)
+        incoming.fetch(c,this,incoming.pages.values.filter {it.hasNext},load);incoming.running?.join()
+        assertEquals(1,requests.count {it=="山色-1"})
+        assertEquals(2,requests.count {it=="海天-1"})
+        assertEquals(5,requests.size)
+        assertTrue(incoming.pages.values.all {it.number==2 && !it.hasNext})
+        val old=incoming.scroll
+        incoming.shelf();incoming.localTerm="仅查本机"
+        incoming.sources(false)
+        assertEquals("新词",incoming.sent)
+        assertSame(old,incoming.scroll)
+        assertEquals(2,incoming.works.results("新词",false).size)
+        incoming.shelf();incoming.localTerm="带回书源"
+        incoming.sources(true)
+        assertEquals("",incoming.sent)
+        assertEquals("带回书源",incoming.terms)
+        assertEquals(5,requests.size)
     }
 
     @Test fun multiPageRankingDedupAndHistory() {
@@ -259,6 +639,22 @@ class RuleSubscriptionTest {
             assertEquals("undefined/undefined/undefined/undefined", RuleScript.use(c,site,page.url) { js ->
                 js!!.run("[typeof fetch,typeof document,typeof java.ajax,typeof Android].join('/')","")
             })
+            val id=digest("变量测试")
+            try {
+                val hints=RuleValues("""{"language":"zh","edition":"1"}""","""{"edition":"2"}""")
+                RuleVariables.save(c,site,id,hints)
+                assertEquals(hints,RuleVariables.load(c,renamed,id))
+                assertEquals(RuleValues(),RuleVariables.load(c,changed,id))
+                assertEquals("zh/2/1/ok",RuleScript.use(c,site,page.url,bookId=id) { js->
+                    js!!.run("java.put('mark','ok')","")
+                    js.run("[java.get('language'),java.get('edition'),source.getVariable('edition'),book.getVariable('mark')].join('/')","")
+                })
+                assertEquals("1/",RuleScript.use(c,site,page.url,bookId=digest("另一本")) { js ->
+                    js!!.run("java.get('edition')+'/'+java.get('mark')","")
+                })
+                RuleVariables.removed(c,id)
+                assertEquals(hints.copy(book=""),RuleVariables.load(c,site,id))
+            }finally { RuleVariables.forget(c,site.id) }
             val time=android.os.SystemClock.elapsedRealtime()
             val timeout=runCatching {
                 RuleScript.use(c,site,page.url) { it!!.run("while(true){}","") }
@@ -383,7 +779,11 @@ class RuleSubscriptionTest {
             val other=book.copy(id=digest("order2"),updatedAt=100)
             assertEquals(other.id,ShelfLogic.order(listOf(current(),other),"全部",6,false,FolderStyle()).first().id)
             assertEquals(id,ShelfLogic.order(listOf(current(),other),"全部",5,false,FolderStyle()).first().id)
-            assertEquals(21,ShelfLogic.range(List(1000){it.toString()},9,29).size)
+            ShelfFolders.flags(c,listOf(current()),"pinned",true)
+        assertEquals(id,ShelfLogic.order(listOf(current(),other),"全部",6,false,FolderStyle()).first().id)
+        assertEquals(other.id,ShelfLogic.order(listOf(current(),other),"全部",8,false,
+            FolderStyle(ids=listOf(other.id,id))).first().id)
+        assertEquals(21,ShelfLogic.range(List(1000){it.toString()},9,29).size)
         } finally {
             if("改名" in ShelfFolders.confidential(c)) ShelfFolders.privateGroup(c,"改名",false)
             PrivateShelf.lock()
@@ -415,6 +815,190 @@ class RuleSubscriptionTest {
         } finally {
             p.edit().remove(v.id+"shelf").remove(v.id+"favorite").remove(v.id+"percent").apply()
             ShelfFolders.save(c,before)
+        }
+    }
+
+    @Test fun davStaysUnderTheSelectedRootAndNeverReusesCredentialsOnEdit() {
+        val profile=DavLibrary("书库","https://dav.example/library","reader","fixture-secret")
+        val request=profile.listRequest(profile.base)
+        assertEquals("1",request.header("Depth"))
+        assertEquals("PROPFIND",request.method)
+        assertNotNull(request.header("Authorization"))
+        assertFalse(request.url.toString().contains("reader"))
+        fun item(href:String,folder:Boolean=false)=
+            "<D:response><D:href>"+href+"</D:href><D:propstat><D:prop>"+
+                (if(folder)"<D:resourcetype><D:collection/></D:resourcetype>" else "<D:getcontentlength>2345</D:getcontentlength>")+
+                "</D:prop></D:propstat></D:response>"
+        val xml="""<D:multistatus xmlns:D="DAV:">"""+item("/library/",true)+item("/library/notes",true)+
+            item("/library/a%20b.epub")+item("/library/info.bin")+item("/other/c.txt")+
+            item("/library/escape%2Fetc.txt")+item("https://other.example/library/a.txt")+
+            item("/library/notes/nested.txt")+"</D:multistatus>"
+        val rows=profile.parse(profile.base,xml)
+        assertEquals(listOf("notes","a b.epub"),rows.map {it.name})
+        assertEquals(2345L,rows.last().bytes)
+        assertTrue(rows.first().url.toString().endsWith("notes/"))
+        assertTrue(runCatching {profile.parse(profile.base,"<!DOCTYPE html>"+xml)}.isFailure)
+        assertTrue(runCatching {profile.edit("测试","https://other.example/","reader","",true)}.isFailure)
+        assertTrue(runCatching {DavLibrary("测试","http://example.org/","reader","pass")}.isFailure)
+        assertTrue(runCatching {profile.listRequest(profile.base.resolve("../")!!)}.isFailure)
+        val file=File.createTempFile("dav-",".txt",c.cacheDir)
+        try {
+            file.writeText("sample")
+            assertTrue(runCatching {profile.writeRequest(profile.base,"../book.txt",file)}.isFailure)
+            assertEquals("*",profile.writeRequest(profile.base,"book.txt",file).header("If-None-Match"))
+            DavLibrary.store(c,profile)
+            assertTrue(DavLibrary.saved(c).single {it.id==profile.id}.protected)
+            assertFalse(File(c.noBackupFilesDir,"litz-private-dav-libraries.bin").readBytes().decodeToString().contains("fixture-secret"))
+        }finally {file.delete();DavLibrary.store(c,profile,true)}
+    }
+
+    @Test fun cacheResumesOnlyMissingChaptersAndNeverErasesNotes():Unit=runBlocking {
+        val site=ReadingSource(fixtureBook("https://fixture.invalid/","离线测试"))
+        Sources.change(c,listOf(site))
+        val hit=ShelfHit("冬夜","文飞",site.url+"book")
+        val list=List(3){WebChapter("章节 "+it,site.url+it)}
+        val v=Serials.add(c,site,hit,list,1,startReading=false)
+        try {
+            val mark=Jot(Pointer(1,offset=4),"测试","保留笔记",bookmark=true)
+            Notebook.save(c,v,listOf(mark))
+            assertEquals(1,ChapterCache.range(c,v,null,null,false).request.start)
+            val range=ChapterCache.range(c,v,0,3,false)
+            assertTrue(range.estimate>0)
+            assertEquals(0,range.cached)
+            ChapterCache.enqueue(c,listOf(range.request),schedule=false)
+            val calls=mutableListOf<String>()
+            ChapterCache.drain(c,false){_,ch,_->
+                calls+=ch.name
+                if(calls.size==2)error("可恢复中断")
+                Segment("缓存正文",emptyList(),"")
+            }
+            assertEquals(1,ChapterCache.range(c,v,0,3,false).cached)
+            val skipped=findText(c,v,v.pages.indices,"无匹配",false){error("没有匹配文本")}
+            assertEquals(ScanSummary(1,2,0,0),skipped)
+            assertTrue(skipped.label().contains("2 节未缓存"))
+            val failed=ChapterCache.list(c).single {it.id==v.id}
+            assertEquals(CacheState.FAILED,failed.state)
+            assertEquals(failed,CacheEntry.read(failed.json()))
+            ChapterCache.enqueue(c,listOf(range.request),schedule=false)
+            ChapterCache.pauseAll(c)
+            ChapterCache.drain(c,false){_,_,_->error("不应触发下载")}
+            assertEquals(CacheState.PAUSED,ChapterCache.list(c).first {it.id==v.id}.state)
+            ChapterCache.enqueue(c,listOf(range.request),schedule=false)
+            ChapterCache.drain(c,false){_,ch,_->
+                calls+=ch.name
+                Segment("正文 "+ch.name,emptyList(),"")
+            }
+            assertEquals(listOf("章节 0","章节 1","章节 1","章节 2"),calls)
+            assertEquals(3,ChapterCache.range(c,v,0,3,false).cached)
+            assertEquals(CacheState.COMPLETE,ChapterCache.list(c).first {it.id==v.id}.state)
+            val options=BookOutputOptions(BookOutput.TEXT,2,3,"GB18030",false)
+            val row=ReadingExport.plan(c,listOf(v),options).single()
+            val plain=ReadingExport.stage(c,row,options)
+            try {
+                val out=plain.readText(java.nio.charset.Charset.forName("GB18030"))
+                assertEquals("正文 章节 1\n\n正文 章节 2\n\n",out)
+                assertFalse(out.contains("缓存正文"))
+                assertEquals("冬夜.txt",row.name)
+            }finally {plain.delete()}
+            val epub=options.copy(type=BookOutput.EPUB,headings=true)
+            val data=ReadingExport.stage(c,ReadingExport.plan(c,listOf(v),epub).single(),epub)
+            try {
+                java.util.zip.ZipFile(data).use {zip->
+                    assertEquals("mimetype",zip.entries().nextElement().name)
+                    assertEquals(java.util.zip.ZipEntry.STORED,zip.getEntry("mimetype").method)
+                    assertNotNull(zip.getEntry("c2.xhtml"))
+                    assertNull(zip.getEntry("c1.xhtml"))
+                }
+                val imported=EpubLibrary.catalog(c,data,"1".repeat(32),"冬夜",1L)
+                assertEquals(2,checkNotNull(imported).pages.size)
+            }finally{data.delete()}
+            assertEquals(listOf(site.id),ReadingExport.used(c,listOf(v)).map {it.id})
+            val projection=ChapterProjection.snapshot(c,v)
+            assertEquals(listOf(0,1,2),v.pages.map {projection.getValue(it.src).number})
+            assertTrue(projection.values.all {it.cached})
+            assertTrue(ChapterProjection.characters(c,v,1)>0)
+            ReadingStyle().save(c,v.id)
+            val reader=ReadingSession(c,v,this)
+            assertTrue(reader.native)
+            reader.busy=false
+            val original=Pointer(1,"/4/2/1:1",40,"中间章节","原段",1)
+            reader.position=original
+            val counts=findText(c,v,v.pages.indices,"正文",false){reader.results.addAll(it)}
+            assertEquals(3,counts.hits)
+            reader.openResult(reader.results.first())
+            suspend fun reached(section:Int) {
+                val move=kotlinx.coroutines.withTimeout(5000){reader.moves.receive()} as NativeMove.To
+                reader.position=move.point
+                assertEquals(section,move.point.section)
+            }
+            reached(0)
+            reader.stepResult(1);reached(1)
+            reader.stepResult(1);reached(2)
+            reader.stepResult(-1);reached(1)
+            reader.finishResults(true);reached(1)
+            assertEquals(original,reader.position)
+            assertFalse(reader.browsingResults)
+            val update=ChapterCache.range(c,v,1,2,false).request.copy(mode=CacheMode.REFRESH)
+            ChapterCache.enqueue(c,listOf(update),schedule=false)
+            ChapterCache.drain(c,false){_,_,_->error("断线")}
+            assertTrue(ChapterText.read(c,v,1).body.contains("正文 章节 1"))
+            ChapterCache.enqueue(c,listOf(update),schedule=false)
+            ChapterCache.drain(c,false){_,ch,_->
+                assertEquals("章节 1",ch.name);Segment("重取正文",emptyList(),"")
+            }
+            assertTrue(ChapterText.read(c,v,1).body.contains("重取正文"))
+            assertTrue(ChapterText.read(c,v,2).body.contains("正文 章节 2"))
+            assertTrue(ChapterCache.clear(c,listOf(v))>0)
+            assertTrue(ReadingExport.plan(c,listOf(v),options).single().problem.isNotEmpty())
+            assertTrue(ChapterCache.list(c).none {it.id==v.id})
+            assertEquals(0,ChapterCache.range(c,v,0,3,false).cached)
+            assertEquals(3,ReaderStore.load(c,v.id).pages.size)
+            assertEquals("保留笔记",Notebook.all(c,v).single().note)
+            assertEquals(1,ReaderStore.load(c,v.id).page)
+        }finally{ReaderStore.remove(c,v)}
+    }
+
+    @Test fun editionCandidatePagingOffersAll351AndRechecksSourceBeforeFetching():Unit=runBlocking {
+        ShelfFixture().use { local->
+            val site=ReadingSource(fixtureBook(local.origin+"/","旧书巷").apply {
+                put("searchUrl","/versions/{{page}}?q={{key}}")
+                getJSONObject("ruleSearch").put("wordCount","b@text")
+                put("ruleBookInfo",JSONObject().put("wordCount","b@text").put("intro","p@text"))
+            })
+            val other=ReadingSource(fixtureBook(local.origin+"/other/","静园"))
+            Sources.change(c,listOf(other,site))
+            val book=Volume(digest("v352"),"书籍 352","青河","连载",1L,listOf(Leaf("上卷","one")))
+            val old=OriginalWork(book,book.title,book.author,other.id,local.origin+"/old",
+                listOf("上卷"),0,0,"","",false)
+            val all=mutableListOf<SearchEdition>()
+            val pages=mutableMapOf<String,SearchPage>()
+            repeat(2) {
+                Editions.candidates(c,old,listOf(site),previous=pages.toMap()){items,page->
+                    assertTrue(page.problem.isBlank())
+                    all.addAll(items)
+                    pages[site.id]=page
+                }
+                if(it==0)assertEquals(351,all.size)
+            }
+            assertEquals(352,all.size)
+            assertEquals("351 万字",all[350].hit.words)
+            assertEquals(1,all.count {old.matches(it)})
+            assertEquals(listOf("/versions/1","/versions/2"),local.requests.toList())
+            val profile=WebRules.details(c,site,all.last().hit.url)
+            assertEquals("三万字",profile.hit.words)
+            assertEquals("雨夜的微光",profile.hit.info)
+            val previous=Editions.spacing(c)
+            try {
+                Editions.setSpacing(c,350)
+                assertEquals(350,Editions.spacing(c))
+                assertTrue(runCatching {Editions.setSpacing(c,30001)}.isFailure)
+            }finally{Editions.setSpacing(c,previous)}
+            val revised=site.modified {put("searchUrl","/find?q={{key}}")}
+            val changed=Sources.replace(c,site,revised)
+            assertEquals(other.id,changed.first().id)
+            assertTrue(runCatching {Sources.replace(c,site,site)}.isFailure)
+            assertTrue(runCatching {Editions.preview(c,old,all.last())}.isFailure)
+            assertEquals(3,local.requests.size)
         }
     }
 
@@ -507,7 +1091,15 @@ class RuleSubscriptionTest {
                 assertEquals(RuleStatus.UPDATE,update.choices.first().status)
                 assertEquals(1,RuleImport.apply(c,update,setOf(first.id),KeepOptions()))
                 fixture.extraChapter=true
+                val session=ReadingSession(c,ReaderStore.load(c,novel.id),this)
+                session.position=session.position.copy(cfi="anchor",offset=127)
                 assertEquals(1,Serials.update(c,novel.id))
+                session.applyDirectory(ReaderStore.load(c,novel.id))
+                assertEquals(3,session.available)
+                assertEquals(1,session.position.section)
+                assertEquals("anchor",session.position.cfi)
+                assertEquals(127,session.position.offset)
+                assertEquals("离线笔记",session.notes.single().note)
                 val current=ReaderStore.load(c,novel.id)
                 Serials.cache(c,current,-1) {}
                 assertEquals(3,current.pages.size)
@@ -625,5 +1217,42 @@ class RuleSubscriptionTest {
         assertTrue("Subscription import stalled", loaded-parsed < 15_000)
         stats.putString("stream","sources=$n previewMs="+(parsed-start)+" importMs="+(loaded-parsed)+" batchMs="+(android.os.SystemClock.elapsedRealtime()-loaded))
         InstrumentationRegistry.getInstrumentation().sendStatus(2,stats)
+        val night=updated.filter("",SiteFilter.ON,"夜晚",SiteOrder.SAVED)
+        assertEquals(n/2,night.size)
+        val ordered=night.map {it.id}
+        val selected=ShelfLogic.range(ordered,599,612)
+        val moved=SourceChanges(group="晚读").apply(c,updated,selected)
+        assertEquals(14,moved.filter("",SiteFilter.ALL,"晚读",SiteOrder.SAVED).size)
+        val keys=ordered.asReversed()
+        val sorted=SourceChanges(orderKeys=keys).apply(c,moved,keys.toSet())
+        assertEquals(keys,sorted.filter("",SiteFilter.ON,"夜晚",SiteOrder.SAVED).map {it.id})
+        val moving=keys.toSet()
+        assertEquals(moved.sites.filter {it.id !in moving}.map {it.id},
+            sorted.sites.filter {it.id !in moving}.map {it.id})
+        assertTrue(runCatching {SourceChanges(orderKeys=ordered).apply(c,moved,keys.toSet())}.isFailure)
+        val clean=SourceChanges(group="晚读",subtract=true).apply(c,sorted,selected)
+        assertTrue(clean.sites.none {"晚读" in it.groups})
+        assertTrue(clean.sites.filter {it.id in selected}.all {it.groups==listOf("夜晚")})
+        val first=SourceChanges(position=0).apply(c,clean,selected)
+        val wanted=keys.filter {it in selected}
+        assertEquals(wanted,first.sites.take(14).map {it.id})
+        val end=SourceChanges(position=Int.MAX_VALUE).apply(c,first,selected)
+        assertEquals(wanted,end.sites.takeLast(14).map {it.id})
+    }
+
+    @Test fun duplicateLoginAndDiscoveryFiltersAreOnlyLocal() {
+        val a=ReadingSource(fixtureBook("https://one.invalid/","共同").put("loginUrl","/account")
+            .put("exploreUrl","分类::/all"))
+        val b=ReadingSource(fixtureBook("https://two.invalid/","共同").put("enabledExplore",false)
+            .put("exploreUrl","分类::/index"))
+        val d=ReadingSource(fixtureBook("https://two.invalid/book","同站").put("enabled",false))
+        val z=ReadingSource(fixtureBook("https://other.invalid/","独立"))
+        val index=SourceIndex(listOf(z,d,b,a))
+        fun hits(kind:SiteFilter)=index.filter("",kind,null,SiteOrder.HOST).map {it.id}.toSet()
+        assertEquals(setOf(a.id,b.id,d.id),hits(SiteFilter.DUPLICATE))
+        assertEquals(setOf(a.id),hits(SiteFilter.NEED_LOGIN))
+        assertEquals(setOf(a.id),hits(SiteFilter.DISCOVERY))
+        assertEquals(setOf(b.id),hits(SiteFilter.HIDDEN_DISCOVERY))
+        assertEquals(d.id,index.filter("",SiteFilter.ALL,null,SiteOrder.ENABLED).last().id)
     }
 }

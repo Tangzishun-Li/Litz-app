@@ -10,7 +10,8 @@ import org.json.*
 import site.litzs.pulse.reader.digest
 
 internal data class QueueChoice(val title:String,val artist:String,val kind:String,val value:Track?)
-internal data class QueuePreview(val entries:List<QueueChoice>,val selected:Int,val offset:Long,val mode:QueueMode) {
+internal data class QueuePreview(val entries:List<QueueChoice>,val selected:Int,val offset:Long,val mode:QueueMode,
+    val shuffle:List<Int> = emptyList()) {
     val unavailable=entries.count {it.value==null}
     fun resume():Deck {
         val available=entries.mapNotNull {it.value}
@@ -20,7 +21,10 @@ internal data class QueuePreview(val entries:List<QueueChoice>,val selected:Int,
         val slot=entries.take(index).count {it.value!=null}
         val song=available[slot]
         val start=if(index==selected)offset.coerceIn(0,if(song.duration>0)song.duration*1000L else Long.MAX_VALUE) else 0L
-        return Deck(available,slot,start,song.duration*1000L,mode=mode)
+        val deck=Deck(available,slot,start,song.duration*1000L,mode=mode)
+        if(shuffle.isEmpty())return deck.prepared()
+        val present=entries.indices.filter {entries[it].value!=null}.zip(deck.ids).toMap()
+        return deck.copy(shuffled=shuffle.mapNotNull(present::get)).prepared()
     }
 }
 
@@ -38,11 +42,14 @@ internal object MusicHandoff {
     fun encode(d:Deck):JSONObject {
         require(d.index in d.songs.indices && d.songs.size<=QueueIds.LIMIT)
         return JSONObject().put("version",1).put("position",if(d.ended)0 else d.position)
-            .put("mode",d.mode.name).put("index",d.index).put("songs",JSONArray().apply {
+            .put("mode",d.mode.name).put("index",d.index)
+            // Optional zero-based slots. The sender's occurrence IDs never leave the phone.
+            .also {if(d.mode==QueueMode.RANDOM && d.shuffled.isNotEmpty())it.put("shuffle",JSONArray(d.playbackIndices()))}
+            .put("songs",JSONArray().apply {
                 for(t in d.songs){
                     val kind=kind(t)
-                    val data=JSONObject().put("kind",kind).put("title",safe(t.name).ifBlank {"无标题"})
-                        .put("artist",safe(t.artist)).put("album",safe(t.album)).put("seconds",t.duration)
+                    val data=JSONObject().put("kind",kind).put("title",safe(t.originalLabel.title).ifBlank {"无标题"})
+                        .put("artist",safe(t.originalLabel.artist)).put("album",safe(t.originalLabel.album)).put("seconds",t.duration)
                     if(kind=="station" && t.key.matches(remote)) {
                         data.put("ref",t.key).put("provider",t.source.takeIf {it in Track.origins}.orEmpty())
                     }
@@ -53,7 +60,7 @@ internal object MusicHandoff {
                 }
             })
     }
-    private fun matchKey(t:Track)=t.name.musicKey()+"\u0000"+t.artist.musicKey()
+    private fun matchKey(t:Track)=t.originalLabel.title.musicKey()+"\u0000"+t.originalLabel.artist.musicKey()
     fun preview(input:JSONObject,known:List<Track>,connected:Boolean):QueuePreview {
         val values=input.getJSONArray("songs")
         require(input.getInt("version")==1 && values.length() in 1..QueueIds.LIMIT)
@@ -76,7 +83,11 @@ internal object MusicHandoff {
         }
         val index=input.getInt("index")
         require(index in result.indices)
-        return QueuePreview(result,index,input.getLong("position").coerceIn(0,604800000L),QueueMode.valueOf(input.getString("mode")))
+        val mode=QueueMode.valueOf(input.getString("mode"))
+        val order=input.optJSONArray("shuffle")?.takeIf {mode==QueueMode.RANDOM && it.length()==result.size}
+            ?.let {array->result.indices.map {array.optInt(it,-1)}}
+            ?.takeIf {it.all {i->i in result.indices} && it.distinct().size==result.size}.orEmpty()
+        return QueuePreview(result,index,input.getLong("position").coerceIn(0,604800000L),mode,order)
     }
     suspend fun inspect(c:Context,input:JSONObject,station:Boolean)=withContext(Dispatchers.IO) {
         val known=ListeningLibrary.entries(c,MusicView.ALL).map {it.track}

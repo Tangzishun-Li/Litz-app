@@ -2,6 +2,8 @@ package site.litzs.pulse.reader
 
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import site.litzs.pulse.ui.ShelfLandscapes
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -20,6 +22,8 @@ import org.commonmark.renderer.html.HtmlRenderer
 import org.jsoup.Jsoup
 import org.jsoup.safety.Safelist
 import site.litzs.pulse.data.*
+
+internal data class ScanInfo(val folder:String,val bytes:Long,val modified:Long)
 
 internal object BookFiles {
     val formats =
@@ -258,7 +262,7 @@ internal object BookFiles {
         }
     }
 
-    fun html(c: Context, book: Volume, i: Int): String {
+    fun html(c: Context, book: Volume, i: Int, reading:Boolean=false): String {
         val leaf = book.pages[i]
         val dir = ReaderStore.folder(c, book.id)
         return when (book.kind) {
@@ -271,8 +275,13 @@ internal object BookFiles {
                         raw.substringAfter('\n', "")
                     else raw
                 buildString {
-                    append("<h2>").append(escape(leaf.title)).append("</h2>")
-                    for (line in text.lineSequence()) {
+                    val heading=if(reading)ReadingCleanup.apply(c,book,leaf.title,true) else leaf.title
+                    val body=if(reading) {
+                        val input=ChapterInput(leaf.title,raw)
+                        ReadingCleanup.apply(c,book,input.text(input.change(ReadingCleanup.plan(c,book))),false)
+                    } else text
+                    append("<h2>").append(escape(heading)).append("</h2>")
+                    for (line in body.lineSequence()) {
                         if (line.isNotBlank())
                             append("<p>").append(escape(line.trim())).append("</p>")
                         else append("<br>")
@@ -301,6 +310,15 @@ internal object BookFiles {
         if(bitmap.allocationByteCount<=4*1024*1024)covers.put(key,bitmap)
         return bitmap
     }
+    suspend fun chooseJacket(c:Context,v:Volume,plate:Int)=withContext(Dispatchers.IO) {
+        require(plate in -1 until ShelfLandscapes.count && ReaderStore.meta(c,v.id).isFile)
+        ReaderStore.prefs(c).edit().putInt(v.id+"plate",plate).apply()
+        invalidateCover(v.id)
+        File(ReaderStore.folder(c,v.id),"widget-cover").delete()
+        thumbnail(c,v.copy(plate=plate))
+        site.litzs.pulse.widget.ShelfCards.redraw(c,Part.READER)
+        ReaderStore.rev.value++
+    }
     suspend fun restoreCover(c:Context,v:Volume)=withContext(Dispatchers.IO) {
         val dir=ReaderStore.folder(c,v.id)
         val original=File(dir,"poster-original")
@@ -308,9 +326,9 @@ internal object BookFiles {
         if(original.isFile) { atomic(poster,original.readBytes()); original.delete() }
         else if(v.customCover)poster.delete()
         File(dir,"widget-cover").delete()
-        ReaderStore.prefs(c).edit().putBoolean(v.id+"customCover",false).apply()
+        ReaderStore.prefs(c).edit().putBoolean(v.id+"customCover",false).remove(v.id+"plate").apply()
         invalidateCover(v.id)
-        thumbnail(c,v)
+        thumbnail(c,v.copy(plate=-1))
         site.litzs.pulse.widget.ShelfCards.redraw(c,Part.READER)
         ReaderStore.rev.value++
     }
@@ -329,10 +347,11 @@ internal object BookFiles {
             val target = File(ReaderStore.folder(c, v.id), "widget-cover")
             if (
                 !target.exists() &&
-                    (v.cover.isNotBlank() || File(target.parentFile, "poster").isFile)
+                    (v.plate>=0 || v.cover.isNotBlank() || File(target.parentFile, "poster").isFile)
             ) {
                 try {
-                    val src = cover(c, v, 230) ?: return@withContext
+                    val src = if(v.plate>=0)ShelfLandscapes.get(v.plate).asAndroidBitmap()
+                    else cover(c, v, 230) ?: return@withContext
                     val scale = minOf(280f / src.width, 440f / src.height, 1f)
                     val lite =
                         Bitmap.createScaledBitmap(
@@ -369,8 +388,8 @@ internal object BookFiles {
                 atomic(existing, out.toByteArray())
                 invalidateCover(v.id)
                 File(dir, "widget-cover").delete()
-                thumbnail(c, v)
-                ReaderStore.prefs(c).edit().putBoolean(v.id + "customCover", true).apply()
+                thumbnail(c, v.copy(plate=-1))
+                ReaderStore.prefs(c).edit().putBoolean(v.id + "customCover", true).remove(v.id+"plate").apply()
                 site.litzs.pulse.widget.ShelfCards.redraw(c, Part.READER)
                 ReaderStore.rev.value++
             } finally {
@@ -473,7 +492,8 @@ internal object BookFiles {
         }
 
     /** The user explicitly selects a tree. We never enumerate storage beyond that grant. */
-    suspend fun scan(c: Context, tree: Uri, images: Boolean = false): List<Pair<String, Uri>> =
+    suspend fun scan(c: Context, tree: Uri, images: Boolean = false,
+                     records:MutableMap<Uri,ScanInfo>?=null): List<Pair<String, Uri>> =
         withContext(Dispatchers.IO) {
             val cr = c.contentResolver
             val books = mutableListOf<Pair<String, Uri>>()
@@ -490,8 +510,14 @@ internal object BookFiles {
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                         DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
                     )
                 cr.query(children, fields, null, null, null)?.use { cur ->
+                    fun number(i:Int):Long {
+                        val col=cur.getColumnIndex(fields[i])
+                        return if(col<0 || cur.isNull(col))0L else cur.getLong(col)
+                    }
                     while (cur.moveToNext()) {
                         ensureActive()
                         val id = cur.getString(0) ?: continue
@@ -504,10 +530,12 @@ internal object BookFiles {
                             else name.substringAfterLast('.', "").lowercase() in formats
                         ) {
                             if (images) require(books.size < 7000) { "一本漫画至多 7000 张图，请分册导入" }
-                            books.add(
-                                (if (images) prefix + name else name) to
-                                    DocumentsContract.buildDocumentUriUsingTree(tree, id)
-                            )
+                            val uri=DocumentsContract.buildDocumentUriUsingTree(tree,id)
+                            if(!images && records!=null){
+                                if(uri in records)continue
+                                records[uri]=ScanInfo(prefix,number(3),number(4))
+                            }
+                            books.add((if(images)prefix+name else name) to uri)
                         }
                     }
                 }

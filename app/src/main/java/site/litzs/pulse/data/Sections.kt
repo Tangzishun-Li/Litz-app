@@ -40,6 +40,8 @@ enum class Part(val title: String, val explanation: String) {
             }
             if (this == BLOG) BlogStudio.forget()
             if (this == MUSIC) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                InboxMonitor.stop(app)
+                SongLyrics.invalidate()
                 LitzPlayer.stop(app)
             }
             if (this == RSS) {
@@ -48,7 +50,9 @@ enum class Part(val title: String, val explanation: String) {
             }
             if (this == READER) {
                 site.litzs.pulse.reader.BookNet.cancel()
+                site.litzs.pulse.reader.DavLibrary.stop()
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    site.litzs.pulse.reader.ChapterCache.pauseAll(app)
                     (app as site.litzs.pulse.LitzApplication).ruleEngine.stop()
                 }
             }

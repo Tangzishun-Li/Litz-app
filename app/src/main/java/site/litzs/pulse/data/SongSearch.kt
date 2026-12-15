@@ -44,7 +44,7 @@ internal fun musicVersionOrder(t:Track,songs:List<Track>):List<Track> {
 /** Selecting a tab does no I/O. Only the explicitly submitted domain is queried.
  * Results retain their provider, including artists with the same display name. */
 internal class SongSearch(private val c:Context,
-    private val nas:()->NasMusic?={ NasAccess.read(c)?.let { NasMusic(it) } },
+    private val nas:()->NasMusic?={ NasAccess.browse(c)?.let { NasMusic(it) } },
     private val online:suspend (SongQuery,String?)->List<Track>) {
     suspend fun submit(q:SongQuery):MusicPage=withContext(Dispatchers.IO) {
         require(q.term.length<=72)
@@ -95,18 +95,18 @@ internal class SongSearch(private val c:Context,
     private fun group(client:NasMusic,g:NasGroup):MusicGroup {
         val kind=when {g.performer->SongKind.ARTIST;g.album->SongKind.ALBUM;else->SongKind.MIX}
         return MusicGroup(kind,g.title,g.by,g.count) {
-            val page=client.browse(NasList.SEARCH,0,group=g)
-            MusicPage(g.title,page.tracks,page.groups.map {group(client,it)})
+            val (served,page)=NasAccess.page(c,client,NasList.SEARCH,0,group=g)
+            MusicPage(g.title,page.tracks,page.groups.map {group(served,it)})
         }
     }
     private suspend fun searchNas(client:NasMusic,term:String,page:Int):MusicPage {
-        val results=client.browse(NasList.SEARCH,page,term)
+        val (served,results)=NasAccess.page(c,client,NasList.SEARCH,page,term)
         val lists=if(page==0)try {
-            client.browse(NasList.PLAYLISTS,0).groups.filter {it.title.musicKey().contains(term.musicKey())}
+            served.browse(NasList.PLAYLISTS,0).groups.filter {it.title.musicKey().contains(term.musicKey())}
         }catch(e:CancellationException){throw e}catch(_:Exception){emptyList()} else emptyList()
         val next:(suspend ()->MusicPage)?=if(results.more && page<999) {
-            {searchNas(client,term,page+1)}
+            {searchNas(served,term,page+1)}
         } else null
-        return MusicPage(term,results.tracks,(results.groups+lists).map {group(client,it)},next)
+        return MusicPage(term,results.tracks,(results.groups+lists).map {group(served,it)},next)
     }
 }

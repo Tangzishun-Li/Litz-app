@@ -9,6 +9,9 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
@@ -16,7 +19,7 @@ import site.litzs.pulse.reader.digest
 import site.litzs.pulse.reader.objects
 
 internal enum class NasRoute(val label: String) { HOME("家庭直连"), RELAY("服务器中转") }
-internal class NasError(val hint: String): IOException(hint)
+internal class NasError(val hint: String,val code:Int=0): IOException(hint)
 
 internal class NasProfile(
     val mode: NasRoute, val base: String, val account: String, private val secret: String,
@@ -43,6 +46,13 @@ internal class NasProfile(
         if (mode==NasRoute.HOME) require(gate.isEmpty())
     }
 
+    /** A verified password renewal must not invalidate all songs in the owner's
+     * playlists. A different account, service, relay gate or unnamed key is new. */
+    fun renew(previous:NasProfile?):NasProfile {
+        if(previous==null || mode!=previous.mode || url!=previous.url || account!=previous.account ||
+            gate!=previous.gate || useKey && secret!=previous.secret)return this
+        return NasProfile(mode,base,account,secret,gate,allowLan,previous.identity)
+    }
     fun token() = if (useKey) "API 密钥" else "音乐账号"
     internal fun external() = JSONObject().put("address",url.toString()).put("mode",mode.name).put("account",account)
         .put("credential",secret).put("gate",gate).put("lan",allowLan).put("identity",identity).toString()
@@ -82,43 +92,145 @@ internal class NasProfile(
 }
 
 internal object NasAccess {
+    private val profileRevision = MutableStateFlow(0L)
+    val changes = profileRevision.asStateFlow()
     private fun state(c: Context) = c.getSharedPreferences("nas-playback",0)
     fun route(c: Context) = if (state(c).getBoolean("relay",false)) NasRoute.RELAY else NasRoute.HOME
     private fun vault(c: Context, route: NasRoute) = LocalSecret(c,"playback-"+route.name.lowercase())
-    fun read(c: Context, route: NasRoute = NasAccess.route(c)): NasProfile? = vault(c,route).load()?.let(NasProfile::decode)
-    fun select(c: Context, p: NasProfile) {
+    @Synchronized fun read(c: Context, route: NasRoute = NasAccess.route(c)): NasProfile? = vault(c,route).load()?.let(NasProfile::decode)
+    @Synchronized fun select(c: Context, p: NasProfile) {
         val previous=runCatching {read(c,p.mode)}.getOrNull()
         if(previous!=null && previous.identity!=p.identity) {
+            InboxMonitor.stop(c)
             MusicRoutes.pair(c,false)
             if(previous.mode==NasRoute.HOME)MusicRoutes.allowEdits(c,previous,false)
         }
         vault(c,p.mode).save(p.external())
+        MusicRoutes.verified.clear()
         state(c).edit().putBoolean("relay",p.mode==NasRoute.RELAY).apply()
+        profileRevision.update { it + 1L }
     }
-    fun forget(c: Context, route: NasRoute) {
+    /** Called only after every requested endpoint has authenticated. Keep old
+     * grants and route preferences intact until all sealed writes succeed. */
+    @Synchronized
+    fun installVerified(c:Context, inputs:List<NasProfile>, revision:Long):NasProfile {
+        require(inputs.size in 1..2 && inputs.distinctBy { it.mode }.size==inputs.size)
+        if (revision!=changes.value) throw NasError("连接已变动，请重新扫码")
+        val previous=inputs.associate { it.mode to read(c,it.mode) }
+        val next=inputs.map { it.renew(previous[it.mode]) }
+        val written=mutableListOf<NasRoute>()
+        try {
+            for (p in next) {
+                vault(c,p.mode).save(p.external())
+                written.add(p.mode)
+            }
+        } catch (e:Exception) {
+            for (route in written.asReversed()) {
+                vault(c,route).save(previous[route]?.external())
+            }
+            throw e
+        }
+        val replaced=next.filter { p -> previous[p.mode]?.let { it.identity!=p.identity }==true }
+        if(replaced.isNotEmpty()) {
+            InboxMonitor.stop(c)
+            MusicRoutes.pair(c,false)
+            if(replaced.any { it.mode==NasRoute.HOME })
+                MusicRoutes.prefs(c).edit().remove("write").apply()
+        }
+        val primary=next.first()
+        state(c).edit().putBoolean("relay",primary.mode==NasRoute.RELAY).apply()
+        MusicRoutes.verified.clear()
+        if(next.size==2) {
+            MusicRoutes.pair(c,true)
+            MusicRoutes.change(c,RoutePreference.AUTO)
+        }
+        notifyRoutes()
+        return browse(c) ?: primary
+    }
+    @Synchronized fun forget(c: Context, route: NasRoute) {
+        InboxMonitor.stop(c)
         MusicRoutes.pair(c,false)
         if(route==NasRoute.HOME)MusicRoutes.prefs(c).edit().remove("write").apply()
         vault(c,route).save(null)
+        profileRevision.update { it + 1L }
+    }
+    fun notifyRoutes(){profileRevision.update {it+1}}
+    private class Working(val network:android.net.Network?,val changes:Long,val expires:Long,val mode:NasRoute)
+    @Volatile private var working:Working?=null
+    private fun network(c:Context)=c.getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork
+    private fun workingRoute(c:Context):NasRoute? {
+        val item=working ?: return null
+        return item.mode.takeIf {item.network==network(c) && item.changes==changes.value &&
+            android.os.SystemClock.elapsedRealtime()<item.expires}
+    }
+    fun browse(c:Context):NasProfile?=read(c)?.let { MusicRoutes.chosen(c,it,workingRoute(c)) }
+
+    /** A user may spend longer than the transient route hint reviewing an import.
+     * Keep the selected connection valid only within the same confirmed account pair. */
+    fun accepts(c:Context,p:NasProfile):Boolean {
+        if(MusicRoutes.preference(c)==RoutePreference.AUTO && MusicRoutes.paired(c))
+            return read(c,p.mode)?.identity==p.identity
+        return browse(c)?.identity==p.identity
+    }
+
+    /** Wi-Fi is not necessarily the home network. Replay one read on a confirmed partner
+     * for connectivity errors only. Never replay a write, auth error or TLS failure. */
+    suspend fun page(c:Context,client:NasMusic,section:NasList,page:Int,text:String="",group:NasGroup?=null)
+        :Pair<NasMusic,NasPage> = withContext(Dispatchers.IO) {
+        check(Part.MUSIC.enabled(c))
+        MusicRoutes.ensureNetwork(c)
+        val before=changes.value
+        if(!accepts(c,client.profile))
+            throw NasError("当前音乐账号已更换，请重新打开曲库")
+        val radio=network(c)
+        val api=try {
+            val result=client.browse(section,page,text,group)
+            ensureActive()
+            check(before==changes.value && Part.MUSIC.enabled(c))
+            return@withContext client to result
+        } catch(e:IOException) {
+            ensureActive()
+            val failed=e is java.net.SocketTimeoutException || e is java.net.ConnectException ||
+                e is java.net.UnknownHostException || e is java.net.NoRouteToHostException ||
+                (e is NasError && e.code in setOf(502,503,504))
+            if(!failed || !Part.MUSIC.enabled(c) || before!=changes.value ||
+                MusicRoutes.preference(c)!=RoutePreference.AUTO || !MusicRoutes.paired(c) ||
+                read(c,client.profile.mode)?.identity!=client.profile.identity)throw e
+            MusicRoutes.ensureNetwork(c)
+            val partner=read(c,client.profile.mode.other) ?: throw e
+            NasMusic(partner)
+        }
+        val result=api.browse(section,page,text,group)
+        ensureActive()
+        check(Part.MUSIC.enabled(c) && before==changes.value && MusicRoutes.paired(c) &&
+            MusicRoutes.preference(c)==RoutePreference.AUTO && read(c,api.profile.mode)?.identity==api.profile.identity)
+        if(network(c)==radio)working=Working(radio,before,android.os.SystemClock.elapsedRealtime()+120000,api.profile.mode)
+        api to result
+    }
+    fun library(c:Context):List<NasProfile> {
+        val selected=read(c) ?: return emptyList()
+        if(!MusicRoutes.paired(c))return listOf(selected)
+        return listOfNotNull(selected,read(c,selected.mode.other))
     }
     fun resolve(c: Context, t: Track,prefer:NasRoute?=null): NasMusic {
         check(Part.MUSIC.enabled(c))
         val p = NasRoute.entries.firstNotNullOfOrNull { mode ->
             read(c,mode)?.takeIf { profile -> t.document.startsWith("litz-nas:"+profile.identity+":") }
         } ?: throw NasError("请重新选择飞牛连接")
-        val destination=MusicRoutes.chosen(c,p,prefer)
+        val destination=MusicRoutes.chosen(c,p,prefer ?: workingRoute(c))
         return NasMusic(destination,original=p.identity)
     }
 }
 
 internal val Track.onNas get() = document.startsWith("litz-nas:")
-internal data class NasGroup(val id:String,val title:String,val by:String,val count:Int,val album:Boolean,val performer:Boolean=false)
+internal data class NasGroup(val id:String,val title:String,val by:String,val count:Int,val album:Boolean,val performer:Boolean=false,val cover:String="")
 internal data class NasPage(val groups:List<NasGroup> = emptyList(), val tracks:List<Track> = emptyList(),
     val more:Boolean = false, val total:Int = tracks.size)
 internal enum class NasList(val title: String) {
     RECENT("最近入库"), PLAYLISTS("歌单"), FAVORITES("喜欢"), SEARCH("找歌")
 }
 
-internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = http,private val original:String=profile.identity) {
+internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = PlaybackTransport.use(http),private val original:String=profile.identity) {
     private fun id(s: String) = s.also { require(it.isNotBlank() && it.length<=240 && it.none(Char::isISOControl)) }
     private fun song(row: JSONObject): Track {
         val uuid = id(row.getString("id"))
@@ -126,7 +238,12 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         return Track("nas-"+digest(item),row.optString("title").ifBlank { "无标题" }.take(200),
             row.optString("artist").take(160),row.optString("album").take(160),"飞牛",
             row.optInt("duration").coerceAtLeast(0),"song","","",row.optLong("size"),
-            "",item,row.optString("coverArt").take(240))
+            "",item,row.optString("coverArt").take(240),Pressing(
+                year=row.optString("year").takeIf { (it.toIntOrNull() ?: 0) in 1..9999 }.orEmpty(),
+                credit=row.optString("albumArtist").take(180), number=row.optInt("track").takeIf { it>0 }?.toString().orEmpty(),
+                disc=row.optInt("discNumber").takeIf { it>0 }?.toString().orEmpty(),
+                releaseId=row.optString("musicBrainzAlbumId").take(36),recordingId=row.optString("musicBrainzId").take(36),
+                sourceCodec=MusicProbe.catalog(row.optString("suffix"),row.optString("contentType"))))
     }
     private fun identifier(t: Track): String {
         val prefix = "litz-nas:"+original+":"
@@ -145,11 +262,11 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         } catch(e:NasError) {
             if(!e.hint.startsWith("找不到播放接口"))throw e
             // Read-only relays from 5.1 can verify against a search result.
-            browse(NasList.SEARCH,0,t.name).tracks.firstOrNull {
+            browse(NasList.SEARCH,0,t.originalLabel.title).tracks.firstOrNull {
                 it.document=="litz-nas:"+profile.identity+":"+source
             }?:throw RecordingConflict()
         }
-        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other,false))
+        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other))
             throw RecordingConflict()
         if(MusicRoutes.verified.size>400)MusicRoutes.verified.clear()
         MusicRoutes.verified[key]=now
@@ -168,6 +285,22 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         query("updatePlaylist","playlistId" to list.id,"songIdToAdd" to identifier(t))
     }
     fun stream(t: Track) = profile.request("stream",mapOf("id" to identifier(t),"format" to "raw"))
+    /** A receiver receipt only confirms disk I/O. Check a bounded range of the
+     * selected library recording before promoting that receipt to playable. */
+    suspend fun confirmAudio(t:Track)=withContext(Dispatchers.IO) {
+        verifyRecording(t)
+        val req=stream(t).newBuilder().header("Range","bytes=0-511").build()
+        client.newCall(req).execute().use {res->
+            val mime=res.body.contentType()
+            if(!res.isSuccessful || (mime?.type!="audio" && mime?.subtype!="octet-stream"))
+                throw NasError("已找到曲目，但未取得音频，请检查播放权限与飞牛文件")
+            if(res.code==206 && !res.header("Content-Range").orEmpty().startsWith("bytes 0-"))
+                throw NasError("飞牛返回了不正确的音频范围，请稍后重试")
+            val sample=res.peekBody(512L).bytes()
+            if(sample.size<16 || sample.decodeToString().trimStart().firstOrNull() in listOf('<','{','['))
+                throw NasError("没有收到可播放的音频，尚未关联")
+        }
+    }
     private suspend fun bytes(req: Request, cap: Int = 6 shl 20): ByteArray = withContext(Dispatchers.IO) {
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) throw NasError(when (res.code) {
@@ -175,7 +308,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 404 -> "找不到播放接口，请填写 Navidrome 根地址并检查中转访问码"
                 502,503,504 -> "中转尚未连到飞牛，请检查家庭侧服务"
                 else -> "音乐服务暂不可用，请核对连接"
-            })
+            },res.code)
             val raw = res.peekBody(cap+1L).bytes()
             if (raw.size !in 1..cap) throw NasError("结果过大或为空，试试更具体的关键词")
             raw
@@ -195,13 +328,49 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }
 
     suspend fun verify() = query("ping").optString("serverVersion").take(32)
+
+    /** OpenSubsonic empty-query inventory. Explicit user action, read only.
+     * Never hand a partial scan to the catalog when the remote page fails or repeats. */
+    suspend fun inventory(c:Context,progress:suspend (Int)->Unit):List<Track> = withContext(Dispatchers.IO) {
+        val result=linkedMapOf<String,Track>()
+        val pageSize=200
+        var offset=0
+        val revision=NasAccess.changes.value
+        while(true) {
+            ensureActive()
+            check(Part.MUSIC.enabled(c) && revision==NasAccess.changes.value && NasAccess.accepts(c,profile))
+            MusicRoutes.ensureNetwork(c)
+            val response=query("search3","query" to "\"\"","songCount" to pageSize.toString(),
+                "songOffset" to offset.toString(),"albumCount" to "0","artistCount" to "0")
+            val batch=requireNotNull(response.optJSONObject("searchResult3")).optJSONArray("song")?.objects().orEmpty()
+            if(batch.isEmpty())break
+            if(batch.size>pageSize || offset>QueueIds.LIMIT*2)throw NasError("曲库分页异常，可先收录当前专辑")
+            val before=result.size
+            var valid=0
+            for(raw in batch) {
+                if(raw.optBoolean("isDir") || raw.optBoolean("isVideo"))continue
+                val entry=song(raw)
+                valid++
+                val other=result.put(entry.key,entry)
+                if(other!=null && other!=entry)throw NasError("扫描期间曲目有变化，请重新读取")
+            }
+            if(result.size>QueueIds.LIMIT)throw NasError("超过 20,000 首，请从专辑或歌单分批收录")
+            if(valid>0 && result.size==before)throw NasError("音乐服务返回了重复页，未修改手机曲库")
+            progress(result.size)
+            offset+=batch.size
+            if(batch.size<pageSize)break
+            delay(180L)
+        }
+        check(Part.MUSIC.enabled(c) && revision==NasAccess.changes.value && NasAccess.accepts(c,profile))
+        result.values.toList()
+    }
     suspend fun browse(kind: NasList, page: Int, text: String = "", group: NasGroup? = null): NasPage =
         withContext(Dispatchers.IO) {
             require(page in 0..999)
             fun groups(obj: JSONObject?, key: String, album: Boolean) = obj?.optJSONArray(key)?.objects()
                 .orEmpty().map { row ->
                     NasGroup(id(row.getString("id")),row.optString("name").take(200),
-                        row.optString(if (album) "artist" else "owner").take(150),row.optInt("songCount"),album)
+                        row.optString(if (album) "artist" else "owner").take(150),row.optInt("songCount"),album,cover=row.optString("coverArt").take(240))
                 }
             fun songs(obj: JSONObject?, key: String) = obj?.optJSONArray(key)?.objects().orEmpty()
                 .filter { !it.optBoolean("isDir") && !it.optBoolean("isVideo") }.map { song(it) }
@@ -243,13 +412,17 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
             }
         }
 
-    suspend fun cover(t: Track) = withContext(Dispatchers.IO) {
+    suspend fun coverBytes(t: Track) = withContext(Dispatchers.IO) {
         identifier(t)
-        val data = bytes(profile.request("getCoverArt",mapOf("id" to id(t.nasCover),"size" to "560")),2 shl 20)
+        image(t.nasCover,560)
+    }
+    suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,if(profile.mode==NasRoute.RELAY)128 else 164) }
+    private suspend fun image(art:String,edge:Int):ByteArray {
+        val data=bytes(profile.request("getCoverArt",mapOf("id" to id(art),"size" to edge.toString())),2 shl 20)
         val opt = BitmapFactory.Options().apply { inJustDecodeBounds=true }
         BitmapFactory.decodeByteArray(data,0,data.size,opt)
         check(opt.outWidth in 1..1536 && opt.outHeight in 1..1536)
-        BitmapFactory.decodeByteArray(data,0,data.size)
+        return data
     }
     suspend fun lyrics(t:Track)=lyricVersions(t).firstOrNull()?.second.orEmpty()
 
@@ -278,7 +451,9 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }
     }
     companion object {
-        private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        // Reuse the catalog's HTTP/2 connection without its short call timeout on audio.
+        internal val pool = ConnectionPool()
+        private val http = OkHttpClient.Builder().connectionPool(pool).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).connectTimeout(8,TimeUnit.SECONDS)
             .callTimeout(21,TimeUnit.SECONDS).build()
     }

@@ -45,6 +45,12 @@ AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖�
 - [Media3 / ExoPlayer 与 MediaSession](https://developer.android.com/media/media3/session/background-playback) 负责播放、音频焦点和系统媒体控制。AndroidX 库按 Apache 2.0 许可提供。
 - [AndroidX JavaScriptEngine](https://developer.android.com/develop/ui/views/layout/webapps/jsengine) 在支持的设备上隔离执行已授权的规则片段。AndroidX 运行库版本见模块构建文件。
 
+## 音乐队列
+
+2026-12-15，Litz 从 NeriPlayer 贡献者的 [PlayerQueueOrderPolicy.kt](https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/src/main/java/moe/ouom/neriplayer/core/player/queue/policy/PlayerQueueOrderPolicy.kt) 移植顺序洗牌，并改编了[对应测试](https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/src/test/java/moe/ouom/neriplayer/core/player/queue/policy/PlayerManagerShuffleQueueRemapTest.kt)。两者采用 [GPLv3](../LICENSE)。本地的 [PlayerQueueOrder.kt](../app/src/main/java/site/litzs/pulse/data/PlayerQueueOrder.kt) 按每次入队的独立编号恢复播放次序，把歌单与播放顺序分开，允许出现重复曲目。回归用例见 [PlaybackOrderTest.kt](../app/src/test/java/site/litzs/pulse/PlaybackOrderTest.kt)。
+
+音乐首页、曲库和播放栏参考同一修订的资源库与播放交互。Litz 使用自己的 Compose 组件、Media3 服务、资料库与飞牛连接。没有引入第三方平台账号或认证数据。
+
 ## 外部程序
 
 服务端镜像的 Python 依赖列在 [requirements.txt](../selfhost/requirements.txt)。可选的 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) 通过单独的容器运行。RustDesk、FreshRSS、RSSHub、Codex 客户端与各用量服务由用户自行配置。请遵守其许可、账号条件和内容授权范围。
@@ -55,4 +61,14 @@ AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖�
 
 2026-12-15 从 [Legado MD3 同一修订的规则目录](https://github.com/HapeLee/legado-with-MD3/tree/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/model/analyzeRule) 适配 AnalyzeByRegex 的列表分组、AnalyzeUrl 的请求选项与页码行为。见 [RuleRequests.kt](../app/src/main/java/site/litzs/pulse/reader/RuleRequests.kt)。匹配改用 RE2/J，网络和脚本由 Litz 单独控制。
 
+[AndroidX CameraX 1.6.1](https://developer.android.com/jetpack/androidx/releases/camera#1.6.1) 提供前台扫码预览与图像分析，采用 [Apache 2.0](../app/src/main/assets/licenses/OpenCC-Apache.txt)。飞牛模板可选用电脑上另装的 [python-qrcode](https://github.com/lincolnloop/python-qrcode) 生成配置码。
+
 [ZXing Core 3.5.3](https://github.com/zxing/zxing/tree/zxing-3.5.3/core) 只在手机识别用户选择的二维码。[AndroidX WebKit](https://developer.android.com/jetpack/androidx/releases/webkit) 用于独立的网站会话。两者使用 [Apache 2.0](../app/src/main/assets/licenses/OpenCC-Apache.txt)。
+
+5.2 的 [RuleFields.kt](../app/src/main/java/site/litzs/pulse/reader/RuleFields.kt) 与 [JsonSelectors.kt](../app/src/main/java/site/litzs/pulse/reader/JsonSelectors.kt) 适配 [AnalyzeRule.kt](https://github.com/HapeLee/legado-with-MD3/blob/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeRule.kt) 与同目录的 AnalyzeByJSonPath。模板中的选择器和变量按行求值，从网页取出的值不会当成下一段脚本解释。复合查询使用 [Jayway JsonPath 3.0.0](https://github.com/json-path/JsonPath)，相关 JSON Smart、Accessors Smart 与 SLF4J 许可见 [JsonPath-notices.txt](../app/src/main/assets/licenses/JsonPath-notices.txt)。
+
+[TxtRules.kt](../app/src/main/java/site/litzs/pulse/reader/TxtRules.kt) 在同一上游修订的 [TxtTocRule.kt](https://github.com/HapeLee/legado-with-MD3/blob/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/data/entities/TxtTocRule.kt) 和 [TxtTocRuleSelector.kt](https://github.com/HapeLee/legado-with-MD3/blob/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/model/localBook/TxtTocRuleSelector.kt) 基础上，适配逐行 RE2/J 匹配、分卷、移动顺序和本机存储。[ChapterPace.kt](../app/src/main/java/site/litzs/pulse/reader/ChapterPace.kt) 取自较早修订的 [BookExtensions.kt](https://github.com/HapeLee/legado-with-MD3/blob/28b77d58c396a6c8fcb80184aef49211185dab04/app/src/main/java/io/legado/app/help/book/BookExtensions.kt) 中的模拟阅读逻辑，以相隔的完整自然日计算开放范围，保留原始目录和已读位置。以上适配于 2026-12-15 完成，沿用 GPLv3。
+
+### 逐字歌词
+
+[YrcWords.kt](../app/src/main/java/site/litzs/pulse/data/YrcWords.kt) 改编自 NeriPlayer 引用的 [Accompanist Lyrics Core · NeteaseYrcParser.kt](https://github.com/cwuom/accompanist-lyrics-core/blob/825661a10101b6b17cdcf8f39e0d5a12ff8d21fd/src/commonMain/kotlin/com/mocharealm/accompanist/lyrics/core/parser/NeteaseYrcParser.kt)，Copyright 2025 6xingyv 及贡献者，使用 [Apache 2.0](../app/src/main/assets/licenses/Accompanist-Lyrics-Apache.txt)。保留相对时间归一和英文单词间距处理，改为有上限的输入、时间检查与 Compose 字符范围。增强 LRC、TTML、双行对齐和绘制在 Litz 内实现。测试使用合成文本。

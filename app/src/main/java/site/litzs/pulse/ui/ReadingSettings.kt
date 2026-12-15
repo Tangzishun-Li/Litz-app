@@ -187,6 +187,7 @@ private fun DisplaySettings(r: ReadingSession) {
 private fun TapGrid(r:ReadingSession){
     var selected by rememberSaveable {mutableIntStateOf(-1)}
     val grid=gridValues(r.style.tapZones)
+    Small("屏幕左右两侧为系统返回保留，内侧区域响应翻页。",Tide,lines=3)
     Section("轻点格子更换操作","重置"){r.set(r.style.copy(tapZones=DEFAULT_GRID))}
     Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
         for(row in 0..2)Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
@@ -223,6 +224,8 @@ private fun TapGrid(r:ReadingSession){
 @Composable
 private fun PageSettings(r: ReadingSession) {
     val s = r.style
+    if(!r.individual && !r.previewing)BookSwitch("只改本书翻页效果",r.turnsOnly,
+        "独立保存分页或滚动、双页与动画。字体和纸张继续跟随同类书。"){r.separateTurns(it)}
     if (r.book.fixed) {
         Section("阅读方向")
         ChoiceRow(listOf("从左到右", "从右到左", "纵向长条"), if (s.strip) 2 else if (s.reverse) 1 else 0) {
@@ -288,14 +291,8 @@ internal fun ReadingSettings(r: ReadingSession) {
                 }
         }
     val fixed = r.book.fixed
-    val groups = if (fixed) listOf("图片", "翻页", "屏幕") else listOf("字体", "间距", "纸张", "翻页", "屏幕")
-    BookSwitch(
-        "本书单独设置",
-        r.individual,
-        if (r.individual) "关闭后恢复通用设置" else "开启后，更改只对《" + r.book.title.take(12) + "》生效",
-    ) {
-        r.isolate(it)
-    }
+    val groups=if(fixed)listOf("图片","翻页","屏幕","方案") else listOf("字体","间距","纸张","翻页","屏幕","方案")
+    PreviewToolbar(r)
     ChoiceRow(groups, index) { index = it }
     key(index) {
         Column(
@@ -356,7 +353,7 @@ internal fun ReadingSettings(r: ReadingSession) {
                             r.set(s.copy(original = it))
                         }
                     StepSetting("字号", s.size, 12..44) { r.set(s.copy(size = it, original = false)) }
-                    Section("正文字体", "导入 TTF / OTF") { pick.launch(arrayOf("*/*")) }
+                    Section("正文字体", if(r.previewing)"" else "导入 TTF / OTF") { if(!r.previewing)pick.launch(arrayOf("*/*")) }
                     val self = File(c.filesDir, "reader-font").isFile
                     fonts.chunked(2).forEachIndexed { j, pair ->
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -422,10 +419,11 @@ internal fun ReadingSettings(r: ReadingSession) {
                 "翻页" -> PageSettings(r)
                 "纸张" -> Palette(r)
                 "屏幕" -> DisplaySettings(r)
+                "方案" -> TypeDesk(r)
             }
             HorizontalDivider(color = Line)
-            TextButton(onClick = { r.reset(ReadingStyle()) }) {
-                Text(if (r.individual) "恢复本书默认设置" else if (fixed) "恢复此类画面默认设置" else "恢复阅读默认设置")
+            TextButton(onClick = { r.preview(ReadingStyle());index=groups.lastIndex }) {
+                Text("预览默认设置")
             }
         }
     }
@@ -435,6 +433,27 @@ internal fun ReadingSettings(r: ReadingSession) {
 internal fun ReadingTools(r: ReadingSession) {
     var page by remember { mutableStateOf("") }
     var text by remember { mutableStateOf(r.style.clean) }
+    var guide by remember {mutableStateOf(false)}
+    if(guide)AlertDialog(onDismissRequest={guide=false},title={Text("阅读帮助")},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
+            Strong("翻页与返回",17)
+            Text("轻点中央呼出工具栏。屏幕两侧边缘留给系统返回。在翻页设置中可改热区、方向和音量键操作。")
+            if(r.book.fixed) Text("双指或双击缩放。漫画可切长条模式，PDF 可直接按页码定位。")
+            else {
+                Strong("摘记与查找",17)
+                Text("长按选中文字可以做笔记。点已标记的段落可以编辑。查找后用上下箭头逐条定位，再点回到查找前。")
+                if(r.supportsPace)Text("模拟阅读可以按天开放章节。关闭后立即恢复完整目录。")
+            }
+            if(r.book.online) {
+                Strong("连载与离线",17)
+                Text("在目录里看缓存与替代章。遇到加载错误，先重试或只换这一章。从书架菜单打开缓存管理可批量下载。")
+            }
+        }
+    },confirmButton={TextButton({guide=false}){Text("知道了")}})
+    var compare by remember {mutableStateOf<Volume?>(null)}
+    compare?.let {active->BookProgressDesk(active,onPulled=r::acceptProgress){compare=null}}
+    var chapterEdit by remember {mutableStateOf(false)}
+    if(chapterEdit)LocalChapterEditor(r){chapterEdit=false}
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(bottom = 26.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
@@ -448,19 +467,33 @@ internal fun ReadingTools(r: ReadingSession) {
                 page,
                 { page = it.filter(Char::isDigit).take(5) },
                 Modifier.weight(1f),
-                label = { Text("跳至第几" + unit + " · 共 " + r.count + unit) },
+                label = { Text("跳至第几" + unit + " · 可读 " + r.available + unit) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 shape = RoundedCornerShape(15.dp),
             )
             Button(
                 onClick = { r.jump(Pointer(page.toInt() - 1)) },
-                enabled = (page.toIntOrNull() ?: 0) in 1..r.count,
+                enabled = (page.toIntOrNull() ?: 0) in 1..r.available,
             ) {
                 Text("前往")
             }
         }
         if (r.book.kind == "PDF" && android.os.Build.VERSION.SDK_INT >= 35) PdfExtract(r)
+        if(r.book.online)SerialTools(r,false)
+        if(ProgressReview.enabled(r.book)) {
+            Shortcut(Mark.CLOUD,"本书进度","对照服务器，选择保留手机或服务器的位置") {
+                r.auto=false
+                r.persist(false)
+                compare=ReaderStore.progress(r.context,r.book)
+            }
+        }
+        TextButton({guide=true}){Text("阅读帮助")}
+        if(r.supportsPace)Shortcut(Mark.CLOCK,"模拟阅读",if(r.paced)r.paceLabel else "按天开放章节，保留原有进度") {r.page=ReaderSheet.PACE}
+        if(!r.book.fixed) {
+            BookSwitch("显示本章段评",r.pace.comments,"在页眉放一个段评入口，只显示自己的文字笔记。"){r.setSchedule(r.pace.copy(comments=it))}
+            if(r.pace.comments)TextButton({r.page=ReaderSheet.COMMENTS}) { Text("查看本章段评 · "+r.chapterComments().size) }
+        }
         Shortcut(Mark.CLOCK, "阅读统计", "最近七天与章节用时") { r.page = ReaderSheet.INFO }
         Shortcut(Mark.PLAY, if (r.auto) "暂停自动翻页" else "自动翻页", "每 " + r.style.rate + " 秒翻一屏，点按暂停") {
             r.auto = !r.auto
@@ -469,7 +502,11 @@ internal fun ReadingTools(r: ReadingSession) {
         }
         if (!r.book.fixed) {
             BookSwitch("阅读尺", r.style.ruler, "拖动绿色横条，逐行定位") { r.set(r.style.copy(ruler = it)) }
-            Section("正文替换")
+            if(r.book.kind in listOf("TXT","连载")){
+                Shortcut(Mark.READ,"编辑本章内容","修订段落、调整顺序或恢复原文") {chapterEdit=true}
+                Shortcut(Mark.EDIT,"本书替换","预览、排序、查看冲突或停用本书替换规则") {r.filterSeed=""}
+            }
+            Section("快速替换 · 当前排版方案")
             Small("每行一条，使用 原词=>新词。右侧留空可隐藏重复文案。仅影响本机文字书的显示和检索，保留原件。", lines = 4)
             OutlinedTextField(
                 text,

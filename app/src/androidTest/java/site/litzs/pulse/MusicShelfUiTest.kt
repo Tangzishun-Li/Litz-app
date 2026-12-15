@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.MediaType.Companion.toMediaType
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.json.JSONArray
@@ -93,6 +94,42 @@ class MusicShelfUiTest {
         assertNull(NasAccess.read(c,NasRoute.HOME))
         try {
             NasAccess.select(c,remote)
+            val done=track.copy(key=key,document="",state="done",bytes=2048)
+            val twin=track.copy(key="twin",document=track.document+"b")
+            assertTrue(DownloadReview.candidates(done,NasPage()).related.isEmpty())
+            assertNull(DownloadReview.candidates(done,NasPage(tracks=listOf(track,twin))).match)
+            assertNull(DownloadReview.candidates(done,NasPage(tracks=listOf(track),more=true)).match)
+            assertNull(DownloadReview.candidates(done,NasPage(tracks=listOf(track.copy(artist="别人")))).match)
+            assertEquals(track,DownloadReview.candidates(done,NasPage(tracks=listOf(track))).match)
+            var corrupt=true
+            val verify=NasMusic(remote,okhttp3.OkHttpClient.Builder().addInterceptor {chain->
+                assertEquals("bytes=0-511",chain.request().header("Range"))
+                val sample=if(corrupt)"<html>invalid index</html>" else "ID3"+"x".repeat(509)
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(206).header("Content-Range","bytes 0-511/2048").message("Range")
+                    .body(sample.toResponseBody("audio/mpeg".toMediaType())).build()
+            }.build())
+            assertTrue(runCatching {DownloadReview.verify(c,verify,done,track)}.isFailure)
+            assertTrue(DownloadReview.indexed(c,listOf(done)).isEmpty())
+            corrupt=false
+            val streamed=okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                val req=chain.request()
+                if(req.url.encodedPath.endsWith("stream.view")) {
+                    assertEquals("bytes=0-511",req.header("Range"))
+                    okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1).code(206)
+                        .header("Content-Range","bytes 0-511/2048").message("OK")
+                        .body(("ID3"+"x".repeat(509)).toResponseBody("audio/mpeg".toMediaType())).build()
+                } else network.newCall(req).execute()
+            }.build()
+            val watched=NasMusic(remote,streamed)
+            assertEquals(ReceiptState.READY,DownloadReview.automatic(c,watched,done))
+            assertEquals(ReceiptState.READY,DownloadReview.automatic(c,watched,done))
+            assertEquals(track,DownloadReview.indexed(c,listOf(done))[key])
+            DownloadReview.detach(c,done)
+            assertEquals(ReceiptState.DETACHED,DownloadReview.automatic(c,watched,done))
+            DownloadReview.verify(c,verify,done,track)
+            DownloadReview.detach(c,done)
+            assertTrue(DownloadReview.indexed(c,listOf(done)).isEmpty())
             NasAccess.select(c,direct)
             assertEquals(NasRoute.HOME,NasAccess.route(c))
             assertEquals(gate,NasAccess.resolve(c,track).stream(track).header("X-Litz-Gate"))
@@ -107,6 +144,15 @@ class MusicShelfUiTest {
             assertFalse(body(viaDirect).contains("apiKey="))
             val duplicate=track.copy(document="litz-nas:"+direct.identity+":"+id,
                 key="nas-"+site.litzs.pulse.reader.digest("litz-nas:"+direct.identity+":"+id))
+            MusicRoutes.change(c,RoutePreference.RELAY)
+            assertEquals(remote.identity,NasAccess.browse(c)?.identity)
+            DownloadReview.verify(c,verify,done,track)
+            MusicRoutes.change(c,RoutePreference.HOME)
+            assertEquals(track,DownloadReview.indexed(c,listOf(done))[key])
+            DownloadReview.detach(c,done)
+            MusicRoutes.change(c,RoutePreference.RELAY)
+            assertTrue(DownloadReview.indexed(c,listOf(done)).isEmpty())
+            assertEquals(ReceiptState.DETACHED,DownloadReview.automatic(c,watched,done))
             MusicRoutes.change(c,RoutePreference.AUTO)
             val relayClient=NasMusic(remote,network,direct.identity)
             assertFalse(MusicRoutes.editAllowed(c,direct))
@@ -130,6 +176,53 @@ class MusicShelfUiTest {
         }
     }
 
+    @Test fun queueSkipsRemoteJacketsAndNowPlayingCachesOneAuthorizedCover():Unit=kotlinx.coroutines.runBlocking {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val nas=NasProfile(NasRoute.HOME,"https://album.example","listener","fixture","",false)
+        val ref="litz-nas:"+nas.identity+":track-1"
+        val album=Track("nas-"+site.litzs.pulse.reader.digest(ref),"冬日","河岸","小径","飞牛",140,
+            "song","","",100,"",ref,"art-1")
+        val png=java.io.ByteArrayOutputStream().use {buffer->
+            val bitmap=Bitmap.createBitmap(24,24,Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(android.graphics.Color.BLUE)
+                bitmap.compress(Bitmap.CompressFormat.PNG,100,buffer)
+                buffer.toByteArray()
+            }finally {bitmap.recycle()}
+        }
+        val fetched=java.util.concurrent.atomic.AtomicInteger()
+        assertNull(NasAccess.read(c,NasRoute.HOME))
+        try {
+            NasAccess.select(c,nas)
+            PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
+                val request=chain.request()
+                assertEquals("album.example",request.url.host)
+                assertEquals("/rest/getCoverArt.view",request.url.encodedPath)
+                assertNull(request.url.query)
+                fetched.incrementAndGet()
+                okhttp3.Response.Builder().code(200).message("OK").protocol(okhttp3.Protocol.HTTP_1_1)
+                    .request(request).body(png.toResponseBody("image/png".toMediaType())).build()
+            }.build()
+            assertNull(PhoneAudio.artwork(c,album))
+            assertEquals(0,fetched.get())
+            val saved=checkNotNull(PhoneAudio.playingArt(c,album))
+            assertArrayEquals(png,saved.readBytes())
+            assertEquals(saved,PhoneAudio.playingArt(c,album))
+            assertEquals(saved,PhoneAudio.artwork(c,album))
+            assertEquals(1,fetched.get())
+            PhoneAudio.clearCovers(c)
+            assertFalse(saved.exists())
+            assertNull(PhoneAudio.artwork(c,album))
+            assertEquals(1,fetched.get())
+        } finally {
+            PlaybackTransport.radio=null
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+            PhoneAudio.cover(c,album).delete()
+        }
+    }
+
     @Test fun flyoutOffersBothPlaybackRoutesWithoutConnecting() {
         ui.setContent { ChajianTheme { NasListening({}) { _,_ -> } } }
         ui.waitUntil(5000) { ui.onAllNodesWithText("家庭直连").fetchSemanticsNodes().isNotEmpty() }
@@ -139,6 +232,75 @@ class MusicShelfUiTest {
         ui.onNodeWithText("中转地址").assertExists()
         ui.onNodeWithText("中转访问码").assertExists()
         ui.onNodeWithText("测试连接并保存").assertIsNotEnabled()
+    }
+
+    @Test fun nasTrailKeepsAlbumAndScrollOnlyForOriginalLibrary() {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
+        val home=NasProfile(NasRoute.HOME,"https://home.invalid","listener","offline-profile","",false)
+        val cursor=NasTrail()
+        val stream=androidx.compose.runtime.mutableStateOf(true)
+        val catalogCount=java.util.concurrent.atomic.AtomicInteger()
+        PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
+            val req=chain.request()
+            val root=JSONObject().put("status","ok")
+            if(req.url.encodedPath.endsWith("getAlbumList2.view")) {
+                val albums=JSONArray()
+                repeat(36) { i->albums.put(JSONObject().put("id","r"+i).put("name","唱片 $i").put("songCount",128)) }
+                root.put("albumList2",JSONObject().put("album",albums))
+                catalogCount.incrementAndGet()
+            } else {
+                val tracks=JSONArray()
+                repeat(128) {i->tracks.put(JSONObject().put("id","s"+i).put("title","歌曲 $i").put("artist","春日乐队"))}
+                root.put("album",JSONObject().put("song",tracks))
+            }
+            okhttp3.Response.Builder().protocol(okhttp3.Protocol.HTTP_1_1).request(req).code(200).message("OK")
+                .body(JSONObject().put("subsonic-response",root).toString().toResponseBody()).build()
+        }.build()
+        try {
+            NasAccess.select(c,home)
+            ui.setContent {ChajianTheme {
+                if(stream.value)NasListening({stream.value=false},cursor){_,_->}
+            }}
+            fun loaded(text:String) {
+                ui.waitUntil(12000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
+                ui.onNodeWithText(text).assertIsDisplayed()
+            }
+            loaded("唱片 0")
+            ui.onNodeWithTag("nas-recordings").performScrollToIndex(20)
+            loaded("唱片 20")
+            ui.onNodeWithText("唱片 20").performClick()
+            loaded("歌曲 0")
+            ui.onNodeWithContentDescription("收录飞牛曲库").performClick()
+            ui.onNodeWithText("仅当前页 · 128 首").performClick()
+            ui.onNodeWithText("确认收录").performClick()
+            loaded("新增 128 首")
+            ui.onNodeWithText("完成").performClick()
+            ui.onNodeWithTag("nas-recordings").performScrollToIndex(70)
+            loaded("歌曲 70")
+            ui.runOnIdle {stream.value=false}
+            ui.waitForIdle()
+            ui.runOnIdle {stream.value=true}
+            loaded("歌曲 70")
+            assertEquals(1,catalogCount.get())
+            repeat(3) { pass ->
+                ui.onNodeWithContentDescription("返回专辑或歌单列表").performClick()
+                loaded("唱片 20")
+                if (pass < 2) {
+                    ui.onNodeWithText("唱片 20").performClick()
+                    loaded("歌曲 70")
+                }
+            }
+            ui.runOnIdle {stream.value=false}
+            ui.waitForIdle()
+            assertEquals(NasRoutePage(),cursor.read("new connection"))
+            val albums=NasPage(groups=List(36){NasGroup("r"+it,"唱片 $it","",128,true)})
+            assertEquals(0 to 0,cursor.place(NasRoutePage(),albums))
+        } finally {
+            NasAccess.forget(c,NasRoute.HOME)
+            PlaybackTransport.radio=null
+            PlaybackTransport.fixture=null
+        }
     }
 
     @Test fun playQueuePreservesSelectionAndLoadsEverySongPage():Unit = kotlinx.coroutines.runBlocking {
@@ -178,6 +340,47 @@ class MusicShelfUiTest {
         assertTrue(runCatching {order.revise(group,rows,listOf(first,first))}.isFailure)
     }
 
+    @Test fun recordCardKeepsCurrentLineAndButtonsInTheSmallestSlotAndWithLargeFonts() {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val track=Track(key,"海面与远处的山","沿岸录音室","海岸","本机",150,"song","","",0,"")
+        val words=LyricTimeline.parse("[00:01]一条很长很长的歌词不该挤掉播放按钮和下一首"+"远方".repeat(16)+"\n[00:05]下一句")
+        val on=c.getSharedPreferences("sections_v3",0)
+        val previous=Part.MUSIC.enabled(c)
+        try {
+            on.edit().putBoolean(Part.MUSIC.name,true).apply()
+            ui.runOnUiThread {
+                for(style in site.litzs.pulse.widget.RecordStyle.entries) {
+                    for((w,h,scale) in listOf(Triple(208,102,1.7f),Triple(248,110,1f),Triple(340,150,1f))) {
+                        val cfg=android.content.res.Configuration(c.resources.configuration).apply {fontScale=scale}
+                        val context=c.createConfigurationContext(cfg)
+                        val v=site.litzs.pulse.widget.RecordCards.content(context,style,82190,w,Deck(listOf(track)),
+                            words,0,null,h).apply(context,android.widget.FrameLayout(context))
+                        fun size(dp:Int)=android.view.View.MeasureSpec.makeMeasureSpec(
+                            (dp*context.resources.displayMetrics.density).toInt(),android.view.View.MeasureSpec.EXACTLY)
+                        v.measure(size(w),size(h))
+                        v.layout(0,0,v.measuredWidth,v.measuredHeight)
+                        val panel=v as android.view.ViewGroup
+                        val title=panel.findViewById<android.widget.TextView>(R.id.playback_title)
+                        val row=panel.findViewById<android.view.View>(R.id.playback_sub)
+                        assertEquals(scale==1f,row.visibility==android.view.View.VISIBLE)
+                        if(style==site.litzs.pulse.widget.RecordStyle.LYRICS)
+                            assertEquals(if(h>=140)2 else 1,title.maxLines)
+                        for(id in listOf(R.id.playback_title,R.id.playback_toggle,R.id.playback_next)) {
+                            val target=panel.findViewById<android.view.View>(id)
+                            val bounds=android.graphics.Rect()
+                            target.getDrawingRect(bounds)
+                            panel.offsetDescendantRectToMyCoords(target,bounds)
+                            assertEquals(android.view.View.VISIBLE,target.visibility)
+                            assertTrue("layout $style $w × $h font $scale $bounds",
+                                !bounds.isEmpty && bounds.left>=0 && bounds.right<=panel.width &&
+                                bounds.top>=0 && bounds.bottom<=panel.height)
+                        }
+                    }
+                }
+            }
+        } finally {on.edit().putBoolean(Part.MUSIC.name,previous).apply()}
+    }
+
     @Test fun desktopTransportHidesMetadataAndDoesNotStartPlayback() {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val prefs=MusicRoutes.prefs(c)
@@ -196,8 +399,24 @@ class MusicShelfUiTest {
                 }
                 prefs.edit().putBoolean("hide-song",false).apply()
                 assertEquals(track.name,title(355))
+                val style=site.litzs.pulse.widget.RecordStyle.LYRICS
+                val words=LyricTimeline.parse("[00:01]第一行\n[00:02]第二行")
+                fun lyrics(id:Int):String {
+                    val view=site.litzs.pulse.widget.RecordCards.content(c,style,id,300,Deck(listOf(track)),words,1,null).apply(c,container)
+                    return view.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title).text.toString()
+                }
+                assertEquals("第二行",lyrics(82187))
+                prefs.edit().putBoolean("hide-record-82187",true).apply()
+                assertEquals(style.label,lyrics(82187))
+                assertEquals("第二行",lyrics(82188))
+                prefs.edit().remove("hide-record-82187").apply()
+                val album=site.litzs.pulse.widget.RecordCards.content(c,site.litzs.pulse.widget.RecordStyle.ALBUM,82188,221,
+                    Deck(listOf(track)),emptyList(),-1,null).apply(c,container)
+                assertEquals(track.name,album.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title).text.toString())
+
                 prefs.edit().putBoolean("hide-song",true).apply()
                 assertEquals("随身听",title(202))
+                assertEquals(style.label,lyrics(82188))
                 on.edit().putBoolean(Part.MUSIC.name,false).apply()
                 assertEquals("音乐已关闭",title(290))
             }
@@ -266,6 +485,17 @@ class MusicShelfUiTest {
         assertEquals(83000L,paused.position)
         assertFalse(paused.playing)
         assertEquals(QueueMode.ALL,paused.mode)
+        val shuffled=d.copy(mode=QueueMode.RANDOM,shuffled=listOf(3,0,2,1).map(d.ids::get))
+        val exported=MusicHandoff.encode(shuffled)
+        assertFalse(exported.toString().contains(d.ids.first().toString()))
+        val resumed=MusicHandoff.preview(exported,listOf(nas),true).resume()
+        assertEquals(listOf(2,1,0),resumed.playbackIndices())
+        assertEquals(83000L,resumed.position)
+        assertFalse(resumed.playing)
+        val invalid=exported.put("shuffle",JSONArray(listOf(0,0,2,3)))
+        val safelyRestored=MusicHandoff.preview(invalid,listOf(nas),true).resume()
+        assertEquals(safelyRestored.currentId,safelyRestored.shuffled.first())
+        assertEquals(safelyRestored.ids.toSet(),safelyRestored.shuffled.toSet())
         assertEquals(4,MusicHandoff.preview(data,emptyList(),false).unavailable)
         val different=local.copy(key="different",artist="另一位歌手")
         assertNull(MusicHandoff.preview(data,listOf(different),true).entries.first().value)
@@ -321,6 +551,118 @@ class MusicShelfUiTest {
         }
     }
 
+    @Test fun spokenBooksAreExplicitKeepEpisodesAndNeverGuessAfterAListEdit() {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs=c.getSharedPreferences("sections_v3",0)
+        val reader=Part.READER.enabled(c)
+        val music=Part.MUSIC.enabled(c)
+        val a=Track("local-"+java.util.UUID.randomUUID(),"山顶来信","朗读者","雾灯","手机",128,"song","","",0,"")
+        val b=a.copy(key="local-"+java.util.UUID.randomUUID(),name="渡口")
+        val songs=listOf(a,b,a)
+        val mix=kotlinx.coroutines.runBlocking {ListeningLibrary.save(c,"雾灯与山路",songs)}
+        val previous=AudioBooks.ids(c)
+        try {
+            prefs.edit().putBoolean("READER",true).putBoolean("MUSIC",true).apply()
+            assertFalse(mix.id in AudioBooks.ids(c))
+            val d=Deck(songs,2,83_000L).copy(bookMix=BookMix(mix.id,mix.version))
+            AudioBooks.capture(c,d)
+            assertNull(AudioBooks.point(c,mix.id))
+            AudioBooks.mark(c,mix.id,true)
+            assertEquals(previous+mix.id,AudioBooks.ids(c))
+            val restored=LitzPlayer.readQueue(LitzPlayer.savedQueue(d))
+            assertEquals(d.bookMix,restored.bookMix)
+            assertEquals(2,restored.index)
+            AudioBooks.capture(c,restored)
+            val saved=checkNotNull(AudioBooks.point(c,mix.id))
+            assertEquals("1:23",saved.elapsed)
+            assertEquals(2,saved.resolve(mix,songs))
+            val changed=mix.copy(version=mix.version+1)
+            assertNull(saved.resolve(changed,listOf(a,a,b)))
+            assertNull(saved.resolve(changed,listOf(a,b)))
+            assertNull(d.without(0).bookMix)
+            assertNull(d.move(1,0).bookMix)
+            assertNull(d.insert(listOf(a),true)!!.bookMix)
+            val active=d.at(1,12600L)
+            prefs.edit().putBoolean("READER",false).apply()
+            AudioBooks.capture(c,active)
+            assertEquals(saved,AudioBooks.point(c,mix.id))
+            prefs.edit().putBoolean("READER",true).apply()
+            AudioBooks.capture(c,active)
+            val next=checkNotNull(AudioBooks.point(c,mix.id))
+            assertEquals(2,next.resolve(changed,listOf(a,a,b)))
+            assertNull(next.resolve(changed,listOf(a,a)))
+            assertNull(next.resolve(changed,listOf(b,b)))
+            AudioBooks.capture(c,d.copy(loading=true))
+            assertEquals(next,AudioBooks.point(c,mix.id))
+            ui.setContent {ChajianTheme {AudioShelf{}}}
+            ui.waitUntil(8000){ui.onAllNodesWithText("雾灯与山路").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("选集").performClick()
+            ui.waitUntil(8000){ui.onAllNodesWithText("从上次位置续听").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("渡口").assertIsDisplayed()
+            ui.onNodeWithContentDescription("返回有声书").performClick()
+            ui.onNodeWithText("移出书房").performClick()
+            ui.onNodeWithText("确认移出").performClick()
+            ui.waitForIdle()
+            assertNull(AudioBooks.point(c,mix.id))
+            assertEquals(previous,AudioBooks.ids(c))
+            assertEquals(songs,kotlinx.coroutines.runBlocking {ListeningLibrary.tracks(c,mix)})
+            AudioBooks.mark(c,mix.id,true)
+        } finally {
+            kotlinx.coroutines.runBlocking {ListeningLibrary.remove(c,mix)}
+            prefs.edit().putBoolean("READER",reader).putBoolean("MUSIC",music).apply()
+        }
+        assertEquals(previous,AudioBooks.ids(c))
+    }
+
+    @Test fun offlineBatchDeduplicatesKeepsSuccessAndRetriesOnlyMissingFiles() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        val folder=File(c.cacheDir,"install").apply {mkdirs()}
+        val one=File(folder,"batch-one.wav")
+        val two=File(folder,"batch-two.wav")
+        val bytes=driver.context.assets.open("codec-fixture/Canyon.wav").use {it.readBytes()}
+        one.writeBytes(bytes)
+        two.writeBytes(bytes.copyOf(3000))
+        fun song(file:File,id:Char)=Track("batch-"+id.toString().repeat(24),file.name,"试听","原件","本机",12,
+            "song","","",bytes.size.toLong(),"",androidx.core.content.FileProvider.getUriForFile(c,c.packageName+".install",file).toString())
+        val a=song(one,'a')
+        val b=song(two,'b')
+        val web=song(one,'c').copy(document="",source="online")
+        fun waitText(text:String)=ui.waitUntil(14000) {ui.onAllNodesWithText(text,substring=true).fetchSemanticsNodes().isNotEmpty()}
+        try {
+            ui.setContent { ChajianTheme { OfflinePanel(listOf(a,b,a,web)){} } }
+            waitText("排除 1 首")
+            ui.onNodeWithText("全选").performClick()
+            ui.onNodeWithText("保存到手机 2").performClick()
+            waitText("1 首已保存")
+            waitText("选择失败项")
+            val saved=PhoneAudio.offline(c,a)
+            assertArrayEquals(bytes,saved.readBytes())
+            assertFalse(PhoneAudio.offline(c,b).isFile)
+            assertFalse(PhoneAudio.offline(c,web).isFile)
+            val version=saved.lastModified()
+            two.writeBytes(bytes)
+            ui.onNodeWithText("选择失败项").performClick()
+            ui.onNodeWithText("保存到手机 1").performClick()
+            waitText("2 首已保存")
+            assertEquals(version,saved.lastModified())
+            assertArrayEquals(bytes,PhoneAudio.offline(c,b).readBytes())
+            ui.onNodeWithText("全选").performClick()
+            ui.onNodeWithText("清除副本 2").performClick()
+            ui.onNodeWithText("清除副本").performClick()
+            waitText("0 首已保存")
+            assertFalse(saved.exists())
+            assertFalse(PhoneAudio.offline(c,b).exists())
+            assertArrayEquals(bytes,one.readBytes())
+            assertArrayEquals(bytes,two.readBytes())
+        } finally {
+            kotlinx.coroutines.runBlocking {
+                listOf(a,b).forEach {runCatching{PhoneAudio.clear(c,it)}}
+            }
+            one.delete();two.delete()
+        }
+    }
+
     @Test fun editingOneDuplicateInPhonePlaylistPreservesOthers() {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val item=Track("z"+"f".repeat(23),"纸窗","午后","山房","本机",14,"song","","",0,"")
@@ -332,7 +674,11 @@ class MusicShelfUiTest {
             ui.onNodeWithText("编辑").performClick()
             ui.onAllNodesWithText("纸窗")[0].performClick()
             ui.onNodeWithText("移除 1").performClick()
-            ui.onNodeWithText("保存").performClick()
+            ui.onNodeWithText("撤销移除").performScrollTo().performClick()
+            ui.waitUntil(8000){ui.onAllNodesWithText("纸窗").fetchSemanticsNodes().size==2}
+            ui.onAllNodesWithText("纸窗")[0].performClick()
+            ui.onNodeWithText("移除 1").performScrollTo().performClick()
+            ui.onNodeWithText("保存").performScrollTo().performClick()
             ui.waitUntil(8000){ui.onAllNodesWithText("编辑").fetchSemanticsNodes().isNotEmpty()}
             kotlinx.coroutines.runBlocking {
                 val saved=ListeningLibrary.mixes(c).single {it.id==seed.id}
@@ -362,6 +708,19 @@ class MusicShelfUiTest {
         val full=Deck(List(QueueIds.LIMIT){first})
         assertNull(full.insert(listOf(second),true))
         assertEquals(QueueIds.LIMIT,full.songs.size)
+        for(n in listOf(999,1000,1001,1205)) {
+            val items=List(n){i->first.copy(name="歌曲"+(i+1))}
+            val test=Deck(items,998,7200)
+            val moved=test.move(0,n-1)
+            assertEquals(test.currentId,moved.currentId)
+            assertEquals(997,moved.index)
+            val path=PlaybackWindow(n,QueueMode.ORDERED,998)
+            assertEquals(if(n==999)0 else 999,path.skip(998,1))
+            assertTrue(998 in path.around(998))
+            val next=test.insert(listOf(first),true)!!
+            assertEquals(n+1,next.ids.distinct().size)
+            assertEquals(test.currentId,next.currentId)
+        }
         val songs=List(1205){i->first.copy(name="歌曲"+(i+1))}
         val saved=Deck(songs,998,83_000L,120_000L)
         val back=LitzPlayer.readQueue(LitzPlayer.savedQueue(saved))
@@ -420,6 +779,209 @@ class MusicShelfUiTest {
             assertFalse(LitzPlayer.state.value.playing)
             assertNull(LitzPlayer.service)
         } finally { ui.runOnIdle { LitzPlayer.publish(c,old,true) } }
+    }
+
+
+    @Test fun sixFormatsPlayThroughAPostOnlyNasWithRealDecoderAndRangeSeeks() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val formats=linkedMapOf("Cedar.flac" to ("audio/flac" to "FLAC"),"Moon.ogg" to ("audio/ogg" to "Vorbis"),
+            "River.mp3" to ("audio/mpeg" to "MP3"),"Amber.opus" to ("audio/ogg" to "Opus"),
+            "Glass.m4a" to ("audio/mp4" to "AAC"),"Canyon.wav" to ("audio/wav" to "PCM"))
+        val home=NasProfile(NasRoute.HOME,"https://audio.invalid","listener","only-fixture","",false)
+        val samples=formats.keys.mapIndexed { i,name ->
+            val doc="litz-nas:"+home.identity+":demo"+i
+            Track("nas-"+site.litzs.pulse.reader.digest(doc),name,"试音","合成曲集","飞牛",12,"song","","",0,"",doc)
+        }
+        val requests=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val ranges=java.util.concurrent.atomic.AtomicInteger()
+        PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
+            val req=chain.request()
+            check(req.url.host=="audio.invalid" && req.url.query==null && req.method=="POST")
+            check(req.url.encodedPath.endsWith("/stream.view"))
+            val form=okio.Buffer().apply {req.body!!.writeTo(this)}.readUtf8().split('&')
+            check("format=raw" in form)
+            val index=form.single {it.startsWith("id=demo")}.substringAfter("demo").toInt()
+            val name=samples[index].name
+            val mime=formats.getValue(name).first
+            val bytes=driver.context.assets.open("codec-fixture/$name").use {it.readBytes()}
+            val range=req.header("Range")?.removePrefix("bytes=")
+            val start=range?.substringBefore('-')?.toIntOrNull() ?: 0
+            val end=minOf(bytes.lastIndex,range?.substringAfter('-')?.toIntOrNull() ?: bytes.lastIndex)
+            requests.add(name)
+            val reply=okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                .message("NAS fixture").header("Accept-Ranges","bytes").header("Content-Type",mime)
+            if(start>bytes.lastIndex) return@addInterceptor reply.code(416).header("Content-Range","bytes */"+bytes.size)
+                .body(ByteArray(0).toResponseBody()).build()
+            if(range!=null) {
+                reply.header("Content-Range","bytes $start-$end/"+bytes.size)
+                if(start>0)ranges.incrementAndGet()
+            }
+            reply.code(if(range==null)200 else 206).header("Content-Length",(end-start+1).toString())
+                .body(bytes.copyOfRange(start,end+1).toResponseBody(mime.toMediaType())).build()
+        }.build()
+        try {
+            NasAccess.select(c,home)
+            ui.setContent { ChajianTheme { PlayerStrip {} } }
+            samples.forEach { track->
+                ui.runOnIdle { LitzPlayer.play(c,listOf(track)) }
+                ui.waitUntil(15000) {
+                    val deck=LitzPlayer.state.value
+                    deck.track?.key==track.key && deck.playing && deck.position>50 && LitzPlayer.format.value?.key==track.key
+                }
+                val format=requireNotNull(LitzPlayer.format.value)
+                assertEquals(track.name,formats.getValue(track.name).second,format.codec)
+                assertEquals(NasRoute.HOME,LitzPlayer.route.value)
+                assertTrue(track.name,format.seekable)
+                ui.runOnIdle {LitzPlayer.seek(c,7250)}
+                ui.waitUntil(8000) {LitzPlayer.state.value.let {it.track?.key==track.key && it.playing && it.position>=7000}}
+                assertTrue(LitzPlayer.state.value.error.isEmpty())
+            }
+            assertEquals(formats.keys,requests)
+            assertTrue("extractors opened an actual byte range",ranges.get()>0)
+        } finally {
+            ui.runOnIdle {LitzPlayer.stop(c,true)}
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+        }
+    }
+
+    @Test fun registeredHomeToRelayPreserves83SecondsAndPausesOnUnverifiedAudio() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val point=ResumePoint("42",83000L,true)
+        assertFalse(point.confirmed("42",0,false))
+        assertFalse(point.confirmed("43",83000,true))
+        assertFalse(point.confirmed("42",80999,true))
+        assertTrue(point.confirmed("42",81000,true))
+        val home=NasProfile(NasRoute.HOME,"https://home.invalid","listener","home-fixture","",false)
+        val gate="f".repeat(40)
+        val relay=NasProfile(NasRoute.RELAY,"https://relay.invalid","","relay-fixture",gate,false)
+        val id="recording"
+        val ref="litz-nas:"+home.identity+":"+id
+        val tag="nas-"+site.litzs.pulse.reader.digest(ref)
+        val seconds=145
+        val n=16000*seconds
+        val audio=java.nio.ByteBuffer.allocate(n+44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        audio.put("RIFF".toByteArray()).putInt(36+n).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2)
+            .putShort(16).put("data".toByteArray()).putInt(n)
+        val track=Track(tag,"山间回声","小乐团","海岸","飞牛",seconds,"song","","",n.toLong(),"",ref)
+        val pref=c.getSharedPreferences("sections_v3",0)
+        val before=Part.MUSIC.enabled(c)
+        val code=java.util.concurrent.atomic.AtomicInteger(200)
+        val homeCount=java.util.concurrent.atomic.AtomicInteger()
+        val viaRelay=java.util.concurrent.atomic.AtomicInteger()
+        val checked=java.util.concurrent.atomic.AtomicInteger()
+        val mismatch=java.util.concurrent.atomic.AtomicBoolean()
+        val bad=java.util.concurrent.atomic.AtomicBoolean()
+        PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
+            val r=chain.request()
+            val local=r.url.host=="home.invalid"
+            val request=okio.Buffer().apply {r.body?.writeTo(this)}.readUtf8()
+            if(r.url.query!=null || r.method!="POST" ||
+                (local && ("apiKey=" in request || r.header("X-Litz-Gate")!=null || "u=listener" !in request)) ||
+                (!local && (r.url.host!="relay.invalid" || "apiKey=relay-fixture" !in request ||
+                    r.header("X-Litz-Gate")!=gate || "u=listener" in request)))bad.set(true)
+            val reply=okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1)
+                .message("Synthetic network")
+            if(r.url.encodedPath.endsWith("getSong.view")) {
+                checked.incrementAndGet()
+                val song=JSONObject().put("id",id).put("title",track.name)
+                    .put("artist",if(mismatch.get())"另一人" else track.artist).put("duration",seconds)
+                val data=JSONObject().put("subsonic-response",JSONObject().put("status","ok").put("song",song))
+                return@addInterceptor reply.code(200).body(data.toString().toResponseBody()).build()
+            }
+            if(local)homeCount.incrementAndGet() else viaRelay.incrementAndGet()
+            if(local && code.get()==0)throw javax.net.ssl.SSLHandshakeException("fixture")
+            if(local && code.get()!=200)return@addInterceptor reply.code(code.get()).body("".toResponseBody()).build()
+            val first=r.header("Range")?.substringAfter("bytes=")?.substringBefore("-")?.toIntOrNull()?:0
+            val body=audio.array().copyOfRange(first,n+44)
+            if(first>0)reply.header("Content-Range","bytes "+first+"-"+(n+43)+"/"+(n+44))
+            reply.code(if(first>0)206 else 200).header("Content-Type","audio/wav")
+                .header("Content-Length",body.size.toString()).header("Accept-Ranges","bytes")
+                .body(body.toResponseBody("audio/wav".toMediaType())).build()
+        }.build()
+        pref.edit().putBoolean(Part.MUSIC.name,true).apply()
+        try {
+            NasAccess.select(c,home)
+            NasAccess.select(c,relay)
+            MusicRoutes.pair(c,true)
+            MusicRoutes.change(c,RoutePreference.AUTO)
+            ui.setContent { ChajianTheme { PlayerStrip {} } }
+            ui.runOnIdle { LitzPlayer.play(c,listOf(track)) }
+            ui.waitUntil(15000){ LitzPlayer.state.value.playing && LitzPlayer.route.value==NasRoute.HOME }
+            val current=LitzPlayer.state.value.currentId
+            ui.waitUntil(9000){LitzPlayer.format.value?.sampleRate==8000}
+            assertEquals("PCM",LitzPlayer.format.value?.codec)
+            assertEquals(1,LitzPlayer.format.value?.channels)
+            assertTrue(LitzPlayer.format.value?.seekable==true)
+            ui.runOnIdle {LitzPlayer.seek(c,12500)}
+            ui.waitUntil(9000){LitzPlayer.state.value.position>=12500 && LitzPlayer.state.value.playing}
+            PlaybackTransport.radio=false
+            ui.runOnIdle {LitzPlayer.service!!.transportChanged(false)}
+            ui.waitUntil(13000){LitzPlayer.route.value==NasRoute.RELAY && LitzPlayer.state.value.playing}
+            assertEquals(current,LitzPlayer.state.value.currentId)
+            assertTrue(LitzPlayer.state.value.position>=12500)
+            PlaybackTransport.radio=true
+            ui.runOnIdle {LitzPlayer.service!!.transportChanged(true)}
+            ui.waitUntil(13000){LitzPlayer.route.value==NasRoute.HOME && LitzPlayer.state.value.playing}
+            assertEquals(current,LitzPlayer.state.value.currentId)
+            PlaybackTransport.radio=null
+            ui.runOnIdle {
+                LitzPlayer.seek(c,21000)
+                LitzPlayer.seek(c,17200)
+                LitzPlayer.seek(c,83000)
+            }
+            ui.waitUntil(10000){ LitzPlayer.state.value.let{it.playing && it.position>=83000} }
+            code.set(503)
+            ui.runOnIdle { LitzPlayer.routeChanged() }
+            ui.waitUntil(18000){ LitzPlayer.state.value.playing && LitzPlayer.route.value==NasRoute.RELAY }
+            val continued=LitzPlayer.state.value
+            assertEquals(current,continued.currentId)
+            assertEquals(track,continued.track)
+            assertTrue("Position after route change: "+continued.position,continued.position in 81000L..85000L)
+            assertTrue(viaRelay.get()>0 && checked.get()>0)
+            assertFalse(bad.get())
+            // A paused player must stay paused during reconnection.
+            ui.runOnIdle {LitzPlayer.toggle(c)}
+            ui.waitUntil(5000){!LitzPlayer.state.value.playing}
+            val count=viaRelay.get()
+            ui.runOnIdle {LitzPlayer.routeChanged()}
+            ui.waitUntil(16000){viaRelay.get()>count && LitzPlayer.state.value.seekable}
+            assertFalse(LitzPlayer.state.value.playing)
+            val previous=viaRelay.get()
+            code.set(401)
+            val oldHome=homeCount.get()
+            ui.runOnIdle { LitzPlayer.play(c,listOf(track),offset=83000) }
+            ui.waitUntil(12000){LitzPlayer.state.value.failure==PlaybackIssue.ACCOUNT}
+            assertEquals(oldHome+1,homeCount.get())
+            assertEquals(previous,viaRelay.get())
+            code.set(0)
+            ui.runOnIdle { LitzPlayer.play(c,listOf(track),offset=83000) }
+            ui.waitUntil(12000){LitzPlayer.state.value.error.contains("证书")}
+            assertEquals(oldHome+2,homeCount.get())
+            assertEquals(previous,viaRelay.get())
+            assertFalse(LitzPlayer.state.value.playing)
+            mismatch.set(true)
+            MusicRoutes.verified.clear()
+            code.set(503)
+            ui.runOnIdle { LitzPlayer.play(c,listOf(track),offset=83000) }
+            ui.waitUntil(14000){LitzPlayer.state.value.failure==PlaybackIssue.TRACK}
+            assertEquals(previous,viaRelay.get())
+            assertFalse(LitzPlayer.state.value.playing)
+            assertEquals(83000L,LitzPlayer.state.value.position)
+            assertFalse(bad.get())
+        } finally {
+            ui.runOnIdle { LitzPlayer.stop(c,true) }
+            PlaybackTransport.radio=null
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+            NasAccess.forget(c,NasRoute.RELAY)
+            pref.edit().putBoolean(Part.MUSIC.name,before).apply()
+        }
     }
 
     @Test fun musicServiceSeeksPausesAndStopsWithModule() {

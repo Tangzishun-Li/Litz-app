@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import shutil
 import sys
 import tempfile
 import time
@@ -65,6 +66,11 @@ with tempfile.TemporaryDirectory() as work:
         result.update(block)
     if result.hexdigest()!=sha:
         raise RuntimeError("Resumed download differs from official release")
+    if tag in ("v5.2", "v5.2.1", "v5.2.2", "v5.2.3"):
+        output = Path("out/test")
+        output.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(apk, output/"release.apk")
+        (output/"SHA256SUMS").write_text(sha+"  release.apk\n", encoding="ascii")
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
         print(f"## {tag}\n\n{asset['name']} · {asset['size']} 字节\n\n公开下载、文件长度、摘要、包名、版本、签名和缓存续传已核对。\n\nSHA-256\n\n    {sha}",file=summary)
 
@@ -72,6 +78,8 @@ with tempfile.TemporaryDirectory() as work:
 # kit separately so an extra ZIP can never be mistaken for an application.
 kit_name = f"Litz-{tag[1:]}-fnOS.zip"
 kits = [row for row in json.loads(metadata.read_bytes())["assets"] if row["name"] == kit_name]
+if tag in ("v5.2", "v5.2.1", "v5.2.2", "v5.2.3") and not kits:
+    raise ValueError("Missing fnOS kit")
 if kits:
     import io
     import runpy

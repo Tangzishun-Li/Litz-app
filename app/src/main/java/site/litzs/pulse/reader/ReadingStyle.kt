@@ -190,3 +190,30 @@ internal data class ReadingStyle(
         }
     }
 }
+
+/** Optional narrow override. Never freeze the font, brightness or cleanup of the shared profile. */
+internal data class BookTurns(
+    val scrolling:Boolean,val animate:Boolean,val turnMs:Int,val strip:Boolean,val reverse:Boolean,
+    val pair:Boolean,val nativePages:Boolean,val columns:Int
+) {
+    fun applyTo(s:ReadingStyle)=s.copy(scrolling=scrolling,animate=animate,turnMs=turnMs,strip=strip,
+        reverse=reverse,pair=pair,nativePages=nativePages,columns=columns)
+    fun json()=JSONObject().put("scrolling",scrolling).put("animate",animate).put("turnMs",turnMs)
+        .put("strip",strip).put("reverse",reverse).put("pair",pair).put("nativePages",nativePages)
+        .put("columns",columns)
+    fun save(c:Context,id:String) {
+        site.litzs.pulse.data.ReaderStore.prefs(c).edit().putString(id+"turns",json().toString()).apply()
+    }
+    companion object {
+        fun from(s:ReadingStyle)=BookTurns(s.scrolling,s.animate,s.turnMs,s.strip,s.reverse,s.pair,s.nativePages,s.columns)
+        fun read(o:JSONObject)=BookTurns(o.optBoolean("scrolling"),o.optBoolean("animate",true),
+            o.optInt("turnMs",110).coerceIn(40,500),o.optBoolean("strip"),o.optBoolean("reverse"),o.optBoolean("pair"),
+            o.optBoolean("nativePages",true),o.optInt("columns",1).coerceIn(1,2))
+        fun get(c:Context,id:String)=runCatching {
+            site.litzs.pulse.data.ReaderStore.prefs(c).getString(id+"turns",null)?.let { read(JSONObject(it)) }
+        }.getOrNull()
+        fun remove(c:Context,id:String) {
+            site.litzs.pulse.data.ReaderStore.prefs(c).edit().remove(id+"turns").apply()
+        }
+    }
+}

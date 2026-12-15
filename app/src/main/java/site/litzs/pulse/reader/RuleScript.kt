@@ -84,7 +84,7 @@ internal class ScriptEngine(private val app: LitzApplication) {
 
 internal class RuleScript private constructor(
     private val c: Context, private val site: ReadingSource, private val base: String,
-    private val key: String, private val page: Int, private val job: Job?,
+    private val key: String, private val page: Int, private val job: Job?, private val bookId:String,
 ) {
     private val engine = (c.applicationContext as LitzApplication).ruleEngine
     private var isolate: JavaScriptIsolate? = null
@@ -121,8 +121,10 @@ internal class RuleScript private constructor(
         require(code.isNotBlank() && code.length <= 48_000) { "脚本为空或过长" }
         RuleAccess.requireScript(c,site)
         if (isolate == null) {
+            val bindings=RuleVariables.prelude(RuleVariables.load(c,site,bookId))
             isolate = engine.open()
             expires = SystemClock.elapsedRealtime() + 5_000L
+            execute(bindings)
             val lib = site.raw.field("jsLib")
             if (lib.isNotBlank()) {
                 require(lib.length <= 128_000 && !lib.trimStart().startsWith("http",true)) { "不加载额外的远程脚本" }
@@ -141,9 +143,7 @@ internal class RuleScript private constructor(
             let result=JSON.parse(""" + JSONObject.quote(data) + """);
             const key=""" + JSONObject.quote(key) + """,page=""" + page + """,baseUrl=""" +
             JSONObject.quote(base) + """;
-            const java=Object.freeze({encodeURI:s=>encodeURIComponent(String(s)),
-                decodeURI:s=>decodeURIComponent(String(s))});
-            const value=eval(""" + JSONObject.quote(expression) + """);
+                        const value=eval(""" + JSONObject.quote(expression) + """);
             return JSON.stringify(value===undefined ? result : value);
         })()"""
         val output = execute(source)
@@ -159,10 +159,10 @@ internal class RuleScript private constructor(
 
     companion object {
         suspend fun <T> use(c: Context, site: ReadingSource, base: String,
-            key: String = "", page: Int = 1, step: ReadingStep? = null, parse: (RuleScript?) -> T): T = withContext(Dispatchers.IO) {
+            key: String = "", page: Int = 1, step: ReadingStep? = null, bookId:String="", parse: (RuleScript?) -> T): T = withContext(Dispatchers.IO) {
             if (!site.needsScript || (step!=null && !step.scripted(site))) return@withContext parse(null)
             RuleAccess.requireScript(c,site)
-            val session = RuleScript(c.applicationContext, site, base, key, page, coroutineContext[Job])
+            val session = RuleScript(c.applicationContext, site, base, key, page, coroutineContext[Job],bookId)
             try { parse(session) } finally { session.close() }
         }
     }

@@ -152,6 +152,7 @@ internal fun ReadingPanels(r: ReadingSession) {
     val page = r.page
     if (page != null) {
         val close = {
+            if(page==ReaderSheet.SETTINGS)r.cancelPreview()
             r.page = null
             Unit
         }
@@ -163,6 +164,8 @@ internal fun ReadingPanels(r: ReadingSession) {
                 ReaderSheet.SETTINGS -> if (r.book.fixed) "画面与翻页" else "阅读排版"
                 ReaderSheet.TOOLS -> "阅读工具"
                 ReaderSheet.INFO -> "阅读记录"
+                ReaderSheet.PACE -> "模拟阅读"
+                ReaderSheet.COMMENTS -> "我的段评"
             }
         key(page) {
             LibrarySheet(label, close, r.book.title) {
@@ -173,6 +176,8 @@ internal fun ReadingPanels(r: ReadingSession) {
                     ReaderSheet.SETTINGS -> ReadingSettings(r)
                     ReaderSheet.TOOLS -> ReadingTools(r)
                     ReaderSheet.INFO -> BookReport(r.book)
+                    ReaderSheet.PACE -> ChapterPaceDesk(r)
+                    ReaderSheet.COMMENTS -> ChapterComments(r)
                 }
             }
         }
@@ -262,9 +267,32 @@ private fun ColumnScope.Contents(r: ReadingSession) {
     val scope = rememberCoroutineScope()
     val epub = r.book.kind == "EPUB"
     val current = r.chapterIndex()
-    val list = remember(r.chapters, term, backwards) {
+    val stamp by ChapterCache.revision.collectAsState()
+    val v=r.book
+    val flags by produceState<Map<String,ChapterFlag>>(emptyMap(),v,stamp) {
+        if(v.online) {
+            if(value.isNotEmpty())delay(250)
+            value=try {ChapterProjection.snapshot(r.context,v)}
+                catch(e:CancellationException){throw e}
+                catch(_:Exception){emptyMap()}
+        }
+    }
+    val bookmarks=remember(r.notes){r.notes.filter {it.bookmark}.groupBy { it.point.section }}
+    var actions by remember {mutableStateOf<Chapter?>(null)}
+    var dividing by remember {mutableStateOf(false)}
+    actions?.let {ch->
+        ChapterDetails(r,ch,flags[v.pages.getOrNull(ch.index)?.src.orEmpty()]){actions=null}
+    }
+    if(dividing)TextOptions(v,close={dividing=false},applied={new->
+        dividing=false
+        r.applyEdition(new)
+        r.page=null
+        r.message("分章已更新")
+    })
+    val list = remember(r.chapters, term, backwards, r.available) {
         val needle=term.trim()
         val filtered = r.chapters.withIndex().filter { row ->
+            if(r.restricted && row.value.index>=r.available)return@filter false
             val number = (if (epub) row.index else row.value.index) + 1
             row.value.title.contains(needle, true) || number == needle.toIntOrNull()
         }
@@ -285,8 +313,11 @@ private fun ColumnScope.Contents(r: ReadingSession) {
             shape = RoundedCornerShape(17.dp),
         )
         if(r.book.online)TextButton({r.swap()}) {Text("换源")}
+        if(v.kind=="TXT")TextButton({r.persist(false);dividing=true}) {Text("分章")}
         TextButton(onClick = { backwards = !backwards }) { Text(if (backwards) "正序" else "倒序") }
     }
+    if(v.online)SerialTools(r,true)
+    if(r.paced) TextButton({r.page=ReaderSheet.PACE}){Text("模拟阅读 · "+r.paceLabel+"  ·  调整")}
     Section("共 " + list.size + (if (r.book.fixed) " 页" else " 项"), "定位当前") {
         term = ""
         if (idx >= 0) scope.launch { scroll.scrollToItem(max(0, idx - 2)) }
@@ -310,18 +341,16 @@ private fun ColumnScope.Contents(r: ReadingSession) {
                     color = if (here) Tide else Quiet,
                     fontFamily = FontFamily.Monospace,
                 )
-                Text(
-                    item.title,
-                    Modifier.weight(1f).padding(start = (item.depth.coerceAtMost(4) * 10).dp),
-                    if (here) Tide else Print,
-                    fontSize = 17.sp,
-                    lineHeight = 24.sp,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (r.notes.any { it.bookmark && it.point.section == item.index &&
-                        (!epub || it.point.title.isBlank() || it.point.title == item.title) })
-                    Glyph(Mark.BOOKMARK, Copper, 18.dp)
+                val state=flags[v.pages.getOrNull(item.index)?.src.orEmpty()]
+                Column(Modifier.weight(1f).padding(start=(item.depth.coerceAtMost(4)*10).dp)){
+                    Text(item.title,color=if(here)Tide else Print,fontSize=17.sp,lineHeight=24.sp,
+                        maxLines=3,overflow=TextOverflow.Ellipsis)
+                    if(here || state!=null) Small(listOfNotNull(if(here)"当前" else null,
+                        state?.caption()).joinToString("   "),if(here || state?.cached==true)Tide else Quiet,lines=2)
+                }
+                if (bookmarks[item.index]?.any { !epub || it.point.title.isBlank() || it.point.title==item.title }==true)
+                    Glyph(Mark.BOOKMARK,Copper,18.dp)
+                IconButton({actions=item},Modifier.size(42.dp)){Glyph(Mark.MORE,Quiet,16.dp,item.title+"的章节操作")}
             }
         }
     }
@@ -371,12 +400,16 @@ private fun ColumnScope.Finder(r: ReadingSession) {
     if (r.searchStatus.isNotBlank()) Small(r.searchStatus)
     if (r.book.kind == "PDF") Small("仅检索有文字层的页面，扫描图片没有可检索文字。", lines = 2)
     val hits = r.results.toList()
-    LazyColumn(Modifier.weight(1f)) {
-        items(hits) { row ->
+    val state=rememberLazyListState(initialFirstVisibleItemIndex=max(0,r.resultIndex-1))
+    LaunchedEffect(r.matching) {if(r.matching)state.scrollToItem(0)}
+    if(r.browsingResults)TextButton({r.finishResults(true)}) {Text("回到查找前的段落")}
+    LazyColumn(Modifier.weight(1f),state=state) {
+        itemsIndexed(hits) { idx,row ->
             Column(
                 Modifier.fillMaxWidth()
+                    .background(if(idx==r.resultIndex)SoftSea else Color.Transparent)
                     .clickable {
-                        r.openResult(row)
+                        r.openResult(row,idx)
                     }
                     .padding(vertical = 13.dp)
             ) {
@@ -604,6 +637,9 @@ internal fun BookReport(v: Volume) {
     val c = LocalContext.current
     val p = ReaderStore.prefs(c)
     val values = remember(v.id) { p.all }
+    var byDuration by rememberSaveable(v.id) { mutableStateOf(true) }
+    var shown by rememberSaveable(v.id) {mutableIntStateOf(24)}
+    var logging by remember(v.id) {mutableStateOf(!p.getBoolean(v.id+"noRecord",false))}
     val duration = values[v.id + "seconds"] as? Long ?: 0L
     val pages =
         remember(v.id) { v.pages.indices.filter { values.containsKey(v.id + "chapter-" + it) } }
@@ -616,19 +652,23 @@ internal fun BookReport(v: Volume) {
             Strong(Notebook.duration(duration), 27, Tide)
             Small("读过 " + pages.size + " 个章节或页面  ·  " + Notebook.all(c, v).size + " 条标记")
         }
+        if(!v.secret)BookSwitch("累计阅读时长",logging,"关闭后保留之前的记录和阅读进度。"){
+            logging=it;ShelfFolders.flags(c,listOf(v),"noRecord",!it)
+        }
         WeekChart(v.id)
         if (pages.isNotEmpty()) {
-            Section("阅读用时")
-            pages
-                .sortedByDescending { values[v.id + "chapter-" + it] as? Long ?: 0L }
-                .take(24)
+            Section("阅读用时 · "+pages.size,if(byDuration)"切到目录顺序" else "按累计时长"){byDuration=!byDuration;shown=24}
+            remember(pages,byDuration){
+                if(byDuration)pages.sortedByDescending { values[v.id+"chapter-"+it] as? Long?:0L } else pages
+            }.take(shown)
                 .forEach { i ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Strong(v.pages[i].title, 16, modifier = Modifier.weight(1f))
                         Small(Notebook.duration(values[v.id + "chapter-" + i] as? Long ?: 0L))
                     }
                 }
-        } else Small("离开阅读页会保存这一段阅读时间。")
+            if(shown<pages.size)TextButton({shown+=48}) {Text("查看更多章节 · 还剩 "+(pages.size-shown))}
+        } else Small(if(v.secret)"私密书仅记录本机进度。" else "阅读内容时累计用时，锁屏和切到后台会暂停。",lines=3)
         Spacer(Modifier.height(25.dp))
     }
 }

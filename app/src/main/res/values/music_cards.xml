@@ -1,0 +1,7 @@
+<resources>
+    <string name="card_sleeve">唱片封面</string>
+    <string name="card_words">同步歌词</string>
+    <string name="card_caption">LITZ   /   LP</string>
+    <string name="card_waiting">从音乐库选一首歌</string>
+    <string name="card_waiting_words">随音乐逐行显示</string>
+</resources>

@@ -123,6 +123,36 @@ Android 仪器测试覆盖导入与翻页、批注、桌面卡片、多份订阅
 
 [网关联调](../selfhost/qa/roundtrip.py)只供离线测试，使用独立临时目录与本机回环端口 19838。先在空白、飞行模式的 Android 模拟器运行 StartupAndCardsTest 生成测试身份，再在主机运行 `python selfhost/qa/roundtrip.py <官方APK路径>`。通过 `adb reverse tcp:19838 tcp:19838` 映射回环，向 [GatewayRoundTripTest](../app/src/androidTest/java/site/litzs/pulse/GatewayRoundTripTest.kt) 传入 `-e roundtrip 1 -e targetDigest <小写SHA256>`。测试会检查未绑定拒绝、激活、防重放、配置恢复、模拟负载及额度、实际 APK 截断后按区间续传。结束后移除该端口映射。不要使用真实账户或手机资料。
 
-[自动回归测试](testing.md)在 GitHub 托管运行器上编译一次，分给四组临时 Android 15 模拟器。工作流使用合成资料和临时证书，在隔离环境中完成阅读、小组件、跨版本覆盖、升级续传、网关联调和 32 次冷启动。正式构建的未签名包单独保存，项目维护者核对提交并离线签名。正式发布后另行核对公开包。测试运行器接触不到正式私钥和私人配置。
+[自动回归测试](testing.md)在 GitHub 托管运行器上编译一次，分给四组 Android 15 模拟器和一组 Android 17 音乐模拟器。工作流使用合成资料和临时证书，在隔离环境中完成阅读、小组件、跨版本覆盖、升级续传、网关联调和 32 次冷启动。正式构建的未签名包单独保存，项目维护者核对提交并离线签名。正式发布后另行核对公开包。测试运行器接触不到正式私钥和私人配置。
 
 本地 EPUB 阅读会在空闲时尝试准备受大小限制的下一章。切章期间保留已显示的正文，新章节就绪后再交换。连续翻页时丢弃重复的位置回传，避免旧位置覆盖当前进度。阅读测试会记录样书换章耗时和位置回传次数。
+
+## 5.2.2 歌词、曲库和入库
+
+- [SongLyrics](../app/src/main/java/site/litzs/pulse/data/SongLyrics.kt) 按录音标识读手选、内嵌、同名文件与曲库歌词。[SongWords](../app/src/main/java/site/litzs/pulse/ui/SongWords.kt) 与 [RecordCards](../app/src/main/java/site/litzs/pulse/widget/RecordCards.kt) 共用解析结果、版本选择和校准，桌面卡只在播放状态或行号等发生变化时更新。
+- [MusicLabels](../app/src/main/java/site/litzs/pulse/data/MusicLabels.kt) 将显示文字与原录音标识分开。曲库数据库第 3 版以新增表保存锁定字段、修改批次和回滚资料。[MusicVault](../app/src/main/java/site/litzs/pulse/data/MusicVault.kt) 复用加密封装，版本化索引将歌单成员对应到已确认的录音。恢复不会替换播放地址、账号或书库。
+- [InboxMonitor](../app/src/main/java/site/litzs/pulse/data/InboxMonitor.kt) 使用有次数和时间限制的 WorkManager 任务查看新回执。[DownloadReview](../app/src/main/java/site/litzs/pulse/data/DownloadReview.kt) 只关联唯一的可读录音。用户已确认同库时，读取可在直连和中转之间切换。写入权限仍限定到原来获准的直连账号。
+- [PlayingFormat](../app/src/main/java/site/litzs/pulse/data/PlayingFormat.kt) 从当前音频流提取实际参数。[OfflineAudio](../app/src/main/java/site/litzs/pulse/ui/OfflineAudio.kt) 以去重后的曲目列表逐项保存独立手机副本。
+
+## 5.2.1 音乐数据与播放
+
+[MusicCollection](../app/src/main/java/site/litzs/pulse/ui/MusicCollection.kt)、[MusicLibrary](../app/src/main/java/site/litzs/pulse/ui/MusicLibrary.kt) 和 [MusicSearch](../app/src/main/java/site/litzs/pulse/ui/MusicSearch.kt) 分别承载收藏、索引浏览和搜索。首页只读取收藏记录、歌单首曲和少量近期曲目。曲库筛选、分组和中文索引在工作线程完成。
+
+- `listening.db` 从版本 1 升为 2。保留原歌曲、歌单、成员次序、历史与已授权文件夹。新增 `tags` 保存流派和所在目录，`bookmarks` 保留专辑与歌手收藏。歌单版本校验仍在写入事务内。
+- [PlayerQueueOrder](../app/src/main/java/site/litzs/pulse/data/PlayerQueueOrder.kt) 用队列条目的编号保存洗牌结果。[MusicPlayback](../app/src/main/java/site/litzs/pulse/data/MusicPlayback.kt) 只为当前窗口准备媒体项。底栏、全屏、通知和桌面控件操作同一会话。旧队列缺少洗牌字段时从当前项开始生成。跨设备交接只附相对次序，不携带本机编号。
+- [SearchSessions](../app/src/main/java/site/litzs/pulse/data/SearchSessions.kt) 按用户确认的搜索范围分发查询，单独处理超时与取消。不同录音在展示时可折叠，底层曲目保持独立。
+- [MusicWindow](../app/src/main/java/site/litzs/pulse/ui/MusicWindow.kt) 挂在应用外层。全屏时保留下层页面和列表位置，[RecordMotion](../app/src/main/java/site/litzs/pulse/ui/RecordMotion.kt) 按实际播放栏封面位置计算手势动画。
+
+## 5.2 阅读与音乐
+
+| 操作 | 状态由谁管理 | 中断与恢复 |
+| --- | --- | --- |
+| 订阅、规则与搜索 | [RuleImport](../app/src/main/java/site/litzs/pulse/reader/RuleImport.kt) 保存导入关系与更新归属。[SourceScope](../app/src/main/java/site/litzs/pulse/reader/SourceScope.kt) 按步骤分类。[AcrossLibraries](../app/src/main/java/site/litzs/pulse/ui/AcrossLibraries.kt) 保存本次查询与各来源页码 | 以来源标识去重。同时最多三个网络任务。更改关键词后旧请求不能写回新结果。本地切换保留两个滚动位置 |
+| 书架 | [ShelfFolders](../app/src/main/java/site/litzs/pulse/reader/ShelfFolders.kt) 保留旧首组字段，另存多组关系、独立顺序、显示和私密选项 | 建立分组前先在应用内保存旧关系快照。未扩展的条目继续读取原首组。书的标识不依赖分类、封面或显示名 |
+| 换源 | [EditionMatch](../app/src/main/java/site/litzs/pulse/reader/EditionMatch.kt) 核对候选和目录。[EditionJournal](../app/src/main/java/site/litzs/pulse/reader/EditionJournal.kt) 记录版本切换 | 目标章先读取，单章覆盖独立于默认站点。整本切换保留书籍标识、变更前记录和待恢复状态 |
+| 云端书库 | [LibraryBooks](../app/src/main/java/site/litzs/pulse/data/LibraryBooks.kt) 读第 1、2 版目录，写第 2 版。[BookProgress](../app/src/main/java/site/litzs/pulse/data/BookProgress.kt) 校验分章与章节标识 | 旧版客户端不能用简化结构覆盖新目录。合并最新版本有未定位的书时，暂停自动上传，先让用户核对。队列和单本进度更新同时核对基准版本 |
+| 音乐 | [ListeningLibrary](../app/src/main/java/site/litzs/pulse/data/ListeningLibrary.kt) 分开保存曲目、手机歌单成员、版本及收听记录。[QueueTimeline](../app/src/main/java/site/litzs/pulse/data/QueueTimeline.kt) 为每次入队单独编号 | 本机保留完整顺序，Media3 只准备当前项附近的播放窗口。队列恢复保持暂停，重复曲目可单独操作 |
+| 直连和中转 | [MusicRoutes](../app/src/main/java/site/litzs/pulse/data/MusicRoutes.kt) 记录用户确认的一对连接。[PlaybackRetry](../app/src/main/java/site/litzs/pulse/data/PlaybackRetry.kt) 分类中断和重试 | 核对录音信息与播放位置。账号过期不自动换凭据，记录不符不自动跳至另一版本。中转维持只读 |
+| 跨设备续播 | [MusicHandoff](../app/src/main/java/site/litzs/pulse/data/MusicHandoff.kt) 提取必要的曲目元数据、匹配引用、播放顺序与位置 | 接收端用自己的音频授权和服务账号匹配，预览确认后才替换队列。加密文件和加密书库使用相同的交接内容 |
+
+[订阅与书房操作](reading.md) · [播放与飞牛操作](music.md) · [升级、同步与冲突](library.md)

@@ -28,42 +28,55 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 
 @Composable
-internal fun ScanList(
-    data: List<Pair<String, Uri>>,
-    close: () -> Unit,
-    add: (List<Pair<String, Uri>>) -> Unit,
-) {
-    var skipped by remember { mutableStateOf(setOf<Uri>()) }
-    LibrarySheet("选择图书", close, "找到 " + data.size + " 本") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = {
-                    skipped = if (skipped.isEmpty()) data.map { it.second }.toSet() else emptySet()
-                }
-            ) {
-                Text(if (skipped.isEmpty()) "全不选" else "全选")
+internal fun ScanList(data:List<Pair<String,Uri>>,metadata:Map<Uri,ScanInfo>,close:()->Unit,
+                      add:(List<Pair<String,Uri>>,Boolean)->Unit) {
+    val c=LocalContext.current
+    var chosen by remember {mutableStateOf(data.map {it.second}.toSet())}
+    var sort by remember {mutableIntStateOf(0)}
+    var filter by remember {mutableStateOf("")}
+    var byName by remember {mutableStateOf(false)}
+    val rows by produceState(data,sort,filter) {
+        value=withContext(Dispatchers.Default) {
+            val options=data.filter { (name,uri)->
+                name.contains(filter.trim(),true) || metadata[uri]?.folder?.contains(filter.trim(),true)==true
             }
-            Spacer(Modifier.weight(1f))
-            Button(
-                onClick = { add(data.filterNot { it.second in skipped }) },
-                enabled = skipped.size < data.size,
-            ) {
-                Text("导入 " + (data.size - skipped.size) + " 本")
+            when(sort) {
+                1->options.sortedByDescending {metadata[it.second]?.bytes?:0L}
+                2->options.sortedByDescending {metadata[it.second]?.modified?:0L}
+                else->options
             }
         }
+    }
+    LibrarySheet("选择图书",close,"扫描 "+data.size+" 本  ·  当前 "+rows.size+" 本") {
+        Options(listOf("文件名","文件大小","最近修改"),sort){sort=it}
+        OutlinedTextField(filter,{filter=it.take(100)},Modifier.fillMaxWidth(),singleLine=true,shape=Corners,
+            placeholder={Text("查找文件名、格式或子目录")})
+        BookSwitch("按文件名导入",byName,"用文件名作为书名，保留原件与作者信息。"){byName=it}
+        val visible=remember(rows){rows.map {it.second}.toSet()}
+        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({chosen=if(chosen.containsAll(visible))chosen-visible else chosen+visible}){
+                Text(if(chosen.containsAll(visible))"取消当前" else "全选当前")
+            }
+            TextButton({chosen=emptySet()}){Text("全不选")}
+            Button({add(data.filter {it.second in chosen},byName)},enabled=chosen.isNotEmpty()) {Text("导入 "+chosen.size+" 本")}
+        }
+        val results=rows
         LazyColumn(Modifier.weight(1f)) {
-            items(data, key = { it.second.toString() }) { (name, uri) ->
-                Row(
-                    Modifier.fillMaxWidth().clickable {
-                        skipped = if (uri in skipped) skipped - uri else skipped + uri
-                    },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = uri !in skipped,
-                        onCheckedChange = { skipped = if (it) skipped - uri else skipped + uri },
-                    )
-                    Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            items(results,key={it.second.toString()}) {(name,uri)->
+                fun toggle(){chosen=if(uri in chosen)chosen-uri else chosen+uri}
+                Row(Modifier.fillMaxWidth().clickable {toggle()}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(uri in chosen,{toggle()})
+                    Column(Modifier.weight(1f)){
+                        Strong(name,15,lines=2)
+                        metadata[uri]?.let {info->
+                            val detail=buildList {
+                                if(info.folder.isNotBlank())add(info.folder)
+                                if(info.bytes>0)add(android.text.format.Formatter.formatShortFileSize(c,info.bytes))
+                                if(info.modified>0)add(Instant.ofEpochMilli(info.modified).atZone(ZoneId.systemDefault()).toLocalDate().toString())
+                            }
+                            if(detail.isNotEmpty())Small(detail.joinToString(" · "),lines=2)
+                        }
+                    }
                 }
             }
         }
@@ -110,6 +123,7 @@ internal fun ManageBook(
     delete: () -> Unit,
     export: () -> Unit,
     search:(String)->Unit,
+    diagnostic:(ReadingSource)->Unit,
     series:()->Unit,
     archive:()->Unit,
     edit: (String, String) -> Unit,
@@ -122,6 +136,9 @@ internal fun ManageBook(
     var memo by remember(v.id) {mutableStateOf(v.memo)}
     var summary by remember(v.id) {mutableStateOf(v.summary)}
     var advanced by remember {mutableStateOf(false)}
+    var comparison by remember {mutableStateOf(false)}
+    var jacket by remember {mutableStateOf(false)}
+    if(jacket)JacketPicker(v,cover){jacket=false}
     var division by remember { mutableStateOf(false) }
     var clean by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -142,7 +159,7 @@ internal fun ManageBook(
                 horizontalArrangement = Arrangement.spacedBy(15.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CoverBook(v, Modifier.size(94.dp, 132.dp).clickable(onClick = cover))
+                CoverBook(v, Modifier.size(94.dp, 132.dp).clickable(onClickLabel="设计书封"){jacket=true})
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Strong(v.title, 19, lines = 3)
                     Small(v.author.ifBlank { "未填写作者" })
@@ -156,7 +173,7 @@ internal fun ManageBook(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onRead, modifier = Modifier.weight(1f)) { Text("阅读") }
-                TextButton(onClick = cover) { Text("换封面") }
+                TextButton(onClick = {jacket=true}) { Text("换封面") }
                 TextButton(onClick = { editing = !editing }) { Text("编辑资料") }
             }
             if (editing) {
@@ -207,12 +224,21 @@ internal fun ManageBook(
                 if(v.customCover) TextButton({scope.launch { runCatching {BookFiles.restoreCover(c,v)} }}){Text("恢复原封面")}
             }
             HorizontalDivider(color = Line)
+            BookDetailsTools(v,diagnostic) { hit ->
+                name=hit.title.take(150)
+                if(hit.author.isNotBlank())author=hit.author.take(120)
+                if(hit.info.isNotBlank())summary=hit.info.take(8192)
+                editing=true
+            }
+            BookSwitch("将书置顶",v.pinned,"系列和手动排序保留原有顺序"){ ShelfFolders.flags(c,listOf(v),"pinned",it) }
             BookSwitch("加入收藏", v.favorite) { Notebook.update(c, v, fav = it) }
             BookSwitch("标为读完", v.finished) { Notebook.update(c, v, done = it) }
             if (v.online) {
                 SerialActions(v)
                 BookSwitch("允许自动查更",v.watch,"仍遵守全局与分组开关"){ShelfFolders.flags(c,listOf(v),"noWatch",!it)}
             }
+            if(ProgressReview.enabled(v))
+                Shortcut(Mark.CLOUD,"本书进度","对照手机与服务器，选择保留的位置或上传本书",Tide,SoftSea){comparison=true}
             TextButton({advanced=!advanced}) {Text(if(advanced)"收起记录与同步设置" else "记录与同步设置")}
             if(advanced && !v.secret) {
                 BookSwitch("累计阅读时长",v.recordTime){ShelfFolders.flags(c,listOf(v),"noRecord",!it)}
@@ -236,7 +262,7 @@ internal fun ManageBook(
                     Mark.SEND,
                     "导出书籍",
                     if (v.kind == "TXT" && !ReaderStore.file(c, v.id).exists()) "旧版 TXT 将按章节还原"
-                    else "保存原件到指定位置",
+                    else "保存原件、选章导出或发送到 WebDAV",
                     click = export,
                 )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -246,6 +272,7 @@ internal fun ManageBook(
             }
         }
     }
+    if(comparison && ProgressReview.enabled(v))BookProgressDesk(v){comparison=false}
     if (division) TextOptions(v) { division = false }
     if (clean)
         AlertDialog(
@@ -278,9 +305,20 @@ internal fun ManageBook(
 @Composable
 internal fun ReadingHistory(all: List<Volume>, close: () -> Unit, read: (Volume) -> Unit) {
     val c = LocalContext.current
-    val list = all.filter { it.opened > 0 }.sortedByDescending { it.opened }
+    val list = remember(all){all.filter { it.opened > 0 && !it.quiet && !it.secret && !it.archived }.sortedByDescending { it.opened }}
+    var byName by rememberSaveable {mutableStateOf(false)}
     var tab by remember { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf("") }
+    val history by produceState(list,list,tab,search,byName) {
+        value=withContext(Dispatchers.Default){
+            val matching=list.filter {it.title.contains(search.trim(),true) || it.author.contains(search.trim(),true)}
+            when {
+                byName->ShelfLogic.order(matching,"全部",1,false,FolderStyle())
+                tab==0->matching
+                else->matching.sortedByDescending {it.seconds}
+            }
+        }
+    }
     val notes by
         produceState<List<Pair<Volume, Jot>>>(emptyList(), all, tab) {
             if (tab == 1)
@@ -300,6 +338,14 @@ internal fun ReadingHistory(all: List<Volume>, close: () -> Unit, read: (Volume)
         }
     LibrarySheet("阅读足迹", close) {
         ChoiceRow(listOf("最近", "笔记散页", "阅读排行", "日历"), tab) { tab = it }
+        if(tab==0 || tab==2)Row(
+            Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(10.dp)
+        ){
+            OutlinedTextField(search,{search=it.take(120)},Modifier.weight(1f),
+                placeholder={Text("按书名或作者查找")},singleLine=true,shape=RoundedCornerShape(17.dp))
+            TextButton({byName=!byName}){Text(if(byName)"按书名" else if(tab==0)"按最近阅读" else "按累计时长")}
+        }
         if (tab == 1)
             OutlinedTextField(
                 search,
@@ -314,11 +360,12 @@ internal fun ReadingHistory(all: List<Volume>, close: () -> Unit, read: (Volume)
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(vertical = 10.dp),
         ) {
-            if (tab == 0) item { WeekChart() }
+            if (tab == 0 && search.isBlank()) item { WeekChart() }
             if (tab == 3) item { Column { ReadingCalendar(all, read) } }
             else if (tab != 1) {
                 if (list.isEmpty()) item { Small("第一次阅读后，这里会记录你读过的书。") }
-                items(if (tab == 0) list else list.sortedByDescending { it.seconds }) { v ->
+                if(list.isNotEmpty() && history.isEmpty())item {Small("没有匹配的阅读记录。")}
+                items(history,key={it.id}) { v ->
                     val date =
                         Instant.ofEpochSecond(v.opened)
                             .atZone(ZoneId.systemDefault())

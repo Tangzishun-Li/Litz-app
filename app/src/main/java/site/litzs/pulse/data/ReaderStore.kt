@@ -46,7 +46,8 @@ internal data class Volume(
     val archived:Boolean=false, val secret:Boolean=false, val quiet:Boolean=false,
     val updatedAt:Long=0, val failed:Boolean=false, val watch:Boolean=true,
     val sourceName:String="", val tags:String="", val memo:String="", val summary:String="",
-    val recordTime:Boolean=true, val syncBook:Boolean=true,
+    val recordTime:Boolean=true, val syncBook:Boolean=true, val pinned:Boolean=false,
+    val plate:Int=-1,
 ) {
     val progress
         get() =
@@ -113,12 +114,13 @@ internal object ReaderStore {
             opened = prefs.getLong(v.id + "opened", 0),
             seconds = prefs.getLong(v.id + "seconds", 0),
             customCover = prefs.getBoolean(v.id + "customCover", false),
+            plate=prefs.getInt(v.id+"plate",-1).takeIf {it in 0..24}?:-1,
             newChapters = prefs.getInt(v.id + "new", 0),
             groups=ShelfFolders.groups(prefs,v.id),
             series=prefs.getString(v.id+"series","").orEmpty(),
             volume=prefs.getInt(v.id+"volume",0),
             secret=ShelfFolders.isPrivate(c,v.id), archived=prefs.getBoolean(v.id+"archived",false),
-            quiet=prefs.getBoolean(v.id+"quiet",false),
+            quiet=prefs.getBoolean(v.id+"quiet",false), pinned=prefs.getBoolean(v.id+"pinned",false),
             updatedAt=prefs.getLong(v.id+"updateTime",0),
             failed=prefs.getBoolean(v.id+"updateFailed",false), watch=!prefs.getBoolean(v.id+"noWatch",false),
             sourceName=prefs.getString(v.id+"origin","").orEmpty(),
@@ -269,10 +271,12 @@ internal object ReaderStore {
     suspend fun remove(c: Context, v: Volume) =
         withContext(Dispatchers.IO) {
             Serials.exclusive(v.id) {
+                ChapterCache.forget(c,v.id)
                 val dir = folder(c, v.id)
                 require(dir.canonicalFile.parentFile == root(c).canonicalFile)
                 require(dir.deleteRecursively()) { "移除失败" }
-                indices.remove(meta(c,v.id).path)
+                if(v.online)site.litzs.pulse.reader.RuleVariables.removed(c,v.id)
+            indices.remove(meta(c,v.id).path)
             BookFiles.invalidateCover(v.id)
                 val p = prefs(c)
                 val e = p.edit()
@@ -296,12 +300,20 @@ internal object ReaderStore {
 
     internal suspend fun updated(c: Context) {
         val list = books(c)
-        prefs(c).edit().putInt("count", list.size).apply()
+        // Refresh the shelf without fabricating a read. A cover change, restore or
+        // group edit must not win a progress conflict solely because it ran last.
         val first = list.find { it.id == last(c) } ?: list.firstOrNull()
-        if (first == null) {
-            Highlights.put(c, Part.READER, Glimpse())
-            rev.update { it + 1 }
-        } else remember(c, first)
+        val edit=prefs(c).edit().putInt("count",list.size)
+        if(first==null)edit.remove("current") else edit.putString("current",first.id)
+        val card=first?.takeUnless {it.quiet || ShelfFolders.hidden(c,it.id)}?.let {
+            Glimpse(it.title,it.pages[it.page].title,it.at,it.progress,list.size)
+        }
+        if(first!=null) {
+            if(card==null)edit.remove(first.id+"tiny") else edit.putString(first.id+"tiny",card.json())
+        }
+        edit.apply()
+        Highlights.put(c,Part.READER,card?:Glimpse())
+        rev.update { it+1 }
     }
 
     private fun InputStream.bounded(limit: Int): ByteArray {
@@ -504,6 +516,7 @@ internal object ReaderStore {
         uri: Uri,
         nameHint: String?,
         openDuplicate: Boolean = false,
+        preferFileName: Boolean = false,
     ): String =
         withContext(Dispatchers.IO) {
             val resolver = c.contentResolver
@@ -552,11 +565,12 @@ internal object ReaderStore {
                             else -> BookFiles.parse(folder, tmp, label, id, now, ext)
                         }
                     require(tmp.renameTo(file(c, id))) { "无法保存书籍" }
-                    write(c, v)
-                    BookFiles.thumbnail(c, v)
+                    val imported=if(preferFileName && label.isNotBlank())v.copy(title=label) else v
+                    write(c,imported)
+                    BookFiles.thumbnail(c,imported)
                     prefs(c).edit().putString("current", id).apply()
                     updated(c)
-                    "已导入  ·  " + v.title
+                    "已导入  ·  " + imported.title
                 } catch (e: Exception) {
                     if (!meta(c, id).exists()) folder.deleteRecursively()
                     throw e

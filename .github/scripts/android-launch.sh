@@ -2,7 +2,7 @@
 # Safe only on a disposable VM. All account state is local to the new AVD.
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$HOSTED_RUNNER" == github-hosted && "$RUNNER_OS" == Linux ]]
-case "$SUITE" in reader|workspace|startup|upgrade) ;; *) exit 2;; esac
+case "$SUITE" in reader|workspace|startup|upgrade|music17|signed) ;; *) exit 2;; esac
 test -c /dev/kvm
 if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
 work=$(mktemp -d "$RUNNER_TEMP/litz-tests.XXXXXXXX")
@@ -12,48 +12,94 @@ export ANDROID_AVD_HOME="$work/avd" ANDROID_SERIAL=emulator-5582
 export JAVA_HOME="$JAVA_HOME_21_X64"
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$PATH"
 tools=$ANDROID_HOME/build-tools/36.0.0
+api=35
 image='system-images;android-35;default;x86_64'
+if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "${PUBLIC_TAG:-}" == v5.2.[123] ) ]]; then
+    api=37
+    image='system-images;android-37.0;google_apis;x86_64'
+fi
 pkg=site.litzs.pulse
 (cd out/test && sha256sum -c SHA256SUMS)
+if [[ $api == 37 ]]; then
+    # Hosted runners may have an avdmanager that writes target=android-0 for a
+    # dotted SDK. This breaks graphics readback even when ro.build.version.sdk=37.
+    # https://github.com/actions/runner-images/issues/14484
+    sdkmanager "cmdline-tools;22.0" >/dev/null
+    export PATH="$ANDROID_HOME/cmdline-tools/22.0/bin:$PATH"
+    hash -r
+    test "$(command -v avdmanager)" == "$ANDROID_HOME/cmdline-tools/22.0/bin/avdmanager"
+fi
 sdkmanager "platform-tools" "emulator" "build-tools;36.0.0" "$image" >/dev/null
 echo no | avdmanager create avd --name LitzTest --package "$image" >/dev/null
+if [[ $api == 37 ]]; then
+    grep -Ex 'target=android-37[.]0' "$ANDROID_AVD_HOME/LitzTest.ini"
+    avd="$ANDROID_AVD_HOME/LitzTest.avd/config.ini"
+    sed -i '/^disk.dataPartition.size[ =]/d' "$avd"
+    echo 'disk.dataPartition.size=8G' >> "$avd"
+    df -h "$work"
+fi
 "$tools/aapt" dump badging out/test/release.apk > "$work/info"
 code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
 [[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+)?$ ]]
-# Re-sign the two test APKs and the unmodified release with the same fresh local
-# certificate. The key, installable packages and AVD never leave this VM.
-export LAUNCH_PASS
-LAUNCH_PASS=$(openssl rand -hex 24)
-keytool -genkeypair -storetype PKCS12 -keystore "$work/lab.p12" -storepass:env LAUNCH_PASS \
-    -keyalg RSA -keysize 2048 -alias lab -validity 2 -dname "CN=Litz Regression Lab" -noprompt
-"$tools/zipalign" -P 16 -f 4 out/test/release.apk "$work/aligned.apk"
-sign_lab() {
-    "$tools/apksigner" sign --ks "$work/lab.p12" --ks-pass env:LAUNCH_PASS \
-        --v4-signing-enabled false --out "$work/$1.apk" "$2"
-}
-sign_lab "Litz-$version" "$work/aligned.apk"
-sign_lab tests out/test/tests.apk
-sign_lab debug out/test/debug.apk
-if [[ "$SUITE" == upgrade ]]; then
-    # Original public 5.1.10 installation, never a user's APK or backup.
-  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
-    https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.1.10/Litz-5.1.10.apk \
-    -o "$work/previous.apk"
-  echo "8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914  $work/previous.apk" | sha256sum -c -
+if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed ]]; then
+    predecessor=5.1.10
+    digest=8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914
+    if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "$version" == 5.2.1 ) ]]; then
+        predecessor=5.2
+        digest=e555393e7df0278bb5d9e6501e08650a68c2f1fa6ecb9c98bddbd6e7d62b354b
+    fi
+    if [[ "$SUITE" == signed && "$version" == 5.2.2 ]]; then
+        predecessor=5.2.1
+        digest=b173ea9272cf61d9ffa78319b6fdfa7bfc43849d76843e9f47de96f65f33ec7c
+    fi
+    if [[ "$SUITE" == signed && "$version" == 5.2.3 ]]; then
+        predecessor=5.2.2
+        digest=196fdc2e227fb71a8d351c828010abf0db99b6e2e17ff3a86716012913040710
+    fi
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 150 \
+        "https://github.com/Tangzishun-Li/Litz-app/releases/download/v$predecessor/Litz-$predecessor.apk" \
+        -o "$work/previous.apk"
+    echo "$digest  $work/previous.apk" | sha256sum -c -
   "$tools/apksigner" verify "$work/previous.apk"
-  sign_lab baseline "$work/previous.apk"
-  keytool -genkeypair -storetype PKCS12 -keystore "$work/other.p12" -storepass:env LAUNCH_PASS \
-        -keyalg RSA -keysize 2048 -alias other -validity 2 -dname "CN=Alternate Fixture" -noprompt
-    "$tools/apksigner" sign --ks "$work/other.p12" --ks-pass env:LAUNCH_PASS \
-        --v4-signing-enabled false --out "$work/other.apk" "$work/aligned.apk"
 fi
-unset LAUNCH_PASS
+if [[ "$SUITE" == signed ]]; then
+  cp out/test/release.apk "$work/Litz-$version.apk"
+else
+  # Re-sign the two test APKs and the unmodified release with the same fresh local
+  # certificate. The key, installable packages and AVD never leave this VM.
+  export LAUNCH_PASS
+  LAUNCH_PASS=$(openssl rand -hex 24)
+  keytool -genkeypair -storetype PKCS12 -keystore "$work/lab.p12" -storepass:env LAUNCH_PASS \
+      -keyalg RSA -keysize 2048 -alias lab -validity 2 -dname "CN=Litz Regression Lab" -noprompt
+  "$tools/zipalign" -P 16 -f 4 out/test/release.apk "$work/aligned.apk"
+  sign_lab() {
+      "$tools/apksigner" sign --ks "$work/lab.p12" --ks-pass env:LAUNCH_PASS \
+          --v4-signing-enabled false --out "$work/$1.apk" "$2"
+  }
+  sign_lab "Litz-$version" "$work/aligned.apk"
+  sign_lab tests out/test/tests.apk
+  sign_lab debug out/test/debug.apk
+  if [[ "$SUITE" == upgrade || "$SUITE" == music17 ]]; then
+      sign_lab baseline "$work/previous.apk"
+      keytool -genkeypair -storetype PKCS12 -keystore "$work/other.p12" -storepass:env LAUNCH_PASS \
+          -keyalg RSA -keysize 2048 -alias other -validity 2 -dname "CN=Alternate Fixture" -noprompt
+      "$tools/apksigner" sign --ks "$work/other.p12" --ks-pass env:LAUNCH_PASS \
+          --v4-signing-enabled false --out "$work/other.apk" "$work/aligned.apk"
+  fi
+  unset LAUNCH_PASS
+fi
 release="$work/Litz-$version.apk"
 sha=$(sha256sum "$release" | cut -d' ' -f1)
 adb start-server
+graphics=(-gpu swangle -feature -Vulkan -memory 3000)
+# API 37 needs the Vulkan path for task snapshots. Do not reuse the API 35 workaround.
+if [[ $api == 37 ]]; then graphics=(-gpu swiftshader -memory 4096 -partition-size 8192); fi
+if [[ "$SUITE" == music17 ]]; then
+    graphics+=(-camera-back "imagefile:$PWD/.github/fixtures/music-camera.png")
+fi
 emulator -avd LitzTest -port 5582 -no-window -no-snapshot -no-boot-anim -no-audio \
-    -gpu swangle -feature -Vulkan -cores 2 -memory 3000 -accel on -no-metrics > "$work/boot.log" 2>&1 &
+    "${graphics[@]}" -cores 2 -accel on -no-metrics > "$work/boot.log" 2>&1 &
 emulator_pid=$!
 cleanup() {
     rc=$?
@@ -62,7 +108,7 @@ cleanup() {
         tail -n 16 "$work/boot.log" || true
         timeout 5 adb logcat -d -b crash > "$report/crash.txt" 2>/dev/null || true
         timeout 5 adb exec-out screencap -p > "$report/last-screen.png" 2>/dev/null || true
-        if [[ "$SUITE" == reader || "$SUITE" == workspace ]]; then
+        if [[ "$SUITE" == reader || "$SUITE" == workspace || "$SUITE" == music17 ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/test-failures" "$report/failed-pages" >/dev/null 2>&1 || true
         if [[ "$SUITE" == workspace && ! -d "$report/gallery" ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/partial-gallery" >/dev/null 2>&1 || true
@@ -79,16 +125,24 @@ for attempt in {1..120}; do
     sleep 2
 done
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
+[[ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" == "$api" ]]
+echo "Emulator API $api · $image" >> "$GITHUB_STEP_SUMMARY"
 adb emu avd name > "$work/avd-name"
 grep -q '^LitzTest' "$work/avd-name"
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
+adb shell df -h /data
 adb shell wm dismiss-keyguard
 adb shell wm size 864x1840
 adb shell wm density 320
 adb shell settings put system screen_off_timeout 1800000
 adb shell input keyevent 82
 [[ "$(adb shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
+. .github/scripts/upgrade-official.sh
+if [[ "$SUITE" == signed ]]; then
+  official_upgrade
+  exit 0
+fi
 if [[ "$SUITE" == startup ]]; then adb install "$release"; else adb install -t "$work/debug.apk"; fi
 adb install -t "$work/tests.apk"
 printf '## %s · Litz %s\n\n| 测试组 | 结果 | 耗时 |\n| --- | --- | --- |\n' "$SUITE" "$version" >> "$GITHUB_STEP_SUMMARY"
@@ -96,7 +150,7 @@ printf '## %s · Litz %s\n\n| 测试组 | 结果 | 耗时 |\n| --- | --- | --- |
 run_tests() {
     local group=$1 log="$report/$1.log" classes result seconds
     shift
-    classes=$(python3 .github/scripts/test-plan.py "$group")
+    classes=$(python3 .github/scripts/test-plan.py "$group") || exit 1
     echo "::group::$group • $classes"
     # On some emulator boots the Wi-Fi subsystem starts after sys.boot_completed.
     # Reassert the offline fixture before using it. The loopback fixtures remain available.
@@ -142,12 +196,16 @@ case "$SUITE" in
         run_tests pagination
         grep -q 'stream=epub medianMs=' "$report/pagination.log"
         grep -q 'stream=sources=1800 ' "$report/reader.log"
+    run_tests performance
+    for measure in shelf1000 pages chapters; do
+      test "$(grep -c "stream=reader52=$measure round=" "$report/performance.log")" -eq 5
+    done
         # The feed and reading journeys start with a clean installation, independent
         # of the media service tests on the workspace VM.
         seed
         run_tests feeds
         run_tests features -e gallery 1
-        for name in rule-preview subscription-results shelf-group; do
+        for name in rule-preview subscription-results shelf-group jacket; do
       adb pull "/sdcard/Android/data/$pkg/files/gallery/$name.png" "$report/$name.png"
     done
         ;;
@@ -167,7 +225,7 @@ case "$SUITE" in
         run_tests screenFixtures
         run_tests screens -e gallery 1
         adb pull "/sdcard/Android/data/$pkg/files/gallery" "$report/gallery"
-        for name in home devices library widgets settings feeds books traffic book-sources book-subscriptions time schedule dial sunrise player; do
+        for name in home devices library widgets settings feeds books traffic book-sources book-subscriptions time schedule dial sunrise player music catalog albums music-search lyrics karaoke labels record-cards offline-audio nas-browse queue; do
             test -s "$report/gallery/$name.png"
         done
         ;;
@@ -203,9 +261,37 @@ case "$SUITE" in
     adb install "$work/baseline.apk"
     adb install -r -t "$work/tests.apk"
     scenario original
+    installed_identity 5.1.10 > "$work/installed-before"
     adb install -r "$release"
+    installed_identity "$version" > "$work/installed-after"
+    cmp "$work/installed-before" "$work/installed-after"
     scenario direct
     scenario restarted
+        ;;
+    music17)
+        seed
+        # Run independent trials on fresh installs, retaining every failure.
+        failed=0
+        save_music_failure() {
+            failed=1
+            timeout 8 adb pull "/sdcard/Android/data/$pkg/files/test-failures" "$report/$1-failures" >/dev/null 2>&1 || true
+            timeout 5 adb exec-out screencap -p > "$report/$1-screen.png" 2>/dev/null || true
+        }
+        adb shell pm grant "$pkg" android.permission.CAMERA
+        (run_tests music17) || save_music_failure library
+        seed
+        (run_tests transport17 -e hosted 1) || save_music_failure transport
+        adb uninstall "$pkg"
+        adb install "$work/baseline.apk"
+        adb install -r -t "$work/tests.apk"
+        scenario previousMusic
+        installed_identity "$predecessor" > "$work/installed-before"
+        adb install -r "$release"
+        installed_identity "$version" > "$work/installed-after"
+        cmp "$work/installed-before" "$work/installed-after"
+        scenario musicCurrent
+        scenario musicRestart
+        if ((failed)); then exit 1; fi
         ;;
     startup)
         run_tests startup -e newLaunchLab 1
@@ -235,9 +321,12 @@ if grep -Fq "$pkg" "$work/crashes"; then
 fi
 for group in $(python3 .github/scripts/test-plan.py groups); do
     if [[ -f "$report/$group.log" ]]; then
-        sed -n -E 's/^INSTRUMENTATION_STATUS: stream=((epub |sources=|routes=).*)/\1/p' "$report/$group.log" >> "$report/measurements.txt"
+        sed -n -E 's/^INSTRUMENTATION_STATUS: stream=((epub |sources=|reader52=|routes=).*)/\1/p' "$report/$group.log" >> "$report/measurements.txt"
     fi
 done
+if [[ "$SUITE" == reader ]]; then
+  python3 .github/scripts/read-performance.py "$report/measurements.txt" >> "$GITHUB_STEP_SUMMARY"
+fi
 if [[ -s "$report/measurements.txt" ]]; then
     printf '\n### 性能和下载记录\n\n' >> "$GITHUB_STEP_SUMMARY"
     sed 's/^/    /' "$report/measurements.txt" >> "$GITHUB_STEP_SUMMARY"

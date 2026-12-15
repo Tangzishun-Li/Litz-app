@@ -117,7 +117,7 @@ internal object ShelfFolders {
         ReaderStore.rev.value++
     }
     fun flags(c:Context,books:List<Volume>,key:String,on:Boolean) {
-        require(key in setOf("private","archived","quiet","noRecord","noSync","noWatch","favorite","finished"))
+        require(key in setOf("private","archived","quiet","noRecord","noSync","noWatch","favorite","finished","pinned"))
         if(key=="private") require(PrivateShelf.unlocked.value)
         val e=prefs(c).edit()
         books.forEach { e.putBoolean(it.id+key,on) }

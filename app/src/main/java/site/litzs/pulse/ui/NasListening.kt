@@ -10,15 +10,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 
-private fun playbackIssue(e: Exception) = when (e) {
+internal fun playbackIssue(e: Exception) = when (e) {
     is NasError -> e.hint
+    is StreamRestricted -> "请先连接 Wi-Fi 或有线网络，再重新读取"
     is java.net.UnknownHostException -> "找不到这个地址，请检查家庭网络或中转域名"
     is javax.net.ssl.SSLException -> "未通过 HTTPS 证书验证，请检查域名和证书"
     is IllegalArgumentException -> "请核对地址和必填项。地址里不能有密码、参数或片段"
@@ -62,8 +66,12 @@ private fun NasSettings(current: NasProfile?, connected: (NasProfile) -> Unit, r
                 val p=known ?: NasProfile(mode,endpoint.trim(),if(useKey) "" else account.trim(),
                     credential,if(mode==NasRoute.RELAY) gate.trim() else "",lan)
                 NasMusic(p).verify()
-                withContext(Dispatchers.IO) { NasAccess.select(c,p) }
-                connected(p)
+                val profile=withContext(Dispatchers.IO) {
+                    val verified=p.renew(NasAccess.read(c,p.mode))
+                    NasAccess.select(c,verified)
+                    NasAccess.browse(c) ?: verified
+                }
+                connected(profile)
             } catch (e: CancellationException) { throw e }
               catch (e: Exception) { msg=playbackIssue(e) }
               finally { busy=false }
@@ -71,6 +79,7 @@ private fun NasSettings(current: NasProfile?, connected: (NasProfile) -> Unit, r
     }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom=32.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        MusicSetupButton(!busy,connected)
         Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             for (route in NasRoute.entries) {
                 FilterChip(mode==route,{mode=route},{Text(route.label)},enabled=!busy)
@@ -137,7 +146,7 @@ private fun NasSettings(current: NasProfile?, connected: (NasProfile) -> Unit, r
 }
 
 @Composable
-internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit) {
+internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), play: (List<Track>,Track?) -> Unit) {
     val c=LocalContext.current.applicationContext
     var active by remember { mutableStateOf<NasProfile?>(null) }
     var editing by remember { mutableStateOf(false) }
@@ -146,45 +155,95 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
     var detail by remember { mutableStateOf<NasGroup?>(null) }
     var artist by remember {mutableStateOf<NasGroup?>(null)}
     var savingList by remember {mutableStateOf<List<Track>?>(null)}
+    var scanning by remember {mutableStateOf(false)}
     var menu by remember {mutableStateOf<Track?>(null)}
     var groupPage by remember { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var version by remember { mutableIntStateOf(0) }
-    var content by remember { mutableStateOf<NasPage?>(null) }
+
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val focus=LocalFocusManager.current
-    val scroll=rememberLazyListState()
     val p=active
     val group=detail
+    val address=NasRoutePage(section,group,artist,page,groupPage,search)
+    var content by remember(p?.identity,address,version) {
+        mutableStateOf(p?.let { trail.preview(it.identity,address,NasAccess.changes.value,android.os.SystemClock.elapsedRealtime()) })
+    }
+    var redirected by remember(address,version) { mutableStateOf<Pair<String,NasPage>?>(null) }
+    fun select(value:NasProfile?) {
+        val old=trail.read(value?.identity.orEmpty())
+        section=old.section
+        detail=old.group
+        artist=old.artist
+        page=old.page
+        groupPage=old.parent
+        query=old.term
+        search=old.term
+        active=value
+    }
+    val entries=content
+    // A route owns its list and initial position together. Avoid scrolling the old,
+    // empty list while Compose is replacing it with an album or its parent.
+    val scroll = remember(p?.identity, address, version, entries) {
+        val position = entries?.let { trail.place(address,it) } ?: (0 to 0)
+        LazyListState(position.first, position.second)
+    }
+    if(entries!=null && p!=null) DisposableEffect(scroll) {
+        onDispose {
+            trail.keep(p.identity,address,entries,scroll.firstVisibleItemIndex,scroll.firstVisibleItemScrollOffset)
+        }
+    }
+    val scope=rememberCoroutineScope()
     fun up() {
         when {
-            editing && p!=null -> editing=false
+            editing && p!=null -> scope.launch {
+                val profile=withContext(Dispatchers.IO) {runCatching {NasAccess.browse(c)}.getOrNull()}
+                if(profile?.identity!=p.identity)select(profile)
+                editing=profile==null
+                version++
+            }
             group!=null && p!=null -> { detail=artist;artist=null;page=if(detail==null)groupPage else 0 }
             else -> close()
         }
     }
     LaunchedEffect(Unit) {
-        active=withContext(Dispatchers.IO) { runCatching { NasAccess.read(c) }.getOrNull() }
+        select(withContext(Dispatchers.IO) { runCatching { NasAccess.browse(c) }.getOrNull() })
         editing=active==null
         ready=true
     }
-    LaunchedEffect(p,editing,section,group,page,version) {
-        content=null
+    LaunchedEffect(p,editing,address,version) {
         if (p==null || editing || !Part.MUSIC.enabled(c)) return@LaunchedEffect
         error="";message=""
+        trail.visit(p.identity,address)
+        val revision=NasAccess.changes.value
         if (section==NasList.SEARCH && search.isEmpty()) return@LaunchedEffect
         busy=true
         try {
-            val result=NasMusic(p).browse(section,page,search,group)
-            if (!isActive) return@LaunchedEffect
-            content=result
-            scroll.scrollToItem(0)
+            val cached=redirected?.takeIf {it.first==p.identity}
+            redirected=null
+            if(cached!=null)content=cached.second
+            else {
+                val (served,result)=NasAccess.page(c,NasMusic(p),section,page,search,group)
+                if(!isActive)return@LaunchedEffect
+                if(served.profile.identity!=p.identity) {
+                    trail.read(served.profile.identity)
+                    redirected=served.profile.identity to result
+                    active=served.profile
+                } else {
+                    trail.rememberPage(p.identity,address,revision,android.os.SystemClock.elapsedRealtime(),result)
+                    content=result
+                }
+            }
         } catch(e:CancellationException) { throw e }
-          catch(e:Exception) { error=playbackIssue(e) }
+          catch(e:Exception) {
+              trail.rememberPage(p.identity,address,revision,0,null)
+              content=null
+              error=playbackIssue(e)
+          }
           finally { busy=false }
     }
     fun submit() {
@@ -198,9 +257,9 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
         if(editing) "Navidrome  ·  独立播放账号" else p?.mode?.label.orEmpty()) {
         if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
         else if (editing || p==null) NasSettings(p,{ value ->
-            active=value
-            page=0;groupPage=0;detail=null;artist=null;editing=false;version++
-        },{ if (p?.mode==it) active=null })
+            select(value)
+            editing=false;version++
+        },{ if (p?.mode==it) select(null) })
         else Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 if (group!=null) {
@@ -213,10 +272,11 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                         horizontalArrangement=Arrangement.spacedBy(7.dp)) {
                         NasList.entries.forEach { item ->
-                            FilterChip(section==item,{section=item;page=0;version++},{Text(item.title)})
+                            FilterChip(section==item,{section=item;page=0;groupPage=0;version++},{Text(item.title)})
                         }
                     }
                 }
+                IconButton({scanning=true}) { Glyph(Mark.LIBRARY,Tide,22.dp,"收录飞牛曲库") }
                 IconButton({editing=true}) { Glyph(Mark.SETTINGS,Tide,22.dp,"切换飞牛播放连接") }
             }
             if (section==NasList.SEARCH && group==null) {
@@ -234,19 +294,20 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
             }
             val rows=content
             if (rows!=null && rows.tracks.isNotEmpty()) {
-                Row(verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                     Strong(if(rows.total>rows.tracks.size) "共 "+rows.total+" 首" else rows.tracks.size.toString()+" 首",16,
                         modifier=Modifier.weight(1f))
+                    OfflineButton(rows.tracks,compact=true)
                     IconButton({savingList=rows.tracks}){Glyph(Mark.BOOKMARK,Tide,19.dp,"复制到手机歌单")}
-                    TextButton({message=LitzPlayer.append(c,rows.tracks).hint}){Text("加到队尾")}
+                    IconButton({message=LitzPlayer.append(c,rows.tracks).hint}){Glyph(Mark.ADD,Tide,20.dp,"加到队尾")}
                     Button({if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,null)}) {
                         Text(if (page>0 || rows.more) "播放本页" else "播放全部")
                     }
                 }
                 if (message.isNotEmpty()) Small(message,Tide)
             }
-            LazyColumn(Modifier.weight(1f),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                if (rows!=null) {
+            if (rows == null) Spacer(Modifier.weight(1f)) else key(scroll) {
+                LazyColumn(Modifier.weight(1f).testTag("nas-recordings"),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
                     if (rows.groups.isEmpty() && rows.tracks.isEmpty())
                         item { Notice(if(section==NasList.SEARCH) "没有匹配的歌，换个关键词试试" else "还没有内容，在 Navidrome 扫描曲库后再来查看。") }
                     items(rows.groups) { record ->
@@ -257,7 +318,7 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
                         }.padding(12.dp),
                             verticalAlignment=Alignment.CenterVertically,
                             horizontalArrangement=Arrangement.spacedBy(11.dp)) {
-                            Badge(if(record.album) Mark.MUSIC else Mark.LIBRARY,Plum,SoftPlum,38.dp)
+                            NasArtwork(p,record)
                             Column(Modifier.weight(1f)) {
                                 Strong(record.title,16)
                                 Small(listOf(if(record.album)"专辑" else if(record.performer)"" else "歌单",record.by,record.count.toString()+if(record.performer)" 张专辑" else " 首").filter { it.isNotBlank() }.joinToString("  ·  "))
@@ -285,9 +346,97 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
             }
         }
     }
+    if(scanning && p!=null)NasCollection(p,content?.tracks.orEmpty()){scanning=false}
     savingList?.let {tracks->SaveMix(tracks,{savingList=null}){m->savingList=null;message="已复制到「"+m.title+"」"}}
     if(p!=null)menu?.let {song->NasTrackActions(p,song,section==NasList.FAVORITES && group==null,
         close={menu=null},done={msg->message=msg;menu=null})}
+}
+
+@Composable
+private fun NasArtwork(profile:NasProfile,group:NasGroup) {
+    val app=LocalContext.current.applicationContext
+    key(profile.identity,group.id,group.cover) {
+        val cover by produceState<java.io.File?>(null) {
+            try {value=PhoneAudio.groupArt(app,profile,group)}
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){value=null}
+        }
+        Box(Modifier.size(50.dp).clip(RoundedCornerShape(if(group.performer)26.dp else 12.dp))) {
+            AlbumPrint((group.id+group.title).hashCode(),Modifier.fillMaxSize())
+            cover?.let {AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+        }
+    }
+}
+
+@Composable
+private fun NasCollection(p:NasProfile,page:List<Track>,close:()->Unit) {
+    val c=LocalContext.current
+    var preview by remember {mutableStateOf<List<Track>?>(null)}
+    var imported by remember {mutableStateOf<IndexSummary?>(null)}
+    var count by remember {mutableIntStateOf(0)}
+    var issue by remember {mutableStateOf("")}
+    var job by remember {mutableStateOf<Job?>(null)}
+    var saving by remember {mutableStateOf(false)}
+    val scope=rememberCoroutineScope()
+    fun readAll() {
+        count=0
+        issue=""
+        job=scope.launch {
+            try {
+                val songs=NasMusic(p).inventory(c) {n->withContext(Dispatchers.Main){count=n}}
+                if(songs.isEmpty())issue="未找到曲目。请检查曲库权限与索引，或从专辑页收录。" else preview=songs
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){ issue=playbackIssue(e) }
+            finally {job=null}
+        }
+    }
+    fun add(songs:List<Track>) {
+        saving=true
+        issue=""
+        scope.launch {
+            try { imported=ListeningLibrary.collectNas(c,p,songs) }
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){ issue="连接或资料已变化，未能收录。请重新打开曲库。" }
+            finally {saving=false}
+        }
+    }
+    val done=imported
+    val ready=preview
+    AlertDialog(onDismissRequest={if(!saving)close()},title={Text("收录飞牛曲库")},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            PanelBox(color=SoftSea,pad=16) {
+                Strong(when {
+                    done!=null->"新增 ${done.added} 首"
+                    saving->"正在保存资料"
+                    job!=null -> "已读 $count 首"
+                    ready!=null->"确认收录 ${ready.size} 首？"
+                    else->p.mode.label
+                },21,Tide)
+                Small(if(done!=null)"已收录 ${done.existing} 首 · 版本冲突跳过 ${done.conflict} 首"
+                    else "只在手机保存曲目资料。保留已有收藏和手工修订，不下载音频，不改动飞牛。",lines=5)
+            }
+            if(job!=null || saving)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(done!=null)Small("回到曲库，选择「飞牛」可按歌手、专辑和单曲浏览。",lines=3)
+            else if(ready!=null) {
+                ready.take(4).forEach {Small(it.name+"  ·  "+it.artist,Print,lines=1)}
+                if(ready.size>4)Small("另有 ${ready.size-4} 首")
+            } else if(job==null) {
+                Small("全部收录会按页读取当前账号可见的曲目，最多 20,000 首。中断或出错时保留原曲库。",lines=5)
+                if(page.isNotEmpty())FilledTonalButton({preview=page.distinctBy {it.key};issue=""},Modifier.fillMaxWidth()){
+                    Text("仅当前页 · ${page.size} 首")
+                }
+            }
+            if(issue.isNotEmpty())Notice(issue,true)
+        }
+    },confirmButton={
+        when {
+            done!=null -> TextButton(close){Text("完成")}
+            ready!=null -> Button({add(ready)},enabled=!saving){Text("确认收录")}
+            job==null -> Button({readAll()}){Text("读取整库")}
+        }
+    },dismissButton={
+        if(done==null)TextButton({job?.cancel();close()},enabled=!saving){Text(if(job==null)"取消" else "停止读取")}
+    })
 }
 
 @Composable

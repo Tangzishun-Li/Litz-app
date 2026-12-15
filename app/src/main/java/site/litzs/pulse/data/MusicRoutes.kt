@@ -15,8 +15,11 @@ internal val NasRoute.other get()=if(this==NasRoute.HOME)NasRoute.RELAY else Nas
 internal fun String.musicKey()=java.text.Normalizer.normalize(trim(),java.text.Normalizer.Form.NFKC)
     .lowercase(Locale.ROOT).replace(Regex("\\s+")," ")
 internal fun Track.sameRecording(t:Track,strict:Boolean=true):Boolean {
-    if(name.musicKey()!=t.name.musicKey() || artist.musicKey()!=t.artist.musicKey())return false
-    if(strict && (artist.isBlank() || duration<=0 || t.duration<=0))return false
+    val a=originalLabel
+    val b=t.originalLabel
+    if(a.title.musicKey()!=b.title.musicKey() || a.artist.musicKey()!=b.artist.musicKey())return false
+    if(!CreditRules.sameEdition(a.album,b.album) && a.album.isNotBlank() && b.album.isNotBlank())return false
+    if(strict && (a.artist.isBlank() || duration<=0 || t.duration<=0))return false
     return duration<=0 || t.duration<=0 || abs(duration.toLong()-t.duration.toLong())<=maxOf(4L,duration/50L)
 }
 internal class StreamRestricted:java.io.IOException("当前仅限 Wi-Fi 或有线网络")
@@ -38,11 +41,13 @@ internal object MusicRoutes {
         require(!on || proof.isNotEmpty()){"请先分别保存直连与中转"}
         prefs(c).edit().putString("same-library",proof).putString("path",RoutePreference.ORIGINAL.name).apply()
         verified.clear()
+        NasAccess.notifyRoutes()
     }
     fun preference(c:Context)=RoutePreference.entries.firstOrNull {it.name==prefs(c).getString("path","")}?:RoutePreference.ORIGINAL
     fun change(c:Context,p:RoutePreference) {
         require(p==RoutePreference.ORIGINAL || paired(c)){"请先确认两条连接是同一曲库"}
         prefs(c).edit().putString("path",p.name).apply()
+        NasAccess.notifyRoutes()
     }
     fun wifi(c:Context):Boolean {
         val cm=c.getSystemService(ConnectivityManager::class.java)?:return false
@@ -57,7 +62,7 @@ internal object MusicRoutes {
         val policy=preference(c)
         if(policy==RoutePreference.ORIGINAL || !paired(c))return original
         val target=when(policy) {
-            RoutePreference.AUTO->prefer?:if(wifi(c))NasRoute.HOME else NasRoute.RELAY
+            RoutePreference.AUTO->prefer?:if(PlaybackTransport.home(wifi(c)))NasRoute.HOME else NasRoute.RELAY
             RoutePreference.HOME->NasRoute.HOME
             RoutePreference.RELAY->NasRoute.RELAY
             else->original.mode

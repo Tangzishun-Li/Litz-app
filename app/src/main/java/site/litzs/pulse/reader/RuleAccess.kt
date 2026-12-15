@@ -21,18 +21,26 @@ internal object RuleAccess {
     private fun prefs(c: Context) = c.getSharedPreferences(FILE,0)
 
     private val code = Regex("(?i)@js:|<js>|java\\.|\\{\\{(?!key\\}\\}|page\\}\\}|baseUrl\\}\\})")
+    // URLs may execute expressions. Only extraction fields support declarative
+    // inner selectors, and they never pass their resolved text to the JS engine.
+    private val staticParameter=Regex("\\{\\{\\s*(?:key|page|baseUrl|(?:@|\\$[.\\[]|//)[^{}]+)\\s*\\}\\}")
+    private fun dynamic(site:ReadingSource,key:String):Boolean {
+        val value=site.raw.opt(key) ?: return false
+        if(!key.startsWith("rule")) return code.containsMatchIn(value.toString())
+        fun inspect(text:String)=text.contains("@js:",true) || text.contains("<js>",true) ||
+            code.containsMatchIn(if("{{" in text) staticParameter.replace(text,"") else text)
+        val fields=site.raw.obj(key)
+        return if(fields.length()==0) inspect(value.toString())
+        else fields.keys().asSequence().any { inspect(fields.field(it)) }
+    }
     private val inputs = listOf("bookSourceUrl", "bookSourceType", "searchUrl", "exploreUrl",
         "ruleBookInfo", "ruleSearch", "ruleExplore", "ruleToc", "ruleContent", "header", "jsLib")
     fun needsScript(site: ReadingSource) = site.mode == "legado" &&
-        (site.raw.field("jsLib").isNotBlank() || inputs.any { key ->
-            // Do not stringify a JSON object twice. Ignore marks in display labels.
-            val field = site.raw.opt(key) ?: return@any false
-            code.containsMatchIn(field.toString())
-        })
+        (site.raw.field("jsLib").isNotBlank() || inputs.any { key -> dynamic(site,key) })
 
     fun steps(s: ReadingSource): Set<ReadingStep> {
         if (!s.needsScript) return emptySet()
-        fun uses(vararg keys:String) = keys.any { code.containsMatchIn(s.raw.field(it)) }
+        fun uses(vararg keys:String) = keys.any { dynamic(s,it) }
         if (uses("bookSourceUrl","header")) return ReadingStep.entries.toSet()
         // jsLib contains definitions only. Never load it for a purely static stage.
         return buildSet {

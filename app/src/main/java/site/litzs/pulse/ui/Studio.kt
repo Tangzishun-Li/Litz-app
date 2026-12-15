@@ -82,6 +82,7 @@ internal enum class Mark {
     CHART,
     TRAFFIC,
     COPY,
+    SCAN,
 }
 
 @Composable
@@ -137,6 +138,17 @@ internal fun Glyph(
                     ln(6.4, 14.5, 10.6, 7.5)
                     ln(13.4, 7.5, 17.6, 14.5)
                     ln(8, 17, 16, 17)
+                }
+                Mark.SCAN -> {
+                    path(3, 8, 3, 3, 8, 3)
+                    path(16, 3, 21, 3, 21, 8)
+                    path(3, 16, 3, 21, 8, 21)
+                    path(16, 21, 21, 21, 21, 16)
+                    rect(7, 7, 3, 3, .5f)
+                    rect(14, 7, 3, 3, .5f)
+                    rect(7, 14, 3, 3, .5f)
+                    path(14, 14, 14, 17, 17, 17)
+                    cir(17, 14, .9, true)
                 }
                 Mark.COPY -> {
                     rect(8, 8, 12, 13, 2.3f)

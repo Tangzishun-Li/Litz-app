@@ -109,12 +109,22 @@ internal class ReadingSource(val raw: JSONObject) {
 }
 
 internal object Sources {
+    private val serial=kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val revision:kotlinx.coroutines.flow.StateFlow<Long> = serial
     private fun file(c: Context) = File(c.filesDir, "reading-sites.json")
 
     // Each mutation writes a new snapshot. Chapter loads should not parse the entire library
     // again. Readers treat these JSON records as immutable and edit through modified().
     private class Snapshot(val file: File,val length: Long,val time: Long, val sources: List<ReadingSource>)
-    private var snapshot = java.lang.ref.SoftReference<Snapshot>(null)
+    @Volatile private var snapshot = java.lang.ref.SoftReference<Snapshot>(null)
+    // Small, already-parsed collections can be drawn as soon as the sheet opens.
+    // Revalidate file identity and version. Never wait on a large import's lock.
+    fun warm(c:Context):List<ReadingSource>? {
+        val saved=snapshot.get()?:return null
+        val target=file(c)
+        return saved.sources.takeIf {it.size<=48 && saved.file==target &&
+            saved.length==target.length() && saved.time==target.lastModified() && !File(target.path+".bak").exists()}
+    }
     private fun remember(file: File, sites: List<ReadingSource>) {
         snapshot = java.lang.ref.SoftReference(Snapshot(file,file.length(),file.lastModified(),sites))
     }
@@ -145,6 +155,14 @@ internal object Sources {
             .map { ReadingSource(it) }.also { remember(f,it) }
     }
 
+    @Synchronized fun replace(c:Context,original:ReadingSource,edited:ReadingSource):List<ReadingSource> {
+        require(original.id==edited.id && original.mode==edited.mode)
+        val all=list(c)
+        val current=all.firstOrNull {it.id==original.id}
+        require(current===original || current?.raw?.toString()==original.raw.toString()){"书源已变更，请重新打开后编辑"}
+        return change(c,all.map { if(it.id==original.id)edited else it })
+    }
+
     @Synchronized
     fun change(
         c: Context,
@@ -160,8 +178,11 @@ internal object Sources {
         val byId = all.associateBy { it.id }
         previous.forEach { site ->
             val next = byId[site.id]
+            if(next!=null && next!==site && site.raw.field("loginUrl")!=next.raw.field("loginUrl"))
+                SourceSession.revoke(c,site.id)
             if (next == null || next !== site && site.ruleVersion != next.ruleVersion) {
                 RuleAccess.revoke(c,site.id)
+                runCatching { RuleVariables.forget(c,site.id) }
                 SourceSession.revoke(c,site.id)
             }
         }
@@ -169,6 +190,7 @@ internal object Sources {
         previous
             .filter { it.mode == "opds" && keep[it.id]?.url != it.url }
             .forEach { CatalogAccess.clear(c, it) }
+        serial.value++
         return all
     }
 }
@@ -184,6 +206,7 @@ internal data class ShelfHit(
     val cover: String = "",
     val sub: Boolean = false,
     val latest: String = "",
+    val words:String="",
 )
 
 internal data class Listing(
@@ -354,6 +377,7 @@ internal object BookNet {
             val charset = runCatching { r.body.contentType()?.charset() }.getOrNull()
             val text =
                 if (charset != null) bytes.toString(charset) else if (encoding!=null) bytes.toString(java.nio.charset.Charset.forName(encoding)) else ReaderStore.decodeText(bytes)
+            currentCoroutineContext()[ResponseWindow]?.take(site,text,r.code)
             DocumentPage(r.request.url.toString(), text.removePrefix("\uFEFF"))
         }
 

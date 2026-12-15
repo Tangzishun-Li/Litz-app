@@ -146,12 +146,12 @@ jobs:
           retention-days: 5
           overwrite: true
   emulator:
-    name: Android 15 · ${{ matrix.suite }}
+    name: Android ${{ matrix.suite == 'music17' && '17' || '15' }} · ${{ matrix.suite }}
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        suite: [reader, workspace, upgrade, startup]
+        suite: [reader, workspace, upgrade, startup, music17]
     runs-on: ubuntu-24.04
     timeout-minutes: 24
     env:

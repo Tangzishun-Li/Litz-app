@@ -12,6 +12,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.ui.Alignment
 
 @Composable
 internal fun CloudLibrary(close: () -> Unit) {
@@ -37,6 +39,8 @@ internal fun CloudLibrary(close: () -> Unit) {
     val history = revisions
     val first = history?.head?.isEmpty()==true
     val mismatch = history!=null && sync.lastHead != history.head
+    var review by remember {mutableStateOf(false)}
+    val pending=sync.pendingReview
     val verified = password.length in 10..256 && (!first || repeat == password)
     val useSaved = active && password.isEmpty() && !first
     val stamp = remember { DateTimeFormatter.ofPattern("MM 月 dd 日  HH:mm").withZone(ZoneId.systemDefault()) }
@@ -60,9 +64,10 @@ internal fun CloudLibrary(close: () -> Unit) {
         revisions = sync.poll()
         sync.lastNotice
     }
-    fun send(edition: Edition? = null) = perform {
+    fun send(edition: Edition? = null,force:Boolean=false) = perform {
         val pass = if (useSaved) sync.savedPassword() else password
-        val report = if (edition==null) sync.upload(pass,opt) else sync.merge(pass,edition)
+        val report = if (edition==null) sync.upload(pass,opt,confirmed=if(force)pending else emptySet(),
+            expected=history?.head) else sync.merge(pass,edition)
         revisions = report.state
         if (edition==null) {
             sync.auto(auto,pass,opt)
@@ -114,7 +119,11 @@ internal fun CloudLibrary(close: () -> Unit) {
             } else if (outcome.isNotBlank()) Notice(outcome)
             if (history != null) {
                 if (mismatch) Notice("云端版本与本机不同。请先合并最新版本，再上传本机资料。")
-                Strong("同步范围",17)
+                if(!mismatch && pending.isNotEmpty()){
+                Notice("已暂停自动上传。有 "+pending.size+" 本与服务器的目录或分章不同。可先查更、换回相同版本或调整分章，然后再次合并最新版。",true)
+                TextButton({review=true},enabled=!busy){Text("查看待核对书籍")}
+            }
+            Strong("同步范围",17)
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     FilterChip(!all,{all=false},{Text("只同步收藏")},enabled=!busy)
                     FilterChip(all,{all=true},{Text("全部藏书")},enabled=!busy)
@@ -141,13 +150,13 @@ internal fun CloudLibrary(close: () -> Unit) {
                         }
                     }
                 }
-                Button(onClick={send()},modifier=Modifier.fillMaxWidth(),
+                Button(onClick={if(pending.isEmpty())send() else review=true},modifier=Modifier.fillMaxWidth(),
                     enabled=(verified || useSaved) && !mismatch && !busy) {
-                    Text(if (first) "建立书库并同步" else "立即同步")
+                    Text(if(pending.isNotEmpty()) "核对后同步" else if (first) "建立书库并同步" else "立即同步")
                 }
                 if (!first) {
                     Strong("合并到这台手机",17)
-                    Small("最多保留五个版本。只新增缺失的书和订阅，已有书取较新进度。合并旧版不会回滚服务器。",lines=4)
+                    Small("最多保留五个版本。已有书按同一章匹配较新进度。分章或版本无法对应时先保留手机资料。合并旧版不会回滚服务器。",lines=4)
                     history.editions.forEachIndexed { index,edition ->
                         Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()) {
                             Column(Modifier.weight(1f)) {
@@ -168,6 +177,38 @@ internal fun CloudLibrary(close: () -> Unit) {
                 }},enabled=!busy) { Text("停止自动同步") }
             }
         }
+    }
+    if(review && pending.isNotEmpty() && !mismatch) {
+        val books by produceState<List<Volume>?>(null,pending) {
+            value=ReaderStore.books(c).filter {it.id in pending && ProgressReview.enabled(it)}
+        }
+        var confirm by remember {mutableStateOf(false)}
+        LibrarySheet("核对存档",{review=false},"目录或分章不同  ·  "+pending.size+" 本") {
+            Small("建议先返回书架，对照版本与目录。调整后重新合并最新存档。未核对的书不会按章节序号套用服务器进度和笔记。",lines=5)
+            val list=books
+            if(list==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.weight(1f)) {
+                items(list.orEmpty(),key={it.id}) {v->
+                    Column(Modifier.fillMaxWidth().padding(vertical=10.dp)) {
+                        Strong(v.title,16)
+                        Small(v.kind+"  ·  "+v.pages.size+" 节  ·  "+if(all||v.favorite)"将使用手机版本" else "未选入本次同步")
+                    }
+                }
+                if(list!=null && pending.size>list.size)item {
+                    Small("另有 "+(pending.size-list.size)+" 本已隐藏、已移除或未参与同步。")
+                }
+            }
+            if(!verified && !useSaved)Small("如需主动选用手机版本，请先回到云端书库输入口令。")
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                TextButton({review=false}){Text("稍后处理")}
+                Button({confirm=true},enabled=list!=null && !busy && (verified || useSaved),
+                    modifier=Modifier.weight(1f)){Text("按手机范围同步")}
+            }
+        }
+        if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("以手机资料建立新版？")},
+            text={Text("此次将按已选范围重新生成整份存档。未匹配的服务器笔记、进度和未选中的书只留在历史版本中，最多保留五版。建议先备份，确认后按当前设置恢复自动同步。")},
+            dismissButton={TextButton({confirm=false}){Text("取消")}},
+            confirmButton={TextButton({review=false;send(force=true)}){Text("确认使用手机资料")}})
     }
     restore?.let { edition ->
         AlertDialog(onDismissRequest={restore=null},title={Text("合并到本机？")},

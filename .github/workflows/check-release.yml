@@ -14,7 +14,7 @@ jobs:
   check:
     if: github.repository == 'Tangzishun-Li/Litz-app'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 22
     env:
       PUBLIC_TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
@@ -48,3 +48,9 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" >/dev/null
           fi
           python3 -B .github/scripts/check-published.py
+      - name: Install the two unmodified public APKs on a clean offline device
+        if: env.PUBLIC_TAG == 'v5.2' || env.PUBLIC_TAG == 'v5.2.1' || env.PUBLIC_TAG == 'v5.2.2' || env.PUBLIC_TAG == 'v5.2.3'
+        env:
+          HOSTED_RUNNER: ${{ runner.environment }}
+          SUITE: signed
+        run: bash .github/scripts/android-launch.sh

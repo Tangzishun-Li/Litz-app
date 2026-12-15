@@ -101,6 +101,16 @@ class LegadoPagesTest{
         ui.runOnUiThread{r.previousLocation()}
         waitFor{r.position.section==0}
         assertEquals(point.cfi,r.position.cfi)
+        ui.runOnUiThread {
+            // An explicit result jump wins even if a long queue of taps is waiting.
+            repeat(42){r.turn(true)}
+            r.jump(Pointer(2))
+            r.jump(Pointer(1))
+            r.jump(point)
+        }
+        waitFor{r.position.cfi==point.cfi && r.position.section==0}
+        ui.waitForIdle()
+        assertEquals(point.cfi,r.position.cfi)
         ui.runOnUiThread{r.set(r.style.copy(nativePages=false))}
         waitFor{!r.busy}
         assertEquals(r.error,"",r.error)

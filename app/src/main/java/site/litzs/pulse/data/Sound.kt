@@ -17,7 +17,13 @@ internal data class Track(
     val cover: String,
     val document: String = "",
     val nasCover: String = "",
+    val pressing: Pressing,
 ) {
+    // Keep the 5.1 and 5.2 JVM constructor used when seeding upgrade fixtures.
+    constructor(key:String, name:String, artist:String, album:String, source:String, duration:Int,
+        kind:String, state:String, detail:String, bytes:Long, cover:String, document:String="", nasCover:String=""):
+        this(key,name,artist,album,source,duration,kind,state,detail,bytes,cover,document,nasCover,Pressing.Empty)
+
     val song
         get() = kind == "song"
 

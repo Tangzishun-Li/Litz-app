@@ -1,0 +1,28 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/playback_panel" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:gravity="center_vertical" android:paddingStart="14dp"
+    android:paddingEnd="14dp" android:background="@drawable/sleeve_paper">
+    <ImageView android:id="@+id/album_window" android:layout_width="0dp" android:layout_weight="0.44"
+        android:layout_height="match_parent" android:layout_marginVertical="12dp" android:scaleType="fitCenter"
+        android:importantForAccessibility="no" android:src="@drawable/player_disk" />
+    <LinearLayout android:layout_width="0dp" android:layout_weight="0.56" android:layout_height="match_parent"
+        android:gravity="center_vertical" android:paddingStart="12dp" android:paddingEnd="0dp" android:orientation="vertical">
+        <TextView android:id="@+id/music_badge" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:letterSpacing="0.1" android:text="@string/card_caption" android:textSize="11sp"
+            android:textColor="#FFE1BF" android:ellipsize="end" android:maxLines="1" />
+        <TextView android:id="@+id/playback_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/card_sleeve" android:textSize="18sp" android:textStyle="bold"
+            android:textColor="#FFFFFA" android:maxLines="1" android:ellipsize="end" />
+        <TextView android:id="@+id/playback_sub" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/card_waiting" android:textColor="#FFE6D8" android:textSize="12sp"
+            android:maxLines="1" android:ellipsize="end" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="42dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:id="@+id/playback_prev" android:layout_width="40dp" android:layout_height="42dp"
+                android:scaleType="center" android:contentDescription="@string/player_prev" android:src="@drawable/transport_prev"/>
+            <ImageView android:id="@+id/playback_toggle" android:layout_width="44dp" android:layout_height="42dp"
+                android:scaleType="center" android:contentDescription="@string/player_play" android:src="@drawable/transport_play"/>
+            <ImageView android:id="@+id/playback_next" android:layout_width="40dp" android:layout_height="42dp"
+                android:scaleType="center" android:contentDescription="@string/player_next" android:src="@drawable/transport_next"/>
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>
