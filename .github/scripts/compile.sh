@@ -6,7 +6,8 @@ export JAVA_HOME="$JAVA_HOME_21_X64"
 export PATH="$JAVA_HOME/bin:$PATH"
 for attempt in 1 2 3; do
     log="$RUNNER_TEMP/compile-$attempt.txt"
-    if ./gradlew --no-daemon --max-workers=2 -PlitzHostedFixture=1 \
+    if ./gradlew --no-daemon --max-workers=2 --stacktrace \
+        "-Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8" -PlitzHostedFixture=1 \
         :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest \
         :app:assembleRelease :app:lintRelease 2>&1 | tee "$log"; then
         exit 0
