@@ -56,7 +56,8 @@ internal fun BookDetailsTools(v:Volume, diagnose:(ReadingSource)->Unit, useProfi
     var missing by remember(v.id) {mutableStateOf(false)}
     var journal by remember(v.id){mutableStateOf(false)}
     if(journal)ReadingJournalDesk({journal=false},book=v.id)
-    val origin by produceState<BookOrigin?>(null,v.id,v.sourceName) {
+    val version by Sources.revision.collectAsState()
+    val origin by produceState<BookOrigin?>(null,v.id,v.sourceName,version) {
         if(v.online) {
             value=withContext(Dispatchers.IO) {
                 runCatching {

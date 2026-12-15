@@ -44,17 +44,20 @@ internal enum class Outcome(val display:String){
     }
 }
 
+internal enum class LibraryOperation(val label:String) { DAV("远程书库"), EXPORT("导出书籍") }
+
 /** An in-memory ring with no host, request, body, book title or exception strings. */
 internal class ReadEvent(
-    val time:Long,val duration:Long,val action:ReadingStep,val outcome:Outcome,
-    val count:Int?,private val site:String,private val book:String
+    val time:Long,val duration:Long,val action:ReadingStep?,val outcome:Outcome,
+    val count:Int?,private val site:String,private val book:String,operation:LibraryOperation?=null
 ){
+    val heading=action?.label?:requireNotNull(operation).label
     fun belongs(siteId:String?,bookId:String?,publicIds:Set<String>?):Boolean {
         if(bookId!=null)return book==bookId
         if(siteId!=null && site!=siteId)return false
         return book.isEmpty() || publicIds?.contains(book)==true
     }
-    fun line()=listOfNotNull(action.label,outcome.display,duration.toString()+" ms",
+    fun line()=listOfNotNull(heading,outcome.display,duration.toString()+" ms",
         count?.let {it.toString()+when(action){
             ReadingStep.TOC->" 章"
             ReadingStep.BODY->" 字或图"
@@ -72,7 +75,11 @@ internal object ReadingJournal {
     @Synchronized private fun push(row:ReadEvent) {
         recent.value=listOf(row)+recent.value.take(199)
     }
-    suspend fun <T> measure(action:ReadingStep,source:ReadingSource,book:String="",run:suspend ()->T):T {
+    suspend fun <T> measure(action:ReadingStep,source:ReadingSource,book:String="",run:suspend ()->T):T =
+        record(action,source,book,null,run)
+    suspend fun <T> files(operation:LibraryOperation,book:String="",run:suspend ()->T):T =
+        record(null,null,book,operation,run)
+    private suspend fun <T> record(action:ReadingStep?,source:ReadingSource?,book:String,operation:LibraryOperation?,run:suspend ()->T):T {
         val start=SystemClock.elapsedRealtime()
         var outcome=Outcome.OK
         var count:Int?=null
@@ -82,7 +89,7 @@ internal object ReadingJournal {
                 is Listing->result.items.size
                 is List<*>->result.size
                 is BookProfile->1
-                is Segment->if(source.comic)result.images.size else result.body.length
+                is Segment->if(source?.comic==true)result.images.size else result.body.length
                 else->null
             }
             return result
@@ -90,7 +97,7 @@ internal object ReadingJournal {
             outcome=Outcome.from(e)
             throw e
         }finally{
-            push(ReadEvent(System.currentTimeMillis(),SystemClock.elapsedRealtime()-start,action,outcome,count,source.id,book))
+            push(ReadEvent(System.currentTimeMillis(),SystemClock.elapsedRealtime()-start,action,outcome,count,source?.id.orEmpty(),book,operation))
         }
     }
 }

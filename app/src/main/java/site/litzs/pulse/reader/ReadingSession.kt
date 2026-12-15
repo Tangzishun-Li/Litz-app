@@ -228,6 +228,49 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             pendingSection=changed.page
         message("已切换至 "+changed.pages[changed.page].title)
     }
+    // A confirmed remote position takes effect immediately. Rebuild the renderer
+    // from this anchor so a later onPause cannot persist the old visible page.
+    fun acceptProgress(next:ReadingLocation) {
+        if(next.page !in book.pages.indices || SectionKey.stable(book,next.page)!=next.section)return
+        val fresh=ReaderStore.progress(context,book)
+        if(ReadingLocation.of(fresh).copy(at=next.at)!=next)return
+        auto=false
+        finishResults()
+        page=null
+        visible=false
+        pendingSection=-1
+        book=fresh
+        available=if(supportsPace)pace.limit(count,next.page) else count
+        position=Pointer(next.page,next.cfi,next.percent,book.pages[next.page].title,offset=next.offset)
+        if(book.fixed) {
+            jumping=position
+            error=""
+            busy=false
+        } else reload(fallback)
+        if(book.online && !java.io.File(ReaderStore.folder(context,book.id),book.pages[next.page].src).isFile)
+            pendingSection=next.page
+        message("已定位到服务器上的阅读位置")
+    }
+
+    fun applyDirectory(fresh:Volume) {
+        check(book.online && fresh.id==book.id && fresh.pages.isNotEmpty())
+        val old=position
+        val src=book.pages[old.section].src
+        val dest=fresh.pages.indexOfFirst {it.src==src}.takeIf {it>=0}?:fresh.page
+        val changed=fresh.pages!=book.pages
+        book=fresh
+        if(!changed)return
+        finishResults()
+        results.clear()
+        searchStatus=""
+        chapters=fresh.pages.mapIndexed {i,leaf->Chapter(i,leaf.title)}
+        count=fresh.pages.size
+        available=if(supportsPace)pace.limit(count,dest) else count
+        position=old.copy(section=dest,title=fresh.pages[dest].title,percent=fresh.progress)
+        notes=Notebook.all(context,fresh)
+        if(fresh.fixed){version++;jumping=position} else reload(fallback)
+    }
+
     private var token = 0
     private var searchJob: Job? = null
     private var oldCfi = ""

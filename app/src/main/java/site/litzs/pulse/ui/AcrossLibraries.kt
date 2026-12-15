@@ -475,6 +475,8 @@ private fun ColumnScope.SearchResults(
     val errors=remember(rows,selected) { rows.filter { it.problem.isNotEmpty() && (selected.isEmpty() || selected==it.site.id) } }
     val next=remember(rows,selected) { rows.filter { it.problem.isEmpty() && it.hasNext && (selected.isEmpty() || selected==it.site.id) } }
     val untried=if (active) emptyList() else state.remaining
+    var journal by remember {mutableStateOf(false)}
+    if(journal)ReadingJournalDesk({journal=false},initial=ReadingStep.SEARCH.label)
     fun fetch(pages:List<SearchPage>) { state.fetch(c,scope,pages) }
     Row(verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f).clickable { state.home() }) {
@@ -491,6 +493,7 @@ private fun ColumnScope.SearchResults(
         if (errors.isNotEmpty()) TextButton({state.expandedErrors=!state.expandedErrors;state.scroll.requestScrollToItem(0)}) {
             Text("异常 "+errors.size,color=Copper)
         }
+        IconButton({journal=true}){Glyph(Mark.NOTE,Tide,18.dp,"搜索日志")}
         FilterChip(exact,{state.exact=!exact;state.scroll.requestScrollToItem(0)},label={Text("精确")})
     }
     LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {

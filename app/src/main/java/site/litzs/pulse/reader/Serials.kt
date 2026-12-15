@@ -104,6 +104,24 @@ internal object Serials {
         return JSONObject(android.util.AtomicFile(file(c,v.id)).readFully().decodeToString())
     }
 
+    // A chapter-only replacement can live on another site with another account.
+    // Never offer credentials from the book's default source for that chapter.
+    internal class Origin(val site:ReadingSource,val page:String?,val single:Boolean)
+    internal fun origin(info:JSONObject,v:Volume,section:Int?,sources:List<ReadingSource>):Origin? {
+        val target=section?.let {index->
+            val key=v.pages.getOrNull(index)?.src ?: return null
+            val entry=indexOf(info,key)
+            if(entry<0)return null
+            Editions.entry(info,entry)
+        }
+        val replacement=target?.optJSONObject("using")
+        val active=replacement?:info
+        val site=sources.firstOrNull { it.id==active.field("site") && it.mode=="legado" }?:return null
+        val link=sequenceOf(target?.let {Editions.effective(it).field("url")},active.field("book"))
+            .filterNotNull().firstOrNull {SourceSession.sameSite(site,it)}
+        return Origin(site,link,replacement!=null)
+    }
+
     internal suspend fun restoreIndex(c: Context, row: JSONObject) {
         val id = row.getString("id")
         val info = row.getJSONObject("serial")

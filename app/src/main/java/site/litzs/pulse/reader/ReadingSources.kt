@@ -109,6 +109,8 @@ internal class ReadingSource(val raw: JSONObject) {
 }
 
 internal object Sources {
+    private val serial=kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val revision:kotlinx.coroutines.flow.StateFlow<Long> = serial
     private fun file(c: Context) = File(c.filesDir, "reading-sites.json")
 
     // Each mutation writes a new snapshot. Chapter loads should not parse the entire library
@@ -176,6 +178,8 @@ internal object Sources {
         val byId = all.associateBy { it.id }
         previous.forEach { site ->
             val next = byId[site.id]
+            if(next!=null && next!==site && site.raw.field("loginUrl")!=next.raw.field("loginUrl"))
+                SourceSession.revoke(c,site.id)
             if (next == null || next !== site && site.ruleVersion != next.ruleVersion) {
                 RuleAccess.revoke(c,site.id)
                 runCatching { RuleVariables.forget(c,site.id) }
@@ -186,6 +190,7 @@ internal object Sources {
         previous
             .filter { it.mode == "opds" && keep[it.id]?.url != it.url }
             .forEach { CatalogAccess.clear(c, it) }
+        serial.value++
         return all
     }
 }

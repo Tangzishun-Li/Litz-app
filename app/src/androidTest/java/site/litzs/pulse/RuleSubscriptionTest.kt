@@ -198,6 +198,30 @@ class RuleSubscriptionTest {
         assertTrue(runCatching { WebRules.searchResults(page,dynamic) }.isFailure)
     }
 
+    @Test fun websiteAndLoginFollowOnlyTheActiveChapterSource() {
+        val first=ReadingSource(fixtureBook("https://novel.invalid/","初版"))
+        val other=ReadingSource(fixtureBook("https://chapter.invalid/","替代站点"))
+        val replacement=JSONObject().put("site",other.id).put("url",other.url+"part")
+            .put("book",other.url+"other")
+        val list=JSONArray().put(JSONObject().put("title","甲").put("url",first.url+"a"))
+            .put(JSONObject().put("title","乙").put("url",first.url+"b").put("using",replacement))
+        val info=JSONObject().put("site",first.id).put("chapters",list).put("book",first.url+"book")
+        val sources=listOf(first,other)
+        fun book()=Volume(digest("chapter-only"),"两站","作者","连载",1L,Serials.indexed(info,false))
+        assertEquals(first.url+"book",Serials.origin(info,book(),null,sources)?.page)
+        assertSame(first,Serials.origin(info,book(),0,sources)?.site)
+        val origin=checkNotNull(Serials.origin(info,book(),1,sources))
+        assertSame(other,origin.site)
+        assertTrue(origin.single)
+        assertEquals(other.url+"part",origin.page)
+        assertNull(Serials.origin(info,book(),1,listOf(first)))
+        replacement.put("url",first.url+"b")
+        assertEquals(other.url+"other",Serials.origin(info,book(),1,sources)?.page)
+        replacement.put("book","http://chapter.invalid/other")
+        assertNull(Serials.origin(info,book(),1,sources)?.page)
+        assertNull(Serials.origin(info,book(),-1,sources))
+    }
+
     @Test fun isolatedSessionsBoundedRegexAndPostTemplates() {
         val site=ReadingSource(fixtureBook("https://fiction.invalid/","试读")
             .put("loginUrl","/user").put("ruleSearch",JSONObject()
@@ -299,6 +323,28 @@ class RuleSubscriptionTest {
             if(code[it%320,it/320]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
         },320,320,android.graphics.Bitmap.Config.ARGB_8888)
         try { assertEquals(url,BookCode.decode(bitmap)) } finally {bitmap.recycle()}
+    }
+
+    @Test fun fileActivityNeverCopiesPathsOrServiceMessagesToTheJournal():Unit=runBlocking {
+        ReadingJournal.clear(ReadingJournal.events.value)
+        try {
+            ReadingJournal.files(LibraryOperation.DAV) { listOf("https://example.invalid/books") }
+            val failure=runCatching {
+                ReadingJournal.files<Unit>(LibraryOperation.EXPORT,"hidden"){
+                    throw IOException("file:///private/book.txt")
+                }
+            }
+            assertTrue(failure.isFailure)
+            val log=ReadingJournal.events.value
+            assertEquals(2,log.size)
+            assertEquals(LibraryOperation.DAV.label,log.single {it.belongs(null,null,setOf("open"))}.heading)
+            assertEquals(Outcome.NET,log.single {it.belongs(null,"hidden",null)}.outcome)
+            for(row in log) {
+                assertFalse(row.line().contains("/"))
+                assertFalse(row.line().contains("hidden"))
+                assertFalse(row.line().contains("book"))
+            }
+        } finally {ReadingJournal.clear(ReadingJournal.events.value)}
     }
 
     @Test fun diagnosticsAreBoundedOptInAndExportsExcludePersonalContent():Unit=runBlocking {
@@ -1028,7 +1074,15 @@ class RuleSubscriptionTest {
                 assertEquals(RuleStatus.UPDATE,update.choices.first().status)
                 assertEquals(1,RuleImport.apply(c,update,setOf(first.id),KeepOptions()))
                 fixture.extraChapter=true
+                val session=ReadingSession(c,ReaderStore.load(c,novel.id),this)
+                session.position=session.position.copy(cfi="anchor",offset=127)
                 assertEquals(1,Serials.update(c,novel.id))
+                session.applyDirectory(ReaderStore.load(c,novel.id))
+                assertEquals(3,session.available)
+                assertEquals(1,session.position.section)
+                assertEquals("anchor",session.position.cfi)
+                assertEquals(127,session.position.offset)
+                assertEquals("离线笔记",session.notes.single().note)
                 val current=ReaderStore.load(c,novel.id)
                 Serials.cache(c,current,-1) {}
                 assertEquals(3,current.pages.size)

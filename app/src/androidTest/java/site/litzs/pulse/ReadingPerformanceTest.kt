@@ -92,6 +92,51 @@ class ReadingPerformanceTest {
         assertTrue(samples.size>=8)
     }
 
+    @Test fun accessSourceAndCatalogJournalWithoutLoadingAnotherChapter() {
+        val original=Sources.list(ctx)
+        ShelfFixture().use {fixture->
+            val source=ReadingSource(fixtureBook(fixture.origin+"/","本地书站"))
+            Sources.change(ctx,listOf(source))
+            var opened:Volume?=null
+            try {
+                val v=runBlocking {
+                    val hit=Catalog.find(ctx,source,"远山").items.single()
+                    Serials.add(ctx,source,hit,WebRules.chapters(ctx,source,hit.url),0)
+                }
+                opened=v
+                val count=fixture.requests.size
+                ui.setContent {
+                    val scope=rememberCoroutineScope()
+                    val session=remember {ReadingSession(ctx,v,scope)}
+                    SerialTools(session,true)
+                }
+                fun visible(text:String) {
+                    ui.waitUntil(12000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
+                    ui.waitForIdle()
+                }
+                ui.onNodeWithText("当前书源").performClick()
+                visible("本地书站")
+                ui.onNodeWithText("站点登录").assertExists()
+                ui.onNodeWithText("原站阅读与购买").assertDoesNotExist()
+                ui.onNodeWithContentDescription("关闭面板").performClick()
+                ui.waitUntil(6000){ui.onAllNodesWithText("本地书站").fetchSemanticsNodes().isEmpty()}
+                assertEquals(count,fixture.requests.size)
+                fixture.extraChapter=true
+                ui.onNodeWithText("更新目录").performClick()
+                visible("新增 1 章")
+                assertEquals(3,ReaderStore.load(ctx,v.id).pages.size)
+                val after=fixture.requests.size
+                ui.onNodeWithText("目录日志").performClick()
+                visible("导出当前")
+                ui.onNodeWithText("导出当前").assertIsEnabled()
+                assertEquals(after,fixture.requests.size)
+            } finally {
+                opened?.let {runBlocking {ReaderStore.remove(ctx,it)}}
+                Sources.change(ctx,original,setOf(source.id))
+            }
+        }
+    }
+
     @Test fun largeTypeWhileSwitchingTwoDeepGroupsAndFilteringDoesNotLoseTheFirstRow(){
         val rows=List(720){i->volume.copy(id=digest("group-book-"+i),
             title="山林间的月光与海岸的札记 "+(i+1),author="甲乙丙丁",percent=10)}

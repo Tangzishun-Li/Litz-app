@@ -43,7 +43,7 @@ import org.json.JSONObject
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun BookProgressDesk(v:Volume,close:()->Unit) {
+internal fun BookProgressDesk(v:Volume,onPulled:((ReadingLocation)->Unit)?=null,close:()->Unit) {
     val c=LocalContext.current.applicationContext
     val scope=rememberCoroutineScope()
     var label by remember {mutableStateOf("")}
@@ -51,6 +51,7 @@ internal fun BookProgressDesk(v:Volume,close:()->Unit) {
     var stage by remember {mutableStateOf("")}
     var task by remember {mutableStateOf<Job?>(null)}
     var busy by remember {mutableStateOf(false)}
+    var committing by remember {mutableStateOf(false)}
     val sync=remember {LibrarySync(c,LibraryNet(notice={stage=it})){stage=it}}
     var data by remember {mutableStateOf<LibraryState?>(null)}
     var preview by remember {mutableStateOf<ProgressReview?>(null)}
@@ -71,7 +72,7 @@ internal fun BookProgressDesk(v:Volume,close:()->Unit) {
             try {action()}
             catch(e:CancellationException){label="已停止，请重新核对进度";throw e}
             catch(e:Exception){error=true;label=libraryError(e);preview=null}
-            finally {busy=false;stage=""}
+            finally {busy=false;committing=false;stage=""}
         }
     }
     fun checkServer()=perform {
@@ -91,7 +92,7 @@ internal fun BookProgressDesk(v:Volume,close:()->Unit) {
             if(chapter!=null && p.section==SectionKey.stable(v,p.page))Small(chapter.title,lines=2)
         }
     }
-    LibrarySheet("本书进度",close,v.title) {
+    LibrarySheet("本书进度",{if(!committing)close()},v.title) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             val diff=preview
             row("手机",diff?.local?:ReadingLocation.of(v))
@@ -127,7 +128,7 @@ internal fun BookProgressDesk(v:Volume,close:()->Unit) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Small(stage,modifier=Modifier.weight(1f))
-                    TextButton({task?.cancel()}){Text("停止")}
+                    if(!committing)TextButton({task?.cancel()}){Text("停止")}
                 }
             }
             if(label.isNotBlank())Notice(label,error)
@@ -159,7 +160,9 @@ internal fun BookProgressDesk(v:Volume,close:()->Unit) {
                 choice=null
                 perform {
                     val pass=if(saved && diff.head.isNotBlank())sync.savedPassword() else password
+                    committing=true
                     val result=sync.choosePosition(pass,diff,phone)
+                    if(!phone)diff.remote?.let {onPulled?.invoke(it)}
                     data=result.state
                     label=result.message
                     preview=null

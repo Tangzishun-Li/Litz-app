@@ -15,16 +15,22 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.*
 import site.litzs.pulse.reader.*
 
+@Composable
+internal fun SourceLogin(site:ReadingSource,close:()->Unit) = SourceWebsite(site,null,close)
+
+/** A purchase is always a user interaction at the original site. No payment
+ * endpoint or purchase script is invoked by the app. */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun SourceLogin(site:ReadingSource,close:()->Unit) {
+internal fun SourceWebsite(site:ReadingSource,visit:String?,close:()->Unit) {
     val c=LocalContext.current
-    val safe=remember(site) { SourceSession.sameSite(site,site.url) }
+    val destination=visit ?: SourceSession.startUrl(site)
+    val safe=remember(site,destination) { SourceSession.sameSite(site,destination) }
     val supported=remember { SourceSession.supported() }
     var web by remember { mutableStateOf<WebView?>(null) }
     var opening by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }
-    val title=if(SourceSession.connected(c,site)) "已连接此书源" else "登录此书源"
+    val title=if(visit!=null) "前往书站" else if(SourceSession.connected(c,site)) "已连接此书源" else "登录此书源"
     val properties=DialogProperties(securePolicy=SecureFlagPolicy.SecureOn,usePlatformDefaultWidth=false)
     fun leave() { web?.stopLoading(); close() }
     if (!opening) {
@@ -47,9 +53,10 @@ internal fun SourceLogin(site:ReadingSource,close:()->Unit) {
                     when {
                         !safe -> Notice("请给该书源设置有效的 HTTPS 网址后再登录。")
                         !supported -> Notice("系统 WebView 不支持隔离账号。更新系统 WebView 后再登录，仍可匿名找书。")
-                        else -> Small("只打开当前网站。登录或验证后点「完成登录」并重试原来的操作。此站会话仅用于同一书源，不随导出和同步传输。",lines=6)
+                        visit!=null -> Small("将打开当前书源的原站页面。阅读权限、费用和订单由该站点管理。Litz 不代为购买，也不会自动确认付费。完成后请回到原章重试。",lines=7)
+                    else -> Small("只打开当前网站。登录或验证后点「完成登录」并重试原来的操作。此站会话仅用于同一书源，不随导出和同步传输。",lines=6)
                     }
-                    if(connected && supported){
+                    if(visit==null && connected && supported){
                         TextButton({headers=!headers}){Text(if(headers)"收起登录诊断" else "查看登录诊断")}
                         if(headers){
                             Small(status,Tide,lines=3)
@@ -57,7 +64,7 @@ internal fun SourceLogin(site:ReadingSource,close:()->Unit) {
                         }
                     }
                     if(issue.isNotBlank()) Small(issue,Copper,lines=3)
-                    if(supported && safe) TextButton({
+                    if(visit==null && supported && safe) TextButton({
                         SourceSession.clear(c,site);close()
                     }) { Text("清除此站会话",color=Copper) }
                 }
@@ -71,7 +78,7 @@ internal fun SourceLogin(site:ReadingSource,close:()->Unit) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     TextButton({leave()}) {Text("取消")}
                     Small(site.host,Tide,Modifier.weight(1f),lines=1)
-                    TextButton({SourceSession.enable(c,site);leave()},enabled=web!=null) {Text("完成登录")}
+                    TextButton({SourceSession.enable(c,site);leave()},enabled=web!=null) {Text(if(visit==null)"完成登录" else "使用本站会话并返回")}
                 }
                 if(issue.isNotBlank()) Small(issue,Copper,Modifier.padding(10.dp),lines=3)
                 AndroidView(modifier=Modifier.fillMaxWidth().weight(1f),factory={ ctx ->
@@ -99,7 +106,7 @@ internal fun SourceLogin(site:ReadingSource,close:()->Unit) {
                                 }
                             }
                             web=this
-                            loadUrl(SourceSession.startUrl(site))
+                            loadUrl(destination)
                         } catch(_:Exception) { issue="本机无法创建隔离网页，请更新系统 WebView 后重试。" }
                     }
                 },onRelease={it.stopLoading();it.destroy();web=null},update={})

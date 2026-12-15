@@ -316,6 +316,7 @@ private fun ColumnScope.Contents(r: ReadingSession) {
         if(v.kind=="TXT")TextButton({r.persist(false);dividing=true}) {Text("分章")}
         TextButton(onClick = { backwards = !backwards }) { Text(if (backwards) "正序" else "倒序") }
     }
+    if(v.online)SerialTools(r,true)
     if(r.paced) TextButton({r.page=ReaderSheet.PACE}){Text("模拟阅读 · "+r.paceLabel+"  ·  调整")}
     Section("共 " + list.size + (if (r.book.fixed) " 页" else " 项"), "定位当前") {
         term = ""

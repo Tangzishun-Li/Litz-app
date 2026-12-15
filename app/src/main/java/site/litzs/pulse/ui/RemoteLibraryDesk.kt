@@ -51,6 +51,8 @@ internal class DavTarget(val bookcase:DavLibrary,val folder:HttpUrl) {
 internal fun RemoteLibraryDesk(close:()->Unit,choose:((DavTarget)->Unit)?=null,goShelf:(()->Unit)?=null) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
+    var journal by remember {mutableStateOf(false)}
+    if(journal)ReadingJournalDesk({journal=false},initial=LibraryOperation.DAV.label)
     var saved by remember {mutableStateOf(emptyList<DavLibrary>())}
     var ready by remember {mutableStateOf(false)}
     var editor by remember {mutableStateOf(false)}
@@ -100,7 +102,7 @@ internal fun RemoteLibraryDesk(close:()->Unit,choose:((DavTarget)->Unit)?=null,g
         busy=job;job.start()
     }
     suspend fun read(d:DavLibrary,next:List<HttpUrl>,save:Boolean=false) {
-        val files=d.list(c,next.last())
+        val files=ReadingJournal.files(LibraryOperation.DAV){d.list(c,next.last())}
         if(save) {
             saved=withContext(Dispatchers.IO){DavLibrary.store(c,d);DavLibrary.saved(c)}
             editor=false;clear()
@@ -143,12 +145,16 @@ internal fun RemoteLibraryDesk(close:()->Unit,choose:((DavTarget)->Unit)?=null,g
                         read(d,listOf(d.base),true)
                     }
                 },enabled=free && name.isNotBlank() && address.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("验证并打开")}
-                TextButton({help=true}){Text("使用说明")}
+                Row {
+                    TextButton({help=true}){Text("使用说明")}
+                    TextButton({journal=true}){Text("连接日志")}
+                }
             }
         }else if(active==null || folder==null) {
-            Row {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
                 Button({begin(null)},enabled=free){Text("添加连接")}
                 TextButton({help=true}){Text("使用说明")}
+                TextButton({journal=true}){Text("连接日志")}
             }
             LazyColumn(Modifier.weight(1f)) {
                 items(saved,key={it.id}){d->
@@ -164,6 +170,7 @@ internal fun RemoteLibraryDesk(close:()->Unit,choose:((DavTarget)->Unit)?=null,g
             Row(verticalAlignment=Alignment.CenterVertically) {
                 IconButton(::up,enabled=free){Glyph(Mark.BACK,Tide,19.dp,"返回上一级目录")}
                 Small(DavTarget(active,folder).label,Tide,Modifier.weight(1f))
+                IconButton({journal=true}){Glyph(Mark.NOTE,Tide,19.dp,"连接日志")}
                 IconButton({work{read(active,path)}},enabled=free){Glyph(Mark.REFRESH,Tide,19.dp,"刷新目录")}
                 TextButton({current=null;path=emptyList();listing=emptyList();selected=emptySet();error="";message=""},enabled=free){Text("连接")}
             }
@@ -205,7 +212,7 @@ internal fun RemoteLibraryDesk(close:()->Unit,choose:((DavTarget)->Unit)?=null,g
                     for((i,entry) in entries.withIndex()) {
                         message="下载 "+(i+1)+" / "+entries.size
                         try {
-                            if(active.download(c,entry).startsWith("已在书架"))repeated++ else imported++
+                            if(ReadingJournal.files(LibraryOperation.DAV){active.download(c,entry)}.startsWith("已在书架"))repeated++ else imported++
                             selected=selected-entry.url
                         }catch(e:CancellationException){throw e}
                         catch(e:Exception){failed++;error=sourceError(e)}

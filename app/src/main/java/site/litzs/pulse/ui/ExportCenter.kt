@@ -51,6 +51,8 @@ internal fun ExportCenter(books:List<Volume>,close:()->Unit) {
     val modes=remember {ReadingExport.allowed(selected)}
     val secret=selected.any {it.secret}
     var accepted by remember {mutableStateOf(!secret)}
+    var journal by remember {mutableStateOf(false)}
+    if(accepted && journal)ReadingJournalDesk({journal=false},public=selected.map {it.id}.toSet(),initial=LibraryOperation.EXPORT.label)
     var options by remember {mutableStateOf(BookOutputOptions(if(modes.contains(BookOutput.TEXT) &&
         selected.any {it.online})BookOutput.TEXT else BookOutput.ORIGINAL))}
     var parallel by remember {mutableStateOf(false)}
@@ -99,15 +101,17 @@ internal fun ExportCenter(books:List<Volume>,close:()->Unit) {
                 rows.map {row->async {
                     limit.withPermit {
                         val result=try {
-                            val temp=ReadingExport.stage(c,row,config)
-                            try {
-                                when {
-                                    dest!=null->dest.bookcase.create(c,dest.folder,row.name,temp)
-                                    tree!=null->ReadingExport.createIn(c,tree,row.name,temp)
-                                    else->ReadingExport.save(c,temp,requireNotNull(uri))
-                                }
-                                ""
-                            }finally{temp.delete()}
+                            ReadingJournal.files(LibraryOperation.EXPORT,row.book.id){
+                                val temp=ReadingExport.stage(c,row,config)
+                                try {
+                                    when {
+                                        dest!=null->dest.bookcase.create(c,dest.folder,row.name,temp)
+                                        tree!=null->ReadingExport.createIn(c,tree,row.name,temp)
+                                        else->ReadingExport.save(c,temp,requireNotNull(uri))
+                                    }
+                                    ""
+                                }finally{temp.delete()}
+                            }
                         }catch(e:CancellationException){throw e}
                         catch(_:java.nio.charset.CharacterCodingException){"此编码无法表示部分字符，请改用 UTF-8"}
                         catch(e:Exception){sourceError(e)}
@@ -128,6 +132,7 @@ internal fun ExportCenter(books:List<Volume>,close:()->Unit) {
     }
     LibrarySheet("导出书籍",::up,selected.singleOrNull()?.title?:"已选 "+selected.size+" 本") {
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(accepted && entries!=null)TextButton({journal=true}){Text("导出日志")}
         if(status.isNotEmpty())Small(status,Tide,lines=3)
         if(error.isNotBlank())Notice(error,true)
         if(!accepted) {
@@ -135,7 +140,10 @@ internal fun ExportCenter(books:List<Volume>,close:()->Unit) {
             Button({accepted=true}){Text("我了解，继续导出")}
         }else if(entries==null) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                Strong("内容与格式",17,Tide)
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Strong("内容与格式",17,Tide,Modifier.weight(1f))
+                    TextButton({journal=true}){Text("导出日志")}
+                }
                 Options(modes.map {it.label},modes.indexOf(options.type).coerceAtLeast(0)){i->
                     options=options.copy(type=modes[i]);error=""
                 }

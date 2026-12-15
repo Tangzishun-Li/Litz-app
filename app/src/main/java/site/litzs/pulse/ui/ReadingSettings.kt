@@ -450,6 +450,8 @@ internal fun ReadingTools(r: ReadingSession) {
             }
         }
     },confirmButton={TextButton({guide=false}){Text("知道了")}})
+    var compare by remember {mutableStateOf<Volume?>(null)}
+    compare?.let {active->BookProgressDesk(active,onPulled=r::acceptProgress){compare=null}}
     var chapterEdit by remember {mutableStateOf(false)}
     if(chapterEdit)LocalChapterEditor(r){chapterEdit=false}
     Column(
@@ -478,6 +480,14 @@ internal fun ReadingTools(r: ReadingSession) {
             }
         }
         if (r.book.kind == "PDF" && android.os.Build.VERSION.SDK_INT >= 35) PdfExtract(r)
+        if(r.book.online)SerialTools(r,false)
+        if(ProgressReview.enabled(r.book)) {
+            Shortcut(Mark.CLOUD,"本书进度","对照服务器，选择保留手机或服务器的位置") {
+                r.auto=false
+                r.persist(false)
+                compare=ReaderStore.progress(r.context,r.book)
+            }
+        }
         TextButton({guide=true}){Text("阅读帮助")}
         if(r.supportsPace)Shortcut(Mark.CLOCK,"模拟阅读",if(r.paced)r.paceLabel else "按天开放章节，保留原有进度") {r.page=ReaderSheet.PACE}
         if(!r.book.fixed) {

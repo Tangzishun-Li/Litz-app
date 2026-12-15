@@ -42,10 +42,14 @@ internal fun SerialReader(r: ReadingSession) {
     if(r.changeAt in r.book.pages.indices)EditionPicker(r.book,r.changeAt,{r.changeAt=-1},r::applyEdition)
     var fail by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
+    var sourceMenu by remember(index) {mutableStateOf(false)}
+    var request by remember(index) {mutableStateOf<Pair<ReadingSource,String>?>(null)}
+    var grant by remember(index) {mutableStateOf(false)}
     LaunchedEffect(index, retry) {
         if (index < 0) return@LaunchedEffect
-        fail = ""
+        fail = "";request=null;grant=false
         try {
+            val destination=r.position.takeIf {it.section==index}?:Pointer(index)
             val updated = Serials.page(r.context, r.book, index)
             r.book = updated
             r.chapters = updated.pages.mapIndexed { i, leaf -> Chapter(i, leaf.title) }
@@ -53,14 +57,19 @@ internal fun SerialReader(r: ReadingSession) {
             r.pendingSection = -1
             if (updated.fixed) {
                 r.version++
-                r.jumping = Pointer(index)
+                r.jumping = destination
             } else if (r.error.isNotEmpty() || r.busy) {
-                r.position = Pointer(index, title = updated.pages[index].title)
+                r.position = destination.copy(title=updated.pages[index].title)
                 r.reload()
-            } else r.jump(Pointer(index))
+            } else r.jump(destination, track=index!=r.position.section)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            request=when(e){
+                is StepApproval->e.site to ""
+                is ExtraOrigin->e.site to e.origin
+                else->null
+            }
             fail = sourceError(e)
             r.busy = false
         }
@@ -71,7 +80,9 @@ internal fun SerialReader(r: ReadingSession) {
             title = { Text("这一节尚未缓存") },
             text = { Column {
                 Text(fail)
-                TextButton({r.swap(index)}) {Text("只换这一章或整本换源")}
+                    if(request!=null)TextButton({grant=true}) {Text("查看所需权限")}
+                    TextButton({sourceMenu=true}) {Text("当前书源与登录")}
+                    TextButton({r.swap(index)}) {Text("只换这一章或整本换源")}
             } },
             confirmButton = { TextButton(onClick = { retry++ }) { Text("重试") } },
             dismissButton = {
@@ -85,6 +96,13 @@ internal fun SerialReader(r: ReadingSession) {
                 }
             },
         )
+    }
+    if(index>=0 && sourceMenu)SerialSourceDesk(r.book,index){sourceMenu=false}
+    if(index>=0 && grant)request?.let {(site,origin)->
+        RulePermissionDialog(site,origin,{grant=false}) {approved->
+            grant=false
+            if(approved || (origin.isEmpty() && RuleAccess.granted(r.context,site)))retry++
+        }
     }
     if (index >= 0 && fail.isEmpty()) {
         Box(
@@ -109,6 +127,8 @@ internal fun SerialActions(v: Volume) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val rev by ReaderStore.rev.collectAsState()
+    var sourceMenu by remember {mutableStateOf(false)}
+    if(sourceMenu)SerialSourceDesk(v,null){sourceMenu=false}
     var cachePanel by remember {mutableStateOf(false)}
     if(cachePanel)CacheCenter(listOf(v),listOf(v),{cachePanel=false},1)
     var swapping by remember {mutableStateOf(false)}
@@ -145,6 +165,7 @@ internal fun SerialActions(v: Volume) {
         else {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 TextButton({swapping=true}){Text("换源")}
+                TextButton({sourceMenu=true}){Text("当前书源")}
                 TextButton(onClick = { go { "新增 " + Serials.update(c, v.id) + " 章" } }) {
                     Text("查更新")
                 }
@@ -160,4 +181,62 @@ internal fun SerialActions(v: Volume) {
         }
         if (message.isNotBlank()) Small(message, Tide, lines = 4)
     }
+}
+
+/** Expose source actions at the point of use. No fetch on opening this menu. */
+@Composable
+internal fun SerialTools(r:ReadingSession,inDirectory:Boolean) {
+    val scope=rememberCoroutineScope()
+    var origin by remember {mutableStateOf(false)}
+    var journal by remember {mutableStateOf(false)}
+    var job by remember {mutableStateOf<Job?>(null)}
+    var prompt by remember {mutableStateOf<Pair<ReadingSource,String>?>(null)}
+    var note by remember {mutableStateOf("")}
+    var issue by remember {mutableStateOf(false)}
+    fun check() {
+        if(job!=null)return
+        r.auto=false
+        r.persist(false)
+        val id=r.book.id
+        issue=false
+        note=""
+        val task=scope.launch(start=CoroutineStart.LAZY) {
+            try {
+                val count=Serials.update(r.context,id)
+                val latest=withContext(Dispatchers.IO) { ReaderStore.load(r.context,id) }
+                r.applyDirectory(latest)
+                note=if(count==0)"已是最新目录" else "新增 "+count+" 章"
+            } catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                issue=true
+                note=sourceError(e)
+                prompt=when(e) {
+                    is StepApproval->e.site to ""
+                    is ExtraOrigin->e.site to e.origin
+                    else->null
+                }
+            } finally {job=null}
+        }
+        job=task
+        task.start()
+    }
+    if(origin)SerialSourceDesk(r.book,r.position.section){origin=false}
+    if(journal)ReadingJournalDesk({journal=false},book=r.book.id,initial=ReadingStep.TOC.label)
+    prompt?.let {(site,host)->
+        RulePermissionDialog(site,host,{prompt=null}) {approved->
+            prompt=null
+            if(approved || (host.isEmpty() && RuleAccess.granted(r.context,site)))check()
+        }
+    }
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
+        TextButton({r.auto=false;origin=true},enabled=job==null){Text("当前书源")}
+        if(!inDirectory)TextButton({r.swap()},enabled=job==null){Text("换源")}
+        if(job==null)TextButton(::check){Text("更新目录")}
+        else {
+            CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
+            TextButton({job?.cancel()}){Text("停止")}
+        }
+        TextButton({journal=true}){Text("目录日志")}
+    }
+    if(note.isNotBlank())Small(note,if(issue)Copper else Tide,lines=2)
 }

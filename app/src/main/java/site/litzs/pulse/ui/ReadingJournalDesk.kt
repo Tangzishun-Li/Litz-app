@@ -46,10 +46,11 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun ReadingJournalDesk(close:()->Unit,public:Set<String>?=null,book:String?=null,site:String?=null) {
+internal fun ReadingJournalDesk(close:()->Unit,public:Set<String>?=null,book:String?=null,site:String?=null,initial:String?=null) {
     val c=LocalContext.current
     val recent by ReadingJournal.events.collectAsState()
-    var stage by remember {mutableStateOf<ReadingStep?>(null)}
+    val stages=remember {ReadingStep.entries.map {it.label}+LibraryOperation.entries.map {it.label}}
+    var stage by remember(initial) {mutableStateOf(initial)}
     var errors by remember {mutableStateOf(false)}
     var query by remember {mutableStateOf("")}
     var clear by remember {mutableStateOf(false)}
@@ -58,7 +59,7 @@ internal fun ReadingJournalDesk(close:()->Unit,public:Set<String>?=null,book:Str
     fun row(event:ReadEvent)=clock.format(Instant.ofEpochMilli(event.time))+"  ·  "+event.line()
     val results=remember(recent,public,site,book,stage,errors,query){
         recent.filter { it.belongs(site,book,public) && (!errors || it.outcome !in setOf(Outcome.OK,Outcome.ABORT)) &&
-            (stage==null || it.action==stage) && (query.isBlank() || row(it).contains(query.trim(),true)) }
+            (stage==null || it.heading==stage) && (query.isBlank() || row(it).contains(query.trim(),true)) }
     }
     val all=results.toList()
     var draft by remember {mutableStateOf("")}
@@ -73,7 +74,7 @@ internal fun ReadingJournalDesk(close:()->Unit,public:Set<String>?=null,book:Str
             catch(_:Exception){status="未写入，请检查文件位置"}
         }
     }
-    val title=when {book!=null->"本书日志";site!=null->"当前书源日志";else->"书架日志"}
+    val title=when {initial!=null && stage!=null->stage.orEmpty()+"日志";book!=null->"本书日志";site!=null->"当前书源日志";else->"书架日志"}
     LibrarySheet(title,close,"本次进程  ·  最多 200 条") {
         Small("只记录阶段、状态、数量和耗时。搜索词、链接、书名、会话与页面内容均不入日志。",lines=3)
         OutlinedTextField(query,{query=it.take(50)},Modifier.fillMaxWidth(),singleLine=true,
@@ -81,7 +82,7 @@ internal fun ReadingJournalDesk(close:()->Unit,public:Set<String>?=null,book:Str
         LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             item { FilterChip(!errors && stage==null,{errors=false;stage=null},label={Text("全部")}) }
             item { FilterChip(errors,{errors=!errors},label={Text("仅异常")}) }
-            items(ReadingStep.entries){s->FilterChip(s==stage,{stage=if(s==stage)null else s},label={Text(s.label)})}
+            items(stages){s->FilterChip(s==stage,{stage=if(s==stage)null else s},label={Text(s)})}
         }
         Row(verticalAlignment=Alignment.CenterVertically) {
             Strong("\u5171 "+results.size+" 条",16,Tide,Modifier.weight(1f))
@@ -92,7 +93,7 @@ internal fun ReadingJournalDesk(close:()->Unit,public:Set<String>?=null,book:Str
         }
         if(status.isNotBlank())Small(status,Tide)
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(6.dp)){
-            if(results.isEmpty()) item { Notice("暂无匹配记录。可在找书、书源调试或更新连载后查看。") }
+            if(results.isEmpty()) item { Notice("暂无匹配记录。完成对应操作后可在这里查看。") }
             items(results){event->
                 Column(Modifier.fillMaxWidth().clip(Corners).background(Paper).padding(13.dp)){
                     Small(clock.format(Instant.ofEpochMilli(event.time)),Quiet)
