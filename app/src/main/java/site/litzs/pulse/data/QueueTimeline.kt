@@ -26,7 +26,7 @@ internal object QueueIds {
     }
 }
 
-internal enum class PlaybackIssue { NONE, NETWORK, ACCOUNT, TRACK, LOCAL, LIMITED, OTHER }
+internal enum class PlaybackIssue { NONE, NETWORK, ACCOUNT, TRACK, LOCAL, LIMITED, POSITION, OTHER }
 
 /** An occurrence identifies a position in this queue, not a file, service or user. */
 internal data class Deck(

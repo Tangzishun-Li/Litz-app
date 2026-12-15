@@ -385,6 +385,19 @@ class MusicShelfUiTest {
         val full=Deck(List(QueueIds.LIMIT){first})
         assertNull(full.insert(listOf(second),true))
         assertEquals(QueueIds.LIMIT,full.songs.size)
+        for(n in listOf(999,1000,1001,1205)) {
+            val items=List(n){i->first.copy(name="歌曲"+(i+1))}
+            val test=Deck(items,998,7200)
+            val moved=test.move(0,n-1)
+            assertEquals(test.currentId,moved.currentId)
+            assertEquals(997,moved.index)
+            val path=PlaybackWindow(n,QueueMode.ORDERED,998)
+            assertEquals(if(n==999)0 else 999,path.skip(998,1))
+            assertTrue(998 in path.around(998))
+            val next=test.insert(listOf(first),true)!!
+            assertEquals(n+1,next.ids.distinct().size)
+            assertEquals(test.currentId,next.currentId)
+        }
         val songs=List(1205){i->first.copy(name="歌曲"+(i+1))}
         val saved=Deck(songs,998,83_000L,120_000L)
         val back=LitzPlayer.readQueue(LitzPlayer.savedQueue(saved))
@@ -443,6 +456,120 @@ class MusicShelfUiTest {
             assertFalse(LitzPlayer.state.value.playing)
             assertNull(LitzPlayer.service)
         } finally { ui.runOnIdle { LitzPlayer.publish(c,old,true) } }
+    }
+
+
+    @Test fun registeredHomeToRelayPreserves83SecondsAndPausesOnUnverifiedAudio() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val point=ResumePoint("42",83000L,true)
+        assertFalse(point.confirmed("42",0,false))
+        assertFalse(point.confirmed("43",83000,true))
+        assertFalse(point.confirmed("42",80999,true))
+        assertTrue(point.confirmed("42",81000,true))
+        val home=NasProfile(NasRoute.HOME,"https://home.invalid","listener","home-fixture","",false)
+        val gate="f".repeat(40)
+        val relay=NasProfile(NasRoute.RELAY,"https://relay.invalid","","relay-fixture",gate,false)
+        val id="recording"
+        val ref="litz-nas:"+home.identity+":"+id
+        val tag="nas-"+site.litzs.pulse.reader.digest(ref)
+        val seconds=145
+        val n=16000*seconds
+        val audio=java.nio.ByteBuffer.allocate(n+44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        audio.put("RIFF".toByteArray()).putInt(36+n).put("WAVEfmt ".toByteArray())
+            .putInt(16).putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2)
+            .putShort(16).put("data".toByteArray()).putInt(n)
+        val track=Track(tag,"山间回声","小乐团","海岸","飞牛",seconds,"song","","",n.toLong(),"",ref)
+        val pref=c.getSharedPreferences("sections_v3",0)
+        val before=Part.MUSIC.enabled(c)
+        val code=java.util.concurrent.atomic.AtomicInteger(200)
+        val homeCount=java.util.concurrent.atomic.AtomicInteger()
+        val viaRelay=java.util.concurrent.atomic.AtomicInteger()
+        val checked=java.util.concurrent.atomic.AtomicInteger()
+        val mismatch=java.util.concurrent.atomic.AtomicBoolean()
+        val bad=java.util.concurrent.atomic.AtomicBoolean()
+        PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
+            val r=chain.request()
+            val local=r.url.host=="home.invalid"
+            val request=okio.Buffer().apply {r.body?.writeTo(this)}.readUtf8()
+            if(r.url.query!=null || r.method!="POST" ||
+                (local && ("apiKey=" in request || r.header("X-Litz-Gate")!=null || "u=listener" !in request)) ||
+                (!local && (r.url.host!="relay.invalid" || "apiKey=relay-fixture" !in request ||
+                    r.header("X-Litz-Gate")!=gate || "u=listener" in request)))bad.set(true)
+            val reply=okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1)
+                .message("Synthetic network")
+            if(r.url.encodedPath.endsWith("getSong.view")) {
+                checked.incrementAndGet()
+                val song=JSONObject().put("id",id).put("title",track.name)
+                    .put("artist",if(mismatch.get())"另一人" else track.artist).put("duration",seconds)
+                val data=JSONObject().put("subsonic-response",JSONObject().put("status","ok").put("song",song))
+                return@addInterceptor reply.code(200).body(data.toString().toResponseBody()).build()
+            }
+            if(local)homeCount.incrementAndGet() else viaRelay.incrementAndGet()
+            if(local && code.get()!=200)return@addInterceptor reply.code(code.get()).body("".toResponseBody()).build()
+            val first=r.header("Range")?.substringAfter("bytes=")?.substringBefore("-")?.toIntOrNull()?:0
+            val body=audio.array().copyOfRange(first,n+44)
+            if(first>0)reply.header("Content-Range","bytes "+first+"-"+(n+43)+"/"+(n+44))
+            reply.code(if(first>0)206 else 200).header("Content-Type","audio/wav")
+                .header("Content-Length",body.size.toString()).header("Accept-Ranges","bytes")
+                .body(body.toResponseBody("audio/wav".toMediaType())).build()
+        }.build()
+        pref.edit().putBoolean(Part.MUSIC.name,true).apply()
+        try {
+            NasAccess.select(c,home)
+            NasAccess.select(c,relay)
+            MusicRoutes.pair(c,true)
+            MusicRoutes.change(c,RoutePreference.AUTO)
+            ui.setContent { ChajianTheme { PlayerStrip {} } }
+            ui.runOnIdle { LitzPlayer.play(c,listOf(track)) }
+            ui.waitUntil(15000){ LitzPlayer.state.value.playing && LitzPlayer.route.value==NasRoute.HOME }
+            val current=LitzPlayer.state.value.currentId
+            ui.runOnIdle {
+                LitzPlayer.seek(c,21000)
+                LitzPlayer.seek(c,17200)
+                LitzPlayer.seek(c,83000)
+            }
+            ui.waitUntil(10000){ LitzPlayer.state.value.let{it.playing && it.position>=83000} }
+            code.set(503)
+            ui.runOnIdle { LitzPlayer.routeChanged() }
+            ui.waitUntil(18000){ LitzPlayer.state.value.playing && LitzPlayer.route.value==NasRoute.RELAY }
+            val continued=LitzPlayer.state.value
+            assertEquals(current,continued.currentId)
+            assertEquals(track,continued.track)
+            assertTrue("Position after route change: "+continued.position,continued.position in 81000L..85000L)
+            assertTrue(viaRelay.get()>0 && checked.get()>0)
+            assertFalse(bad.get())
+            // A paused player must stay paused during reconnection.
+            ui.runOnIdle {LitzPlayer.toggle(c)}
+            ui.waitUntil(5000){!LitzPlayer.state.value.playing}
+            val count=viaRelay.get()
+            ui.runOnIdle {LitzPlayer.routeChanged()}
+            ui.waitUntil(16000){viaRelay.get()>count && LitzPlayer.state.value.seekable}
+            assertFalse(LitzPlayer.state.value.playing)
+            val previous=viaRelay.get()
+            code.set(401)
+            val oldHome=homeCount.get()
+            ui.runOnIdle { LitzPlayer.play(c,listOf(track),offset=83000) }
+            ui.waitUntil(12000){LitzPlayer.state.value.failure==PlaybackIssue.ACCOUNT}
+            assertEquals(oldHome+1,homeCount.get())
+            assertEquals(previous,viaRelay.get())
+            mismatch.set(true)
+            MusicRoutes.verified.clear()
+            code.set(503)
+            ui.runOnIdle { LitzPlayer.play(c,listOf(track),offset=83000) }
+            ui.waitUntil(14000){LitzPlayer.state.value.failure==PlaybackIssue.TRACK}
+            assertEquals(previous,viaRelay.get())
+            assertFalse(LitzPlayer.state.value.playing)
+            assertEquals(83000L,LitzPlayer.state.value.position)
+            assertFalse(bad.get())
+        } finally {
+            ui.runOnIdle { LitzPlayer.stop(c,true) }
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+            NasAccess.forget(c,NasRoute.RELAY)
+            pref.edit().putBoolean(Part.MUSIC.name,before).apply()
+        }
     }
 
     @Test fun musicServiceSeeksPausesAndStopsWithModule() {

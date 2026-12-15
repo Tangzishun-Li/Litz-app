@@ -210,7 +210,11 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     }
                     Small(listOfNotNull(t.artist.takeIf(String::isNotBlank),if(t.onNas)activePath?.label?:"飞牛" else t.provider)
                         .joinToString("  ·  "),modifier=Modifier.padding(top=3.dp),lines=1)
-                    if(deck.error.isNotEmpty()) Text(deck.error+"  ·  设置",Modifier.clickable {controls=true},color=Copper,fontSize=13.sp,maxLines=2)
+                    if(deck.error.isNotEmpty()) {
+                        val offerVersion=deck.failure in setOf(PlaybackIssue.TRACK,PlaybackIssue.POSITION,PlaybackIssue.LOCAL)
+                        Text(deck.error+(if(offerVersion)"  ·  选版本" else "  ·  设置"),
+                            Modifier.clickable {if(offerVersion)versions=true else controls=true},color=Copper,fontSize=13.sp,maxLines=3)
+                    }
                     else if (deck.loading) Small("正在缓冲",Tide)
                     Spacer(Modifier.height(if(compact) 1.dp else 10.dp))
                     Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
@@ -231,7 +235,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                         Box(Modifier.size(if(compact)54.dp else 70.dp).clip(CircleShape).background(Navy)
                             .clickable { LitzPlayer.toggle(c) },contentAlignment=Alignment.Center) {
                             Glyph(if(playing)Mark.PAUSE else Mark.PLAY,Foam,29.dp,
-                                if(playing)"暂停播放" else if(deck.error.isBlank())"播放" else "重试播放")
+                                if(playing)"暂停播放" else if(deck.error.isBlank())"播放" else if(deck.failure==PlaybackIssue.POSITION)"从头播放" else "重试播放")
                         }
                         SkipButton(1) { LitzPlayer.next(c,1) }
                     }

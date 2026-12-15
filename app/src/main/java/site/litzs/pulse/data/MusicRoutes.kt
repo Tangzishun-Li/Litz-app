@@ -57,7 +57,7 @@ internal object MusicRoutes {
         val policy=preference(c)
         if(policy==RoutePreference.ORIGINAL || !paired(c))return original
         val target=when(policy) {
-            RoutePreference.AUTO->prefer?:if(wifi(c))NasRoute.HOME else NasRoute.RELAY
+            RoutePreference.AUTO->prefer?:if(PlaybackTransport.home(wifi(c)))NasRoute.HOME else NasRoute.RELAY
             RoutePreference.HOME->NasRoute.HOME
             RoutePreference.RELAY->NasRoute.RELAY
             else->original.mode

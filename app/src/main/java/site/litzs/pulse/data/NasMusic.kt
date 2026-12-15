@@ -16,7 +16,7 @@ import site.litzs.pulse.reader.digest
 import site.litzs.pulse.reader.objects
 
 internal enum class NasRoute(val label: String) { HOME("家庭直连"), RELAY("服务器中转") }
-internal class NasError(val hint: String): IOException(hint)
+internal class NasError(val hint: String,val code:Int=0): IOException(hint)
 
 internal class NasProfile(
     val mode: NasRoute, val base: String, val account: String, private val secret: String,
@@ -118,7 +118,7 @@ internal enum class NasList(val title: String) {
     RECENT("最近入库"), PLAYLISTS("歌单"), FAVORITES("喜欢"), SEARCH("找歌")
 }
 
-internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = http,private val original:String=profile.identity) {
+internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = PlaybackTransport.use(http),private val original:String=profile.identity) {
     private fun id(s: String) = s.also { require(it.isNotBlank() && it.length<=240 && it.none(Char::isISOControl)) }
     private fun song(row: JSONObject): Track {
         val uuid = id(row.getString("id"))
@@ -149,7 +149,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 it.document=="litz-nas:"+profile.identity+":"+source
             }?:throw RecordingConflict()
         }
-        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other,false))
+        if(other.document!="litz-nas:"+profile.identity+":"+source || !t.sameRecording(other))
             throw RecordingConflict()
         if(MusicRoutes.verified.size>400)MusicRoutes.verified.clear()
         MusicRoutes.verified[key]=now
@@ -191,7 +191,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 404 -> "找不到播放接口，请填写 Navidrome 根地址并检查中转访问码"
                 502,503,504 -> "中转尚未连到飞牛，请检查家庭侧服务"
                 else -> "音乐服务暂不可用，请核对连接"
-            })
+            },res.code)
             val raw = res.peekBody(cap+1L).bytes()
             if (raw.size !in 1..cap) throw NasError("结果过大或为空，试试更具体的关键词")
             raw
