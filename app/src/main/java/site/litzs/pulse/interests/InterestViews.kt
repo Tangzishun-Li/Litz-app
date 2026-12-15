@@ -134,7 +134,9 @@ internal fun YearsShelf(state: InterestDeskState, gallery: Gallery) {
                     Strong("${dates.monthly.sum()} 条", 19, Foam)
                 }
                 Small("按收藏日期  ·  点柱形查看月份", Cloud, lines = 2)
-                MonthChart(dates.monthly)
+                MonthChart(dates.monthly) { month ->
+                    state.browse(Browse(year = month.year, month = month.monthValue))
+                }
                 Small("全部历史  ·  日期可用 ${dates.dated} 条  ·  日期未知或异常 ${dates.missing} 条", Cloud, lines = 3)
             }
         }
@@ -177,7 +179,7 @@ internal fun YearsShelf(state: InterestDeskState, gallery: Gallery) {
 }
 
 @Composable
-private fun MonthChart(values: List<Int>) {
+private fun MonthChart(values: List<Int>, show: (YearMonth) -> Unit) {
     var picked by remember(values) { mutableIntStateOf(values.lastIndex) }
     val now = YearMonth.now()
     val peak = values.maxOrNull()?.coerceAtLeast(1) ?: 1
@@ -191,6 +193,9 @@ private fun MonthChart(values: List<Int>) {
             }
         }
     }
-    Strong("${now.minusMonths((values.lastIndex - picked).toLong())}  /  ${values[picked]} 条", 14, Apricot,
-        Modifier.padding(vertical = 9.dp))
+    val month = now.minusMonths((values.lastIndex - picked).toLong())
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Strong("$month  /  ${values[picked]} 条", 14, Apricot, Modifier.weight(1f).padding(vertical = 9.dp))
+        if (values[picked] > 0) TextButton(onClick = { show(month) }) { Text("查看本月", color = Foam) }
+    }
 }

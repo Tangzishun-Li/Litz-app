@@ -164,12 +164,17 @@ private fun ColumnScope.FilterList(state: InterestDeskState, gallery: Gallery) {
         item { Strong("时间") }
         item {
             Options(listOf("收藏日期", "导入日期"), if (choice.byImport) 1 else 0) {
-                choice = choice.copy(byImport = it == 1, year = null)
+                choice = choice.copy(byImport = it == 1, year = null, month = null)
             }
         }
         item {
             Options(listOf("全部年份") + years.map { if (it == 0) "日期未知" else it.toString() },
-                years.indexOf(choice.year ?: -1) + 1) { choice = choice.copy(year = years.getOrNull(it - 1)) }
+                years.indexOf(choice.year ?: -1) + 1) { choice = choice.copy(year = years.getOrNull(it - 1), month = null) }
+        }
+        if (choice.year != null && choice.year != 0) item {
+            Options(listOf("全年") + (1..12).map { "$it 月" }, choice.month ?: 0) {
+                choice = choice.copy(month = it.takeIf { m -> m > 0 })
+            }
         }
         item { Options(listOf("最新在前", "早期在前"), if (choice.recentFirst) 0 else 1) { choice = choice.copy(recentFirst = it == 0) } }
         item {
@@ -197,7 +202,7 @@ private fun ColumnScope.FilterList(state: InterestDeskState, gallery: Gallery) {
 private fun ColumnScope.ItemDetails(model: InterestDeskState, item: Keepsake) {
     val c = LocalContext.current
     val saved = remember(item) { model.cabinet.entries.any { it.key == item.key } }
-    var title by remember(item) { mutableStateOf(item.title) }
+    var title by remember(item) { mutableStateOf(item.displayTitle) }
     var topics by remember(item) { mutableStateOf(item.topics.joinToString("，")) }
     var note by remember(item) { mutableStateOf(item.note) }
     var track by remember(item) { mutableStateOf(item.tracking) }
@@ -223,7 +228,7 @@ private fun ColumnScope.ItemDetails(model: InterestDeskState, item: Keepsake) {
         }
     }
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = space) {
-        Strong(item.title, 21, lines = 4)
+        Strong(item.displayTitle, 21, lines = 4)
         Small(listOf(item.origin.label, item.by, item.language, item.license, item.stars?.let { "$it Stars" }.orEmpty())
             .filter(String::isNotBlank).joinToString("  ·  "), Lime, lines = 4)
         if (item.unavailable) Notice("来源失效或上次完整同步时不再可见。本机备注和专题保留。", true)
@@ -281,7 +286,7 @@ private fun ColumnScope.ItemDetails(model: InterestDeskState, item: Keepsake) {
         }
     }
     Button(onClick = {
-        model.save(item.copy(title = title.trim(), note = note.trim(), topics = groups, tracking = track,
+        model.save(item.copy(localTitle = title.trim().takeUnless { it == item.title }.orEmpty(), note = note.trim(), topics = groups, tracking = track,
             edition = if (track) item.edition?.copy(unseen = false) else null))
     }, enabled = valid && model.busy.isEmpty(), modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp)) {
         Text(if (saved) "保存更改" else "收藏到本机")
@@ -309,7 +314,7 @@ private fun TopicDetail(model: InterestDeskState, stats: Portrait) {
         }
         items(stats.items, key = { it.key }) { row ->
             PanelBox(color = Paper, pad = 14, click = { model.details(row) }) {
-                Strong(row.title, 15, lines = 2)
+                Strong(row.displayTitle, 15, lines = 2)
                 Small("${row.origin.label}  ·  ${row.saved}")
             }
         }

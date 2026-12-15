@@ -39,12 +39,14 @@ internal data class Keepsake(
     val topics: Set<String> = emptySet(),
     val tracking: Boolean = false,
     val edition: Edition? = null,
+    val localTitle: String = "",
 ) {
+    val displayTitle get() = localTitle.ifBlank { title }
     val identified get() = remoteId?.let { origin.name + "/" + it }
     val dayImported: LocalDate get() = Instant.ofEpochSecond(imported).atZone(ZoneId.systemDefault()).toLocalDate()
     val theme: String by lazy { Themes.classify(this) }
     val searchable: String by lazy {
-        listOf(title, by, caption, note, language, license, theme, words.joinToString(" "),
+        listOf(title, localTitle, by, caption, note, language, license, theme, words.joinToString(" "),
             topics.joinToString(" "), folders.joinToString(" "), key, origin.label).joinToString("\n")
     }
 }
@@ -128,7 +130,9 @@ internal fun unify(old: List<Keepsake>, incoming: List<Keepsake>): Union {
             added++
             continue
         }
-        val rich = item.remoteId != null || prior.remoteId == null && item.title != item.url
+        val generic = item.title == item.url || item.title.startsWith("小红书笔记 · ") ||
+            item.title.startsWith("B 站分享 · ") || item.title == item.key.substringAfter(':')
+        val rich = item.remoteId != null || prior.remoteId == null && !generic
         val next = if (rich) item else prior
         val other = if (rich) prior else item
         val combined = next.copy(
@@ -140,6 +144,7 @@ internal fun unify(old: List<Keepsake>, incoming: List<Keepsake>): Union {
             caption = next.caption.ifBlank { other.caption },
             folders = prior.folders + item.folders,
             note = prior.note,
+            localTitle = prior.localTitle,
             topics = prior.topics,
             tracking = prior.tracking,
             edition = prior.edition,
@@ -158,6 +163,7 @@ internal data class Browse(
     val origin: Origin? = null,
     val theme: String = "",
     val year: Int? = null, // 0 means missing source date.
+    val month: Int? = null,
     val byImport: Boolean = false,
     val recentFirst: Boolean = true,
 ) {
@@ -166,6 +172,7 @@ internal data class Browse(
         val filtered = all.filter {
             (origin == null || it.origin == origin) &&
                 (year == null || (if (byImport) it.dayImported.year else it.saved?.year ?: 0) == year) &&
+                (month == null || (if (byImport) it.dayImported.monthValue else it.saved?.monthValue) == month) &&
                 (theme == "" || it.theme == theme || theme in it.topics || theme in it.folders) &&
                 (needle.isEmpty() || it.searchable.contains(needle, ignoreCase = true))
         }

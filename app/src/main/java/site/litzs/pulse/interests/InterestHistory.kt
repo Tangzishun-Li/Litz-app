@@ -35,11 +35,11 @@ internal object Themes {
     ).mapValues { it.value.split('|') }
 
     fun classify(item: Keepsake): String {
-        val text = listOf(item.title, item.words.joinToString(" "), item.caption, item.folders.joinToString(" "))
+        val text = listOf(item.displayTitle, item.words.joinToString(" "), item.caption, item.folders.joinToString(" "))
             .joinToString(" ").lowercase(Locale.ROOT)
         return lexicon.entries.firstOrNull { (_, values) -> values.any { it in text } }?.key
             ?: item.words.firstOrNull { it.isNotBlank() }?.take(36)
-            ?: item.folders.firstOrNull { it.isNotBlank() && it != "默认收藏夹" }?.take(36)
+            ?: item.folders.firstOrNull { it.isNotBlank() && it !in listOf("默认收藏夹", "GitHub Stars") }?.take(36)
             ?: item.language.takeIf { it.isNotBlank() } ?: "待归类"
     }
 }

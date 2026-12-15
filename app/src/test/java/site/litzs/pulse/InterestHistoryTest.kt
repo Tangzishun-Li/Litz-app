@@ -24,6 +24,8 @@ class InterestHistoryTest {
         assertEquals(0, h.monthly.sum())
         assertEquals(listOf(unknown), Browse(year = 0).apply(cabinet.entries))
         assertEquals(listOf(old), Browse(year = 2022, theme = "摄影").apply(cabinet.entries))
+        assertEquals(listOf(old), Browse(year = 2022, month = 12).apply(cabinet.entries))
+        assertTrue(Browse(year = 2022, month = 11).apply(cabinet.entries).isEmpty())
         assertEquals(listOf(unknown), Browse(query = "手工").apply(cabinet.entries))
     }
 
@@ -51,6 +53,10 @@ class InterestHistoryTest {
         assertEquals(0, union.added)
         assertEquals(2, union.merged)
         assertEquals(row.copy(folders = setOf("甲","乙")), union.entries.single())
+        val edited = row.copy(localTitle = "远山")
+        val refreshed = unify(listOf(edited),listOf(row.copy(title = "摄影新题"))).entries.single()
+        assertEquals("远山", refreshed.displayTitle)
+        assertTrue(refreshed.searchable.contains("摄影新题"))
         val github = row.copy(origin = Origin.GITHUB, remoteId = 42)
         val renamed = github.copy(key = "g:studio/lens", title = "studio/lens", note = "")
         val result = unify(listOf(github), listOf(renamed)).entries.single()

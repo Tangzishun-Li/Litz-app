@@ -93,7 +93,7 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
         }
         if (model.overlay == null) OperationLine(model)
         val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-        holder.SaveableStateProvider(model.shelf.name) {
+        holder.SaveableStateProvider(gallery.atlas.current.toString() + "-" + model.shelf.name) {
             when (model.shelf) {
                 Shelf.SAVED -> SavedShelf(model, gallery)
                 Shelf.EXPLORE -> DiscoverShelf(model, gallery.atlas.active)
@@ -157,6 +157,7 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
         if (filter != Browse()) item {
             val text = listOfNotNull(filter.origin?.label, filter.theme.takeIf { it.isNotEmpty() },
                 filter.year?.let { if (it == 0) "日期不明" else "${it} 年" },
+                filter.month?.let { "$it 月" },
                 if (filter.byImport) "按导入" else "按收藏", if (filter.recentFirst) "最新在前" else "早期在前")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Small(text.joinToString(" · "), Plum, Modifier.weight(1f))
@@ -195,7 +196,7 @@ internal fun KeepsakeTile(item: Keepsake, caption: String? = null, click: () -> 
             Badge(glyph, tint, shade, 39.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Small(item.origin.label + if (item.by.isNotBlank()) "   /   " + item.by else "", tint, lines = 1)
-                Strong(item.title, 16, lines = 2)
+                Strong(item.displayTitle, 16, lines = 2)
                 if (item.note.ifBlank { item.caption }.isNotEmpty())
                     Small(item.note.ifBlank { item.caption }, lines = 2)
                 Small(caption ?: if (item.unavailable) "来源失效或不再可见 · 已保留" else

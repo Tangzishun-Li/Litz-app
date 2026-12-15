@@ -35,7 +35,7 @@ internal object InterestCodec {
             .put("words", JSONArray(words)).put("folders", JSONArray(folders)).put("language", language)
             .put("stars", stars).put("license", license).put("published", published?.toString())
             .put("updated", updated?.toString()).put("external", remoteId).put("missing", unavailable)
-            .put("note", note).put("topics", JSONArray(topics)).put("watch", tracking)
+            .put("note", note).put("topics", JSONArray(topics)).put("watch", tracking).put("custom", localTitle)
             .put("release", edition?.let {
                 JSONObject().put("tag", it.tag).put("label", it.label).put("day", it.day?.toString()).put("new", it.unseen)
             })
@@ -50,6 +50,7 @@ internal object InterestCodec {
         updated = j.day("updated"), remoteId = j.number("external"), unavailable = j.optBoolean("missing"),
         note = j.optString("note"), topics = j.optJSONArray("topics").texts(60).toSet(),
         tracking = j.optBoolean("watch"),
+        localTitle = j.optString("custom"),
         edition = j.optJSONObject("release")?.let {
             Edition(it.getString("tag"), it.optString("label"), it.day("day"), it.optBoolean("new"))
         },

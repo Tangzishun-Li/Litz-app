@@ -1,0 +1,140 @@
+package site.litzs.pulse
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.SystemClock
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.time.LocalDate
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import site.litzs.pulse.data.Part
+import site.litzs.pulse.data.PhoneIdentity
+import site.litzs.pulse.interests.*
+import site.litzs.pulse.ui.Destination
+import site.litzs.pulse.ui.ModuleLayout
+
+/** Exercises real share routing, persistence, panel controls and module disable on isolated emulators. */
+class InterestJourneyTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
+    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    private val driver = InstrumentationRegistry.getInstrumentation()
+    private val c get() = driver.targetContext
+
+    @Before fun sandbox() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        waitFor(hasText("收藏馆"))
+    }
+
+    private fun waitFor(matcher: SemanticsMatcher) {
+        try {
+            ui.waitUntil(16_000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+        } catch (error: Throwable) { throw AssertionError("Missing $matcher", error) }
+    }
+
+    private fun tap(label: String) {
+        waitFor(hasText(label))
+        ui.onAllNodesWithText(label).onFirst().performClick()
+        ui.waitForIdle()
+    }
+
+    private fun capture(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("gallery") != "1") return
+        ui.waitForIdle()
+        SystemClock.sleep(450)
+        val screen = checkNotNull(driver.uiAutomation.takeScreenshot())
+        val out = File(c.getExternalFilesDir(null), "gallery").apply { mkdirs() }
+        try { File(out, "interests-$name.png").outputStream().use { check(screen.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+        finally { screen.recycle() }
+    }
+
+    @Test fun collectSearchReviewAndDisableFromARealShare() {
+        val vault = InterestVault(c)
+        val originalDock = ModuleLayout.saved(c)
+        assertTrue(Destination.INTERESTS in ModuleLayout.choices)
+        tap("收藏馆")
+        waitFor(hasText("未固定到底部", substring = true))
+        ui.onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToNode(hasText("兴趣馆"))
+        tap("兴趣馆")
+        waitFor(hasText("从一条收藏开始"))
+        capture("empty")
+        val old = LocalDate.now().minusYears(4)
+        val text = "【北方摄影集】 https://www.xiaohongshu.com/explore/synthetic-lake"
+        ui.runOnIdle {
+            ui.activity.startActivity(Intent(c, MainActivity::class.java)
+                .setAction(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, text).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+        waitFor(hasTestTag("interest-paste"))
+        ui.onNodeWithTag("interest-paste").assertTextContains("北方摄影集", substring = true)
+        tap("在本机预览")
+        waitFor(hasTestTag("interest-preview"))
+        assertTrue(runBlocking { vault.load().active.entries.isEmpty() })
+        ui.onNodeWithTag("interest-commit").performClick()
+        waitFor(hasText("新增 1 条", substring = true))
+        waitFor(hasText("北方摄影集"))
+        val first = runBlocking { vault.load().active.entries.single() }
+        assertEquals(Origin.RED, first.origin)
+        assertNull(first.saved)
+        waitFor(hasContentDescription("添加收藏"))
+        ui.onNodeWithContentDescription("添加收藏").performClick()
+        waitFor(hasTestTag("interest-paste"))
+        val csv = "bvid,title,fav_time,folder\n" +
+            "BV0000000001,摄影与慢门,$old,山野\n" +
+            "BV0000000002,钢琴与和声,${old.plusYears(1)},练习\n" +
+            "BV0000000003,钢琴即兴,${old.plusYears(2)},练习\n" +
+            "BV0000000004,钢琴小曲,${old.plusYears(3)},练习\n" +
+            "BV0000000004,钢琴小曲,${old.plusYears(3)},音乐"
+        ui.onNodeWithTag("interest-paste").performTextReplacement(csv)
+        ui.onNodeWithText("在本机预览").performScrollTo().performClick()
+        waitFor(hasText("5 条原始  ·  4 条可选"))
+        capture("preview")
+        ui.onNodeWithTag("interest-commit").performClick()
+        waitFor(hasText("5 条收藏"))
+        ui.onNodeWithTag("interest-query").performTextReplacement("慢门")
+        waitFor(hasText("1 条收藏"))
+        tap("摄影与慢门")
+        waitFor(hasTestTag("interest-topics"))
+        ui.onNodeWithTag("interest-topics").performScrollTo().performTextReplacement("旅行灵感")
+        ui.onNodeWithTag("interest-note").performScrollTo().performTextReplacement("云层的边缘")
+        tap("保存更改")
+        waitFor(hasText("已保存在本机"))
+        tap("清除")
+        waitFor(hasText("5 条收藏"))
+        capture("saved")
+        tap("时光")
+        waitFor(hasText("持续多年"))
+        capture("timeline")
+        tap("持续多年")
+        waitFor(hasText("参与判断的收藏"))
+        assertEquals(5, runBlocking { vault.load().active.entries.size })
+        ui.onNode(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).performClick()
+        tap("发现")
+        waitFor(hasText("搜索 GitHub"))
+        tap("动态")
+        waitFor(hasText("把发版留在这里"))
+        runBlocking { Part.INTERESTS.change(c, false) }
+        waitFor(hasText("兴趣馆已关闭"))
+        assertEquals(originalDock,ModuleLayout.saved(c))
+        val stored = runBlocking { vault.load() }
+        try {
+            assertTrue(runCatching { runBlocking { vault.save(Atlas()) } }.isFailure)
+            assertEquals(stored, runBlocking { vault.load() })
+        } finally { runBlocking { Part.INTERESTS.change(c,true) } }
+        waitFor(hasTestTag("interest-query"))
+        ui.onNodeWithTag("interest-query").performTextReplacement("旅行灵感")
+        waitFor(hasText("云层的边缘"))
+        assertEquals(originalDock,ModuleLayout.saved(c))
+        val bytes = File(c.noBackupFilesDir,"interest-atlas-v1.bin").readBytes()
+        assertFalse(bytes.decodeToString().contains("旅行灵感"))
+    }
+}
