@@ -3,6 +3,8 @@ package site.litzs.pulse.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -61,7 +63,8 @@ internal fun PreviewDesk(
             Row(
                 Modifier.fillMaxWidth().testTag("preview-" + channel.suffix)
                     .clip(RoundedCornerShape(17.dp)).background(if (active) paper else Paper)
-                    .clickable(enabled = canChoose && eligible && !active, role = Role.Button) { requested = release }
+                    .clickable(enabled = canChoose && eligible && !active, role = Role.Button,
+                        onClickLabel = "查看" + channel.title + "预览版说明") { requested = release }
                     .padding(horizontal = 12.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -69,8 +72,9 @@ internal fun PreviewDesk(
                 Badge(icon, tint, if (active) Panel else paper, 38.dp)
                 Column(Modifier.weight(1f)) {
                     Strong(channel.title, 16)
-                    Small(release.name, lines = 2)
-                    Small(String.format(Locale.ROOT, "%.1f MiB", release.bytes / 1048576.0))
+                    Small(channel.summary, lines = 2)
+                    val size = String.format(Locale.ROOT, "%.1f MiB", release.bytes / 1048576.0)
+                    Small(release.name + "  ·  " + size, lines = 2)
                 }
                 Strong(when {
                     active -> "使用中"
@@ -90,9 +94,10 @@ internal fun PreviewDesk(
             onDismissRequest = { requested = null },
             title = { Text("试用" + item.channel?.title.orEmpty() + "预览版") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Strong(current + " → " + item.name, 16, Lime, lines = 3)
-                    Text("会覆盖当前应用。各预览包侧重不同，切换后部分新功能会暂时不可用。请保留现有安装。")
+                    Text("这一版可试用" + item.channel?.summary.orEmpty() + "。")
+                    Text("会覆盖当前应用，其他预览独有的功能会暂时不可用。请保留现有安装。")
                     Text("安装前会保存设置恢复点。重要书籍、歌单等资料建议先单独备份。")
                     Small("下载后还需要你在系统安装器里确认。", lines = 2)
                 }

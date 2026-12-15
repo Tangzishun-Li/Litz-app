@@ -1,9 +1,11 @@
 package site.litzs.pulse.data
 
 /** A preview is an explicitly selected sibling build, never an automatic update. */
-internal enum class PreviewChannel(val suffix: String, val title: String) {
-    MUSIC("music", "音乐"), READER("reader", "阅读"),
-    INTERESTS("interests", "兴趣馆"), RSS("rss", "RSS")
+internal enum class PreviewChannel(val suffix: String, val title: String, val summary: String) {
+    MUSIC("music", "音乐", "收藏集、播放队列和歌词"),
+    READER("reader", "阅读", "书架、订阅搜书和换源"),
+    INTERESTS("interests", "兴趣馆", "跨平台收藏和兴趣回顾"),
+    RSS("rss", "RSS", "来源维护、健康与文章预览")
 }
 
 internal data class LitzVersion private constructor(

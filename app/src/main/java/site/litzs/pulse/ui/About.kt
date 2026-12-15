@@ -55,6 +55,7 @@ internal fun visit(c: Context, url: String) {
             }
         }
         item {UpdatePanel()}
+        item { Shortcut(Mark.GRID, "模块预览", "查看可单独试用的版本", Plum, SoftPlum) { open(Destination.UPDATES) } }
         item { Section("开发与支持") }
         item {Shortcut(Mark.EDIT,"Litz 项目","GitHub · 源码、架构与使用指南"){visit(c,Releases.PROJECT)}}
         item {Shortcut(Mark.NOTE,"反馈问题","提交前请遮盖地址、令牌和个人内容"){visit(c,Releases.PROJECT+"/issues")}}
@@ -110,17 +111,22 @@ internal fun visit(c: Context, url: String) {
 
 @Composable
 internal fun UpdatesPage() {
+    val catalog by AppUpdate.previews.collectAsState()
+    UpdatesPage(BuildConfig.VERSION_NAME, catalog)
+}
+
+@Composable
+internal fun UpdatesPage(current: String, catalog: PreviewStatus) {
     val c = LocalContext.current
     val status by AppUpdate.state.collectAsState()
-    val catalog by AppUpdate.previews.collectAsState()
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LazyColumn(Modifier.fillMaxSize().testTag("litz-updates"), state = list, contentPadding = screenPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Heading("应用更新", "当前版本  " + BuildConfig.VERSION_NAME) }
+        item { Heading("应用更新", "当前版本  " + current) }
         item { UpdatePanel() }
         item {
-            PreviewDesk(BuildConfig.VERSION_NAME, catalog, status.fetching || status.checking,
+            PreviewDesk(current, catalog, status.fetching || status.checking,
                 refresh = { AppUpdate.browse(c) },
                 choose = { release ->
                     AppUpdate.choosePreview(c, release)
@@ -156,7 +162,7 @@ internal fun UpdatePanel() {
             val progress = (status.bytes.toDouble() / r.bytes).coerceIn(0.0,1.0).toFloat()
             fun mib(n:Long) = String.format(java.util.Locale.ROOT, "%.1f", n/1048576.0)
             Spacer(Modifier.height(6.dp))
-            Strong("Litz " + r.name + "　·　" + mib(r.bytes) + " MiB")
+            Strong("Litz " + r.name + "　·　" + mib(r.bytes) + " MiB", lines = 2)
             if(status.fetching || (status.file == null && status.bytes > 0L)) {
                 if (status.fetching && status.bytes == 0L && !status.connected)
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -188,7 +194,8 @@ internal fun UpdatePanel() {
                             }
                             val next=if (status.canSwitch) "，10 秒未收到数据会自动切换" else ""
                             Small("正在等待数据 · " + waited + " 秒" + next,lines=3)
-                        } else Small("可以离开本页。系统中断后，重新检查更新可继续下载。",lines=3)
+                        } else Small(if (r.channel == null) "可以离开本页。系统中断后，重新检查更新可继续下载。"
+                            else "可以离开本页。系统中断后，重新查询并选择这个预览版可继续下载。", lines = 3)
                         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                             OutlinedButton(onClick={AppUpdate.pause()}){Text("暂停下载")}
                             if(status.canSwitch)TextButton(onClick={AppUpdate.switchRoute()}) { Text("切换线路") }
