@@ -31,7 +31,7 @@ import site.litzs.pulse.ui.theme.WenKai
 
 internal enum class ShelfPanel {
     SERIES, BATCH, CHECK, EDITIONS,
-    ADD, DETAILS, LISTS,
+    ADD, DETAILS, LISTS, CACHE,
     SYNC,
     ADD_RULE, ADD_SOURCE, FOLDERS, CREATE_FOLDER,
     ORDER,
@@ -339,6 +339,7 @@ internal fun Bookshelf(read: () -> Unit) {
                 query = ""
                 close()
             }
+        ShelfPanel.CACHE -> CacheCenter(visibleBooks,if(managing)targets else show,::close)
         ShelfPanel.DETAILS -> DetailLinksDesk(::close,::start)
         ShelfPanel.LISTS -> BookListDesk(visibleBooks,if(managing)targets else show,::close,::start)
         ShelfPanel.ADD ->

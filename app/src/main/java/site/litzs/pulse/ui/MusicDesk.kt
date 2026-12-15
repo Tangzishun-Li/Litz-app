@@ -116,6 +116,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     }
     LaunchedEffect(active) { if(active) LitzPlayer.restore(c) }
     val nas = queue.optJSONObject("nas")
+    var revision by remember { mutableIntStateOf(0) }
     val paused = queue.optBoolean("paused")
     val connected=nas!=null && System.currentTimeMillis()/1000-nas.optLong("seen")<=120
     var review by remember {mutableStateOf<Track?>(null)}
@@ -138,7 +139,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                 (it.name + " " + it.artist + " " + it.album).contains(filter.trim(), true)
             }
     val state = rememberLazyListState()
-    var revision by remember { mutableIntStateOf(0) }
     fun execute(task: suspend () -> Unit) {
         if (busy) return
         focus.clearFocus()

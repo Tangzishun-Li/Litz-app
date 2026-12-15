@@ -269,6 +269,7 @@ internal object ReaderStore {
     suspend fun remove(c: Context, v: Volume) =
         withContext(Dispatchers.IO) {
             Serials.exclusive(v.id) {
+                ChapterCache.forget(c,v.id)
                 val dir = folder(c, v.id)
                 require(dir.canonicalFile.parentFile == root(c).canonicalFile)
                 require(dir.deleteRecursively()) { "移除失败" }

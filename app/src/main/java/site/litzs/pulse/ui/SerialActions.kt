@@ -109,6 +109,8 @@ internal fun SerialActions(v: Volume) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val rev by ReaderStore.rev.collectAsState()
+    var cachePanel by remember {mutableStateOf(false)}
+    if(cachePanel)CacheCenter(listOf(v),listOf(v),{cachePanel=false},1)
     var swapping by remember {mutableStateOf(false)}
     if(swapping)EditionPicker(v,v.page,{swapping=false}){swapping=false}
     var label by remember { mutableStateOf("") }
@@ -154,11 +156,10 @@ internal fun SerialActions(v: Volume) {
                 TextButton(onClick = { go { "新增 " + Serials.update(c, v.id) + " 章" } }) {
                     Text("查更新")
                 }
-                TextButton(onClick = { go { Serials.cache(c, v, 10) { message = it } } }) {
-                    Text("缓存 10 章")
-                }
-                TextButton(onClick = { go { Serials.cache(c, v, -1) { message = it } } }) {
-                    Text("缓存全本")
+                if(!v.secret)TextButton({cachePanel=true}){Text("缓存与清理")}
+                else {
+                    TextButton(onClick={ go { Serials.cache(c,v,10){message=it} } }){Text("缓存 10 章")}
+                    TextButton(onClick={ go { Serials.cache(c,v,-1){message=it} } }){Text("缓存全本")}
                 }
                 TextButton(onClick = { export.launch(v.title + if (v.comic) ".cbz" else ".txt") }) {
                     Text("导出")

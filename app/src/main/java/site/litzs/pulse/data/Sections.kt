@@ -49,6 +49,7 @@ enum class Part(val title: String, val explanation: String) {
             if (this == READER) {
                 site.litzs.pulse.reader.BookNet.cancel()
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    site.litzs.pulse.reader.ChapterCache.pauseAll(app)
                     (app as site.litzs.pulse.LitzApplication).ruleEngine.stop()
                 }
             }

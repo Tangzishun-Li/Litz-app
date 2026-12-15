@@ -454,6 +454,51 @@ class RuleSubscriptionTest {
         }
     }
 
+    @Test fun cacheResumesOnlyMissingChaptersAndNeverErasesNotes():Unit=runBlocking {
+        val site=ReadingSource(fixtureBook("https://fixture.invalid/","离线测试"))
+        Sources.change(c,listOf(site))
+        val hit=ShelfHit("冬夜","文飞",site.url+"book")
+        val list=List(3){WebChapter("章节 "+it,site.url+it)}
+        val v=Serials.add(c,site,hit,list,1,startReading=false)
+        try {
+            val mark=Jot(Pointer(1,offset=4),"测试","保留笔记",bookmark=true)
+            Notebook.save(c,v,listOf(mark))
+            assertEquals(1,ChapterCache.range(c,v,null,null,false).request.start)
+            val range=ChapterCache.range(c,v,0,3,false)
+            assertTrue(range.estimate>0)
+            assertEquals(0,range.cached)
+            ChapterCache.enqueue(c,listOf(range.request),schedule=false)
+            val calls=mutableListOf<String>()
+            ChapterCache.drain(c,false){_,ch,_->
+                calls+=ch.name
+                if(calls.size==2)error("可恢复中断")
+                Segment("缓存正文",emptyList(),"")
+            }
+            assertEquals(1,ChapterCache.range(c,v,0,3,false).cached)
+            val failed=ChapterCache.list(c).single {it.id==v.id}
+            assertEquals(CacheState.FAILED,failed.state)
+            assertEquals(failed,CacheEntry.read(failed.json()))
+            ChapterCache.enqueue(c,listOf(range.request),schedule=false)
+            ChapterCache.pauseAll(c)
+            ChapterCache.drain(c,false){_,_,_->error("不应触发下载")}
+            assertEquals(CacheState.PAUSED,ChapterCache.list(c).first {it.id==v.id}.state)
+            ChapterCache.enqueue(c,listOf(range.request),schedule=false)
+            ChapterCache.drain(c,false){_,ch,_->
+                calls+=ch.name
+                Segment("正文 "+ch.name,emptyList(),"")
+            }
+            assertEquals(listOf("章节 0","章节 1","章节 1","章节 2"),calls)
+            assertEquals(3,ChapterCache.range(c,v,0,3,false).cached)
+            assertEquals(CacheState.COMPLETE,ChapterCache.list(c).first {it.id==v.id}.state)
+            assertTrue(ChapterCache.clear(c,listOf(v))>0)
+            assertTrue(ChapterCache.list(c).none {it.id==v.id})
+            assertEquals(0,ChapterCache.range(c,v,0,3,false).cached)
+            assertEquals(3,ReaderStore.load(c,v.id).pages.size)
+            assertEquals("保留笔记",Notebook.all(c,v).single().note)
+            assertEquals(1,ReaderStore.load(c,v.id).page)
+        }finally{ReaderStore.remove(c,v)}
+    }
+
     @Test fun editionAlignmentInterruptionUndoAndChapterOverlay():Unit=runBlocking {
         assertNull(TocAlignment(listOf("序","结局"),listOf("结局","结局")).target(1))
         assertEquals(3,TocAlignment(listOf("初夏","山风","海面"),listOf("山风","序","初夏","山风","海面")).target(1))

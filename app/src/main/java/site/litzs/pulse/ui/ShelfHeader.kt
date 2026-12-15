@@ -90,6 +90,7 @@ internal fun ShelfHeader(
                         DropdownMenuItem(text={Text("管理文件夹")},onClick={action(ShelfPanel.FOLDERS)})
                         DropdownMenuItem(text={Text("书架显示")},onClick={action(ShelfPanel.ORDER)})
                         DropdownMenuItem(text={Text("连载查更")},onClick={action(ShelfPanel.CHECK)})
+                        DropdownMenuItem(text={Text("离线缓存")},onClick={action(ShelfPanel.CACHE)})
                         DropdownMenuItem(text={Text("书库备份")},onClick={action(ShelfPanel.BACKUP)})
                         DropdownMenuItem(text={Text("系列")},onClick={menu=false;categoryChange("系列")})
                         DropdownMenuItem(text={Text("已下架")},onClick={menu=false;categoryChange("已下架")})
@@ -210,6 +211,7 @@ internal fun BatchActions(
                     TextButton({change("finished",false)}){Text("恢复在读")}
                 }
                 if(books.any {it.online}) {
+                    if(books.any {it.online && !it.secret})Shortcut(Mark.FOLDER,"缓存与清理所选书","按范围加入队列，清理时保留目录和书签"){show(ShelfPanel.CACHE)}
                     Shortcut(Mark.REFRESH,"检查所选连载","只请求已选的网络书",click=check)
                     Shortcut(Mark.LIBRARY,"批量换源","按作者与章节匹配，选定后逐本切换"){show(ShelfPanel.EDITIONS)}
                     Row(Modifier.horizontalScroll(rememberScrollState())) {

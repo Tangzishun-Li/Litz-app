@@ -93,6 +93,11 @@ internal object Serials {
         ReaderStore.rev.value++
     }
 
+    /** Caller holds the per-book writer lock and has checked the edition stamp. */
+    internal fun storeImages(c:Context,id:String,info:JSONObject) {
+        commit(c,ReaderStore.load(c,id),info)
+    }
+
     /** Restore a catalog without starting any source request or granting script permissions. */
     internal fun exportIndex(c: Context, v: Volume): JSONObject {
         require(v.online)
