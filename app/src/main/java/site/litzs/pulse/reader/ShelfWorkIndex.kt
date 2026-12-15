@@ -5,7 +5,7 @@ import site.litzs.pulse.data.ReaderStore
 import site.litzs.pulse.data.Volume
 
 /** Suggestions are local. Matching by work can offer a comparison, never authorize a replacement. */
-internal class SearchShelf(c:Context,books:List<Volume>) {
+internal class ShelfWorkIndex(c:Context,books:List<Volume>) {
     val visible=books.filterNot {it.archived || it.secret || it.quiet}
     private val works=mutableMapOf<Pair<String,String>,MutableList<Volume>>()
     private val editions=visible.filter {it.online}.associateBy {it.id}

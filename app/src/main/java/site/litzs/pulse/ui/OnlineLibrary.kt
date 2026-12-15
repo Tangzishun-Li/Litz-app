@@ -132,8 +132,8 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     val sourceRevision by Sources.revision.collectAsState()
     val shelfRevision by ReaderStore.rev.collectAsState()
     val needsShelf=page==PageKind.HUB || page==PageKind.BOOK
-    val shelf by produceState<SearchShelf?>(null,shelfRevision,needsShelf) {
-        if(needsShelf)value=withContext(Dispatchers.IO){SearchShelf(c,ReaderStore.books(c))}
+    val shelf by produceState<ShelfWorkIndex?>(null,shelfRevision,needsShelf) {
+        if(needsShelf)value=withContext(Dispatchers.IO){ShelfWorkIndex(c,ReaderStore.books(c))}
     }
     // The local source manager never needs to open the encrypted subscription vault.
     val needsBatches=page==PageKind.HUB

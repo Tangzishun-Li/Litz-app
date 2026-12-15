@@ -183,7 +183,7 @@ internal class AcrossLibraries(initial: SearchScope? = null, initialTerm:String=
 internal fun ColumnScope.SearchLibraries(
     state: AcrossLibraries,
     index: SourceIndex,
-    localShelf:SearchShelf?,
+    localShelf:ShelfWorkIndex?,
     onList: (SearchPage) -> Unit,
     onBook: (SearchPage, ShelfHit) -> Unit,
     onLocal:(Volume)->Unit,
@@ -529,7 +529,7 @@ private fun ColumnScope.ScopePicker(
 
 @Composable
 private fun ColumnScope.SearchResults(
-    state:AcrossLibraries,caption:String,shelf:SearchShelf?,onList:(SearchPage)->Unit,
+    state:AcrossLibraries,caption:String,shelf:ShelfWorkIndex?,onList:(SearchPage)->Unit,
     onBook:(SearchPage,ShelfHit)->Unit,onAccess:(ReadingSource,String)->Unit,
     onLogin:(ReadingSource)->Unit,onEdit:(ReadingSource)->Unit,onLocal:(Volume)->Unit,
 ) {

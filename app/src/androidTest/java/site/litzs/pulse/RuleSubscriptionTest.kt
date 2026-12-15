@@ -1212,7 +1212,7 @@ class RuleSubscriptionTest {
             try {
                 val next=SearchEdition(b,hit.copy(url=f.origin+"/edition",author="作者：阿青"))
                 val other=SearchEdition(b,next.hit.copy(author="其他作者"))
-                val shelf=SearchShelf(c,listOf(book,book.copy(id=digest("private"),secret=true),
+                val shelf=ShelfWorkIndex(c,listOf(book,book.copy(id=digest("private"),secret=true),
                     book.copy(id=digest("archive"),archived=true),book.copy(id=digest("quiet"),quiet=true)))
                 assertEquals(listOf(book),shelf.alternatives(next))
                 assertTrue(shelf.alternatives(other).isEmpty())
