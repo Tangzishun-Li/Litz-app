@@ -157,7 +157,7 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
                     state.update { it.copy(submitted = n + label) }
                     val stillFailed = index.feeds.any { it.id.toString() == action.path && it.errors > 0 }
                     if (!index.allows(action) || (feed.path == "selected" && !stillFailed)) {
-                        results.add(FeedReceipt(action, "状态已变化，已跳过", false))
+                        results.add(FeedReceipt(action, "状态已变化，已跳过", FeedResult.SKIPPED))
                         continue
                     }
                     var sent = false
@@ -167,10 +167,11 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
                         state.update { it.copy(submitted = n + label + " · 正在核对结果") }
                         val next = followJob(profile, ticket, readIndex(profile, ticket))
                         val report = next.reportFor(action.path, index.report)
-                        val failed = next.feedUnavailable || report?.error == true ||
-                            report?.duplicate == true || (report?.failed ?: 0) > 0
-                        val detail = if (report != null) reportText(report) else action.outcome(index, next)
-                        results.add(FeedReceipt(action, detail, failed))
+                        results.add(if (report == null) action.outcome(index, next) else {
+                            val failed = report.error || report.duplicate || report.failed > 0
+                            FeedReceipt(action, reportText(report, withTime = false),
+                                if (failed) FeedResult.FAILED else FeedResult.CONFIRMED)
+                        })
                         index = next
                         if (next.busy || next.feedUnavailable) break
                     } catch (e: CancellationException) {
@@ -183,14 +184,14 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
                             uncertain -> "提交结果未知，请先重新读取状态 · " + rssMessage(e)
                             else -> rssMessage(e)
                         }
-                        results.add(FeedReceipt(action, detail, true))
+                        results.add(FeedReceipt(action, detail, FeedResult.FAILED))
                         if (sent || uncertain) state.update { it.copy(feedError = rssMessage(e)) }
                         // Never replay an ambiguous write or continue a batch on a broken connection.
                         break
                     }
                 }
                 if (RssRequests.active(appContext, ticket)) {
-                    actions.drop(results.size).forEach { results.add(FeedReceipt(it, "本轮未发送", true)) }
+                    actions.drop(results.size).forEach { results.add(FeedReceipt(it, "本轮未发送", FeedResult.SKIPPED)) }
                     state.update { it.copy(receipts = results.toList()) }
                 }
             } finally {

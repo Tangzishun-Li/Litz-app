@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -59,7 +60,7 @@ internal fun RetrySources(
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                         .background(if (checked) SoftSea else Panel)
-                        .clickable(enabled = allowed, role = Role.Checkbox) {
+                        .toggleable(checked, enabled = allowed, role = Role.Checkbox) {
                             selected = if (checked) selected - feed.id else selected + feed.id
                         }.padding(vertical = 10.dp, horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -67,6 +68,7 @@ internal fun RetrySources(
                     Column(Modifier.weight(1f)) {
                         Strong(feed.title, lines = 2)
                         Small("抓取失败 " + feed.errors + " 次  ·  " + minuteTime(checkedAt(feed.checked)), Copper)
+                        if (feed.failureCode.isNotEmpty()) Small(sourceProblem(feed.failureCode), lines = 2)
                     }
                     Checkbox(checked, onCheckedChange = null, enabled = allowed)
                 }
@@ -99,8 +101,13 @@ internal fun FeedCategories(
             items(groups, key = { it.id }) { group ->
                 val feeds = byGroup[group.id].orEmpty()
                 val active = feeds.filterNot { it.disabled }
-                val unread = if (active.any { it.unread == null }) "未读数未知"
-                    else "未读 " + active.sumOf { it.unread ?: 0 }
+                val unknown = active.count { it.unread == null }
+                val known = active.sumOf { (it.unread ?: 0).toLong() }
+                val unread = when {
+                    unknown == 0 -> "未读 " + known
+                    unknown == active.size -> "未读数未知"
+                    else -> "已知未读 " + known
+                }
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .background(if (category == group.id) SoftSea else Panel),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -148,24 +155,32 @@ internal fun FeedCategories(
 @Composable
 internal fun FeedReceipts(receipts: List<FeedReceipt>, editVideo: ((FeedAction) -> Unit)?) {
     var expanded by remember(receipts) { mutableStateOf(false) }
-    val failed = receipts.count { it.failed }
+    val counts = receipts.groupingBy { it.result }.eachCount()
+    val failed = FeedResult.FAILED in counts
+    val pending = FeedResult.SUBMITTED in counts || FeedResult.SKIPPED in counts
     val last = receipts.last()
-    PanelBox(color = if (failed > 0) SoftOrange else SoftSea, pad = 13) {
+    PanelBox(color = if (failed) SoftOrange else if (pending) SoftBlue else SoftSea, pad = 13) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Glyph(if (failed > 0) Mark.ALERT else Mark.NOTE, if (failed > 0) Copper else Tide, 18.dp)
+            Glyph(if (failed) Mark.ALERT else if (pending) Mark.CLOCK else Mark.NOTE,
+                if (failed) Copper else Tide, 18.dp)
             Strong(if (receipts.size == 1) last.action.label else
-                "本轮 " + receipts.size + " 个源  ·  需检查 " + failed + " 个",
+                "本轮重试  ·  " + receipts.size + " 个源",
                 15, modifier = Modifier.weight(1f), lines = 2)
             Small(minuteTime(last.at))
         }
         if (receipts.size == 1) {
             Small(last.message, Print, Modifier.padding(top = 4.dp), lines = 5)
-            if (last.failed && last.action.path.startsWith("add/") && editVideo != null)
+            if (failed && last.action.path.startsWith("add/") && editVideo != null)
                 TextButton({ editVideo(last.action) }) { Text("重新编辑频道") }
         } else {
+            val labels = mapOf(FeedResult.CONFIRMED to "已确认", FeedResult.SUBMITTED to "待核对",
+                FeedResult.FAILED to "失败", FeedResult.SKIPPED to "跳过")
+            Small(labels.mapNotNull { (key, label) -> counts[key]?.let { label + " " + it } }
+                .joinToString("  ·  "), Print, Modifier.padding(top = 6.dp), lines = 2)
             TextButton({ expanded = !expanded }) { Text(if (expanded) "收起结果" else "逐项查看结果") }
             if (expanded) receipts.forEach {
-                Strong(it.action.label, 14, if (it.failed) Copper else Tide, lines = 2)
+                Strong(labels[it.result] + "  ·  " + it.action.label, 14,
+                    if (it.result == FeedResult.FAILED) Copper else Tide, lines = 2)
                 Small(it.message, Print, Modifier.padding(bottom = 8.dp), lines = 5)
             }
         }

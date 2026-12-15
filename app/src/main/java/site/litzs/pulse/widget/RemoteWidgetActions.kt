@@ -63,6 +63,7 @@ class RemoteWidgetActions : ActionCallback {
         var snapshot = previous.copy(updatedAt = System.currentTimeMillis(), stationMessage = false)
         if (action == "fleet" || action == "rss") {
             val profile = repository.networkPairing() ?: return
+            val ticket = site.litzs.pulse.data.RssRequests.generation.value
             val message =
                 try {
                     if (action == "fleet") {
@@ -72,7 +73,7 @@ class RemoteWidgetActions : ActionCallback {
                         "VPS 已刷新  " + clock()
                     } else {
                         val service = site.litzs.pulse.data.PulseService
-                        val index = service.feeds(profile, context)
+                        val index = service.feeds(profile, context, ticket)
                         site.litzs.pulse.data.Highlights.rss(context, index)
                         if (index.feedUnavailable) "FreshRSS 暂时不可用"
                         else if (index.busy) "FreshRSS 正在更新"
@@ -81,8 +82,10 @@ class RemoteWidgetActions : ActionCallback {
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    "请求失败 · " + (e.localizedMessage ?: "网络不可达")
+                    "请求失败 · " + if (action == "rss") site.litzs.pulse.data.rssMessage(e)
+                        else (e.localizedMessage ?: "网络不可达")
                 }
+            if (action == "rss" && !site.litzs.pulse.data.RssRequests.active(context, ticket)) return
             repository.saveWidgetSnapshot(snapshot.copy(message = message, stationMessage = true))
             RemoteWidget().update(context, glanceId)
             return

@@ -23,6 +23,7 @@ internal fun Feed.status(rule: SourceRule?): String {
     val state = when {
         disabled -> "已暂停"
         errors > 0 -> "抓取失败 " + errors + " 次"
+        period == 0 && newest != null -> "最新文章 " + minuteTime(newest)
         period == 0 -> "由 FreshRSS 更新"
         at == null -> "暂无抓取记录"
         System.currentTimeMillis() / 1000 - at > maxOf(7200L, period * 3L) -> "长时间未更新"
@@ -77,9 +78,14 @@ internal fun FeedSourceSheet(
                 PanelBox(color = Paper, pad = 14) {
                     Strong((feed.unread?.let { "未读 " + it } ?: "未读数未知") +
                         (feed.entries?.let { "  ·  共 " + it + " 条" } ?: ""), 17)
-                    Small(if (feed.period == 0) "由 FreshRSS 自动抓取，服务器未提供时间"
-                        else "最近抓取 " + minuteTime(checkedAt(feed.checked)) + "  ·  约每 " +
-                            (feed.period / 60).coerceAtLeast(1) + " 分钟", lines = 3)
+                    if (feed.newest != null) Small("最新文章 " + minuteTime(feed.newest))
+                    val last = checkedAt(feed.checked)
+                    Small(when {
+                        feed.period > 0 -> "最近抓取 " + minuteTime(last) + "  ·  约每 " +
+                            (feed.period / 60).coerceAtLeast(1) + " 分钟"
+                        last != null -> "最近抓取 " + minuteTime(last)
+                        else -> "由 FreshRSS 自动抓取，服务器未提供抓取时间"
+                    }, lines = 3)
                     if (rule != null) {
                         Spacer(Modifier.height(6.dp))
                         Small("单源计划  ·  " + rule.clock.caption() + when {

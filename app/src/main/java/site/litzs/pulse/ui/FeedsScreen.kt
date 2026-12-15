@@ -35,8 +35,12 @@ internal fun videoId(text: String, bili: Boolean): String? {
     val id =
         when {
             bili ->
-                Regex("(?:https?://space[.]bilibili[.]com/)?([1-9][0-9]{0,18})(?:[/?#].*)?")
+                Regex("(?:https?://(?:space[.]bilibili[.]com/|m[.]bilibili[.]com/space/))?" +
+                    "([1-9][0-9]{0,18})(?:[/?#].*)?")
                     .matchEntire(t)
+            "/feeds/videos.xml?" in t ->
+                Regex("https?://(?:(?:www|m)[.])?youtube[.]com/feeds/videos[.]xml[?]channel_id=" +
+                    "(UC[A-Za-z0-9_-]{22})(?:[&#].*)?").matchEntire(t)
             else ->
                 Regex(
                         "(?:https?://(?:(?:www|m)[.])?youtube[.]com/channel/)?(UC[A-Za-z0-9_-]{22})(?:[/?#].*)?"
@@ -74,7 +78,7 @@ internal fun sourceProblem(code: String) = when (code) {
     else -> "服务器未提供具体原因，可检查服务健康和来源访问权限"
 }
 
-internal fun reportText(r: FeedReport): String {
+internal fun reportText(r: FeedReport, withTime: Boolean = true): String {
     val action =
         when {
             r.target.startsWith("add/") -> "添加视频源"
@@ -91,7 +95,7 @@ internal fun reportText(r: FeedReport): String {
             (r.error || r.failed > 0) && r.failureCode.isNotBlank() -> action + "未完成 · " + sourceProblem(r.failureCode)
             r.error && r.target.startsWith("add/bili") -> "哔哩哔哩源暂不可用，请核对 UID 或稍后再试"
             r.error -> action + "未完成，请检查来源和服务状态"
-            r.changed -> action + "成功"
+            r.changed && r.failed == 0 -> action + "成功"
             else ->
                 (r.updated?.let { "检查 " + it + " 个源，" } ?: "抓取完成，") +
                     "新增 " +
@@ -99,62 +103,53 @@ internal fun reportText(r: FeedReport): String {
                     " 条" +
                     (if (r.failed > 0) "，失败 " + r.failed + " 个" else "")
         }
-    return minuteTime(r.at) + "   " + text
+    return if (withTime) minuteTime(r.at) + "   " + text else text
 }
 
 @Composable
 private fun RssSummary(data: FeedIndex) {
-    val rows = data.feeds.filterNot { it.disabled }
-    val errors = rows.count { it.errors > 0 }
-    val unread = rows.groupBy { it.categoryId }.mapValues { (_, feeds) -> feeds.sumOf { it.unread ?: 0 } }
-    val categories = data.categories.sortedByDescending { unread[it.id] ?: 0 }
-    val counts = categories.map { unread[it.id] ?: 0 }
-    val unknown = rows.count { it.unread == null }
-    val colors =
-        listOf(Foam, Lilac, Apricot, Color(0xffd6b2e4), Color(0xffb9d5ed), Color(0xffd6dc9a))
+    val distribution = remember(data.feeds, data.categories) { data.unreadDistribution() }
+    val errors = distribution.errors
+    val unknown = distribution.unknown
+    val colors = listOf(Foam, Lilac, Apricot, Color(0xffb9d5ed))
     PanelBox(color = Navy) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Glyph(Mark.RSS, Apricot, 17.dp)
-            Caption("FreshRSS  ·  未读分布", Cloud)
+            Caption(if (unknown > 0) "FreshRSS  ·  已知未读" else "FreshRSS  ·  未读分布", Cloud)
             Spacer(Modifier.weight(1f))
             Small(
-                if (data.busy) "处理中" else if (errors > 0) "异常 " + errors else "已启用 " + rows.size,
+                if (data.busy) "处理中" else if (errors > 0) "异常 " + errors else "已启用 " + distribution.enabled,
                 if (errors > 0) Apricot else Foam,
             )
         }
         Spacer(Modifier.height(6.dp))
-        Strong(if (unknown > 0 && unknown == rows.size) "—" else counts.sum().toString(), 34, Color.White)
-        if (unknown > 0) Small("还有 " + unknown + " 个源未返回未读数", Apricot)
-        if (counts.sum() > 0) {
+        Strong(distribution.total?.toString() ?: "—", 34, Color.White)
+        if (unknown > 0) Small(unknown.toString() + " 个源未返回未读数", Apricot)
+        if (distribution.groups.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().height(12.dp).clip(CircleShape),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                counts.forEachIndexed { i, n ->
-                    if (n > 0)
-                        Box(
-                            Modifier.weight(n.toFloat())
-                                .fillMaxHeight()
-                                .background(colors[i % colors.size])
-                        )
+                distribution.groups.forEachIndexed { i, group ->
+                    Box(Modifier.weight(group.count.toFloat()).fillMaxHeight().background(colors[i]))
                 }
             }
             Spacer(Modifier.height(12.dp))
-            categories.take(counts.count { it > 0 }.coerceAtMost(3)).forEachIndexed { i, cat ->
+            distribution.groups.forEachIndexed { i, group ->
                 Row(
                     Modifier.padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Dot(colors[i])
-                    Small(cat.title, Color.White, Modifier.weight(1f), 1)
-                    Small(counts[i].toString(), Color.White)
+                    Small(group.label, Color.White, Modifier.weight(1f), 1)
+                    Small(group.count.toString(), Color.White)
                 }
             }
-        } else if (rows.isEmpty()) Small("暂无启用中的订阅", Cloud)
+        } else if (distribution.enabled == 0) Small("暂无启用中的订阅", Cloud)
         else if (unknown == 0) Small("所有已启用的源都已读完", Cloud)
     }
 }
@@ -170,7 +165,7 @@ internal fun rssProblem(code: String): String = when (code) {
     "network" -> "网关无法连接 FreshRSS，请检查网络与证书。"
     "upstream" -> "FreshRSS 服务暂时不可用，请检查服务进程。"
     "format" -> "FreshRSS 响应格式异常，请检查接口版本。"
-    "counts" -> "未读统计暂不可用，列表和文章仍可查看。"
+    "counts" -> "未读统计不完整，缺失的数量显示为「—」。"
     "folders" -> "无法核对完整分类，空分类可能缺失。"
     else -> "未能读取服务状态，请稍后重试。"
 }
@@ -296,9 +291,10 @@ private fun NewVideo(
     val bili = allowBili && platform == 1
     var text by rememberSaveable { mutableStateOf(draft.getOrNull(2).orEmpty()) }
     var nickname by rememberSaveable { mutableStateOf(restore?.title.orEmpty()) }
+    var groupSearch by remember { mutableStateOf("") }
     var categoryId by rememberSaveable {
         mutableLongStateOf(
-            draft.getOrNull(3)?.toLongOrNull()?.takeIf { id -> groups.any { it.id == id } }
+            draft.getOrNull(3)?.toLongOrNull()
                 ?: groups.firstOrNull { it.title.contains("视频") }?.id ?: groups.firstOrNull()?.id ?: -1
         )
     }
@@ -339,7 +335,7 @@ private fun NewVideo(
                     when {
                         error.isNotEmpty() -> Small(error, Copper, lines = 4)
                         resolved != null -> Small("已识别  " + resolved, Tide, lines = 3)
-                        else -> Small("支持 @频道名、频道主页或以 UC 开头的频道 ID。请使用频道地址。", lines = 3)
+                        else -> Small("支持 @频道名、频道主页、频道订阅链接或以 UC 开头的频道 ID。", lines = 3)
                     }
                 OutlinedTextField(
                     nickname,
@@ -350,11 +346,17 @@ private fun NewVideo(
                     isError = !validFeedName(nickname),
                 )
                 Strong("加入分类", 15)
+                if (groups.size > 8) OutlinedTextField(groupSearch, { groupSearch = it.take(100) },
+                    Modifier.fillMaxWidth(), singleLine = true, label = { Text("查找目标分类") })
+                val shown = if (groups.size > 8) groups.filter {
+                    it.title.contains(groupSearch.trim(), ignoreCase = true)
+                } else groups
+                if (shown.isEmpty()) Small("没有匹配的分类")
                 FlowRow(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().heightIn(max = 208.dp).verticalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    groups.forEach { group ->
+                    shown.forEach { group ->
                         val selected = group.id == categoryId
                         FilterChip(
                             selected = selected,
@@ -369,6 +371,7 @@ private fun NewVideo(
                         )
                     }
                 }
+                if (cat == null) Small("原分类已不可用，请重新选择。", Copper, lines = 2)
                 if (src != null && cat != null)
                     Notice((if (bili) "哔哩哔哩" else "YouTube") + "  →  " + cat.title +
                         "\n" + nickname.trim().ifEmpty { src })
@@ -448,7 +451,8 @@ fun FeedsScreen(
     val owner = ui.index?.account
     val mounted = profile != null && (ui.index?.session == null || ui.index.belongsTo(ctx))
     key(profile?.url, owner, generation) {
-        FeedDesk(profile, if (mounted) ui else PulseUi(), tab, selectTab, onPair, onReload, onRefresh)
+        val visible = if (mounted) ui else PulseUi(feedError = if (profile != null) "订阅连接已变化，请重新读取状态" else null)
+        FeedDesk(profile, visible, tab, selectTab, onPair, onReload, onRefresh)
     }
 }
 
@@ -554,7 +558,11 @@ private fun FeedDesk(
         }
         if (profile != null && !busy && (index == null || readOnly) && tab != 1) item {
             Shortcut(Mark.REFRESH, if (index == null && ui.feedError == null) "读取订阅状态" else "重新读取订阅",
-                if (index?.cached == true) "当前显示缓存，重新读取后可操作" else "仅同步列表、未读数与服务健康",
+                when {
+                    index?.cached != true -> "仅同步列表、未读数与服务健康"
+                    index.syncedAt <= 0 -> "缓存缺少上次同步时间，读取后可操作"
+                    else -> "当前显示缓存，重新读取后可操作"
+                },
                 Tide, SoftSea, click = onReload)
         }
         if (profile != null && tab == 1 && index == null) item {
@@ -569,8 +577,11 @@ private fun FeedDesk(
             }
             if (!ui.sending && ui.receipts.isNotEmpty()) item {
                 FeedReceipts(ui.receipts, if (canAdd) { action -> draft = action; add = true } else null)
-            } else if (!busy && index.report != null) item {
-                Notice("上次任务  ·  " + reportText(index.report), index.report.error || index.report.failed > 0)
+            }
+            if (!busy && index.report != null && (ui.receipts.isEmpty() ||
+                    index.report.at > ui.receipts.last().at)) item {
+                Notice("上次任务  ·  " + reportText(index.report),
+                    index.report.error || index.report.failed > 0 || index.report.duplicate)
             }
             if (tab == 1) {
                 item { Column { RssHealth(index, ui.checking || ui.sending, onReload) } }

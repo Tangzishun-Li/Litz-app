@@ -2,6 +2,9 @@ package site.litzs.pulse
 
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.CompositionLocalProvider
@@ -9,7 +12,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -22,6 +25,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume
@@ -36,7 +40,7 @@ import site.litzs.pulse.widget.*
 /** Capture commands at the UI boundary. Nothing is sent to an actual feed account. */
 class RssWorkflowTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
-    @get:Rule val ui = createComposeRule()
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val actions = mutableListOf<FeedAction>()
     private val tab = mutableIntStateOf(0)
@@ -112,6 +116,26 @@ class RssWorkflowTest {
         ui.onNodeWithContentDescription("下一组订阅").assertIsEnabled()
     }
 
+
+    @Test fun unreadLegendAccountsForAllNinetyFiveItemsInTheGallery() {
+        val groups = (1L..4L).map { FeedCategory(it, "分类 " + it) }
+        val counts = listOf(1L to 32, 1L to 15, 2L to 28, 3L to 7, 3L to 4, 4L to 9)
+        index.value = index.value.copy(categories = groups, feeds = counts.mapIndexed { i, (id, unread) ->
+            Feed(i + 10L, "合成源 " + i, "", 0, false, id, unread)
+        })
+        val distribution = index.value.unreadDistribution()
+        assertEquals(95L, distribution.total)
+        assertEquals(listOf(47L, 28L, 11L, 9L), distribution.groups.map { it.count })
+        open()
+        ui.onNodeWithText("95").assertIsDisplayed()
+        ui.onNodeWithText("其他 1 类").assertIsDisplayed()
+        for (count in listOf("47", "28", "11", "9"))
+            ui.onAllNodesWithText(count).onFirst().assertIsDisplayed()
+        ui.runOnIdle { index.value = index.value.copy(feeds = index.value.feeds.map { it.copy(unread = null) }) }
+        ui.onNodeWithText("6 个源未返回未读数").assertIsDisplayed()
+        ui.onNodeWithText("其他 1 类").assertDoesNotExist()
+        ui.onNodeWithText("所有已启用的源都已读完").assertDoesNotExist()
+    }
 
     @Test fun sendsOnlyTheSelectedSourceGroupAndMove() {
         open()
@@ -270,8 +294,9 @@ class RssWorkflowTest {
         val now = System.currentTimeMillis() / 1000
         index.value = index.value.copy(account = owner, syncedAt = now - 60,
             capabilities = setOf("preview", "move", "rename", "renameCategory", "youtube", "bili"),
+            layers = listOf(ServiceLayer("freshrss", true, "healthy", 0, "")),
             categories = index.value.categories.map { it.copy(canRename = true) },
-            feeds = index.value.feeds.map { it.copy(period = 0, errors = 0) })
+            feeds = index.value.feeds.map { it.copy(period = 0, errors = 0, newest = now - 600) })
         val inputs = mutableListOf<Long>()
         val factory: (android.content.Context, Pairing, FeedIndex, Long) -> RssEntrySource = { _, _, state, id ->
             ScopedPreview(checkNotNull(state.account), id, { index.value.account == state.account }) { query ->
@@ -286,20 +311,30 @@ class RssWorkflowTest {
                         summary = "沿途经过三处长廊，适合在小雨里走走。", unread = false, starred = false)), null))
             }
         }
+        ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(0, 0)) }
         ui.setContent {
             ChajianTheme {
                 CompositionLocalProvider(LocalRssPreview provides factory) {
                     Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
-                        FeedsScreen(fixture, PulseUi(index = index.value), 0, {}, {}, {}, { actions.add(it) })
+                        FeedsScreen(fixture, PulseUi(index = index.value), tab.intValue,
+                            { tab.intValue = it }, {}, { error("Unexpected request") }, { actions.add(it) })
                     }
                 }
             }
         }
         ui.waitForIdle()
         gallery("rss-desk")
+        tap("服务健康")
+        ui.onNodeWithText("阅读器接口响应正常").assertIsDisplayed()
+        gallery("rss-health")
+        tap("视频订阅")
+        ui.onNodeWithText("新增视频频道").assertIsDisplayed()
+        gallery("rss-video")
+        tap("订阅源")
         listItem("城市来信")
         tap("城市来信")
         assertTrue(inputs.isEmpty())
+        gallery("rss-source")
         ui.onNodeWithText("预览文章").performScrollTo().performClick()
         ui.waitForIdle()
         assertEquals(listOf(81L), inputs)
@@ -318,7 +353,7 @@ class RssWorkflowTest {
     @Test fun failedVideoCanBeEditedWithTheSameNameAndDestination() {
         val channel = "UC" + "x".repeat(22)
         val old = FeedAction("add/youtube/" + channel + "/9", "添加视频源", "周末观影")
-        open(state = { PulseUi(index = index.value, receipts = listOf(FeedReceipt(old, "频道已存在", true))) })
+        open(state = { PulseUi(index = index.value, receipts = listOf(FeedReceipt(old, "频道已存在", FeedResult.FAILED))) })
         tap("重新编辑频道")
         ui.onNode(hasSetTextAction() and hasText(channel)).assertExists()
         ui.onNode(hasSetTextAction() and hasText("周末观影")).assertExists()
@@ -400,6 +435,38 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun staleAccountRejectionImmediatelyRetiresCachedAndOpenContent() {
+        val store = c.getSharedPreferences("highlights", 0)
+        val saved = store.getString("feed_state", null)
+        val oldRss = store.getString(Part.RSS.name, null)
+        val refresh = c.getSharedPreferences("refresh", 0)
+        val oldGrab = refresh.getBoolean("rss_grab", false)
+        val ticket = RssRequests.generation.value
+        val fixture = Pairing("https://test.invalid/pulse", "device-signature", "")
+        val error = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(409).message("fixture").body("""{"code":"rss_account"}""".toResponseBody()).build()
+        }.build()
+        try {
+            store.edit().putString("feed_state", """{"feeds":[{"id":4,"title":"旧订阅"}]}""").apply()
+            refresh.edit().putBoolean("rss_grab", true).apply()
+            val cached = checkNotNull(PulseService.cachedFeeds(c))
+            assertTrue(cached.belongsTo(c))
+            val failure = runCatching { runBlocking {
+                RssRequests.call(c, fixture, "/rss/preview", JSONObject(), ticket, transport = error)
+            } }.exceptionOrNull()
+            assertTrue(failure is PulseServiceError)
+            assertFalse(RssRequests.active(c, ticket))
+            assertFalse(cached.belongsTo(c))
+            assertFalse(RefreshPlan.RSS.rssOption(c, "grab"))
+            assertNull(PulseService.cachedFeeds(c))
+            assertTrue(Highlights.get(c, Part.RSS).title.isBlank())
+        } finally {
+            store.edit().putString("feed_state", saved).putString(Part.RSS.name, oldRss).apply()
+            refresh.edit().putBoolean("rss_grab", oldGrab).apply()
+        }
+    }
+
     @Test fun accountSwitchIsolatesIdenticalSourceIdsAndRestoresFirstPlan() {
         val prefs = c.getSharedPreferences("feed-clocks-v1", 0)
         val base = SourceSchedule.scope()
@@ -412,6 +479,7 @@ class RssWorkflowTest {
         val oldGrab = plan.rssOption(c, "grab")
         val highlights = c.getSharedPreferences("highlights", 0)
         val oldRss = highlights.getString(Part.RSS.name, null)
+        val oldFeeds = highlights.getString("feed_state", null)
         check(SourceSchedule.account(c) == null && SourceSchedule.all(c).isEmpty())
         try {
             SourceSchedule.save(c, feed, Schedule(95), true, false)
@@ -447,7 +515,7 @@ class RssWorkflowTest {
             SourceSchedule.bind(c, first)
             SourceSchedule.save(c, feed, null, false, false)
             prefs.edit().remove("initial." + base).remove("owner." + base).apply()
-            highlights.edit().putString(Part.RSS.name, oldRss).apply()
+            highlights.edit().putString(Part.RSS.name, oldRss).putString("feed_state", oldFeeds).apply()
             plan.save(c, oldClock, oldBg, oldGrab)
         }
     }

@@ -177,8 +177,14 @@ def collect(items, counts, tags=()):
             "bili" if "/bilibili/user/video/" in item.get("url", "") else "rss")
         row = dict(id=int(key[5:]), title=str(item.get("title") or "未命名")[:256],
                    categoryId=group, kind=kind, period=0)
-        if counts is not None:
-            row["unread"] = max(0, int(counts.get(key, 0)))
+        if counts is not None and key in counts:
+            # Missing is distinct from an explicit zero. Keep valid rows on a partial response.
+            value = str(counts[key].get("count"))
+            if re.fullmatch(r"[0-9]{1,10}", value) and int(value) <= 2147483647:
+                row["unread"] = int(value)
+            newest = str(counts[key].get("newestItemTimestampUsec"))
+            if re.fullmatch(r"[0-9]{1,18}", newest) and 0 < int(newest) // 1000000 < 253402300800:
+                row["newest"] = int(newest) // 1000000
         rows.append(row)
     if not groups:
         register("Uncategorized")
@@ -248,10 +254,14 @@ class Feeds:
         if fetching:
             try:
                 data = json.loads(api("unread-count?output=json"))["unreadcounts"]
-                counts = {r["id"]: int(r["count"]) for r in data}
+                if not isinstance(data, list):
+                    raise ValueError
+                counts = {r["id"]: r for r in data if isinstance(r, dict) and isinstance(r.get("id"), str)}
             except (OSError, ValueError, KeyError, TypeError, HTTPException, Problem):
                 problems.append("counts")
         rows, groups = collect(items, counts, tags)
+        if fetching and counts is not None and any("unread" not in row for row in rows):
+            problems.append("counts")
         caps = ["youtube", "rename", "move", "preview"]
         # A legacy tag with no explicit type could be an article label. Never rename it.
         folders = {t["id"].split("/", 3)[-1] for t in tags if t.get("type") == "folder"
@@ -283,7 +293,9 @@ class Feeds:
             current = groups.get(int(match[1]))
             check(current in folders, 404, "folder_missing")
             check(title and "/" not in title and title != "Uncategorized")
-            check(title.casefold() not in {name.casefold() for name in groups.values()}, 409, "folder_exists")
+            labels = {t["id"].split("/", 3)[-1].casefold() for t in tags if "/label/" in t["id"]}
+            check(title.casefold() not in labels and
+                  title.casefold() not in {name.casefold() for name in groups.values()}, 409, "folder_exists")
             form = dict(s="user/-/label/" + current, dest="user/-/label/" + title, T=api("token").strip())
             check(form["T"] and api("rename-tag", form).strip() == "OK", 502)
             return 200, {"ok": True}

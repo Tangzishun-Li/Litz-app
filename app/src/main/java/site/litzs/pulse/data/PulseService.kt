@@ -229,6 +229,7 @@ data class Feed(
     val kind: String = "rss",
     val period: Int = 3600,
     val failureCode: String = "",
+    val newest: Long? = null,
 )
 
 data class FeedCategory(val id: Long, val title: String, val canRename: Boolean = false)
@@ -412,6 +413,8 @@ object PulseService {
             if (!RssRequests.active(ctx, ticket) || route != SourceSchedule.scope())
                 throw CancellationException("RSS 连接已变更")
             val index = parsed.forKnownAccount(SourceSchedule.account(ctx))
+            if ("account" in index.problems && index.feedUnavailable && cachedFeeds(ctx) != null)
+                RssIntegration.accountChanged(ctx)
             if (index.account != null) SourceSchedule.bind(ctx, index.account)
             val current = index.copy(session = RssRequests.generation.value, route = route)
             if (index.feedUnavailable) {
@@ -475,6 +478,7 @@ object PulseService {
                         f.optString("kind", "rss"),
                         f.optInt("period", 3600),
                         failureCode(f),
+                        f.optLong("newest").takeIf { it in 1..253402300799L },
                     )
                 }
                 .distinctBy { it.id }

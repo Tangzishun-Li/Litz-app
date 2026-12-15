@@ -2,6 +2,7 @@ package site.litzs.pulse.data
 
 import android.content.Context
 import kotlinx.coroutines.flow.Flow
+import site.litzs.pulse.widget.SourceSchedule
 
 /** Versioned integration boundary for an optional reader module. No reader is loaded by default.
  * Stable IDs are scoped to a user-selected account. Credentials are owned by the implementation.
@@ -54,6 +55,15 @@ internal object RssIntegration {
         check(installed(ctx) === bound && bound.extension === api) { "阅读模块已切换" }
         return result
     }
+    fun accountChanged(ctx: Context) {
+        stop()
+        dismissChannel(ctx, SourceSchedule.CHANNEL)
+        ctx.getSharedPreferences("refresh", 0).edit().putBoolean("rss_grab", false).apply()
+        // Only the last server response is ephemeral. Per-account rules remain intact.
+        ctx.getSharedPreferences("highlights", 0).edit().remove("feed_state").apply()
+        Highlights.put(ctx, Part.RSS, Glimpse(note = "账号已变化，请重新读取订阅"))
+    }
+
     fun stop() {
         RssRequests.stop()
         val previous = synchronized(this) { reader.also { reader = null } }

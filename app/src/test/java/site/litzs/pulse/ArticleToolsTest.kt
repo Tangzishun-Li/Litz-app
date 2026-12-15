@@ -115,6 +115,30 @@ class ArticleToolsTest {
         assertNull(cycle.next)
     }
 
+    @Test fun unreadTotalsIncludeOrphansButNeverGuessUnknownOrPausedCounts() {
+        val groups = (1L..9L).map { FeedCategory(it, "分类 " + it) }
+        val feeds = groups.map { Feed(it.id, "合成源", "", 0, false, it.id, it.id.toInt()) }
+        val original = FeedIndex(feeds, groups, false, null)
+        val many = original.unreadDistribution()
+        assertEquals(listOf(9L, 8L, 7L, 21L), many.groups.map { it.count })
+        assertEquals("其他 6 类", many.groups.last().label)
+        assertEquals(45L, many.total)
+        val partial = original.copy(categories = emptyList(), feeds = listOf(
+            feeds[0], feeds[1], feeds[2].copy(unread = null), feeds[3].copy(disabled = true),
+            feeds[4].copy(unread = 0)))
+        val mixed = partial.unreadDistribution()
+        assertEquals(4, mixed.enabled)
+        assertEquals(1, mixed.unknown)
+        assertEquals(listOf(UnreadGroup("未分类", 3)), mixed.groups)
+        assertEquals(3L, mixed.total)
+        val missing = original.copy(feeds = feeds.map { it.copy(unread = null) }).unreadDistribution()
+        assertNull(missing.total)
+        assertTrue(missing.groups.isEmpty())
+        val zero = original.copy(feeds = feeds.map { it.copy(unread = 0) }).unreadDistribution()
+        assertEquals(0L, zero.total)
+        assertTrue(zero.groups.isEmpty())
+    }
+
     @Test fun selectiveRetryNeverExpandsIntoAGroupOrFullRefresh() {
         val group = FeedCategory(3, "每日", true)
         val feed = Feed(4, "天气", "", 1, false, categoryId = 3)
@@ -145,5 +169,11 @@ class ArticleToolsTest {
         assertNull(index.copy(report = report).reportFor("4", report))
         assertNull(index.copy(report = report).reportFor("5", null))
         assertEquals(report, index.copy(report = report).reportFor("4", null))
+        assertEquals(FeedResult.SUBMITTED, FeedAction("4", "抓取").outcome(index, index).result)
+        val rename = FeedAction("rename/4", "修改名称", "周末天气")
+        val renamed = index.copy(feeds = listOf(feed.copy(title = "周末天气")))
+        assertEquals(FeedResult.CONFIRMED, rename.outcome(index, renamed).result)
+        assertEquals(FeedResult.SUBMITTED, rename.outcome(index, renamed.copy(busy = true)).result)
+        assertEquals(FeedResult.SUBMITTED, rename.outcome(index, index).result)
     }
 }

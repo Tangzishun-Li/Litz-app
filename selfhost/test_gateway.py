@@ -367,6 +367,32 @@ class ServerTest(unittest.TestCase):
             self.assertTrue(json.loads(data)["feedUnavailable"])
             self.assertEqual(["network"], json.loads(data)["problems"])
 
+    def test_rss_missing_or_invalid_counts_are_not_read_as_zero(self):
+        self.activate()
+        (self.root / "rss.json").write_text(json.dumps(
+            dict(base="https://rss.invalid", user="fixture", password="fixture")))
+        def fixture(url, form=None, auth=None, limit=0):
+            if url.endswith("ClientLogin"):
+                return "Auth=fixture"
+            if "subscription/list" in url:
+                return json.dumps({"subscriptions": [{"id": "feed/" + str(n)} for n in range(1, 6)]})
+            if "tag/list" in url:
+                return '{"tags":[]}'
+            if "unread-count" in url:
+                return json.dumps({"unreadcounts": [
+                    dict(id="feed/1", count=0), dict(id="feed/2", count="9", newestItemTimestampUsec="1760000123456789"),
+                    dict(id="feed/3", count=-1), dict(id="feed/4", count=True)]})
+            self.fail("unexpected request")
+        with patch.object(feeds, "read", fixture):
+            status, raw = self.api("/rss")
+        self.assertEqual(200, status)
+        state = json.loads(raw)
+        self.assertEqual(["counts"], state["problems"])
+        self.assertEqual([0, 9, None, None, None], [row.get("unread") for row in state["feeds"]])
+        self.assertEqual(1760000123, state["feeds"][1]["newest"])
+        self.assertNotIn("checked", state["feeds"][1])
+        self.assertEqual("Uncategorized", state["categories"][0]["title"])
+
     def test_rss_preview_is_signed_scoped_paginated_and_read_only(self):
         path = self.root / "rss.json"
         config = dict(base="https://rss.invalid", user="first", password="fixture")
@@ -446,7 +472,8 @@ class ServerTest(unittest.TestCase):
                 return json.dumps({"subscriptions": [dict(id="feed/41", categories=[dict(label="周报")])]})
             if "tag/list" in url:
                 return json.dumps({"tags": [{"id": "user/-/label/周报", "type": "folder"},
-                                            {"id": "user/-/label/旧标签"}]})
+                                             {"id": "user/-/label/旧标签"},
+                                             {"id": "user/-/label/文章标签", "type": "tag"}]})
             if "unread-count" in url:
                 return '{"unreadcounts":[]}'
             if url.endswith("token"):
@@ -467,6 +494,7 @@ class ServerTest(unittest.TestCase):
             body = dict(account=state["account"], title="每周观察")
             self.assertEqual(404, self.api(prefix + str(label["id"]), body)[0])
             self.assertEqual(409, self.api(route, dict(body, title="旧标签"))[0])
+            self.assertEqual(409, self.api(route, dict(body, title="文章标签"))[0])
             self.assertEqual(400, self.api(route, dict(body, title="  "))[0])
             self.assertEqual(404, self.api("/rss/refresh/41", {})[0])
             self.assertFalse(changes)

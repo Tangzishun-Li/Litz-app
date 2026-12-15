@@ -4,6 +4,36 @@ private val number = Regex("[1-9][0-9]{0,12}")
 private val channel = Regex("UC[A-Za-z0-9_-]{22}")
 private val uploader = Regex("[1-9][0-9]{0,18}")
 
+internal data class UnreadGroup(val label: String, val count: Long)
+
+internal data class UnreadDistribution(
+    val enabled: Int, val errors: Int, val unknown: Int, val groups: List<UnreadGroup>,
+) {
+    val total = groups.sumOf { it.count }.takeUnless { enabled > 0 && enabled == unknown }
+}
+
+/** The total, bar and legend must account for exactly the same unread items. */
+internal fun FeedIndex.unreadDistribution(): UnreadDistribution {
+    val active = feeds.filterNot { it.disabled }
+    val names = categories.associate { it.id to it.title.ifBlank { "未分类" } }
+    val counts = mutableMapOf<Long, Long>()
+    var unknown = 0
+    for (feed in active) {
+        val value = feed.unread
+        if (value == null || value < 0) {
+            unknown++
+        } else if (value > 0) {
+            val id = feed.categoryId.takeIf { it in names } ?: 0L
+            counts[id] = (counts[id] ?: 0L) + value
+        }
+    }
+    val ranked = counts.entries.sortedWith(compareByDescending<Map.Entry<Long, Long>> { it.value }.thenBy { it.key })
+    val groups = ranked.take(3).map { (id, count) -> UnreadGroup(names[id] ?: "未分类", count) }.toMutableList()
+    val others = ranked.drop(3)
+    if (others.isNotEmpty()) groups.add(UnreadGroup("其他 " + others.size + " 类", others.sumOf { it.value }))
+    return UnreadDistribution(active.size, active.count { it.errors > 0 }, unknown, groups)
+}
+
 internal fun validFeedName(name: String) =
     name.length <= 48 && name.none { it.isISOControl() || it in "<>" }
 
@@ -58,15 +88,17 @@ internal fun FeedIndex.commands(action: FeedAction): List<FeedAction> {
     }
 }
 
+enum class FeedResult { CONFIRMED, SUBMITTED, FAILED, SKIPPED }
+
 data class FeedReceipt(
     val action: FeedAction,
     val message: String,
-    val failed: Boolean,
+    val result: FeedResult,
     val at: Long = System.currentTimeMillis() / 1000,
 )
 
 /** A status read is not a fetch receipt. Never claim success from a previous job's report. */
-internal fun FeedAction.outcome(before: FeedIndex, after: FeedIndex): String {
+internal fun FeedAction.outcome(before: FeedIndex, after: FeedIndex): FeedReceipt {
     val fields = path.split("/")
     val id = fields.getOrNull(1)?.toLongOrNull()
     val source = after.feeds.firstOrNull { it.id == id }
@@ -83,7 +115,7 @@ internal fun FeedAction.outcome(before: FeedIndex, after: FeedIndex): String {
         }
         else -> false
     }
-    return when {
+    val detail = when {
         after.feedUnavailable -> "已提交，暂时无法核对结果"
         after.busy -> "已提交，服务仍在处理"
         verified -> "已生效"
@@ -91,6 +123,8 @@ internal fun FeedAction.outcome(before: FeedIndex, after: FeedIndex): String {
             "已提交，列表尚未确认变更"
         else -> "已提交，服务器未返回抓取明细"
     }
+    val confirmed = verified && !after.feedUnavailable && !after.busy
+    return FeedReceipt(this, detail, if (confirmed) FeedResult.CONFIRMED else FeedResult.SUBMITTED)
 }
 
 internal fun FeedIndex.reportFor(path: String, previous: FeedReport?): FeedReport? =

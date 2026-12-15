@@ -86,7 +86,10 @@ internal fun RssPreviewSheet(
                             Strong(row.title, 17, Navy, lines = 2)
                             if (row.summary.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
-                                Small(row.summary, Print, lines = 3)
+                                val excerpt = remember(row.summary) {
+                                    row.summary.lineSequence().filter { it.isNotBlank() }.joinToString(" ") { it.trim() }
+                                }
+                                Small(excerpt, Print, lines = 3)
                             }
                         }
                     }

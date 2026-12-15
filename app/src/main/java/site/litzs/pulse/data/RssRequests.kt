@@ -45,11 +45,14 @@ internal object RssRequests {
 
     fun active(c: Context, ticket: Long) = ticket == generation.value && Part.RSS.enabled(c)
 
-    private fun error(response: Response): PulseServiceError {
+    private fun error(response: Response, changed: () -> Unit): PulseServiceError {
         val code = runCatching { JSONObject(response.peekBody(1024).string()).optString("code") }.getOrNull()
         val reason = when (code) {
             "duplicate" -> "这个频道已经订阅，可在视频订阅中查找"
-            "rss_account" -> "FreshRSS 账号已变化，请重新读取状态"
+            "rss_account" -> {
+                if (response.code == 409) changed()
+                "FreshRSS 账号已变化，请重新读取状态"
+            }
             "feed_missing" -> "这个订阅源已移除，请重新读取状态"
             "folder_missing" -> "分类已变化，请重新读取状态"
             "folder_exists" -> "已有同名分类，请换个名称"
@@ -100,7 +103,12 @@ internal object RssRequests {
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val result = response.use {
-                            if (!it.isSuccessful) throw error(it)
+                            if (!it.isSuccessful) throw error(it) {
+                                synchronized(this@RssRequests) {
+                                    checkActive()
+                                    RssIntegration.accountChanged(context)
+                                }
+                            }
                             val source = it.body?.source() ?: throw PulseServiceError("服务未返回数据")
                             if (source.request(524289L)) throw PulseServiceError("订阅响应过大，请缩小范围")
                             source.readUtf8()

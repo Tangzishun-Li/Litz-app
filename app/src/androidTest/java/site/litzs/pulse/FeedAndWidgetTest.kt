@@ -38,10 +38,12 @@ class FeedAndWidgetTest {
 
     @Test fun feedDiagnosticsOnlyAcceptRecognizedReasonCodes() {
         val state = PulseService.parseFeeds(JSONObject("""{"feeds":[
-            {"id":1,"title":"合成源","errors":1,"reason":"timeout"},
-            {"id":2,"title":"另一个源","errors":1,"reason":"sensitive detail"}
+            {"id":1,"title":"合成源","errors":1,"reason":"timeout","newest":1760000123},
+            {"id":2,"title":"另一个源","errors":1,"reason":"sensitive detail","newest":-2}
         ],"result":{"error":true,"reason":"403"}}"""))
         assertEquals("timeout", state.feeds.first { it.id == 1L }.failureCode)
+        assertEquals(1760000123L, state.feeds.first { it.id == 1L }.newest)
+        assertNull(state.feeds.first { it.id == 2L }.newest)
         assertEquals("", state.feeds.first { it.id == 2L }.failureCode)
         assertEquals("403", state.report?.failureCode)
         assertTrue(site.litzs.pulse.ui.reportText(checkNotNull(state.report)).contains("拒绝访问"))
@@ -49,6 +51,12 @@ class FeedAndWidgetTest {
 
     @Test
     fun youtubeHandleAndHealthFailure() {
+        val channel = "UC" + "b".repeat(22)
+        val xml = "/feeds/videos.xml?channel_id=" + channel
+        assertEquals(channel, site.litzs.pulse.ui.videoId("https://www.youtube.com" + xml, false))
+        assertNull(site.litzs.pulse.ui.videoId("https://youtube.com.example.org" + xml, false))
+        assertEquals("87", site.litzs.pulse.ui.videoId("https://m.bilibili.com/space/87?test=1", true))
+        assertNull(site.litzs.pulse.ui.videoId("https://example.org/space/87", true))
         assertEquals(
             "Channel-01",
             site.litzs.pulse.ui.youtubeHandle("https://m.youtube.com/@Channel-01/videos?si=test"),

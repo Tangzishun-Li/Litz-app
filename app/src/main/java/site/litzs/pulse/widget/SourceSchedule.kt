@@ -97,10 +97,7 @@ internal object SourceSchedule {
         if (previous == null) edit.putString("initial." + route, owner)
         edit.apply()
         if (previous != null) {
-            RssIntegration.stop()
-            dismissChannel(c, CHANNEL)
-            c.getSharedPreferences("refresh", 0).edit().putBoolean("rss_grab", false).apply()
-            Highlights.put(c, Part.RSS, Glimpse())
+            RssIntegration.accountChanged(c)
             reconcile(c, replace = true)
             RefreshPlan.changed.update { it + 1 }
         }
