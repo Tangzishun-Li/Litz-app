@@ -50,7 +50,7 @@ private val skies = listOf(
 
 private fun Density.woodcut(seed:Int,w:Float,h:Float):DrawScope.()->Unit {
         val colors=skies[seed.mod(skies.size)]
-    if (seed.floorDiv(5).mod(5)!=0) return jacketScene(seed,w,h,colors)
+        if (seed.floorDiv(5).mod(5)!=0) return jacketScene(seed,w,h,colors)
         val rng = kotlin.random.Random(seed)
         val sky = Brush.verticalGradient(colors.take(3))
         val x = w * (.44f + rng.nextFloat() * .35f)
