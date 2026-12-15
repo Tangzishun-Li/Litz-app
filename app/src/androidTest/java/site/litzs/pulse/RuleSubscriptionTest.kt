@@ -198,6 +198,23 @@ class RuleSubscriptionTest {
         assertTrue(runCatching { WebRules.searchResults(page,dynamic) }.isFailure)
     }
 
+    @Test fun sameBookWithMovedOrReplacedChaptersNeverTrustsAnOrdinal() {
+        fun info(vararg ids:String)=JSONObject().put("chapters",JSONArray(ids.map {name->
+            JSONObject().put("url","https://novel.invalid/"+name).put("title","同名章")
+        }))
+        fun local(vararg ids:String)=Volume(digest("mapped"),"同书","作者","连载",1L,
+            Serials.indexed(info(*ids),false))
+        val cloud=JSONObject().put("serial",info("a","b")).put("kind","连载")
+            .put("page",1).put("section",local("a","b").pages[1].src)
+        val chart=checkNotNull(ChapterMap.resolve(c,local("c","b","a"),cloud))
+        assertEquals(2,chart[0])
+        assertEquals(1,chart[1])
+        assertNull(chart[2])
+        assertNull(ChapterMap.resolve(c,local("b","b","a"),cloud))
+        assertNull(ChapterMap.resolve(c,local("a","replacement"),cloud))
+        assertNull(ChapterMap.resolve(c,local("b","a"),cloud.put("section","wrong")))
+    }
+
     @Test fun websiteAndLoginFollowOnlyTheActiveChapterSource() {
         val first=ReadingSource(fixtureBook("https://novel.invalid/","初版"))
         val other=ReadingSource(fixtureBook("https://chapter.invalid/","替代站点"))

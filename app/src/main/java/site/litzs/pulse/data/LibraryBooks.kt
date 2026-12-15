@@ -152,18 +152,28 @@ internal object LibraryBooks {
         } finally { temp.delete() }
     }
 
-    fun merge(c: Context, row: JSONObject, fresh: Boolean) {
+    fun merge(c: Context, row: JSONObject, fresh: Boolean):Boolean {
         val id = row.getString("id")
         val book = ReaderStore.load(c,id)
+        val map=ChapterMap.resolve(c,book,row)?:return false
+        val notes=row.optJSONArray("notes")?.objects().orEmpty().take(30000).map {value->
+            val jot=Jot.read(value)
+            val where=map[jot.point.section]?:return false
+            if(where==jot.point.section)jot
+            else jot.copy(point=jot.point.copy(section=where,title=book.pages[where].title,
+                percent=where*100/book.pages.size))
+        }
+        val marks=row.optJSONArray("marks")
+        val incoming=if(marks==null)emptyList() else
+            (0 until minOf(30000,marks.length())).map {map[marks.optInt(it,-1)]?:return false}
         val at = row.getLong("at").coerceIn(0,8_000_000_000)
         val edit = ReaderStore.prefs(c).edit()
         if (fresh || at > book.at) {
-            val section = row.optString("section")
-            val page = book.pages.indexOfFirst { section.isNotEmpty() && it.src == section }
-                .takeIf { it >= 0 } ?: row.optInt("page").coerceIn(book.pages.indices)
+            val remote=row.getInt("page")
+            val page=map[remote]?:return false
             edit.putInt(id+"page",page).putLong(id+"at",at)
                 .putInt(id+"offset",row.optInt("offset").coerceIn(0,50000000))
-                .putInt(id+"percent",row.optInt("percent",-1).coerceIn(-1,100))
+                .putInt(id+"percent",if(remote==page)row.optInt("percent",-1).coerceIn(-1,100) else -1)
                 .putString(id+"location",row.optString("location").take(8192))
                 .putBoolean(id+"finished",row.optBoolean("finished"))
                 .remove(id+"tiny")
@@ -175,16 +185,13 @@ internal object LibraryBooks {
         if(fresh || book.tags.isEmpty())edit.putString(id+"tags",row.field("tags").take(512))
         if(fresh || book.memo.isEmpty())edit.putString(id+"memo",row.field("memo").take(8192))
         if(fresh || book.summary.isEmpty())edit.putString(id+"summary",row.field("summary").take(8192))
-        row.optJSONArray("marks")?.let { a ->
-            val incoming=(0 until minOf(30000,a.length())).map { a.optInt(it,-1) }.filter {it in book.pages.indices}
+        if(marks!=null) {
             edit.putStringSet(id+"marks",(book.marks+incoming).mapTo(hashSetOf()) { it.toString() })
         }
         edit.putBoolean(id+"favorite", book.favorite || row.optBoolean("favorite"))
             .putLong(id+"opened",maxOf(book.opened,row.optLong("opened").coerceIn(0,8_000_000_000)))
             .putLong(id+"seconds",maxOf(book.seconds,row.optLong("seconds").coerceIn(0,8_000_000_000)))
             .apply()
-        val notes = row.optJSONArray("notes")?.objects().orEmpty().take(30000)
-            .map { Jot.read(it) }.filter { it.point.section in book.pages.indices }
         if (notes.isNotEmpty()) Notebook.save(c,book,(Notebook.all(c,book)+notes).distinctBy { it.id })
         if(fresh) {
             ReaderStore.prefs(c).edit().putBoolean(id+"pinned",row.optBoolean("pinned"))
@@ -195,6 +202,7 @@ internal object LibraryBooks {
             row.optJSONObject("filters")?.let { FilterPlan.read(it).save(c,id) }
         }
         if (fresh) row.optJSONObject("style")?.let { ReadingStyle.load(c,id,it).save(c,id) }
+        return true
     }
 
     fun mergeRules(c: Context, root: JSONObject) {

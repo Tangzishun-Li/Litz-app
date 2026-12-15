@@ -45,6 +45,7 @@ internal class LibrarySync(
     val options get() = LibraryOptions(prefs.getBoolean("all",false),prefs.getBoolean("rules",true))
     val lastNotice get() = prefs.getString("outcome","").orEmpty()
     val lastHead get() = prefs.getString("head","").orEmpty()
+    val pendingReview get() = prefs.getStringSet("chapterReview",emptySet()).orEmpty().toSet()
 
     private fun checkReader() {
         if (!Part.READER.enabled(c) || PhoneIdentity.EDGE != net.server || net.server.isBlank())
@@ -259,8 +260,9 @@ internal class LibrarySync(
         return result
     }
 
-    private fun record(state: LibraryState, opt: LibraryOptions?, msg: String, count: Int): LibraryReport {
+    private fun record(state: LibraryState, opt: LibraryOptions?, msg: String, count: Int,review:Set<String> = emptySet()): LibraryReport {
         val edit = prefs.edit().putString("head",state.head).putString("outcome",msg)
+            .putStringSet("chapterReview",review.toSet())
         if (opt != null) edit.putBoolean("all",opt.all).putBoolean("rules",opt.rules)
         edit.apply()
         return LibraryReport(state,msg,count)
@@ -271,14 +273,19 @@ internal class LibrarySync(
         pending.listFiles().orEmpty().filter { it.isFile && it.lastModified()<oldest }.forEach { it.delete() }
     }
 
-    suspend fun upload(password: String, opt: LibraryOptions, background: Boolean = false): LibraryReport =
+    suspend fun upload(password: String, opt: LibraryOptions, background: Boolean = false,
+        confirmed:Set<String> = emptySet(),expected:String?=null): LibraryReport =
         withContext(Dispatchers.IO) {
             guard.withLock {
                 require(password.length in 10..256)
                 checkReader()
                 reap()
                 if (background && !automatic) throw CancellationException()
+                val blocked=pendingReview
+                if(blocked.isNotEmpty() && (background || confirmed!=blocked || expected!=lastHead))
+                    throw LibraryIssue("有 "+blocked.size+" 本书目录或分章不同，请先在云端书库核对")
                 val state = net.status()
+                if(expected!=null && expected!=state.head)throw LibraryHttp(409)
                 if (state.head != lastHead && (state.head.isNotBlank() || lastHead.isNotBlank()))
                     throw LibraryHttp(409)
                 val pass = password.toCharArray()
@@ -378,6 +385,7 @@ internal class LibrarySync(
                 val rows = root.getJSONArray("books").objects()
                 LibraryBooks.mergeRules(c,root)
                 var added = 0
+                val conflicts=linkedSetOf<String>()
                 for ((i,row) in rows.withIndex()) {
                     ensureActive()
                     checkReader()
@@ -394,11 +402,12 @@ internal class LibrarySync(
                         } else Serials.restoreIndex(c,row)
                         added++
                     }
-                    LibraryBooks.merge(c,row,fresh)
+                    if(!LibraryBooks.merge(c,row,fresh))conflicts+=id
                 }
-                val msg = "已合并 "+rows.size+" 本  ·  新增 "+added+" 本"
+                val msg = "已处理 "+rows.size+" 本  ·  新增 "+added+" 本"+
+                    if(conflicts.isEmpty())"" else "  ·  "+conflicts.size+" 本目录或分章不同，已保留手机位置与笔记"
                 val head = edition.head == state.head
-                if (head) record(state,null,msg,added)
+                if (head) record(state,null,msg,added,conflicts)
                 else LibraryReport(state,msg+"，未改写云端最新版",added)
             } finally {
                 key.fill(0)

@@ -253,6 +253,23 @@ class GatewayRoundTripTest {
             assertTrue(sync.compareBook(password,v.id,twoBooks.head).same)
             assertTrue(sync.compareBook(password,added.id,twoBooks.head).same)
             assertEquals(83000L,MusicHandoff.preview(sync.readQueue(password,twoBooks.editions.first()),emptyList(),true).resume().position)
+            // An unresolved division must not be silently replaced by the next scheduled upload.
+            val split=TextIndex.apply(c,added,Division(limit=8000))
+            prefs.edit().putInt(split.id+"percent",37).putLong(split.id+"at",1).apply()
+            val activeHead=twoBooks.editions.first()
+            sync.merge(password,activeHead)
+            assertEquals(setOf(split.id),sync.pendingReview)
+            assertEquals(37,ReaderStore.load(c,split.id).percent)
+            val both=options.copy(all=true)
+            assertTrue(runCatching{sync.upload(password,both)}.exceptionOrNull() is LibraryIssue)
+            sync.auto(true,password,both)
+            try {
+                assertTrue(runCatching{sync.automaticUpload()}.exceptionOrNull() is LibraryIssue)
+            } finally {sync.auto(false)}
+            assertEquals(twoBooks.head,sync.poll().head)
+            TextIndex.apply(c,ReaderStore.load(c,split.id),Division())
+            sync.merge(password,activeHead)
+            assertTrue(sync.pendingReview.isEmpty())
             ReaderStore.remove(c,added)
         }
         send(Request.Builder().url("http://127.0.0.1:19838/fixture/finished").build(),204)

@@ -74,3 +74,36 @@ internal data class ProgressReview(
         }
     }
 }
+
+/** Old editions and local alternatives can reuse the same book id. A matching
+ * page number alone says nothing about where the notes belong. Resolve the
+ * complete correspondence before changing any book preference. */
+internal class ChapterMap private constructor(private val positions:IntArray) {
+    operator fun get(index:Int)=positions.getOrNull(index)
+    companion object {
+        fun resolve(c:Context,v:Volume,row:JSONObject):ChapterMap? {
+            if(v.kind!=row.optString("kind"))return null
+            val at=row.optInt("page",-1)
+            if(!v.online) {
+                if(!SectionKey.matches(c,v,row))return null
+                return ChapterMap(IntArray(v.pages.size){it})
+            }
+            val remote=Serials.indexed(row.getJSONObject("serial"),v.comic)
+            if(remote.isEmpty() || remote.size>v.pages.size || at !in remote.indices ||
+                remote[at].src!=row.optString("section"))return null
+            if(remote.indices.all {remote[it].src==v.pages[it].src})return ChapterMap(IntArray(remote.size){it})
+            val local=HashMap<String,Int>()
+            v.pages.forEachIndexed {index,leaf->
+                if(local.put(leaf.src,index)!=null)local[leaf.src]=-1
+            }
+            val seen=HashSet<Int>()
+            val positions=IntArray(remote.size)
+            for((index,leaf) in remote.withIndex()) {
+                val destination=local[leaf.src]?:return null
+                if(destination<0 || !seen.add(destination))return null
+                positions[index]=destination
+            }
+            return ChapterMap(positions)
+        }
+    }
+}
