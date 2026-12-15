@@ -1,0 +1,63 @@
+name: 故障与回归
+description: 留下可重现的操作和预期结果，便于补上回归测试。
+title: "[故障] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容会公开。请勿上传完整日志、真实服务地址、配对码、账号、私有订阅或备份。
+        请用合成资料复现，截图先检查通知栏和背景。涉及资料丢失时先保留现状，不必卸载或清空数据。
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及哪些模块
+      multiple: true
+      options:
+        - 音乐
+        - 阅读与书源
+        - 兴趣馆
+        - RSS 与视频订阅
+        - 工作台、导航与小组件
+        - 服务器、NAS 与同步
+        - 连接、设备与用量
+        - 安装、更新与存档
+        - 其他或暂不确定
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 版本与运行环境
+      description: 写明 Litz 版本、Android 版本或服务器组件，以及全新安装或从哪个版本升级。无需设备标识。
+      placeholder: Android 17 模拟器，从前一正式版直接覆盖安装
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 最短复现步骤
+      placeholder: |
+        1. 用两首合成音频建立歌单
+        2. 播放后暂停，拖动到中间
+        3. 重新打开播放页面
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: 实际发生了什么
+      description: 可以补充出现频率、最近正常版本和脱敏后的界面提示。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 正确结果应当是什么
+      description: 写出修复后仍需要保留的资料和状态，方便将其写成断言。
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 补充证据
+      description: 可选填公开测试名称、Actions 链接或合成数据截图。请先确认不含私人信息。

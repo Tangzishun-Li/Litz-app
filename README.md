@@ -161,6 +161,6 @@ flowchart TB
 
 调试包在 `app/build/outputs/apk/debug/`。自行构建的 release 默认为未签名包，需用自己的密钥签名。请固定保管该密钥，以便今后覆盖更新。自签版本不能用官方签名的安装包直接覆盖。
 
-[贡献与验证](docs/architecture.md#开发验证) · [问题反馈](https://github.com/Tangzishun-Li/Litz-app/issues) · [开发者 Tangzishun-Li](https://github.com/Tangzishun-Li) · [GPL-3.0-only](LICENSE)
+[并行开发与分工](docs/development/README.md) · [仓库规则](AGENTS.md) · [贡献与验证](docs/architecture.md#开发验证) · [问题反馈](https://github.com/Tangzishun-Li/Litz-app/issues) · [开发者 Tangzishun-Li](https://github.com/Tangzishun-Li) · [GPL-3.0-only](LICENSE)
 
 提交反馈前，请遮盖设备地址、令牌、订阅链接和私人内容。
