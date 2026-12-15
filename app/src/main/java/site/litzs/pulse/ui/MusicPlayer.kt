@@ -34,20 +34,7 @@ import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.digest
 
-internal suspend fun localSongs(c:Context,uris:List<Uri>)=withContext(Dispatchers.IO) {
-    val resolver=c.contentResolver
-    uris.distinct().mapNotNull { uri ->
-        ensureActive()
-        if (uri.scheme!="content") return@mapNotNull null
-        runCatching {
-            runCatching { resolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val name=resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
-                if(it.moveToFirst()) it.getString(0) else null
-            }?.substringBeforeLast('.')?.take(160).orEmpty().ifBlank { "本地音频" }
-            Track(digest(uri.toString()),name,"","","本机",0,"song","","",0,"",uri.toString())
-        }.getOrNull()
-    }
-}
+internal suspend fun localSongs(c:Context,uris:List<Uri>)=PhoneAudio.readDocuments(c,uris)
 
 private fun clockText(value:Long):String {
     val time=value.coerceAtLeast(0)/1000
@@ -108,7 +95,7 @@ private fun Sleeve(t:Track,playing:Boolean) {
     val app=LocalContext.current.applicationContext
     val picture by produceState<android.graphics.Bitmap?>(null,t.key) {
         value=null
-        if (t.onNas && t.nasCover.isNotEmpty()) value=withContext(Dispatchers.IO) {
+        if (t.onNas && t.nasCover.isNotEmpty() && withContext(Dispatchers.IO){!PhoneAudio.offline(app,t).isFile}) value=withContext(Dispatchers.IO) {
             try { NasAccess.resolve(app,t).cover(t) }
             catch (e:CancellationException) { throw e }
             catch (_:Exception) { null }
@@ -140,6 +127,10 @@ private fun Sleeve(t:Track,playing:Boolean) {
             drawCircle(tint,radius*.37f)
             drawCircle(Navy,radius*.048f)
         }
+        val poster by produceState<java.io.File?>(null,t.key) {
+            value=if(t.phoneAudio || t.onNas)PhoneAudio.artwork(app,t) else null
+        }
+        poster?.let {AsyncImage(it,t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
         picture?.let { bitmap ->
             Image(bitmap.asImageBitmap(),t.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
         }
@@ -172,6 +163,10 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
         return
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
+    var details by remember(t.key){mutableStateOf(false)}
+    val rev by ListeningLibrary.revision.collectAsState()
+    val liked by produceState(false,t.key,rev){value=ListeningLibrary.lookup(c,t.key)?.liked==true}
+    val scope=rememberCoroutineScope()
     var timer by rememberSaveable { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
     val activePath by LitzPlayer.route.collectAsStateWithLifecycle()
@@ -204,7 +199,14 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
             }
             @Composable fun Controls(modifier:Modifier) {
                 Column(modifier,horizontalAlignment=Alignment.CenterHorizontally) {
-                    Strong(t.name,if(compact)18 else 23,lines=1)
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
+                        Text(t.name,Modifier.weight(1f,fill=false).clickable{details=true},fontSize=if(compact)18.sp else 23.sp,
+                            fontWeight=androidx.compose.ui.text.font.FontWeight.Bold,color=Print,maxLines=1,
+                            overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        IconButton({scope.launch {ListeningLibrary.like(c,t,!liked)}},Modifier.size(38.dp)){
+                            Glyph(Mark.HEART,if(liked)Copper else Quiet,21.dp,if(liked)"取消喜欢" else "喜欢")
+                        }
+                    }
                     Small(listOfNotNull(t.artist.takeIf(String::isNotBlank),if(t.onNas)activePath?.label?:"飞牛" else t.provider)
                         .joinToString("  ·  "),modifier=Modifier.padding(top=3.dp),lines=1)
                     if(deck.error.isNotEmpty()) Text(deck.error+"  ·  设置",Modifier.clickable {controls=true},color=Copper,fontSize=13.sp,maxLines=2)
@@ -261,6 +263,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     Box {
                         IconButton({ timer=true }) { Glyph(Mark.CLOCK,if(deck.stopAt>0 || deck.stopAfter)Tide else Print,22.dp,"定时停止") }
                         DropdownMenu(timer,{timer=false}) {
+                            DropdownMenuItem(text={Text("歌曲详情与离线")},onClick={timer=false;details=true})
                             DropdownMenuItem(text={Text("播放与网络设置")},onClick={timer=false;controls=true})
                             if(LitzPlayer.service!=null) {
                                 DropdownMenuItem(text={Text("播完这首暂停")},onClick={timer=false;LitzPlayer.sleep(-1)})
@@ -276,6 +279,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     }
                 }
                 if(deck.stopAfter) Small("播完这首暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
+            if(details)TrackSheet(t,{details=false}){if(!deck.playing)LitzPlayer.toggle(c)}
             if(controls)MusicPreferences {controls=false}
                 if(customTimer)AlertDialog(onDismissRequest={customTimer=false},title={Text("定时暂停")},
                 text={OutlinedTextField(minutesText,{minutesText=it.filter(Char::isDigit).take(3)},
@@ -303,6 +307,8 @@ private fun QueueList(deck:Deck,show:()->Unit) {
     val state=rememberLazyListState((deck.index-2).coerceAtLeast(0))
     val scope=rememberCoroutineScope()
     val undo by LitzPlayer.canUndo.collectAsStateWithLifecycle()
+    var save by remember {mutableStateOf(false)}
+    if(save)SaveMix(deck.songs,{save=false})
     var dragging by remember {mutableLongStateOf(0L)}
     var y by remember {mutableFloatStateOf(0f)}
     var target by remember {mutableIntStateOf(-1)}
@@ -315,6 +321,7 @@ private fun QueueList(deck:Deck,show:()->Unit) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
             TextButton({scope.launch {state.animateScrollToItem(deck.index)}}){Text("当前曲目")}
             TextButton({LitzPlayer.undo(c)},enabled=undo){Text("撤销")}
+            TextButton({save=true}){Text("存为歌单")}
             Small("长按序号拖动",Quiet)
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -374,6 +381,7 @@ private fun SongWords(t:Track,p:Pairing?,position:Long) {
             when {
                 !Part.MUSIC.enabled(c)->emptyList()
                 t.onNas->withContext(Dispatchers.IO) {NasAccess.resolve(c,t).lyricVersions(t)}
+                t.phoneAudio->PhoneAudio.lyrics(c,t).takeIf {it.isNotBlank()}?.let { listOf("本机 LRC" to it) }.orEmpty()
                 t.document.isNotEmpty()->emptyList()
                 else->{
                     val response=Station.call(p,"/music/lyric/"+t.key)
@@ -425,6 +433,7 @@ internal fun MusicPreferences(close:()->Unit) {
     var record by remember {mutableStateOf(prefs.getBoolean("record",true))}
     var privacy by remember {mutableStateOf(prefs.getBoolean("hide-song",false))}
     var nas by remember {mutableStateOf(false)}
+    var folders by remember {mutableStateOf(false)}
     LibrarySheet("音乐设置",close,"播放、网络与隐私") {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(13.dp)) {
             PanelBox(color=SoftSea,pad=16) {
@@ -433,6 +442,7 @@ internal fun MusicPreferences(close:()->Unit) {
                     wifi=it;prefs.edit().putBoolean("wifiOnly",it).apply()
                 }
             }
+            Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}
             Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
             BookSwitch("记录听歌",record,"关闭后暂停新增听歌时长与最近听过，仍保留继续播放所需的队列。"){
                 record=it;prefs.edit().putBoolean("record",it).apply()
@@ -443,6 +453,7 @@ internal fun MusicPreferences(close:()->Unit) {
             Small("手机队列最多 20,000 项，允许重复。服务器歌单按曲目去重，单张上限 1,000 首。",lines=3)
         }
     }
+    if(folders)MusicFolders {folders=false}
     if(nas)NasListening({nas=false}) {songs,start->
         if(LitzPlayer.play(c,songs,start).accepted){nas=false;close()}
     }

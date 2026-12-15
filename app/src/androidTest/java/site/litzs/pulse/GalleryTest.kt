@@ -210,6 +210,7 @@ class GalleryTest {
         ui.runOnIdle{ target=Destination.BOOKS }
         ui.waitUntil(10000){ui.onAllNodesWithText("书源").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("书源").performClick()
+        ui.waitForIdle()
         ui.waitUntil(10000){ui.onAllNodesWithText("林间书屋").fetchSemanticsNodes().isNotEmpty()}
         capture("book-sources")
         ui.onNodeWithText("书源订阅").performClick()

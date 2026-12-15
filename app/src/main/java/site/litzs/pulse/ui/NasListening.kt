@@ -145,6 +145,7 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
     var section by remember { mutableStateOf(NasList.RECENT) }
     var detail by remember { mutableStateOf<NasGroup?>(null) }
     var artist by remember {mutableStateOf<NasGroup?>(null)}
+    var savingList by remember {mutableStateOf<List<Track>?>(null)}
     var menu by remember {mutableStateOf<Track?>(null)}
     var groupPage by remember { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(0) }
@@ -236,6 +237,7 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Strong(if(rows.total>rows.tracks.size) "共 "+rows.total+" 首" else rows.tracks.size.toString()+" 首",16,
                         modifier=Modifier.weight(1f))
+                    IconButton({savingList=rows.tracks}){Glyph(Mark.BOOKMARK,Tide,19.dp,"复制到手机歌单")}
                     TextButton({message=LitzPlayer.append(c,rows.tracks).hint}){Text("加到队尾")}
                     Button({if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,null)}) {
                         Text(if (page>0 || rows.more) "播放本页" else "播放全部")
@@ -283,6 +285,7 @@ internal fun NasListening(close: () -> Unit, play: (List<Track>,Track?) -> Unit)
             }
         }
     }
+    savingList?.let {tracks->SaveMix(tracks,{savingList=null}){m->savingList=null;message="已复制到「"+m.title+"」"}}
     if(p!=null)menu?.let {song->NasTrackActions(p,song,section==NasList.FAVORITES && group==null,
         close={menu=null},done={msg->message=msg;menu=null})}
 }
@@ -346,6 +349,8 @@ private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     val allow=MusicRoutes.editAllowed(c,p)
+    var details by remember {mutableStateOf(false)}
+    if(details)TrackSheet(t,{details=false}){LitzPlayer.play(c,listOf(t))}
     var confirm by remember {mutableStateOf("")}
     var list by remember {mutableStateOf<NasGroup?>(null)}
     var owned by remember {mutableStateOf<List<NasGroup>?>(null)}
@@ -366,6 +371,7 @@ private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,
             Small(t.subtitle+"  ·  "+t.length,lines=3)
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank())Notice(error,true)
+            Shortcut(Mark.FOLDER,"歌曲详情与离线","喜欢、手机歌单和听歌记录"){details=true}
             Shortcut(Mark.ADD,"加到队尾","保留现有播放位置"){done(LitzPlayer.append(c,listOf(t)).hint)}
             if(allow) {
                 val label=if(starred)"从飞牛喜欢中移除" else "加入飞牛喜欢"

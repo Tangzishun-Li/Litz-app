@@ -193,6 +193,67 @@ class MusicShelfUiTest {
         }
     }
 
+    @Test fun phoneMixesAreVersionedAndListeningIsSeparate():Unit=kotlinx.coroutines.runBlocking {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val token=java.util.UUID.randomUUID().toString()
+        val a=Track("song-"+token,"桥下","初阳","冬季","本机",150,"song","","",0,"","content://example.invalid/"+token)
+        val b=a.copy(key="other-"+token,name="旅人")
+        val prefs=MusicRoutes.prefs(c)
+        val record=prefs.getBoolean("record",true)
+        val m=ListeningLibrary.save(c,"冬日",listOf(a,b,a))
+        try {
+            assertEquals(listOf(a,b,a),ListeningLibrary.tracks(c,m))
+            val next=ListeningLibrary.save(c,"冬日回忆",listOf(a,a,b),m)
+            assertTrue(runCatching {ListeningLibrary.save(c,"旧版本",listOf(b),m)}.exceptionOrNull() is MixConflict)
+            assertEquals(listOf(a,a,b),ListeningLibrary.tracks(c,next))
+            assertNotEquals(next.version,m.version)
+            ListeningLibrary.pin(c,next)
+            assertTrue(ListeningLibrary.mixes(c).single {it.id==m.id}.pinned)
+            ListeningLibrary.like(c,a,true)
+            val added=ListeningLibrary.lookup(c,a.key)!!.added
+            assertTrue(ListeningLibrary.entries(c,MusicView.FAVORITES,"初阳").any {it.track.key==a.key})
+            val midnight=java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            prefs.edit().putBoolean("record",true).apply()
+            ListeningLibrary.record(c,a,5000,midnight+2000)
+            val history=ListeningLibrary.history(c,a)
+            assertEquals(5000L,history.millis)
+            assertEquals(2000L,history.hours[0])
+            assertEquals(added,ListeningLibrary.lookup(c,a.key)!!.added)
+            assertTrue(ListeningLibrary.entries(c,MusicView.FREQUENT).any {it.track.key==a.key && it.millis==5000L})
+            prefs.edit().putBoolean("record",false).apply()
+            ListeningLibrary.record(c,a,5000,midnight+8000)
+            assertEquals(5000L,ListeningLibrary.history(c,a).millis)
+            ListeningLibrary.like(c,a,false)
+            assertFalse(ListeningLibrary.lookup(c,a.key)!!.liked)
+            assertTrue(ListeningLibrary.entries(c,MusicView.RECENT).any {it.track.key==a.key})
+        } finally {
+            ListeningLibrary.mixes(c).find {it.id==m.id}?.let {ListeningLibrary.remove(c,it)}
+            prefs.edit().putBoolean("record",record).apply()
+        }
+    }
+
+    @Test fun editingOneDuplicateInPhonePlaylistPreservesOthers() {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val item=Track("z"+"f".repeat(23),"纸窗","午后","山房","本机",14,"song","","",0,"")
+        val different=item.copy(key="z"+"b".repeat(23),name="远行")
+        val seed=kotlinx.coroutines.runBlocking { ListeningLibrary.save(c,"工作日",listOf(item,different,item)) }
+        try {
+            ui.setContent {ChajianTheme {LocalMixEditor(seed,{}){_,_->}}}
+            ui.waitUntil(8000){ui.onAllNodesWithText("纸窗").fetchSemanticsNodes().size==2}
+            ui.onNodeWithText("编辑").performClick()
+            ui.onAllNodesWithText("纸窗")[0].performClick()
+            ui.onNodeWithText("移除 1").performClick()
+            ui.onNodeWithText("保存").performClick()
+            ui.waitUntil(8000){ui.onAllNodesWithText("编辑").fetchSemanticsNodes().isNotEmpty()}
+            kotlinx.coroutines.runBlocking {
+                val saved=ListeningLibrary.mixes(c).single {it.id==seed.id}
+                assertEquals(listOf(different,item),ListeningLibrary.tracks(c,saved))
+            }
+        } finally {
+            kotlinx.coroutines.runBlocking {ListeningLibrary.mixes(c).find {it.id==seed.id}?.let {ListeningLibrary.remove(c,it)}}
+        }
+    }
+
     @Test fun duplicateOccurrencesLongQueueAndWindowEdges() {
         val first=Track(key,"听潮","青山","合辑","网易云",45,"song","","",0,"")
         val second=first.copy(key="c".repeat(24),name="等风")
@@ -304,6 +365,13 @@ class MusicShelfUiTest {
             ui.runOnIdle { LitzPlayer.next(c,1) }
             ui.waitUntil(8000) { LitzPlayer.state.value.index==1 && LitzPlayer.state.value.playing }
             ui.onNodeWithText("南亭").assertIsDisplayed()
+            kotlinx.coroutines.runBlocking {
+                PhoneAudio.save(c,one)
+                assertEquals(file.length(),PhoneAudio.offline(c,one).length())
+                assertTrue(ListeningLibrary.lookup(c,one.key)!!.offline)
+                // The backing content URI is now inaccessible. All subsequent playback must use the copy.
+                assertTrue(file.delete())
+            }
             val long=List(1205){n->one.copy(name="曲目"+(n+1))}
             ui.runOnIdle { LitzPlayer.play(c,long,long[998]) }
             ui.waitUntil(12000){ LitzPlayer.state.value.index==998 && LitzPlayer.state.value.playing }
@@ -327,6 +395,7 @@ class MusicShelfUiTest {
         } finally {
             ui.runOnIdle { LitzPlayer.stop(c,true) }
             pref.edit().putBoolean(Part.MUSIC.name,before).apply()
+            kotlinx.coroutines.runBlocking {PhoneAudio.clear(c,one)}
             file.delete()
         }
     }

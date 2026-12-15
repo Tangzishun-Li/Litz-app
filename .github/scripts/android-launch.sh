@@ -98,6 +98,18 @@ run_tests() {
     shift
     classes=$(python3 .github/scripts/test-plan.py "$group")
     echo "::group::$group • $classes"
+    # On some emulator boots the Wi-Fi subsystem starts after sys.boot_completed.
+    # Reassert the offline fixture before using it. The loopback fixtures remain available.
+    if [[ "$group" == features || "$group" == screens ]]; then
+        adb shell cmd connectivity airplane-mode enable
+        adb shell svc data disable
+        adb shell svc wifi disable
+        for _ in {1..20}; do
+            if [[ "$(adb shell settings get global wifi_on | tr -d '\r')" == 0 ]]; then break; fi
+            sleep 1
+        done
+        adb shell cmd wifi status | head -1 || true
+    fi
     # ADB exits 0 for assertion failures, ignored methods and some test crashes.
     if ! timeout 480 adb shell am instrument -w -r -e sandbox 1 -e fixtureFrames 1 "$@" -e class "$classes" \
         "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > "$log" ||

@@ -123,10 +123,13 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     var multiList by remember { mutableStateOf(false) }
     var multiBook by remember { mutableStateOf(false) }
     val rulesRevision by RuleStore.revision.collectAsState()
-    LaunchedEffect(c,showSubscriptions,rulesRevision) {
+    // The local source manager never needs to open the encrypted subscription vault.
+    val needsBatches=page==PageKind.HUB
+    LaunchedEffect(c,showSubscriptions,rulesRevision,needsBatches) {
         if (!showSubscriptions) {
             try {
-                index=withContext(Dispatchers.IO) { SourceIndex(Sources.list(c),c) }
+                val next=withContext(Dispatchers.IO) { SourceIndex(Sources.list(c),c,needsBatches) }
+                index=next
                 loaded=true
             } catch (e:CancellationException) { throw e }
             catch (_:Exception) { message="无法读取本机书源，已保留文件。请检查存储后重试。" }
@@ -354,7 +357,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                         },
                     )
                 }
-            PageKind.HUB -> if (!loaded) {
+            PageKind.HUB -> if (!loaded || !index.includeBatches) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } else SearchLibraries(
                     across,index,

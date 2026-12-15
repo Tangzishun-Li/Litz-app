@@ -41,7 +41,7 @@ internal fun MusicShelfLinks(open: (Boolean) -> Unit) {
                     if (nas) SoftSea else SoftPlum,
                     34.dp,
                 )
-                Strong(if (nas) "飞牛曲库" else "我的歌单", 15, modifier = Modifier.weight(1f))
+                Strong(if (nas) "飞牛曲库" else "服务器歌单", 15, modifier = Modifier.weight(1f))
                 Glyph(Mark.NEXT, Quiet, 13.dp)
             }
         }
@@ -350,6 +350,8 @@ internal fun PlaylistsPanel(
     play: ((List<Track>,Track?)->Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var copyMix by remember {mutableStateOf<List<Track>?>(null)}
+    copyMix?.let {songs->SaveMix(songs,{copyMix=null})}
     fun start(songs:List<Track>,track:Track?) {
         if(play!=null) play(songs,track) else LitzPlayer.play(context,songs,track)
     }
@@ -507,6 +509,15 @@ internal fun PlaylistsPanel(
                                         finally { busy=false }
                                     }
                                 }) { Text("播放全部") }
+                                    IconButton({
+                                        busy=true
+                                        scope.launch {
+                                            try {copyMix=api.wholePlaylist(selected,response,page)}
+                                            catch(e:CancellationException){throw e}
+                                            catch(_:Exception){issue="歌单有变化，请刷新后再复制"}
+                                            finally {busy=false}
+                                        }
+                                    },enabled=!busy) { Glyph(Mark.COPY,Foam,20.dp,"复制到手机歌单") }
                                 FilledTonalButton(
                                     onClick = { editing = "send" },
                                     modifier = Modifier.fillMaxWidth(),

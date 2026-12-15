@@ -86,6 +86,9 @@ class FeatureJourneyTest {
         enter("云端书库","与已绑定的服务器同步")
         ui.onNodeWithContentDescription("检查书库状态").assertIsDisplayed()
         ui.onNodeWithContentDescription("关闭面板").performClick()
+        val connectivity=checkNotNull(c.getSystemService(android.net.ConnectivityManager::class.java))
+        try {ui.waitUntil(8_000) {connectivity.activeNetwork==null}}
+        catch(e:Throwable){throw AssertionError("离线测试网络仍连接，不能用在线结果验证断网重试",e)}
         enter("应用更新","检查更新")
         tap("检查更新")
         waitText("暂时无法获取",true)

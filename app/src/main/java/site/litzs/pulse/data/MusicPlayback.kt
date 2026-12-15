@@ -248,8 +248,13 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private var heardSong:Track?=null
+    private val offlinePlaying=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val meter=ListeningMeter { ms ->
-        if(MusicRoutes.prefs(this).getBoolean("record",true))ActivityTime.heard(applicationContext,ms)
+        if(MusicRoutes.prefs(this).getBoolean("record",true)) {
+            ActivityTime.heard(applicationContext,ms)
+            heardSong?.let {ListeningLibrary.heard(this,it,ms)}
+        }
     }
     @Volatile private var playlist=emptyList<Track>()
     private var mode=QueueMode.ORDERED
@@ -306,12 +311,22 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private fun resolve(spec:DataSpec):DataSpec {
         require(Part.MUSIC.enabled(this))
         if (spec.uri.scheme=="content") {
-            require(playlist.any { it.document == spec.uri.toString() })
+            val local=playlist.first {it.document==spec.uri.toString()}
+            val copy=PhoneAudio.offline(this,local)
+            if(copy.isFile)return spec.withUri(Uri.fromFile(copy))
             return spec
         }
         require(spec.uri.scheme=="litz" && spec.uri.host=="station")
-        MusicRoutes.ensureNetwork(this)
         val id=requireNotNull(spec.uri.lastPathSegment)
+        if(id.startsWith("nas-")){
+            val copy=PhoneAudio.offline(this,playlist.first {it.key==id && it.onNas})
+            if(copy.isFile){
+                offlinePlaying.add(id);attempts.remove(id)
+                return spec.withUri(Uri.fromFile(copy))
+            }
+            offlinePlaying.remove(id)
+        }
+        MusicRoutes.ensureNetwork(this)
         if (id.startsWith("nas-")) {
             val song = playlist.first { it.key == id && it.onNas }
             val client=NasAccess.resolve(this,song,overrideRoute?.takeIf {it.first==song.key}?.second)
@@ -541,9 +556,10 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val pos=player.currentPosition.coerceAtLeast(0)
         val index=frame.getOrNull(player.currentMediaItemIndex)?:return
         val track=playlist.getOrNull(index) ?: return
+        if(heardSong?.key!=track.key){meter.stop();heardSong=track}
         if(path.shouldExtend(frame,player.currentMediaItemIndex))rebuild {replaceFrame(index,true)}
         LitzPlayer.route.value=if(track.onNas)attempts[track.key] else null
-        if(player.isPlaying && !track.document.startsWith("content://") && now-lastNetworkCheck>=2000L){
+        if(player.isPlaying && !track.phoneAudio && !offlinePlaying.contains(track.key) && now-lastNetworkCheck>=2000L){
             lastNetworkCheck=now
             if(MusicRoutes.onlyWifi(this) && !MusicRoutes.wifi(this)) {
                 notice="网络已切换，按仅 Wi-Fi 设置暂停"

@@ -1,0 +1,217 @@
+package site.litzs.pulse.data
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONObject
+
+internal data class Mix(val id:String,val title:String,val version:Long,val size:Int,val pinned:Boolean)
+internal data class CollectionEntry(val track:Track,val liked:Boolean,val added:Long,val played:Long,
+                                    val millis:Long,val offline:Boolean=false)
+internal enum class MusicView(val title:String) {
+    RECENT("最近听过"),FAVORITES("我喜欢"),LOCAL("手机文件"),COPIED("离线副本"),
+    NEW("最近添加"),FREQUENT("最近常听"),ALL("已收录")
+}
+internal class MixConflict:IllegalStateException("歌单已被修改，可另存副本或重新打开")
+internal data class TrackHistory(val millis:Long,val week:Long,val month:Long,val last:Long,val hours:List<Long>)
+
+/** The phone's index is separate from the active queue, remote catalog and NAS acknowledgements. */
+internal object ListeningLibrary {
+    private class Store(c:Context):SQLiteOpenHelper(c.applicationContext,"listening.db",null,1) {
+        override fun onConfigure(db:SQLiteDatabase) {db.setForeignKeyConstraintsEnabled(true)}
+        override fun onCreate(db:SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE songs(uid TEXT PRIMARY KEY,meta TEXT NOT NULL,
+                name TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,phone INTEGER,
+                liked INTEGER DEFAULT 0, added INTEGER DEFAULT 0, played INTEGER DEFAULT 0,
+                heard INTEGER DEFAULT 0,copy INTEGER DEFAULT 0,lyrics TEXT)""")
+            db.execSQL("CREATE INDEX by_played ON songs(played DESC)")
+            db.execSQL("CREATE INDEX by_added ON songs(added DESC)")
+            db.execSQL("CREATE TABLE mixes(uid TEXT PRIMARY KEY,title TEXT NOT NULL,rev INTEGER,pinned INTEGER,changed INTEGER)")
+            db.execSQL("""CREATE TABLE members(mix TEXT REFERENCES mixes(uid) ON DELETE CASCADE,
+                ord INTEGER, song TEXT REFERENCES songs(uid),PRIMARY KEY(mix,ord))""")
+            db.execSQL("""CREATE TABLE listening(uid TEXT REFERENCES songs(uid),day TEXT,h INTEGER,ms INTEGER,
+                PRIMARY KEY(uid,day,h))""")
+            db.execSQL("CREATE INDEX by_day ON listening(day)")
+            db.execSQL("CREATE TABLE folders(uri TEXT PRIMARY KEY,label TEXT,updated INTEGER)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
+            // Additive schema migrations only. Never rebuild a user's playlists.
+            check(oldVersion==newVersion)
+        }
+    }
+    private var open:Store?=null
+    @Synchronized private fun db(c:Context)=(open?:Store(c).also {open=it}).writableDatabase
+    val revision=MutableStateFlow(0L)
+    private val io=CoroutineScope(SupervisorJob()+Dispatchers.IO.limitedParallelism(1))
+    private suspend fun <T> read(c:Context,body:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO){body(db(c))}
+    private suspend fun <T> change(c:Context,body:(SQLiteDatabase)->T):T=withContext(Dispatchers.IO) {
+        val db=db(c)
+        db.beginTransaction()
+        val result=try {body(db).also {db.setTransactionSuccessful()}}finally{db.endTransaction()}
+        revision.update {it+1}
+        result
+    }
+    private fun <T> Cursor.rows(read:(Cursor)->T):List<T> = use {cursor->buildList {while(cursor.moveToNext())add(read(cursor))}}
+    private fun store(db:SQLiteDatabase,t:Track,added:Boolean=false) {
+        require(t.song && t.key.isNotBlank())
+        val meta=JSONObject().put("key",t.key).put("name",t.name).put("artist",t.artist).put("album",t.album)
+            .put("source",t.source).put("duration",t.duration).put("cover",t.cover).put("nasCover",t.nasCover)
+            .put("document",t.document).put("size",t.bytes).toString()
+        val time=if(added)System.currentTimeMillis() else 0L
+        db.execSQL("INSERT OR IGNORE INTO songs(uid,meta,name,artist,album,phone,added) VALUES(?,?,?,?,?,?,?)",
+            arrayOf(t.key,meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),if(t.document.startsWith("content://"))1 else 0,time))
+        db.execSQL("UPDATE songs SET meta=?,name=?,artist=?,album=?,added=CASE WHEN added=0 THEN ? ELSE added END WHERE uid=?",
+            arrayOf(meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),time,t.key))
+    }
+    private fun parse(raw:String):Track {
+        val j=JSONObject(raw)
+        return Track(j.getString("key"),j.optString("name"),j.optString("artist"),j.optString("album"),
+            j.optString("source"),j.optInt("duration"),"song","","",j.optLong("size"),j.optString("cover"),
+            j.optString("document"),j.optString("nasCover"))
+    }
+    private fun item(it:Cursor)=CollectionEntry(parse(it.getString(0)),it.getInt(1)==1,it.getLong(2),
+        it.getLong(3),it.getLong(4),it.getInt(5)==1)
+    suspend fun lookup(c:Context,id:String)=read(c){db->
+        db.rawQuery("SELECT meta,liked,added,played,heard,copy FROM songs WHERE uid=?",arrayOf(id)).rows(::item).firstOrNull()
+    }
+    suspend fun entries(c:Context,category:MusicView,query:String="",limit:Int=20000):List<CollectionEntry> = read(c){db->
+        val filter=when(category) {
+            MusicView.RECENT->"played>0"
+            MusicView.FAVORITES->"liked=1"
+            MusicView.LOCAL->"phone=1"
+            MusicView.COPIED->"copy=1"
+            MusicView.NEW->"added>0"
+            MusicView.FREQUENT->"heard>0"
+            else->"1=1"
+        }
+        val by=when(category) {
+            MusicView.LOCAL->"artist,name"
+            MusicView.FREQUENT->"ms30 DESC,played DESC"
+            MusicView.RECENT->"played DESC"
+            else->"added DESC,rowid DESC"
+        }
+        val needle=query.musicKey()
+        val sql=if(category==MusicView.FREQUENT)
+            """WITH summary AS (SELECT uid,SUM(ms) AS ms30 FROM listening WHERE day>=? GROUP BY uid)
+                SELECT meta,liked,added,played,ms30,copy FROM songs JOIN summary USING(uid)""" else
+            "SELECT meta,liked,added,played,heard,copy FROM songs"
+        val args=buildList {
+            if(category==MusicView.FREQUENT)add(LocalDate.now().minusDays(29).toString())
+            add(needle);add(needle);add(needle)
+        }
+        db.rawQuery("$sql WHERE $filter AND (instr(name,?) OR instr(artist,?) OR instr(album,?)) ORDER BY $by LIMIT "+
+            limit.coerceIn(1,QueueIds.LIMIT),args.toTypedArray()).rows(::item)
+    }
+    suspend fun register(c:Context,tracks:List<Track>,lyrics:Map<String,String> = emptyMap())=change(c){db->
+        tracks.forEach {t->
+            store(db,t,true)
+            lyrics[t.key]?.let {uri->db.execSQL("UPDATE songs SET lyrics=? WHERE uid=?",arrayOf(uri,t.key))}
+        }
+    }
+    suspend fun lyric(c:Context,id:String)=read(c){db->db.rawQuery("SELECT lyrics FROM songs WHERE uid=?",arrayOf(id))
+        .use {if(it.moveToFirst() && !it.isNull(0))it.getString(0)else null}}
+    suspend fun local(c:Context,t:Track,exists:Boolean)=change(c){db->
+        store(db,t,true)
+        db.execSQL("UPDATE songs SET copy=? WHERE uid=?",arrayOf(if(exists)1 else 0,t.key))
+    }
+    suspend fun rememberFolder(c:Context,uri:String,label:String)=change(c){db->
+        db.execSQL("INSERT OR REPLACE INTO folders(uri,label,updated) VALUES(?,?,?)",arrayOf(uri,label,System.currentTimeMillis()))
+    }
+    suspend fun folders(c:Context)=read(c){db->db.rawQuery("SELECT uri,label FROM folders ORDER BY updated DESC",null)
+        .rows {it.getString(0) to it.getString(1)}}
+    suspend fun forgetFolder(c:Context,uri:String)=change(c){it.execSQL("DELETE FROM folders WHERE uri=?",arrayOf(uri))}
+    suspend fun like(c:Context,t:Track,on:Boolean)=change(c){db->
+        store(db,t,on)
+        db.execSQL("UPDATE songs SET liked=? WHERE uid=?",arrayOf(if(on)1 else 0,t.key))
+    }
+
+    fun heard(c:Context,t:Track,ms:Long) {
+        if(ms !in 1..30000 || !MusicRoutes.prefs(c).getBoolean("record",true))return
+        val now=System.currentTimeMillis()
+        val app=c.applicationContext
+        io.launch {runCatching {record(app,t,ms,now)}}
+    }
+    suspend fun record(c:Context,t:Track,ms:Long,now:Long) {
+        if(ms !in 1..30000 || !MusicRoutes.prefs(c).getBoolean("record",true))return
+        change(c){db->
+            store(db,t)
+            db.execSQL("UPDATE songs SET played=max(played,?),heard=heard+? WHERE uid=?",arrayOf(now,ms,t.key))
+            for(slice in timeSlices(now,ms,ZoneId.systemDefault())) {
+                val day=slice.day.toString()
+                db.execSQL("INSERT OR IGNORE INTO listening(uid,day,h,ms) VALUES(?,?,?,0)",arrayOf(t.key,day,slice.hour))
+                db.execSQL("UPDATE listening SET ms=ms+? WHERE uid=? AND day=? AND h=?",arrayOf(slice.millis,t.key,day,slice.hour))
+            }
+        }
+    }
+    suspend fun history(c:Context,t:Track):TrackHistory=read(c){db->
+        val today=LocalDate.now()
+        val week=today.minusDays(today.dayOfWeek.value.toLong()-1)
+        val month=today.withDayOfMonth(1)
+        val hours=MutableList(24){0L}
+        var all=0L;var w=0L;var m=0L
+        db.rawQuery("SELECT day,h,ms FROM listening WHERE uid=?",arrayOf(t.key)).use {cursor->
+            while(cursor.moveToNext()){
+                val date=LocalDate.parse(cursor.getString(0))
+                val ms=cursor.getLong(2)
+                all+=ms
+                if(!date.isBefore(week))w+=ms
+                if(!date.isBefore(month))m+=ms
+                if(date==today)hours[cursor.getInt(1)]+=ms
+            }
+        }
+        val last=db.rawQuery("SELECT played FROM songs WHERE uid=?",arrayOf(t.key)).use {if(it.moveToFirst())it.getLong(0) else 0L}
+        TrackHistory(all,w,m,last,hours)
+    }
+
+    suspend fun mixes(c:Context):List<Mix> = read(c){db->
+        db.rawQuery("""SELECT uid,title,rev,(SELECT count(*) FROM members WHERE mix=mixes.uid),pinned
+            FROM mixes ORDER BY pinned DESC,changed DESC""",null).rows {
+            Mix(it.getString(0),it.getString(1),it.getLong(2),it.getInt(3),it.getInt(4)==1)
+        }
+    }
+    private fun checkVersion(db:SQLiteDatabase,m:Mix) {
+        val current=db.rawQuery("SELECT rev FROM mixes WHERE uid=?",arrayOf(m.id)).use {if(it.moveToFirst())it.getLong(0) else -1L}
+        if(m.version!=current)throw MixConflict()
+    }
+    suspend fun tracks(c:Context,m:Mix)=read(c){db->
+        checkVersion(db,m)
+        val tracks=db.rawQuery("SELECT songs.meta FROM members JOIN songs ON songs.uid=members.song WHERE mix=? ORDER BY ord",
+            arrayOf(m.id)).rows {parse(it.getString(0))}
+        checkVersion(db,m)
+        tracks
+    }
+    suspend fun save(c:Context,name:String,songs:List<Track>,edit:Mix?=null):Mix = change(c){db->
+        val title=name.trim().take(80)
+        require(title.isNotBlank() && songs.size<=QueueIds.LIMIT && songs.all {it.song}){"请输入歌单名，最多 20,000 项"}
+        if(edit!=null)checkVersion(db,edit)
+        val id=edit?.id?:UUID.randomUUID().toString()
+        val revision=(edit?.version?:0)+1
+        val pinned=edit?.pinned==true
+        db.execSQL("INSERT OR REPLACE INTO mixes(uid,title,rev,pinned,changed) VALUES(?,?,?,?,?)",
+            arrayOf(id,title,revision,if(pinned)1 else 0,System.currentTimeMillis()))
+        db.execSQL("DELETE FROM members WHERE mix=?",arrayOf(id))
+        songs.distinctBy {it.key}.forEach {store(db,it,true)}
+        db.compileStatement("INSERT INTO members(mix,ord,song) VALUES(?,?,?)").use {statement->
+            songs.forEachIndexed {i,t->
+                statement.bindString(1,id);statement.bindLong(2,i.toLong());statement.bindString(3,t.key)
+                statement.executeInsert()
+            }
+        }
+        Mix(id,title,revision,songs.size,pinned)
+    }
+    suspend fun pin(c:Context,m:Mix)=change(c){db->
+        checkVersion(db,m)
+        db.execSQL("UPDATE mixes SET pinned=?,rev=rev+1 WHERE uid=?",arrayOf(if(m.pinned)0 else 1,m.id))
+    }
+    suspend fun remove(c:Context,m:Mix)=change(c){db->
+        checkVersion(db,m)
+        db.execSQL("DELETE FROM mixes WHERE uid=?",arrayOf(m.id))
+    }
+}

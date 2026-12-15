@@ -13,11 +13,11 @@ internal enum class SiteOrder(val title: String) {
     SAVED("保存顺序"), NAME("按名称"), LAST("最近更新"), SPEED("上次响应")
 }
 
-internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Context? = null) {
+internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Context? = null, val includeBatches:Boolean=true) {
     val pool = (sites + Catalog.guten).distinctBy { it.id }
     val byId = pool.associateBy { it.id }
     val participation = pool.associate { it.id to it.participation(c) }
-    val batches: Map<Long,SourceBatch> = if (c==null) emptyMap() else runCatching {
+    val batches: Map<Long,SourceBatch> = if (!includeBatches || c==null) emptyMap() else runCatching {
         val root=RuleStore(c).snapshot()
         root.optJSONArray("subscriptions")?.objects().orEmpty().map { item ->
             val id=item.getLong("id")

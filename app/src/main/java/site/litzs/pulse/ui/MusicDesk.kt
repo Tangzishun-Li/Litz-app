@@ -35,6 +35,11 @@ internal fun Cover(t: Track, size: Dp) {
         contentAlignment = Alignment.Center,
     ) {
         Vinyl(Modifier.size(size * .84f))
+        if(t.phoneAudio){
+            val c=LocalContext.current
+            val art by produceState(PhoneAudio.cached(t),t.key){value=PhoneAudio.artwork(c,t)}
+            art?.let {AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+        }
         if (t.cover.isNotBlank())
             AsyncImage(t.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
@@ -87,6 +92,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var filter by rememberSaveable { mutableStateOf("") }
     var controls by remember {mutableStateOf(false)}
     if(controls)MusicPreferences {controls=false}
+    var mine by remember {mutableStateOf<MusicView?>(null)}
+    var phoneMixes by remember {mutableStateOf(false)}
+    var files by remember {mutableStateOf(false)}
+    var trackInfo by remember {mutableStateOf<Track?>(null)}
     var fullPlayer by rememberSaveable { mutableStateOf(false) }
     fun play(tracks: List<Track>, start: Track? = null) {
         val result=LitzPlayer.play(c,tracks,start)
@@ -249,6 +258,9 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                     Spacer(Modifier.width(7.dp))
                     Tool(Mark.SERVER, "连接飞牛", Color.White, Navy) { nasOpen = true }
                 }
+            }
+            if(tab==0 && detail==null && search.isEmpty() && !tried) item {
+                ListeningHome({mine=it},{phoneMixes=true},{files=true},{fullPlayer=true},::play)
             }
             item {
                 Box(
@@ -653,6 +665,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                 }
                 if (t.song) {
                     PlayActions(t, { play(displayed.ifEmpty { listOf(t) },t) }) { expanded=null }
+                    TextButton({trackInfo=t;expanded=null}){Text("详情、喜欢与手机歌单")}
                     FilledTonalButton(
                         onClick = {
                             expanded = null
@@ -730,6 +743,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
             }
         }
     }
+    if(files)MusicFolders {files=false}
+    mine?.let {category->ListeningShelf(category,{mine=null},::play)}
+    if(phoneMixes)PhoneMixes({phoneMixes=false},::play)
+    trackInfo?.let {t->TrackSheet(t,{trackInfo=null}){play(listOf(t),t)}}
     if (fullPlayer && active) PlayerRoom(p) { fullPlayer=false }
 }
 
