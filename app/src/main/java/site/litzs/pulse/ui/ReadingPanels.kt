@@ -308,7 +308,7 @@ private fun ColumnScope.Contents(r: ReadingSession) {
             shape = RoundedCornerShape(17.dp),
         )
         if(r.book.online)TextButton({r.swap()}) {Text("换源")}
-        if(v.kind=="TXT")TextButton({dividing=true}) {Text("分章")}
+        if(v.kind=="TXT")TextButton({r.persist(false);dividing=true}) {Text("分章")}
         TextButton(onClick = { backwards = !backwards }) { Text(if (backwards) "正序" else "倒序") }
     }
     Section("共 " + list.size + (if (r.book.fixed) " 页" else " 项"), "定位当前") {

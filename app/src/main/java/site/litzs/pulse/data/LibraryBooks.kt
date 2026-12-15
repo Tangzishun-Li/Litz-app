@@ -185,6 +185,7 @@ internal object LibraryBooks {
     fun mergeRules(c: Context, root: JSONObject) {
         root.optJSONObject("rules")?.let { RuleStore(c).restore(it) }
         root.optJSONArray("typography")?.let {TypePresets.merge(c,it)}
+        root.optJSONArray("txtRules")?.let {TxtRules.merge(c,it)}
         val others = root.optJSONArray("sources")?.objects().orEmpty().map { ReadingSource(it) }
         if (others.isNotEmpty()) synchronized(Sources) {
             val known = Sources.list(c).map { it.id }.toHashSet()

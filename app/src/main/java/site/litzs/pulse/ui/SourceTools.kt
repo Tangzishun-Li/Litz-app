@@ -52,7 +52,7 @@ internal object BookCode {
 }
 
 @Composable
-internal fun BookCodeButton(active:Boolean, preview:(String)->Unit,diagnostic:Boolean=false) {
+internal fun BookCodeButton(active:Boolean, preview:(String)->Unit,diagnostic:Boolean=false,label:String="书源") {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
@@ -78,17 +78,17 @@ internal fun BookCodeButton(active:Boolean, preview:(String)->Unit,diagnostic:Bo
             DropdownMenuItem(text={Text("从相册识别")},onClick={menu=false;image.launch("image/*")})
         }
     }
-    if(bad) AlertDialog(onDismissRequest={bad=false},title={Text("未读到书源二维码")},
+    if(bad) AlertDialog(onDismissRequest={bad=false},title={Text("未读到"+label+"二维码")},
         text={Text("可选择清晰完整的二维码截图，或粘贴订阅地址。")},confirmButton={TextButton({bad=false}){Text("知道了")}})
     pending?.let { text ->
         val address=runCatching {RuleLinks.parse(text)}.getOrNull()
         val key=if(diagnostic) runCatching {org.json.JSONObject(text).field("key").take(100)}.getOrDefault("") else ""
-        AlertDialog(onDismissRequest={pending=null},title={Text(if(diagnostic)"调试关键词" else "预览书源")},
+        AlertDialog(onDismissRequest={pending=null},title={Text(if(diagnostic)"调试关键词" else "预览"+label)},
             text={Text(when {
                 diagnostic && key.isBlank()->"仅识别包含 key 字段的调试 JSON，不会打开二维码里的网址。"
                 diagnostic->"将“"+key+"”填入试搜框，不会自动请求网站。"
                 address==null->"二维码内是本地规则，确认后预览。"
-                else->"确认后读取 "+address.host+" 的书源清单，不自动访问书站。"
+                else->"确认后读取 "+address.host+" 的"+label+"清单，不自动访问书站。"
             })},
             confirmButton={TextButton({pending=null;preview(if(diagnostic)key else text)},enabled=!diagnostic || key.isNotBlank()){
                 Text(if(diagnostic)"填入关键词" else "读取预览")

@@ -38,7 +38,7 @@ class ReadingPerformanceTest {
         error("Compose host has no window")
     }
 
-    private fun observe(label:String,window:android.view.Window,work:(MutableList<Long>)->Unit) {
+    private fun observe(label:String,window:android.view.Window,draws:MutableList<Long>?=null,work:(MutableList<Long>)->Unit) {
         val thread=HandlerThread("fixture-frames").apply{start()}
         val handler=Handler(thread.looper)
         val frames=java.util.concurrent.ConcurrentLinkedQueue<Long>()
@@ -75,10 +75,14 @@ class ReadingPerformanceTest {
         fun p95(series:Collection<Long>)=if(series.isEmpty())-1L else series.sorted()[(series.size*19-1)/20]
         val stats=Bundle()
         val p50=samples.sorted()[(samples.size-1)/2]
+        val paint=if(draws==null)"" else {
+            assertEquals("Every requested page must be drawn",samples.size,draws.size)
+            " paintEvents="+draws.size+" paintMedianMs="+draws.sorted()[(draws.size-1)/2]+" paintP95Ms="+p95(draws)
+        }
         stats.putString("stream","reader52="+label+" events="+samples.size+
             " interactionP95Ms="+p95(samples)+" frameP95Ms="+p95(frames)+
             " frames="+frames.size+" droppedReports="+lost.get()+" heapMiB="+first+"->"+heapMiB()+
-            " pssMiB="+(start/1024)+"->"+(end/1024)+" peakMiB="+(maxOf(end,high.get())/1024)+" interactionMedianMs="+p50)
+            " pssMiB="+(start/1024)+"->"+(end/1024)+" peakMiB="+(maxOf(end,high.get())/1024)+" interactionMedianMs="+p50+paint)
         InstrumentationRegistry.getInstrumentation().sendStatus(2,stats)
         assertTrue(samples.size>=8)
     }
@@ -116,6 +120,13 @@ class ReadingPerformanceTest {
     @Test fun longChaptersRemainInSequence(){
         lateinit var window:android.view.Window
         lateinit var r:ReadingSession
+        data class Draw(val chapter:Int,val page:Int,val at:Long)
+        val drawn=java.util.concurrent.atomic.AtomicReference(Draw(-1,-1,-1))
+        val paint=mutableListOf<Long>()
+        fun painted(section:Int,page:Int,start:Long?=null){
+            ui.waitUntil(12000) {drawn.get().let {it.chapter==section && it.page==page && (start==null || it.at>=start)}}
+            if(start!=null)paint.add((drawn.get().at-start+999_999L)/1_000_000L)
+        }
         val path=File(ctx.cacheDir,"长章节分页计量.txt")
         path.writeText((1..21).joinToString("\n"){i->"第"+i+"章 海风\n"+
             List(if(i==1)500 else 84){j->"小巷第"+j+"段，远方的天空染上浅蓝。"+"潮水与盐粒穿过每个清晨。".repeat(4)}.joinToString("\n")})
@@ -128,10 +139,14 @@ class ReadingPerformanceTest {
             window=fixtureWindow(androidx.compose.ui.platform.LocalView.current.context)
             val scope=rememberCoroutineScope()
             r=remember {ReadingSession(ctx,work,scope).also {it.isolate(true);it.set(ReadingStyle(animate=false,size=32))}}
-            key(r.version){NativePaper(r)}
+            key(r.version){ NativePaper(r){ch,p->
+                val last=drawn.get()
+                if(ch!=last.chapter || last.page!=p)drawn.set(Draw(ch,p,SystemClock.elapsedRealtimeNanos()))
+            } }
         }
         ui.waitUntil(25000){!r.busy && r.position.counter.isNotEmpty()}
         assertTrue(r.native)
+        painted(0,0)
         fun visit(ch:Int) {
             ui.runOnUiThread {r.jump(Pointer(ch))}
             ui.waitUntil(12000){r.position.section==ch && r.position.counter.startsWith("1 / ")}
@@ -140,29 +155,37 @@ class ReadingPerformanceTest {
         // Warm the renderer, text pipeline and both kinds of navigation before recording.
         ui.runOnUiThread {r.turn(true)}
         ui.waitUntil(8000){r.position.counter.startsWith("2 / ")}
-        visit(1);visit(0)
+        painted(0,1)
+        visit(1);painted(1,0)
+        visit(0);painted(0,0)
         repeat(5){trial->
-          observe("pages round="+(trial+1),window){times->
-            repeat(100){page->
-                val before=r.position.cfi
-                val start=SystemClock.elapsedRealtime()
-                ui.runOnUiThread{r.turn(true)}
-                ui.waitUntil(8000){r.position.cfi!=before}
-                assertEquals(page+2,r.position.counter.substringBefore(" /").toInt())
-                times.add(SystemClock.elapsedRealtime()-start)
+            paint.clear()
+            observe("pages round="+(trial+1),window,paint){times->
+                repeat(100){page->
+                    val before=r.position.cfi
+                    val start=SystemClock.elapsedRealtime()
+                    val tick=SystemClock.elapsedRealtimeNanos()
+                    ui.runOnUiThread{r.turn(true)}
+                    ui.waitUntil(8000){r.position.cfi!=before}
+                    assertEquals(page+2,r.position.counter.substringBefore(" /").toInt())
+                    times.add(SystemClock.elapsedRealtime()-start)
+                    painted(0,page+1,tick)
+                }
+                assertEquals(0,r.position.section)
             }
-            assertEquals(0,r.position.section)
-        }
-        observe("chapters round="+(trial+1),window){times->
-            for(i in 1..20){
-                val start=SystemClock.elapsedRealtime()
-                visit(i)
-                times.add(SystemClock.elapsedRealtime()-start)
+            paint.clear()
+            observe("chapters round="+(trial+1),window,paint){times->
+                for(i in 1..20){
+                    val start=SystemClock.elapsedRealtime()
+                    val tick=SystemClock.elapsedRealtimeNanos()
+                    visit(i)
+                    times.add(SystemClock.elapsedRealtime()-start)
+                    painted(i,0,tick)
+                }
+                assertTrue(r.native)
+                assertEquals(20,r.position.section)
             }
-            assertTrue(r.native)
-            assertEquals(20,r.position.section)
-          }
-          visit(0)
+            visit(0);painted(0,0)
         }
     }
 

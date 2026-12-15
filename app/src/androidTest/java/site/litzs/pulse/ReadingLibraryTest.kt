@@ -474,6 +474,73 @@ class ReadingLibraryTest {
         Unit
     }
 
+    @Test fun legadoDivisionRulesAndScopedSelection():Unit=runBlocking {
+        val example=JSONArray()
+            .put(JSONObject().put("id",19).put("name","中文").put("rule","^第.{1,3}章.*")
+                .put("volumeRule","^卷.{1,5}$").put("example","第一章").put("serialNumber",2))
+            .put(JSONObject().put("id",19).put("name","数字").put("chapterRule","^第[0-9]章.*").put("serialNumber",0))
+            .put(JSONObject().put("name","重复").put("chapterRule","^第[0-9]章.*"))
+            .put(JSONObject().put("name","不完整").put("chapterRule","("))
+            .put(JSONObject().put("name","空匹配").put("chapterRule",".*"))
+        val preview=TxtRules.read(c,example.toString())
+        val items=preview.rules
+        assertEquals(5,preview.total)
+        assertEquals(2,preview.skipped)
+        assertEquals(1,preview.duplicate)
+        assertEquals(listOf("数字","中文"),items.map {it.name})
+        assertEquals(2,items.map {it.id}.distinct().size)
+        assertEquals(items,TxtRules.parse(TxtRules.export(items).toString()).rules)
+        assertEquals(items,TxtRules.combine(items,items))
+        val sample="第1章 山水\n"+"风".repeat(1150)+"\n第2章 春日\n"+"风".repeat(1150)
+        assertEquals("数字",TxtRules.select(items,sample)?.first?.name)
+        assertEquals("中文",TxtRules.select(items.mapIndexed {i,t->t.copy(enable=i!=0)},sample)?.first?.name)
+        assertNull(TxtRules.select(items,"第1章 山水\n第2章 春日"))
+        val before=TxtRules.saved(c)
+        try {
+            TxtRules.save(c,before,items)
+            TxtRules.merge(c,TxtRules.archive(c))
+            assertEquals(items,TxtRules.saved(c))
+            assertTrue(runCatching{TxtRules.save(c,emptyList(),emptyList())}.isFailure)
+        }finally{TxtRules.save(c,TxtRules.saved(c),before)}
+    }
+
+    @Test fun splitAndRejoinKeepTheExactParagraphAndRepeatedQuote():Unit=runBlocking {
+        val quote="湖面倒映着小舟"
+        val raw="第一章 日光\n"+(1..500).joinToString("\n"){n->
+            "第"+n+"行，"+quote+"。一叶轻帆在远处，一行白鹭飞向山谷。"
+        }
+        val book=local("重新分章锚点.txt",raw)
+        try{
+            val text=ChapterText.read(c,book,0)
+            val start=text.body.indexOf(quote,text.body.indexOf("第439行"))
+            assertTrue(start>8000)
+            val mark=Jot(Pointer(0,text.cfi(start,start+quote.length)),quote,note="仅这一处")
+            Notebook.save(c,book,listOf(mark))
+            ReaderStore.rememberAt(c,book,0,location=text.cfi(start),percent=82)
+            val split=Division("UTF-8","^第.{1,3}章.*",4000,"^卷.+")
+            val divided=TextIndex.apply(c,book,split)
+            assertTrue(divided.page>=2)
+            assertEquals(split,TextIndex.setting(c,divided))
+            fun verify(v:Volume) {
+                val output=ChapterText.read(c,v,v.page)
+                val here=requireNotNull(output.range(v.location)).first
+                val note=Notebook.all(c,v).single()
+                val range=requireNotNull(output.range(note.point.cfi))
+                assertEquals(v.page,note.point.section)
+                assertEquals(here,range.first)
+                assertTrue(output.body.substring(0,here).endsWith("第439行，"))
+                assertEquals(quote,output.body.substring(range))
+                assertEquals(mark.id,note.id)
+                assertEquals(82,v.percent)
+            }
+            verify(divided)
+            val joined=TextIndex.apply(c,divided,Division("UTF-8"))
+            assertEquals(1,joined.pages.size)
+            verify(joined)
+            assertEquals(raw,ReaderStore.file(c,joined.id).readText())
+        }finally{ReaderStore.remove(c,book)}
+    }
+
     @Test
     fun txtRebuildAndInvalidRuleRollback() = runBlocking {
         val v = local("分章检验.txt", "01. 雨天\n长街在雨中。\n02. 清晨\n早餐在车站。\n03. 午后\n日影向西。")

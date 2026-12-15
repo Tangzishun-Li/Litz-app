@@ -74,7 +74,8 @@ internal object BookTransfer {
                     }
                     bytes(
                         "pulse-library.json",
-                        JSONObject().put("version", VERSION).put("groupLayout",ShelfFolders.transfer(c)).put("typography",TypePresets.archive(c)).toString().toByteArray(),
+                        JSONObject().put("version", VERSION).put("groupLayout",ShelfFolders.transfer(c)).put("typography",TypePresets.archive(c))
+                            .put("txtRules",TxtRules.archive(c)).toString().toByteArray(),
                     )
                     for (v in list) {
                         ensureActive()
@@ -191,6 +192,7 @@ internal object BookTransfer {
                     require(header.optInt("version")==VERSION) { "备份版本不支持" }
                     header.optJSONObject("groupLayout")?.let { ShelfFolders.restore(c,it) }
                     header.optJSONArray("typography")?.let {TypePresets.merge(c,it)}
+                    header.optJSONArray("txtRules")?.let {TxtRules.merge(c,it)}
                         while (true) {
                             ensureActive()
                             val name = z.nextEntry?.name ?: break

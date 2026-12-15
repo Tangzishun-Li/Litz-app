@@ -76,7 +76,7 @@ internal fun BoxScope.BookmarkPull(r: ReadingSession,content:@Composable ()->Uni
 }
 
 @Composable
-internal fun NativePaper(r:ReadingSession){
+internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Unit)?=null){
     var bounds by remember{mutableStateOf(IntSize.Zero)}
     val s=r.style
     val scale=LocalDensity.current.density
@@ -269,6 +269,7 @@ internal fun NativePaper(r:ReadingSession){
                         for(g in page.glyphs)c.drawText(g.value,g.bounds.left+g.glyphOffsetX,g.baselinePx,
                             if(g.emphasized)layout.titlePaint else layout.paint)
                     }
+                    afterDraw?.invoke(page.text.index,page.number)
                 }
         }
     }

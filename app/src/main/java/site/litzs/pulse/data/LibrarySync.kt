@@ -235,7 +235,8 @@ internal class LibrarySync(
                     val rows = root.getJSONArray("books")
                     if (opt.rules) {
                         root.put("rules",RuleStore(c).transfer())
-                root.put("typography",TypePresets.archive(c))
+                        root.put("typography",TypePresets.archive(c))
+                        root.put("txtRules",TxtRules.archive(c))
                         root.put("sources",JSONArray(Sources.list(c).map { it.raw }))
                     }
                     if (books.isEmpty() && (root.optJSONObject("rules")?.length() ?: 0)==0 &&

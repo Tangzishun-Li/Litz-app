@@ -33,6 +33,11 @@ def read(path):
                 raise SystemExit(f"Incomplete interaction count in {name}")
             if not 0 <= int(sample["interactionMedianMs"]) <= int(sample["interactionP95Ms"]):
                 raise SystemExit(f"Invalid timing in {name}")
+            if name in ("pages", "chapters") and (
+                int(sample.get("paintEvents", 0)) != SCENARIOS[name][1]
+                or not 0 < int(sample["paintMedianMs"]) <= int(sample["paintP95Ms"])
+            ):
+                raise SystemExit(f"Missing requested page draws in {name}")
             if int(sample["peakMiB"]) <= 0:
                 raise SystemExit(f"No PSS data in {name}")
     return rows
@@ -42,8 +47,8 @@ def summary(path):
     groups = read(path)
     out = {}
     print("\n### 阅读交互测量\n")
-    print("| 情景 | 轮次 × 操作 | 响应中位数 | 响应 p95 | 绘帧 p95 | 峰值 PSS | 相对基线 |")
-    print("|---|---:|---:|---:|---:|---:|---:|")
+    print("| 情景 | 轮次 × 操作 | 定位中位数 | 定位 p95 | 到绘制中位数 / p95 | 绘帧 p95 | 峰值 PSS | 定位对比 |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
     for name, (caption, n, baseline) in SCENARIOS.items():
         rows = groups[name]
         latency = median(rows, "interactionMedianMs")
@@ -54,11 +59,16 @@ def summary(path):
         delta = latency / baseline - 1
         review = " · 复核" if delta > 0.10 else ""
         frames = f"{frame:g} ms" if frame is not None else "无硬件帧报告"
-        print(f"| {caption} | 5 × {n} | {latency} ms | {p95} ms | {frames} | {peak} MiB | {delta:+.1%}{review} |")
+        painted = "—"
+        if "paintEvents" in rows[0]:
+            painted = f"{median(rows, 'paintMedianMs')} / {median(rows, 'paintP95Ms')} ms"
+        print(f"| {caption} | 5 × {n} | {latency} ms | {p95} ms | {painted} | {frames} | {peak} MiB | {delta:+.1%}{review} |")
         out[name] = dict(interactionMedianMs=latency, interactionP95Ms=p95, frameP95Ms=frame,
                          peakMiB=peak, referenceMedianMs=baseline, review=bool(review))
+        if "paintEvents" in rows[0]:
+            out[name].update(paintMedianMs=median(rows, "paintMedianMs"), paintP95Ms=median(rows, "paintP95Ms"))
     print(f"\n同一台模拟器热身后测 5 轮，耗时列取各轮统计值的中位数，峰值取采样最大值。[首轮记录]({REFERENCE})来自同一设备配置。")
-    print("不同云端主机速度有波动。响应时间包含测试驱动等待，绘帧来自 Android FrameMetrics。错页、超时、崩溃或样本缺失会阻断检查。")
+    print("不同云端主机速度有波动。定位计至页码或书架行更新，可能不足 1 毫秒。到绘制计至该页全部字形在 Canvas 提交，不含屏幕合成。绘帧来自 Android FrameMetrics。错页、未绘制、超时、崩溃或样本缺失会阻断检查。")
     path.with_name("reader-timings.json").write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
 
 
