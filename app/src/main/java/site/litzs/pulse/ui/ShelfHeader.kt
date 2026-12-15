@@ -50,6 +50,10 @@ internal fun ShelfHeader(
 ) {
     var menu by remember {mutableStateOf(false)}
     var range by remember {mutableStateOf(false)}
+    var choose by rememberSaveable {mutableStateOf(false)}
+    val viewport=LocalConfiguration.current
+    val low=viewport.screenHeightDp < 480
+    val large=LocalDensity.current.fontScale>1.25f || viewport.screenWidthDp<350
     val keys=remember(shown){shown.map {it.id}}
     val folder=category.startsWith(FOLDER) || category.startsWith(SERIES)
     Column(Modifier.fillMaxWidth().padding(horizontal=15.dp)) {
@@ -58,12 +62,14 @@ internal fun ShelfHeader(
                 IconButton(manage){Glyph(Mark.CLOSE,desc="退出多选")}
                 Strong(if(sorting)"拖动排序" else "已选 "+selected.size,17,modifier=Modifier.weight(1f))
                 if(!sorting) {
-                    TextButton({select(keys)}){Text("全选")}
-                    TextButton({select(keys-selected.toSet())}){Text("反选")}
-                    TextButton({select(emptyList())}){Text("清空")}
+                    Row(Modifier.widthIn(max=(viewport.screenWidthDp*.61f).dp).horizontalScroll(rememberScrollState())) {
+                        TextButton({select(keys)}){Text("全选")}
+                        TextButton({select(keys-selected.toSet())}){Text("反选")}
+                        TextButton({select(emptyList())}){Text("清空")}
+                    }
                 }
             }
-            Small(if(sorting)"长按封面拖放，保存为本组手动顺序" else "长按并滑动可连续选书，切换分组会清空选择",Tide)
+            if(!low)Small(if(sorting)"长按封面拖放，保存为本组手动顺序" else "长按并滑动可连续选书，切换分组会清空选择",Tide)
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 if(!sorting) {
                     TextButton({range=true},enabled=keys.isNotEmpty()){Text("区间")}
@@ -76,12 +82,15 @@ internal fun ShelfHeader(
                 TextButton(sortMode,enabled=keys.size>1 && query.isBlank()){Text(if(sorting)"完成排序" else "拖动排序")}
             }
         } else {
-            Row(Modifier.fillMaxWidth().heightIn(min=57.dp),verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Strong("书房",27)
-                    Small(if(category=="私密")"仅本机" else inventory.size.toString()+" 本藏书",lines=1)
+            Row(Modifier.fillMaxWidth().heightIn(min=if(low)44.dp else 57.dp),verticalAlignment=Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).clickable(onClickLabel="切换书组") {choose=true}) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Strong("书房",if(low || large)21 else 27)
+                        Glyph(Mark.DOWN,Quiet,16.dp,"切换书组",Modifier.padding(start=3.dp))
+                    }
+                    if(!low)Small(if(category=="私密")"仅本机" else inventory.size.toString()+" 本藏书",lines=1)
                 }
-                IconButton({show(ShelfPanel.SYNC)},Modifier.size(40.dp)){Glyph(Mark.CLOUD,Tide,21.dp,"云端书库")}
+                if(!large)IconButton({show(ShelfPanel.SYNC)},Modifier.size(40.dp)){Glyph(Mark.CLOUD,Tide,21.dp,"云端书库")}
                 IconButton({keyword(!keywords)},Modifier.size(40.dp)) { Glyph(if(keywords)Mark.CLOSE else Mark.SEARCH,desc="搜索书架") }
                 IconButton(manage,Modifier.size(40.dp)) {Glyph(Mark.EDIT,desc="管理书架")}
                 IconButton({show(ShelfPanel.ADD)},Modifier.size(40.dp)) {Glyph(Mark.ADD,desc="添加书籍")}
@@ -89,6 +98,8 @@ internal fun ShelfHeader(
                     IconButton({menu=true},Modifier.size(40.dp)){Glyph(Mark.MORE,desc="书架菜单")}
                     DropdownMenu(menu,{menu=false}) {
                         fun action(next:ShelfPanel){menu=false;show(next)}
+                        if(large)DropdownMenuItem(text={Text("云端书库")},onClick={action(ShelfPanel.SYNC)})
+                        DropdownMenuItem(text={Text("切换书组")},onClick={menu=false;choose=true})
                         DropdownMenuItem(text={Text("管理文件夹")},onClick={action(ShelfPanel.FOLDERS)})
                         DropdownMenuItem(text={Text("书架显示")},onClick={action(ShelfPanel.ORDER)})
                         DropdownMenuItem(text={Text("连载查更")},onClick={action(ShelfPanel.CHECK)})
@@ -117,11 +128,11 @@ internal fun ShelfHeader(
                         "订阅" to ShelfPanel.RULES,"足迹" to ShelfPanel.HISTORY).forEachIndexed {i,(label,dest)->
                         if(i!=0)Box(Modifier.size(1.dp,13.dp).background(Line))
                         Box(Modifier.weight(1f).clickable {show(dest)}.padding(vertical=11.dp),contentAlignment=Alignment.Center) {
-                            Strong(label,15,if(i==1)Tide else Print)
+                            Strong(label,if(large)13 else 15,if(i==1)Tide else Print)
                         }
                     }
                 }
-                if(recent!=null && !options.collapsed && category=="全部") {
+                if(recent!=null && !options.collapsed && category=="全部" && !low) {
                     Spacer(Modifier.height(9.dp))
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(Navy)
                         .clickable {read(recent)}.padding(start=12.dp,end=6.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -143,23 +154,38 @@ internal fun ShelfHeader(
                 IconButton({categoryChange(if(category.startsWith(SERIES))"系列" else if(options.folders)"文件夹" else "全部")},Modifier.size(36.dp)) {
                     Glyph(Mark.BACK,Tide,19.dp,"返回书架首页")
                 }
-                Strong(category.removePrefix(FOLDER).removePrefix(SERIES),17,modifier=Modifier.weight(1f))
+            }
+            if (category !in tabs) {
+                Strong(category.removePrefix(FOLDER).removePrefix(SERIES),17,modifier=Modifier.weight(1f).clickable {choose=true})
             } else {
                 val state=rememberLazyListState()
-                LaunchedEffect(category,tabs) {
+                val width=LocalConfiguration.current.screenWidthDp
+                LaunchedEffect(category,tabs,width,managing) {
                     val i=tabs.indexOf(category)
-                    if(i>=0 && state.layoutInfo.visibleItemsInfo.none {it.index==i})state.scrollToItem(i)
+                    if(i>=0) {
+                        val info=state.layoutInfo
+                        val tile=info.visibleItemsInfo.firstOrNull {it.index==i}
+                        if(tile==null || tile.offset<0 || tile.offset+tile.size>info.viewportEndOffset-16)
+                            state.scrollToItem(i)
+                    }
                 }
-                LazyRow(Modifier.weight(1f),state=state,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                    items(tabs,key={it}) { group ->
-                        val on=group==category
-                        Column(Modifier.clickable {categoryChange(group)}.padding(top=11.dp,bottom=5.dp),
-                            horizontalAlignment=Alignment.CenterHorizontally) {
-                            Strong(group.removePrefix(FOLDER),16,if(on)Tide else Quiet)
-                            Spacer(Modifier.height(4.dp))
-                            Box(Modifier.width(19.dp).height(3.dp).background(if(on)Tide else Color.Transparent,CircleShape))
+                val fade=remember { Brush.horizontalGradient(0f to Color.Transparent,1f to Paper) }
+                Box(Modifier.weight(1f)) {
+                    LazyRow(Modifier.fillMaxWidth(),state=state,horizontalArrangement=Arrangement.spacedBy(13.dp),
+                        contentPadding=PaddingValues(end=8.dp)) {
+                        items(tabs,key={it}) { group ->
+                            val on=group==category
+                            Column(Modifier.widthIn(max=(width*.41f).dp)
+                                .semantics { this.selected=on;role=Role.Tab }
+                                .clickable {categoryChange(group)}.padding(top=11.dp,bottom=5.dp),
+                                horizontalAlignment=Alignment.CenterHorizontally) {
+                                Strong(group.removePrefix(FOLDER),16,if(on)Tide else Quiet)
+                                Spacer(Modifier.height(4.dp))
+                                Box(Modifier.width(19.dp).height(3.dp).background(if(on)Tide else Color.Transparent,CircleShape))
+                            }
                         }
                     }
+                    if (state.canScrollForward) Spacer(Modifier.align(Alignment.CenterEnd).size(17.dp,42.dp).background(fade))
                 }
             }
             if(!managing) {
@@ -172,6 +198,8 @@ internal fun ShelfHeader(
             }
         }
     }
+    if(choose) ShelfChooser(inventory,tabs,category,{choose=false},
+        {choose=false;categoryChange(it)},{choose=false;show(ShelfPanel.FOLDERS)})
     if(range) {
         var first by remember {mutableStateOf("1")}
         var last by remember {mutableStateOf(keys.size.toString())}
@@ -235,4 +263,52 @@ internal fun BatchActions(
     if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("临时下架 "+count+" 本？")},
         text={Text("保留文件、分组和笔记，后续可恢复。不会更改其他设备上的原件。")},
         confirmButton={TextButton({change("archived",true)}){Text("下架")}},dismissButton={TextButton({confirm=false}){Text("取消")}})
+}
+
+/** The title opens a searchable index even when the tab strip is overflowing. */
+@Composable
+private fun ShelfChooser(
+    inventory:List<Volume>,tabs:List<String>,category:String,close:()->Unit,
+    select:(String)->Unit,manage:()->Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val counts by produceState(emptyMap<String,Int>(),inventory,tabs) {
+        value=withContext(Dispatchers.Default) {
+            val groups=inventory.asSequence().flatMap {it.groups.asSequence()}.groupingBy {it}.eachCount()
+            tabs.associateWith {key->when {
+                key.startsWith(FOLDER)->groups[key.removePrefix(FOLDER)]?:0
+                key=="系列"->inventory.count {it.series.isNotBlank()}
+                key=="文件夹"->inventory.size
+                else->inventory.count {ShelfLogic.matches(it,key)}
+            }}
+        }
+    }
+    val shown=remember(tabs,query) {tabs.filter {it.removePrefix(FOLDER).contains(query.trim(),true)}}
+    LibrarySheet("切换书组",close,"各组独立保留浏览位置") {
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            OutlinedTextField(query,{query=it.take(50)},Modifier.weight(1f),singleLine=true,
+                placeholder={Text("筛选书组")},shape=RoundedCornerShape(18.dp))
+            TextButton(manage){Text("管理文件夹")}
+        }
+        if(shown.isEmpty())Notice("没有符合条件的分组。隐藏的分组可以在管理文件夹里重新显示。")
+        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=9.dp),
+            verticalArrangement=Arrangement.spacedBy(5.dp)) {
+            items(shown,key={it}) {group->
+                val on=group==category
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
+                    .background(if(on)SoftSea else Color.Transparent).clickable {select(group)}
+                    .padding(horizontal=14.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Glyph(when {
+                        on->Mark.DONE
+                        group.startsWith(FOLDER) || group=="文件夹"->Mark.FOLDER
+                        group=="系列"->Mark.LIBRARY
+                        else->Mark.READ
+                    },if(on)Tide else Quiet,18.dp)
+                    Strong(group.removePrefix(FOLDER),16,if(on)Tide else Print,Modifier.weight(1f),lines=2)
+                    counts[group]?.let {Small("$it 本",if(on)Tide else Quiet)}
+                }
+            }
+        }
+    }
 }

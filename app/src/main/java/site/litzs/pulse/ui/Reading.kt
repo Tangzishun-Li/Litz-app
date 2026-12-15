@@ -96,11 +96,13 @@ internal fun Bookshelf(read: () -> Unit) {
     val tabs=remember(visibleBooks,visible,controls) {
         buildList {
             if (controls.folders) add("文件夹")
-            addAll(ShelfLogic.builtin.filter { g->
+            val defaults=ShelfLogic.builtin.filter {g->
                 !controls.hideEmpty || g=="全部" || visibleBooks.any {ShelfLogic.matches(it,g)}
-            })
-            if(visibleBooks.any {it.series.isNotBlank()})add("系列")
+            }
+            addAll(defaults.filter { it=="全部" || it=="在读" })
             if(!controls.folders)addAll(visible.map {FOLDER+it})
+            if(visibleBooks.any {it.series.isNotBlank()})add("系列")
+            addAll(defaults.filterNot { it=="全部" || it=="在读" })
         }
     }
     val category=filter.takeIf {it in tabs || it.startsWith(FOLDER) || it.startsWith(SERIES) ||
@@ -110,16 +112,19 @@ internal fun Bookshelf(read: () -> Unit) {
     val retainedSearch=remember(keywords,term,unlocked) {
         if(keywords && !unlocked)AcrossLibraries(initialTerm=term) else null
     }
-    val ordered by key(category,unlocked) { produceState(emptyList<Volume>(),all,category,controls,style) {
+    // Do not display an empty one-cell placeholder while a group is being
+    // projected. That resets LazyGridState before it can restore a deep position.
+    val ordered by key(category,unlocked) { produceState<List<Volume>?>(null,all,category,controls,style,books==null) {
+        if(books==null)return@produceState
         val selection=if(category=="文件夹" || category=="系列")"全部" else category
         value=withContext(Dispatchers.Default){ShelfLogic.order(all,selection,controls.sort,controls.reversed,style)}
-    }
-    }
-    val show by key(category,unlocked) { produceState(emptyList<Volume>(),ordered,term) {
-        if(term.isNotBlank() && ordered.size>200) delay(80)
-        value=withContext(Dispatchers.Default) {ShelfLogic.search(ordered,term)}
-    }
-    }
+    } }
+    val matches by key(category,unlocked,term.isBlank()) { produceState<List<Volume>?>(null,ordered,term) {
+        val list=ordered ?: return@produceState
+        if(term.isNotBlank() && list.size>200)delay(80)
+        value=if(term.isBlank())list else withContext(Dispatchers.Default){ShelfLogic.search(list,term)}
+    } }
+    val show=matches.orEmpty()
     val last = ReaderStore.last(c)
     val recent=remember(visibleBooks,last) { visibleBooks.find {it.id==last && !it.quiet} ?: visibleBooks.firstOrNull {it.opened>0 && !it.quiet} }
     val selectedBooks=remember(inventory,selected,unlocked) {
@@ -316,7 +321,8 @@ internal fun Bookshelf(read: () -> Unit) {
             },hold={v->
                 if(controls.longSelect || category=="已下架"){managing=true;toggle(v)}
                 else {focused=v;panel=ShelfPanel.ENTRY}
-            },categoryChange=::changeCategory,show={panel=it},refresh=::refresh)
+            },categoryChange=::changeCategory,show={panel=it},refresh=::refresh,preparing=matches==null,
+            searching=term.isNotBlank())
     }
     when (panel) {
         ShelfPanel.JOURNAL -> ReadingJournalDesk(::close,public=remember(visibleBooks){visibleBooks.mapTo(hashSetOf()){it.id}})

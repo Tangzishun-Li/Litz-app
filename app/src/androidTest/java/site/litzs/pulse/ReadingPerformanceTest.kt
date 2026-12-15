@@ -5,6 +5,11 @@ import android.os.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import android.content.res.Configuration
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -85,6 +90,75 @@ class ReadingPerformanceTest {
             " pssMiB="+(start/1024)+"->"+(end/1024)+" peakMiB="+(maxOf(end,high.get())/1024)+" interactionMedianMs="+p50+paint)
         InstrumentationRegistry.getInstrumentation().sendStatus(2,stats)
         assertTrue(samples.size>=8)
+    }
+
+    @Test fun largeTypeWhileSwitchingTwoDeepGroupsAndFilteringDoesNotLoseTheFirstRow(){
+        val rows=List(720){i->volume.copy(id=digest("group-book-"+i),
+            title="山林间的月光与海岸的札记 "+(i+1),author="甲乙丙丁",percent=10)}
+        val spring=FOLDER+"春日手抄"
+        val autumn=FOLDER+"秋夜"
+        var group by mutableStateOf(spring)
+        var loading by mutableStateOf(false)
+        var searching by mutableStateOf(false)
+        var width by mutableIntStateOf(320)
+        var height by mutableIntStateOf(688)
+        var font by mutableFloatStateOf(1.45f)
+        var mode by mutableStateOf(ShelfOptions(layout=1))
+        ui.setContent {
+            val metrics=LocalDensity.current
+            val configuration=Configuration(LocalConfiguration.current).apply {
+                fontScale=font
+                screenHeightDp=height
+                screenWidthDp=width
+                orientation=if(width>height) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+            }
+            val px=metrics.density*minOf(1f,390f/width)
+            CompositionLocalProvider(LocalConfiguration provides configuration,LocalDensity provides Density(px,font)) {
+                Column(Modifier.size(width.dp,height.dp)){
+                    val results=when {loading->emptyList();searching->rows.take(3);else->rows}
+                    ShelfHeader(rows,results,group,listOf("全部",spring,autumn),mode,FolderStyle(),
+                        false,false,emptyList(),false,"",false,
+                        select={},manage={},sortMode={},categoryChange={group=it},show={},keyword={},search={},
+                        update={mode=it},unlock={},recent=null,read={})
+                    ShelfGrid(results,rows,listOf("春日手抄","秋夜"),group,mode,false,false,false,false,emptyList(),
+                        false,{},{},{},{},{},{},{},preparing=loading,searching=searching)
+                }
+            }
+        }
+        fun see(i:Int) {
+            val tag="shelf-volume-"+rows[i].id
+            ui.waitUntil(8000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag(tag).assertIsDisplayed()
+        }
+        fun scroll(i:Int) {
+            ui.onNodeWithTag("shelf-catalog").performScrollToIndex(i)
+            see(i)
+        }
+        fun enter(category:String) {
+            ui.runOnIdle {loading=true;group=category}
+            ui.onNodeWithTag("shelf-catalog").assertDoesNotExist()
+            ui.runOnIdle {loading=false}
+        }
+        ui.onNodeWithContentDescription("管理书架").assertIsDisplayed()
+        ui.onNodeWithText("找书").assertIsDisplayed()
+        scroll(599)
+        enter(autumn)
+        scroll(90)
+        enter(spring)
+        see(599)
+        ui.runOnIdle {searching=true}
+        see(0)
+        ui.runOnIdle {searching=false}
+        see(599)
+        ui.runOnIdle {width=720;height=340;font=1.25f}
+        see(599)
+        ui.onNodeWithContentDescription("切换封面墙").performClick()
+        see(599)
+        ui.runOnIdle {width=760;height=960;font=1.10f}
+        see(599)
+        ui.onNodeWithContentDescription("切换列表").performClick()
+        enter(autumn)
+        see(90)
     }
 
     @Test fun shelfThousandThroughTheActualGrid(){

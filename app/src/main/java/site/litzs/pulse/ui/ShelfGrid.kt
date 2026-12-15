@@ -206,6 +206,7 @@ internal fun ColumnScope.ShelfGrid(
     directories:Boolean,seriesRoot:Boolean,managing:Boolean,sorting:Boolean,selected:List<String>,refreshing:Boolean,
     select:(List<String>)->Unit,details:(Volume)->Unit,read:(Volume)->Unit,hold:(Volume)->Unit,
     categoryChange:(String)->Unit,show:(ShelfPanel)->Unit,refresh:()->Unit,
+    preparing:Boolean=false,searching:Boolean=false,
 ) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -230,23 +231,26 @@ internal fun ColumnScope.ShelfGrid(
     val config=LocalConfiguration.current
     val wide=config.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val density=if(wide)settings.landscape else settings.portrait
+    val extra=if(settings.layout==4)0 else ((config.fontScale-1f).coerceIn(0f,1f)*42).roundToInt()
     val cell=when {
         directories || seriesRoot -> GridCells.Adaptive(135.dp)
         settings.layout in setOf(1,3) -> GridCells.Fixed(1)
-        density>0 -> GridCells.Fixed(density.coerceAtMost(max(1,config.screenWidthDp/73)))
-        else -> GridCells.Adaptive(if(settings.layout in setOf(2,4))78.dp else 98.dp)
+        density>0 -> GridCells.Fixed(density.coerceAtMost(max(1,(config.screenWidthDp-24)/(73+extra))))
+        else -> GridCells.Adaptive(((if(settings.layout in setOf(2,4))78 else 98)+extra).dp)
     }
     var over by remember { mutableStateOf<String?>(null) }
     val holder=rememberSaveableStateHolder()
     Box(Modifier.weight(1f).fillMaxWidth()) {
-        holder.SaveableStateProvider(category) {
+        if(preparing && !directories && !seriesRoot) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=16.dp))
+        } else holder.SaveableStateProvider(if(searching)"search:$category" else category) {
             val grid=rememberLazyGridState()
             val moved by remember {derivedStateOf {grid.firstVisibleItemIndex>4}}
             val gesture=if(!managing)Modifier else Modifier.manageDrag(grid,keys,sorting,{latestSelection},select,{over=it},
                 {a,b->ShelfFolders.customize(c,ShelfLogic.key(category),
                     ShelfFolders.style(c,ShelfLogic.key(category)).copy(sort=8,reverse=false,ids=ShelfLogic.move(keys,a,b)))},scope)
             @Composable fun content() {
-                LazyVerticalGrid(cell,Modifier.fillMaxSize().then(gesture),state=grid,
+                LazyVerticalGrid(cell,Modifier.fillMaxSize().testTag("shelf-catalog").then(gesture),state=grid,
                     contentPadding=PaddingValues(start=15.dp,end=15.dp,top=4.dp,bottom=68.dp),
                     horizontalArrangement=Arrangement.spacedBy(if(settings.layout==2)7.dp else 12.dp),
                     verticalArrangement=Arrangement.spacedBy(if(settings.layout==3)5.dp else 12.dp)) {

@@ -244,6 +244,14 @@ class FeatureJourneyTest {
             waitText("书房")
             ui.onNodeWithContentDescription("切换封面墙").performClick()
             shot("shelf-group")
+            ui.onNodeWithContentDescription("切换书组").performClick()
+            waitText("各组独立保留浏览位置")
+            ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("春")
+            ui.onNode(hasText("春季") and hasAnyAncestor(isDialog())).performClick()
+            ui.waitUntil(8000) {ui.onAllNodesWithText("各组独立保留浏览位置").fetchSemanticsNodes().isEmpty()}
+            ui.onNodeWithContentDescription("返回书架首页").assertIsDisplayed()
+            ui.waitUntil(8000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag(tag).assertIsDisplayed()
         } finally {
             ShelfFolders.save(c,groups)
             edition.edit().remove("rows").remove("shelf_display_v2").apply()
