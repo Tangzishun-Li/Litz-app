@@ -1,6 +1,8 @@
 package site.litzs.pulse.data
 
 import java.io.InputStream
+import java.net.URLDecoder
+import java.util.IdentityHashMap
 
 internal data class MixLine(val title: String, val candidates: List<Track>)
 internal class MixImport(val lines: List<MixLine>) {
@@ -33,9 +35,20 @@ internal object PlaylistImport {
         require(text.length <= MAX && '\u0000' !in text)
         val title = catalog.groupBy { it.name.musicKey() }
         val description = catalog.groupBy { (it.artist + " - " + it.name).musicKey() }
-        fun base(s: String) = s.substringBefore('?').substringBefore('#').substringAfterLast('/')
-            .substringAfterLast('\\').substringAfterLast("%2F").substringBeforeLast('.').musicKey()
+        fun leaf(s: String) = s.substringBefore('?').substringBefore('#').substringAfterLast('/').substringAfterLast('\\')
+        fun base(s: String): String {
+            val file = leaf(s)
+            val decoded = if ('%' in file) runCatching {
+                // Decode the filename from a SAF document ID. A '+' in a path is literal.
+                URLDecoder.decode(file.replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(file) else file
+            return leaf(decoded).substringBeforeLast('.').musicKey()
+        }
         val files = catalog.filter { it.phoneAudio }.groupBy { base(it.document) }
+        // A repeated line can refer to thousands of same-name songs. Share its candidate
+        // list while keeping separate choices for each occurrence of the line.
+        val membership = IdentityHashMap<List<Track>, Set<String>>()
+        val combined = HashMap<Pair<String,String>, List<Track>>()
         var info = ""
         val lines = ArrayList<MixLine>()
         for (raw in text.lineSequence()) {
@@ -48,16 +61,24 @@ internal object PlaylistImport {
             }
             require(lines.size < QueueIds.LIMIT)
             val key = base(s)
-            val byTag = if (info.isBlank()) null else description[info.musicKey()] ?: title[info.musicKey()]
+            val tag = info.musicKey()
+            val byTag = if (tag.isBlank()) null else description[tag] ?: title[tag]
             val byFile = files[key] ?: description[key] ?: title[key]
             val matches = when {
                 byTag == null -> byFile.orEmpty()
-                byFile == null || byTag === byFile -> byTag
-                else -> byTag.intersect(byFile.toSet()).toList().ifEmpty { byTag }
+                byFile == null || byTag.size == 1 || byTag === byFile -> byTag
+                else -> combined.getOrPut(tag to key) {
+                    val (small, large) = if (byFile.size < byTag.size) byFile to byTag else byTag to byFile
+                    val ids = membership.getOrPut(large) { large.mapTo(hashSetOf()) { it.key } }
+                    small.filter { it.key in ids }.ifEmpty { byTag }
+                }
             }
             // Do not surface a path, a query string or a signed URL from the imported file.
-            val label = if (info.isNotBlank() && "://" !in info) info.substringBefore('?')
-                else if ("://" in s) "曲目 " + (lines.size + 1) else key
+            val label = when {
+                info.isNotBlank() && '/' !in info && '\\' !in info -> leaf(info)
+                "://" in s || key.isBlank() -> "曲目 " + (lines.size + 1)
+                else -> key
+            }
             lines.add(MixLine(label.take(120), matches))
             info = ""
         }
