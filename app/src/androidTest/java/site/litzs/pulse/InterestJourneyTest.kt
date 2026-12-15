@@ -83,7 +83,8 @@ class InterestJourneyTest {
         ui.onNodeWithTag("interest-commit").performClick()
         waitFor(hasText("新增 1 条", substring = true))
         waitFor(hasText("北方摄影集"))
-        val first = runBlocking { vault.load().active.entries.single() }
+        val stale = runBlocking { vault.load() }
+        val first = stale.active.entries.single()
         assertEquals(Origin.RED, first.origin)
         assertNull(first.saved)
         waitFor(hasContentDescription("添加收藏"))
@@ -101,6 +102,9 @@ class InterestJourneyTest {
         capture("preview")
         ui.onNodeWithTag("interest-commit").performClick()
         waitFor(hasText("5 条收藏"))
+        assertTrue(runCatching { runBlocking { InterestVault(c).save(stale) } }
+            .exceptionOrNull() is StaleInterestSnapshot)
+        assertEquals(5, runBlocking { vault.load().active.entries.size })
         ui.onNodeWithTag("interest-query").performTextReplacement("慢门")
         waitFor(hasText("1 条收藏"))
         tap("摄影与慢门")
@@ -139,7 +143,7 @@ class InterestJourneyTest {
         assertEquals(originalDock,ModuleLayout.saved(c))
         val stored = runBlocking { vault.load() }
         try {
-            assertTrue(runCatching { runBlocking { vault.save(Atlas()) } }.isFailure)
+            assertTrue(runCatching { runBlocking { vault.save(stored.change(Cabinet())) } }.isFailure)
             assertEquals(stored, runBlocking { vault.load() })
         } finally { runBlocking { Part.INTERESTS.change(c,true) } }
         waitFor(hasTestTag("interest-query"))
@@ -151,5 +155,21 @@ class InterestJourneyTest {
         assertEquals(originalDock,ModuleLayout.saved(c))
         val bytes = File(c.noBackupFilesDir,"interest-atlas-v1.bin").readBytes()
         assertFalse(bytes.decodeToString().contains("旅行灵感"))
+        ui.onNodeWithContentDescription("添加收藏").performClick()
+        waitFor(hasTestTag("interest-paste"))
+        val list = (10..24).joinToString("\n", prefix = "bvid,title,fav_time\n") {
+            "BV00000000$it,新专题第${it}期,2024-03-18"
+        }
+        ui.onNodeWithTag("interest-paste").performTextReplacement(list)
+        ui.onNodeWithText("在本机预览").performScrollTo().performClick()
+        waitFor(hasTestTag("interest-preview-query"))
+        ui.onNodeWithTag("interest-preview-query").performTextReplacement("第21期")
+        tap("仅选匹配的 1 条")
+        waitFor(hasText("保存 1 / 15 条"))
+        ui.onNodeWithTag("interest-commit").performClick()
+        waitFor(hasText("6 条收藏"))
+        val last = runBlocking { vault.load().active }
+        assertEquals(6, last.entries.size)
+        assertEquals("新专题第21期", last.entries.single { it.key == "b:BV0000000021" }.title)
     }
 }

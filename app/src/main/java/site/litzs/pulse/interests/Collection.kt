@@ -83,7 +83,11 @@ internal data class Cabinet(
     }
 }
 
-internal data class Atlas(val spaces: List<Cabinet> = listOf(Cabinet()), val current: Int = 0) {
+internal data class Atlas(
+    val spaces: List<Cabinet> = listOf(Cabinet()),
+    val current: Int = 0,
+    val revision: Long = 0L,
+) {
     val active get() = spaces[current]
     fun change(next: Cabinet) = copy(spaces = spaces.toMutableList().apply { set(current, next) })
     fun githubSpace(user: String): Atlas {
@@ -198,11 +202,15 @@ internal data class Browse(
     val month: Int? = null,
     val byImport: Boolean = false,
     val recentFirst: Boolean = true,
+    val excludedThemes: Set<String> = emptySet(),
+    val unavailableOnly: Boolean = false,
 ) {
     fun apply(all: List<Keepsake>): List<Keepsake> {
         val needle = query.trim()
         val filtered = all.filter {
             (origin == null || it.origin == origin) &&
+                (!unavailableOnly || it.unavailable) &&
+                (excludedThemes.isEmpty() || it.theme !in excludedThemes) &&
                 (year == null || (if (byImport) it.dayImported.year else it.saved?.year ?: 0) == year) &&
                 (month == null || (if (byImport) it.dayImported.monthValue else it.saved?.monthValue) == month) &&
                 (theme == "" || it.theme == theme || theme in it.topics || theme in it.folders) &&

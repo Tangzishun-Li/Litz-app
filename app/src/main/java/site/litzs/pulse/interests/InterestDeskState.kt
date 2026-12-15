@@ -43,7 +43,7 @@ internal data class Gallery(
     }
 }
 
-internal data class Review(val batch: Batch, val existing: Set<String>)
+internal data class Review(val batch: Batch, val existing: Set<String>, val noLongerListed: Int)
 
 @Stable
 internal class InterestDeskState(context: Context, private val scope: CoroutineScope) {
@@ -122,6 +122,10 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
                 action()
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: StaleInterestSnapshot) {
+                resetSpace()
+                gallery = null
+                hint("另一个窗口已更新收藏。本次未写入，请重新读取后再操作。", true)
             } catch (e: Exception) {
                 hint(if (gallery == null) "无法打开本机加密收藏。请保留应用数据，解锁设备后重试。"
                     else e.explanation(), true)
@@ -144,8 +148,7 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
     private suspend fun persist(next: Atlas) {
         val snapshot = withContext(Dispatchers.IO) {
             val prepared = Gallery.of(next)
-            vault.save(next)
-            prepared
+            prepared.copy(atlas = vault.save(next))
         }
         gallery = snapshot
     }
@@ -174,17 +177,24 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
     private suspend fun preview(batch: Batch) {
         val before = checkNotNull(gallery).atlas
         val target = if (batch.user.isNotBlank()) before.githubSpace(batch.user) else before
-        if (batch.rows.isEmpty()) {
+        val preview = withContext(Dispatchers.Default) {
+            val existing = EntryIndex(target.active.entries)
+            val known = batch.rows.filter { existing.find(it) != null }.mapTo(hashSetOf()) { it.key }
+            val missing = if (batch.user.isNotBlank() && !batch.capture.partial) {
+                val current = EntryIndex(batch.rows)
+                target.active.entries.count {
+                    it.origin == Origin.GITHUB && "GitHub Stars" in it.folders && !it.unavailable && current.find(it) == null
+                }
+            } else 0
+            Review(batch, known, missing)
+        }
+        if (batch.rows.isEmpty() && preview.noLongerListed == 0) {
             if (target.active.github == before.active.github)
                 persist(before.change(before.active.report(batch.capture)))
             hint(batch.capture.gap.ifBlank { "没有找到公开收藏，原有记录已保留。" }, true)
             return
         }
-        val known = withContext(Dispatchers.Default) {
-            val existing = EntryIndex(target.active.entries)
-            batch.rows.filter { existing.find(it) != null }.mapTo(hashSetOf()) { it.key }
-        }
-        review = Review(batch, known)
+        review = preview
         overlay = Overlay.PREVIEW
     }
 
@@ -219,12 +229,15 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
         val value = checkNotNull(review)
         val atlas = checkNotNull(gallery).atlas
         val selection = value.batch.rows.filterNot { it.key in excluded }
-        if (selection.isEmpty()) throw InterestProblem("请至少选择一项。")
+        if (selection.isEmpty() && (value.batch.rows.isNotEmpty() || value.noLongerListed == 0))
+            throw InterestProblem("请至少选择一项。")
         val next = withContext(Dispatchers.Default) { value.batch.applyTo(atlas, selection) }
         persist(next)
         resetSpace()
         val matched = selection.count { it.key in value.existing }
-        hint("新增 ${selection.size - matched} 条，合并 $matched 条。已保留原有备注和专题。")
+        val missing = if (excluded.isEmpty() && value.noLongerListed > 0)
+            "${value.noLongerListed} 条不再可见。" else ""
+        hint("新增 ${selection.size - matched} 条，合并 $matched 条。${missing}已保留原有备注和专题。")
     }
 
     fun discover() = start("正在查找公开项目") {
@@ -275,7 +288,7 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
     }
 
     fun analysis(enabled: Boolean) = edit(if (enabled) "已开启本机分析。" else "分析已关闭，收藏仍保留。") {
-        it.copy(analyze = enabled, hidden = if (enabled) it.hidden else emptySet())
+        it.copy(analyze = enabled)
     }
 
     fun hide(topic: String?) = edit(if (topic == null) "已恢复所有主题。" else "已从时光中隐藏，原收藏保留。") {

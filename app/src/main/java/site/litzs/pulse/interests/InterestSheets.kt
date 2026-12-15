@@ -2,7 +2,6 @@ package site.litzs.pulse.interests
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -16,6 +15,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import site.litzs.pulse.ui.*
 
 @Composable
@@ -115,18 +118,56 @@ private fun ColumnScope.Preview(model: InterestDeskState, review: Review) {
     var excluded by remember(review) { mutableStateOf(emptySet<String>()) }
     val selected = rows.size - excluded.size
     val log = batch.capture
+    var search by remember(review) { mutableStateOf("") }
+    val matches by produceState("" to rows, review, search) {
+        val term = search.trim()
+        if (term.isEmpty()) value = term to rows
+        else {
+            delay(120)
+            value = term to withContext(Dispatchers.Default) {
+                rows.filter { it.searchable.contains(term, ignoreCase = true) }
+            }
+        }
+    }
+    val settled = matches.first == search.trim()
+    val visible = if (settled) matches.second else emptyList()
     val undated = remember(review) { rows.count { it.saved == null } }
     Strong("${log.rows} 条原始  ·  ${rows.size} 条可选", 17)
     Small("重复 ${batch.repeats}  ·  跳过 ${log.skipped}  ·  已有 ${review.existing.size}  ·  缺少日期 $undated", lines = 3)
     if (log.pages > 0) Small("${log.label}  ·  已读 ${log.pages} 页", Tide)
     if (log.partial) Small(log.gap.ifBlank { "未识别的记录会跳过，已有资料保留。" }, Copper, lines = 4)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { excluded = emptySet() }) { Text("全选") }
-        TextButton(onClick = { excluded = review.existing }) { Text("仅新增") }
-        TextButton(onClick = { excluded = rows.mapTo(hashSetOf()) { it.key } }) { Text("全不选") }
+    if (review.noLongerListed > 0 && excluded.isEmpty()) {
+        Small("本次公开列表缺少原先的 ${review.noLongerListed} 条。确认后将保留本机记录和备注，暂停这些项目的版本检查。", Copper, lines = 5)
+    }
+    if (rows.isEmpty()) {
+        Spacer(Modifier.height(14.dp))
+        Button(onClick = { model.commit(emptySet()) }, enabled = model.busy.isBlank(),
+            modifier = Modifier.fillMaxWidth().testTag("interest-commit")) { Text("保留记录并标为不可见") }
+        return
+    }
+    if (rows.size > 12) {
+        OutlinedTextField(search, { search = it.take(100) }, Modifier.fillMaxWidth().testTag("interest-preview-query"),
+            label = { Text("在本次清单内查找") }, singleLine = true,
+            trailingIcon = { if (search.isNotEmpty()) IconButton(onClick = { search = "" }) {
+                Glyph(Mark.CLOSE, Quiet, 18.dp, "清除预览搜索")
+            } })
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(enabled = model.busy.isEmpty(), onClick = { excluded = emptySet() }) { Text("全选") }
+        TextButton(enabled = model.busy.isEmpty(), onClick = { excluded = review.existing }) { Text("仅新增") }
+        TextButton(enabled = model.busy.isEmpty(), onClick = {
+            excluded = rows.mapTo(hashSetOf()) { it.key }
+        }) { Text("全不选") }
+        if (search.isNotBlank()) TextButton(enabled = model.busy.isEmpty() && visible.isNotEmpty(),
+            onClick = {
+                val keys = visible.mapTo(hashSetOf()) { it.key }
+                excluded = rows.mapNotNullTo(hashSetOf()) { it.key.takeUnless(keys::contains) }
+            }) { Text("仅选匹配的 ${visible.size} 条") }
     }
     LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("interest-preview"), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        items(rows, key = { it.key }) { row ->
+        if (!settled) item { Small("正在筛选") }
+        else if (visible.isEmpty()) item { Small("没有匹配的记录，已选内容未改变。") }
+        items(visible, key = { it.key }) { row ->
             val checked = row.key !in excluded
             Row(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(16.dp))
                 .clickable(enabled = model.busy.isBlank()) {
@@ -159,6 +200,11 @@ private fun ColumnScope.FilterList(state: InterestDeskState, gallery: Gallery) {
         item {
             Options(listOf("全部") + Origin.entries.map { it.label }, (choice.origin?.ordinal ?: -1) + 1) {
                 choice = choice.copy(origin = Origin.entries.getOrNull(it - 1))
+            }
+        }
+        item {
+            Options(listOf("所有记录", "失效或不可见"), if (choice.unavailableOnly) 1 else 0) {
+                choice = choice.copy(unavailableOnly = it == 1)
             }
         }
         item { Strong("时间") }
@@ -219,7 +265,7 @@ private fun ColumnScope.ItemDetails(model: InterestDeskState, item: Keepsake) {
             return
         }
         try {
-            c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normal.url + suffix))
+            c.startActivity(Intent(Intent.ACTION_VIEW, (normal.url + suffix).toUri())
                 .addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: ActivityNotFoundException) {
             model.hint("当前没有可打开该链接的应用。", true)

@@ -163,6 +163,8 @@ private fun SavedShelf(model: InterestDeskState, gallery: Gallery) {
             val text = listOfNotNull(filter.origin?.label, filter.theme.takeIf { it.isNotEmpty() },
                 filter.year?.let { if (it == 0) "日期不明" else "${it} 年" },
                 filter.month?.let { "$it 月" },
+                if (filter.excludedThemes.isNotEmpty()) "已排除隐藏主题" else null,
+                if (filter.unavailableOnly) "失效或不可见" else null,
                 if (filter.byImport) "按导入" else "按收藏", if (filter.recentFirst) "最新在前" else "早期在前")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Small(text.joinToString(" · "), Plum, Modifier.weight(1f))

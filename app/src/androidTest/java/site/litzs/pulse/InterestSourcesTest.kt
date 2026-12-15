@@ -43,6 +43,17 @@ class InterestSourcesTest {
         assertTrue(calls.first().endsWith("/users/demo-litz/starred?per_page=100&page=1"))
         assertEquals(2022, complete.rows.first().saved?.year)
         val before = complete.applyTo(Atlas())
+        val empty = PublicCatalog { _, _ -> PublicPage("[]", false) }.collect("demo-litz", true, 1500) { _, _ -> }
+        val held = empty.applyTo(before).active
+        assertEquals(101, Browse(unavailableOnly = true).apply(held.entries).size)
+        assertTrue(complete.applyTo(Atlas(listOf(held))).active.entries.none { it.unavailable })
+        val subset = complete.applyTo(before, complete.rows.take(1)).active
+        assertTrue(subset.limited)
+        assertEquals(101, subset.entries.count { !it.unavailable })
+        val legacy = JSONObject(InterestCodec.encode(before)).apply { remove("revision") }
+        assertEquals(before, InterestCodec.decode(legacy.toString()))
+        val revised = before.copy(revision = 5L)
+        assertEquals(revised, InterestCodec.decode(InterestCodec.encode(revised)))
         val interrupted = PublicCatalog { url, _ ->
             if (url.endsWith("&page=2")) throw InterestProblem("合成分页失败")
             PublicPage(rows(1, 100), true)
@@ -101,6 +112,8 @@ class InterestSourcesTest {
             .collect("1001",false,3) { _, _ -> }
         assertTrue(rejected.capture.partial)
         assertEquals(joined.active.entries,rejected.applyTo(joined).active.entries)
+        assertEquals(1, Browse(unavailableOnly = true).apply(joined.active.entries).size)
+        assertTrue(Browse(excludedThemes = setOf("手作")).apply(joined.active.entries).isEmpty())
         assertTrue(runCatching { InterestImport.file("[".repeat(10000), 4) }.isFailure)
         assertTrue(runCatching { InterestImport.file("""[{"url":"file:///no"}]""", 4) }.isFailure)
     }

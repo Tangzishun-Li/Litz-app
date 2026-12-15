@@ -67,7 +67,8 @@ internal object InterestCodec {
                 .put("reports", batches).put("analyze", analyze).put("hidden", JSONArray(hidden))
                 .put("checked", lastChecked).put("info", updateInfo))
         }
-        return JSONObject().put("schema", 1).put("selected", atlas.current).put("spaces", spaces).toString()
+        return JSONObject().put("schema", 1).put("selected", atlas.current)
+            .put("revision", atlas.revision).put("spaces", spaces).toString()
     }
 
     fun decode(text: String): Atlas {
@@ -88,9 +89,11 @@ internal object InterestCodec {
         }
         val selected = obj.getInt("selected")
         require(selected in spaces.indices)
-        return Atlas(spaces, selected)
+        return Atlas(spaces, selected, obj.optLong("revision", 0))
     }
 }
+
+internal class StaleInterestSnapshot : Exception()
 
 /** Keystore-sealed local data only. A failed open never creates a replacement key or an empty store. */
 internal class InterestVault(private val context: Context) {
@@ -99,6 +102,8 @@ internal class InterestVault(private val context: Context) {
     private companion object {
         const val LIMIT = 20 * 1024 * 1024
         val mutex = Mutex()
+        // Multiple Android tasks can retain the same in-memory snapshot. Only the latest may write.
+        var revision: Long? = null
     }
 
     private fun key(create: Boolean): SecretKey {
@@ -115,7 +120,12 @@ internal class InterestVault(private val context: Context) {
     private fun exists() = file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()
 
     suspend fun load(): Atlas = mutex.withLock {
-        if (!exists()) return@withLock Atlas()
+        revision = null
+        readLocked().also { revision = it.revision }
+    }
+
+    private fun readLocked(): Atlas {
+        if (!exists()) return Atlas()
         val raw = file.openRead().use { it.readLimited(LIMIT + 1024 * 1024) }
         require(raw.size >= 29)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -123,11 +133,14 @@ internal class InterestVault(private val context: Context) {
         cipher.updateAAD(alias.toByteArray())
         val compressed = cipher.doFinal(raw, 12, raw.size - 12)
         val bytes = GZIPInputStream(compressed.inputStream()).use { it.readLimited(LIMIT) }
-        try { InterestCodec.decode(bytes.decodeToString()) } finally { bytes.fill(0); compressed.fill(0) }
+        return try { InterestCodec.decode(bytes.decodeToString()) } finally { bytes.fill(0); compressed.fill(0) }
     }
 
-    suspend fun save(next: Atlas) = mutex.withLock {
-        val bytes = InterestCodec.encode(next).toByteArray()
+    suspend fun save(next: Atlas): Atlas = mutex.withLock {
+        check(Part.INTERESTS.enabled(context))
+        if (revision != next.revision) throw StaleInterestSnapshot()
+        val updated = next.copy(revision = next.revision + 1L)
+        val bytes = InterestCodec.encode(updated).toByteArray()
         if (bytes.size > LIMIT) throw InterestProblem("本机兴趣馆已达容量上限，本次更改未写入。")
         val gzip = ByteArrayOutputStream()
         try { GZIPOutputStream(gzip).use { it.write(bytes) } } finally { bytes.fill(0) }
@@ -149,5 +162,7 @@ internal class InterestVault(private val context: Context) {
             file.failWrite(out)
             throw e
         }
+        revision = updated.revision
+        updated
     }
 }

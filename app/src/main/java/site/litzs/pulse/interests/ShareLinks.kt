@@ -109,7 +109,8 @@ internal object ShareLinks {
     }
 
     fun scan(line: String, now: Long): List<Keepsake> {
-        val matches = candidate.findAll(line).toList()
+        val matches = candidate.findAll(line).take(MAX_ROWS + 1).toList()
+        if (matches.size > MAX_ROWS) throw InterestProblem("单行链接超过一万条，请分批导入。")
         if (matches.isEmpty()) return listOfNotNull(fromVideo(line.trim(), now))
         val name = if (matches.size == 1) line.substringBefore(matches[0].value).trim()
             .removeSuffix("。").trim(' ', '【','】','-','|').take(160) else ""

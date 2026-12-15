@@ -118,7 +118,7 @@ internal object InterestImport {
         when {
             text.startsWith("{") || text.startsWith("[") && !text.startsWith("[http") &&
                 (text.drop(1).trimStart().firstOrNull() in listOf('{','"','[',']')) -> visit(limitedJson(text), "")
-            delimiter in first && first.split(delimiter).any { it.trim(' ', '"').lowercase() in headers } -> {
+            delimiter in first && first.split(delimiter, limit = 201).any { it.trim(' ', '"').lowercase() in headers } -> {
                 var keys: List<String>? = null
                 csv(text, delimiter) { line ->
                     val names = keys

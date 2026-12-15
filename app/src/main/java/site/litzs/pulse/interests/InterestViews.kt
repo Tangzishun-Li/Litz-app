@@ -150,7 +150,7 @@ internal fun YearsShelf(state: InterestDeskState, gallery: Gallery) {
                 }
                 Small("按收藏日期  ·  点柱形查看月份", Cloud, lines = 2)
                 MonthChart(values, year) { month ->
-                    state.browse(Browse(year = month.year, month = month.monthValue))
+                    state.browse(Browse(year = month.year, month = month.monthValue, excludedThemes = cabinet.hidden))
                 }
                 Small("全部历史  ·  日期可用 ${dates.dated} 条  ·  日期未知或异常 ${dates.missing} 条", Cloud, lines = 3)
             }
