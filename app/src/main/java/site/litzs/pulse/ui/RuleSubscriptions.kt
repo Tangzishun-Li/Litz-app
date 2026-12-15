@@ -330,14 +330,21 @@ private fun ColumnScope.SubscriptionList(
                     if (log?.failed==true) Small("上次读取失败，点按重试",Copper)
                     else if (log!=null && log.at>0) Small(formatter.format(Date(log.at))+"  ·  已处理 "+log.changed+
                         if(log.needsReview>0)"  ·  待确认 "+log.needsReview else "",Tide)
-                    else Small("点按检查更新",Tide)
-                if (log!=null && log.linked>0) Small("关联 "+log.linked+"  ·  可搜 "+log.searchable+
-                    "  ·  待处理 "+(log.linked-log.searchable),Tide)
+                    else if(row.type==RuleSubType.BOOK_SOURCE && log?.linked==0) Small("点按预览，选好书源后可搜书",Tide,lines=2)
+                    else if(log?.linked==0) Small("点按检查更新",Tide)
+                    if(log!=null && log.linked>0) Small("可搜 "+log.searchable+" / "+log.linked+
+                        if(log.searchable<log.linked)"  ·  "+(log.linked-log.searchable)+" 项待处理" else "",Tide,lines=2)
                 }
-                if (!multi && log!=null && log.linked>0) IconButton({onSearch(row)},enabled=active) {
-                Glyph(Mark.SEARCH,Tide,20.dp,"搜索订阅 "+row.name)
-            }
-            if (!multi) Box {
+                if (!multi && log!=null && log.linked>0) {
+                    Column(Modifier.clip(RoundedCornerShape(16.dp)).background(SoftSea)
+                        .clickable(enabled=active){onSearch(row)}
+                        .sizeIn(minWidth=50.dp,minHeight=54.dp).padding(horizontal=5.dp,vertical=6.dp),
+                        verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
+                        Glyph(Mark.SEARCH,Tide,18.dp,"搜索订阅 "+row.name)
+                        Small("搜书",Tide)
+                    }
+                }
+                if (!multi) Box {
                     IconButton({menu=true},enabled=active){Glyph(Mark.MORE,desc="管理 "+row.name)}
                     DropdownMenu(menu,{menu=false}) {
                         fun send(intent: RuleSubIntent) { menu=false;onIntent(intent) }

@@ -51,6 +51,7 @@ class GalleryTest {
                     .putLong(item.id+"opened",1_700_000_000L-300*i)
                     .putInt(item.id+"page",(i*5)%item.pages.size)
                     .putInt(item.id+"percent",listOf(71,26,39,16,96,54,85,20,9)[i])
+                    .putInt(item.id+"plate",listOf(6,10,4,23,17,22,9,3,11)[i])
                     .putString(item.id+"shelf",if(i%2==0)"旅行" else "随笔").apply()
             }
             ReaderStore.rememberAt(c,book,1,0,percent=32,opened=true)
@@ -82,6 +83,13 @@ class GalleryTest {
         RuleStore(c).insert(*listOf("林间书单","旅行与随笔","世界文学","漫画集","晨间阅读","文字净化").mapIndexed { i,title ->
             RuleSub(2100L+i,name=title,url="https://books.example/set"+i,type=when(i){4->1;5->2;else->0})
         }.toTypedArray())
+        val sites=Sources.list(c)
+        RuleStore(c).edit { root->
+            listOf(listOf(0,1),listOf(0,2,3),listOf(1,2),listOf(4)).forEachIndexed {i,indices->
+                root.put("sync-"+(2100L+i),org.json.JSONObject()
+                    .put("members",org.json.JSONArray(indices.map {sites[it].id})))
+            }
+        }
         val status=PulseUi(fresh=true,index=PulseService.cachedFeeds(c))
         val images=linkedMapOf("home" to Destination.HOME,"devices" to Destination.DEVICES,
             "library" to Destination.LIBRARY,"widgets" to Destination.WIDGETS,"settings" to Destination.SETTINGS,
@@ -260,6 +268,7 @@ class GalleryTest {
         capture("book-sources")
         ui.onNodeWithText("书源订阅").performClick()
         ui.waitUntil(10000){ui.onAllNodesWithText("林间书单").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(10000){ui.onAllNodesWithContentDescription("搜索订阅 林间书单").fetchSemanticsNodes().isNotEmpty()}
         capture("book-subscriptions")
     }
 }
