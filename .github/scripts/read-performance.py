@@ -1,0 +1,66 @@
+"""Validate full emulator samples and make a noisy slowdown visible in the run summary."""
+from pathlib import Path
+import json
+import statistics
+import sys
+
+# First complete API 35 measurement from commit 95d361c. Different hosted runners
+# can have different speeds. Only malformed runs or navigation errors block CI.
+REFERENCE = "https://github.com/Tangzishun-Li/Litz-app/actions/runs/49454472492"
+SCENARIOS = {
+    "shelf1000": ("千本书架跨位置跳转", 12, 359),
+    "pages": ("长章连续翻页", 100, 14),
+    "chapters": ("连续跨章", 20, 44),
+}
+
+
+def median(rows, field):
+    return statistics.median(int(sample[field]) for sample in rows)
+
+
+def read(path):
+    rows = {name: [] for name in SCENARIOS}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("reader52="):
+            continue
+        fields = dict(part.split("=", 1) for part in line.split())
+        rows[fields["reader52"]].append(fields)
+    for name, group in rows.items():
+        if sorted(int(row["round"]) for row in group) != [1, 2, 3, 4, 5]:
+            raise SystemExit(f"Missing round in {name}")
+        for sample in group:
+            if int(sample["events"]) != SCENARIOS[name][1]:
+                raise SystemExit(f"Incomplete interaction count in {name}")
+            if not 0 <= int(sample["interactionMedianMs"]) <= int(sample["interactionP95Ms"]):
+                raise SystemExit(f"Invalid timing in {name}")
+            if int(sample["peakMiB"]) <= 0:
+                raise SystemExit(f"No PSS data in {name}")
+    return rows
+
+
+def summary(path):
+    groups = read(path)
+    out = {}
+    print("\n### 阅读交互测量\n")
+    print("| 情景 | 轮次 × 操作 | 响应中位数 | 响应 p95 | 绘帧 p95 | 峰值 PSS | 相对基线 |")
+    print("|---|---:|---:|---:|---:|---:|---:|")
+    for name, (caption, n, baseline) in SCENARIOS.items():
+        rows = groups[name]
+        latency = median(rows, "interactionMedianMs")
+        p95 = median(rows, "interactionP95Ms")
+        valid = [row for row in rows if int(row["frames"]) > 0]
+        frame = median(valid, "frameP95Ms") if valid else None
+        peak = max(int(row["peakMiB"]) for row in rows)
+        delta = latency / baseline - 1
+        review = " · 复核" if delta > 0.10 else ""
+        frames = f"{frame:g} ms" if frame is not None else "无硬件帧报告"
+        print(f"| {caption} | 5 × {n} | {latency} ms | {p95} ms | {frames} | {peak} MiB | {delta:+.1%}{review} |")
+        out[name] = dict(interactionMedianMs=latency, interactionP95Ms=p95, frameP95Ms=frame,
+                         peakMiB=peak, referenceMedianMs=baseline, review=bool(review))
+    print(f"\n同一台模拟器热身后测 5 轮，耗时列取各轮统计值的中位数，峰值取采样最大值。[首轮记录]({REFERENCE})来自同一设备配置。")
+    print("不同云端主机速度有波动。响应时间包含测试驱动等待，绘帧来自 Android FrameMetrics。错页、超时、崩溃或样本缺失会阻断检查。")
+    path.with_name("reader-timings.json").write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    summary(Path(sys.argv[1]))

@@ -98,13 +98,14 @@ internal fun NativePaper(r:ReadingSession){
                 return
             }
             val pages=try{engine.pages(index)}catch(e:java.io.FileNotFoundException){
+                currentCoroutineContext().ensureActive()
                 if(!book.online)throw e
                 r.busy=false
                 r.pendingSection=index
                 r.auto=false
                 return
             }
-            ensureActive()
+            currentCoroutineContext().ensureActive()
             val target=point?.let{pages.first().text.range(it.cfi)}
             val p=when{
                 at!=null -> at
@@ -121,18 +122,31 @@ internal fun NativePaper(r:ReadingSession){
             r.busy=false
         }
         try {
-            place(r.position.section,point=r.position)
-            for(move in r.moves){
-                when(move){
-                    is NativeMove.To->place(move.point.section,point=move.point,search=move.hit)
-                    is NativeMove.Fraction->place(move.index,fraction=move.part)
-                    is NativeMove.By->{
-                        val p=shown?:continue
-                        val next=p.number+move.delta
-                        when{
-                            next<0->place(p.text.index-1,at=Int.MAX_VALUE)
-                            next>=p.count->place(p.text.index+1,at=0)
-                            else->place(p.text.index,at=next)
+            coroutineScope {
+                var currentJob:Job?=launch(start=CoroutineStart.UNDISPATCHED) {
+                    place(r.position.section,point=r.position)
+                }
+                for(move in r.moves) {
+                    when(move) {
+                        is NativeMove.By -> {
+                            currentJob?.join()
+                            val p=shown?:continue
+                            val next=p.number+move.delta
+                            when {
+                                next<0->place(p.text.index-1,at=Int.MAX_VALUE)
+                                next>=p.count->place(p.text.index+1,at=0)
+                                else->place(p.text.index,at=next)
+                            }
+                        }
+                        else->{
+                            currentJob?.cancel()
+                            currentJob=launch(start=CoroutineStart.UNDISPATCHED) {
+                                when(move) {
+                                    is NativeMove.To->place(move.point.section,point=move.point,search=move.hit)
+                                    is NativeMove.Fraction->place(move.index,fraction=move.part)
+                                    else -> Unit
+                                }
+                            }
                         }
                     }
                 }
@@ -146,7 +160,7 @@ internal fun NativePaper(r:ReadingSession){
     val current=shown
     LaunchedEffect(current?.text?.index,layout){
         if(current!=null && layout!=null){
-            delay(180)
+            delay(75)
             val i=current.text.index
             for(next in listOf(i+1,i-1)){
                 if(next !in book.pages.indices)continue

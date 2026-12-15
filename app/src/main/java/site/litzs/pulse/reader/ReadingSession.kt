@@ -60,12 +60,17 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     val native get()=book.kind in setOf("TXT","连载") && style.nativePages &&
         !style.scrolling && !style.vertical && !style.original && style.convert==0 && style.clean.isBlank()
     val moves = kotlinx.coroutines.channels.Channel<NativeMove>(48)
+    private fun absoluteMove(dest:NativeMove){
+        // Explicit seeks supersede older queued taps. Ordinary taps still run in order.
+        while(moves.tryReceive().isSuccess){ }
+        moves.trySend(dest)
+    }
     var nativeMark by mutableStateOf<String?>(null)
     private val jumpStack = ArrayDeque<Pointer>()
     fun previousLocation() {
         if(!native)port.send("history")
         else jumpStack.removeLastOrNull()?.let{
-            moves.trySend(NativeMove.To(it))
+            absoluteMove(NativeMove.To(it))
             history=jumpStack.isNotEmpty()
         }
     }
@@ -346,7 +351,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
                 jumpStack.addLast(position)
                 history=true
             }
-            moves.trySend(NativeMove.To(p,hit))
+            absoluteMove(NativeMove.To(p,hit))
         } else if (book.fixed) jumping = p.copy(section = p.section.coerceIn(0, count - 1))
         else
             port.send(
@@ -363,7 +368,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         else if(native) {
             val fraction=value.coerceIn(0,100)*count/100f
             val i=fraction.toInt().coerceIn(0,count-1)
-            moves.trySend(NativeMove.Fraction(i,fraction-i))
+            absoluteMove(NativeMove.Fraction(i,fraction-i))
         } else port.send("percent", "value" to value)
     }
 

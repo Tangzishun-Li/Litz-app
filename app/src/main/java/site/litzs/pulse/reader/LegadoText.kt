@@ -228,13 +228,22 @@ internal class NativeLayout(val context: Context, val book:Volume, val style:Rea
     val titlePaint by lazy { TextPaint(paint).apply{textSize*=1.24f;isFakeBoldText=true} }
     private val cache=android.util.LruCache<Int,List<NativePage>>(3)
     private val locks=List(3){kotlinx.coroutines.sync.Mutex()}
-    suspend fun pages(index:Int):List<NativePage> = withContext(Dispatchers.Default) {
-        val mutex=locks[index%3]
-        mutex.lock()
-        try {
-            cache[index] ?: measure(ChapterText.read(context,book,index)).also{cache.put(index,it)}
-        } finally {mutex.unlock()}
+    suspend fun pages(index:Int):List<NativePage> {
+        currentCoroutineContext().ensureActive()
+        cache[index]?.let { return it }
+        return withContext(Dispatchers.Default) {
+            val mutex=locks[index%3]
+            mutex.lock()
+            try {
+                cache[index] ?: run {
+                    val src=withContext(Dispatchers.IO){ ChapterText.read(context,book,index) }
+                    ensureActive()
+                    measure(src).also{ensureActive();cache.put(index,it)}
+                }
+            } finally {mutex.unlock()}
+        }
     }
+
     private suspend fun measure(src:ChapterText):List<NativePage>{
         val columns=if(width/density>=560)style.columns else 1
         val side=(style.side*density).coerceAtMost(width/columns*.23f)

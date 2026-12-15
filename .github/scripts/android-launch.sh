@@ -242,6 +242,9 @@ for group in $(python3 .github/scripts/test-plan.py groups); do
         sed -n -E 's/^INSTRUMENTATION_STATUS: stream=((epub |sources=|reader52=|routes=).*)/\1/p' "$report/$group.log" >> "$report/measurements.txt"
     fi
 done
+if [[ "$SUITE" == reader ]]; then
+  python3 .github/scripts/read-performance.py "$report/measurements.txt" >> "$GITHUB_STEP_SUMMARY"
+fi
 if [[ -s "$report/measurements.txt" ]]; then
     printf '\n### 性能和下载记录\n\n' >> "$GITHUB_STEP_SUMMARY"
     sed 's/^/    /' "$report/measurements.txt" >> "$GITHUB_STEP_SUMMARY"

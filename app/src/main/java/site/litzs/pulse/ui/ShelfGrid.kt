@@ -48,11 +48,12 @@ private fun ShelfCell(
     v:Volume,o:ShelfOptions,managing:Boolean,selected:Boolean,checking:Boolean,target:Boolean,
     open:()->Unit,hold:()->Unit,details:()->Unit,
 ) {
-    val row=o.layout in setOf(1,3)
-    val compact=o.layout in setOf(2,3)
+    val row=o.layout==1 || o.layout==3
+    val compact=o.layout in 2..3
     val artwork=o.layout==4
-    val base=Modifier.fillMaxWidth().testTag("shelf-volume-"+v.id).clip(RoundedCornerShape(if(row)16.dp else 9.dp))
-        .background(when {target->SoftOrange;selected->SoftSea;row->Panel;else->Color.Transparent})
+    val decoration=if(row || target || selected) Modifier.clip(RoundedCornerShape(if(row)16.dp else 9.dp))
+        .background(when {target->SoftOrange;selected->SoftSea;else->Panel}) else Modifier
+    val base=Modifier.fillMaxWidth().testTag("shelf-volume-"+v.id).then(decoration)
         .combinedClickable(onClick=open,onLongClick=if(managing)null else hold)
         .semantics { if(managing) this.selected=selected }
     @Composable fun icon() {

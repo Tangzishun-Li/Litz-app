@@ -39,4 +39,13 @@ class CoverArtTest {
         ui.runOnIdle { seed.intValue = -12; width.intValue = 82 }
         assertTrue(initial.sameAs(capture()))
     }
+    @Test fun generatedJacketsAreCappedAndCachedAcrossShelfJumps():Unit=kotlinx.coroutines.runBlocking {
+        val cache=site.litzs.pulse.ui.ShelfLandscapes
+        val first=cache.get(-1)
+        repeat(cache.count) { cache.get(it) }
+        assertTrue(first===cache.get(cache.count-1))
+        assertTrue(first===cache.get(2*cache.count-1))
+        assertFalse(cache.get(2)===first)
+        assertTrue(first.width*first.height*4L*cache.count<=8L*1024*1024)
+    }
 }
