@@ -56,7 +56,7 @@ internal val LocalMusicWindow = staticCompositionLocalOf<MusicWindow?> { null }
 @Composable
 internal fun GlobalPlayback(window: MusicWindow, root: Boolean) {
     val display = remember { LitzPlayer.state.map { it.track != null }.distinctUntilChanged() }
-    val visible by display.collectAsStateWithLifecycle(LitzPlayer.state.value.track != null)
+    val visible by display.collectAsStateWithLifecycle(false)
     if (visible) Box(Modifier.windowInsetsPadding(WindowInsets.systemBars.only(
         if (root) WindowInsetsSides.Horizontal else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
         PlayerStrip(queue = window::queue, open = window::expand)

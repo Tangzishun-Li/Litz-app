@@ -102,6 +102,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
     var undo by remember {mutableStateOf<Deck?>(null)}
     var busy by remember {mutableStateOf(false)}
     var discard by remember {mutableStateOf(false)}
+    var picking by remember {mutableStateOf(false)}
     var copy by remember {mutableStateOf(false)}
     var picked by remember {mutableStateOf(setOf<Long>())}
     var selected by remember {mutableStateOf<Track?>(null)}
@@ -164,11 +165,13 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
                     undo?.let {deck=it}
                     undo=null;picked=emptySet()
                 },enabled=!busy){Text("撤销移除")}
+                TextButton({picking=true},enabled=!busy && deck.songs.size<QueueIds.LIMIT){Text("添加歌曲")}
                 TextButton({version++},enabled=!busy){Text("重新加载")}
             } else {
                 Button({play(deck.songs,null)},enabled=deck.track!=null){Text("播放全部")}
                 TextButton({issue=LitzPlayer.append(c,deck.songs).hint},enabled=deck.track!=null){Text("加到队尾")}
                 TextButton({editing=true;term=""},enabled=!busy){Text("编辑")}
+                TextButton({picking=true},enabled=!busy && deck.songs.size<QueueIds.LIMIT){Text("添加歌曲")}
                 if(!attached && AudioBooks.enabled(c))TextButton({AudioBooks.mark(c,mix.id,true)},
                     enabled=!busy && deck.track!=null){Text("放入有声书")}
             }
@@ -176,7 +179,13 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
         }
         if(attached && AudioBooks.enabled(c) && !editing)Small("已放入书房的有声书组。在书房里可以按集续听或移出。",Tide,lines=3)
         if(editing)Small("长按序号拖动排序。移除只影响这份歌单，保存前可以放弃改动。",lines=3)
-        if(!busy && items.isEmpty())Small("这里还没有曲目，在歌曲详情或播放队列中可添加。")
+        if(!busy && items.isEmpty()) {
+            if(deck.songs.isEmpty())PanelBox {
+                Strong("挑几首喜欢的音乐",18)
+                Small("添加后点保存，或者在歌曲详情与队列中加入这张歌单。",lines=3)
+                FilledTonalButton({picking=true}) {Text("从曲库选择")}
+            } else Small("没有找到匹配的曲目")
+        }
         // Compose can ask for a key from the previous measurement while a removal
         // is being animated. Capture the same immutable edition as the row indices.
         val visible=deck
@@ -195,7 +204,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
                                 val at=state.layoutInfo.visibleItemsInfo.firstOrNull {it.key==id}
                                 y=(at?.offset?:0)+start.y;target=i
                             },onDragCancel={target=-1},onDragEnd={
-                                if(!busy && deck===visible && target in visible.ids.indices && target!=i) {deck=visible.move(i,target);dirty=true}
+                                if(!busy && deck===visible && target in visible.ids.indices && target!=i) {deck=visible.move(i,target);undo=null;dirty=true}
                                 target=-1
                             }){change,amount->
                                 change.consume()
@@ -214,6 +223,16 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
                     else IconButton({selected=t}){Glyph(Mark.MORE,Tide,18.dp,"歌曲详情")}
                 }
             }
+        }
+    }
+    if(picking)AddFromCatalog(QueueIds.LIMIT-deck.songs.size,{picking=false}){ batch->
+        picking=false
+        val next=deck.insert(batch,false)
+        if(next==null)issue=QueueChange.FULL.hint
+        else {
+            val start=deck.songs.size
+            term="";editing=true;deck=next;undo=null;dirty=true;picked=emptySet()
+            scope.launch {state.scrollToItem(start)}
         }
     }
     if(copy)SaveMix(chosen,{copy=false})

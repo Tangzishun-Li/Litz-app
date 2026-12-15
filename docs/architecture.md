@@ -123,9 +123,18 @@ Android 仪器测试覆盖导入与翻页、批注、桌面卡片、多份订阅
 
 [网关联调](../selfhost/qa/roundtrip.py)只供离线测试，使用独立临时目录与本机回环端口 19838。先在空白、飞行模式的 Android 模拟器运行 StartupAndCardsTest 生成测试身份，再在主机运行 `python selfhost/qa/roundtrip.py <官方APK路径>`。通过 `adb reverse tcp:19838 tcp:19838` 映射回环，向 [GatewayRoundTripTest](../app/src/androidTest/java/site/litzs/pulse/GatewayRoundTripTest.kt) 传入 `-e roundtrip 1 -e targetDigest <小写SHA256>`。测试会检查未绑定拒绝、激活、防重放、配置恢复、模拟负载及额度、实际 APK 截断后按区间续传。结束后移除该端口映射。不要使用真实账户或手机资料。
 
-[自动回归测试](testing.md)在 GitHub 托管运行器上编译一次，分给四组临时 Android 15 模拟器。工作流使用合成资料和临时证书，在隔离环境中完成阅读、小组件、跨版本覆盖、升级续传、网关联调和 32 次冷启动。正式构建的未签名包单独保存，项目维护者核对提交并离线签名。正式发布后另行核对公开包。测试运行器接触不到正式私钥和私人配置。
+[自动回归测试](testing.md)在 GitHub 托管运行器上编译一次，分给四组 Android 15 模拟器和一组 Android 17 音乐模拟器。工作流使用合成资料和临时证书，在隔离环境中完成阅读、小组件、跨版本覆盖、升级续传、网关联调和 32 次冷启动。正式构建的未签名包单独保存，项目维护者核对提交并离线签名。正式发布后另行核对公开包。测试运行器接触不到正式私钥和私人配置。
 
 本地 EPUB 阅读会在空闲时尝试准备受大小限制的下一章。切章期间保留已显示的正文，新章节就绪后再交换。连续翻页时丢弃重复的位置回传，避免旧位置覆盖当前进度。阅读测试会记录样书换章耗时和位置回传次数。
+
+## 5.2.1 音乐数据与播放
+
+[MusicCollection](../app/src/main/java/site/litzs/pulse/ui/MusicCollection.kt)、[MusicLibrary](../app/src/main/java/site/litzs/pulse/ui/MusicLibrary.kt) 和 [MusicSearch](../app/src/main/java/site/litzs/pulse/ui/MusicSearch.kt) 分别承载收藏、索引浏览和搜索。首页只读取收藏记录、歌单首曲和少量近期曲目。曲库筛选、分组和中文索引在工作线程完成。
+
+- `listening.db` 从版本 1 升为 2。保留原歌曲、歌单、成员次序、历史与已授权文件夹。新增 `tags` 保存流派和所在目录，`bookmarks` 保留专辑与歌手收藏。歌单版本校验仍在写入事务内。
+- [PlayerQueueOrder](../app/src/main/java/site/litzs/pulse/data/PlayerQueueOrder.kt) 用队列条目的编号保存洗牌结果。[MusicPlayback](../app/src/main/java/site/litzs/pulse/data/MusicPlayback.kt) 只为当前窗口准备媒体项。底栏、全屏、通知和桌面控件操作同一会话。旧队列缺少洗牌字段时从当前项开始生成。跨设备交接只附相对次序，不携带本机编号。
+- [SearchSessions](../app/src/main/java/site/litzs/pulse/data/SearchSessions.kt) 按用户确认的搜索范围分发查询，单独处理超时与取消。不同录音在展示时可折叠，底层曲目保持独立。
+- [MusicWindow](../app/src/main/java/site/litzs/pulse/ui/MusicWindow.kt) 挂在应用外层。全屏时保留下层页面和列表位置，[RecordMotion](../app/src/main/java/site/litzs/pulse/ui/RecordMotion.kt) 按实际播放栏封面位置计算手势动画。
 
 ## 5.2 阅读与音乐
 

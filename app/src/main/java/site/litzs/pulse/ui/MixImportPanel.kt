@@ -91,3 +91,50 @@ internal fun MixImportPanel(uri: Uri, close: () -> Unit, open: (Mix) -> Unit) {
         }
     }
 }
+
+@Composable
+internal fun AddFromCatalog(room: Int, close: () -> Unit, add: (List<Track>) -> Unit) {
+    val c = LocalContext.current
+    var term by rememberSaveable { mutableStateOf("") }
+    var issue by remember { mutableStateOf("") }
+    var chosen by remember { mutableStateOf(linkedMapOf<String, Track>()) }
+    val records by produceState<List<Track>?>(null, term) {
+        val q = term
+        if (q.isNotEmpty()) delay(130)
+        try {
+            value = withContext(Dispatchers.IO) {
+                ListeningLibrary.entries(c, MusicView.ALL, q).map { it.track }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { issue = "无法读取曲库，请重新打开" }
+    }
+    LibrarySheet("添加歌曲", close, "按勾选顺序追加，可再次添加已在歌单中的歌曲") {
+        OutlinedTextField(term, { term = it.take(72) }, Modifier.fillMaxWidth().testTag("add-song-filter"),
+            placeholder = { Text("查找已收录的音乐") }, singleLine = true, shape = Corners)
+        val songs = records
+        when {
+            issue.isNotEmpty() -> Small(issue, Copper)
+            songs == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            songs.isEmpty() -> Small(if (term.isBlank()) "曲库为空，请先在音乐首页打开音频或选择文件夹。" else "没有匹配的歌曲")
+        }
+        LazyColumn(Modifier.weight(1f)) {
+            items(songs.orEmpty(), key = { it.key }) { t ->
+                val checked = t.key in chosen
+                val allowed = checked || chosen.size < room
+                fun toggle() {
+                    if (!allowed) return
+                    chosen = LinkedHashMap(chosen).apply { if (checked) remove(t.key) else put(t.key,t) }
+                }
+                Row(Modifier.fillMaxWidth().clip(Corners).clickable(enabled = allowed) { toggle() }
+                    .padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Cover(t, 44.dp)
+                    Column(Modifier.weight(1f)) { Strong(t.name); Small(t.subtitle, lines = 1) }
+                    Checkbox(checked, { toggle() }, enabled = allowed)
+                }
+            }
+        }
+        Button({ add(chosen.values.toList()) }, enabled = chosen.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) { Text("添加 " + chosen.size + " 首") }
+    }
+}

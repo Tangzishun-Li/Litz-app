@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -50,7 +51,12 @@ internal fun MusicLibrary(
         finally { ready = true }
     }
     val isMix = facet == LibraryFacet.MIX
-    val results by produceState<LibraryIndex?>(null, records, origin, facet, term) {
+    val cased = facet == LibraryFacet.ALBUM || facet == LibraryFacet.ARTIST
+    var grid by rememberSaveable { mutableStateOf(MusicRoutes.prefs(c).getBoolean("covers-grid", true)) }
+    val albums = rememberLazyGridState()
+    val artists = rememberLazyGridState()
+    val gridState = if (facet == LibraryFacet.ARTIST) artists else albums
+    val results by key(facet, origin) { produceState<LibraryIndex?>(null, records, term) {
         if (!isMix) {
             val query = term
             val source = origin
@@ -63,10 +69,14 @@ internal fun MusicLibrary(
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { error = "没有完成分类，请缩短筛选词再试。" }
         }
-    }
+    } }
     val states = LibraryFacet.entries.map { key(it) { rememberLazyListState() } }
     val list = states[facet.ordinal]
-    LaunchedEffect(term, origin) { if (term.isNotEmpty() || origin != MusicOrigin.ALL) list.scrollToItem(0) }
+    LaunchedEffect(term, origin) {
+        if (term.isNotEmpty() || origin != MusicOrigin.ALL) {
+            if (cased && grid) gridState.scrollToItem(0) else list.scrollToItem(0)
+        }
+    }
     BackHandler(active && filter) { filter = false; term = "" }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("music-catalog")) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
@@ -105,6 +115,12 @@ internal fun MusicLibrary(
             }
             Spacer(Modifier.weight(1f))
             if (origin == MusicOrigin.NAS && !isMix) TextButton(doors.nas) { Text("浏览飞牛") }
+            if (cased) IconButton({
+                grid = !grid
+                MusicRoutes.prefs(c).edit().putBoolean("covers-grid", grid).apply()
+            }) {
+                Glyph(if (grid) Mark.LIBRARY else Mark.GRID, Tide, 20.dp, if (grid) "改用列表" else "改用封面墙")
+            }
             IconButton({ filter = !filter; if (!filter) term = "" }) {
                 Glyph(if (filter) Mark.CLOSE else Mark.SEARCH, Tide, 20.dp,
                     if (filter) "取消筛选" else "筛选曲库")
@@ -140,8 +156,9 @@ internal fun MusicLibrary(
                 }
             }
             facet == LibraryFacet.TRACK -> SongIndex(index.tracks, list, play, index.letters, active)
+            cased && grid -> AlbumGrid(index, gridState, { group = it }, play)
             else -> IndexedList(index.letters, list) {
-                items(index.groups, key = { it.id.toString() }) { g ->
+                items(index.groups, key = { it.id.stableId }) { g ->
                     Row(Modifier.fillMaxWidth().clip(Corners).clickable { group = g }.padding(vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                         Box(Modifier.clip(if (facet == LibraryFacet.ARTIST) CircleShape else RoundedCornerShape(12.dp))) {
@@ -176,27 +193,76 @@ private fun ColumnScope.IndexedList(
             val selected by remember(letters, state) {
                 derivedStateOf { letters.entries.lastOrNull { it.value <= state.firstVisibleItemIndex }?.key }
             }
-            fun jump(y: Float, height: Int) {
-                if (height < 1) return
-                val index = (y / height * alphabet.size).toInt().coerceIn(alphabet.indices)
-                val key = alphabet[index]
-                scope.launch { state.scrollToItem(letters.getValue(key)) }
+            Alphabet(letters, state, selected) { scope.launch { state.scrollToItem(it) } }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.Alphabet(letters: Map<String, Int>, axis: Any, selected: String?, jump: (Int) -> Unit) {
+    val alphabet = letters.keys.toList()
+    val jumpTo by rememberUpdatedState(jump)
+    fun jumpAt(y: Float, height: Int) {
+        if (height < 1) return
+        val index = (y / height * alphabet.size).toInt().coerceIn(alphabet.indices)
+        val key = alphabet[index]
+        jumpTo(letters.getValue(key))
+    }
+    BoxWithConstraints(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(27.dp)) {
+        val height = minOf(maxHeight, (alphabet.size * 25).dp)
+        Column(Modifier.align(Alignment.Center).height(height).fillMaxWidth()
+            .pointerInput(letters, axis) { detectTapGestures { jumpAt(it.y, size.height) } }
+            .pointerInput(letters, axis) {
+                detectVerticalDragGestures { change, _ -> change.consume(); jumpAt(change.position.y, size.height) }
+            }.testTag("music-initials"),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
+            alphabet.forEach { letter ->
+                val size = (height.value / alphabet.size - 1).coerceIn(9f, 12f).sp
+                Text(letter, fontSize = size, lineHeight = size, fontWeight = FontWeight.Bold,
+                    color = if (selected == letter) Tide else Quiet, maxLines = 1)
             }
-            BoxWithConstraints(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(27.dp)) {
-                val height = minOf(maxHeight, (alphabet.size * 25).dp)
-                Column(Modifier.align(Alignment.Center).height(height).fillMaxWidth()
-                    .pointerInput(letters) { detectTapGestures { jump(it.y, size.height) } }
-                    .pointerInput(letters) {
-                        detectVerticalDragGestures { change, _ -> change.consume(); jump(change.position.y, size.height) }
-                    }.testTag("music-initials"),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
-                    alphabet.forEach { letter ->
-                        val size = (height.value / alphabet.size - 1).coerceIn(9f, 12f).sp
-                        Text(letter, fontSize = size, lineHeight = size, fontWeight = FontWeight.Bold,
-                            color = if (selected == letter) Tide else Quiet, maxLines = 1)
+        }
+    }
+}
+
+private val LibraryKey.stableId: String get() = facet.name + name.length + "|" + name + credit
+
+@Composable
+private fun ColumnScope.AlbumGrid(
+    index: LibraryIndex, state: LazyGridState, more: (LibraryGroup) -> Unit, play: PlaySelection
+) {
+    val scope = rememberCoroutineScope()
+    val rail = index.letters.size > 1 && index.groups.size > 10
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+        LazyVerticalGrid(GridCells.Adaptive(122.dp), Modifier.fillMaxSize().testTag("music-results"), state,
+            contentPadding = PaddingValues(end = if (rail) 28.dp else 0.dp, bottom = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(index.groups, key = { it.id.stableId }) { group ->
+                val round = group.id.facet == LibraryFacet.ARTIST
+                val shape = if (round) CircleShape else RoundedCornerShape(19.dp)
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).clickable { more(group) },
+                    horizontalAlignment = if (round) Alignment.CenterHorizontally else Alignment.Start) {
+                    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                        val edge = maxWidth
+                        Box(Modifier.clip(shape)) { Cover(group.songs.first(), edge) }
+                        Box(Modifier.align(Alignment.BottomEnd).size(48.dp).clip(CircleShape)
+                            .clickable { play(group.songs, null) }, contentAlignment = Alignment.Center) {
+                            Glyph(Mark.PLAY, Color.White, 17.dp, "播放" + group.title,
+                                Modifier.background(Navy.copy(.85f), CircleShape).padding(9.dp))
+                        }
                     }
+                    Spacer(Modifier.height(7.dp))
+                    Strong(group.title, 15)
+                    Small(listOf(group.subtitle, group.songs.size.toString() + " 首")
+                        .filter(String::isNotBlank).joinToString(" · "), lines = 1)
                 }
             }
+        }
+        if (rail) {
+            val selected by remember(index, state) {
+                derivedStateOf { index.letters.entries.lastOrNull { it.value <= state.firstVisibleItemIndex }?.key }
+            }
+            Alphabet(index.letters, state, selected) { scope.launch { state.scrollToItem(it) } }
         }
     }
 }
@@ -309,23 +375,35 @@ private fun ColumnScope.SongIndex(
     }
     val batch = remember(chosen, marking, songs) { if (marking) songs.filter { it.key in chosen } else songs }
     BackHandler(marking && active) { clear() }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween) {
         if (marking) {
             TextButton({ clear() }) { Text("取消") }
             TextButton({ chosen = if (chosen.size >= songs.size) emptySet() else songs.map { it.key }.toSet() }) {
                 Text(if (chosen.size == songs.size) "全不选" else "全选")
             }
         }
-        FilledTonalButton({ play(batch, null) }, enabled = batch.isNotEmpty()) {
-            Glyph(Mark.PLAY, Tide, 16.dp)
-            Spacer(Modifier.width(6.dp))
-            Text(if (marking) "播放 " + batch.size else "播放全部")
+        FilledTonalButton({ play(batch, null) }, enabled = batch.isNotEmpty(),
+            contentPadding = PaddingValues(horizontal = 13.dp)) {
+            Glyph(Mark.PLAY, Tide, 15.dp)
+            Spacer(Modifier.width(4.dp))
+            Text(if (marking) "播放 " + batch.size else "播放全部", maxLines = 1)
         }
-        if (!marking) TextButton({ marking = true }) { Text("多选") }
-        TextButton({ save = batch }, enabled = batch.isNotEmpty()) { Text("加入歌单") }
-        TextButton({ info = LitzPlayer.append(c, batch, true).hint }, enabled = batch.isNotEmpty()) { Text("下一首播") }
-        TextButton({ info = LitzPlayer.append(c, batch).hint }, enabled = batch.isNotEmpty()) { Text("加到队尾") }
+        if (!marking) {
+            TextButton({ marking = true }) { Text("多选") }
+            TextButton({ save = batch }) { Text("加入歌单") }
+        }
+        Box {
+            IconButton({ menu = true }, enabled = batch.isNotEmpty()) {
+                Glyph(Mark.MORE, Tide, 20.dp, "批量操作")
+            }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("加入歌单") }, { menu = false; save = batch })
+                DropdownMenuItem({ Text("下一首播") }, { menu = false; info = LitzPlayer.append(c, batch, true).hint })
+                DropdownMenuItem({ Text("加到队尾") }, { menu = false; info = LitzPlayer.append(c, batch).hint })
+            }
+        }
     }
     if (info.isNotEmpty()) Small(info, Tide)
     IndexedList(letters, state) {
