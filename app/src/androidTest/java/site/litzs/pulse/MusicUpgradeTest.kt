@@ -47,6 +47,15 @@ class MusicUpgradeTest {
         NasAccess.select(c, relay)
         MusicRoutes.pair(c, true)
         MusicRoutes.change(c, RoutePreference.AUTO)
+        // These public APIs use SharedPreferences.apply(). Instrumentation may kill
+        // the old process within 30 ms, before the usual lifecycle flush. Serialize
+        // a distinct marker after each pending write without changing its value.
+        listOf("sections_v3", "nas-playback", "music-controls").forEach { file ->
+            check(c.getSharedPreferences(file, 0).edit().putBoolean("lab-commit-barrier", true).commit())
+        }
+        assertEquals(tabs, ModuleLayout.saved(c))
+        assertTrue(MusicRoutes.paired(c))
+        assertEquals(RoutePreference.AUTO, MusicRoutes.preference(c))
         val deck = Deck(songs, 2, 83_000L, mode = QueueMode.RANDOM)
         queue.writeText(LitzPlayer.savedQueue(deck).toString())
         check(proof.edit().putString("ids", deck.ids.joinToString()).putString("mix", mix.id)
@@ -60,6 +69,7 @@ class MusicUpgradeTest {
         val songs = ListeningLibrary.tracks(c, mix)
         assertEquals(listOf("雨声", "冬", "雨声"), songs.map { it.name })
         assertTrue(ListeningLibrary.lookup(c, songs.first().key)?.liked == true)
+        assertTrue(c.getSharedPreferences("sections_v3", 0).getBoolean("lab-commit-barrier", false))
         assertEquals(tabs, ModuleLayout.saved(c))
         assertEquals(proof.getString("home", null), NasAccess.read(c, NasRoute.HOME)?.identity)
         assertEquals(proof.getString("relay", null), NasAccess.read(c, NasRoute.RELAY)?.identity)

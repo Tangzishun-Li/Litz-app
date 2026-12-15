@@ -8,7 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -139,6 +142,7 @@ class MusicJourneyTest {
     @Test fun dialogPredictiveBackFollowsBothEdgesAndCanBeCancelledBeforeCommit() {
         lateinit var dispatcher: OnBackPressedDispatcher
         lateinit var motion: ReturnMotion
+        lateinit var frame: LayoutCoordinates
         var completed = 0
         ui.setContent {
             ChajianTheme {
@@ -148,13 +152,17 @@ class MusicJourneyTest {
                 PlayerStage(back, 0, true, { completed++ }, Color.Gray, bounds) {
                     val owner = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
                     SideEffect { dispatcher = owner.onBackPressedDispatcher; motion = back }
-                    Box(Modifier.fillMaxSize().testTag("stage-content"))
+                    Box(Modifier.fillMaxSize().testTag("stage-content").onGloballyPositioned { frame = it })
                 }
             }
         }
         ui.waitForIdle()
-        val view = ui.onNodeWithTag("stage-content")
-        val before = view.getUnclippedBoundsInRoot()
+        // getUnclippedBoundsInRoot uses the original layout size. Map both corners
+        // through the live graphics layer to measure its scale without clipping.
+        fun corners() = ui.runOnIdle {
+            frame.localToRoot(Offset.Zero) to frame.localToRoot(Offset(frame.size.width.toFloat(), 0f))
+        }
+        val before = corners()
         for (edge in listOf(BackEventCompat.EDGE_LEFT, BackEventCompat.EDGE_RIGHT, BackEventCompat.EDGE_LEFT)) {
             fun event(f: Float) = BackEventCompat(if (edge == BackEventCompat.EDGE_LEFT) 310f*f else 900f-310f*f,
                 400f, f, edge, SystemClock.uptimeMillis())
@@ -162,13 +170,14 @@ class MusicJourneyTest {
             for (p in listOf(.12f, .39f, .62f)) ui.runOnIdle { dispatcher.dispatchOnBackProgressed(event(p)) }
             ui.waitUntil(5_000) { motion.fraction >= .6f }
             Assert.assertEquals(if (edge == BackEventCompat.EDGE_LEFT) 1 else -1, motion.edge)
-            val preview = view.getUnclippedBoundsInRoot()
-            val shrank = preview.right.value - preview.left.value < before.right.value - before.left.value
-            Assert.assertTrue("preview must shrink and descend from $before to $preview", shrank && preview.top > before.top)
+            val preview = corners()
+            val scale = (preview.second.x - preview.first.x) / (before.second.x - before.first.x)
+            Assert.assertTrue("preview must shrink and descend from $before to $preview",
+                scale in 0.40f..0.75f && preview.first.y > before.first.y)
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
             ui.waitUntil(5_000) { !motion.active }
             Assert.assertEquals(0, completed)
-            Assert.assertEquals(before, view.getUnclippedBoundsInRoot())
+            Assert.assertEquals(before, corners())
         }
         ui.runOnIdle { dispatcher.onBackPressed() }
         ui.waitUntil(5_000) { completed == 1 }

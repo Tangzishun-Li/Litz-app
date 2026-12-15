@@ -158,6 +158,36 @@ class PlayerJourneyTest {
         ui.runOnIdle { assertEquals(1, service.sessions.size) }
     }
 
+    @Test fun openTheSecondCopyOfASongAndReturnToItsPlaylist() {
+        val seed = runBlocking {
+            ListeningLibrary.save(c, "雨后循环", listOf(songs[2], songs[0], songs[2]))
+        }
+        try {
+            ui.onNodeWithText("音乐").performClick()
+            waitTag("music-tab-1")
+            ui.onNodeWithTag("music-tab-1").performClick()
+            ui.onNodeWithText("歌单").performScrollTo().performClick()
+            ui.waitUntil(10_000) { ui.onAllNodesWithText(seed.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(seed.title).performClick()
+            ui.waitUntil(10_000) { ui.onAllNodesWithText("岸边").fetchSemanticsNodes().size == 2 }
+            ui.onAllNodesWithText("岸边")[1].performClick()
+            waitTag("player-cover")
+            until("the later occurrence plays") {
+                LitzPlayer.state.value.let { it.playing && it.index == 2 && it.track?.key == songs[2].key }
+            }
+            val chosen = LitzPlayer.state.value.currentId
+            ui.onNodeWithContentDescription("收起播放器").performClick()
+            waitTag("player-stage", false)
+            ui.onNodeWithText("编辑").assertIsDisplayed()
+            ui.onNodeWithContentDescription("关闭面板").performClick()
+            waitTag("music-catalog")
+            ui.onNodeWithTag("music-strip").assertIsDisplayed()
+            assertEquals(chosen, LitzPlayer.state.value.currentId)
+        } finally {
+            runBlocking { ListeningLibrary.remove(c, seed) }
+        }
+    }
+
     @Test fun transientAudioFocusAndScreenOffTransportKeepOneSession() {
         ui.onNodeWithContentDescription("继续播放").performClick()
         until("local audio started") { LitzPlayer.state.value.playing }
