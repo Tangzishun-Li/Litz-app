@@ -108,6 +108,70 @@ class RuleSubscriptionTest {
         RuleScheduler.schedule(c)
     }
 
+    @Test fun inlineFieldsAndVariablesRemainLocalAcrossResultsAndChapters() {
+        val base="https://books.invalid/"
+        val source=ReadingSource(fixtureBook(base,"变量书库")
+            .put("ruleSearch",JSONObject().put("bookList","""@put:{"tag":"$.section"}$.items[*]""")
+                .put("name","""@put:{"uid":"$.id","note":"$.extra"}$.name""")
+                .put("bookUrl","/@get:{tag}/@get:{uid}.html")
+                .put("author","{{$.author}}##^作者[:：]")
+                .put("intro","@get:{note}").put("lastChapter","{{key}} · {{page}}")
+                .put("coverUrl","/covers/{$.id}.jpg"))
+            .put("ruleToc",JSONObject().put("chapterList","$.chapters[*]")
+                .put("chapterName","""@put:{"part":"$.cid"}$.name""")
+                .put("chapterUrl","/read/@get:{part}").put("nextTocUrl","$.more"))
+            .put("ruleContent",JSONObject().put("content","""@put:{"next":"$.next"}$.text""")
+                .put("nextContentUrl","/read/@get:{next}")))
+        assertFalse(source.needsScript)
+        val response=DocumentPage(base,"""{"section":"story","items":[
+            {"name":"春雨","id":7,"author":"作者：江舟","extra":"<js>throw 1</js>"},
+            {"name":"秋月","id":9,"author":"作者:南山"}
+        ]}""")
+        val titles=WebRules.searchResults(response,source,keyword="小集",pageNumber=4)
+        assertEquals(listOf("春雨","秋月"),titles.map { it.title })
+        assertEquals(listOf("江舟","南山"),titles.map { it.author })
+        assertEquals(listOf(base+"story/7.html",base+"story/9.html"),titles.map { it.url })
+        assertEquals("<js>throw 1</js>",titles.first().info)
+        assertEquals("",titles.last().info)
+        assertEquals("小集 · 4",titles.first().latest)
+        assertEquals(base+"covers/9.jpg",titles.last().cover)
+        val toc=WebRules.toc(DocumentPage(base,"""{"chapters":[{"name":"风","cid":12},{"name":"雪","cid":17}],"more":"p2"}"""),source)
+        assertEquals(listOf(base+"read/12",base+"read/17"),toc.first.map { it.url })
+        assertEquals(base+"p2",toc.second)
+        val part=WebRules.segment(DocumentPage(base,"""{"text":"行至水穷处","next":31}"""),source)
+        assertEquals("行至水穷处",part.body)
+        assertEquals(base+"read/31",part.next)
+        val a=RuleFields(JSONObject("""{"id":3}"""),base,null)
+        val b=a.row(JSONObject())
+        val other=a.row(JSONObject())
+        b.declare("""@put:{"local":"{{baseUrl}}"}""")
+        assertEquals(base,b.first("@get:{local}"))
+        assertEquals("",other.first("@get:{local}"))
+        assertEquals("",a.first("@get:{local}"))
+    }
+
+    @Test fun htmlFieldsAndDetailScopeWorkWithoutGrantingScriptAccess() {
+        val base="https://books.invalid/"
+        val config=fixtureBook(base,"网页书库").put("ruleSearch",JSONObject()
+            .put("bookList","@@.entry").put("name","{{@css:b@text}}").put("bookUrl","/view/{{@css:span@data-id}}")
+            .put("author","{{@xpath:.//i/text()}}"))
+            .put("ruleBookInfo",JSONObject().put("init","article")
+                .put("name","""@put:{"id":"b@data-key"}b@text""").put("tocUrl","/chapters/@get:{id}"))
+        val site=ReadingSource(config)
+        assertFalse(site.needsScript)
+        val page=DocumentPage(base,"""<div class="entry"><b>石桥</b><span data-id="20"></span><i>海棠</i></div>""")
+        val item=WebRules.searchResults(page,site).single()
+        assertEquals("石桥",item.title)
+        assertEquals("海棠",item.author)
+        assertEquals(base+"view/20",item.url)
+        val profile=WebRules.profile(DocumentPage(item.url,"""<b>错误标题</b><article><b data-key="21">山河</b></article>"""),site)
+        assertEquals("山河",profile.hit.title)
+        assertEquals(base+"chapters/21",profile.toc)
+        val dynamic=site.modified { getJSONObject("ruleSearch").put("name","{{result.toUpperCase()}}") }
+        assertTrue(ReadingStep.SEARCH in dynamic.scriptedSteps)
+        assertTrue(runCatching { WebRules.searchResults(page,dynamic) }.isFailure)
+    }
+
     @Test fun isolatedSessionsBoundedRegexAndPostTemplates() {
         val site=ReadingSource(fixtureBook("https://fiction.invalid/","试读")
             .put("loginUrl","/user").put("ruleSearch",JSONObject()
