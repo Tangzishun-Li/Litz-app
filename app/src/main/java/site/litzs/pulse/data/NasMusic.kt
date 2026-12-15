@@ -497,10 +497,12 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
         }
     }
     companion object {
-        // Reuse the catalog's HTTP/2 connection without its short call timeout on audio.
-        internal val pool = ConnectionPool()
-        private val http = OkHttpClient.Builder().connectionPool(pool).followRedirects(false).followSslRedirects(false)
+        // A shared pool alone is insufficient if the two TLS factories differ.
+        internal val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).connectTimeout(8,TimeUnit.SECONDS)
             .callTimeout(21,TimeUnit.SECONDS).build()
+        // Retain the catalog's connections, but never time out an entire song at 21s.
+        internal val playerHttp = http.newBuilder().callTimeout(0,TimeUnit.SECONDS)
+            .readTimeout(35,TimeUnit.SECONDS).connectTimeout(10,TimeUnit.SECONDS).build()
     }
 }

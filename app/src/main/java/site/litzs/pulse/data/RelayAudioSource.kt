@@ -46,6 +46,9 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
     private fun header(name:String) = source.responseHeaders.entries
         .firstOrNull { it.key.equals(name,true) }?.value?.firstOrNull()
     private fun validator()=header("ETag")?.takeUnless { it.startsWith("W/") } ?: header("Last-Modified")
+    // Retry once without Range only when the server does not implement the probe.
+    // Authentication and transport failures must reach the regular player policy.
+    private fun unsupported(status:Int)=status==400 || status==416 || status==501
     private fun ordinary(spec:DataSpec):Long {
         source.close()
         return source.open(spec)
@@ -60,7 +63,7 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
         val size=try {
             source.open(dataSpec.buildUpon().setLength(limit.toLong()).build())
         } catch(e:HttpDataSource.InvalidResponseCodeException) {
-            if(e.responseCode!=416)throw e
+            if(!unsupported(e.responseCode))throw e
             return ordinary(dataSpec)
         }
         val total=header("Content-Range")?.removePrefix("bytes 0-"+(limit-1)+"/")?.toLongOrNull()
@@ -82,7 +85,7 @@ internal class RelayAudioSource(private val source: DataSource) : DataSource by 
         val remaining=try {
             source.open(dataSpec.subrange(resume.toLong()))
         } catch(e:HttpDataSource.InvalidResponseCodeException) {
-            if(e.responseCode!=416)throw e
+            if(!unsupported(e.responseCode))throw e
             return ordinary(dataSpec)
         }
         if (remaining!=total-resume || header("Content-Range")!="bytes "+resume+"-"+(total-1)+"/"+total ||

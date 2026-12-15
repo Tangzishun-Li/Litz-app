@@ -25,11 +25,9 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import site.litzs.pulse.MainActivity
@@ -439,9 +437,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onCreate() {
         super.onCreate()
-        val http = OkHttpClient.Builder().connectionPool(NasMusic.pool).followRedirects(false).followSslRedirects(false)
-            .retryOnConnectionFailure(false).readTimeout(35,TimeUnit.SECONDS).connectTimeout(10,TimeUnit.SECONDS).build()
-        val transport=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(PlaybackTransport.use(http)))
+        val http=PlaybackTransport.use(NasMusic.playerHttp)
+        val transport=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(http))
         val upstream=DataSource.Factory { RelayAudioSource(transport.createDataSource()) }
         val resolver=ResolvingDataSource.Factory(upstream) { spec ->
             try { resolve(spec) }

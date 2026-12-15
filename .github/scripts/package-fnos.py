@@ -1,8 +1,10 @@
 """Build a deterministic, allowlisted Docker starter kit with no local configuration."""
+import base64
 import hashlib
 import os
 from pathlib import Path
 import re
+import runpy
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -10,6 +12,39 @@ NAS = ROOT / "selfhost" / "fnos"
 FILES = ("README.md", "env.example", "compose.yaml", "receiver.py", "inventory.py", "playback_code.py",
          "listen.yaml", "client.toml", "relay/Caddyfile", "relay/compose.yaml",
          "relay/server.toml", "relay/setup.sh", "LICENSE")
+
+
+def check_playback_code():
+    """The public desktop helper and Android decoder must agree on field order and UTF-8."""
+    encode = runpy.run_path(str(NAS / "playback_code.py"))["encode"]
+    relay = "https://relay.invalid"
+    home = "http://192.168.8.5:4533"
+    gate = "r" * 48
+    for fields in (
+        (relay, "https://home.invalid", "demo", "offline-camera-fixture", "g" * 48),
+        (relay, home, "听歌", "one+two|三", gate),
+        (relay, "", "", "api-example", gate),
+        ("", home, "demo", "manual", ""),
+    ):
+        header, *encoded = encode(*fields).split("|")
+        assert header == "LITZ-MUSIC/1" and len(encoded) == 5
+        assert all(re.fullmatch(r"[A-Za-z0-9_-]*", value) for value in encoded)
+        decoded = tuple(base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode() for value in encoded)
+        assert decoded == fields
+    for fields in (
+        ("", "", "demo", "example", ""),
+        (relay, "", "demo", "example", ""),
+        ("http://relay.invalid", "", "demo", "example", gate),
+        (relay + "?leak=1", "", "demo", "example", gate),
+        ("", home, "", "example", ""),
+        ("", "http://outside.invalid", "demo", "example", ""),
+        (relay, "", "demo", "bad\nvalue", gate),
+    ):
+        try:
+            encode(*fields)
+        except ValueError:
+            continue
+        raise AssertionError("An invalid music profile was accepted")
 
 
 def build(version, path):
@@ -39,6 +74,7 @@ def build(version, path):
 
 
 if __name__ == "__main__":
+    check_playback_code()
     version, = re.findall(r'versionName = if \(migrationFile == null\) "([\d.]+)"', (ROOT/"app/build.gradle.kts").read_text())
     directory = ROOT/"out"/"fnos"
     directory.mkdir(parents=True, exist_ok=True)

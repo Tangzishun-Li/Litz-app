@@ -63,6 +63,18 @@ class MusicSetupTest {
         assertTrue(runCatching { BookCode.accepted(expected) }.isFailure)
     }
 
+    @Test fun visiblePreviewHandlesWideAndRotatedMonitorCodes() {
+        val payload=code()
+        val source=BookCode.encode(payload)
+        val rotation=android.graphics.Matrix().apply {postRotate(90f)}
+        val wide=android.graphics.Bitmap.createScaledBitmap(source,720,416,false)
+        val frame=android.graphics.Bitmap.createBitmap(wide,0,0,wide.width,wide.height,rotation,false)
+        try {
+            assertEquals(payload,PreviewScan.read(frame))
+            assertFalse(frame.isRecycled)
+        } finally { frame.recycle();wide.recycle();source.recycle() }
+    }
+
     @Test fun reviewNeverDisplaysSecretsAndLocalHttpRequiresConsent() {
         val parsed=checkNotNull(MusicSetupCode.decode(code(relay="",gate="",home="http://192.168.8.5:4533")))
         ui.setContent { ChajianTheme { MusicSetupReview(parsed,{},{}) {} } }

@@ -38,12 +38,19 @@ class MusicCameraTest {
             try {
                 var dark=0
                 var bright=0
+                var x0=64;var x1=0;var y0=64;var y1=0
+                val area=IntArray(16)
                 for (x in 0 until 64)for(y in 0 until 64) {
                     val g=android.graphics.Color.green(bitmap.getPixel(bitmap.width*x/64,bitmap.height*y/64))
-                    if(g<64)dark++
+                    if(g<64) {
+                        dark++;x0=minOf(x0,x);x1=maxOf(x1,x);y0=minOf(y0,y);y1=maxOf(y1,y)
+                        area[(x/16)+(y/16)*4]++
+                    }
                     if(g>192)bright++
                 }
-                "size="+bitmap.width+"x"+bitmap.height+" dark="+dark+" bright="+bright
+                val found=runCatching { PreviewScan.read(bitmap)!=null }.getOrDefault(false)
+                "size="+bitmap.width+"x"+bitmap.height+" dark="+dark+" bright="+bright+
+                    " bounds="+listOf(x0,y0,x1,y1)+" distribution="+area.toList()+" qr="+found
             } finally { bitmap.recycle() }
         }
     }

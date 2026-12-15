@@ -50,13 +50,70 @@ class MusicFastStartTest {
             .body(bytes.toResponseBody("audio/flac".toMediaType())).build()
     }.build()
 
+    @Test fun playbackReusesCatalogTlsButNotItsWholeRequestDeadline() {
+        val catalog=NasMusic.http
+        val player=NasMusic.playerHttp
+        assertSame(catalog.connectionPool,player.connectionPool)
+        assertSame(catalog.sslSocketFactory,player.sslSocketFactory)
+        assertEquals(21000,catalog.callTimeoutMillis)
+        assertEquals(0,player.callTimeoutMillis)
+        assertEquals(35000,player.readTimeoutMillis)
+        assertFalse(player.followRedirects || player.followSslRedirects || player.retryOnConnectionFailure)
+    }
+
+    private fun request()=DataSpec.Builder().setUri(Uri.parse("https://audio.invalid/rest/stream.view"))
+        .setHttpMethod(DataSpec.HTTP_METHOD_POST).setHttpBody("id=sample".toByteArray())
+        .setHttpRequestHeaders(mapOf("X-Litz-Gate" to "g".repeat(48))).setCustomData(FlacLead).build()
+
+    @Test fun ignoresUnsupportedRangesButNeverRetriesRejectedCredentials() {
+        val raw=ByteArray(42000){(it%251).toByte()}
+        for (code in listOf(200,400,416,501,401,403)) {
+            ranges.clear()
+            val network=OkHttpClient.Builder().addInterceptor { chain ->
+                val req=chain.request()
+                val range=req.header("Range")
+                ranges.add(range?:"full")
+                val status=if(range==null)200 else code
+                val body=if(status==200)raw else byteArrayOf()
+                Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(status).message("test")
+                    .header("Content-Length",body.size.toString())
+                    .body(body.toResponseBody("audio/flac".toMediaType())).build()
+            }.build()
+            val ds=RelayAudioSource(OkHttpDataSource.Factory(network).createDataSource())
+            try {
+                if (code==401 || code==403) {
+                    val fail=runCatching {ds.open(request())}.exceptionOrNull()
+                    assertEquals(code,(fail as androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException).responseCode)
+                    assertEquals(listOf("bytes=0-32767"),ranges)
+                } else {
+                    assertEquals(raw.size.toLong(),ds.open(request()))
+                    assertEquals(listOf("bytes=0-32767","full"),ranges)
+                    val sample=ByteArray(32)
+                    assertEquals(32,ds.read(sample,0,sample.size))
+                    assertArrayEquals(raw.copyOf(32),sample)
+                }
+            } finally {ds.close()}
+        }
+    }
+
+    @Test fun normalSeeksAndUnmarkedRequestsNeverStartThePictureProbe() {
+        val ds=RelayAudioSource(OkHttpDataSource.Factory(fixture()).createDataSource())
+        try {
+            assertEquals(audio.size.toLong()-skip,ds.open(request().subrange(skip.toLong())))
+            assertEquals(listOf("$skip-"),ranges)
+        } finally {ds.close()}
+        ranges.clear()
+        try {
+            assertEquals(audio.size.toLong(),ds.open(request().buildUpon().setCustomData(null).build()))
+            assertEquals(listOf("full"),ranges)
+        } finally {ds.close()}
+    }
+
     @Test fun paddingPreservesEveryAudioByteAndChangedVersionsFallBackToFullRequest() {
         for (change in listOf(false,true)) {
             ranges.clear()
             val ds=RelayAudioSource(OkHttpDataSource.Factory(fixture(change)).createDataSource())
-            val spec=DataSpec.Builder().setUri(Uri.parse("https://audio.invalid/rest/stream.view"))
-                .setHttpMethod(DataSpec.HTTP_METHOD_POST).setHttpBody("id=sample".toByteArray())
-                .setHttpRequestHeaders(mapOf("X-Litz-Gate" to "g".repeat(48))).setCustomData(FlacLead).build()
+            val spec=request()
             val bytes=ByteArray(audio.size)
             try {
                 assertEquals(audio.size.toLong(),ds.open(spec))

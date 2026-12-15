@@ -97,7 +97,7 @@ graphics=(-gpu swangle -feature -Vulkan -memory 3000)
 if [[ $api == 37 ]]; then graphics=(-gpu swiftshader -memory 4096 -partition-size 8192); fi
 if [[ "$SUITE" == music17 ]]; then
     test -s "$PWD/.github/fixtures/music-camera.png"
-    graphics+=(-camera-back "imagefile:$PWD/.github/fixtures/music-camera.png" -camera-front none)
+    graphics+=(-camera-back "imagefile:$PWD/.github/fixtures/music-camera.png" -camera-front emulated)
 fi
 emulator -avd LitzTest -port 5582 -no-window -no-snapshot -no-boot-anim -no-audio \
     "${graphics[@]}" -cores 2 -accel on -no-metrics > "$work/boot.log" 2>&1 &

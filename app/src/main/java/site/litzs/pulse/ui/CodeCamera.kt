@@ -43,6 +43,10 @@ import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -80,6 +84,65 @@ internal class ScanLuma {
     fun release() { square.fill(0) }
 }
 
+/** Recover a QR presented on a flat monitor when an OEM's camera output
+ * differs from its visible preview. The normal detector handles perspective.
+ * This bounded retry also tolerates a visibly stretched, axis-aligned code. */
+internal object PreviewScan {
+    private val hints=mapOf(DecodeHintType.TRY_HARDER to true,DecodeHintType.CHARACTER_SET to "UTF-8")
+
+    fun read(bitmap:android.graphics.Bitmap):String? {
+        val side=maxOf(bitmap.width,bitmap.height)
+        if(side<96)return null
+        val b=if(side<=960)bitmap else android.graphics.Bitmap.createScaledBitmap(
+            bitmap,(bitmap.width*960/side).coerceAtLeast(1),(bitmap.height*960/side).coerceAtLeast(1),true)
+        val pixels=IntArray(b.width*b.height)
+        val source=try {
+            b.getPixels(pixels,0,b.width,0,0,b.width,b.height)
+            com.google.zxing.RGBLuminanceSource(b.width,b.height,pixels)
+        } finally {
+            pixels.fill(0)
+            if(b!==bitmap)b.recycle()
+        }
+        val gray=source.matrix
+        try {
+            val global=BinaryBitmap(com.google.zxing.common.GlobalHistogramBinarizer(source))
+            for(image in listOf(BinaryBitmap(HybridBinarizer(source)),global)) {
+                try { return QRCodeReader().decode(image,hints).text }
+                catch (_:com.google.zxing.ReaderException) { /* try the other threshold */ }
+            }
+            return try { straight(global.blackMatrix) } catch (_:com.google.zxing.ReaderException) { null }
+        } finally { gray.fill(0) }
+    }
+
+    private fun straight(image:com.google.zxing.common.BitMatrix):String? {
+        val (left,top,w,h)=image.enclosingRectangle ?: return null
+        if(minOf(w,h)<84 || maxOf(w,h)>2*minOf(w,h))return null
+        // A QR has 21 + 4*(version-1) modules and three 7-by-7 finders.
+        // Only pass a candidate to ZXing if all three finders are present.
+        for(n in 21..minOf(177,w/2,h/2) step 4) {
+            fun dark(x:Int,y:Int)=image[left+(2*x+1)*w/(2*n),top+(2*y+1)*h/(2*n)]
+            fun finder(x:Int,y:Int):Boolean {
+                var missed=0
+                for(j in 0..6)for(i in 0..6) {
+                    val ring=maxOf(kotlin.math.abs(i-3),kotlin.math.abs(j-3))
+                    if(dark(x+i,y+j)!=(ring!=2) && ++missed>4)return false
+                }
+                return true
+            }
+            val corner=n-7
+            if(listOf(finder(0,0),finder(corner,0),finder(corner,corner),finder(0,corner)).count {it}<3)continue
+            val grid=com.google.zxing.common.BitMatrix(n)
+            for(y in 0 until n)for(x in 0 until n)if(dark(x,y))grid.set(x,y)
+            val decoder=com.google.zxing.qrcode.decoder.Decoder()
+            repeat(4) {
+                try {return decoder.decode(grid.clone(),hints).text}
+                catch (_:com.google.zxing.ReaderException) {grid.rotate90()}
+            }
+        }
+        return null
+    }
+}
+
 @Composable
 private fun CameraFeed(
     onCode: (String) -> Boolean,
@@ -96,11 +159,11 @@ private fun CameraFeed(
         }
     }
     var streaming by remember { mutableStateOf(false) }
+    val delivered=remember(preview,owner) { AtomicBoolean(false) }
     AndroidView(factory={ preview }, modifier=Modifier.fillMaxSize().testTag("camera-surface"))
     DisposableEffect(preview,owner) {
         val worker = Executors.newSingleThreadExecutor()
         val active = AtomicBoolean(true)
-        val delivered = AtomicBoolean(false)
         val main = ContextCompat.getMainExecutor(c)
         val gray = ScanLuma()
         var last = -1000L
@@ -164,17 +227,29 @@ private fun CameraFeed(
     }
     LaunchedEffect(preview,streaming) {
         if (!streaming) {
-            kotlinx.coroutines.delay(15000)
+            delay(15000)
             if(!streaming)error()
+            return@LaunchedEffect
+        }
+        // Use the visible preview only as a slow fallback. One decode at a
+        // time. A cancelled screen never receives a result or writes a frame.
+        while(isActive) {
+            delay(1150)
+            if(!streaming || delivered.get())continue
+            val frame=try { preview.bitmap } catch (_:RuntimeException) {null} ?: continue
+            val raw=try {
+                withContext(Dispatchers.Default) {
+                    try {PreviewScan.read(frame)} catch (_:RuntimeException) {null}
+                }
+            } finally {frame.recycle()}
+            if(raw!=null && isActive && streaming && delivered.compareAndSet(false,true)) {
+                if(!result(raw))delivered.set(false)
+            }
         }
     }
     if (!streaming) {
         Box(Modifier.fillMaxSize().testTag("camera-waiting"),contentAlignment=Alignment.Center) {
             CircularProgressIndicator(color=Foam)
-        }
-        LaunchedEffect(preview) {
-            kotlinx.coroutines.delay(10000L)
-            if (!streaming) error()
         }
     }
 }
