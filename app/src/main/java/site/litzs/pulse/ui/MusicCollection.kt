@@ -161,7 +161,7 @@ private fun DeskSearch(doors: MusicDoors) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FeaturedRecord(
-    title: String, caption: String, cover: Track?, width: Dp, favorite: Boolean,
+    title: String, caption: String, cover: Track?, width: Dp, favorite: Boolean, empty: Boolean,
     open: () -> Unit, play: () -> Unit, hold: (() -> Unit)? = null
 ) {
     val ink = if (favorite) Color(0xff194b46) else Color(0xff3a415b)
@@ -199,7 +199,8 @@ private fun FeaturedRecord(
             Spacer(Modifier.height(7.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(play, modifier = Modifier.size(42.dp).background(Color.White, CircleShape)) {
-                    Glyph(Mark.PLAY, ink, 20.dp, "播放" + title)
+                    if (empty) Glyph(Mark.ADD, ink, 20.dp, if (favorite) "从本机打开音频" else "向" + title + "添加歌曲")
+                    else Glyph(Mark.PLAY, ink, 20.dp, "播放" + title)
                 }
                 Spacer(Modifier.width(8.dp))
                 Small(caption, Color.White, lines = 1)
@@ -291,7 +292,8 @@ internal fun MusicHome(
                 LazyRow(contentPadding = PaddingValues(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                     item("likes") {
-                        FeaturedRecord("我喜欢", snap.liked.toString() + " 首", snap.likesCover, width, true,
+                        FeaturedRecord("我喜欢", if (snap.liked == 0) "打开音频" else snap.liked.toString() + " 首",
+                            snap.likesCover, width, true, snap.liked == 0,
                             { opened(MusicView.FAVORITES) }, {
                                 if (snap.liked == 0) doors.files()
                                 else work {
@@ -302,7 +304,8 @@ internal fun MusicHome(
                     }
                     items(featured, key = { it.mix.id }) { it ->
                         val m = it.mix
-                        FeaturedRecord(m.title, m.size.toString() + " 首", it.cover, width, false,
+                        FeaturedRecord(m.title, if (m.size == 0) "选歌" else m.size.toString() + " 首",
+                            it.cover, width, false, m.size == 0,
                             { mix = m }, { listen(m) }, { hold(m) })
                     }
                 }

@@ -40,12 +40,11 @@ internal class SearchShelf {
     val state = LazyListState()
     var job: Job? = null
     fun change(next: MusicOrigin) {
+        if (zone == next) return
         job?.cancel()
-        if (zone != next) {
-            results = emptyList()
-            expanded = emptySet()
-            previous = ""
-        }
+        results = emptyList()
+        expanded = emptySet()
+        previous = ""
         zone = next
     }
 }
@@ -91,7 +90,7 @@ internal fun MusicSearch(
         shelf.results = targets.map { SearchHit(it) }
         shelf.expanded = emptySet()
         shelf.job = scope.launch {
-            shelf.state.scrollToItem(0)
+            shelf.state.requestScrollToItem(0)
             SearchSessions.collect(targets, query, lookup = finder::submit) { hit ->
                 shelf.results = shelf.results.map { if (it.from == hit.from) hit else it }
             }
@@ -136,7 +135,14 @@ internal fun MusicSearch(
                 DropdownMenu(choice, { choice = false }) {
                     Track.origins.forEach { (k, label) ->
                         DropdownMenuItem({ Text(label) }, {
-                            choice = false; shelf.job?.cancel(); shelf.provider = k; shelf.results = emptyList()
+                            choice = false
+                        if (k != shelf.provider) {
+                            shelf.job?.cancel()
+                            shelf.provider = k
+                            shelf.results = emptyList()
+                            shelf.expanded = emptySet()
+                            shelf.previous = ""
+                        }
                         })
                     }
                 }

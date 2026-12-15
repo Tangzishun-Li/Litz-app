@@ -79,9 +79,9 @@ internal object ListeningLibrary {
             .put("document",t.document).put("size",t.bytes).toString()
         val time=if(added)System.currentTimeMillis() else 0L
         db.execSQL("INSERT OR IGNORE INTO songs(uid,meta,name,artist,album,phone,added) VALUES(?,?,?,?,?,?,?)",
-            arrayOf(t.key,meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),if(t.document.startsWith("content://"))1 else 0,time))
+            arrayOf<Any>(t.key,meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),if(t.document.startsWith("content://"))1 else 0,time))
         db.execSQL("UPDATE songs SET meta=?,name=?,artist=?,album=?,added=CASE WHEN added=0 THEN ? ELSE added END WHERE uid=?",
-            arrayOf(meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),time,t.key))
+            arrayOf<Any>(meta,t.name.musicKey(),t.artist.musicKey(),t.album.musicKey(),time,t.key))
     }
     private fun parse(raw:String):Track {
         val j=JSONObject(raw)
@@ -138,17 +138,17 @@ internal object ListeningLibrary {
         .use {if(it.moveToFirst() && !it.isNull(0))it.getString(0)else null}}
     suspend fun local(c:Context,t:Track,exists:Boolean)=change(c){db->
         store(db,t,true)
-        db.execSQL("UPDATE songs SET copy=? WHERE uid=?",arrayOf(if(exists)1 else 0,t.key))
+        db.execSQL("UPDATE songs SET copy=? WHERE uid=?",arrayOf<Any>(if(exists)1 else 0,t.key))
     }
     suspend fun rememberFolder(c:Context,uri:String,label:String)=change(c){db->
-        db.execSQL("INSERT OR REPLACE INTO folders(uri,label,updated) VALUES(?,?,?)",arrayOf(uri,label,System.currentTimeMillis()))
+        db.execSQL("INSERT OR REPLACE INTO folders(uri,label,updated) VALUES(?,?,?)",arrayOf<Any>(uri,label,System.currentTimeMillis()))
     }
     suspend fun folders(c:Context)=read(c){db->db.rawQuery("SELECT uri,label FROM folders ORDER BY updated DESC",null)
         .rows {it.getString(0) to it.getString(1)}}
     suspend fun forgetFolder(c:Context,uri:String)=change(c){it.execSQL("DELETE FROM folders WHERE uri=?",arrayOf(uri))}
     suspend fun like(c:Context,t:Track,on:Boolean)=change(c){db->
         store(db,t,on)
-        db.execSQL("UPDATE songs SET liked=? WHERE uid=?",arrayOf(if(on)1 else 0,t.key))
+        db.execSQL("UPDATE songs SET liked=? WHERE uid=?",arrayOf<Any>(if(on)1 else 0,t.key))
     }
 
     fun heard(c:Context,t:Track,ms:Long) {
@@ -163,11 +163,11 @@ internal object ListeningLibrary {
         change(c,refreshIndex=false){db->
             inserted=db.rawQuery("SELECT 1 FROM songs WHERE uid=?",arrayOf(t.key)).use {!it.moveToFirst()}
             store(db,t)
-            db.execSQL("UPDATE songs SET played=max(played,?),heard=heard+? WHERE uid=?",arrayOf(now,ms,t.key))
+            db.execSQL("UPDATE songs SET played=max(played,?),heard=heard+? WHERE uid=?",arrayOf<Any>(now,ms,t.key))
             for(slice in timeSlices(now,ms,ZoneId.systemDefault())) {
                 val day=slice.day.toString()
-                db.execSQL("INSERT OR IGNORE INTO listening(uid,day,h,ms) VALUES(?,?,?,0)",arrayOf(t.key,day,slice.hour))
-                db.execSQL("UPDATE listening SET ms=ms+? WHERE uid=? AND day=? AND h=?",arrayOf(slice.millis,t.key,day,slice.hour))
+                db.execSQL("INSERT OR IGNORE INTO listening(uid,day,h,ms) VALUES(?,?,?,0)",arrayOf<Any>(t.key,day,slice.hour))
+                db.execSQL("UPDATE listening SET ms=ms+? WHERE uid=? AND day=? AND h=?",arrayOf<Any>(slice.millis,t.key,day,slice.hour))
             }
         }
         if(inserted)catalogRevision.update {it+1}
@@ -223,7 +223,7 @@ internal object ListeningLibrary {
         if(on) {
             store(db,t,true)
             db.execSQL("INSERT OR IGNORE INTO bookmarks(kind,name,credit,cover,changed) VALUES(?,?,?,?,?)",
-                arrayOf(kind.name,key.name,key.credit,t.key,System.currentTimeMillis()))
+                arrayOf<Any>(kind.name,key.name,key.credit,t.key,System.currentTimeMillis()))
         } else db.execSQL("DELETE FROM bookmarks WHERE kind=? AND name=? AND credit=?",
             arrayOf(kind.name,key.name,key.credit))
     }
@@ -276,7 +276,7 @@ internal object ListeningLibrary {
         val revision=(edit?.version?:0)+1
         val pinned=edit?.pinned==true
         db.execSQL("INSERT OR REPLACE INTO mixes(uid,title,rev,pinned,changed) VALUES(?,?,?,?,?)",
-            arrayOf(id,title,revision,if(pinned)1 else 0,System.currentTimeMillis()))
+            arrayOf<Any>(id,title,revision,if(pinned)1 else 0,System.currentTimeMillis()))
         db.execSQL("DELETE FROM members WHERE mix=?",arrayOf(id))
         songs.distinctBy {it.key}.forEach {store(db,it,true)}
         db.compileStatement("INSERT INTO members(mix,ord,song) VALUES(?,?,?)").use {statement->
@@ -289,7 +289,7 @@ internal object ListeningLibrary {
     }
     suspend fun pin(c:Context,m:Mix)=change(c){db->
         checkVersion(db,m)
-        db.execSQL("UPDATE mixes SET pinned=?,rev=rev+1 WHERE uid=?",arrayOf(if(m.pinned)0 else 1,m.id))
+        db.execSQL("UPDATE mixes SET pinned=?,rev=rev+1 WHERE uid=?",arrayOf<Any>(if(m.pinned)0 else 1,m.id))
     }
     suspend fun remove(c:Context,m:Mix)=change(c){db->
         checkVersion(db,m)

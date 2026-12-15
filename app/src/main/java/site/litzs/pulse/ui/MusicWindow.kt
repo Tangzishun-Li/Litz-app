@@ -1,25 +1,18 @@
 package site.litzs.pulse.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -111,9 +104,7 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                     Glyph(if (active) Mark.PAUSE else Mark.PLAY, Navy, 18.dp, if (active) "暂停" else "继续播放")
                 }
             }
-            if (width >= 292.dp) IconButton({ LitzPlayer.next(c,1) }) {
-                Glyph(Mark.NEXT, Color.White, 21.dp, "下一首")
-            }
+            if (width >= 292.dp) SkipButton(1, Color.White, 48.dp) { LitzPlayer.next(c,1) }
             if (width >= 224.dp) IconButton(queue ?: open) {
                 Canvas(Modifier.size(22.dp).semantics { contentDescription = "打开播放队列" }) {
                     val u = size.width / 24f

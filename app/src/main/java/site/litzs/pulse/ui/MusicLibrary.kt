@@ -32,7 +32,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 @Composable
 internal fun MusicLibrary(
     doors: MusicDoors, facet: LibraryFacet, select: (LibraryFacet) -> Unit,
-    play: PlaySelection, active: Boolean
+    play: PlaySelection, active: Boolean, reselections: kotlinx.coroutines.flow.Flow<Unit>
 ) {
     val c = LocalContext.current
     val revision by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
@@ -72,10 +72,12 @@ internal fun MusicLibrary(
     } }
     val states = LibraryFacet.entries.map { key(it) { rememberLazyListState() } }
     val list = states[facet.ordinal]
+    fun toTop() {
+        if (cased && grid) gridState.requestScrollToItem(0) else list.requestScrollToItem(0)
+    }
+    LaunchedEffect(reselections, facet, grid) { reselections.collect { toTop() } }
     LaunchedEffect(term, origin) {
-        if (term.isNotEmpty() || origin != MusicOrigin.ALL) {
-            if (cased && grid) gridState.scrollToItem(0) else list.scrollToItem(0)
-        }
+        if (term.isNotEmpty() || origin != MusicOrigin.ALL) toTop()
     }
     BackHandler(active && filter) { filter = false; term = "" }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("music-catalog")) {

@@ -59,6 +59,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var previousMain by rememberSaveable { mutableIntStateOf(4) }
     val musicPages=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val session=remember(p) { SearchShelf() }
+    val libraryReselected=remember { kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     var newList by remember { mutableStateOf(false) }
     var imported by remember { mutableStateOf<android.net.Uri?>(null) }
     var editing by remember { mutableStateOf<Mix?>(null) }
@@ -128,7 +129,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
             else play(tracks)
         }
     }
-    LaunchedEffect(active) { if(active) LitzPlayer.restore(c) }
+    LaunchedEffect(active, parentWindow) { if(active && parentWindow == null) LitzPlayer.restore(c) }
     val nas = queue.optJSONObject("nas")
     var revision by remember { mutableIntStateOf(0) }
     val paused = queue.optBoolean("paused")
@@ -174,7 +175,14 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
         }
     }
     fun selectTab(i: Int) {
-        if(i==tab){scope.launch {state.animateScrollToItem(0)};return}
+        if(i==tab) {
+            when (tab) {
+                5 -> libraryReselected.tryEmit(Unit)
+                6 -> session.state.requestScrollToItem(0)
+                else -> scope.launch { state.animateScrollToItem(0) }
+            }
+            return
+        }
         if (tab >= 4 && i < 4) previousMain=tab
         tab = i
         page = 0
@@ -268,11 +276,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                 }
             }
     }
-    BackHandler(enabled = detail != null && active) {
-        detail = null
-        selection = emptySet()
-        collection = ""
-    }
     fun returnToMusic() {
         if(detail!=null){detail=null;selection=emptySet();collection=""}
         else selectTab(if(tab<4)previousMain else 4)
@@ -307,7 +310,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                 musicPages.SaveableStateProvider(tab) {
                     when(tab) {
                         4 -> MusicHome(state,doors,{mine=it},::play)
-                        5 -> MusicLibrary(doors,facet,{facet=it},::play,active)
+                        5 -> MusicLibrary(doors,facet,{facet=it},::play,active,libraryReselected)
                         6 -> MusicSearch(p,session,doors,::play,{expanded=it},{finder=true})
                     }
                 }

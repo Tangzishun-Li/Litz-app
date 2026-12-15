@@ -1,5 +1,15 @@
 package site.litzs.pulse
 
+import android.os.SystemClock
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -18,6 +28,21 @@ class MusicJourneyTest {
         ui.waitForIdle()
     }
     private fun tab(i: Int) = ui.onNodeWithTag("music-tab-" + i).performClick()
+
+    @Test fun repeatingTheSelectedScopeKeepsItsSearchAndChangingScopeCancelsIt() {
+        val session = SearchShelf()
+        val active = kotlinx.coroutines.Job()
+        session.previous = "河流"
+        session.job = active
+        try {
+            session.change(MusicOrigin.PHONE)
+            Assert.assertTrue(active.isActive)
+            Assert.assertEquals("河流", session.previous)
+            session.change(MusicOrigin.ALL)
+            Assert.assertTrue(active.isCancelled)
+            Assert.assertEquals("", session.previous)
+        } finally { active.cancel() }
+    }
 
     @Test fun anUnpairedLibraryCanBeSortedFilteredAndSearchedWithoutNetwork() {
         val song = Track("8".repeat(24), "江上秋月", "乐手甲", "桥与月", "本机", 245,
@@ -38,6 +63,9 @@ class MusicJourneyTest {
             tab(1)
             ui.onNodeWithText("专辑").performClick()
             waitFor("桥与月")
+            ui.onNodeWithContentDescription("改用列表").performClick()
+            ui.onNodeWithText("桥与月").assertIsDisplayed()
+            ui.onNodeWithContentDescription("改用封面墙").performClick()
             ui.onNodeWithText("桥与月").performClick()
             waitFor("收藏专辑")
             ui.waitUntil(6000) { ui.onAllNodes(hasText("收藏专辑") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
@@ -67,5 +95,77 @@ class MusicJourneyTest {
             previous.save(c)
             runBlocking { ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, false) }
         }
+    }
+    @Test fun addFromLibraryKeepsTapOrderAcrossFiltersAndAllowsAnotherOccurrence() {
+        val a = Track("9".repeat(24), "小舟入港", "试音", "旅程", "本机", 123, "song", "", "", 0, "",
+            "content://fixture.invalid/boat")
+        val b = a.copy(key = "7".repeat(24), name = "小舟起航", document = "content://fixture.invalid/wake")
+        val seed = runBlocking {
+            ListeningLibrary.register(c, listOf(a, b))
+            ListeningLibrary.save(c, "航线", emptyList())
+        }
+        try {
+            ui.setContent { ChajianTheme { LocalMixEditor(seed, {}) { _, _ -> } } }
+            waitFor("从曲库选择")
+            ui.onNodeWithText("从曲库选择").performClick()
+            fun choose(t: Track) {
+                ui.onNodeWithTag("add-song-filter").performTextReplacement(t.name)
+                val row = hasText(t.name) and hasAnyAncestor(hasTestTag("songs-to-add"))
+                ui.waitUntil(8_000) { ui.onAllNodes(row).fetchSemanticsNodes().size == 1 }
+                ui.onNode(row).performClick()
+            }
+            choose(b)
+            choose(a)
+            ui.onNodeWithText("添加 2 首").performClick()
+            waitFor("编辑手机歌单")
+            ui.onNodeWithText("添加歌曲").performScrollTo().performClick()
+            choose(b)
+            ui.onNodeWithText("添加 1 首").performClick()
+            ui.onNodeWithText("保存").performScrollTo().performClick()
+            waitFor("编辑")
+            runBlocking {
+                val mix = ListeningLibrary.mixes(c).single { it.id == seed.id }
+                Assert.assertEquals(listOf(b.key,a.key,b.key), ListeningLibrary.tracks(c, mix).map { it.key })
+            }
+        } finally {
+            runBlocking { ListeningLibrary.mixes(c).find { it.id == seed.id }?.let { ListeningLibrary.remove(c, it) } }
+        }
+    }
+
+    @Test fun dialogPredictiveBackFollowsBothEdgesAndCanBeCancelledBeforeCommit() {
+        lateinit var dispatcher: OnBackPressedDispatcher
+        lateinit var motion: ReturnMotion
+        var completed = 0
+        ui.setContent {
+            ChajianTheme {
+                val scope = rememberCoroutineScope()
+                val back = remember { ReturnMotion(scope) }
+                val bounds = remember { SleeveBounds() }
+                PlayerStage(back, 0, true, { completed++ }, Color.Gray, bounds) {
+                    val owner = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+                    SideEffect { dispatcher = owner.onBackPressedDispatcher; motion = back }
+                    Box(Modifier.fillMaxSize().testTag("stage-content"))
+                }
+            }
+        }
+        ui.waitForIdle()
+        val view = ui.onNodeWithTag("stage-content")
+        val before = view.getUnclippedBoundsInRoot()
+        for (edge in listOf(BackEventCompat.EDGE_LEFT, BackEventCompat.EDGE_RIGHT, BackEventCompat.EDGE_LEFT)) {
+            fun event(f: Float) = BackEventCompat(if (edge == BackEventCompat.EDGE_LEFT) 310f*f else 900f-310f*f,
+                400f, f, edge, SystemClock.uptimeMillis())
+            ui.runOnIdle { dispatcher.dispatchOnBackStarted(event(0f)) }
+            for (p in listOf(.12f, .39f, .62f)) ui.runOnIdle { dispatcher.dispatchOnBackProgressed(event(p)) }
+            ui.waitUntil(5_000) { motion.fraction >= .6f }
+            Assert.assertEquals(if (edge == BackEventCompat.EDGE_LEFT) 1 else -1, motion.edge)
+            val preview = view.getUnclippedBoundsInRoot()
+            Assert.assertTrue(preview.width < before.width && preview.top > before.top)
+            ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+            ui.waitUntil(5_000) { !motion.active }
+            Assert.assertEquals(0, completed)
+            Assert.assertEquals(before, view.getUnclippedBoundsInRoot())
+        }
+        ui.runOnIdle { dispatcher.onBackPressed() }
+        ui.waitUntil(5_000) { completed == 1 }
     }
 }
