@@ -8,6 +8,7 @@ import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.json.JSONObject
+import site.litzs.pulse.widget.SourceSchedule
 
 data class Pairing(
     val url: String,
@@ -229,7 +230,7 @@ data class Feed(
     val period: Int = 3600,
 )
 
-data class FeedCategory(val id: Long, val title: String)
+data class FeedCategory(val id: Long, val title: String, val canRename: Boolean = false)
 
 data class FeedReport(
     val at: Long,
@@ -251,12 +252,23 @@ data class FeedIndex(
     val pipeline: Pipeline? = null,
     val feedUnavailable: Boolean = false,
     val capabilities: Set<String>? = null,
+    val account: String? = null,
+    val problems: Set<String> = emptySet(),
+    val syncedAt: Long = 0,
+    val cached: Boolean = false,
 ) {
-    // Hosts from before capability negotiation implement all maintenance actions.
-    fun supports(feature: String) = capabilities?.contains(feature) ?: true
+    // Never infer new write or article permissions from an older server.
+    fun supports(feature: String) = when (feature) {
+        "preview", "renameCategory" -> account != null && capabilities?.contains(feature) == true
+        else -> capabilities?.contains(feature) ?: (feature in setOf(
+            "refresh", "single", "group", "retry", "rename", "move", "pause", "youtube", "bili"))
+    }
 }
 
-data class FeedAction(val path: String, val label: String, val title: String = "")
+data class FeedAction(
+    val path: String, val label: String, val title: String = "",
+    val selected: List<Long> = emptyList(),
+)
 
 class PulseServiceError(message: String, val transient: Boolean = false) : IOException(message)
 
@@ -372,40 +384,40 @@ object PulseService {
         result.toString()
     }
 
-    private suspend fun rssCall(profile: Pairing, path: String, post: Boolean = false): String =
-        if (Seoul.supports(profile))
-            withContext(Dispatchers.IO) { Seoul.read(profile, path, if (post) "" else null) }
-        else call(profile, path, post)
-
-    suspend fun feeds(profile: Pairing, ctx: android.content.Context? = null): FeedIndex {
-        val data = JSONObject(rssCall(profile, "/rss"))
+    suspend fun feeds(profile: Pairing, ctx: android.content.Context): FeedIndex {
+        val ticket = RssRequests.generation.value
+        val route = SourceSchedule.scope()
+        val data = JSONObject(RssRequests.call(ctx, profile, "/rss", ticket = ticket))
         val index = parseFeeds(data)
-        if (index.feedUnavailable) {
-            val saved = ctx?.let { cachedFeeds(it) }
-            return index.copy(
-                feeds = saved?.feeds.orEmpty(),
-                categories = saved?.categories.orEmpty(),
-            )
+        currentCoroutineContext().ensureActive()
+        return synchronized(RssRequests) {
+            if (!RssRequests.active(ctx, ticket) || route != SourceSchedule.scope())
+                throw CancellationException("RSS 连接已变更")
+            if (index.account != null) SourceSchedule.bind(ctx, index.account)
+            if (index.feedUnavailable) {
+                val saved = cachedFeeds(ctx)?.takeIf { it.account == index.account }
+                index.copy(feeds = saved?.feeds.orEmpty(), categories = saved?.categories.orEmpty(),
+                    syncedAt = saved?.syncedAt ?: 0, cached = saved != null)
+            } else {
+                val now = System.currentTimeMillis() / 1000
+                data.put("busy", false).put("_syncedAt", now).put("_route", route)
+                ctx.getSharedPreferences("highlights", 0).edit().putString("feed_state", data.toString()).apply()
+                index.copy(syncedAt = now)
+            }
         }
-        if (ctx != null && Part.RSS.enabled(ctx))
-            ctx.getSharedPreferences("highlights", 0)
-                .edit()
-                .putString("feed_state", data.put("busy", false).toString())
-                .apply()
-        return index
     }
 
     internal fun cachedFeeds(c: android.content.Context): FeedIndex? {
         if (!Part.RSS.enabled(c)) return null
         return runCatching {
-                parseFeeds(
-                    JSONObject(
-                        c.getSharedPreferences("highlights", 0).getString("feed_state", null)
-                            ?: return null
-                    )
-                )
-            }
-            .getOrNull()
+            val data = JSONObject(c.getSharedPreferences("highlights", 0).getString("feed_state", null)
+                ?: return null)
+            if (data.has("_route") && data.optString("_route") != SourceSchedule.scope()) return null
+            val saved = parseFeeds(data)
+            if (saved.account != null && saved.account != SourceSchedule.account(c)) return null
+            saved.copy(cached = true,
+                syncedAt = data.optLong("_syncedAt", Highlights.get(c, Part.RSS).at))
+        }.getOrNull()
     }
 
     internal fun parseFeeds(data: JSONObject): FeedIndex {
@@ -418,6 +430,7 @@ object PulseService {
                     FeedCategory(
                         c.getLong("id"),
                         if (title == "Uncategorized" || title.isBlank()) "未分类" else title,
+                        c.optBoolean("canRename"),
                     )
                 }
                 .distinctBy { it.id }
@@ -438,6 +451,7 @@ object PulseService {
                         f.optInt("period", 3600),
                     )
                 }
+                .distinctBy { it.id }
                 .sortedWith(
                     compareByDescending<Feed> { it.errors > 0 }
                         .thenByDescending { it.unread ?: 0 }
@@ -468,25 +482,28 @@ object PulseService {
             data.optJSONArray("capabilities")?.let { a ->
                 (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.toSet()
             },
+            data.optString("account").takeIf { it.matches(Regex("[a-f0-9]{64}")) },
+            data.optJSONArray("problems")?.let { a ->
+                (0 until a.length()).map { a.optString(it) }.toSet()
+            }.orEmpty(),
         )
     }
 
-    suspend fun refresh(profile: Pairing, target: String?, title: String = "") {
-        if (
-            target != null &&
-                target.matches(
-                    Regex(
-                        "(pause|resume|rename)/[1-9][0-9]{0,12}|move/[1-9][0-9]{0,12}/[1-9][0-9]{0,12}|add/(youtube/UC[A-Za-z0-9_-]{22}|bili/[1-9][0-9]{0,18})/[1-9][0-9]{0,12}"
-                    )
-                )
-        ) {
-            if (title.isNotBlank() && (target.startsWith("rename/") || target.startsWith("add/"))) {
-                Station.callWithNoReply(profile, "/rss/$target", JSONObject().put("title", title))
-            } else rssCall(profile, "/rss/$target", post = true)
-            return
+    internal suspend fun refresh(
+        ctx: android.content.Context, profile: Pairing, index: FeedIndex, action: FeedAction, ticket: Long,
+    ) {
+        if (action.path == "selected" || !index.allows(action) ||
+            (index.account != null && SourceSchedule.account(ctx) != index.account))
+            throw PulseServiceError("订阅或权限已变化，请重新读取状态")
+        val path = when {
+            action.path == "all" -> "/rss/refresh"
+            action.path == "errors" || action.path.startsWith("category/") || action.path.toLongOrNull() != null ->
+                "/rss/refresh/" + action.path
+            else -> "/rss/" + action.path
         }
-        val suffix = target?.takeUnless { it == "all" }
-        require(suffix == null || Regex("errors|(?:category/)?[1-9][0-9]{0,12}").matches(suffix))
-        rssCall(profile, "/rss/refresh" + (suffix?.let { "/$it" } ?: ""), post = true)
+        val body = JSONObject()
+        index.account?.let { body.put("account", it) }
+        if (action.title.isNotBlank()) body.put("title", action.title)
+        RssRequests.call(ctx, profile, path, body.takeIf { it.length() > 0 }, ticket, emptyPost = true)
     }
 }

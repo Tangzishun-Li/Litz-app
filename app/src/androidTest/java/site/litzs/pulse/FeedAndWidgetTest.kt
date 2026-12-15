@@ -18,6 +18,22 @@ class FeedAndWidgetTest {
         assertFalse(limited.supports("refresh"))
         assertTrue(limited.supports("youtube"))
         assertFalse(limited.supports("pause"))
+        assertFalse(PulseService.parseFeeds(obj.put("capabilities", org.json.JSONArray().put("preview")))
+            .supports("preview"))
+        assertTrue(PulseService.parseFeeds(obj.put("account", "b".repeat(64))).supports("preview"))
+    }
+
+    @Test fun rssPreviewParsingKeepsOnlyTheArticleProjection() {
+        val page = parsePreview(JSONObject("""{"account":"fixture","feed":12,"next":"003","items":[
+            {"id":"tag:opaque/001","feed":12,"title":"微光","unread":true,"starred":false,
+            "summary":"文字","published":120,"thumbnail":"hidden","link":"hidden","content":"hidden"}
+        ]}"""))
+        val entry = page.batch.items.single()
+        assertEquals("tag:opaque/001", entry.id)
+        assertEquals("003", page.batch.next)
+        assertNull(entry.content)
+        assertNull(entry.thumbnail)
+        assertTrue(entry.link.isEmpty())
     }
 
     @Test

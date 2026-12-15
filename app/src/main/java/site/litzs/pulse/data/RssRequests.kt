@@ -1,0 +1,114 @@
+package site.litzs.pulse.data
+
+import android.content.Context
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import org.json.JSONObject
+
+/** Only RSS calls belong to this cancellation group. A stopped generation cannot write on re-enable. */
+internal object RssRequests {
+    private val client = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(24, TimeUnit.SECONDS)
+        .build()
+    private val pending = mutableSetOf<Call>()
+    private val revision = MutableStateFlow(0L)
+    val generation = revision.asStateFlow()
+
+    @Synchronized fun stop() {
+        revision.value++
+        pending.toList().forEach(Call::cancel)
+        pending.clear()
+    }
+
+    fun active(c: Context, ticket: Long) = ticket == generation.value && Part.RSS.enabled(c)
+
+    private fun error(response: Response): PulseServiceError {
+        val code = runCatching { JSONObject(response.peekBody(1024).string()).optString("code") }.getOrNull()
+        val reason = when (code) {
+            "duplicate" -> "这个频道已经订阅，可在视频订阅中查找"
+            "rss_account" -> "FreshRSS 账号已变化，请重新读取状态"
+            "feed_missing" -> "这个订阅源已移除，请重新读取状态"
+            "folder_missing" -> "分类已变化，请重新读取状态"
+            "folder_exists" -> "已有同名分类，请换个名称"
+            "auth" -> "FreshRSS 登录失败，请核对服务器上的 API 密码"
+            "rss" -> "服务器尚未配置 FreshRSS"
+            else -> when (response.code) {
+                400 -> "请检查名称、频道和分类是否有效"
+                401, 403 -> "验证未通过，请核对设备时间和服务授权"
+                404 -> "目标不存在或服务未提供此操作，请更新状态"
+                409 -> "服务正忙或目标已变化，请重新读取状态"
+                429 -> "请求过于频繁，请稍后再试"
+                502, 503, 504 -> "FreshRSS 暂时没有响应，请检查服务健康"
+                else -> "服务返回 HTTP " + response.code
+            }
+        }
+        return PulseServiceError(reason, response.code >= 500)
+    }
+
+    suspend fun call(
+        context: Context, profile: Pairing, path: String, body: JSONObject? = null,
+        ticket: Long = generation.value, emptyPost: Boolean = false,
+    ): String = withContext(Dispatchers.IO) {
+        val service = ServiceProfile.routes
+        fun checkActive() {
+            if (!active(context, ticket) || service != ServiceProfile.routes)
+                throw CancellationException("RSS 已停用或连接已切换")
+        }
+        checkActive()
+        if (!service.ready || profile.url.trimEnd('/') != service.hub) throw PulseServiceError("请先验证手机")
+        val bytes = body?.toString()?.toByteArray() ?: if (emptyPost) byteArrayOf() else null
+        val call = client.newCall(PhoneIdentity.request(service.edge, path, bytes))
+        val text = suspendCancellableCoroutine<String> { continuation ->
+            synchronized(this@RssRequests) {
+                checkActive()
+                pending.add(call)
+            }
+            fun finish() = synchronized(this@RssRequests) { pending.remove(call) }
+            continuation.invokeOnCancellation {
+                call.cancel()
+                finish()
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    finish()
+                    continuation.resumeWithException(if (call.isCanceled()) CancellationException("RSS 已取消") else e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val result = response.use {
+                            if (!it.isSuccessful) throw error(it)
+                            val source = it.body?.source() ?: throw PulseServiceError("服务未返回数据")
+                            if (source.request(524289L)) throw PulseServiceError("订阅响应过大，请缩小范围")
+                            source.readUtf8()
+                        }
+                        checkActive()
+                        continuation.resume(result)
+                    } catch (e: Exception) {
+                        continuation.resumeWithException(e)
+                    } finally {
+                        finish()
+                    }
+                }
+            })
+        }
+        checkActive()
+        text
+    }
+}

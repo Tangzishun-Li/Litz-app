@@ -75,12 +75,8 @@ class RemoteWidgetActions : ActionCallback {
                         val index = service.feeds(profile, context)
                         site.litzs.pulse.data.Highlights.rss(context, index)
                         if (index.feedUnavailable) "FreshRSS 暂时不可用"
-                        else if (!index.supports("refresh")) "订阅状态已刷新  " + clock()
                         else if (index.busy) "FreshRSS 正在更新"
-                        else {
-                            service.refresh(profile, null)
-                            "RSS 抓取已提交  " + clock()
-                        }
+                        else "订阅状态已刷新  " + clock()
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e

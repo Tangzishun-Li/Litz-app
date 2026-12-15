@@ -47,13 +47,16 @@ class RssWorkflowTest {
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
     }
 
-    private fun open() {
+    private fun open(
+        reload: () -> Unit = { error("Unexpected refresh") },
+        state: () -> PulseUi = { PulseUi(index = index.value) },
+    ) {
         val fixture = Pairing("https://test.invalid/pulse", "device-signature", "")
         ui.setContent {
             ChajianTheme {
-                FeedsScreen(fixture, PulseUi(index = index.value), tab.intValue,
+                FeedsScreen(fixture, state(), tab.intValue,
                     { tab.intValue = it }, { error("Unexpected binding request") },
-                    { error("Unexpected refresh") }, { actions.add(it) })
+                    reload, { actions.add(it) })
             }
         }
         ui.waitForIdle()
@@ -94,6 +97,8 @@ class RssWorkflowTest {
         listItem("城市来信")
         ui.onNodeWithText("山海摄影").assertDoesNotExist()
         tap("抓取整组")
+        assertTrue(actions.isEmpty())
+        tap("确认抓取")
         assertEquals("category/9", actions.single().path)
         tap("城市来信")
         tap("现在抓取此源")
@@ -115,6 +120,7 @@ class RssWorkflowTest {
         ui.onNodeWithText("服务状态").assertIsDisplayed()
         ui.onNodeWithText("未就绪").assertExists()
         tap("订阅源")
+        listItem("抓取全部")
         ui.onNodeWithText("抓取全部").assertIsNotEnabled()
         ui.onNodeWithContentDescription("添加视频订阅").assertDoesNotExist()
         listItem("城市来信")
@@ -153,6 +159,101 @@ class RssWorkflowTest {
         assertTrue(actions.last().title.isBlank())
     }
 
+    @Test fun globalFetchNeedsConfirmationAndFilteredRetryOnlySendsSelectedIds() {
+        index.value = index.value.copy(feeds = index.value.feeds +
+            Feed(83, "旧视频", "", 2, true, 17) + Feed(84, "山谷小报", "", 2, false, 9))
+        open()
+        tap("异常")
+        listItem("抓取全部")
+        tap("抓取全部")
+        ui.onNodeWithText("其中 1 个源不在当前列表", substring = true).assertExists()
+        assertTrue(actions.isEmpty())
+        tap("取消")
+        assertTrue(actions.isEmpty())
+        tap("重试异常源")
+        ui.onNodeWithText("重试选中源（0）").assertIsNotEnabled()
+        ui.onNode(hasText("城市来信") and hasAnyAncestor(isDialog())).performClick()
+        tap("重试选中源（1）")
+        assertEquals(listOf("81"), index.value.commands(actions.single()).map { it.path })
+        tap("抓取全部")
+        tap("确认抓取")
+        assertEquals(listOf("selected", "all"), actions.map { it.path })
+    }
+
+    @Test fun cachedReadAndHealthDiagnosisNeverSubmitMutations() {
+        var reads = 0
+        index.value = index.value.copy(cached = true, syncedAt = 1_700_000_000L)
+        open(reload = { reads++ })
+        ui.onNodeWithText("上次同步", substring = true).assertExists()
+        tap("重新读取订阅")
+        assertEquals(1, reads)
+        ui.runOnIdle {
+            index.value = index.value.copy(feedUnavailable = true, problems = setOf("auth"),
+                layers = listOf(ServiceLayer("freshrss", false, "auth", 0, "")))
+        }
+        tap("服务健康")
+        ui.onNodeWithText("FreshRSS 登录失败", substring = true).assertExists()
+        tap("重新诊断")
+        assertEquals(2, reads)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test fun categoryPickerKeepsEmptyFoldersAndRejectsDuplicateNames() {
+        index.value = index.value.copy(account = "a".repeat(64), capabilities = setOf("renameCategory"),
+            categories = index.value.categories + FeedCategory(23, "空文件夹", true))
+        open()
+        ui.onNodeWithContentDescription("管理分类").performClick()
+        ui.onNodeWithText("空文件夹").assertIsDisplayed()
+        ui.onNodeWithContentDescription("重命名分类 空文件夹").performClick()
+        val field = ui.onNodeWithTag("rss-category-name")
+        field.performTextReplacement("周报")
+        ui.onNodeWithText("保存分类名称").assertIsNotEnabled()
+        field.performTextReplacement("周末读物")
+        tap("保存分类名称")
+        assertEquals("rename-category/23", actions.single().path)
+        assertEquals("周末读物", actions.single().title)
+    }
+
+    @Test fun articlePreviewRetriesSamePageReturnsFromTextAndIsReadOnly() {
+        val calls = mutableListOf<RssQuery>()
+        val feed = index.value.feeds.first { it.id == 81L }
+        val source = ScopedPreview("fixture", 81, { true }) { query ->
+            calls.add(query)
+            if (calls.size == 2) throw java.net.SocketTimeoutException()
+            val row = RssEntry("tag:post/001", 81, "春日漫游", "", 1234L, "从渡口出发。", true, true)
+            val batch = if (query.cursor == null) RssBatch(listOf(row), "012")
+                else RssBatch(listOf(row, row.copy(id = "tag:post/002", title = "沿江归来")), null)
+            PreviewPage("fixture", 81, batch)
+        }
+        ui.setContent { ChajianTheme { RssPreviewSheet("fixture", feed, source) {} } }
+        ui.waitForIdle()
+        tap("春日漫游")
+        ui.onNodeWithContentDescription("返回文章列表").assertIsDisplayed().performClick()
+        ui.waitForIdle()
+        tap("加载下一页")
+        ui.onNodeWithText("春日漫游").assertExists()
+        tap("重试读取这一页")
+        ui.onNodeWithText("春日漫游").assertExists()
+        ui.onNodeWithText("沿江归来").assertExists()
+        assertEquals(listOf(null, "012", "012"), calls.map { it.cursor })
+        tap("星标")
+        assertTrue(calls.last().starredOnly)
+        assertNull(calls.last().cursor)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test fun failedVideoCanBeEditedWithTheSameNameAndDestination() {
+        val channel = "UC" + "x".repeat(22)
+        val old = FeedAction("add/youtube/" + channel + "/9", "添加视频源", "周末观影")
+        open(state = { PulseUi(index = index.value, receipts = listOf(FeedReceipt(old, "频道已存在", true))) })
+        tap("重新编辑频道")
+        ui.onNode(hasSetTextAction() and hasText(channel)).assertExists()
+        ui.onNode(hasSetTextAction() and hasText("周末观影")).assertExists()
+        assertTrue(actions.isEmpty())
+        tap("添加到 FreshRSS")
+        assertEquals(old, actions.single())
+    }
+
     @Test fun disablingRssStopsPeriodicWorkAndKeepsTheChosenTab() {
         val plan = RefreshPlan.RSS
         val manager = WorkManager.getInstance(c)
@@ -173,13 +274,17 @@ class RssWorkflowTest {
             plan.setRss(c, 95, true, false)
             ui.waitUntil(10_000) { jobs() == 1 }
             assertTrue(Destination.RSS in tabs())
+            val oldTicket = RssRequests.generation.value
             runBlocking { Part.RSS.change(c, false) }
             ui.waitUntil(10_000) { jobs() == 0 }
             assertFalse(Destination.RSS in tabs())
             assertNull(RssIntegration.current(c))
+            assertFalse(RssRequests.active(c, oldTicket))
             assertEquals(chosen, ModuleLayout.saved(c))
             assertEquals(95, plan.minutes(c))
             runBlocking { Part.RSS.change(c, true) }
+            assertFalse(RssRequests.active(c, oldTicket))
+            assertTrue(RssRequests.active(c, RssRequests.generation.value))
             ui.waitUntil(10_000) { jobs() == 1 }
             assertTrue(Destination.RSS in tabs())
             assertFalse(plan.rssOption(c, "grab"))

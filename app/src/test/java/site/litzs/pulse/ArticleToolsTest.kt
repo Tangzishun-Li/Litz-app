@@ -1,6 +1,9 @@
 package site.litzs.pulse
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.data.*
@@ -50,5 +53,97 @@ class ArticleToolsTest {
         assertEquals(7,view("first",ArticleCard.COUNTS,false).count)
         assertEquals(5,view("first",ArticleCard.HEADLINES,true).titles.size)
         assertEquals(listOf("测试1"),view("first",ArticleCard.SAVED,true).titles)
+    }
+
+    private fun entry(id: String, feed: Long = 12L) =
+        RssEntry(id, feed, "合成标题", "", 17, "合成正文", true, false)
+
+    @Test fun latePageCannotCrossAccountOrReviveAfterStop(): Unit = runBlocking {
+        val start = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var generation = 1
+        val row = entry("tag:opaque/0007")
+        val old = ScopedPreview("first", 12, { generation == 1 }) {
+            start.complete(Unit)
+            release.await()
+            PreviewPage("first", 12, RssBatch(listOf(row), "99"))
+        }
+        val query = RssQuery(feed = 12, cursor = "0012", limit = 12)
+        val late = async { old.entries("first", query) }
+        start.await()
+        generation++
+        val active = ScopedPreview("second", 12, { generation == 2 }) {
+            PreviewPage("second", 12, RssBatch(listOf(row.copy(title = "新账号")), null))
+        }
+        val accepted = active.entries("second", query)
+        release.complete(Unit)
+        assertTrue(runCatching { late.await() }.exceptionOrNull() is CancellationException)
+        assertEquals("新账号", accepted.items.single().title)
+        assertEquals(row.id, accepted.items.single().id)
+        assertNull(accepted.next)
+        generation++
+        assertTrue(runCatching { active.entries("second", query) }.exceptionOrNull() is CancellationException)
+    }
+
+    @Test fun previewValidatesEachPageBeforeMergingOpaqueIds(): Unit = runBlocking {
+        var calls = 0
+        val a = entry("tag:post/01")
+        val b = entry("tag:post/1")
+        val query = RssQuery(feed = 12, limit = 12)
+        var page = PreviewPage("first", 12, RssBatch(listOf(a, a, b), "001"))
+        val reader = ScopedPreview("first", 12, { true }) { calls++; page }
+        assertTrue(runCatching { reader.entries("second", query) }.isFailure)
+        for (bad in listOf(query.copy(feed = 99), query.copy(cursor = "bad"), query.copy(limit = 13),
+            query.copy(search = "query"), query.copy(unreadOnly = true, starredOnly = true))) {
+            assertTrue(runCatching { reader.entries("first", bad) }.isFailure)
+        }
+        assertEquals(0, calls)
+        val first = reader.entries("first", query)
+        assertEquals(listOf(a, b), first.items)
+        val next = query.copy(cursor = first.next)
+        page = page.copy(account = "second")
+        assertTrue(runCatching { reader.entries("first", next) }.isFailure)
+        page = page.copy(account = "first", feed = 13)
+        assertTrue(runCatching { reader.entries("first", next) }.isFailure)
+        page = page.copy(feed = 12, batch = RssBatch(listOf(a.copy(feed = 13)), null))
+        assertTrue(runCatching { reader.entries("first", next) }.isFailure)
+        page = page.copy(batch = RssBatch(listOf(a, entry("third")), "001"))
+        val second = reader.entries("first", next)
+        assertNull(second.next)
+        assertEquals(listOf(a, b, entry("third")), PreviewList().append(first).append(second).items)
+        val cycle = PreviewList().append(first).append(RssBatch(emptyList(), "2")).append(first)
+        assertNull(cycle.next)
+    }
+
+    @Test fun selectiveRetryNeverExpandsIntoAGroupOrFullRefresh() {
+        val group = FeedCategory(3, "每日", true)
+        val feed = Feed(4, "天气", "", 1, false, categoryId = 3)
+        val index = FeedIndex(listOf(feed, feed.copy(id = 5), feed.copy(id = 6, disabled = true),
+            feed.copy(id = 7, errors = 0)), listOf(group), false, null)
+        val action = FeedAction("selected", "重试", selected = listOf(5, 4))
+        assertEquals(listOf("5", "4"), index.commands(action).map { it.path })
+        for (bad in listOf(listOf(4L, 4L), listOf(6L), listOf(7L), listOf(8L), emptyList())) {
+            assertTrue(index.commands(action.copy(selected = bad)).isEmpty())
+        }
+        for (blocked in listOf(index.copy(feedUnavailable = true), index.copy(busy = true),
+            index.copy(cached = true), index.copy(capabilities = setOf("refresh", "group", "retry")))) {
+            assertTrue(blocked.commands(action).isEmpty())
+        }
+        for (bad in listOf("all/", "category/99", "move/4/99", "move/4/3", "pause/6",
+            "rename/4", "0", "04", "6", "99", "add/bili/0/3", "add/youtube/invalid/3")) {
+            assertFalse(bad, index.allows(FeedAction(bad, "无效")))
+        }
+        assertFalse(index.supports("preview"))
+        assertFalse(index.supports("renameCategory"))
+        val scoped = index.copy(capabilities = setOf("preview", "renameCategory"), account = "a".repeat(64))
+        assertTrue(scoped.supports("preview"))
+        assertTrue(scoped.allows(FeedAction("rename-category/3", "分类", "晨报")))
+        assertFalse(scoped.allows(FeedAction("rename-category/3", "分类", "每日")))
+        assertFalse(scoped.allows(FeedAction("rename-category/3", "分类", "早/晚")))
+        assertFalse(scoped.copy(account = null).supports("preview"))
+        val report = FeedReport(200, "4", 1, 2, 0, false)
+        assertNull(index.copy(report = report).reportFor("4", report))
+        assertNull(index.copy(report = report).reportFor("5", null))
+        assertEquals(report, index.copy(report = report).reportFor("4", null))
     }
 }

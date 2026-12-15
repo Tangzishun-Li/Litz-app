@@ -78,10 +78,38 @@ internal object SourceSchedule {
             .take(16).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') } + "."
     }
     private fun slot(saver: Boolean) = if (saver) "sources-saver" else "sources-standard"
-    private fun key(id: Long) = scope() + id
-    fun find(c: Context, id: Long) = SourceRule.read(id, prefs(c).getString(key(id), null))
+    fun account(c: Context): String? = prefs(c).getString("owner." + scope(), null)
+
+    // Keep the existing endpoint prefix for the first known account after upgrade.
+    // A second account at the same endpoint must not inherit any per-source authorizations.
+    private fun namespace(c: Context): String {
+        val route = scope()
+        val current = account(c) ?: return route
+        return if (current == prefs(c).getString("initial." + route, null)) route else route + current + "."
+    }
+
+    @Synchronized fun bind(c: Context, owner: String) {
+        val route = scope()
+        require(owner.matches(Regex("[a-f0-9]{64}")))
+        val previous = account(c)
+        if (route.isEmpty() || previous == owner) return
+        val edit = prefs(c).edit().putString("owner." + route, owner)
+        if (previous == null) edit.putString("initial." + route, owner)
+        edit.apply()
+        if (previous != null) {
+            RssIntegration.stop()
+            dismissChannel(c, CHANNEL)
+            c.getSharedPreferences("refresh", 0).edit().putBoolean("rss_grab", false).apply()
+            Highlights.put(c, Part.RSS, Glimpse())
+            reconcile(c, replace = true)
+            RefreshPlan.changed.update { it + 1 }
+        }
+    }
+
+    private fun key(c: Context, id: Long) = namespace(c) + id
+    fun find(c: Context, id: Long) = SourceRule.read(id, prefs(c).getString(key(c, id), null))
     fun all(c: Context): List<SourceRule> {
-        val prefix = scope().ifBlank { return emptyList() }
+        val prefix = namespace(c).ifBlank { return emptyList() }
         return prefs(c).all.mapNotNull { (k,v) ->
             if (!k.startsWith(prefix)) return@mapNotNull null
             val id = k.removePrefix(prefix).toLongOrNull() ?: return@mapNotNull null
@@ -91,7 +119,7 @@ internal object SourceSchedule {
 
     @Synchronized fun save(c: Context, feed: Feed, clock: Schedule?, grab: Boolean, notify: Boolean) {
         if (!ServiceProfile.routes.ready || !Part.RSS.enabled(c) || feed.id !in 1..9_999_999_999_999L) return
-        val k = key(feed.id)
+        val k = key(c, feed.id)
         val edit = prefs(c).edit().remove(k).remove("seen." + k).remove("noted." + k)
         if (clock != null) {
             val rule = SourceRule(feed.id, clock, !clock.manual && grab, !clock.manual && notify,
@@ -113,7 +141,7 @@ internal object SourceSchedule {
         val rules = if (!active) emptyList() else all(c).filterNot { it.clock.manual }.map {
             if (resetDates || it.next > time + 8 * 86400L) {
                 val revised = it.copy(next = it.clock.next(time) ?: 0)
-                edit.putString(key(it.id), revised.encode())
+                edit.putString(key(c, it.id), revised.encode())
                 revised
             } else it
         }
@@ -125,16 +153,16 @@ internal object SourceSchedule {
             if (first == null) continue
             val request = OneTimeWorkRequestBuilder<SourceClockWorker>()
                 .addTag(PART).addTag(name)
-                .setInputData(workDataOf("scope" to scope(), "saver" to saver))
+                .setInputData(workDataOf("scope" to namespace(c), "saver" to saver))
                 .setConstraints(first.clock.constraints())
                 .setInitialDelay((first.next - time).coerceAtLeast(0), TimeUnit.SECONDS)
                 .build()
-            wm.enqueueUniqueWork(name + "-" + scope() + first.next, ExistingWorkPolicy.KEEP, request)
+            wm.enqueueUniqueWork(name + "-" + namespace(c) + first.next, ExistingWorkPolicy.KEEP, request)
         }
     }
 
     @Synchronized fun take(c: Context, expected: String, saver: Boolean, time: Long): List<SourceRule> {
-        if (expected.isBlank() || expected != scope() || !Part.RSS.enabled(c)) return emptyList()
+        if (expected.isBlank() || expected != namespace(c) || !Part.RSS.enabled(c)) return emptyList()
         val rules = all(c).filter { !it.clock.manual && it.saver == saver && it.next <= time }.sortedBy { it.next }
         val edit = prefs(c).edit()
         var writes = 0
@@ -167,8 +195,9 @@ internal object SourceSchedule {
 
     suspend fun update(c: Context, pair: Pairing, full: Boolean, due: List<SourceRule> = emptyList()) = network.withLock {
         val expected = scope()
+        val ticket = RssRequests.generation.value
         val repo = SettingsRepository(c)
-        suspend fun connected() = Part.RSS.enabled(c) && expected == scope() && repo.current().pairing == pair
+        suspend fun connected() = RssRequests.active(c, ticket) && expected == scope() && repo.current().pairing == pair
         if (!connected()) return@withLock
         var index = PulseService.feeds(pair, c)
         if (!connected()) return@withLock
@@ -182,7 +211,7 @@ internal object SourceSchedule {
                 val id = target.toLong()
                 if (find(c, id)?.grab != true || index.feeds.none { it.id == id && !it.disabled }) continue
             }
-            PulseService.refresh(pair, target)
+            PulseService.refresh(c, pair, index, FeedAction(target, "计划抓取"), ticket)
             for (i in 1..6) {
                 delay(2400L)
                 if (!connected()) return@withLock
@@ -211,7 +240,7 @@ internal object SourceSchedule {
         val prefs = prefs(c)
         val edit = prefs.edit()
         val time = now()
-        val prefix = scope()
+        val prefix = namespace(c)
         for (rule in rules) {
             val item = entries[rule.id]?.takeUnless { it.disabled } ?: continue
             val count = item.unread ?: continue
@@ -236,6 +265,8 @@ internal object SourceSchedule {
         }
         edit.apply()
     }
+
+    fun matches(c: Context, expected: String) = expected == namespace(c)
 }
 
 class SourceClockWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c,p) {
@@ -248,7 +279,7 @@ class SourceClockWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c,p) 
         if (due.isEmpty()) return Result.success()
         return try {
             val pair = SettingsRepository(c).networkPairing() ?: return Result.success()
-            if (expected == SourceSchedule.scope()) SourceSchedule.update(c, pair, false, due)
+            if (SourceSchedule.matches(c, expected)) SourceSchedule.update(c, pair, false, due)
             Result.success()
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { Result.failure() }

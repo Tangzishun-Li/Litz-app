@@ -6,11 +6,14 @@ import kotlinx.coroutines.flow.Flow
 /** Versioned integration boundary for an optional reader module. No reader is loaded by default.
  * Stable IDs are scoped to a user-selected account. Credentials are owned by the implementation.
  */
-internal interface RssReaderPort {
+internal fun interface RssEntrySource {
+    suspend fun entries(account: String, query: RssQuery): RssBatch
+}
+
+internal interface RssReaderPort : RssEntrySource {
     val api: Int get() = 1
     val extension: ArticleTools? get() = null
     fun observe(account: String): Flow<RssSnapshot>
-    suspend fun entries(account: String, query: RssQuery): RssBatch
     suspend fun update(account: String, changes: List<RssMutation>): Set<String>
     suspend fun sync(account: String, since: String?): String?
     fun stop()
@@ -38,7 +41,7 @@ internal object RssIntegration {
     fun current(ctx:Context):RssSnapshot? {
         if(!Part.RSS.enabled(ctx))return null
         val saved=PulseService.cachedFeeds(ctx)?:return null
-        return RssSnapshot(saved.categories,saved.feeds,Highlights.get(ctx,Part.RSS).at)
+        return RssSnapshot(saved.categories,saved.feeds,saved.syncedAt)
     }
     @Synchronized fun install(ctx:Context,implementation:RssReaderPort){
         require(implementation.api==1 && Part.RSS.enabled(ctx))
@@ -51,5 +54,9 @@ internal object RssIntegration {
         check(installed(ctx) === bound && bound.extension === api) { "阅读模块已切换" }
         return result
     }
-    @Synchronized fun stop(){reader?.stop();reader=null}
+    fun stop() {
+        RssRequests.stop()
+        val previous = synchronized(this) { reader.also { reader = null } }
+        previous?.stop()
+    }
 }
