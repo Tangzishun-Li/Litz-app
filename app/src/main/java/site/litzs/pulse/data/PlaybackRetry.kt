@@ -15,6 +15,7 @@ internal class PlaybackRetry : DefaultLoadErrorHandlingPolicy() {
         if(loadErrorInfo.errorCount>1)return C.TIME_UNSET
         for (e in generateSequence<Throwable>(loadErrorInfo.exception){it.cause}) {
             if(e is RecordingConflict || e is StreamRestricted || e is NasError ||
+                e is javax.net.ssl.SSLException || e is java.security.cert.CertificateException ||
                 e is java.io.FileNotFoundException || e is SecurityException)return C.TIME_UNSET
             if(e is HttpDataSource.InvalidResponseCodeException &&
                 (e.responseCode in 400..499 || e.responseCode in 502..504))return C.TIME_UNSET

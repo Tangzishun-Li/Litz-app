@@ -728,7 +728,9 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val causes=generateSequence<Throwable>(error){it.cause}.toList()
         val upstream=causes.filterIsInstance<NasError>().firstOrNull()
         val mismatch=causes.any {it is RecordingConflict}
+        val tls=causes.any {it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException}
         failure=when {
+            tls->PlaybackIssue.OTHER
             causes.any {it is StreamRestricted}->PlaybackIssue.LIMITED
             mismatch->PlaybackIssue.TRACK
             upstream?.hint?.let {it.contains("账号") || it.contains("拒绝") || it.contains("权限") || it.contains("重新选择")}==true->PlaybackIssue.ACCOUNT
@@ -746,7 +748,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
                 error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackIssue.NETWORK
             else -> PlaybackIssue.OTHER
         }
-        notice=if(mismatch)"另一条连接返回的歌曲不一致，未切换" else when(failure){
+        notice=if(tls)"无法验证 HTTPS 连接，请检查播放地址与证书"
+        else if(mismatch)"另一条连接返回的歌曲不一致，未切换" else when(failure){
             PlaybackIssue.LIMITED->"仅限 Wi-Fi 或有线网络，已暂停"
             PlaybackIssue.ACCOUNT->"连接授权已失效，请重新连接"
             PlaybackIssue.LOCAL->"手机文件不可用，请重新授权或选择其他版本"

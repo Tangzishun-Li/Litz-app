@@ -90,7 +90,8 @@ print("Verified local and relayed byte range, search, playlists and albums")
 
 # Add files only after search and streaming work. This proves the watcher,
 # rather than startup indexing, made the new songs visible to the phone.
-sources = sorted((root/"synthetic").iterdir())
+queued=root/"synthetic"/"Queued.mp3"
+sources = sorted(path for path in (root/"synthetic").iterdir() if path!=queued)
 assert len(sources)==6
 for file in sources:
     os.link(file,root/"library"/file.name)
@@ -107,16 +108,85 @@ for file in sources:
     assert original[:1]+beginning[:split-1]+tail==original
     print("Indexed and resumed a synthetic recording",file.suffix)
 
+# Real queue, receiver, file, scanner, both streaming paths and one deliberately
+# lost acknowledgment. Provider discovery and audio are replaced by synthetic
+# content. Route the private agent transport directly to this job's local service.
+def queue_roundtrip():
+    from io import BytesIO
+    from unittest.mock import patch
+    from urllib.parse import parse_qs, urlsplit
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+    from collection_service import Library, Catalog
+    from fnos import receiver
+
+    state=root/"agent-state"
+    state.mkdir()
+    lib=Library(root/"jobs.sqlite")
+    listing=Catalog()
+    listing.feed('<li class="song-card" data-id="1701" data-name="Night Ferry" data-artist="岸边乐队" '
+                 'data-album="海岸录音室" data-duration="4" data-source="netease"></li>')
+    lib.engine.query=lambda *_:list(listing.items.values())
+    def phone(path,**fields):
+        return lib.phone(path,json.dumps(fields))
+    def post(action,data,token=None):
+        result=lib.worker("/agent/"+action,"Bearer "+token if token else "",json.dumps(data))
+        if action=="finish" and not result.get("repeated"):
+            raise TimeoutError("lost first acknowledgement")
+        return result
+    def download(url,timeout):
+        assert url.startswith(receiver.ENGINE+"download?") and timeout>0
+        form=parse_qs(urlsplit(url).query)
+        assert form["id"]==["1701"] and form["embed"]==["1"] and form["artist"]==["岸边乐队"]
+        reply=BytesIO(queued.read_bytes())
+        reply.headers={"Content-Length":str(queued.stat().st_size)}
+        return reply
+
+    ticket=phone("/links/pair",kind="nas",name="test")
+    hit,=phone("/music/search",q="Night Ferry",source="mix")["items"]
+    key=hit["key"]
+    assert phone("/music/control",op="queue",keys=[key])["count"]==1
+    assert phone("/music/control",op="queue",keys=[key])["count"]==0
+    assert phone("/music/status")["counts"]["waiting"]==1
+    receive=receiver.receive
+    with patch.object(receiver,"call",post), patch.object(receiver.client,"open",side_effect=download) as source, \
+         patch.object(receiver,"receive",side_effect=lambda item: receive(item,root/"library")):
+        token=receiver.enroll("nas",state,ticket["code"])
+        assert receiver.cycle(token,state)==1
+        try:
+            receiver.cycle(token,state)
+            raise AssertionError("expected missing acknowledgement")
+        except TimeoutError:
+            assert (state/"receipt.json").is_file()
+        assert receiver.cycle(token,state)>=10
+        assert source.call_count==1 and not (state/"receipt.json").exists()
+    final,=phone("/music/library",group="done",page=0)["items"]
+    assert final["key"]==key and final["detail"]=="saved" and final["state"]=="done"
+    assert final["size"]==queued.stat().st_size
+    stored,=[p for p in (root/"library").iterdir() if key[:12] in p.name]
+    assert stored.read_bytes()==queued.read_bytes()
+    assert not list((root/"library").glob("*.part"))
+    def candidates():
+        return api("search3",True,dict(query=final["name"])).get("searchResult3",{}).get("song",[])
+    indexed,=ready(candidates)
+    assert indexed["title"]==final["name"] and indexed["artist"]==final["artist"]
+    assert indexed["album"]==final["album"] and abs(indexed["duration"]-final["duration"])<=1
+    assert indexed["size"]==final["size"]
+    params=dict(id=indexed["id"],format="raw")
+    assert api("stream",False,params,offset=128,expected=queued)==api("stream",True,params,offset=128,expected=queued)
+    print("One queue item, one file, lost acknowledgement recovered, tags indexed, both streams identical")
+
+queue_roundtrip()
+
 # Exercise the same read-only inventory request that the mobile client uses.
 def inventory(use_relay):
     seen=[]
     for start in (0,3,6):
         page=api("search3",use_relay,dict(query='""',artistCount=0,albumCount=0,songOffset=start,songCount=3))
         batch=page["searchResult3"]["song"]
-        assert len(batch)==min(3,7-start)
+        assert len(batch)==min(3,8-start)
         seen.extend(t["id"] for t in batch)
-    assert len(set(seen))==7
+    assert len(set(seen))==8
     return seen
 
 assert inventory(False)==inventory(True)
-print("All seven recordings imported in three read-only pages, direct and via relay")
+print("All eight recordings imported in three read-only pages, direct and via relay")

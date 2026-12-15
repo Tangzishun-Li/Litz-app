@@ -41,11 +41,14 @@ nas config --quiet
 relay up -d
 nas up -d
 mkdir synthetic
+python3 -m venv "$sandbox/venv"
+"$sandbox/venv/bin/pip" install --only-binary=:all: --disable-pip-version-check "$(grep '^psutil==' "$source_root/requirements.txt")"
 # Use the already pinned playback image to generate synthetic test media. No user media or network.
 docker run --rm --network none --user "$LITZ_UID:$LITZ_GID" --entrypoint ffmpeg \
     -v "$sandbox/synthetic:/out" navidrome/navidrome:0.65.0 -loglevel error \
     -f lavfi -i 'sine=frequency=508:sample_rate=44100:duration=4' \
     -c:a libmp3lame /out/River.mp3 -c:a aac /out/Glass.m4a -c:a flac /out/Cedar.flac \
-    -c:a libopus /out/Amber.opus -c:a libvorbis /out/Moon.ogg -c:a pcm_s16le /out/Canyon.wav
-python3 -B "$source_root/qa/listen.py" smoke
-echo '已验证新文件自动索引、六种容器或编码、只读中转、曲库搜索和直连续传到中转的逐字节一致性。' >> "$GITHUB_STEP_SUMMARY"
+    -c:a libopus /out/Amber.opus -c:a libvorbis /out/Moon.ogg -c:a pcm_s16le /out/Canyon.wav \
+    -c:a libmp3lame -metadata title="Night Ferry" -metadata artist="岸边乐队" -metadata album="海岸录音室" /out/Queued.mp3
+"$sandbox/venv/bin/python" -B "$source_root/qa/listen.py" smoke
+echo '已验证派单、飞牛落盘、回执中断后重发、自动索引、六种容器或编码、只读中转、曲库搜索和直连续传到中转的逐字节一致性。' >> "$GITHUB_STEP_SUMMARY"

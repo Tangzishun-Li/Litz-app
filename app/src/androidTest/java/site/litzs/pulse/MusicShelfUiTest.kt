@@ -340,6 +340,47 @@ class MusicShelfUiTest {
         assertTrue(runCatching {order.revise(group,rows,listOf(first,first))}.isFailure)
     }
 
+    @Test fun recordCardKeepsCurrentLineAndButtonsInTheSmallestSlotAndWithLargeFonts() {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val track=Track(key,"海面与远处的山","沿岸录音室","海岸","本机",150,"song","","",0,"")
+        val words=LyricTimeline.parse("[00:01]一条很长很长的歌词不该挤掉播放按钮和下一首"+"远方".repeat(16)+"\n[00:05]下一句")
+        val on=c.getSharedPreferences("sections_v3",0)
+        val previous=Part.MUSIC.enabled(c)
+        try {
+            on.edit().putBoolean(Part.MUSIC.name,true).apply()
+            ui.runOnUiThread {
+                for(style in site.litzs.pulse.widget.RecordStyle.entries) {
+                    for((w,h,scale) in listOf(Triple(208,102,1.7f),Triple(248,110,1f),Triple(340,150,1f))) {
+                        val cfg=android.content.res.Configuration(c.resources.configuration).apply {fontScale=scale}
+                        val context=c.createConfigurationContext(cfg)
+                        val v=site.litzs.pulse.widget.RecordCards.content(context,style,82190,w,Deck(listOf(track)),
+                            words,0,null,h).apply(context,android.widget.FrameLayout(context))
+                        fun size(dp:Int)=android.view.View.MeasureSpec.makeMeasureSpec(
+                            (dp*context.resources.displayMetrics.density).toInt(),android.view.View.MeasureSpec.EXACTLY)
+                        v.measure(size(w),size(h))
+                        v.layout(0,0,v.measuredWidth,v.measuredHeight)
+                        val panel=v as android.view.ViewGroup
+                        val title=panel.findViewById<android.widget.TextView>(R.id.playback_title)
+                        val row=panel.findViewById<android.view.View>(R.id.playback_sub)
+                        assertEquals(scale==1f,row.visibility==android.view.View.VISIBLE)
+                        if(style==site.litzs.pulse.widget.RecordStyle.LYRICS)
+                            assertEquals(if(h>=140)2 else 1,title.maxLines)
+                        for(id in listOf(R.id.playback_title,R.id.playback_toggle,R.id.playback_next)) {
+                            val target=panel.findViewById<android.view.View>(id)
+                            val bounds=android.graphics.Rect()
+                            target.getDrawingRect(bounds)
+                            panel.offsetDescendantRectToMyCoords(target,bounds)
+                            assertEquals(android.view.View.VISIBLE,target.visibility)
+                            assertTrue("layout $style $w × $h font $scale $bounds",
+                                !bounds.isEmpty && bounds.left>=0 && bounds.right<=panel.width &&
+                                bounds.top>=0 && bounds.bottom<=panel.height)
+                        }
+                    }
+                }
+            }
+        } finally {on.edit().putBoolean(Part.MUSIC.name,previous).apply()}
+    }
+
     @Test fun desktopTransportHidesMetadataAndDoesNotStartPlayback() {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val prefs=MusicRoutes.prefs(c)
@@ -854,6 +895,7 @@ class MusicShelfUiTest {
                 return@addInterceptor reply.code(200).body(data.toString().toResponseBody()).build()
             }
             if(local)homeCount.incrementAndGet() else viaRelay.incrementAndGet()
+            if(local && code.get()==0)throw javax.net.ssl.SSLHandshakeException("fixture")
             if(local && code.get()!=200)return@addInterceptor reply.code(code.get()).body("".toResponseBody()).build()
             val first=r.header("Range")?.substringAfter("bytes=")?.substringBefore("-")?.toIntOrNull()?:0
             val body=audio.array().copyOfRange(first,n+44)
@@ -917,6 +959,12 @@ class MusicShelfUiTest {
             ui.waitUntil(12000){LitzPlayer.state.value.failure==PlaybackIssue.ACCOUNT}
             assertEquals(oldHome+1,homeCount.get())
             assertEquals(previous,viaRelay.get())
+            code.set(0)
+            ui.runOnIdle { LitzPlayer.play(c,listOf(track),offset=83000) }
+            ui.waitUntil(12000){LitzPlayer.state.value.error.contains("证书")}
+            assertEquals(oldHome+2,homeCount.get())
+            assertEquals(previous,viaRelay.get())
+            assertFalse(LitzPlayer.state.value.playing)
             mismatch.set(true)
             MusicRoutes.verified.clear()
             code.set(503)
