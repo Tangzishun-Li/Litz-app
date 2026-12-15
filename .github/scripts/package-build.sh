@@ -11,7 +11,11 @@ cp "$apks/androidTest/debug/app-debug-androidTest.apk" out/test/tests.apk
 cp out/release/app-release-unsigned.apk out/test/release.apk
 "$bt/aapt" dump badging out/test/release.apk > "$RUNNER_TEMP/release.txt"
 "$bt/aapt" dump badging out/test/debug.apk > "$RUNNER_TEMP/debug.txt"
-grep -Eq "^package: name='site[.]litzs[.]pulse' versionCode='[1-9][0-9]+' versionName='[0-9]+[.][0-9]+([.][0-9]+)?'" "$RUNNER_TEMP/release.txt"
+# Release names stay on the 5.x line. Check the actual manifest, not only Gradle source.
+if ! grep -Eq "^package: name='site[.]litzs[.]pulse' versionCode='[1-9][0-9]+' versionName='5[.][0-9]+([.][0-9]+)?'" "$RUNNER_TEMP/release.txt"; then
+  echo "::error::Expected site.litzs.pulse with a 5.x or 5.x.y release version"
+  exit 1
+fi
 grep -Eq "^package: name='site[.]litzs[.]pulse' versionCode='1'" "$RUNNER_TEMP/debug.txt"
 if grep -q application-debuggable "$RUNNER_TEMP/release.txt"; then exit 1; fi
 if "$bt/apksigner" verify out/test/release.apk >/dev/null 2>&1; then

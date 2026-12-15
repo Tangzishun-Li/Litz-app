@@ -13,7 +13,8 @@ FILES = ("README.md", "env.example", "compose.yaml", "receiver.py", "inventory.p
 
 
 def build(version, path):
-    assert re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", version)
+    if not re.fullmatch(r"5(?:\.[0-9]+){1,2}", version):
+        raise ValueError("The release kit must use the same 5.x or 5.x.y version as Litz")
     target = path / ("Litz-" + version + "-fnOS.zip")
     payload = {}
     for name in FILES:
