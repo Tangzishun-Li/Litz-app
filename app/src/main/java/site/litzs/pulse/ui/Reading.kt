@@ -127,7 +127,7 @@ internal fun Bookshelf(read: () -> Unit) {
         selected.mapNotNull { byId[it] }.filterNot { it.secret && !unlocked }
     }
     val chosen=(inventory.firstOrNull {it.id==focused?.id} ?: focused)?.takeUnless { it.secret && !unlocked }
-    val targets=if(managing)selectedBooks else listOfNotNull(chosen)
+    val targets=if(managing && focused==null)selectedBooks else listOfNotNull(chosen)
     var pendingUnlock by remember { mutableStateOf<(() -> Unit)?>(null) }
     val unlock=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){ result->
         val action=pendingUnlock
@@ -154,6 +154,7 @@ internal fun Bookshelf(read: () -> Unit) {
         if(next in setOf("文件夹","系列"))exitManagement()
     }
     fun close() {
+        focused = null
         panel = null
     }
     fun work(label: String, task: suspend () -> String) {
@@ -182,7 +183,7 @@ internal fun Bookshelf(read: () -> Unit) {
         selected = if (v.id in selected) selected - v.id else selected + v.id
     }
     fun start(v: Volume) {
-        if (managing) {
+        if (managing && panel==null) {
             toggle(v)
             return
         }

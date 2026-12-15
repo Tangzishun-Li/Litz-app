@@ -100,6 +100,8 @@ internal object BookTransfer {
                                 )
                         if (ReadingStyle.hasBook(c, v.id))
                             obj.put("style", ReadingStyle.load(c, v.id).json())
+                BookTurns.get(c,v.id)?.let {obj.put("turns",it.json())}
+                ChapterPace.load(c,v.id).takeUnless {it==ChapterPace()}?.let {obj.put("pace",it.json())}
                         if (v.kind == "TXT") {
                         obj.put("division", TextIndex.setting(c, v).json())
                         FilterPlan.load(c,v.id).takeUnless {it==FilterPlan()}?.let {obj.put("filters",it.json())}
@@ -171,6 +173,8 @@ internal object BookTransfer {
                 }
                 .distinctBy { it.id }
         info.optJSONObject("style")?.let { ReadingStyle.load(c, v.id, it).save(c, v.id) }
+        info.optJSONObject("turns")?.let {BookTurns.read(it).save(c,v.id)}
+        info.optJSONObject("pace")?.let {ChapterPace.read(it).save(c,v.id)}
         info.optJSONObject("filters")?.let { FilterPlan.read(it).save(c,v.id) }
         Notebook.save(c, v, restored)
     }

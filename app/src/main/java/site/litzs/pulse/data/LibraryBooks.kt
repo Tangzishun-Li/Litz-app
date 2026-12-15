@@ -39,6 +39,8 @@ internal object LibraryBooks {
         put("notes",JSONArray(Notebook.all(c,v).map { it.json() }))
         if (v.online) put("serial",Serials.exportIndex(c,v))
         if (v.kind == "TXT") put("division",TextIndex.setting(c,v).json())
+        BookTurns.get(c,v.id)?.let {put("turns",it.json())}
+        ChapterPace.load(c,v.id).takeUnless {it==ChapterPace()}?.let {put("pace",it.json())}
         if (ReadingStyle.hasBook(c,v.id)) put("style",ReadingStyle.load(c,v.id).json())
     }
 
@@ -52,6 +54,7 @@ internal object LibraryBooks {
             val id = row.getString("id")
             check(id.matches(Regex("[a-f0-9]{32}")) && ids.add(id))
             require(row.getString("title").isNotBlank() && row.getLong("at") >= 0)
+            row.optJSONObject("pace")?.let {ChapterPace.read(it)}
             row.optJSONObject("filters")?.let {FilterPlan.read(it)}
             val kind = row.getString("kind")
             if (kind in listOf("图漫","连载")) require(row.has("serial") && !row.has("file"))
@@ -177,6 +180,8 @@ internal object LibraryBooks {
             ReaderStore.prefs(c).edit().putBoolean(id+"pinned",row.optBoolean("pinned"))
                 .putBoolean(id+"quiet",row.optBoolean("quiet")).putBoolean(id+"noRecord",row.optBoolean("noRecord"))
                 .putBoolean(id+"noWatch",row.optBoolean("noWatch")).apply()
+            row.optJSONObject("turns")?.let {BookTurns.read(it).save(c,id)}
+            row.optJSONObject("pace")?.let {ChapterPace.read(it).save(c,id)}
             row.optJSONObject("filters")?.let { FilterPlan.read(it).save(c,id) }
         }
         if (fresh) row.optJSONObject("style")?.let { ReadingStyle.load(c,id,it).save(c,id) }

@@ -71,6 +71,8 @@ internal fun ShelfHeader(
                     TextButton({show(ShelfPanel.SERIES)},enabled=selected.isNotEmpty()){Text("系列")}
                     Button({show(ShelfPanel.BATCH)},enabled=selected.isNotEmpty()){Text("批量操作")}
                 }
+                if(!sorting && options.layout!=4) FilterChip(options.titleDetails,
+                    {update(options.copy(titleDetails=!options.titleDetails))},{Text("书名进详情")})
                 TextButton(sortMode,enabled=keys.size>1 && query.isBlank()){Text(if(sorting)"完成排序" else "拖动排序")}
             }
         } else {

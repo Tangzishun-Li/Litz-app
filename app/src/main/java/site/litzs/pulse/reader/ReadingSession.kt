@@ -25,6 +25,8 @@ internal enum class ReaderSheet {
     SETTINGS,
     TOOLS,
     INFO,
+    PACE,
+    COMMENTS,
 }
 
 internal class ReadingSession(val context: Context, initial: Volume, val scope: CoroutineScope) {
@@ -54,7 +56,10 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             if (book.kind in listOf("TXT", "连载")) it.copy(original = false) else it
         }
 
-    var style by mutableStateOf(readStyle())
+    private var localTurns by mutableStateOf(if(individual)null else BookTurns.get(context,initial.id))
+    val turnsOnly get()=localTurns!=null
+    private var sharedTurns=BookTurns.from(ReadingStyle.load(context,general))
+    var style by mutableStateOf(readStyle().let { base->localTurns?.applyTo(base)?:base })
         private set
 
     val native get()=book.kind in setOf("TXT","连载") && style.nativePages &&
@@ -95,6 +100,36 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     var chapters by mutableStateOf(initial.pages.mapIndexed { i, leaf -> Chapter(i, leaf.title) })
     private var activeHref by mutableStateOf("")
     var count by mutableIntStateOf(initial.pages.size)
+    val supportsPace get()=book.kind=="TXT" || book.kind=="连载"
+    var pace by mutableStateOf(ChapterPace.load(context,initial.id))
+        private set
+    var available by mutableIntStateOf(if(supportsPace)pace.limit(count,initial.page) else count)
+        private set
+    val paced get()=supportsPace && pace.active
+    val restricted get()=paced && available<count
+    val lastPercent get()=if(restricted) available*100f/count else 100f
+    val paceLabel get()=if(paced)"今日可读 "+available+" / "+count+" 章" else "已关闭"
+    val paceBoundary get()="已读到今日开放的最后一章，可在阅读工具中调整模拟阅读"
+    fun setSchedule(next:ChapterPace) {
+        pace=next
+        next.save(context,book.id)
+        updatePace()
+    }
+    fun updatePace(date:java.time.LocalDate=java.time.LocalDate.now()) {
+        if(!supportsPace)return
+        val next=pace.limit(count,position.section,date)
+        if(next==available)return
+        available=next
+        finishResults()
+        results.clear()
+        searchStatus=""
+        auto=false
+        reload(fallback)
+    }
+    // Render only today's pages. Do not pass this projection to the persistent store.
+    fun displayCopy()=if(restricted)book.copy(pages=book.pages.take(available)) else book
+    fun chapterComments()=notes.filter { !it.bookmark && it.note.isNotBlank() &&
+        it.point.section==position.section }.sortedBy { it.created }
 
     // A single EPUB spine file can hold many anchored chapters. The physical section
     // is still used to store positions and annotations, never the menu row number.
@@ -120,7 +155,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         }
         val step = if (book.fixed && style.pair && !style.strip) 2 else 1
         val next = position.section + if (forward) step else -step
-        return if (next in 0 until count) Chapter(next, "") else null
+        return if (next in 0 until available) Chapter(next, "") else null
     }
 
     fun goChapter(chapter: Chapter?) {
@@ -180,6 +215,8 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         book=changed
         chapters=changed.pages.mapIndexed {i,leaf->Chapter(i,leaf.title)}
         count=changed.pages.size
+        pace=ChapterPace.load(context,changed.id)
+        available=if(supportsPace)pace.limit(count,changed.page) else count
         position=Pointer(changed.page,changed.location,changed.progress,
             changed.pages[changed.page].title,offset=changed.offset)
         notes=Notebook.all(context,changed)
@@ -243,8 +280,11 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
     fun acceptPreview(onlyHere:Boolean) {
         if(trialStart==null)return
-        if(onlyHere)individual=true
-        style.save(context,profile)
+        if(onlyHere){
+            individual=true
+            clearTurns()
+        }
+        saveProfile()
         trialStart=null
     }
     fun set(s: ReadingStyle) {
@@ -252,7 +292,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         val wasNative=native
         val rotate = style.vertical != s.vertical || style.original != s.original
         style = s
-        if(!previewing)style.save(context, profile)
+        if(!previewing)saveProfile()
         if (!book.fixed) {
             if (rotate || wasNative!=native) reload(fallback) else if(!native)port.send("style", "style" to style.json())
         }
@@ -262,10 +302,37 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         set(s)
     }
 
+    private fun clearTurns() {
+        localTurns=null
+        BookTurns.remove(context,book.id)
+    }
+    fun separateTurns(enabled:Boolean) {
+        if(individual || previewing || enabled==turnsOnly)return
+        if(enabled) {
+            sharedTurns=BookTurns.from(style)
+            localTurns=sharedTurns
+            sharedTurns.save(context,book.id)
+        } else {
+            clearTurns()
+            set(sharedTurns.applyTo(style))
+        }
+    }
+    private fun saveProfile() {
+        if(!turnsOnly)style.save(context,profile)
+        else {
+            val changed=BookTurns.from(style)
+            if(changed!=localTurns) {
+                changed.save(context,book.id)
+                localTurns=changed
+            }
+            sharedTurns.applyTo(style).save(context,general)
+        }
+    }
+
     fun isolate(enable: Boolean) {
         if (enable == individual || previewing) return
         individual = enable
-        if (enable) style.save(context, book.id)
+        if (enable) { clearTurns();style.save(context, book.id) }
         else {
             ReadingStyle.remove(context, book.id)
             val previous = style
@@ -332,6 +399,11 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
 
     fun jump(p: Pointer, href: String = "", hit: Boolean = false, track:Boolean=true) {
+        if(restricted && p.section>=available) {
+            auto=false
+            message(paceBoundary)
+            return
+        }
         auto = false
         visible = false
         page = null
@@ -364,12 +436,13 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
 
     fun seek(value: Int) {
+        if(restricted && value>lastPercent.roundToInt()){message(paceBoundary);return}
         if (book.fixed) jump(Pointer(((count - 1) * value / 100f).roundToInt()))
         else if(native) {
             val fraction=value.coerceIn(0,100)*count/100f
-            val i=fraction.toInt().coerceIn(0,count-1)
+            val i=fraction.toInt().coerceIn(0,available-1)
             absoluteMove(NativeMove.Fraction(i,fraction-i))
-        } else port.send("percent", "value" to value)
+        } else port.send("percent", "value" to if(restricted)(value*100.0/lastPercent).coerceIn(0.0,100.0) else value)
     }
 
     fun turn(forward: Boolean) {
@@ -471,7 +544,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         searchStatus = "正在搜索…"
         if(native) {
             val stamp=token
-            val range=if(searchHere)position.section..position.section else book.pages.indices
+            val range=if(searchHere)position.section..position.section else 0 until available
             searchJob=scope.launch {
                 try{
                     val summary=findText(context,book,range,needle,matchCase,regexSearch) { hits ->
@@ -534,7 +607,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             Pointer(
                 j.optInt("section").coerceIn(0, max(0, count - 1)),
                 s("cfi"),
-                j.optInt("percent").coerceIn(0, 100),
+                (j.optInt("percent").coerceIn(0, 100)*lastPercent/100f).roundToInt(),
                 s("title"),
                 s("excerpt"),
                 0,
@@ -542,8 +615,10 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             )
         when (s("type")) {
             "toc" -> {
+                if(restricted)return // Never replace the real table of contents with a partial one.
                 val arr = j.optJSONArray("items") ?: return
                 count = j.optInt("count", count).coerceIn(1, 30000)
+                available=count
                 val new =
                     List(arr.length()) { i ->
                         val row = arr.getJSONObject(i)
@@ -599,7 +674,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
                 busy = false
             }
             "notice" -> message(s("message"))
-            "missing" -> pendingSection = j.optInt("i")
+            "missing" -> if(j.optInt("i") in 0 until available) pendingSection = j.optInt("i") else if(restricted)message(paceBoundary)
             "matches" ->
                 if (j.optInt("token") == token) {
                     val rows = j.optJSONArray("rows") ?: return

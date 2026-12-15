@@ -51,14 +51,14 @@ internal fun ReaderLifecycle(r: ReadingSession) {
         }
         androidx.core.content.ContextCompat.registerReceiver(ctx,screen,filter,androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         val job=r.scope.launch {
-            while(isActive){delay(10000);observe()}
+            while(isActive){delay(10000);if(resumed && r.paced)r.updatePace();observe()}
         }
         val pager=r.scope.launch {
             snapshotFlow { r.position.section to reading() }.collect {observe()}
         }
         val obs=LifecycleEventObserver { _,event->
             when(event){
-                Lifecycle.Event.ON_RESUME->{resumed=true;observe()}
+                Lifecycle.Event.ON_RESUME->{resumed=true;if(r.paced)r.updatePace();observe()}
                 Lifecycle.Event.ON_PAUSE->{
                     resumed=false
                     observe(true)

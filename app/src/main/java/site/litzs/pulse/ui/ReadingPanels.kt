@@ -164,6 +164,8 @@ internal fun ReadingPanels(r: ReadingSession) {
                 ReaderSheet.SETTINGS -> if (r.book.fixed) "画面与翻页" else "阅读排版"
                 ReaderSheet.TOOLS -> "阅读工具"
                 ReaderSheet.INFO -> "阅读记录"
+                ReaderSheet.PACE -> "模拟阅读"
+                ReaderSheet.COMMENTS -> "我的段评"
             }
         key(page) {
             LibrarySheet(label, close, r.book.title) {
@@ -174,6 +176,8 @@ internal fun ReadingPanels(r: ReadingSession) {
                     ReaderSheet.SETTINGS -> ReadingSettings(r)
                     ReaderSheet.TOOLS -> ReadingTools(r)
                     ReaderSheet.INFO -> BookReport(r.book)
+                    ReaderSheet.PACE -> ChapterPaceDesk(r)
+                    ReaderSheet.COMMENTS -> ChapterComments(r)
                 }
             }
         }
@@ -285,9 +289,10 @@ private fun ColumnScope.Contents(r: ReadingSession) {
         r.page=null
         r.message("分章已更新")
     })
-    val list = remember(r.chapters, term, backwards) {
+    val list = remember(r.chapters, term, backwards, r.available) {
         val needle=term.trim()
         val filtered = r.chapters.withIndex().filter { row ->
+            if(r.restricted && row.value.index>=r.available)return@filter false
             val number = (if (epub) row.index else row.value.index) + 1
             row.value.title.contains(needle, true) || number == needle.toIntOrNull()
         }
@@ -311,6 +316,7 @@ private fun ColumnScope.Contents(r: ReadingSession) {
         if(v.kind=="TXT")TextButton({r.persist(false);dividing=true}) {Text("分章")}
         TextButton(onClick = { backwards = !backwards }) { Text(if (backwards) "正序" else "倒序") }
     }
+    if(r.paced) TextButton({r.page=ReaderSheet.PACE}){Text("模拟阅读 · "+r.paceLabel+"  ·  调整")}
     Section("共 " + list.size + (if (r.book.fixed) " 页" else " 项"), "定位当前") {
         term = ""
         if (idx >= 0) scope.launch { scroll.scrollToItem(max(0, idx - 2)) }

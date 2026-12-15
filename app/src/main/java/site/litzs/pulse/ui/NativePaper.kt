@@ -92,9 +92,9 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
     LaunchedEffect(layout) {
         val engine=layout?:return@LaunchedEffect
         suspend fun place(index:Int,at:Int?=null,point:Pointer?=null,fraction:Float?=null,search:Boolean=false){
-            if(index !in book.pages.indices){
+            if(index !in 0 until r.available){
                 r.auto=false
-                r.message(if(index<0)"已经在首页" else "已经到末页")
+                r.message(if(index<0)"已经在首页" else if(r.restricted)r.paceBoundary else "已经到末页")
                 return
             }
             val pages=try{engine.pages(index)}catch(e:java.io.FileNotFoundException){
@@ -163,7 +163,7 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
             delay(75)
             val i=current.text.index
             for(next in listOf(i+1,i-1)){
-                if(next !in book.pages.indices)continue
+                if(next !in 0 until r.available)continue
                 try{layout.pages(next)}catch(e:CancellationException){throw e}catch(_:Exception){}
             }
         }

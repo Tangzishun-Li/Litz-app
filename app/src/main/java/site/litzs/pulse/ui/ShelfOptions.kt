@@ -45,13 +45,14 @@ internal data class ShelfOptions(
     val hideEmpty:Boolean=true,val longSelect:Boolean=false,val collapsed:Boolean=false,
     val portrait:Int=0,val landscape:Int=0,val cover:Boolean=true,val author:Boolean=true,
     val current:Boolean=false,val newest:Boolean=false,val source:Boolean=false,val percent:Boolean=true,
+    val titleDetails:Boolean=true,
 ) {
     fun save(p:android.content.SharedPreferences) {
         val value=JSONObject().put("reversed",reversed).put("layout",layout).put("folders",folders)
             .put("hideEmpty",hideEmpty).put("longSelect",longSelect).put("collapsed",collapsed)
             .put("portrait",portrait).put("landscape",landscape).put("cover",cover)
             .put("author",author).put("current",current).put("newest",newest).put("source",source)
-            .put("percent",percent)
+            .put("percent",percent).put("titleDetails",titleDetails)
         p.edit().putInt("order",sort).putBoolean("rows",layout in setOf(1,3))
             .putString("shelf_display_v2",value.toString()).apply()
     }
@@ -63,7 +64,7 @@ internal data class ShelfOptions(
                 j.optBoolean("hideEmpty",true),j.optBoolean("longSelect"),j.optBoolean("collapsed"),
                 j.optInt("portrait").coerceIn(0,7),j.optInt("landscape").coerceIn(0,10),j.optBoolean("cover",true),
                 j.optBoolean("author",true),j.optBoolean("current"),j.optBoolean("newest"),
-                j.optBoolean("source"),j.optBoolean("percent",true))
+                j.optBoolean("source"),j.optBoolean("percent",true),j.optBoolean("titleDetails",true))
         }
     }
 }
@@ -118,6 +119,7 @@ internal fun ShelfOptionsSheet(value:ShelfOptions,category:String,style:FolderSt
                     }
                     else -> {
                         BookSwitch("长按进入多选",o.longSelect,"默认长按查看书籍详情。也可点顶栏的管理按钮。"){o=o.copy(longSelect=it)}
+                        BookSwitch("多选时点书名查看详情",o.titleDetails,"勾选请点封面、复选框或列表空白处。"){o=o.copy(titleDetails=it)}
                         Notice("管理模式下长按一本书并滑动可连续选择。切到拖动排序后，长按拖放只影响当前组。")
                     }
                 }

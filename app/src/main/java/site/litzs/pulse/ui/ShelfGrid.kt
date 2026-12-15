@@ -53,6 +53,9 @@ private fun ShelfCell(
     val artwork=o.layout==4
     val decoration=if(row || target || selected) Modifier.clip(RoundedCornerShape(if(row)16.dp else 9.dp))
         .background(when {target->SoftOrange;selected->SoftSea;else->Panel}) else Modifier
+    val titleAction=if(managing && o.titleDetails)
+        Modifier.testTag("shelf-details-"+v.id).clickable(onClickLabel="书籍详情",onClick=details)
+    else Modifier
     val base=Modifier.fillMaxWidth().testTag("shelf-volume-"+v.id).then(decoration)
         .combinedClickable(onClick=open,onLongClick=if(managing)null else hold)
         .semantics { if(managing) this.selected=selected }
@@ -88,7 +91,7 @@ private fun ShelfCell(
             if (o.cover) CoverBook(v,if(compact)Modifier.size(43.dp,62.dp) else Modifier.size(67.dp,95.dp))
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(if(compact)1.dp else 4.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Strong(v.title,if(compact)16 else 18,modifier=Modifier.weight(1f),lines=2)
+                    Strong(v.title,if(compact)16 else 18,modifier=Modifier.weight(1f).then(titleAction),lines=2)
                     if(v.pinned)Glyph(Mark.BOOKMARK,Tide,15.dp,"已置顶")
                     if(v.favorite)Glyph(Mark.HEART,Copper,15.dp)
                 }
@@ -119,7 +122,7 @@ private fun ShelfCell(
         if(!artwork) {
             Spacer(Modifier.height(5.dp))
             Row(verticalAlignment=Alignment.CenterVertically) {
-                Strong(v.title,if(compact)14 else 16,modifier=Modifier.weight(1f),lines=2)
+                Strong(v.title,if(compact)14 else 16,modifier=Modifier.weight(1f).then(titleAction),lines=2)
                 if(!managing || !o.cover) icon()
             }
             lines()
@@ -252,7 +255,7 @@ internal fun ColumnScope.ShelfGrid(
                         if(cards.isEmpty())item(span={GridItemSpan(maxLineSpan)}) {Notice("管理模式选中多本书，再点「系列」设置系列名与顺序。")}
                     } else {
                         items(books,key={it.id},contentType={"volume"}) { v ->
-                            ShelfCell(v,settings,managing,v.id in set,v.id in checking,v.id==over,
+                            ShelfCell(v,if(sorting)settings.copy(titleDetails=false) else settings,managing,v.id in set,v.id in checking,v.id==over,
                                 {read(v)},{hold(v)},{details(v)})
                         }
                         if(books.isEmpty())item(span={GridItemSpan(maxLineSpan)}) {

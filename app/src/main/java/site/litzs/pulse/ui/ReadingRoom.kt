@@ -118,7 +118,8 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
                 else if (r.error.isEmpty())
                     key(r.version) {
                         val config = remember { r.config() }
-                        PaperView(r.book, config, r.port, Modifier.fillMaxSize(), r::event)
+                        val viewBook=remember {r.displayCopy()}
+                        PaperView(viewBook, config, r.port, Modifier.fillMaxSize(), r::event)
                     }
                 }
                 if (r.style.ruler && !v.fixed && !r.visible && !r.viewingPicture) FocusBar(r)
@@ -214,6 +215,11 @@ private fun RunningHead(r: ReadingSession, bottom: Boolean) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if(r.pace.comments && !r.book.fixed) {
+                val n=remember(r.notes,p.section){r.chapterComments().size}
+                Text("段评 "+n,Modifier.clickable {r.auto=false;r.page=ReaderSheet.COMMENTS}.padding(horizontal=6.dp),
+                    color=r.foreground,fontSize=12.sp)
+            }
             if (r.fallback) Text("兼容文字", color = color, fontSize = 11.sp)
         } else {
             var now by remember { mutableStateOf("") }
@@ -346,9 +352,9 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                     fontSize = 14.sp,
                 )
                 Slider(
-                    value = slide ?: r.position.percent.toFloat(),
+                    value = (slide ?: r.position.percent.toFloat()).coerceIn(0f,r.lastPercent),
                     onValueChange = { slide = it },
-                    valueRange = 0f..100f,
+                    valueRange = 0f..r.lastPercent,
                     modifier = Modifier.weight(1f),
                     onValueChangeFinished = {
                         slide?.let { r.seek(it.roundToInt()) }

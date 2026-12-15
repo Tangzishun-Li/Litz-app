@@ -224,6 +224,8 @@ private fun TapGrid(r:ReadingSession){
 @Composable
 private fun PageSettings(r: ReadingSession) {
     val s = r.style
+    if(!r.individual && !r.previewing)BookSwitch("只改本书翻页效果",r.turnsOnly,
+        "独立保存分页或滚动、双页与动画。字体和纸张继续跟随同类书。"){r.separateTurns(it)}
     if (r.book.fixed) {
         Section("阅读方向")
         ChoiceRow(listOf("从左到右", "从右到左", "纵向长条"), if (s.strip) 2 else if (s.reverse) 1 else 0) {
@@ -431,6 +433,23 @@ internal fun ReadingSettings(r: ReadingSession) {
 internal fun ReadingTools(r: ReadingSession) {
     var page by remember { mutableStateOf("") }
     var text by remember { mutableStateOf(r.style.clean) }
+    var guide by remember {mutableStateOf(false)}
+    if(guide)AlertDialog(onDismissRequest={guide=false},title={Text("阅读帮助")},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
+            Strong("翻页与返回",17)
+            Text("轻点中央呼出工具栏。屏幕两侧边缘留给系统返回。在翻页设置中可改热区、方向和音量键操作。")
+            if(r.book.fixed) Text("双指或双击缩放。漫画可切长条模式，PDF 可直接按页码定位。")
+            else {
+                Strong("摘记与查找",17)
+                Text("长按选中文字可以做笔记。点已标记的段落可以编辑。查找后用上下箭头逐条定位，再点回到查找前。")
+                if(r.supportsPace)Text("模拟阅读可以按天开放章节。关闭后立即恢复完整目录。")
+            }
+            if(r.book.online) {
+                Strong("连载与离线",17)
+                Text("在目录里看缓存与替代章。遇到加载错误，先重试或只换这一章。从书架菜单打开缓存管理可批量下载。")
+            }
+        }
+    },confirmButton={TextButton({guide=false}){Text("知道了")}})
     var chapterEdit by remember {mutableStateOf(false)}
     if(chapterEdit)LocalChapterEditor(r){chapterEdit=false}
     Column(
@@ -446,19 +465,25 @@ internal fun ReadingTools(r: ReadingSession) {
                 page,
                 { page = it.filter(Char::isDigit).take(5) },
                 Modifier.weight(1f),
-                label = { Text("跳至第几" + unit + " · 共 " + r.count + unit) },
+                label = { Text("跳至第几" + unit + " · 可读 " + r.available + unit) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 shape = RoundedCornerShape(15.dp),
             )
             Button(
                 onClick = { r.jump(Pointer(page.toInt() - 1)) },
-                enabled = (page.toIntOrNull() ?: 0) in 1..r.count,
+                enabled = (page.toIntOrNull() ?: 0) in 1..r.available,
             ) {
                 Text("前往")
             }
         }
         if (r.book.kind == "PDF" && android.os.Build.VERSION.SDK_INT >= 35) PdfExtract(r)
+        TextButton({guide=true}){Text("阅读帮助")}
+        if(r.supportsPace)Shortcut(Mark.CLOCK,"模拟阅读",if(r.paced)r.paceLabel else "按天开放章节，保留原有进度") {r.page=ReaderSheet.PACE}
+        if(!r.book.fixed) {
+            BookSwitch("显示本章段评",r.pace.comments,"在页眉放一个段评入口，只显示自己的文字笔记。"){r.setSchedule(r.pace.copy(comments=it))}
+            if(r.pace.comments)TextButton({r.page=ReaderSheet.COMMENTS}) { Text("查看本章段评 · "+r.chapterComments().size) }
+        }
         Shortcut(Mark.CLOCK, "阅读统计", "最近七天与章节用时") { r.page = ReaderSheet.INFO }
         Shortcut(Mark.PLAY, if (r.auto) "暂停自动翻页" else "自动翻页", "每 " + r.style.rate + " 秒翻一屏，点按暂停") {
             r.auto = !r.auto
