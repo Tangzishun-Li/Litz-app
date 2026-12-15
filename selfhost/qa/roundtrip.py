@@ -65,9 +65,10 @@ def main():
                 if time.monotonic()-now>=55:
                     raise RuntimeError("Android round trip timed out")
         library=root/"library-v1"
-        assert len(json.loads((library/"editions.json").read_bytes())["history"])==2
+        assert len(json.loads((library/"editions.json").read_bytes())["history"])==5
         for obj in library.glob("*.blob"):
             assert b"reader.example" not in obj.read_bytes()
+            assert b"fixture-handoff" not in obj.read_bytes()
 
 
 if __name__=="__main__":

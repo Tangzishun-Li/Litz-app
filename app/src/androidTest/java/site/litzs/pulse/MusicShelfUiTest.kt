@@ -161,6 +161,21 @@ class MusicShelfUiTest {
         }
         assertEquals(listOf(first.name,second.name,third.name),test.wholePlaylist(SongGroup(list,"出发",3),null,1).map{it.name})
         assertEquals(2,pages)
+        val group=SongGroup(list,"出发",1000,"a".repeat(64))
+        val rows=List(1000){first.copy(key=it.toString(16).padStart(24,'0'))}
+        val order=ShelfRequest {path,data->
+            assertEquals("/music/playlists",path)
+            assertEquals(group.revision,data.getString("base"))
+            assertTrue(data.toString().toByteArray().size<=4096)
+            val raw=android.util.Base64.decode(data.getString("order"),android.util.Base64.NO_WRAP)
+            val codes=java.nio.ByteBuffer.wrap(raw)
+            assertEquals(2000,raw.size)
+            for(i in 999 downTo 0)assertEquals(i,codes.short.toInt())
+            JSONObject().put("selected",list).put("revision","b".repeat(64)).put("lists",
+                JSONArray().put(JSONObject().put("id",list).put("title",group.title).put("count",group.count)))
+        }
+        assertNotEquals(group.revision,order.revise(group,rows,rows.reversed()).current?.revision)
+        assertTrue(runCatching {order.revise(group,rows,listOf(first,first))}.isFailure)
     }
 
     @Test fun desktopTransportHidesMetadataAndDoesNotStartPlayback() {
@@ -191,6 +206,80 @@ class MusicShelfUiTest {
             prefs.edit().putBoolean("hide-song",prior).apply()
             on.edit().putBoolean(Part.MUSIC.name,state).apply()
         }
+    }
+
+    @Test fun musicFinderScopesNeverFallThroughOrSelectTheWrongEdition():Unit=kotlinx.coroutines.runBlocking {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val id=java.util.UUID.randomUUID().toString().take(9)
+        val song=Track("local-"+id,"录音"+id,"歌者"+id,"专辑"+id,"手机",108,"song","","",1728000,"","content://example.invalid/"+id)
+        val other=song.copy(key="online",source="qq",document="",artist="另一人")
+        val exact=song.copy(key="same",source="netease",document="")
+        val remix=exact.copy(key="remix",duration=170)
+        val nas=song.copy(key="nas",document="litz-nas:source:track",source="飞牛")
+        val mix=ListeningLibrary.save(c,"歌单"+id,listOf(song,song))
+        try {
+            var remotes=0
+            var connections=0
+            val finder=SongSearch(c,{connections++;null}) {q,_->
+                remotes++
+                if(q.provider=="mix")throw java.io.IOException()
+                listOf(exact,other,remix,exact.copy(key="another",source="qq"))
+            }
+            val home=finder.submit(SongQuery(id))
+            assertEquals(listOf(song),home.songs)
+            assertEquals(setOf(SongKind.ARTIST,SongKind.ALBUM,SongKind.MIX),home.groups.map {it.kind}.toSet())
+            assertEquals(listOf(song,song),home.groups.single{it.kind==SongKind.MIX}.open().songs)
+            assertEquals(0,remotes);assertEquals(0,connections)
+            assertTrue(runCatching {finder.submit(SongQuery(id,MusicScope.NAS))}.exceptionOrNull() is NasError)
+            assertEquals(0,remotes);assertEquals(1,connections)
+            assertTrue(runCatching {finder.submit(SongQuery(id,MusicScope.ONLINE))}.isFailure)
+            assertEquals(1,remotes);assertEquals(listOf(song),home.songs)
+            val web=finder.submit(SongQuery(id,MusicScope.ONLINE,SongKind.ARTIST,"qq"))
+            assertEquals(2,web.groups.count {it.title==song.artist})
+            assertFalse(song.sameRecording(other))
+            assertFalse(song.sameRecording(remix))
+            assertEquals(listOf(song,nas,remix,other,exact),musicVersionOrder(exact,listOf(other,remix,nas,exact,song)))
+            assertTrue(song.soundInfo().contains("128 kbps"))
+            val now=Deck(listOf(song,other,exact),2,82000L,108000L)
+            val next=now.substitute(song,now.position)
+            assertEquals(now.ids.take(2),next.ids.take(2))
+            assertEquals(82000L,next.position)
+            assertNotEquals(now.currentId,next.currentId)
+        }finally {ListeningLibrary.remove(c,mix)}
+    }
+
+    @Test fun portableQueueRejectsPathsSkipsUnknownAndRemainsPaused():Unit=kotlinx.coroutines.runBlocking {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val song=Track(key,"桥下","初阳","落日","netease",163,"song","","",0,"https://images.invalid/?token=cover")
+        val local=song.copy(key="local-key",document="content://private.invalid/tree/file",source="手机")
+        val nas=local.copy(key="nas-key",document="litz-nas:ee3d0618-afac-4a9f-ad59-bfe1de41aa93:opaqueID")
+        val d=Deck(listOf(local,song,nas,song),3,83000,163000,playing=true,mode=QueueMode.ALL)
+        val data=MusicHandoff.encode(d)
+        val text=data.toString()
+        for(secret in listOf("private.invalid","images.invalid","token","local-key","nas-key","ee3d0618","opaqueID"))
+            assertFalse(text.contains(secret))
+        val remapped=MusicHandoff.preview(data,listOf(nas),true)
+        assertEquals(1,remapped.unavailable)
+        val paused=remapped.resume()
+        assertEquals(2,paused.index)
+        assertEquals(3,paused.ids.toSet().size)
+        assertEquals(83000L,paused.position)
+        assertFalse(paused.playing)
+        assertEquals(QueueMode.ALL,paused.mode)
+        assertEquals(4,MusicHandoff.preview(data,emptyList(),false).unavailable)
+        val different=local.copy(key="different",artist="另一位歌手")
+        assertNull(MusicHandoff.preview(data,listOf(different),true).entries.first().value)
+        val skipped=MusicHandoff.preview(MusicHandoff.encode(d.copy(index=0)),emptyList(),true).resume()
+        assertEquals(0L,skipped.position)
+        val file=File(c.cacheDir,"portable.litz")
+        val uri=android.net.Uri.fromFile(file)
+        try {
+            val password="synthetic secret only"
+            MusicHandoff.saveFile(c,d,uri,password)
+            assertFalse(file.readBytes().decodeToString().contains("桥下"))
+            assertTrue(runCatching {MusicHandoff.loadFile(c,uri,"incorrect password")}.isFailure)
+            assertEquals(text,MusicHandoff.loadFile(c,uri,password).toString())
+        } finally {file.delete()}
     }
 
     @Test fun phoneMixesAreVersionedAndListeningIsSeparate():Unit=kotlinx.coroutines.runBlocking {

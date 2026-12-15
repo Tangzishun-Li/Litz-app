@@ -36,7 +36,7 @@ import site.litzs.pulse.reader.digest
 
 internal suspend fun localSongs(c:Context,uris:List<Uri>)=PhoneAudio.readDocuments(c,uris)
 
-private fun clockText(value:Long):String {
+internal fun clockText(value:Long):String {
     val time=value.coerceAtLeast(0)/1000
     return if(time<3600) "%d:%02d".format(time/60,time%60)
     else "%d:%02d:%02d".format(time/3600,time/60%60,time%60)
@@ -163,6 +163,7 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
         return
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
+    var versions by remember {mutableStateOf(false)}
     var details by remember(t.key){mutableStateOf(false)}
     val rev by ListeningLibrary.revision.collectAsState()
     val liked by produceState(false,t.key,rev){value=ListeningLibrary.lookup(c,t.key)?.liked==true}
@@ -234,8 +235,10 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                         }
                         SkipButton(1) { LitzPlayer.next(c,1) }
                     }
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.SpaceBetween) {
                         TextButton({LitzPlayer.changeMode(c)}) { Text(deck.mode.label,color=Tide) }
+                        TextButton({versions=true},modifier=Modifier.defaultMinSize(minWidth=44.dp),
+                        contentPadding=PaddingValues(horizontal=4.dp)){Text("版本")}
                         TextButton({page=if(page==1)0 else 1}) { Text(if(page==1)"封面" else "歌词") }
                         TextButton({page=if(page==2)0 else 2}) { Text(if(page==2)"封面" else "队列 "+deck.songs.size) }
                     }
@@ -279,8 +282,9 @@ internal fun PlayerRoom(pairing:Pairing?,close:()->Unit) {
                     }
                 }
                 if(deck.stopAfter) Small("播完这首暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
-            if(details)TrackSheet(t,{details=false}){if(!deck.playing)LitzPlayer.toggle(c)}
-            if(controls)MusicPreferences {controls=false}
+                if(versions)MusicFinder(pairing,{versions=false},t){_,_->}
+                if(details)TrackSheet(t,{details=false}){if(!deck.playing)LitzPlayer.toggle(c)}
+                if(controls)MusicPreferences {controls=false}
                 if(customTimer)AlertDialog(onDismissRequest={customTimer=false},title={Text("定时暂停")},
                 text={OutlinedTextField(minutesText,{minutesText=it.filter(Char::isDigit).take(3)},
                     singleLine=true,label={Text("1 至 720 分钟")},keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(
@@ -307,6 +311,8 @@ private fun QueueList(deck:Deck,show:()->Unit) {
     val state=rememberLazyListState((deck.index-2).coerceAtLeast(0))
     val scope=rememberCoroutineScope()
     val undo by LitzPlayer.canUndo.collectAsStateWithLifecycle()
+    var handoff by remember {mutableStateOf(false)}
+    if(handoff)QueueHandoff {handoff=false}
     var save by remember {mutableStateOf(false)}
     if(save)SaveMix(deck.songs,{save=false})
     var dragging by remember {mutableLongStateOf(0L)}
@@ -322,6 +328,7 @@ private fun QueueList(deck:Deck,show:()->Unit) {
             TextButton({scope.launch {state.animateScrollToItem(deck.index)}}){Text("当前曲目")}
             TextButton({LitzPlayer.undo(c)},enabled=undo){Text("撤销")}
             TextButton({save=true}){Text("存为歌单")}
+            TextButton({handoff=true}){Text("续播交接")}
             Small("长按序号拖动",Quiet)
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -434,6 +441,8 @@ internal fun MusicPreferences(close:()->Unit) {
     var privacy by remember {mutableStateOf(prefs.getBoolean("hide-song",false))}
     var nas by remember {mutableStateOf(false)}
     var folders by remember {mutableStateOf(false)}
+    var handoff by remember {mutableStateOf(false)}
+    if(handoff)QueueHandoff {handoff=false}
     LibrarySheet("音乐设置",close,"播放、网络与隐私") {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(13.dp)) {
             PanelBox(color=SoftSea,pad=16) {
@@ -444,6 +453,7 @@ internal fun MusicPreferences(close:()->Unit) {
             }
             Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}
             Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
+            Shortcut(Mark.CLOCK,"跨设备续播","预览或交接加密队列，不传账号与路径"){handoff=true}
             BookSwitch("记录听歌",record,"关闭后暂停新增听歌时长与最近听过，仍保留继续播放所需的队列。"){
                 record=it;prefs.edit().putBoolean("record",it).apply()
             }

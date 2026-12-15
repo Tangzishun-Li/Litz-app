@@ -1,4 +1,7 @@
 """Read-only NAS inventory and phone-managed song lists. No paths or media content."""
+import base64
+import binascii
+import hashlib
 import json
 import re
 import secrets
@@ -156,6 +159,27 @@ def _list_title(value):
     return title
 
 
+def _edition(c, key):
+    row = c.execute("SELECT title FROM song_lists WHERE id=?", (key,)).fetchone()
+    check(row, 404, "list_missing")
+    ordered = [r[0] for r in c.execute("SELECT track FROM song_list_items WHERE list=? ORDER BY position", (key,))]
+    rev = hashlib.sha256(json.dumps([key, row[0], ordered], separators=(",", ":")).encode()).hexdigest()
+    return rev, ordered
+
+
+def _order(encoded, tracks):
+    # 1000 big-endian short ordinals plus the base revision fit in an ordinary 4 KiB signed request.
+    check(isinstance(encoded, str) and len(encoded) <= 2668)
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        raise Problem()
+    check(len(raw) % 2 == 0 and len(raw) <= len(tracks)*2)
+    indices = [int.from_bytes(raw[i:i+2], "big") for i in range(0, len(raw), 2)]
+    check(len(set(indices)) == len(indices) and all(i < len(tracks) for i in indices))
+    return [tracks[i] for i in indices]
+
+
 def playlists(c, data):
     now = int(time.time())
     op, k = data.get("op", "list"), data.get("list", "")
@@ -165,7 +189,9 @@ def playlists(c, data):
     check(isinstance(keys, list) and len(keys) <= 100
           and all(isinstance(i, str) and re.fullmatch("[0-9a-f]{24}", i) for i in keys))
     if k:
-        check(c.execute("SELECT 1 FROM song_lists WHERE id=?", (k,)).fetchone(), 404, "list_missing")
+        revision, original = _edition(c, k)
+        if op == "revise" or "base" in data:
+            check(data.get("base") == revision, 409, "list_conflict")
     else:
         check(op in ("list", "create"))
     added = 0
@@ -190,6 +216,13 @@ def playlists(c, data):
         check(c.execute("SELECT COUNT(*) FROM song_list_items WHERE list=?", (k,)).fetchone()[0] <= 1000,
               409, "list_limit")
         c.execute("UPDATE song_lists SET changed=? WHERE id=?", (now, k))
+    elif op == "revise":
+        check(not keys)
+        order = _order(data.get("order"), original)
+        c.execute("DELETE FROM song_list_items WHERE list=?", (k,))
+        c.executemany("INSERT INTO song_list_items VALUES(?,?,?)",
+                      ((k, key, i+1) for i, key in enumerate(order)))
+        c.execute("UPDATE song_lists SET changed=? WHERE id=?", (now, k))
     elif op in ("drop", "first"):
         check(len(keys) == 1)
         if op == "drop":
@@ -213,4 +246,5 @@ def playlists(c, data):
         for item in items:
             item.pop("extra", None)
     return dict(lists=[dict(x) for x in lists], selected=k, added=added,
+                revision=_edition(c, k)[0] if k else "",
                 items=items[:PAGE_SIZE], more=len(items)>PAGE_SIZE)

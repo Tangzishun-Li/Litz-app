@@ -87,7 +87,7 @@ internal data class NasInventory(
     }
 }
 
-internal data class SongGroup(val id: String, val title: String, val count: Int)
+internal data class SongGroup(val id: String, val title: String, val count: Int, val revision: String = "")
 
 internal data class SongGroups(
     val lists: List<SongGroup>,
@@ -105,7 +105,8 @@ internal data class SongGroups(
             return SongGroups(
                 List(groups.length()) { i ->
                     val g = groups.getJSONObject(i)
-                    SongGroup(g.getString("id"), g.getString("title"), g.getInt("count"))
+                    SongGroup(g.getString("id"),g.getString("title"),g.getInt("count"),
+                        if(g.optString("id")==d.optString("selected"))d.optString("revision") else "")
                 },
                 d.optString("selected"),
                 d.optInt("added"),
@@ -133,6 +134,7 @@ internal suspend fun ShelfRequest.lists(
     title: String,
     page: Int,
     keys: List<String>,
+    base: String = "",
 ): SongGroups {
     val data =
         JSONObject()
@@ -141,6 +143,7 @@ internal suspend fun ShelfRequest.lists(
             .put("title", title)
             .put("page", page)
             .put("keys", JSONArray(keys))
+    if(base.isNotBlank() && op!="list")data.put("base",base)
     return SongGroups.parse(send("/music/playlists", data))
 }
 
@@ -152,7 +155,8 @@ internal suspend fun ShelfRequest.wholePlaylist(list:SongGroup, initial:SongGrou
     while (cursor < 100) {
         val part=if(cursor==page && initial?.selected==list.id) initial else
             lists("list",list.id,"",cursor,emptyList())
-        require(part.selected==list.id && part.current?.count==list.count) { "歌单已改变，请刷新重试" }
+        require(part.selected==list.id && part.current?.count==list.count &&
+            (list.revision.isBlank() || part.current?.revision==list.revision)) { "歌单已改变，请刷新重试" }
         val before=tracks.size
         part.tracks.filter { it.song }.forEach { tracks[it.key]=it }
         if (!part.more) break
@@ -161,4 +165,20 @@ internal suspend fun ShelfRequest.wholePlaylist(list:SongGroup, initial:SongGrou
     }
     require(tracks.size==list.count) { "歌单已改变，请刷新重试" }
     return tracks.values.toList()
+}
+
+/** Refer to immutable positions in a verified snapshot. No track identifiers, links or
+ * arbitrary inserts can be smuggled into this operation. The wire cap stays 4 KiB. */
+internal suspend fun ShelfRequest.revise(list:SongGroup,original:List<Track>,tracks:List<Track>):SongGroups {
+    require(list.revision.matches(Regex("[a-f0-9]{64}"))){"请先升级自托管服务器，再编辑顺序"}
+    require(original.size==list.count && original.size<=1000)
+    val byId=original.mapIndexed {i,t->t.key to i}.toMap()
+    require(byId.size==original.size && tracks.distinctBy {it.key}.size==tracks.size)
+    val buf=java.nio.ByteBuffer.allocate(2*tracks.size)
+    tracks.forEach {buf.putShort(byId.getValue(it.key).toShort())}
+    val data=JSONObject().put("op","revise").put("list",list.id).put("base",list.revision)
+        .put("order",android.util.Base64.encodeToString(buf.array(),android.util.Base64.NO_WRAP))
+    val result=SongGroups.parse(send("/music/playlists",data))
+    require(result.selected==list.id && result.current?.count==tracks.size && result.current?.revision?.isNotEmpty()==true)
+    return result
 }

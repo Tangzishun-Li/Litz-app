@@ -180,6 +180,8 @@ class Library:
                   state TEXT NOT NULL, changed INTEGER NOT NULL, lease TEXT,
                   tries INTEGER DEFAULT 0, detail TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
                   FOREIGN KEY(track) REFERENCES tracks(id));
+                CREATE TABLE IF NOT EXISTS job_receipts(
+                  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, proof TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS options(k TEXT PRIMARY KEY, value TEXT);
                 CREATE INDEX IF NOT EXISTS updated ON jobs(changed);
             """)
@@ -304,10 +306,15 @@ class Library:
                 check(valid_id(data.get("job")) and valid_id(data.get("lease")))
                 ok = detail in ("saved", "exists")
                 check(not ok or size > 0)
+                proof = digest(json.dumps([user["id"],data["job"],data["lease"],detail,size],separators=(",",":")))
+                receipt = c.execute("SELECT proof FROM job_receipts WHERE job=?", (data["job"],)).fetchone()
+                if receipt and secrets.compare_digest(receipt[0], proof):
+                    return {"ok": True, "repeated": True}
                 change = c.execute("UPDATE jobs SET state=?, detail=?, bytes=?, changed=?,lease=NULL "
                                    "WHERE id=? AND state='working' AND lease=?",
                                    ("done" if ok else "failed", detail, size, now, data["job"], data["lease"]))
                 check(change.rowcount == 1, 409)
+                c.execute("INSERT OR REPLACE INTO job_receipts VALUES(?,?)", (data["job"], proof))
                 return {"ok": True}
             self.unlease(c, now)
             scan = music_shelf.claim(c, user["id"], data.get("catalog") is True, now)
@@ -395,7 +402,7 @@ class Library:
                     changed = c.execute("UPDATE jobs SET state='waiting', tries=0,detail='',changed=? "
                                         "WHERE track=? AND state='failed'", (now, key))
                 count += changed.rowcount
-            if op == "queue":
+            if op in ("queue", "retry"):
                 check(c.execute("SELECT count(*) FROM jobs WHERE state IN ('waiting','working')").fetchone()[0]
                       <= 500, 409, "queue_full")
         return {"count": count}

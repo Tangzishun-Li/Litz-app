@@ -1,10 +1,10 @@
 # Litz 音乐库与兴趣馆设计方案
 
-[回到首页](../README.md) · [音乐库方案](#音乐库方案) · [兴趣馆方案](#兴趣馆方案) · [播放器选型](#播放器选型) · [刮削与播放](#刮削与播放) · [兴趣变化](#兴趣变化) · [验证计划](#验证计划)
+[回到首页](../README.md) · [音乐库方案](#音乐库方案) · [兴趣馆方案](#兴趣馆方案) · [播放器选型](#播放器选型) · [Android 17](#android-17-体验) · [刮削与播放](#刮削与播放) · [兴趣变化](#兴趣变化) · [验证计划](#验证计划)
 
-> **设计提案 · 2026-12-15**　按 [Litz 0c76f48][baseline] 核对现有功能。以下方案供后续版本使用，方案内容不代表已发布功能。文中的曲名和收藏记录是虚构示例。
+> **设计提案 · 2026-12-15**　按 [Litz 802a289][baseline] 核对现有功能。以下方案供后续版本使用，方案内容不代表已发布功能。文中的曲名和收藏记录是虚构示例。
 
-音乐库让人从一张喜欢的专辑开始听歌，换到书房仍能控制播放。兴趣馆让人从收藏回到原作，也能看懂几年里爱好的变化。两者共用收藏、搜索和备份的操作习惯，分别管理数据和后台任务。
+**以 Android 17 手机为首要目标。** 从一张喜欢的专辑开始听歌，切到书房仍能控制播放。兴趣馆让人从收藏回到原作，也能看懂几年里爱好的变化。两者共用收藏、搜索和备份的操作习惯，分别管理数据和后台任务。
 
 | 决策 | 采用的方案 | 保留的能力 |
 | --- | --- | --- |
@@ -16,13 +16,13 @@
 
 **打开先看到自己的收藏集。** 音乐首页上方是搜索和音源切换，中间用专辑封面组织收藏，底部保留正在播放的歌曲。首次使用可直接选择本机文件。音乐页内部按「首页、曲库、搜索」组织，右上角统一放资料整理与入库任务。首次未配置服务器时隐藏在线分区。
 
-**现有基础**　[音乐页][desk]已有选曲与收藏，[手机曲库][listening]记录喜欢、歌单版本和播放历史，[本机音频][phone]管理目录和离线副本。[播放条与全屏播放器][player]、[跨页面入口][shell]、[逐行歌词][timeline]和[飞牛播放][fnos]继续沿用。下一步把分散入口组织成一条连贯的听歌路径。
+**现有基础**　[音乐页][desk]已有选曲与收藏，[搜索][finder]支持手机、飞牛和在线来源，[手机曲库][listening]记录喜欢、歌单版本和播放历史，[本机音频][phone]管理目录和离线副本。[播放条与全屏播放器][player]、[跨页面入口][shell]、[逐行歌词][timeline]、[队列交接][handoff]和[飞牛播放][fnos]继续沿用。下一步把分散入口组织成一条连贯的听歌路径。
 
 | 入口 | 用户看到什么 | 关键操作与验收场景 |
 | --- | --- | --- |
 | 首页 · 我的收藏集 | 首屏固定「我喜欢」和置顶歌单，随后展示收藏专辑、关注歌手、最近播放及最近入库。分区可排序、隐藏 | 点封面看详情，点播放键直接听。长按置顶或移出收藏，保留原歌单和文件。断网仍能打开上次的首页 |
 | 曲库 · 歌曲与歌单 | 按单曲、专辑、歌手、流派、文件夹、歌单浏览。区分本机、家庭曲库和在线来源 | 搜索、首字母定位、多选、新建和导入歌单、拖动排序、插入下一首。删除歌单条目能撤销，允许同首歌出现多次 |
-| 搜索 · 发现 | 一次检索展示本地命中、NAS 结果和已启用的在线来源，标明版本、时长及可用音质 | 本地先显示结果。展开同名录音，能选现场版或录音室版。一个来源超时不阻塞其他来源 |
+| 搜索 · 发现 | 保留分来源搜索，另提供「全部」视图聚合本地、NAS 和已启用的在线结果，标明版本、时长及可用音质 | 本地先显示结果。展开同名录音，能选现场版或录音室版。一个来源超时不阻塞其他来源 |
 | 底部播放栏 | 封面、两行曲目信息、细进度条、暂停、下一首和队列。窄屏优先保留播放和展开 | 在工作台、收藏馆和曲库之间切换不断播。上滑或点击展开，队列、全屏、播放条逐层返回。沉浸阅读时收起，锁屏仍可控制 |
 | 全屏播放器 | 封面取色形成柔和底色，封面、歌词、队列切换时保持同一播放位置 | 拖动预览时间，松手跳转。支持单曲循环、列表循环、随机、定时停止和音频输出选择。耳机、通知和桌面小组件控制同一首歌 |
 | 歌词 | 纯文本、逐行、逐字及可选翻译和音译。可切换小字副行、全屏和跟唱视图 | 点行跳转，滑动浏览暂时停止跟随，点「回到当前行」恢复。按录音保存偏移。没有逐字时间时按行显示，纯音乐不反复搜索 |
@@ -68,7 +68,16 @@
 | 歌词渲染 | 评估[逐字视图][nword]和锁定版本的[解析核心][coresub]、[Compose 歌词组件][uisub]。两项子模块各有 Apache 2.0 许可。保留原逐行解析器兜底 | 优先个人修订，再查内嵌、同名外置文件与曲库歌词，最后在允许时请求在线匹配。解析和排版准备离开主线程，参考[上游测试][nlyrtest] |
 | 音源与账号 | [播放启动逻辑][nstart]负责候选与切歌顺序，实际访问仍走 Litz 的[已确认线路][routes]和[NAS 身份校验][nas] | [上游自建库仍标为预览][nerinas]。不替换已配对服务器，不带入上游平台登录、账号同步、额外播放服务或全套权限 |
 
-**兼容边界**　[当前 Litz][build] 的最低 API 为 26，Media3 为 1.11.1。调查版本的 [NeriPlayer 最低 API][nerisdk] 为 28，[Media3 依赖][nerideps]为 1.10.1。优先适配源文件、业务模型和接口，维持 Litz 的最低设备要求。高版本专属效果提供普通渲染路径。在 API 26、27 上验证依赖和实际播放，尤其检查资源、原生库与系统 API。
+## Android 17 体验
+
+**新功能按 [Android 17（API 37）][a17] 设计和验收。** 本轮不为旧系统另做一套交互，不把低版本适配列为播放器选型门槛。继续验证覆盖安装、个人数据和旧歌单。现有 [构建配置][build] 已用 SDK 37 编译，目标 API 为 36。本提案不改安装门槛。
+
+| 场景 | 期望行为 |
+| --- | --- |
+| 锁屏、切后台、耳机按键 | 从用户点播放起由同一个 Media3 前台播放服务承接。按 [Android 17 后台音频规则][a17bg] 验证熄屏、短时失焦和重新获取焦点。暂停后切应用不能自行复播，播放按钮与实际声音一致 |
+| 从侧边返回 | 使用[预测性返回][back]。拖动时露出即将返回的专辑或歌单，封面向底栏位置收拢。取消手势须恢复原来的滚动位置和展开程度。歌词纵向滚动不能触发关闭 |
+| 飞牛局域网直连 | [局域网权限规则][a17lan]取决于目标 API。当前目标 36 的常规网络访问不提前弹新授权。升至 37 后，对需要直接访问局域网的连接，在用户选直连时请求相应权限。拒绝后仍可听本地音乐，也可自行选择已配对的公网中转 |
+| 设备验证 | 新增音乐场景优先放到 GitHub Actions 的 API 37 模拟器。把实际手机上的音频路由、蓝牙和厂商后台策略单列为实机验证项。现有 Android 15 测试可作回归参考，不能据此声称已通过 Android 17 验收 |
 
 ## 刮削与播放
 
@@ -125,12 +134,17 @@
 
 | 阶段 | 用户能完成的操作 | 通过条件 |
 | --- | --- | --- |
-| 音乐 A · 从收藏到续播 | 覆盖升级，打开旧歌单，切入全屏，重启恢复 | 收藏、歌单顺序、合法重复项、当前条目、播放位置、配对和底栏选择都保留。最低支持系统和新版系统各测一次，始终只有一个播放会话 |
+| 音乐 A · 从收藏到续播 | 覆盖升级，打开旧歌单，切入全屏，重启恢复 | 收藏、歌单顺序、合法重复项、当前条目、播放位置、配对和底栏选择都保留。在 Android 17 上验证锁屏、耳机、手势和队列恢复，始终只有一个播放会话 |
 | 音乐 B · 歌词与曲库 | 导入本机曲目，整理同名录音，切换歌词视图 | 千首歌单可分页操作。快速切歌不串词，偏移可恢复，坏歌词不影响播放。两首时长相近的不同版本不合并，撤销后资料复原，原件校验值不变 |
 | 音乐 C · 跨网络听歌 | 家庭直连播放，切到中转，取回新入库专辑 | 已配对同库续播。不同库、过期地址、只读账号、NAS 离线都有可恢复提示。任务重试不产生重复文件 |
 | 兴趣 A · 收藏可找回 | 同步多页公开 Stars，导入跨年 B 站清单，分享小红书笔记 | 用 101 条仓库记录测翻页，第二页失败不清库。改名不丢备注，重复导入不增计数。文本分享、EPUB 与阅读规则各到正确入口 |
 | 兴趣 B · 变化可解释 | 查看四年时间轴，打开一个回归主题，核对推荐依据 | 跨年同月同日不串年。批量导入不算今天新增，未知日期不伪造。重复同步不强化兴趣，缺页时不宣布兴趣消失 |
 | 共用边界 | 断网、禁用模块、更换账号、恢复备份 | 关闭后停止该模块的手机任务和为它订阅的服务器分析，其他模块继续工作。独立 NAS 任务单独管理。切换账号不串库，恢复不携带登录凭据 |
+
+### 两个容易漏掉的音乐回归场景
+
+- **歌单内出现同一曲目的两个副本。** 在 A、B、A 中只移除一个 A。列表收起动画、拖动和播放选择均按[同一份列表快照][mixsnapshot]取条目，保存并重新打开后另一个 A 仍在原有相对位置。不能因改变数量而越界，不能按歌曲 ID 一次删掉两项。
+- **续播队列与书库共用存档。** 单独更新加密队列时，已有书籍、订阅、进度和批注保持不变。[合并测试][booktest]分别核对存档中保留的文件数与本次新增书籍数。一本已有书合并后新增为零，在空书库恢复同一本则新增为一。口令错误或版本冲突时保留本机队列。
 
 ### 数据和发布
 
@@ -138,16 +152,18 @@
 - 默认本地使用。同步到自有服务器由用户单独开启。个人收藏、原始分享链接、账号凭据、设备标识和私有端点不得进入公开仓库、构建日志、测试样本或公开截图。资料补全、语义分析和跨平台推荐分别授权。
 - 选型依据是固定修订的源文件、文档和测试用例。本次没有运行第三方播放器或导入代码。实际移植时按[项目开源说明](open-source.md)登记修订、文件、改动、版权和许可，复查[第三方组件][nerithird]与[子模块][nerisub]，随发布版本提供对应源码。界面图标、封面、歌词与音频另核对使用权。
 
-[baseline]: https://github.com/Tangzishun-Li/Litz-app/tree/0c76f487debc8bd16ab7e4d472515cbab6111118
+[baseline]: https://github.com/Tangzishun-Li/Litz-app/tree/802a28953b56563fef911ff84426eb0884f873f4
 [neri]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/README.md#L78-L92
 [clstate]: https://github.com/whiteguo233/OpenBiliClaw/blob/bb40c698ba5211792657df167f4b1e04bb2fbb8c/src/openbiliclaw/soul/topic_lifecycle.py#L32-L53
-[desk]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/ui/MusicDesk.kt
-[listening]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/data/ListeningLibrary.kt
-[phone]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/data/PhoneAudio.kt
-[player]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/ui/MusicPlayer.kt
-[shell]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/MainActivity.kt
-[timeline]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/data/LyricTimeline.kt
-[fnos]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/selfhost/fnos/README.md
+[desk]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/ui/MusicDesk.kt
+[finder]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/ui/MusicFinder.kt
+[listening]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/data/ListeningLibrary.kt
+[phone]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/data/PhoneAudio.kt
+[player]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/ui/MusicPlayer.kt
+[shell]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/MainActivity.kt
+[timeline]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/data/LyricTimeline.kt
+[handoff]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/data/MusicHandoff.kt
+[fnos]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/selfhost/fnos/README.md
 [ghstars]: https://docs.github.com/en/rest/activity/starring#list-repositories-starred-by-a-user
 [ghlists]: https://docs.github.com/en/graphql/reference/users#userlist
 [redscope]: https://openaccount.xiaohongshu.com/docs/scope
@@ -177,27 +193,29 @@
 [art]: https://beets.readthedocs.io/en/stable/plugins/fetchart.html
 [fp]: https://beets.readthedocs.io/en/stable/plugins/chroma.html
 [library]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/app/src/main/java/moe/ouom/neriplayer/ui/screen/tab/library/LibraryScreen.kt
-[mix]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/ui/ListenLists.kt
+[mix]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/ui/ListenLists.kt
 [nlogic]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/README.md
 [nqueue]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/src/main/java/moe/ouom/neriplayer/core/player/queue/policy/PlayerQueueOrderPolicy.kt
 [nqtest]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/logic/src/test/java/moe/ouom/neriplayer/core/player/queue/policy/PlayerManagerShuffleQueueRemapTest.kt
-[service]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/data/MusicPlayback.kt
+[service]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/data/MusicPlayback.kt
 [session]: https://developer.android.com/media/media3/session/background-playback
 [nword]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/app/src/main/java/moe/ouom/neriplayer/ui/component/lyrics/AdvancedLyricsView.kt
 [coresub]: https://github.com/cwuom/accompanist-lyrics-core/blob/825661a10101b6b17cdcf8f39e0d5a12ff8d21fd/LICENSE
 [uisub]: https://github.com/cwuom/accompanist-lyrics-ui/blob/d844e105bfb49104e1eabd03f700f26f492140e2/LICENSE
 [nlyrtest]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/app/src/test/java/moe/ouom/neriplayer/ui/screen/NowPlayingLyricsMainThreadWorkTest.kt
 [nstart]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/modules/playback/runtime/src/main/java/moe/ouom/neriplayer/core/player/playback/start/SongPlaybackStart.kt
-[routes]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/data/MusicRoutes.kt
-[nas]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/main/java/site/litzs/pulse/data/NasMusic.kt
+[routes]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/data/MusicRoutes.kt
+[nas]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/data/NasMusic.kt
 [nerinas]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/README.md#L49-L56
-[build]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/build.gradle.kts
-[nerisdk]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/build-logic/convention/src/main/kotlin/Version.kt#L9-L11
-[nerideps]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/gradle/libs.versions.toml#L31-L38
+[a17]: https://developer.android.com/about/versions/17/setup-sdk
+[build]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/build.gradle.kts
+[a17bg]: https://developer.android.com/about/versions/17/changes/bg-audio
+[back]: https://developer.android.com/guide/navigation/custom-back/predictive-back-gesture
+[a17lan]: https://developer.android.com/privacy-and-security/local-network-permission
 [mb]: https://musicbrainz.org/doc/MusicBrainz_API
 [caa]: https://musicbrainz.org/doc/Cover_Art_Archive/API
 [lyrico]: https://github.com/Replica0110/Lyrico/blob/ff9225040fb64d5f32b15f4a6545213158a3908d/lyrico-app/src/main/java/com/lonx/lyrico/domain/match/MusicMatchUtils.kt#L12-L31
-[mount]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/selfhost/fnos/listen.yaml
+[mount]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/selfhost/fnos/listen.yaml
 [ndapi]: https://www.navidrome.org/docs/developers/subsonic-api/
 [lyrics]: https://opensubsonic.github.io/docs/endpoints/getlyricsbysongid/
 [godl]: https://github.com/guohuiyuan/go-music-dl
@@ -214,6 +232,8 @@
 [wj]: https://github.com/BennJay44/weijin-app/blob/f2b058cff223e526b28cccf6c9c9afe2f789e2b9/apps/desktop/src-tauri/src/services/feed.rs
 [wjl]: https://github.com/BennJay44/weijin-app/blob/f2b058cff223e526b28cccf6c9c9afe2f789e2b9/LICENSE
 [share]: https://developer.android.com/training/sharing/receive
-[musictest]: https://github.com/Tangzishun-Li/Litz-app/blob/0c76f487debc8bd16ab7e4d472515cbab6111118/app/src/androidTest/java/site/litzs/pulse/MusicShelfUiTest.kt#L196-L301
+[musictest]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/androidTest/java/site/litzs/pulse/MusicShelfUiTest.kt#L251-L346
+[mixsnapshot]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/main/java/site/litzs/pulse/ui/ListenLists.kt#L165-L187
+[booktest]: https://github.com/Tangzishun-Li/Litz-app/blob/802a28953b56563fef911ff84426eb0884f873f4/app/src/androidTest/java/site/litzs/pulse/GatewayRoundTripTest.kt#L148-L197
 [nerithird]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/THIRD_PARTY_LICENSES.md
 [nerisub]: https://github.com/cwuom/NeriPlayer/blob/8cc96c149bfe2f1a92807c3956fbcf03ae1c6299/.gitmodules

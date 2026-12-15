@@ -143,7 +143,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
     LibrarySheet(if(editing)"编辑手机歌单" else mix.title,::up,"手机 · "+deck.songs.size+" 项 · 版本 "+mix.version) {
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(issue.isNotBlank())Notice(issue,true)
-        if(editing)OutlinedTextField(name,{name=it.take(80);dirty=true},Modifier.fillMaxWidth(),label={Text("歌单名称")},singleLine=true)
+        if(editing)OutlinedTextField(name,{name=it.take(80);dirty=true},Modifier.fillMaxWidth(),enabled=!busy,label={Text("歌单名称")},singleLine=true)
         else if(deck.songs.size>8)OutlinedTextField(term,{term=it.take(80)},Modifier.fillMaxWidth(),placeholder={Text("筛选歌曲、专辑、歌手")},singleLine=true)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
@@ -153,8 +153,8 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
                 TextButton({
                     deck=Deck(deck.songs.filterIndexed {i,_->deck.ids[i] !in picked})
                     dirty=true;picked=emptySet()
-                },enabled=picked.isNotEmpty()){Text("移除 "+picked.size)}
-                TextButton({version++}){Text("重新加载")}
+                },enabled=!busy && picked.isNotEmpty()){Text("移除 "+picked.size)}
+                TextButton({version++},enabled=!busy){Text("重新加载")}
             } else {
                 Button({play(deck.songs,null)},enabled=deck.track!=null){Text("播放全部")}
                 TextButton({issue=LitzPlayer.append(c,deck.songs).hint},enabled=deck.track!=null){Text("加到队尾")}
@@ -164,22 +164,25 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
         }
         if(editing)Small("长按序号拖动排序。移除只影响这份歌单，保存前可以放弃改动。",lines=3)
         if(!busy && items.isEmpty())Small("这里还没有曲目，在歌曲详情或播放队列中可添加。")
+        // Compose can ask for a key from the previous measurement while a removal
+        // is being animated. Capture the same immutable edition as the row indices.
+        val visible=deck
         LazyColumn(Modifier.weight(1f),state=state,verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            items(items,key={deck.ids[it]}) {i->
-                val t=deck.songs[i]
-                val id=deck.ids[i]
+            items(items,key={visible.ids[it]}) {i->
+                val t=visible.songs[i]
+                val id=visible.ids[i]
                 fun toggle(){picked=if(id in picked)picked-id else picked+id}
                 Row(Modifier.fillMaxWidth().animateItem()
                     .background(if(target==i)SoftOrange else if(id in picked)SoftSea else Panel,RoundedCornerShape(14.dp))
-                    .clickable{if(editing)toggle() else play(deck.songs,t)}.padding(vertical=5.dp),
+                    .clickable(enabled=!busy){if(editing)toggle() else play(visible.songs,t)}.padding(vertical=5.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     if(editing) {
-                        Box(Modifier.size(45.dp).pointerInput(id,deck.ids) {
+                        Box(Modifier.size(45.dp).pointerInput(id,visible.ids,busy) {
                             detectDragGesturesAfterLongPress(onDragStart={start->
                                 val at=state.layoutInfo.visibleItemsInfo.firstOrNull {it.key==id}
                                 y=(at?.offset?:0)+start.y;target=i
                             },onDragCancel={target=-1},onDragEnd={
-                                if(target in deck.ids.indices && target!=i) {deck=deck.move(i,target);dirty=true}
+                                if(!busy && deck===visible && target in visible.ids.indices && target!=i) {deck=visible.move(i,target);dirty=true}
                                 target=-1
                             }){change,amount->
                                 change.consume()

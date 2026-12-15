@@ -138,6 +138,36 @@ class ShelfTests(unittest.TestCase):
         self.assertEqual({}, inventory.tags(io.BytesIO(b"ID3")))
         self.assertEqual({}, inventory.tags(io.BytesIO(b"fLaC\x84\xff\xff\xff")))
 
+    def test_order_compact_and_conflict(self):
+        import base64
+        def order(*indices):
+            return base64.b64encode(b"".join(i.to_bytes(2, "big") for i in indices)).decode()
+        keys = [f"{i:024x}" for i in range(1000)]
+        songs = [dict(key=k, name="Track", source="qq", kind="song") for k in keys]
+        with patch.object(self.lib.engine, "query", return_value=songs):
+            self.lib.find(dict(q="title", source="mix"))
+        r = self.lists(op="create", title="雨夜", keys=keys[:100])
+        key = r["selected"]
+        for i in range(100, 1000, 100):
+            r = self.lists(op="add", list=key, keys=keys[i:i+100])
+        base = r["revision"]
+        req = dict(op="revise", list=key, base=base, order=order(*reversed(range(1000))))
+        self.assertLess(len(json.dumps(req)), 4096)
+        r = self.lists(**req)
+        self.assertEqual(keys[-1],r["items"][0]["key"])
+        with self.assertRaises(Problem) as err:
+            self.lists(**req)
+        self.assertEqual("list_conflict",err.exception.code)
+        for bad in (order(0, 0), order(1000), "AA==", "#", None):
+            with self.assertRaises(Problem):
+                self.lists(op="revise", list=key, base=r["revision"], order=bad)
+        self.assertEqual(r["revision"],self.lists(list=key)["revision"])
+        result = self.lists(op="revise",list=key,base=r["revision"],order=order(2, 0))
+        self.assertEqual([keys[-3], keys[-1]], [t["key"] for t in result["items"]])
+        with self.assertRaises(Problem):
+            self.lists(op="delete", list=key, base=r["revision"])
+        self.assertEqual(2,self.lists(list=key)["lists"][0]["count"])
+
     def test_lists(self):
         keys = [f"{i:024x}" for i in range(3)]
         songs = [dict(key=key, name="Title", source="qq", kind="song", extra=dict(hash="hidden")) for key in keys]
