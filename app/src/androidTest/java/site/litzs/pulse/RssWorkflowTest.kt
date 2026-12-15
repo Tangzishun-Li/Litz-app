@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -467,7 +468,7 @@ class RssWorkflowTest {
         }
     }
 
-    @Test fun accountSwitchIsolatesIdenticalSourceIdsAndRestoresFirstPlan() {
+    private fun withTwoAccounts(test: (Feed, String, String) -> Unit) {
         val prefs = c.getSharedPreferences("feed-clocks-v1", 0)
         val base = SourceSchedule.scope()
         val first = "a".repeat(64)
@@ -482,6 +483,22 @@ class RssWorkflowTest {
         val oldFeeds = highlights.getString("feed_state", null)
         check(SourceSchedule.account(c) == null && SourceSchedule.all(c).isEmpty())
         try {
+            test(feed, first, second)
+        } finally {
+            SourceSchedule.bind(c, second)
+            SourceSchedule.save(c, feed, null, false, false)
+            SourceSchedule.bind(c, first)
+            SourceSchedule.save(c, feed, null, false, false)
+            prefs.edit().remove("initial." + base).remove("owner." + base).apply()
+            highlights.edit().putString(Part.RSS.name, oldRss).putString("feed_state", oldFeeds).apply()
+            plan.save(c, oldClock, oldBg, oldGrab)
+        }
+    }
+
+    @Test fun accountSwitchIsolatesIdenticalSourceIdsAndRestoresFirstPlan() {
+        withTwoAccounts { feed, first, second ->
+            val base = SourceSchedule.scope()
+            val plan = RefreshPlan.RSS
             SourceSchedule.save(c, feed, Schedule(95), true, false)
             val legacy = index.value.copy(session = RssRequests.generation.value, route = base)
             assertSame(legacy, legacy.forKnownAccount(null))
@@ -509,14 +526,106 @@ class RssWorkflowTest {
             assertEquals(95, SourceSchedule.find(c, 81)?.clock?.minutes)
             assertEquals(1, SourceSchedule.all(c).size)
             assertTrue(checkNotNull(SourceSchedule.find(c, 81)).grab)
-        } finally {
-            SourceSchedule.bind(c, second)
-            SourceSchedule.save(c, feed, null, false, false)
-            SourceSchedule.bind(c, first)
-            SourceSchedule.save(c, feed, null, false, false)
-            prefs.edit().remove("initial." + base).remove("owner." + base).apply()
-            highlights.edit().putString(Part.RSS.name, oldRss).putString("feed_state", oldFeeds).apply()
-            plan.save(c, oldClock, oldBg, oldGrab)
+        }
+    }
+
+    private fun showAccount(owner: String, title: String) {
+        SourceSchedule.bind(c, owner)
+        val state = JSONObject().put("account", owner).put("_route", SourceSchedule.scope())
+            .put("feeds", org.json.JSONArray().put(JSONObject().put("id", 81).put("title", title)))
+        c.getSharedPreferences("highlights", 0).edit().putString("feed_state", state.toString()).apply()
+    }
+
+    // Keep the actual Compose click action. Dispatch it after binding but before the next frame.
+    private fun pendingClick(node: SemanticsNodeInteraction): () -> Boolean =
+        checkNotNull(node.assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+
+    @Test fun stalePlanSaveAndBothRemovalButtonsCannotChangeTheSameIdOnAnotherAccount() {
+        withTwoAccounts { feed, first, second ->
+            showAccount(first, "甲的周报")
+            SourceSchedule.save(c, feed, Schedule(95), true, false)
+            val a = checkNotNull(SourceSchedule.find(c, feed.id))
+            showAccount(second, "乙的周报")
+            SourceSchedule.save(c, feed, Schedule(60), false, true)
+            val b = checkNotNull(SourceSchedule.find(c, feed.id))
+            showAccount(first, "甲的周报")
+            ui.setContent { ChajianTheme { SourcePlanList() } }
+            tap("单源刷新与提醒")
+            tap("甲的周报")
+            val remove = pendingClick(ui.onNodeWithText("移除单源计划，跟随全局").performScrollTo())
+            val save = pendingClick(ui.onNodeWithText("保存 · ", substring = true))
+            ui.runOnIdle {
+                showAccount(second, "乙的周报")
+                assertTrue(save())
+                assertEquals(b, SourceSchedule.find(c, feed.id))
+                assertTrue(remove())
+                assertEquals(b, SourceSchedule.find(c, feed.id))
+            }
+            ui.waitForIdle()
+            ui.onNodeWithText("甲的周报").assertDoesNotExist()
+            ui.onNodeWithText("单源计划").assertDoesNotExist()
+            tap("单源刷新与提醒")
+            ui.onNodeWithContentDescription("移除计划 乙的周报").performClick()
+            val confirm = pendingClick(ui.onNodeWithText("移除"))
+            ui.runOnIdle {
+                showAccount(first, "甲的周报")
+                assertTrue(confirm())
+                assertEquals(a, SourceSchedule.find(c, feed.id))
+                assertTrue(remove())
+                assertEquals(a, SourceSchedule.find(c, feed.id))
+            }
+            ui.waitForIdle()
+            ui.onNodeWithText("移除单源计划").assertDoesNotExist()
+            tap("单源刷新与提醒")
+            tap("甲的周报")
+            ui.onNodeWithText("单源计划").assertIsDisplayed()
+            ui.runOnIdle { showAccount(second, "乙的周报") }
+            ui.waitForIdle()
+            ui.onNodeWithText("单源计划").assertDoesNotExist()
+            ui.onNodeWithText("甲的周报").assertDoesNotExist()
+            assertEquals(b, SourceSchedule.find(c, feed.id))
+            tap("单源刷新与提醒")
+            ui.onNodeWithContentDescription("移除计划 乙的周报").performClick()
+            ui.onNodeWithText("移除单源计划").assertIsDisplayed()
+            ui.runOnIdle { showAccount(first, "甲的周报") }
+            ui.waitForIdle()
+            ui.onNodeWithText("移除单源计划").assertDoesNotExist()
+            assertEquals(a, SourceSchedule.find(c, feed.id))
+        }
+    }
+
+    @Test fun rssSwitchRetiresFullGrabDraftWithoutDismissingAnotherModulesEditor() {
+        withTwoAccounts { _, first, second ->
+            showAccount(first, "甲的周报")
+            val plan = RefreshPlan.RSS
+            plan.setRss(c, 95, true, true)
+            val visible = mutableStateOf<RefreshPlan?>(plan)
+            ui.setContent { ChajianTheme {
+                visible.value?.let { which -> PlanEditor(which) { visible.value = null } }
+            } }
+            val oldSave = pendingClick(ui.onNodeWithText("保存 · ", substring = true))
+            ui.runOnIdle {
+                showAccount(second, "乙的周报")
+                assertTrue(oldSave())
+                assertFalse(plan.rssOption(c, "grab"))
+            }
+            ui.waitForIdle()
+            ui.onNodeWithText("RSS 刷新计划").assertDoesNotExist()
+            ui.runOnIdle { visible.value = plan }
+            ui.onNodeWithText("RSS 刷新计划").assertIsDisplayed()
+            ui.runOnIdle { showAccount(first, "甲的周报") }
+            ui.waitForIdle()
+            ui.onNodeWithText("RSS 刷新计划").assertDoesNotExist()
+            ui.runOnIdle { assertNull(visible.value) }
+            ui.runOnIdle { visible.value = RefreshPlan.DEVICES }
+            ui.onNodeWithText("设备监控刷新计划").assertIsDisplayed()
+            tap("定时")
+            tap("每周日")
+            ui.runOnIdle { showAccount(second, "乙的周报") }
+            ui.waitForIdle()
+            ui.onNodeWithText("设备监控刷新计划").assertIsDisplayed()
+            ui.onNodeWithText("保存 · 每周日", substring = true).assertIsEnabled()
+            ui.runOnIdle { visible.value = null }
         }
     }
 

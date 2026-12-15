@@ -14,7 +14,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
@@ -79,6 +81,23 @@ internal object SourceSchedule {
     }
     private fun slot(saver: Boolean) = if (saver) "sources-saver" else "sources-standard"
     fun account(c: Context): String? = prefs(c).getString("owner." + scope(), null)
+    private val bindings = MutableStateFlow(0L)
+    val bindingRevision = bindings.asStateFlow()
+
+    // Save the identity at the time a sheet opens, including the first legacy-to-account bind.
+    // The generation rejects old callbacks even if the user has switched from A to B and back to A.
+    fun editorSession(c: Context): String {
+        val route = scope()
+        val owner = prefs(c).getString("owner." + route, null).orEmpty()
+        return route + "|" + owner + "|" + RssRequests.generation.value
+    }
+
+    // Hold the same lock as account binding and request invalidation through the actual write.
+    fun edit(c: Context, expected: String, write: () -> Unit): Boolean = synchronized(RssRequests) {
+        if (!Part.RSS.enabled(c) || expected != editorSession(c)) return@synchronized false
+        write()
+        true
+    }
 
     // Keep the existing endpoint prefix for the first known account after upgrade.
     // A second account at the same endpoint must not inherit any per-source authorizations.
@@ -88,7 +107,9 @@ internal object SourceSchedule {
         return if (current == prefs(c).getString("initial." + route, null)) route else route + current + "."
     }
 
-    @Synchronized fun bind(c: Context, owner: String) {
+    fun bind(c: Context, owner: String) = synchronized(RssRequests) { bindAccount(c, owner) }
+
+    @Synchronized private fun bindAccount(c: Context, owner: String) {
         val route = scope()
         require(owner.matches(Regex("[a-f0-9]{64}")))
         val previous = account(c)
@@ -101,6 +122,7 @@ internal object SourceSchedule {
             reconcile(c, replace = true)
             RefreshPlan.changed.update { it + 1 }
         }
+        bindings.update { it + 1 }
     }
 
     private fun key(c: Context, id: Long) = namespace(c) + id
