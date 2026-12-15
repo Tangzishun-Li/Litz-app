@@ -22,3 +22,5 @@ https://github.com/Tangzishun-Li/Litz-app/blob/main/docs/open-source.md
 
 2026-12-15. Litz 5.2 adapts Legado AnalyzeByRegex and AnalyzeUrl from the same revision. It uses RE2/J for bounded matching, retains explicit per-source permissions and removes calls to privileged Android/Java interfaces.
 QR recognition uses ZXing core 3.5.3, Copyright ZXing authors. AndroidX WebKit uses the Android Open Source Project WebView APIs. Both are distributed under Apache License 2.0, included as OpenCC-Apache.txt.
+
+2026-12-15. Source-local variables and embedded field expressions adapt AnalyzeRule and AnalyzeByJSonPath from the same Legado revision. Values from a page are never parsed as new script instructions. Compound JSON selections use Jayway JsonPath. See JsonPath-notices.txt for component credits.

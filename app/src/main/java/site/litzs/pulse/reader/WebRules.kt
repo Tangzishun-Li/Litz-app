@@ -33,13 +33,15 @@ internal object WebRules {
         }
     }
 
+    private val numberIndex=Regex("\\[(-?\\d+|\\*)\\]")
     private fun json(root: Any, key: String): List<Any> {
-        val path =
-            key.replace(Regex("(?i)^@?json:"), "")
-                .removePrefix("$")
-                .replace(Regex("\\[['\"]([^'\"]+)['\"]\\]"), ".$1")
-                .replace(Regex("\\[(-?\\d+|\\*)\\]"), ".$1")
-                .trim('.')
+        val query=JsonSelectors.path(key)
+        JsonSelectors.compound(root,query)?.let { return it }
+        val trimmed=query.removePrefix("$").trim('.')
+        if(root is JSONObject && '.' !in trimmed && '[' !in trimmed && trimmed.isNotEmpty()){
+            return sequenceOfValues(root.opt(trimmed))
+        }
+        val path = if ('[' in trimmed) numberIndex.replace(trimmed,".$1").trim('.') else trimmed
         var nodes = listOf(root)
         for (k in path.split('.').filter { it.isNotEmpty() }) {
             val next = mutableListOf<Any>()
@@ -53,6 +55,7 @@ internal object WebRules {
                 }
                 is JSONObject -> o.opt(k)?.let { next.add(it) }
             }
+            require(next.size<=30000) { "书源返回的条目过多" }
             nodes = next.filterNot { it == JSONObject.NULL }
         }
         return nodes.flatMap { v ->

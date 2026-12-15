@@ -108,6 +108,32 @@ class RuleSubscriptionTest {
         RuleScheduler.schedule(c)
     }
 
+    @Test fun compoundJsonPathsSupportFiltersSlicesAndLiteralKeysWithoutScripting() {
+        val base="https://books.invalid/"
+        val page=DocumentPage(base,"""{"rows":[
+            {"book.name":"舟","enabled":true,"id":3,"authors":["甲","丙"]},
+            {"book.name":"雨","enabled":false,"id":7,"authors":["庚"]},
+            {"book.name":"海","enabled":true,"id":9,"authors":["乙"]}
+        ]}""")
+        fun from(select:String):List<ShelfHit> {
+            val s=ReadingSource(fixtureBook(base,"筛选书库").put("ruleSearch",JSONObject()
+                .put("bookList",select).put("name","$['book.name']")
+                .put("bookUrl","/view/{{$.id}}").put("author","$.authors[-1]")))
+            assertFalse(s.needsScript)
+            return WebRules.searchResults(page,s)
+        }
+        val enabled=from("@json:$.rows[?(@.enabled == true)]")
+        assertEquals(listOf("舟","海"),enabled.map { it.title })
+        assertEquals(listOf("丙","乙"),enabled.map { it.author })
+        assertEquals(listOf(3,9).map { base+"view/"+it },enabled.map { it.url })
+        assertEquals(listOf("雨","海"),from("$.rows[1:3]").map { it.title })
+        assertEquals(listOf("舟","海"),from("$.rows[0,2]").map { it.title })
+        assertEquals(listOf("3","7","9"),RuleFields(JSONObject(page.text),base,null).read("$..id"))
+        assertTrue(from("$.rows[?(@.id > 20)]").isEmpty())
+        assertTrue(runCatching { from("$.rows[?(@.id =~ /.+/)]") }.isFailure)
+        assertTrue(runCatching { from("$..authors..id") }.isFailure)
+    }
+
     @Test fun inlineFieldsAndVariablesRemainLocalAcrossResultsAndChapters() {
         val base="https://books.invalid/"
         val source=ReadingSource(fixtureBook(base,"变量书库")
