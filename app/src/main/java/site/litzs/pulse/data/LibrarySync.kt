@@ -51,6 +51,72 @@ internal class LibrarySync(
             throw LibraryIssue("请启用阅读并在连接设置里连接服务器")
         check(pending.mkdirs() || pending.isDirectory)
     }
+    private fun checkMusic() {
+        if (!Part.MUSIC.enabled(c) || PhoneIdentity.EDGE != net.server || net.server.isBlank())
+            throw LibraryIssue("请启用音乐并连接已绑定的服务器")
+        check(pending.mkdirs() || pending.isDirectory)
+    }
+
+    suspend fun musicStatus() = withContext(Dispatchers.IO) {
+        checkMusic()
+        net.status()
+    }
+
+    suspend fun readQueue(password: String, which: Edition): JSONObject =
+        withContext(Dispatchers.IO) {
+            guard.withLock {
+                checkMusic()
+                require(password.length in 10..256)
+                val edition = net.status().editions.firstOrNull { it.head == which.head } ?: throw LibraryHttp(404)
+                val pass = password.toCharArray()
+                try {
+                    index(edition,pass).optJSONObject("nowPlaying")
+                        ?: throw LibraryIssue("这份存档没有播放队列，可选择其他时间")
+                } finally { pass.fill('\u0000') }
+            }
+        }
+
+    // Update only the opt-in queue field. A stale phone must not acknowledge
+    // unseen book changes. A library merge never changes playback implicitly.
+    suspend fun publishQueue(password: String, deck: Deck?, expectedHead: String): LibraryState =
+        withContext(Dispatchers.IO) {
+            guard.withLock {
+                checkMusic()
+                require(password.length in 10..256)
+                val state = net.status()
+                if (state.head != expectedHead) throw LibraryHttp(409)
+                val pass = password.toCharArray()
+                try {
+                    val root = state.editions.firstOrNull()?.let { index(it,pass) } ?: run {
+                        if (deck == null) throw LibraryIssue("服务器上还没有存档")
+                        val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                        try {
+                            JSONObject().put("version",1).put("key",Base64.encodeToString(key, Base64.NO_WRAP))
+                                .put("books",JSONArray())
+                        } finally { key.fill(0) }
+                    }
+                    if (deck == null) {
+                        if (root.remove("nowPlaying") == null) throw LibraryIssue("最新存档没有播放队列")
+                    } else {
+                        val entry = MusicHandoff.encode(deck)
+                        if (entry.toString() == root.optJSONObject("nowPlaying")?.toString()) return@withLock state
+                        root.put("nowPlaying",entry)
+                    }
+                    val files = LibraryBooks.validate(root).mapNotNull { it.optJSONObject("file")?.let { f -> BlobId.read(f) } }
+                    val tmp = File.createTempFile("listening-",".part",pending)
+                    val ref = try {
+                        LibraryBooks.saveIndex(tmp,root,pass)
+                        net.upload(tmp,"上传加密目录")
+                    } finally { tmp.delete() }
+                    checkMusic()
+                    val next = net.publish(ref,state.head,files)
+                    check(next.head == ref.id)
+                    if (lastHead == state.head) prefs.edit().putString("head",next.head).apply()
+                    next
+                } finally { pass.fill('\u0000') }
+            }
+        }
+
     fun outcome(msg: String) {
         prefs.edit().putString("outcome",msg).apply()
     }
@@ -195,6 +261,7 @@ internal class LibrarySync(
                         }
                         rows.put(row)
                     }
+                    previous?.optJSONObject("nowPlaying")?.let { root.put("nowPlaying",it) }
                     LibraryBooks.validate(root)
                     if (previous != null && root.toString() == previous.toString())
                         return@withLock record(state,opt,"已是最新  ·  "+books.size+" 本",0)

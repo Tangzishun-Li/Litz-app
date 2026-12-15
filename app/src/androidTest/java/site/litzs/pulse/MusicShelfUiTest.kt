@@ -193,6 +193,40 @@ class MusicShelfUiTest {
         }
     }
 
+    @Test fun portableQueueRejectsPathsSkipsUnknownAndRemainsPaused():Unit=kotlinx.coroutines.runBlocking {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        val song=Track(key,"桥下","初阳","落日","netease",163,"song","","",0,"https://images.invalid/?token=cover")
+        val local=song.copy(key="local-key",document="content://private.invalid/tree/file",source="手机")
+        val nas=local.copy(key="nas-key",document="litz-nas:ee3d0618-afac-4a9f-ad59-bfe1de41aa93:opaqueID")
+        val d=Deck(listOf(local,song,nas,song),3,83000,163000,playing=true,mode=QueueMode.ALL)
+        val data=MusicHandoff.encode(d)
+        val text=data.toString()
+        for(secret in listOf("private.invalid","images.invalid","token","local-key","nas-key","ee3d0618","opaqueID"))
+            assertFalse(text.contains(secret))
+        val remapped=MusicHandoff.preview(data,listOf(nas),true)
+        assertEquals(1,remapped.unavailable)
+        val paused=remapped.resume()
+        assertEquals(2,paused.index)
+        assertEquals(3,paused.ids.toSet().size)
+        assertEquals(83000L,paused.position)
+        assertFalse(paused.playing)
+        assertEquals(QueueMode.ALL,paused.mode)
+        assertEquals(4,MusicHandoff.preview(data,emptyList(),false).unavailable)
+        val different=local.copy(key="different",artist="另一位歌手")
+        assertNull(MusicHandoff.preview(data,listOf(different),true).entries.first().value)
+        val skipped=MusicHandoff.preview(MusicHandoff.encode(d.copy(index=0)),emptyList(),true).resume()
+        assertEquals(0L,skipped.position)
+        val file=File(c.cacheDir,"portable.litz")
+        val uri=android.net.Uri.fromFile(file)
+        try {
+            val password="synthetic secret only"
+            MusicHandoff.saveFile(c,d,uri,password)
+            assertFalse(file.readBytes().decodeToString().contains("桥下"))
+            assertTrue(runCatching {MusicHandoff.loadFile(c,uri,"incorrect password")}.isFailure)
+            assertEquals(text,MusicHandoff.loadFile(c,uri,password).toString())
+        } finally {file.delete()}
+    }
+
     @Test fun phoneMixesAreVersionedAndListeningIsSeparate():Unit=kotlinx.coroutines.runBlocking {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val token=java.util.UUID.randomUUID().toString()
