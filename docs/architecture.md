@@ -11,6 +11,8 @@ Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内
 | [Sections.kt](../app/src/main/java/site/litzs/pulse/data/Sections.kt) | 稳定的模块名称、启停状态、后台任务与卡片生命周期 |
 | [Modules.kt](../app/src/main/java/site/litzs/pulse/ui/Modules.kt) · [MainActivity.kt](../app/src/main/java/site/litzs/pulse/MainActivity.kt) | 入口、底栏、横滑交互与预测性返回。工作台和设置常驻，中间可选三个位置 |
 | [PreferencesDesk.kt](../app/src/main/java/site/litzs/pulse/ui/PreferencesDesk.kt) | 连接与独立检测、设备、桌面小组件、底栏及模块管理、刷新、恢复和更新 |
+| [兴趣馆](../app/src/main/java/site/litzs/pulse/interests) | 公开来源和分享导入先预览再保存。单独的加密档案按空间存放，回顾由原始日期按需计算 |
+| [ReleaseVersions.kt](../app/src/main/java/site/litzs/pulse/data/ReleaseVersions.kt) · [PreviewDesk.kt](../app/src/main/java/site/litzs/pulse/ui/PreviewDesk.kt) | 自动检查只读正式版。同批预览由用户选择，下载和安装校验仍由更新模块统一执行 |
 | [ActivityTime.kt](../app/src/main/java/site/litzs/pulse/data/ActivityTime.kt) | 工作台复用本机阅读时长，听歌按实际播放进度累计，暂停和拖动进度条不计入 |
 | [TimeSlices.kt](../app/src/main/java/site/litzs/pulse/data/TimeSlices.kt) | 将当次有效时长拆到本地日期和整点，按日历、小时和星期聚合。只存日总数的旧记录独立显示 |
 | [SourceSchedule.kt](../app/src/main/java/site/litzs/pulse/widget/SourceSchedule.kt) | 单源计划按服务器隔离，同类到期的订阅共用一次状态读取。文章 API、AI 路由和桌面内容边界见[后续接入设计](exploration/reading/reader-integration.md) |
@@ -22,7 +24,7 @@ Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内
 | [RefreshPlan.kt](../app/src/main/java/site/litzs/pulse/widget/RefreshPlan.kt) | 各模块的间隔、工作名称、WorkManager 调度与取消 |
 | [widget](../app/src/main/java/site/litzs/pulse/widget) | 卡片绘制、选择器、预览和独立的桌面实例设置 |
 | [ServiceProfile.kt](../app/src/main/java/site/litzs/pulse/data/ServiceProfile.kt) · [PhoneIdentity.kt](../app/src/main/java/site/litzs/pulse/data/PhoneIdentity.kt) | 本机服务地址、设备密钥与已签名请求 |
-| [RssReaderPort.kt](../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) | 给以后独立的文章阅读模块预留的版本化接口，包含分类、分页、已读和收藏更新、增量同步和停止。当前未接入外部阅读器 |
+| [RssReaderPort.kt](../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) | 订阅维护只用按账号和来源隔离的分页读取接口。已读、收藏、增量同步等能力留给后续文章模块。外部阅读器继续独立使用 |
 | [BlogStudio.kt](../app/src/main/java/site/litzs/pulse/data/BlogStudio.kt) | 本机草稿、兼容 `/api/studio` 的站点会话、文章、版本记录与提交。遇到写入冲突要求重新核对。可选的设备写入方式要求站点另行授权，并为每个请求核对设备签名。通用网关不授予站点权限 |
 | [gateway.py](../selfhost/gateway.py) | 可选 HTTPS 反代后的单用户 WSGI 服务，分开处理手机、采集器、NAS 和备份访问 |
 

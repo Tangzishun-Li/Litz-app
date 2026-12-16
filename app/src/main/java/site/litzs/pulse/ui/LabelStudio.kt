@@ -173,13 +173,13 @@ internal fun LabelStudio(close:()->Unit) {
         }
     }
     preview?.let { changes ->
-        LabelPreview(changes,{preview=null}) {
+        LabelPreview(changes,{preview=null}) { approved ->
             preview=null
             runChange {
-                ListeningLibrary.applyLabels(c,changes)
-                LitzPlayer.refreshLabels(c,changes.map {it.after})
+                ListeningLibrary.applyLabels(c,approved)
+                LitzPlayer.refreshLabels(c,approved.map {it.after})
                 selected=emptySet()
-                message="已修订 ${changes.size} 首，可在修订记录中撤销"
+                message="已修订 ${approved.size} 首，可在修订记录中撤销"
             }
         }
     }
@@ -233,12 +233,22 @@ private fun BatchLabels(rows:List<LabelRow>,close:()->Unit,preview:(List<LabelCh
 }
 
 @Composable
-internal fun LabelPreview(rows:List<LabelChange>,close:()->Unit,save:()->Unit) {
-    LibrarySheet("确认修订",close,"将调整 ${rows.size} 首 · 只写入本机曲库") {
+internal fun LabelPreview(rows:List<LabelChange>,close:()->Unit,save:(List<LabelChange>)->Unit) {
+    var excluded by remember(rows) { mutableStateOf(emptySet<String>()) }
+    val count = rows.size - excluded.size
+    LibrarySheet("确认修订",close,"已选 $count / ${rows.size} 首 · 只写入本机曲库") {
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(9.dp)) {
             items(rows,key={ it.after.key }) { item ->
                 PanelBox(color=Paper,pad=14) {
-                    Strong(item.before.track.name,17)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Strong(item.before.track.name, 17, modifier = Modifier.weight(1f))
+                        if (rows.size > 1) {
+                            val key = item.after.key
+                            TextButton({ excluded = if (key in excluded) excluded - key else excluded + key }) {
+                                Text(if (key in excluded) "已跳过" else "本次保存")
+                            }
+                        }
+                    }
                     Small(item.source,Tide)
                     for(field in item.fields) {
                         if(field==LabelField.ART) {
@@ -255,6 +265,7 @@ internal fun LabelPreview(rows:List<LabelChange>,close:()->Unit,save:()->Unit) {
                 }
             }
         }
-        Button(save,Modifier.fillMaxWidth().testTag("apply-labels")){Text("保存 ${rows.size} 首")}
+        Button({ save(rows.filterNot { it.after.key in excluded }) }, Modifier.fillMaxWidth().testTag("apply-labels"),
+            enabled = count > 0) { Text("保存 $count 首") }
     }
 }

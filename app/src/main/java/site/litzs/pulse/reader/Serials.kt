@@ -147,6 +147,20 @@ internal object Serials {
 
     fun id(site:ReadingSource,hit:ShelfHit)=digest("serial:"+site.id+"|"+hit.url)
 
+    // A trial stays in this sheet's memory. Only an explicit add may promote it to a cache file.
+    class Trial(val edition:SearchEdition,val chapter:WebChapter,val index:Int,val content:Segment)
+
+    suspend fun trial(c:Context,edition:SearchEdition,chapters:List<WebChapter>,at:Int):Trial =
+        withContext(Dispatchers.IO) {
+            ensureActive()
+            Editions.verify(c,edition.site)
+            val chapter=chapters[at]
+            val data=WebRules.read(c,edition.site,chapter,chapters.mapTo(hashSetOf()){it.url})
+            ensureActive()
+            Editions.verify(c,edition.site)
+            Trial(edition,chapter,at,data)
+        }
+
     suspend fun add(
         c: Context,
         site: ReadingSource,
@@ -154,17 +168,25 @@ internal object Serials {
         chapters: List<WebChapter>,
         start: Int,
         startReading:Boolean=true,
+        trial:Trial?=null,
     ): Volume =
         withContext(Dispatchers.IO) {
             require(start in chapters.indices && chapters.size <= 30000) { "目录为空或章节太多" }
             val id = EditionJournal.resolve(c,id(site,hit))
-            if (startReading) ReadingStep.BODY.requireReady(c,site)
             lock(id).withLock {
+                check(Part.READER.enabled(c)) {"阅读模块已关闭"}
                 if (ReaderStore.meta(c, id).exists()) {
                     val existing=ReaderStore.load(c,id)
                     require(!existing.secret || PrivateShelf.unlocked.value) { "请先解锁私密书架" }
                     require(!existing.archived) { "本书已下架，请在书架管理恢复" }
                     return@withLock existing
+                }
+                if(startReading)ReadingStep.BODY.requireReady(c,site)
+                if(trial!=null) {
+                    require(startReading && trial.index==start && trial.chapter==chapters[start] &&
+                        trial.edition.site.id==site.id && trial.edition.site.ruleVersion==site.ruleVersion &&
+                        trial.edition.hit.url==hit.url) {"试读版本已变化，请重新打开"}
+                    Editions.verify(c,site)
                 }
                 val dir = ReaderStore.folder(c, id)
                 require(dir.mkdirs() || dir.isDirectory)
@@ -183,6 +205,12 @@ internal object Serials {
                         System.currentTimeMillis() / 1000,
                         indexed(info, site.comic),
                     )
+                if(trial!=null && !site.comic) {
+                    val body=trial.content.body
+                    require(body.isNotBlank()) {"试读内容为空，请重新打开"}
+                    ensureActive()
+                    BookFiles.atomic(File(dir,v.pages[start].src),body.toByteArray())
+                }
                 // Keep the catalog even if the first page is not currently available.
                 write(c, id, info)
                 ReaderStore.write(c, v)
@@ -195,7 +223,7 @@ internal object Serials {
                     .apply()
                 ReaderStore.updated(c)
                 val ready = ReaderStore.progress(c, v)
-                if(startReading) cacheChapter(c, ready, info, site, start, true)
+                if(startReading && (trial==null || site.comic)) cacheChapter(c, ready, info, site, start, true)
                 if (hit.cover.isNotEmpty() && BookNet.mayUse(site, hit.cover)) {
                     try {
                         BookNet.download(c, site, hit.cover, File(dir, "poster"), true)
@@ -205,6 +233,52 @@ internal object Serials {
                 }
                 ReaderStore.rev.value++
                 ReaderStore.load(c, id)
+            }
+        }
+
+    /** A fresh directory may have insertions. Resolve the requested URL against the saved edition
+     * before touching progress. A chapter override still uses its own cached file and source. */
+    suspend fun openLinkedChapter(c:Context,expected:Volume,edition:SearchEdition,chapter:WebChapter):Volume =
+        withContext(Dispatchers.IO) {
+            lock(expected.id).withLock {
+                fun validate(book:Volume) {
+                    check(Part.READER.enabled(c) && !book.secret && !book.archived) {"请重新打开书架"}
+                    check(book.pages[book.page].src==expected.pages[expected.page].src &&
+                        (book.comic || book.percent==expected.percent) &&
+                        book.location==expected.location && book.offset==expected.offset && book.finished==expected.finished) {
+                        "阅读位置已变化，请重新选择章节"
+                    }
+                }
+                val book=ReaderStore.load(c,expected.id)
+                validate(book)
+                val info=meta(c,book.id)
+                check(info.field("site")==edition.site.id && info.field("book")==edition.hit.url) {
+                    "书架上的版本已变化，请先核对换源"
+                }
+                val entries=parts(info)
+                val at=entries.indices.singleOrNull {entries[it].field("url")==chapter.url}
+                    ?: error("本机目录无法唯一对应这一章，请先查更。原进度已保留")
+                if(indexOf(info,book.pages[book.page].src)==at)return@withLock book
+                val active=Editions.effective(entries[at])
+                fun key():String {
+                    val image=active.optJSONArray("images")?.optString(0).orEmpty()
+                    return if(image.isEmpty())Editions.fileKey(active) else "web-"+digest(image)
+                }
+                val dir=ReaderStore.folder(c,book.id)
+                if(File(dir,key()).length()==0L) {
+                    val site=source(c,entries[at].optJSONObject("using") ?: info)
+                    if(site.id==edition.site.id)Editions.verify(c,edition.site)
+                    cacheChapter(c,book,info,site,at,true,entries)
+                }
+                ensureActive()
+                val current=ReaderStore.load(c,book.id)
+                validate(current)
+                val target=key()
+                val page=current.pages.indices.singleOrNull {current.pages[it].src==target}
+                    ?: error("目录已变化，请重新选择")
+                check(File(dir,target).length()>0L) {"本章尚未缓存，原进度已保留"}
+                ReaderStore.rememberAt(c,current,page=page,offset=0,location="",percent=-1)
+                ReaderStore.progress(c,current)
             }
         }
 

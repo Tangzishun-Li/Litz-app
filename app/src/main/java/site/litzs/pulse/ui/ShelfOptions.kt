@@ -9,6 +9,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,6 +18,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
@@ -135,35 +137,100 @@ internal fun ShelfOptionsSheet(value:ShelfOptions,category:String,style:FolderSt
 }
 
 @Composable
-internal fun MembershipDialog(groups:List<String>,targets:List<Volume>,close:()->Unit,confirm:(String,Membership)->Unit) {
+internal fun MembershipDialog(
+    groups:List<String>,targets:List<Volume>,close:()->Unit,addingBook:Boolean=false,
+    confirm:(List<String>,Membership)->Unit,
+) {
     var mode by remember {mutableStateOf(Membership.ADD)}
-    var text by remember {mutableStateOf("")}
-    val join=remember(targets){targets.flatMap {it.groups}.groupingBy {it}.eachCount()}
+    var text by remember(mode) {mutableStateOf("")}
+    var picked by remember(mode) {mutableStateOf(listOf<String>())}
+    var clear by remember(mode) {mutableStateOf(false)}
+    var replace by remember {mutableStateOf(false)}
+    val join=remember(targets){targets.asSequence().flatMap {it.groups.asSequence()}.groupingBy {it}.eachCount()}
     val name=text.trim()
-    AlertDialog(onDismissRequest=close,title={Text("管理分组  ·  "+targets.size+" 本")},text={
-        Column {
-            ChoiceRow(Membership.entries.map {it.title},mode.ordinal){mode=Membership.entries[it]}
-            Small(when(mode) {
-                Membership.ADD -> "保留已有分组，可加入更多分组。"
-                Membership.REMOVE -> "仅移出选定分组，保留书和其他分组。"
-                Membership.MOVE -> "替换所有原分组，留空则回到未归档。"
-            },lines=3)
-            OutlinedTextField(text,{text=it.take(40)},Modifier.fillMaxWidth(),singleLine=true,
-                label={Text(if(mode==Membership.REMOVE)"分组名" else "选择或新建分组")})
-            LazyColumn(Modifier.heightIn(max=226.dp)) {
-                items(groups.filter {mode!=Membership.REMOVE || it in join}) { g->
-                    Row(Modifier.fillMaxWidth().clickable {text=g}.padding(vertical=12.dp)) {
-                        Strong(g,16,if(name==g)Tide else Print,Modifier.weight(1f))
-                        join[g]?.let {Small("已含 "+it+" 本",Tide)}
-                    }
+    val removing=mode==Membership.REMOVE
+    val choices=remember(groups,join,name,removing) {
+        groups.filter {(!removing || it in join) && it.contains(name,true)}
+    }
+    val typed=name.isNotBlank() && !removing && name !in picked
+    val destinations=when {
+        clear -> emptyList()
+        picked.isEmpty() && typed -> listOf(name)
+        else -> picked
+    }
+    val checked=remember(picked){picked.toSet()}
+    fun toggle(label:String) {
+        clear=false
+        picked=if(label in checked)picked-label else picked+label
+        text=""
+    }
+    val action=if(addingBook)"加入" else "确定"+mode.title
+    LibrarySheet(if(addingBook)"加入分组" else "管理分组  ·  "+targets.size+" 本",close) {
+        if(!addingBook)ChoiceRow(Membership.entries.map {it.title},mode.ordinal){mode=Membership.entries[it]}
+        Small(when(mode) {
+            Membership.ADD -> "可勾选多个分组，保留原有分组。"
+            Membership.REMOVE -> "只移出勾选的分组，书和其他分组都会保留。"
+            Membership.MOVE -> "替换全部原有分组，确认前可核对目标。"
+        },lines=3)
+        OutlinedTextField(text,{text=it.take(40);clear=false},Modifier.fillMaxWidth().testTag("shelf-folder-name"),
+            singleLine=true,label={Text(if(removing)"筛选已有分组" else "选择或新建分组")},
+            trailingIcon={
+                if(typed)TextButton({toggle(name)}) {Text(if(name in groups)"勾选" else "新建并勾选")}
+            })
+        if(picked.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+            items(picked,key={it}) { label->
+                InputChip(true,{toggle(label)},label={Strong(label,14,Tide,Modifier.widthIn(max=170.dp))},
+                    trailingIcon={Glyph(Mark.CLOSE,Tide,14.dp,"取消勾选 "+label)})
+            }
+        }
+        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=6.dp)) {
+            if(mode==Membership.MOVE && name.isBlank())item {
+                Row(Modifier.fillMaxWidth().clickable {clear=!clear;picked=emptyList()}.padding(vertical=9.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(clear,null,Modifier.padding(horizontal=10.dp))
+                    Strong("移回未归档",16,Copper)
+                }
+            }
+            if(choices.isEmpty())item {
+                Small(when {
+                    removing -> "没有可移出的分组"
+                    name.isNotBlank() -> "没有同名分组，可新建后继续勾选。"
+                    else -> "输入分组名即可新建。"
+                },modifier=Modifier.padding(vertical=12.dp))
+            }
+            items(choices,key={it}) { g->
+                val on=g in checked
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(if(on)SoftSea else Color.Transparent)
+                    .toggleable(on,role=Role.Checkbox){toggle(g)}.padding(vertical=12.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(on,null,Modifier.padding(horizontal=10.dp))
+                    Strong(g,16,if(on)Tide else Print,Modifier.weight(1f),lines=2)
+                    join[g]?.let {Small("已有 "+it+" / "+targets.size+" 本",Tide,Modifier.padding(end=10.dp))}
                 }
             }
         }
-    },confirmButton={TextButton({confirm(name,mode)},enabled=targets.isNotEmpty() && when(mode){
-        Membership.ADD -> name.isNotEmpty()
-        Membership.MOVE -> true
-        Membership.REMOVE -> name in join
-    }){Text("确定"+mode.title)}},dismissButton={TextButton(close){Text("取消")}})
+        Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+            Small(when {
+                clear -> "清除原分组"
+                picked.isEmpty() && typed -> (if(name in groups)"加入 " else "新建 ")+name
+                else -> "已勾选 "+picked.size+" 组"
+            },Tide,Modifier.weight(1f),lines=2)
+            TextButton(close){Text("取消")}
+            Button({
+                if(mode==Membership.MOVE || (removing && targets.any {it.secret}))replace=true
+                else confirm(destinations,mode)
+            },enabled=(addingBook || targets.isNotEmpty()) && (clear || destinations.isNotEmpty())) {Text(action)}
+        }
+    }
+    if(replace)AlertDialog(onDismissRequest={replace=false},title={Text(if(removing)"确认移出分组？" else "替换 "+targets.size+" 本书的分组？")},
+        text={Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(if(removing)"将移出以下分组" else if(clear)"移回未归档，移除全部原分组。" else "仅保留以下分组")
+            if(!clear)Text(destinations.joinToString("、"))
+            if(targets.any {it.secret})Text("从私密分组移出的书可能重新出现在普通书架。",color=Copper)
+        }},
+        confirmButton={TextButton({replace=false;confirm(destinations,mode)}){Text("确认"+mode.title)}},
+        dismissButton={TextButton({replace=false}){Text("取消")}})
 }
 
 @Composable

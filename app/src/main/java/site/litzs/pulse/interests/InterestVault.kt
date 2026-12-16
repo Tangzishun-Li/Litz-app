@@ -1,0 +1,168 @@
+package site.litzs.pulse.interests
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.KeyStore
+import java.time.LocalDate
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import site.litzs.pulse.data.Part
+
+private fun <T> JSONArray.mapJson(block: (JSONObject) -> T) =
+    (0 until length()).map { block(getJSONObject(it)) }
+
+private fun JSONObject.day(key: String) = field(key).takeIf(String::isNotBlank)?.let(LocalDate::parse)
+private fun JSONObject.number(key: String) = if (isNull(key)) null else getLong(key)
+
+internal object InterestCodec {
+    private fun entry(row: Keepsake): JSONObject = with(row) {
+        JSONObject().put("key", key).put("origin", origin.name).put("title", title).put("url", url)
+            .put("imported", imported).put("saved", saved?.toString()).put("by", by).put("caption", caption)
+            .put("words", JSONArray(words)).put("folders", JSONArray(folders)).put("language", language)
+            .put("stars", stars).put("license", license).put("published", published?.toString())
+            .put("updated", updated?.toString()).put("external", remoteId).put("missing", unavailable)
+            .put("note", note).put("topics", JSONArray(topics)).put("watch", tracking).put("custom", localTitle)
+            .put("release", edition?.let {
+                JSONObject().put("tag", it.tag).put("label", it.label).put("day", it.day?.toString()).put("new", it.unseen)
+            })
+    }
+
+    private fun entry(j: JSONObject) = Keepsake(
+        key = j.getString("key"), origin = Origin.valueOf(j.getString("origin")), title = j.getString("title"),
+        url = j.getString("url"), imported = j.getLong("imported"), saved = j.day("saved"), by = j.optString("by"),
+        caption = j.optString("caption"), words = j.optJSONArray("words").texts(),
+        folders = j.optJSONArray("folders").texts(MAX_ROWS).toSet(), language = j.optString("language"),
+        stars = j.number("stars"), license = j.optString("license"), published = j.day("published"),
+        updated = j.day("updated"), remoteId = j.number("external"), unavailable = j.optBoolean("missing"),
+        note = j.optString("note"), topics = j.optJSONArray("topics").texts(60).toSet(),
+        tracking = j.optBoolean("watch"),
+        localTitle = j.optString("custom"),
+        edition = j.optJSONObject("release")?.let {
+            Edition(it.getString("tag"), it.optString("label"), it.day("day"), it.optBoolean("new"))
+        },
+    )
+
+    fun encode(atlas: Atlas): String {
+        val spaces = JSONArray()
+        for (cabinet in atlas.spaces) with(cabinet) {
+            val batches = JSONArray(imports.map { saved ->
+                JSONObject().put("name", saved.label).put("when", saved.date).put("pages", saved.pages)
+                    .put("rows", saved.rows).put("skipped", saved.skipped).put("gap", saved.gap).put("full", saved.lastFull)
+            })
+            spaces.put(JSONObject().put("name", name).put("user", github).put("entries", JSONArray(entries.map { entry(it) }))
+                .put("reports", batches).put("analyze", analyze).put("hidden", JSONArray(hidden))
+                .put("checked", lastChecked).put("info", updateInfo))
+        }
+        return JSONObject().put("schema", 1).put("selected", atlas.current)
+            .put("revision", atlas.revision).put("spaces", spaces).toString()
+    }
+
+    fun decode(text: String): Atlas {
+        val obj = JSONObject(text)
+        require(obj.getInt("schema") == 1)
+        val spaces = obj.getJSONArray("spaces").mapJson {
+            val log = it.getJSONArray("reports").mapJson { j ->
+                Capture(j.getString("name"), j.getLong("when"), j.getInt("pages"), j.getInt("rows"),
+                    j.optInt("skipped"), j.optString("gap"), j.number("full"))
+            }
+            Cabinet(
+                name = it.getString("name"), github = it.getString("user"),
+                entries = it.getJSONArray("entries").mapJson { row -> entry(row) },
+                imports = log, analyze = it.optBoolean("analyze", true),
+                hidden = it.optJSONArray("hidden").texts(MAX_ROWS).toSet(),
+                lastChecked = it.number("checked"), updateInfo = it.optString("info"),
+            )
+        }
+        val selected = obj.getInt("selected")
+        require(selected in spaces.indices)
+        return Atlas(spaces, selected, obj.optLong("revision", 0))
+    }
+}
+
+internal class StaleInterestSnapshot : Exception()
+
+/** Keystore-sealed local data only. A failed open never creates a replacement key or an empty store. */
+internal class InterestVault(private val context: Context) {
+    private val file = AtomicFile(File(context.noBackupFilesDir, "interest-atlas-v1.bin"))
+    private val alias = "site.litzs.pulse.interest-atlas-v1"
+    private companion object {
+        const val LIMIT = 20 * 1024 * 1024
+        val mutex = Mutex()
+        // Multiple Android tasks can retain the same in-memory snapshot. Only the latest may write.
+        var revision: Long? = null
+    }
+
+    private fun key(create: Boolean): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        check(create)
+        val params = KeyGenParameterSpec.Builder(alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(params) }.generateKey()
+    }
+
+    private fun exists() = file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()
+
+    suspend fun load(): Atlas = mutex.withLock {
+        revision = null
+        readLocked().also { revision = it.revision }
+    }
+
+    private fun readLocked(): Atlas {
+        if (!exists()) return Atlas()
+        val raw = file.openRead().use { it.readLimited(LIMIT + 1024 * 1024) }
+        require(raw.size >= 29)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, raw, 0, 12))
+        cipher.updateAAD(alias.toByteArray())
+        val compressed = cipher.doFinal(raw, 12, raw.size - 12)
+        val bytes = GZIPInputStream(compressed.inputStream()).use { it.readLimited(LIMIT) }
+        return try { InterestCodec.decode(bytes.decodeToString()) } finally { bytes.fill(0); compressed.fill(0) }
+    }
+
+    suspend fun save(next: Atlas): Atlas = mutex.withLock {
+        check(Part.INTERESTS.enabled(context))
+        if (revision != next.revision) throw StaleInterestSnapshot()
+        val updated = next.copy(revision = next.revision + 1L)
+        val bytes = InterestCodec.encode(updated).toByteArray()
+        if (bytes.size > LIMIT) throw InterestProblem("本机兴趣馆已达容量上限，本次更改未写入。")
+        val gzip = ByteArrayOutputStream()
+        try { GZIPOutputStream(gzip).use { it.write(bytes) } } finally { bytes.fill(0) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key(!exists()))
+        cipher.updateAAD(alias.toByteArray())
+        require(cipher.iv.size == 12)
+        val encrypted = cipher.doFinal(gzip.toByteArray())
+        currentCoroutineContext().ensureActive()
+        check(Part.INTERESTS.enabled(context))
+        val out = file.startWrite()
+        try {
+            out.write(cipher.iv)
+            out.write(encrypted)
+            currentCoroutineContext().ensureActive()
+            check(Part.INTERESTS.enabled(context))
+            file.finishWrite(out)
+        } catch (e: Exception) {
+            file.failWrite(out)
+            throw e
+        }
+        revision = updated.revision
+        updated
+    }
+}

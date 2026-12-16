@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.*
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -18,7 +19,6 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.RefreshPlan
 import site.litzs.pulse.widget.SourceSchedule
 import site.litzs.pulse.widget.PlanEditor
-import site.litzs.pulse.widget.caption
 
 internal fun feedMatches(f: Feed, category: String, query: String, filter: String): Boolean =
     (category.contains(query.trim(), true) || f.title.contains(query.trim(), true)) &&
@@ -35,8 +35,12 @@ internal fun videoId(text: String, bili: Boolean): String? {
     val id =
         when {
             bili ->
-                Regex("(?:https?://space[.]bilibili[.]com/)?([1-9][0-9]{0,18})(?:[/?#].*)?")
+                Regex("(?:https?://(?:space[.]bilibili[.]com/|m[.]bilibili[.]com/space/))?" +
+                    "([1-9][0-9]{0,18})(?:[/?#].*)?")
                     .matchEntire(t)
+            "/feeds/videos.xml?" in t ->
+                Regex("https?://(?:(?:www|m)[.])?youtube[.]com/feeds/videos[.]xml[?]channel_id=" +
+                    "(UC[A-Za-z0-9_-]{22})(?:[&#].*)?").matchEntire(t)
             else ->
                 Regex(
                         "(?:https?://(?:(?:www|m)[.])?youtube[.]com/channel/)?(UC[A-Za-z0-9_-]{22})(?:[/?#].*)?"
@@ -60,11 +64,21 @@ internal fun youtubeHandle(raw: String): String? {
     }
 }
 
-private fun validFeedName(s: String) = s.length <= 48 && s.none { it.isISOControl() || it in "<>" }
+internal fun checkedAt(s: String) = runCatching { Instant.parse(s).epochSecond }.getOrNull()
 
-private fun checked(s: String) = runCatching { Instant.parse(s).epochSecond }.getOrNull()
+internal fun sourceProblem(code: String) = when (code) {
+    "auth", "401", "403" -> "来源拒绝访问，请检查订阅权限"
+    "404" -> "来源地址已失效，请核对订阅"
+    "limited", "429" -> "来源限制请求频率，请稍后重试"
+    "network" -> "服务器无法连接来源"
+    "timeout" -> "来源响应超时"
+    "tls" -> "来源证书校验失败"
+    "format", "parse" -> "来源未返回可解析的订阅内容"
+    "upstream" -> "来源服务暂时不可用"
+    else -> "服务器未提供具体原因，可检查服务健康和来源访问权限"
+}
 
-private fun reportText(r: FeedReport): String {
+internal fun reportText(r: FeedReport, withTime: Boolean = true): String {
     val action =
         when {
             r.target.startsWith("add/") -> "添加视频源"
@@ -72,14 +86,16 @@ private fun reportText(r: FeedReport): String {
             r.target.startsWith("resume/") -> "恢复抓取"
             r.target.startsWith("move/") -> "移动分类"
             r.target.startsWith("rename/") -> "修改名称"
+            r.target.startsWith("rename-category/") -> "修改分类"
             else -> "抓取"
         }
     val text =
         when {
             r.duplicate -> "这个频道已经订阅"
+            (r.error || r.failed > 0) && r.failureCode.isNotBlank() -> action + "未完成 · " + sourceProblem(r.failureCode)
             r.error && r.target.startsWith("add/bili") -> "哔哩哔哩源暂不可用，请核对 UID 或稍后再试"
             r.error -> action + "未完成，请检查来源和服务状态"
-            r.changed -> action + "成功"
+            r.changed && r.failed == 0 -> action + "成功"
             else ->
                 (r.updated?.let { "检查 " + it + " 个源，" } ?: "抓取完成，") +
                     "新增 " +
@@ -87,70 +103,85 @@ private fun reportText(r: FeedReport): String {
                     " 条" +
                     (if (r.failed > 0) "，失败 " + r.failed + " 个" else "")
         }
-    return minuteTime(r.at) + "   " + text
+    return if (withTime) minuteTime(r.at) + "   " + text else text
 }
 
 @Composable
 private fun RssSummary(data: FeedIndex) {
-    val rows = data.feeds.filterNot { it.disabled }
-    val errors = rows.count { it.errors > 0 }
-    val categories =
-        data.categories.sortedByDescending { cat ->
-            rows.filter { it.categoryId == cat.id }.sumOf { it.unread ?: 0 }
-        }
-    val counts =
-        categories.map { cat -> rows.filter { it.categoryId == cat.id }.sumOf { it.unread ?: 0 } }
-    val colors =
-        listOf(Foam, Lilac, Apricot, Color(0xffd6b2e4), Color(0xffb9d5ed), Color(0xffd6dc9a))
+    val distribution = remember(data.feeds, data.categories) { data.unreadDistribution() }
+    val errors = distribution.errors
+    val unknown = distribution.unknown
+    val colors = listOf(Foam, Lilac, Apricot, Color(0xffb9d5ed))
     PanelBox(color = Navy) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Glyph(Mark.RSS, Apricot, 17.dp)
-            Caption("FreshRSS  ·  未读分布", Cloud)
+            Caption(if (unknown > 0) "FreshRSS  ·  已知未读" else "FreshRSS  ·  未读分布", Cloud)
             Spacer(Modifier.weight(1f))
             Small(
-                if (data.busy) "处理中" else if (errors > 0) "异常 " + errors else "已启用 " + rows.size,
+                if (data.busy) "处理中" else if (errors > 0) "异常 " + errors else "已启用 " + distribution.enabled,
                 if (errors > 0) Apricot else Foam,
             )
         }
         Spacer(Modifier.height(6.dp))
-        Strong(counts.sum().toString(), 36, Color.White)
-        if (counts.sum() > 0) {
+        Strong(distribution.total?.toString() ?: "—", 34, Color.White)
+        if (unknown > 0) Small(unknown.toString() + " 个源未返回未读数", Apricot)
+        if (distribution.groups.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().height(12.dp).clip(CircleShape),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                counts.forEachIndexed { i, n ->
-                    if (n > 0)
-                        Box(
-                            Modifier.weight(n.toFloat())
-                                .fillMaxHeight()
-                                .background(colors[i % colors.size])
-                        )
+                distribution.groups.forEachIndexed { i, group ->
+                    Box(Modifier.weight(group.count.toFloat()).fillMaxHeight().background(colors[i]))
                 }
             }
             Spacer(Modifier.height(12.dp))
-            categories.take(3).forEachIndexed { i, cat ->
+            distribution.groups.forEachIndexed { i, group ->
                 Row(
                     Modifier.padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Dot(colors[i])
-                    Small(cat.title, Color.White, Modifier.weight(1f), 1)
-                    Small(counts[i].toString(), Color.White)
+                    Small(group.label, Color.White, Modifier.weight(1f), 1)
+                    Small(group.count.toString(), Color.White)
                 }
             }
-        } else Small("所有已启用的源都已读完", Cloud)
+        } else if (distribution.enabled == 0) Small("暂无启用中的订阅", Cloud)
+        else if (unknown == 0) Small("所有已启用的源都已读完", Cloud)
     }
 }
 
+internal fun rssProblem(code: String): String = when (code) {
+    "unconfigured" -> "尚未配置 FreshRSS，请在网关设置阅读器接口。"
+    "config" -> "服务器配置不完整，请检查 FreshRSS 地址和账号。"
+    "account" -> "网关没有返回原有账号标识。请核对网关版本，再重新读取。"
+    "auth" -> "FreshRSS 登录失败，请核对账号与 API 密码。"
+    "api" -> "阅读器接口未找到，请检查安装路径与 API 开关。"
+    "limited" -> "FreshRSS 限制了请求频率，请稍后重试。"
+    "timeout" -> "FreshRSS 响应超时，请稍后重试。"
+    "network" -> "网关无法连接 FreshRSS，请检查网络与证书。"
+    "upstream" -> "FreshRSS 服务暂时不可用，请检查服务进程。"
+    "format" -> "FreshRSS 响应格式异常，请检查接口版本。"
+    "counts" -> "未读统计不完整，缺失的数量显示为「—」。"
+    "folders" -> "无法核对完整分类，空分类可能缺失。"
+    else -> "未能读取服务状态，请稍后重试。"
+}
+
 @Composable
-private fun RssHealth(data: FeedIndex) {
+private fun RssHealth(data: FeedIndex, checking: Boolean, reload: () -> Unit) {
     PanelBox {
-        Strong("服务状态", 18)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Strong("服务状态", 18, modifier = Modifier.weight(1f))
+            TextButton(reload, enabled = !checking) {
+                Glyph(Mark.REFRESH, Tide, 16.dp)
+                Spacer(Modifier.width(5.dp))
+                Text(if (checking) "检查中" else "重新诊断")
+            }
+        }
+        Small("只检查连接和订阅状态，不会触发抓取。", lines = 3)
         if (data.layers.isEmpty()) Small("暂未取得容器状态")
         data.layers.forEach { r ->
             val name =
@@ -170,11 +201,13 @@ private fun RssHealth(data: FeedIndex) {
                 Column(Modifier.weight(1f)) {
                     Strong(name, 15)
                     Small(
-                        if (r.health == "unconfigured") "尚未配置接口"
+                        if (r.health in data.problems) rssProblem(r.health)
+                        else if (r.health == "unconfigured") "尚未配置接口"
                         else if (data.capabilities != null && r.id == "freshrss")
                             if (r.running) "阅读器接口响应正常" else "请核对接口地址和 API 密码"
-                        else if (checked(r.started) == null) "暂无启动记录"
-                        else minuteTime(checked(r.started)) + " 启动  ·  重启 " + r.restarts + " 次"
+                        else if (checkedAt(r.started) == null) "暂无启动记录"
+                        else minuteTime(checkedAt(r.started)) + " 启动  ·  重启 " + r.restarts + " 次",
+                        lines = 4,
                     )
                 }
                 Tag(
@@ -191,7 +224,18 @@ private fun RssHealth(data: FeedIndex) {
         if (data.layers.any { it.health == "unconfigured" }) {
             Notice("在服务器的数据目录中配置 rss.json，选择与手机阅读器相同的 FreshRSS 账号。")
             ProjectGuideLink()
-        } else Notice("已连接标准阅读器接口。容器状态与翻译记录由 FreshRSS 管理。")
+        } else if (!data.feedUnavailable) PanelBox {
+            Strong("可用操作", 17)
+            Spacer(Modifier.height(10.dp))
+            val features = listOf(
+                "preview" to "只读文章预览", "renameCategory" to "分类改名",
+                "move" to "分类移动", "rename" to "订阅改名", "single" to "单源抓取",
+                "group" to "分类抓取", "refresh" to "全量抓取", "retry" to "重试异常源",
+                "youtube" to "YouTube", "bili" to "哔哩哔哩",
+            ).filter { data.supports(it.first) }.joinToString("  ·  ") { it.second }
+            Small(features.ifBlank { "仅查看状态" }, Print, lines = 8)
+            if (!data.supports("single")) Small("服务器未提供单源抓取。可独立检查未读变化。", lines = 4)
+        }
     } else if (p == null) Notice("暂时无法读取翻译记录")
     else
         PanelBox {
@@ -234,17 +278,24 @@ private fun RssHealth(data: FeedIndex) {
 private fun NewVideo(
     profile: Pairing?,
     groups: List<FeedCategory>,
+    writable: Boolean,
     allowBili: Boolean,
+    account: String?,
+    restore: FeedAction?,
     cancel: () -> Unit,
     confirm: (FeedAction) -> Unit,
 ) {
-    var platform by rememberSaveable { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val draft = restore?.path?.split("/").orEmpty()
+    var platform by rememberSaveable { mutableIntStateOf(if (draft.getOrNull(1) == "bili") 1 else 0) }
     val bili = allowBili && platform == 1
-    var text by rememberSaveable { mutableStateOf("") }
-    var nickname by rememberSaveable { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf(draft.getOrNull(2).orEmpty()) }
+    var nickname by rememberSaveable { mutableStateOf(restore?.title.orEmpty()) }
+    var groupSearch by remember { mutableStateOf("") }
     var categoryId by rememberSaveable {
         mutableLongStateOf(
-            groups.firstOrNull { it.title.contains("视频") }?.id ?: groups.firstOrNull()?.id ?: -1
+            draft.getOrNull(3)?.toLongOrNull()
+                ?: groups.firstOrNull { it.title.contains("视频") }?.id ?: groups.firstOrNull()?.id ?: -1
         )
     }
     val handle = if (bili) null else youtubeHandle(text)
@@ -284,7 +335,7 @@ private fun NewVideo(
                     when {
                         error.isNotEmpty() -> Small(error, Copper, lines = 4)
                         resolved != null -> Small("已识别  " + resolved, Tide, lines = 3)
-                        else -> Small("支持 @频道名、频道主页或以 UC 开头的频道 ID。请使用频道地址。", lines = 3)
+                        else -> Small("支持 @频道名、频道主页、频道订阅链接或以 UC 开头的频道 ID。", lines = 3)
                     }
                 OutlinedTextField(
                     nickname,
@@ -295,11 +346,17 @@ private fun NewVideo(
                     isError = !validFeedName(nickname),
                 )
                 Strong("加入分类", 15)
+                if (groups.size > 8) OutlinedTextField(groupSearch, { groupSearch = it.take(100) },
+                    Modifier.fillMaxWidth(), singleLine = true, label = { Text("查找目标分类") })
+                val shown = if (groups.size > 8) groups.filter {
+                    it.title.contains(groupSearch.trim(), ignoreCase = true)
+                } else groups
+                if (shown.isEmpty()) Small("没有匹配的分类")
                 FlowRow(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().heightIn(max = 208.dp).verticalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    groups.forEach { group ->
+                    shown.forEach { group ->
                         val selected = group.id == categoryId
                         FilterChip(
                             selected = selected,
@@ -314,25 +371,28 @@ private fun NewVideo(
                         )
                     }
                 }
-                Small("保存到服务器 FreshRSS，Read You 使用同一账号同步后即可查看。", lines = 4)
+                if (cat == null) Small("原分类已不可用，请重新选择。", Copper, lines = 2)
+                if (src != null && cat != null)
+                    Notice((if (bili) "哔哩哔哩" else "YouTube") + "  →  " + cat.title +
+                        "\n" + nickname.trim().ifEmpty { src })
+                if (writable) Small("保存后，同一账号的阅读器同步时会看到新频道。", lines = 4)
+                else Small("当前暂不可提交，请等候服务恢复后再添加。", Copper, lines = 3)
             }
         },
         confirmButton = {
             if (handle != null && src == null) {
                 TextButton(
-                    enabled = !loading && profile != null,
+                    enabled = writable && !loading && profile != null,
                     onClick = {
                         loading = true
                         error = ""
                         scope.launch {
                             try {
-                                val r =
-                                    Station.call(
-                                        profile,
-                                        "/rss/channel",
-                                        org.json.JSONObject().put("handle", handle),
-                                    )
-                                resolved = checkNotNull(videoId(r.getString("id"), false))
+                                val body = org.json.JSONObject().put("handle", handle)
+                                account?.let { body.put("account", it) }
+                                val raw = RssRequests.call(context, checkNotNull(profile), "/rss/channel", body)
+                                val id = org.json.JSONObject(raw).getString("id")
+                                resolved = checkNotNull(videoId(id, false))
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -347,7 +407,7 @@ private fun NewVideo(
                 }
             } else
                 TextButton(
-                    enabled = src != null && cat != null && validFeedName(nickname),
+                    enabled = writable && src != null && cat != null && validFeedName(nickname),
                     onClick = {
                         confirm(
                             FeedAction(
@@ -370,7 +430,6 @@ private fun NewVideo(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedsScreen(
     profile: Pairing?,
@@ -381,303 +440,292 @@ fun FeedsScreen(
     onReload: () -> Unit,
     onRefresh: (FeedAction) -> Unit,
 ) {
+    val ctx = LocalContext.current
+    val revision by Part.revision.collectAsState()
+    val generation by RssRequests.generation.collectAsState()
+    val active = remember(revision, generation) { Part.RSS.enabled(ctx) }
+    if (!active) {
+        Notice("RSS 已停用。订阅和刷新计划已保留。")
+        return
+    }
+    val owner = ui.index?.account
+    val mounted = profile != null && (ui.index?.session == null || ui.index.belongsTo(ctx))
+    key(profile?.url, owner, generation) {
+        val visible = if (mounted) ui else PulseUi(feedError = if (profile != null) "订阅连接已变化，请重新读取状态" else null)
+        FeedDesk(profile, visible, tab, selectTab, onPair, onReload, onRefresh)
+    }
+}
+
+@Composable
+private fun FeedDesk(
+    profile: Pairing?, ui: PulseUi, tab: Int, selectTab: (Int) -> Unit,
+    onPair: () -> Unit, onReload: () -> Unit, onRefresh: (FeedAction) -> Unit,
+) {
+    val ctx = LocalContext.current
     val index = ui.index
     val feeds = index?.feeds.orEmpty()
     val categories = index?.categories.orEmpty()
     val groups = categories.filter { it.id > 0 }
-    val busy = ui.sending || index?.busy == true
-    val readOnly = index?.feedUnavailable == true
+    val busy = ui.sending || ui.checking || index?.busy == true
+    val readOnly = profile == null || index?.feedUnavailable == true || index?.cached == true || ui.feedError != null
+    val writable = !busy && !readOnly
+    val canAdd = writable && index?.supports("youtube") == true && groups.isNotEmpty()
     var filter by rememberSaveable { mutableIntStateOf(0) }
+    var videoFilter by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
-    var add by rememberSaveable { mutableStateOf(false) }
-    var chosen by rememberSaveable { mutableLongStateOf(-1L) }
-    var moving by rememberSaveable { mutableStateOf(false) }
-    var renaming by rememberSaveable { mutableStateOf(false) }
+    var categoryId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var chosen by remember { mutableStateOf<Long?>(null) }
+    var planFeed by remember { mutableStateOf<Long?>(null) }
+    var preview by remember { mutableStateOf<Long?>(null) }
+    var add by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf<FeedAction?>(null) }
     var closed by rememberSaveable { mutableStateOf<List<Long>>(arrayListOf()) }
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    var planFeed by rememberSaveable { mutableLongStateOf(-1L) }
-    val plansRevision by RefreshPlan.changed.collectAsState()
-    val scheduled = remember(plansRevision, profile?.url) { SourceSchedule.all(ctx).associateBy { it.id } }
-    val plans = remember(feeds, scheduled) { feeds.filter { it.id in scheduled } }
+    var managing by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<FeedAction?>(null) }
     var plansOnly by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(plans.size) { if (plans.isEmpty()) plansOnly = false }
+    val plansRevision by RefreshPlan.changed.collectAsState()
+    val scheduled = remember(plansRevision, profile?.url, index?.syncedAt) { SourceSchedule.all(ctx).associateBy { it.id } }
+    val plans = feeds.count { it.id in scheduled }
+    val category = categories.find { it.id == categoryId }
+    LaunchedEffect(plans) { if (plans == 0) plansOnly = false }
+    LaunchedEffect(category) { if (category == null) categoryId = null }
     val options = listOf("全部", "异常", "有未读", "视频", "停用")
+    val videoOptions = listOf("全部视频", "仅 YouTube", "仅哔哩哔哩")
+    val sections = remember(feeds, categories, category, tab, filter, videoFilter, query, plansOnly, scheduled) {
+        val grouped = feeds.groupBy { it.categoryId }
+        categories.mapNotNull { cat ->
+            if (tab == 0 && category != null && cat.id != category.id) return@mapNotNull null
+            val entries = grouped[cat.id].orEmpty().filter {
+                (!plansOnly || it.id in scheduled) &&
+                    feedMatches(it, cat.title, query, if (tab == 2) "视频" else options[filter]) &&
+                    (tab != 2 || videoFilter == 0 || it.kind == if (videoFilter == 1) "youtube" else "bili")
+            }
+            if (entries.isEmpty()) null else cat to entries
+        }
+    }
+    val matching = sections.flatMap { it.second }
+    val errors = matching.count { it.errors > 0 && !it.disabled }
+    val list = rememberLazyListState()
+    LaunchedEffect(ui.sending, ui.receipts) {
+        if (ui.sending || ui.receipts.isNotEmpty()) list.scrollToItem(0)
+    }
+    fun send(action: FeedAction) {
+        if (!writable || index?.allows(action) != true) return
+        // The active account can change between a click being queued and the next composition.
+        if (index.session != null && !index.belongsTo(ctx)) return
+        chosen = null
+        confirm = null
+        retry = false
+        managing = false
+        add = false
+        onRefresh(action)
+    }
+    fun resetFilters() {
+        filter = 0
+        videoFilter = 0
+        query = ""
+        plansOnly = false
+        categoryId = null
+        closed = arrayListOf()
+    }
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize(), state = list,
         contentPadding = screenPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         item {
-            Heading("订阅维护", "服务器  ·  " + categories.size + " 个分类  ·  " + feeds.size + " 个源") {
-                Tool(Mark.REFRESH, "重新读取状态") { onReload() }
-                if (index != null && index.supports("youtube") && groups.isNotEmpty() && !busy && !readOnly)
-                    Tool(Mark.ADD, "添加视频订阅", Color.White, Navy) { add = true }
+            val meta = when {
+                index == null -> "FreshRSS  ·  订阅与服务状态"
+                index.syncedAt > 0 -> "上次同步 " + minuteTime(index.syncedAt) +
+                    if (readOnly) "  ·  只读" else "  ·  " + feeds.size + " 个源"
+                else -> categories.size.toString() + " 个分类  ·  " + feeds.size + " 个源"
+            }
+            Heading("订阅维护", meta) {
+                if (profile != null && !ui.sending && !ui.checking)
+                    Tool(Mark.REFRESH, "重新读取状态") { onReload() }
+                if (canAdd) Tool(Mark.ADD, "添加视频订阅", Color.White, Navy) { draft = null; add = true }
             }
         }
         if (profile == null) item { Shortcut(Mark.SETTINGS, "连接设置", "请先绑定手机") { onPair() } }
-        if (ui.feedError != null)
-            item { Notice(ui.feedError + if (index != null) "，显示最近一次保存的状态" else "", true) }
-        if(busy)item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        if(profile!=null && !busy && index==null && ui.feedError==null)
-            item{Shortcut(Mark.REFRESH,"读取订阅状态","点此读取订阅源、视频与服务健康",Iris,SoftSea,click=onReload)}
-        item{site.litzs.pulse.widget.RssPlanRow()}
         item { Options(listOf("订阅源", "服务健康", "视频订阅"), tab, selectTab) }
-        if (plans.isNotEmpty() && tab != 1) item {
-            FilterChip(plansOnly, { plansOnly = !plansOnly }, { Text("只看单源计划  ·  " + plans.size) })
+        if (busy) item {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Small(ui.submitted ?: if (index?.busy == true) "FreshRSS 正在处理任务" else "正在读取状态")
+            }
+        }
+        if (ui.feedError != null) item {
+            Notice(ui.feedError + if (index != null) "，上次同步的数据仅供查看。" else "", true)
+        }
+        if (profile != null && !busy && (index == null || readOnly) && tab != 1) item {
+            Shortcut(Mark.REFRESH, if (index == null && ui.feedError == null) "读取订阅状态" else "重新读取订阅",
+                when {
+                    index?.cached != true -> "仅同步列表、未读数与服务健康"
+                    index.syncedAt <= 0 -> "缓存缺少上次同步时间，读取后可操作"
+                    else -> "当前显示缓存，重新读取后可操作"
+                },
+                Tide, SoftSea, click = onReload)
+        }
+        if (profile != null && tab == 1 && index == null) item {
+            Shortcut(Mark.REFRESH, "检查服务", "仅读取服务和订阅状态", Tide, SoftSea, click = onReload)
         }
         if (index != null) {
-            if (readOnly)
-                item {
-                    Notice(
-                        "服务器仍可连接，FreshRSS 的订阅列表暂时无法读取。" +
-                            (if (feeds.isEmpty()) "请检查服务健康。" else "下面是上次同步的订阅。"),
-                        true,
-                    )
-                }
-            if (busy) item { Notice(ui.submitted ?: "FreshRSS 正在处理任务") }
-            else
-                index.report?.let { result ->
-                    item { Notice(reportText(result), result.error || result.failed > 0) }
-                }
+            if (index.feedUnavailable && tab != 1) item {
+                Notice(index.problems.firstOrNull()?.let(::rssProblem) ?: "FreshRSS 订阅列表暂不可用，请检查服务健康。", true)
+            }
+            if (!index.feedUnavailable && index.problems.isNotEmpty()) item {
+                Notice(index.problems.joinToString("\n", transform = ::rssProblem), true)
+            }
+            if (!ui.sending && ui.receipts.isNotEmpty()) item {
+                FeedReceipts(ui.receipts, if (canAdd) { action -> draft = action; add = true } else null)
+            }
+            if (!busy && index.report != null && (ui.receipts.isEmpty() ||
+                    index.report.at > ui.receipts.last().at)) item {
+                Notice("上次任务  ·  " + reportText(index.report),
+                    index.report.error || index.report.failed > 0 || index.report.duplicate)
+            }
             if (tab == 1) {
-                item { Column { RssHealth(index) } }
-            } else {
-                if (tab == 0 && (!readOnly || feeds.isNotEmpty())) item { RssSummary(index) }
-                if (tab == 2 && !readOnly && index.supports("youtube"))
+                item { Column { RssHealth(index, ui.checking || ui.sending, onReload) } }
+                val failed = feeds.filter { !it.disabled && it.errors > 0 }
+                if (failed.isNotEmpty()) {
                     item {
-                        if (busy || groups.isEmpty())
-                            Notice(if (busy) "本次操作结束后可以添加频道" else "还没有可以添加频道的分类")
-                        else
-                            Shortcut(Mark.ADD, "新增视频频道", if (index.supports("bili")) "YouTube 或哔哩哔哩" else "YouTube 频道", Copper, SoftOrange) {
-                                add = true
-                            }
-                    }
-                if (tab == 0 && !readOnly && !index.supports("refresh"))
-                    item { Notice("自动抓取由 FreshRSS 管理。刷新计划会同步分类、未读数与服务状态。") }
-                if (tab == 0 && index.supports("refresh"))
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FilledTonalButton(
-                                onClick = { onRefresh(FeedAction("all", "抓取全部")) },
-                                enabled = !busy && !readOnly,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("抓取全部")
-                            }
-                            if (index.supports("retry")) OutlinedButton(
-                                onClick = { onRefresh(FeedAction("errors", "重试异常源")) },
-                                enabled =
-                                    !busy &&
-                                        !readOnly &&
-                                        feeds.any { it.errors > 0 && !it.disabled },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("重试异常源")
-                            }
-                        }
-                    }
-                item {
-                    OutlinedTextField(
-                        query,
-                        { query = it },
-                        Modifier.fillMaxWidth(),
-                        placeholder = { Text("搜索订阅源或分类") },
-                        leadingIcon = { Glyph(Mark.SEARCH, Quiet, 19.dp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
-                    )
-                }
-                if (tab == 0) item { Options(options, filter) { filter = it } }
-                val sections =
-                    categories.mapNotNull { cat ->
-                        val entries =
-                            feeds.filter {
-                            (!plansOnly || it.id in scheduled) && it.categoryId == cat.id &&
-                                    feedMatches(
-                                        it,
-                                        cat.title,
-                                        query,
-                                        if (tab == 2) "视频" else options[filter],
-                                    )
-                            }
-                        if (entries.isEmpty()) null else cat to entries
-                    }
-                if (sections.isEmpty())
-                    item {
-                        Notice(if (tab == 2) "尚无匹配的视频源。添加频道后可在这里检查更新时间、抓取状态和未读数。" else "没有匹配的订阅源")
-                    }
-                sections.forEach { (cat, entries) ->
-                    val folded = cat.id in closed
-                    item(key = "c" + cat.id) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Row(
-                                Modifier.weight(1f)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        closed =
-                                            ArrayList(
-                                                if (folded) closed - cat.id else closed + cat.id
-                                            )
-                                    }
-                                    .padding(vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Glyph(if (folded) Mark.NEXT else Mark.DOWN, Quiet, 15.dp)
-                                Spacer(Modifier.width(5.dp))
-                                Strong(cat.title, 16, modifier = Modifier.weight(1f))
-                                Small(entries.size.toString() + " 个")
+                            Strong("抓取异常  ·  " + failed.size, 18, modifier = Modifier.weight(1f))
+                            if (index.supports("single")) TextButton({ retry = true }, enabled = writable) {
+                                Text("选择重试")
                             }
-                            if (cat.id > 0 && tab == 0 && index.supports("group"))
-                                TextButton(
-                                    enabled = !busy && !readOnly,
-                                    onClick = {
-                                        onRefresh(FeedAction("category/" + cat.id, cat.title))
-                                    },
-                                ) {
-                                    Text("抓取整组")
-                                }
                         }
                     }
-                    if (!folded)
-                        items(entries, key = { it.id }) { f ->
-                            val checked = checked(f.checked)
-                            val overdue =
-                                checked != null &&
-                                    System.currentTimeMillis() / 1000 - checked >
-                                        maxOf(7200, f.period * 3)
-                            val state =
-                                when {
-                                    f.disabled -> "已暂停"
-                                    f.errors > 0 -> "抓取失败"
-                                    overdue -> "长时间未更新"
-                                    else -> minuteTime(checked)
-                                }
-                            Shortcut(
-                                if (f.kind == "rss") Mark.RSS else Mark.PLAY,
-                                f.title,
-                            scheduled[f.id]?.let { "单源 · " + it.clock.caption() + if (it.notify) " · 提醒" else "" }
-                                ?: if (f.period == 0) f.unread?.let { "未读 $it 条" } ?: "已订阅"
-                                   else state + "  ·  " + (f.entries?.toString() ?: "—") + " 条",
-                                if (f.errors > 0) Copper else Lime,
-                                if (f.errors > 0) SoftOrange else SoftBlue,
-                                if (f.period == 0) "" else f.unread?.toString().orEmpty(),
-                            ) {
-                                chosen = f.id
-                                moving = false
-                                renaming = false
-                            }
+                    items(failed, key = { "failure-" + it.id }) { f ->
+                        Shortcut(Mark.ALERT, f.title, sourceProblem(f.failureCode), Copper, SoftOrange) {
+                            chosen = f.id
                         }
+                    }
+                }
+            }
+            if (tab == 0 && (!index.feedUnavailable || feeds.isNotEmpty())) item { RssSummary(index) }
+        }
+        if (profile != null) item { site.litzs.pulse.widget.RssPlanRow() }
+        if (index != null && tab != 1) {
+            if (tab == 2 && index.supports("youtube") && !readOnly) item {
+                if (busy || groups.isEmpty())
+                    Notice(if (busy) "本次操作结束后可以添加频道" else "请先在 FreshRSS 创建分类")
+                else Shortcut(Mark.ADD, "新增视频频道",
+                    if (index.supports("bili")) "YouTube 或哔哩哔哩" else "YouTube 频道", Copper, SoftOrange) {
+                    draft = null
+                    add = true
+                }
+            }
+            if (tab == 0 && !readOnly && !index.supports("refresh")) item {
+                Small("刷新计划同步列表与未读数。抓取由 FreshRSS 安排。", lines = 3)
+            }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    OutlinedTextField(query, { query = it.take(160) }, Modifier.weight(1f),
+                        placeholder = { Text(if (tab == 2) "搜索视频频道" else "搜索订阅源或分类") },
+                        leadingIcon = { Glyph(Mark.SEARCH, Quiet, 19.dp) },
+                        trailingIcon = if (query.isBlank()) null else ({
+                            IconButton({ query = "" }) { Glyph(Mark.CLOSE, Quiet, 18.dp, "清空搜索") }
+                        }),
+                        singleLine = true, shape = RoundedCornerShape(18.dp))
+                    if (tab == 0) Tool(Mark.FOLDER, "管理分类", Tide, SoftSea) { managing = true }
+                }
+            }
+            item {
+                if (tab == 0) Options(options, filter) { filter = it }
+                else Options(videoOptions, videoFilter) { videoFilter = it }
+            }
+            if ((tab == 0 && category != null) || plans > 0) item {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (tab == 0 && category != null) FilterChip(true, { categoryId = null }, {
+                        Text("分类 · " + category.title)
+                    }, trailingIcon = { Glyph(Mark.CLOSE, Tide, 15.dp, "取消分类筛选") })
+                    if (plans > 0) FilterChip(plansOnly, { plansOnly = !plansOnly }, {
+                        Text("只看单源计划  ·  " + plans)
+                    })
+                }
+            }
+            if (tab == 0 && (index.supports("refresh") || index.supports("single") || index.supports("retry"))) item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (index.supports("single") || index.supports("retry")) FilledTonalButton(
+                        onClick = {
+                            if (index.supports("single")) retry = true
+                            else confirm = FeedAction("errors", "重试全部异常源")
+                        },
+                        enabled = writable && errors > 0, modifier = Modifier.weight(1f),
+                    ) { Text("重试异常源") }
+                    if (index.supports("refresh")) OutlinedButton(
+                        onClick = { confirm = FeedAction("all", "抓取全部订阅") },
+                        enabled = writable && feeds.any { !it.disabled }, modifier = Modifier.weight(1f),
+                    ) { Text("抓取全部") }
+                }
+            }
+            if (sections.isEmpty()) item {
+                Notice(if (tab == 2) "没有匹配的视频源。添加频道后可在这里查看更新和未读数。"
+                    else if (category != null) "此分类下没有匹配的订阅。可在源详情里移动分类。"
+                    else "没有匹配的订阅源")
+                if (category != null || query.isNotBlank() || filter != 0 || videoFilter != 0 || plansOnly)
+                    TextButton({ resetFilters() }) { Text("清除筛选") }
+            }
+            sections.forEach { (cat, entries) ->
+                val folded = cat.id in closed
+                item(key = "c" + cat.id) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).clip(CircleShape).clickable {
+                            closed = ArrayList(if (folded) closed - cat.id else closed + cat.id)
+                        }.heightIn(min = 46.dp).padding(end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Glyph(if (folded) Mark.NEXT else Mark.DOWN, Quiet, 15.dp)
+                            Spacer(Modifier.width(5.dp))
+                            Strong(cat.title, 16, modifier = Modifier.weight(1f))
+                            Small(entries.size.toString() + " 个")
+                        }
+                        if (cat.id > 0 && tab == 0 && index.supports("group")) {
+                            val action = FeedAction("category/" + cat.id, "抓取分类「" + cat.title + "」")
+                            TextButton({ confirm = action }, enabled = writable && index.allows(action)) { Text("抓取整组") }
+                        }
+                    }
+                }
+                if (!folded) items(entries, key = { it.id }) { feed ->
+                    val warning = feed.errors > 0 && !feed.disabled
+                    Shortcut(if (feed.kind == "rss") Mark.RSS else Mark.PLAY, feed.title,
+                        feed.status(scheduled[feed.id]), if (warning) Copper else if (feed.disabled) Quiet else Lime,
+                        if (warning) SoftOrange else if (feed.disabled) Paper else SoftBlue,
+                        feed.unread?.toString() ?: "—") { chosen = feed.id }
                 }
             }
         }
     }
-    if (add && !readOnly && index?.supports("youtube") == true)
-        NewVideo(profile, groups, index.supports("bili"), { add = false }) {
-            add = false
-            onRefresh(it)
-        }
-    if (profile != null) feeds.find { it.id == planFeed }?.let { selected ->
-        PlanEditor(RefreshPlan.RSS, selected, index) { planFeed = -1L }
+    if (index == null || profile == null) return
+    if (add && index.supports("youtube")) NewVideo(profile, groups, writable, index.supports("bili"), index.account, draft,
+        { add = false }, ::send)
+    if (managing) FeedCategories(index, categoryId, writable, { managing = false }, {
+        resetFilters()
+        categoryId = it
+        managing = false
+    }, ::send)
+    if (retry) RetrySources(index, if (tab == 1) feeds else matching, writable, { retry = false }, ::send)
+    confirm?.let { action ->
+        val visible = matching.filter { it.categoryId !in closed }.mapTo(hashSetOf()) { it.id }
+        ConfirmFetch(index, action, visible, writable, { confirm = null }, ::send)
     }
-    feeds
-        .find { it.id == chosen }
-        ?.let { f ->
-            fun send(action: String, label: String) {
-                chosen = -1
-                onRefresh(FeedAction(action, label))
-            }
-            ModalBottomSheet(onDismissRequest = { chosen = -1 }, containerColor = Panel) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 22.dp, end = 22.dp, bottom = 35.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Strong(f.title, 20, lines = 3)
-                    if (f.period == 0) Small("由 FreshRSS 自动抓取")
-                    else Small(
-                        "最近抓取 " +
-                            minuteTime(checked(f.checked)) +
-                            "  ·  间隔约 " +
-                            (f.period / 60) +
-                            " 分钟"
-                    )
-                    if (renaming) {
-                        var nickname by remember(f.id) { mutableStateOf(f.title.take(48)) }
-                        OutlinedTextField(
-                            nickname,
-                            { nickname = it.take(48) },
-                            label = { Text("订阅源名称") },
-                            singleLine = true,
-                            isError = !validFeedName(nickname),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Small("保存到服务器 FreshRSS。同一账号下的阅读器同步后会收到新名称。", lines = 4)
-                        Button(
-                            enabled =
-                                !busy &&
-                                    !readOnly &&
-                                    nickname.isNotBlank() &&
-                                    nickname.trim() != f.title &&
-                                    validFeedName(nickname),
-                            onClick = {
-                                chosen = -1
-                                onRefresh(FeedAction("rename/" + f.id, "修改名称", nickname.trim()))
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("保存名称")
-                        }
-                        TextButton(onClick = { renaming = false }) { Text("返回") }
-                    } else if (!moving) {
-                        if (index?.supports("single") == true) Button(
-                            enabled = !busy && !readOnly && !f.disabled,
-                            onClick = { send(f.id.toString(), f.title) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("现在抓取此源")
-                        }
-                        if (profile != null && ServiceProfile.routes.ready) OutlinedButton(
-                            onClick = { planFeed = f.id; chosen = -1 },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Glyph(Mark.CLOCK, Tide, 18.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("单源刷新与提醒")
-                        }
-                        if (index?.supports("rename") == true) FilledTonalButton(
-                            enabled = !busy && !readOnly,
-                            onClick = { renaming = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("修改名称")
-                        }
-                        if (index?.supports("move") == true) FilledTonalButton(
-                            enabled = !busy && !readOnly,
-                            onClick = { moving = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("移动到其他分类")
-                        }
-                        if (index?.supports("pause") == true) TextButton(
-                            enabled = !busy && !readOnly,
-                            onClick = {
-                                send((if (f.disabled) "resume/" else "pause/") + f.id, f.title)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(if (f.disabled) "恢复自动抓取" else "暂停自动抓取")
-                        }
-                    } else
-                        groups.forEach { g ->
-                            TextButton(
-                                enabled = g.id != f.categoryId && !busy,
-                                onClick = { send("move/" + f.id + "/" + g.id, "移动分类") },
-                            ) {
-                                Text(g.title + if (g.id == f.categoryId) "  ·  当前" else "")
-                            }
-                        }
-                }
-            }
+    feeds.find { it.id == planFeed }?.let { selected ->
+        PlanEditor(RefreshPlan.RSS, selected, if (readOnly) index.copy(feedUnavailable = true) else index) { planFeed = null }
+    }
+    feeds.find { it.id == chosen }?.let { feed ->
+        FeedSourceSheet(index, feed, scheduled[feed.id], writable, !readOnly && index.supports("preview"),
+            { chosen = null }, { preview = feed.id; chosen = null },
+            if (ServiceProfile.routes.ready) ({ planFeed = feed.id; chosen = null }) else null, ::send)
+    }
+    if (preview != null) {
+        val feed = feeds.find { it.id == preview }
+        if (feed == null || !index.supports("preview") || index.cached || index.feedUnavailable) {
+            LaunchedEffect(preview) { preview = null }
+        } else {
+            val create = LocalRssPreview.current
+            val source = remember(profile, index.account, feed.id, create) { create(ctx, profile, index, feed.id) }
+            RssPreviewSheet(checkNotNull(index.account), feed, source) { preview = null }
         }
+    }
 }

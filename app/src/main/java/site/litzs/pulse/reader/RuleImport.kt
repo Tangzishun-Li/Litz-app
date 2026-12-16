@@ -25,6 +25,25 @@ internal class RulePlan(
     val selected = choices.filter { it.selected }.map { it.item.id }.toSet()
     val counts = choices.groupingBy { it.status }.eachCount()
     val visible = RuleRows(choices)
+    val groups=choices.asSequence().flatMap {it.item.site?.groups.orEmpty().asSequence()}.groupingBy {it}.eachCount()
+    val ungrouped=choices.count {it.item.site?.groups?.isEmpty()==true}
+
+    fun filter(term:String,status:RuleStatus?,group:String?,picked:Set<String>?):RuleRows {
+        val word=term.trim()
+        if(word.isBlank() && status==null && group==null && picked==null)return visible
+        return RuleRows(choices.filter { row->
+            val item=row.item
+            val names=item.site?.groups.orEmpty()
+            (status==null || status==row.status) && (picked==null || item.id in picked) &&
+                (group==null || if(group.isEmpty())names.isEmpty() else group in names) &&
+                (word.isBlank() || item.name.contains(word,true) || item.group.contains(word,true) ||
+                    item.site?.host?.contains(word,true)==true)
+        })
+    }
+
+    // Existing entries may have a locally assigned identifier different from the manifest's.
+    fun importedIds(selected:Set<String>)=choices.asSequence().filter {it.item.id in selected}
+        .map {it.old?.id ?: it.item.id}.toCollection(linkedSetOf())
 }
 
 internal class RuleRows(val rows: List<RuleChoice>) {
@@ -47,13 +66,14 @@ internal object RuleImport {
     private fun signature(obj: JSONObject) = digest(obj.toString())
     private fun key(item: RuleItem) = item.site?.url ?: item.id
 
-    fun history(c: Context, subscriptions: List<RuleSub>): Map<Long,RuleLog> {
-        val snapshot=RuleStore(c).snapshot()
+    fun history(c:Context,subscriptions:List<RuleSub>?=null,snapshot:JSONObject=RuleStore(c).snapshot()):Map<Long,RuleLog> {
         val sites=Sources.list(c).associateBy { it.id }
         val flags=sites.mapValues { it.value.participation(c) }
-        return subscriptions.associate { sub ->
+        val all=subscriptions ?: snapshot.optJSONArray("subscriptions")?.objects().orEmpty().map {RuleStore.decode(it)}
+        return all.associate { sub ->
             val row=sync(snapshot,sub)
-            val ids=row.memberIds().intersect(sites.keys)
+            val ids=if(sub.type==RuleSubType.BOOK_SOURCE || sub.type==RuleSubType.AUTO)
+                row.memberIds().intersect(sites.keys) else emptySet()
             sub.id to RuleLog(row.optLong("at"),row.optInt("changed"),row.optInt("review"),row.optBoolean("failed"),
                 ids.size,ids.count { flags[it]==Participation.READY },row.has("undo"))
         }

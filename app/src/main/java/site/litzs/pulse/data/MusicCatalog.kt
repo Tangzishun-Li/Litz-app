@@ -91,6 +91,9 @@ internal class MusicHomeSnapshot(
 internal data class LibraryGroup(
     val id: LibraryKey, val title: String, val subtitle: String, val songs: List<Track>
 )
+internal enum class SongOrder(val title: String) {
+    TITLE("曲名"), ARTIST("歌手"), ALBUM("专辑与曲序"), DURATION("时长从长到短")
+}
 internal class LibraryIndex(
     val rows: List<CatalogSong> = emptyList(),
     val groups: List<LibraryGroup> = emptyList(),
@@ -99,7 +102,8 @@ internal class LibraryIndex(
     val tracks = rows.map { it.track }
     companion object {
         /** Build on a worker thread. Android ICU includes Chinese pinyin buckets. */
-        fun build(all: List<CatalogSong>, facet: LibraryFacet, origin: MusicOrigin, term: String): LibraryIndex {
+        fun build(all: List<CatalogSong>, facet: LibraryFacet, origin: MusicOrigin, term: String,
+                  order: SongOrder = SongOrder.TITLE): LibraryIndex {
             val needle = term.musicKey()
             val seen = all.filter { row ->
                 origin.accepts(row) && (needle.isBlank() || with(row) {
@@ -123,7 +127,18 @@ internal class LibraryIndex(
                 }
             }
             if (facet == LibraryFacet.TRACK) {
-                return LibraryIndex(rows = sorted(seen) { it.track.name }, letters = positions)
+                val rows = when (order) {
+                    SongOrder.TITLE -> sorted(seen) { it.track.name }
+                    SongOrder.ARTIST -> sorted(seen) { it.track.artist }
+                    SongOrder.ALBUM -> {
+                        val byNumber = seen.sortedWith(compareBy(
+                            { it.track.pressing.disc.toIntOrNull() ?: 1 },
+                            { it.track.pressing.number.toIntOrNull() ?: Int.MAX_VALUE }))
+                        sorted(byNumber) { it.track.album }
+                    }
+                    SongOrder.DURATION -> seen.sortedByDescending { it.track.duration }
+                }
+                return LibraryIndex(rows = rows, letters = positions)
             }
             val groups = seen.groupBy { row ->
                 val t = row.track

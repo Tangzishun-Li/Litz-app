@@ -132,7 +132,13 @@ private fun ShelfCell(
 
 @Composable
 private fun GroupCard(card:SectionCard,open:()->Unit) {
-    val art=remember(card) { card.books.sortedByDescending {it.id==card.first}.take(3) }
+    val art=remember(card) {
+        val cover=if(card.first.isEmpty())null else card.books.find {it.id==card.first}
+        if(cover==null)card.books.take(3)
+        else listOf(cover)+card.books.asSequence().filterNot {it.id==cover.id}.take(2).toList()
+    }
+    val unread=remember(card.books) {card.books.count {ShelfLogic.matches(it,"未读")}}
+    val fresh=remember(card.books) {card.books.count {it.newChapters>0}}
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(17.dp)).background(Panel)
         .clickable(onClick=open).padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
         Box(Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(10.dp))
@@ -144,7 +150,8 @@ private fun GroupCard(card:SectionCard,open:()->Unit) {
             }
         }
         Strong(card.title,16,lines=2)
-        Small(""+card.books.size+" 本  ·  "+card.books.count {it.opened==0L && !it.finished}+" 本未读",Tide)
+        Small(""+card.books.size+" 本  ·  "+unread+" 本未读",Tide)
+        if(fresh>0)Small(""+fresh+" 本有更新",Copper)
     }
 }
 
@@ -162,7 +169,7 @@ private fun Modifier.manageDrag(
             offset.x>=it.offset.x && offset.x<it.offset.x+it.size.width &&
                 offset.y>=it.offset.y && offset.y<it.offset.y+it.size.height
         } ?: return -1
-        return keys.indexOf(cell.key as? String ?: return -1)
+        return if(keys.getOrNull(cell.index)==cell.key)cell.index else -1
     }
     fun hit() {
         val at=index(position)
@@ -206,18 +213,19 @@ internal fun ColumnScope.ShelfGrid(
     directories:Boolean,seriesRoot:Boolean,managing:Boolean,sorting:Boolean,selected:List<String>,refreshing:Boolean,
     select:(List<String>)->Unit,details:(Volume)->Unit,read:(Volume)->Unit,hold:(Volume)->Unit,
     categoryChange:(String)->Unit,show:(ShelfPanel)->Unit,refresh:()->Unit,
-    preparing:Boolean=false,searching:Boolean=false,
+    preparing:Boolean=false,searching:Boolean=false,reviewing:Boolean=false,styles:Map<String,FolderStyle> = emptyMap(),
+    query:String="",refinement:ShelfFilter=ShelfFilter(),
 ) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     val checking by ShelfLogic.updating.collectAsState()
-    val rev by ReaderStore.rev.collectAsState()
-    val cards=remember(all,groups,directories,seriesRoot,rev) {
+    val cards=remember(all,groups,directories,seriesRoot,styles) {
         when {
             directories -> {
-                val grouped=all.flatMap {v->v.groups.map {it to v}}.groupBy({it.first},{it.second})
+                val grouped=mutableMapOf<String,MutableList<Volume>>()
+                for(v in all)for(name in v.groups)grouped.getOrPut(name){mutableListOf()}.add(v)
                 listOf(SectionCard("全部","全部藏书",all,""))+
-                    groups.map {SectionCard(FOLDER+it,it,grouped[it].orEmpty(),ShelfFolders.style(c,it).cover)}+
+                    groups.map {SectionCard(FOLDER+it,it,grouped[it].orEmpty(),styles[it]?.cover.orEmpty())}+
                     listOf(SectionCard("未归档","未归档",all.filter {it.groups.isEmpty()},""))
             }
             seriesRoot -> all.filter {it.series.isNotBlank()}.groupBy {it.series}
@@ -243,10 +251,16 @@ internal fun ColumnScope.ShelfGrid(
     Box(Modifier.weight(1f).fillMaxWidth()) {
         if(preparing && !directories && !seriesRoot) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=16.dp))
-        } else holder.SaveableStateProvider(if(searching)"search:$category" else category) {
-            val grid=rememberLazyGridState()
-            val moved by remember {derivedStateOf {grid.firstVisibleItemIndex>4}}
-            val gesture=if(!managing)Modifier else Modifier.manageDrag(grid,keys,sorting,{latestSelection},select,{over=it},
+        } else holder.SaveableStateProvider(when {
+            reviewing -> "picked:$category"
+            searching -> "search:$category"
+            else -> category
+        }) {
+            // Changes to the search reset only this projection. The shelf keeps its own position.
+            val search=if(searching && !reviewing)query to refinement else null
+            val grid=key(search){rememberLazyGridState()}
+            val moved by remember(grid) {derivedStateOf {grid.firstVisibleItemIndex>4}}
+            val gesture=if(!managing || reviewing)Modifier else Modifier.manageDrag(grid,keys,sorting,{latestSelection},select,{over=it},
                 {a,b->ShelfFolders.customize(c,ShelfLogic.key(category),
                     ShelfFolders.style(c,ShelfLogic.key(category)).copy(sort=8,reverse=false,ids=ShelfLogic.move(keys,a,b)))},scope)
             @Composable fun content() {
@@ -264,7 +278,10 @@ internal fun ColumnScope.ShelfGrid(
                         }
                         if(books.isEmpty())item(span={GridItemSpan(maxLineSpan)}) {
                             Column(Modifier.fillMaxWidth().padding(top=18.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                                if(all.isEmpty() && category=="全部") EmptyLibrary {show(ShelfPanel.ADD)}
+                                if(searching) {
+                                    Small("当前书组内没有匹配项")
+                                    TextButton({show(ShelfPanel.FILTER)}){Text("调整筛选")}
+                                } else if(all.isEmpty() && category=="全部") EmptyLibrary {show(ShelfPanel.ADD)}
                                 else {
                                     Small(if(category=="更新失败")"没有查更失败的书" else "这里还没有符合条件的书")
                                     TextButton({show(if(category.startsWith(FOLDER))ShelfPanel.FOLDERS else ShelfPanel.ADD)}) {
@@ -282,8 +299,8 @@ internal fun ColumnScope.ShelfGrid(
                 Column(Modifier.align(Alignment.BottomEnd).padding(10.dp).background(Panel.copy(alpha=.95f),RoundedCornerShape(24.dp)),
                     horizontalAlignment=Alignment.CenterHorizontally) {
                     if(books.size>60 && !directories && !seriesRoot && !managing) {
-                        val position by remember {derivedStateOf{grid.firstVisibleItemIndex}}
-                        var slider by remember {mutableStateOf<Int?>(null)}
+                        val position by remember(grid) {derivedStateOf{grid.firstVisibleItemIndex}}
+                        var slider by remember(grid) {mutableStateOf<Int?>(null)}
                         if(slider!=null) {
                             val at=requireNotNull(slider).coerceIn(books.indices)
                             Small(books[at].title,Print,Modifier.width(164.dp).padding(10.dp),lines=1)

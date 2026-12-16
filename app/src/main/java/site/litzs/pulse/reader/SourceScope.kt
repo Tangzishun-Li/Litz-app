@@ -76,12 +76,19 @@ internal data class SearchScope(
     val empty get() = !all && groups.isEmpty() && batches.isEmpty() && sites.isEmpty()
     fun select(index: SourceIndex): Set<String> {
         if (all) return index.sites.mapTo(linkedSetOf()) { it.id }
-        val fromBatches = batches.flatMap { index.batches[it]?.ids.orEmpty() }.toSet()
-        return index.pool.filter { s -> s.id in sites || s.id in fromBatches ||
-            s.groups.any { it in groups } }.mapTo(linkedSetOf()) { it.id }
+        val ids=sites.toMutableSet()
+        batches.forEach {ids.addAll(index.batches[it]?.ids.orEmpty())}
+        groups.forEach {ids.addAll(index.groupIds[it].orEmpty())}
+        // Always preserve the user's source order, even when selecting groups in reverse.
+        return index.pool.asSequence().map {it.id}.filter {it in ids}.toCollection(linkedSetOf())
+    }
+    fun repeatedLinks(index:SourceIndex):Int {
+        if(batches.size<2)return 0
+        val ids=hashSetOf<String>()
+        return batches.sumOf {id->index.batches[id]?.ids.orEmpty().count {!ids.add(it)}}
     }
     fun stale(index: SourceIndex) = !all && (empty || sites.any { it !in index.byId } ||
-        groups.any { it !in index.groups } || batches.any { index.batches[it]?.ids.isNullOrEmpty() })
+        groups.any { it !in index.groupIds } || batches.any { index.batches[it]?.ids.isNullOrEmpty() })
     fun title(index: SourceIndex): String {
         if (all) return "全部书源"
         if (empty) return "未选书源"
@@ -99,6 +106,8 @@ internal data class SearchScope(
                 values("sites"),o.optBoolean("all"))
         }
         fun from(sub: RuleSub) = SearchScope(batches=setOf(sub.id))
+        fun linked(selection:Set<Long>,history:Map<Long,RuleLog>) =
+            SearchScope(batches=selection.filterTo(linkedSetOf()) {(history[it]?.linked ?: 0)>0})
         fun single(site: ReadingSource) = SearchScope(sites=setOf(site.id))
         fun default(index: SourceIndex) = if (index.sites.isEmpty()) single(Catalog.guten) else SearchScope(all=true)
     }
@@ -130,9 +139,11 @@ internal class SearchMemory(c: Context) {
 internal fun String.searchText() = Normalizer.normalize(trim(),Normalizer.Form.NFKC)
     .lowercase(Locale.ROOT).filterNot { it.isWhitespace() }
 
+internal fun String.searchAuthor()=trim().removePrefix("作者：").removePrefix("作者:").searchText()
+
 internal data class SearchEdition(val site: ReadingSource, val hit: ShelfHit) {
     val name=hit.title.searchText()
-    val author=hit.author.removePrefix("作者：").removePrefix("作者:").searchText()
+    val author=hit.author.searchAuthor()
     val key = if (author.isEmpty() || hit.sub) "u\u0000"+site.id+"\u0000"+hit.url
         else "w\u0000"+name+"\u0000"+author
     fun rank(q:String) = when {

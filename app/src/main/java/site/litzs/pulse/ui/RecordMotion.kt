@@ -7,7 +7,10 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.positionChange
+import site.litzs.pulse.data.LitzPlayer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -45,6 +48,7 @@ internal fun PlayerStage(
     tone: Color, bounds: SleeveBounds, content: @Composable BoxWithConstraintsScope.() -> Unit
 ) {
     val dock = LocalMusicWindow.current
+    val origin = remember { dock?.lifted }
     val entrance = remember { Animatable(1f) }
     val onExit by rememberUpdatedState(exit)
     Dialog(onDismissRequest = { if (enabled) motion.complete(onExit) },
@@ -56,9 +60,15 @@ internal fun PlayerStage(
             val window = (view.parent as? DialogWindowProvider)?.window
             window?.setDimAmount(0f)
             window?.setWindowAnimations(0)
-            onDispose { bounds.room = null }
+            onDispose { bounds.room = null; dock?.coverAlpha = 1f; dock?.lifted = null }
         }
-        LaunchedEffect(Unit) { entrance.animateTo(0f, tween(285, easing = FastOutSlowInEasing)) }
+        LaunchedEffect(Unit) {
+            entrance.animateTo(0f, tween(if (origin == null) 285 else 210, easing = FastOutSlowInEasing))
+        }
+        LaunchedEffect(dock, page) {
+            snapshotFlow { if (page != 0) 1f else ((motion.fraction - .72f) / .28f).coerceIn(0f, 1f) }
+                .collect { dock?.coverAlpha = it }
+        }
         PredictiveBackHandler(enabled = enabled) { events ->
             try {
                 events.collect { e -> motion.drag(e.swipeEdge == BackEventCompat.EDGE_RIGHT, e.progress) }
@@ -73,13 +83,14 @@ internal fun PlayerStage(
             .graphicsLayer {
                 val leave = if (page == 0) motion.fraction else 0f
                 val progress = maxOf(entrance.value, leave).coerceIn(0f, 1f)
-                val target = dock?.anchor?.takeUnless { it.isEmpty }
+                val launching = entrance.value > 0f && origin != null && leave == 0f
+                val target = if (launching) origin else dock?.anchor?.takeUnless { it.isEmpty }
                 val source = bounds.record.takeUnless { it.isEmpty }
                 val center = Offset(size.width * .5f, size.height * .5f)
                 val cover = source?.center ?: Offset(center.x, size.height * .36f)
                 val end = target?.center ?: Offset(42.dp.toPx(), size.height - 110.dp.toPx())
                 val small = ((target?.width ?: 44.dp.toPx()) / (source?.width ?: size.width * .79f))
-                    .coerceIn(.08f, .36f)
+                    .coerceIn(.08f, if (launching) .85f else .36f)
                 val fraction = progress * (.55f + .45f * progress)
                 val scale = 1f - (1f - small) * fraction
                 scaleX = scale
@@ -87,7 +98,7 @@ internal fun PlayerStage(
                 val bend = if (entrance.value > 0f) 0f else motion.edge * size.width * .29f * progress * (1 - progress)
                 translationX = (end.x - center.x - (cover.x - center.x) * small) * fraction + bend
                 translationY = (end.y - center.y - (cover.y - center.y) * small) * fraction
-                alpha = (1f - (progress - .72f) / .28f).coerceIn(0f,1f)
+                alpha = if (launching) 1f - .18f * progress else (1f - (progress - .72f) / .28f).coerceIn(0f,1f)
                 clip = progress > 0f
                 shape = RoundedCornerShape((progress * 55).dp)
                 shadowElevation = if (progress > 0f) 9.dp.toPx() else 0f
@@ -110,27 +121,55 @@ internal fun Modifier.recordDrag(
     val shift by animateFloatAsState(side, spring(stiffness = Spring.StiffnessMedium), label = "横向切歌")
     return graphicsLayer { translationX = shift * .24f; rotationZ = shift / threshold * 1.4f }
         .pointerInput(motion, threshold) {
-            var drag = Offset.Zero
-            detectDragGestures(onDragStart = { drag = Offset.Zero },
-                onDragCancel = { side = 0f; motion.cancel() },
-                onDragEnd = {
-                    side = 0f
-                    val action = recordGesture(drag.x, drag.y, threshold)
-                    if (action != RecordGesture.COLLAPSE) motion.cancel()
-                    when (action) {
-                        RecordGesture.PREVIOUS -> onPrevious()
-                        RecordGesture.NEXT -> onNext()
-                        RecordGesture.WORDS -> onLyrics()
-                        RecordGesture.COLLAPSE -> motion.complete(onExit)
-                        RecordGesture.NONE -> Unit
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val entry = LitzPlayer.state.value.currentId
+                var drag = Offset.Zero
+                var axis: Boolean? = null
+                var claimed = false
+                var closing = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.singleOrNull()
+                        if (change == null || change.id != down.id || change.isConsumed ||
+                            entry != LitzPlayer.state.value.currentId) {
+                            event.changes.forEach { it.consume() }
+                            break
+                        }
+                        drag += change.positionChange()
+                        if (!claimed && drag.getDistance() < viewConfiguration.touchSlop) {
+                            if (!change.pressed) break
+                            continue
+                        }
+                        claimed = true
+                        change.consume()
+                        if (axis == null) {
+                            if (abs(drag.x) > abs(drag.y) * 1.15f) axis = true
+                            else if (abs(drag.y) > abs(drag.x) * 1.15f) axis = false
+                        }
+                        if (!change.pressed) {
+                            val action = recordGesture(drag.x, drag.y, threshold)
+                            when (action) {
+                                RecordGesture.PREVIOUS -> if (axis == true) onPrevious()
+                                RecordGesture.NEXT -> if (axis == true) onNext()
+                                RecordGesture.WORDS -> if (axis == false) onLyrics()
+                                RecordGesture.COLLAPSE -> if (axis == false) {
+                                    closing = true
+                                    motion.complete(onExit)
+                                }
+                                RecordGesture.NONE -> Unit
+                            }
+                            break
+                        }
+                        if (axis == true) side = drag.x.coerceIn(-threshold * 3, threshold * 3)
+                        if (axis == false && (drag.y > 0f || motion.active))
+                            motion.drag(false, (drag.y / (threshold * 6f)).coerceIn(0f, .86f))
                     }
-                }) { change, amount ->
-                change.consume()
-                drag += amount
-                val horizontal = abs(drag.x) > abs(drag.y)
-                side = if (horizontal) drag.x.coerceIn(-threshold * 3f, threshold * 3f) else 0f
-                if (!horizontal && drag.y > 0f) motion.drag(false, (drag.y / (threshold * 6f)).coerceAtMost(.86f))
-                else if (motion.active) motion.drag(false, 0f)
+                } finally {
+                    side = 0f
+                    if (!closing && claimed && axis == false) motion.cancel()
+                }
             }
         }
 }

@@ -17,9 +17,10 @@ internal data class FolderStyle(
     fun json()=JSONObject().put("visible",visible).put("watch",watch).put("sort",sort).put("reverse",reverse)
         .put("cover",cover).put("ids",JSONArray(ids))
     companion object {
+        private val bookId=Regex("[a-f0-9]{32}")
         fun read(j:JSONObject)=FolderStyle(j.optBoolean("visible",true),j.optBoolean("watch",true),
             j.optInt("sort",-1).coerceIn(-1,8),j.optBoolean("reverse"),j.field("cover").take(32),
-            j.optJSONArray("ids").strings(32000,32).filter { it.matches(Regex("[a-f0-9]{32}")) })
+            j.optJSONArray("ids").strings(32000,32).filter { it.matches(bookId) })
     }
 }
 
@@ -132,22 +133,33 @@ internal object ShelfFolders {
         e.apply()
         ReaderStore.rev.value++
     }
-    fun assign(c:Context,books:List<Volume>,destination:String,how:Membership) {
-        val target=destination.trim().take(40)
-        if(target.isBlank() && how!=Membership.MOVE) return
+    fun assign(c:Context,books:List<Volume>,destination:String,how:Membership) =
+        assign(c,books,listOf(destination),how)
+
+    /** Write all selected groups together. Re-read membership so ADD/REMOVE preserve other edits. */
+    @Synchronized fun assign(c:Context,books:List<Volume>,destinations:List<String>,how:Membership) {
+        val targets=destinations.map {it.trim().take(40)}.filter(String::isNotBlank).toCollection(linkedSetOf())
+        if(targets.isEmpty() && how!=Membership.MOVE) return
         val p=prefs(c)
         val e=p.edit()
         val folders=names(c).toMutableSet()
-        if (target.isNotEmpty() && how!=Membership.REMOVE) folders.add(target)
-        for(book in books) {
+        val hidden=confidential(c)
+        val unlocked=PrivateShelf.unlocked.value
+        require(unlocked || targets.none {it in hidden}) {"无法使用这个分组，请重新选择"}
+        if (how!=Membership.REMOVE) folders.addAll(targets)
+        for(book in books.distinctBy { it.id }) {
             val old=groups(p,book.id)
+            require(unlocked || (!p.getBoolean(book.id+"private",false) && old.none {it in hidden})) {
+                "书架已锁定，请重新选择"
+            }
             folders.addAll(old)
             val result=when(how) {
-                Membership.MOVE -> listOf(target)
-                Membership.ADD -> old+target
-                Membership.REMOVE -> old-target
+                Membership.MOVE -> targets.toList()
+                Membership.ADD -> (old+targets).distinct()
+                Membership.REMOVE -> old.filterNot {it in targets}
             }
-            put(e,book.id,result)
+            require(result.size<=1000) {"单本书最多可加入 1000 个分组"}
+            if(result!=old) put(e,book.id,result)
         }
         e.putStringSet(KEY,folders).apply()
         mask(c)

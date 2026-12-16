@@ -25,6 +25,8 @@ jobs:
         run: python3 ../.github/scripts/check-docs.py
       - name: Exercise interrupted baseline downloads with offline responses
         run: python3 -B ../.github/scripts/test_baseline.py -v
+      - name: Verify cold launch and package observation boundaries
+        run: bash ../.github/scripts/test-installed-identity.sh
       - name: Check Compose profiles
         run: |
           docker compose --profile '*' config --quiet

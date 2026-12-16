@@ -27,6 +27,7 @@ internal val Part.mark
             Part.TOOLS -> Mark.PC
             Part.TRAFFIC -> Mark.TRAFFIC
             Part.BLOG -> Mark.EDIT
+            Part.INTERESTS -> Mark.BOOKMARK
         }
 
 @Composable
