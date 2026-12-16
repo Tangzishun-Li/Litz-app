@@ -187,11 +187,29 @@ private fun UnreadOption(on: Boolean, set: (Boolean) -> Unit) {
 }
 
 @Composable
+private fun rssEditorSession(): String {
+    val c = LocalContext.current
+    val binding by SourceSchedule.bindingRevision.collectAsState()
+    val generation by RssRequests.generation.collectAsState()
+    val routes by ServiceProfile.revision.collectAsState()
+    return remember(c, binding, generation, routes) { SourceSchedule.sessionKey(c) }
+}
+
+@Composable
 internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedIndex? = null, close: () -> Unit) {
     val c = LocalContext.current
+    val rss = plan == RefreshPlan.RSS
+    val session = if (rss) {
+        val current = rssEditorSession()
+        val opened = rememberSaveable { current }
+        if (opened != current || !Part.RSS.enabled(c) || features?.belongsTo(c) == false) {
+            LaunchedEffect(Unit) { close() }
+            return
+        }
+        opened
+    } else null
     val source = remember(feed?.id) { feed?.let { SourceSchedule.find(c, it.id) } }
     val original = remember { source?.clock ?: plan.clock(c) }
-    val rss = plan == RefreshPlan.RSS
     val service = remember { if (rss) features ?: PulseService.cachedFeeds(c) else null }
     val canGrab = rss && if (feed == null) service?.supports("refresh") != false
         else service?.supports("single") == true && !service.feedUnavailable && !feed.disabled
@@ -251,7 +269,10 @@ internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedInd
                 else "停用本源的独立轮询、抓取和提醒。", lines = 3)
             if (feed != null) {
                 Notice("单源计划独立执行。FreshRSS 本身的任务和全量抓取不受影响。")
-                if (source != null) TextButton({ SourceSchedule.save(c, feed, null, false, false); close() }) {
+                if (source != null && session != null) TextButton({
+                    SourceSchedule.edit(c, session) { SourceSchedule.save(c, feed, null, false, false) }
+                    close()
+                }) {
                     Text("移除单源计划，跟随全局")
                 }
             }
@@ -265,8 +286,10 @@ internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedInd
             Spacer(Modifier.height(8.dp))
         }
         Button({
-            if (feed != null) SourceSchedule.save(c, feed, rule, grab && canGrab, notify)
-            else {
+            if (session != null) SourceSchedule.edit(c, session) {
+                if (feed != null) SourceSchedule.save(c, feed, rule, grab && canGrab, notify)
+                else plan.save(c, rule, background, grab && canGrab)
+            } else {
                 plan.save(c, rule, background, grab && canGrab)
                 if (plan == RefreshPlan.TRAFFIC) TrafficAlerts.setMinute(c, reminder)
             }
@@ -279,6 +302,13 @@ internal fun PlanEditor(plan: RefreshPlan, feed: Feed? = null, features: FeedInd
 
 @Composable
 internal fun SourcePlanList() {
+    val session = rssEditorSession()
+    // Retire the selection, pending removal and saved input together on an identity change.
+    key(session) { SourcePlanList(session) }
+}
+
+@Composable
+private fun SourcePlanList(session: String) {
     val c = LocalContext.current
     val revision by RefreshPlan.changed.collectAsState()
     val rules = remember(revision) { SourceSchedule.all(c).associateBy { it.id } }
@@ -328,7 +358,10 @@ internal fun SourcePlanList() {
     remove?.let { feed ->
         AlertDialog({ remove = null }, title = { Text("移除单源计划") },
             text = { Text("「" + feed.title + "」将跟随全局计划，订阅仍会保留。") },
-            confirmButton = { TextButton({ SourceSchedule.save(c, feed, null, false, false); remove = null }) { Text("移除") } },
+            confirmButton = { TextButton({
+                SourceSchedule.edit(c, session) { SourceSchedule.save(c, feed, null, false, false) }
+                remove = null
+            }) { Text("移除") } },
             dismissButton = { TextButton({ remove = null }) { Text("取消") } })
     }
 }

@@ -12,6 +12,7 @@ import site.litzs.pulse.data.*
  * Interrupted transactions are replayed locally on the next open, without a network call.
  */
 internal object EditionJournal {
+    private val aliasKey=Regex("edition-[0-9a-f]{32}")
     private fun pending(c:Context,id:String)=File(ReaderStore.folder(c,id),"edition-pending.json")
     private fun capture(c:Context,v:Volume,info:JSONObject):JSONObject {
         val p=ReaderStore.prefs(c)
@@ -50,8 +51,11 @@ internal object EditionJournal {
         val p=ReaderStore.prefs(c)
         val id=v.id
         val edit=p.edit()
-        p.all.keys.filter {it.startsWith(id+"chapter-") || (it.startsWith("edition-") && p.getString(it,null)==id)}
-            .forEach {edit.remove(it)}
+        // The same preferences also hold the integer edition-spacing-ms setting.
+        // Replay must remove only chapter durations and aliases belonging to this book.
+        p.all.forEach { (key,value)->
+            if(key.startsWith(id+"chapter-") || (value==id && aliasKey.matches(key))) edit.remove(key)
+        }
         val times=row.obj("durations")
         times.keys().forEach { key->edit.putLong(id+"chapter-"+key,times.getLong(key)) }
         Notebook.save(c,changed,notes(row))
