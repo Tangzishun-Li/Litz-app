@@ -196,6 +196,10 @@ class Delivery:
                 check(item["key"] == row["track"], 409, _NO_AUDIO)
                 return item
             check(scope == self.scope, 409, _NO_AUDIO)
+        # A failed trial login can restore both the old credentials and the
+        # persisted scope. Its in-memory epoch still changes. Never acquire the
+        # session lock from a database transaction, even on a retry.
+        check(getattr(self.owner.personal, "follow_epoch", None) == self.epoch, 409, _NO_AUDIO)
 
     def _prepare(self, host, port):
         end = time.monotonic() + 27
@@ -206,6 +210,12 @@ class Delivery:
             check(hasattr(account, "session_lock") and hasattr(account, "cards")
                   and hasattr(account, "account_scope"), 503, _NO_AUDIO)
             fields["quality"] = _quality(item["id"], item["duration"])
+            check(account.session_lock.acquire(False), 429, "busy")
+            try:
+                self.epoch = getattr(account, "follow_epoch", None)
+                self._lease()
+            finally:
+                account.session_lock.release()
             # Check the actual login via the existing read-only playlist route.
             # This worker never logs into the management UI or handles its cookies.
             check(account.cards(self.owner), 403)

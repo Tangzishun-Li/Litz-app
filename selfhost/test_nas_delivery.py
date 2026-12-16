@@ -229,6 +229,48 @@ class AccountDelivery(unittest.TestCase):
         self.denied(409)
         self.rights.assert_not_called()
 
+    def trial_then_rollback(self):
+        # Same durable scope and binding after rollback. Only the epoch records
+        # that the backend briefly held another session during this request.
+        with self.lib.personal.session_lock:
+            self.lib.personal.follow_epoch = "c"*32
+            self.option("netease_changing", "1")
+            with self.lib.connect() as c:
+                c.execute("DELETE FROM options WHERE k='netease_changing'")
+                self.assertEqual("a"*32, audio._scope(c))
+
+    def test_trial_rollback_during_account_lookup_stops_before_dispatch(self):
+        self.lib.personal.follow_epoch = "b"*32
+        self.claim()
+        def cards(owner):
+            self.trial_then_rollback()
+            return [{}]
+        self.cards.side_effect = cards
+        self.denied(409)
+        self.local.return_value.request.assert_not_called()
+
+    def test_trial_rollback_before_response_disallows_body(self):
+        self.lib.personal.follow_epoch = "b"*32
+        self.claim()
+        def response():
+            self.trial_then_rollback()
+            return self.reply
+        self.local.return_value.getresponse.side_effect = response
+        self.denied(409)
+        self.local.return_value.request.assert_called_once()
+        self.assertTrue(self.reply.closed)
+
+    def test_trial_rollback_after_last_block_withholds_completion_digest(self):
+        self.lib.personal.follow_epoch = "b"*32
+        self.claim()
+        code, _, body = self.send()
+        self.assertEqual(200, code)
+        stream = iter(body)
+        data = b"".join(next(stream) for _ in range(0, len(FILE), 65536))
+        self.assertEqual(FILE, data)
+        self.trial_then_rollback()
+        self.assertEqual(b"", b"".join(stream))
+
     def test_ambiguous_paid_preview_and_bad_provider_replies(self):
         def reject():
             with self.assertRaises(audio.Problem):
