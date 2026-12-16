@@ -62,6 +62,9 @@ internal fun visit(c: Context, url: String) {
         item {Shortcut(Mark.SERVER,"部署自己的服务","Docker 与添加主机说明"){visit(c, Releases.GUIDE)}}
         item { Shortcut(Mark.CLOUD,"云端书库指南","同步范围、口令与版本合并") { visit(c, Releases.PROJECT+"/blob/main/docs/library.md") } }
         item { Shortcut(Mark.HEADSET,"飞牛播放指南","家庭直连和服务器中转") { visit(c, Releases.PROJECT+"/blob/main/selfhost/fnos/README.md") } }
+        item { Shortcut(Mark.RSS, "RSS 阅读指南", "接续订阅、导入设置和管理离线文章") {
+            visit(c, Releases.PROJECT + "/blob/main/docs/rss-reader.md")
+        } }
         item { Section("服务与数据") }
         item {
             PanelBox {
@@ -70,6 +73,9 @@ internal fun visit(c: Context, url: String) {
                 Spacer(Modifier.height(12.dp))
                 Strong("外部连接",17)
                 Small("书库、博客、WebDAV 备份连接你填写的站点。上传前在本机加密备份。阅读目录可访问 Gutendex。RustDesk 通过系统打开已安装的客户端。更新会访问 GitHub 与已绑定的服务器。相关服务可以看到网络来源地址。",lines=9)
+                Spacer(Modifier.height(12.dp))
+                Strong("RSS 阅读",17)
+                Small("网关、直连和本地账号各自保存离线文章。远端账号的已读和星标会同步到对应服务。加载全文或图片可能会直接访问原站。导出的订阅地址可能含有私人令牌。", lines=9)
                 Spacer(Modifier.height(12.dp))
                 Strong("按需访问",17)
                 Small("进程占用只在打开面板或再次采样时查询。云端书库在本机加密后同步。飞牛播放使用你选的音乐服务，直连 HTTP 只适合可信内网。单源提醒和小时统计保存在本机。",lines=8)
@@ -94,6 +100,7 @@ internal fun visit(c: Context, url: String) {
             TextButton(onClick={visit(c,"https://developer.android.com/media/media3")}){Text("AndroidX Media3 · 音乐播放")}
             TextButton(onClick={visit(c,"https://developer.android.com/develop/ui/views/layout/webapps/jsengine")}){Text("AndroidX JavaScriptEngine · 脚本隔离")}
             TextButton(onClick={visit(c,Releases.PROJECT+"/blob/main/docs/open-source.md")}){Text("代码来源与修改说明")}
+            TextButton(onClick={visit(c,"https://github.com/Tangzishun-Li/ReadYou/tree/43bbe0f31ffbb13cd32805f10fd990f13a9e8e53")}){Text("Read You · RSS 阅读")}
             TextButton(onClick={visit(c,"https://github.com/HapeLee/legado-with-MD3")}){Text("阅读 · Legado with MD3")}
             TextButton(onClick={visit(c,"https://github.com/readium/kotlin-toolkit/releases/tag/3.3.0")}){Text("Readium Kotlin · EPUB")}
             TextButton(onClick={visit(c,"https://github.com/johnfactotum/foliate-js")}){Text("foliate-js · 文档显示与定位")}

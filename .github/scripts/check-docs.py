@@ -8,7 +8,7 @@ root = Path(__file__).resolve().parents[2]
 docs = root / "docs"
 screens = docs / "screens"
 references = 0
-for document in [root / "README.md", *docs.glob("*.md"), root / "selfhost/fnos/README.md"]:
+for document in [root / "README.md", *docs.rglob("*.md"), root / "AGENTS.md", root / "selfhost/fnos/README.md"]:
     for line, content in enumerate(document.read_text(encoding="utf-8").splitlines(), 1):
         for raw in re.findall(r'(?:\]\(|(?:href|src)=")([^)"\s]+)', content):
             url = urlsplit(raw)

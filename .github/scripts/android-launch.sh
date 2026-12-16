@@ -55,24 +55,13 @@ code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
 [[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss))?)?$ ]]
 if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUITE" == previews ]]; then
-    predecessor=5.1.10
-    digest=8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914
-    if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "$version" == 5.2.1 ) ]]; then
-        predecessor=5.2
-        digest=e555393e7df0278bb5d9e6501e08650a68c2f1fa6ecb9c98bddbd6e7d62b354b
-    fi
-    if [[ "$SUITE" == signed && "$version" == 5.2.2 ]]; then
-        predecessor=5.2.1
-        digest=b173ea9272cf61d9ffa78319b6fdfa7bfc43849d76843e9f47de96f65f33ec7c
-    fi
-    if [[ "$SUITE" == signed && "$version" == 5.2.3 ]]; then
-        predecessor=5.2.2
-        digest=196fdc2e227fb71a8d351c828010abf0db99b6e2e17ff3a86716012913040710
-    fi
-    if [[ "$SUITE" == previews || ( "$SUITE" == signed && ( "$version" == 5.2.4-* || "$version" == 5.3.0 ) ) ]]; then
-        predecessor=5.2.3
-        digest=c9303326eddea685dccd5b0d8050e2792605aae02d4f46a80fa43f649ca628e1
-    fi
+    case "$SUITE" in
+        signed)    base_info=$(python3 -B .github/scripts/release_history.py prior "$version" "$code") ;;
+        previews)  base_info=$(python3 -B .github/scripts/release_history.py prior 5.2.4-music 38) ;;
+        music17)   base_info=$(python3 -B .github/scripts/release_history.py prior 5.2.1 35) ;;
+        upgrade)   base_info=$(python3 -B .github/scripts/release_history.py prior 5.2 34) ;;
+    esac
+    read -r predecessor digest <<< "$base_info"
     # Public predecessors are fixed APKs, never caller-provided URLs or hashes.
     preview_digest() {
         case "$1" in
@@ -93,7 +82,8 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUIT
             done
             ;;
         *)
-            [[ "$SUITE" == signed && "$version:$code" == 5.3.0:39 ]]
+            # The public-release step validates the registered name and versionCode.
+            [[ "$SUITE" == signed && "$version" =~ ^5[.]3[.][0-9]+$ && "$code" -gt 38 ]]
             digest=$(preview_digest "$FROM_PREVIEW")
             predecessor="5.2.4-$FROM_PREVIEW"
             ;;
@@ -142,7 +132,8 @@ else
       if [[ "${INCLUDE_STABLE:-}" == true ]]; then
           folder="out/peers/combined"
           "$tools/aapt" dump badging "$folder/release.apk" > "$work/combined-identity"
-          grep -Fq "package: name='site.litzs.pulse' versionCode='39' versionName='5.3.0'" "$work/combined-identity"
+          target_info=$(python3 -B .github/scripts/release_history.py preview-target "$work/combined-identity")
+          read -r combined_version combined_code <<< "$target_info"
           if grep -q application-debuggable "$work/combined-identity"; then exit 1; fi
           "$tools/zipalign" -P 16 -f 4 "$folder/release.apk" "$work/aligned-combined.apk"
           sign_lab combined "$work/aligned-combined.apk"
@@ -247,6 +238,8 @@ run_tests() {
         echo "| $group | 失败 | 见 $group.log |" >> "$GITHUB_STEP_SUMMARY"
         if [[ "$group" == performance ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery" || true
+        elif [[ "$group" == pagination ]]; then
+            timeout 8 adb pull "/sdcard/Android/data/$pkg/files/cast-fixtures/screen.png" "$report/reading-companion.png" || true
         fi
         exit 1
     fi
@@ -288,14 +281,15 @@ case "$SUITE" in
         if [[ "${INCLUDE_STABLE:-}" == true ]]; then
             adb install -r "$work/combined.apk"
             adb install -r -t "$work/tests-combined.apk"
-            installed_identity 5.3.0 > "$work/installed-after"
+            installed_identity "$combined_version" > "$work/installed-after"
             cmp "$work/installed-before" "$work/installed-after"
             official_start
             adb push "$work/music.apk" /data/local/tmp/litz-next-preview.apk
-            run_tests direct -e hosted 1 -e upgrade direct -e targetCode 39 -e previewMatrix 1 -e installedVersion 5.3.0
+            combined_args=(-e hosted 1 -e previewMatrix 1 -e combined 1 -e targetCode "$combined_code" -e installedVersion "$combined_version")
+            run_tests direct -e upgrade direct "${combined_args[@]}"
             official_start
-            run_tests restarted -e hosted 1 -e upgrade restarted -e targetCode 39 -e previewMatrix 1
-            echo "| 5.3.0 | 跨预览原有资料、兴趣馆解密、账号隔离和拒绝降级 | 已整合 |" >> "$GITHUB_STEP_SUMMARY"
+            run_tests restarted -e upgrade restarted "${combined_args[@]}"
+            echo "| $combined_version | 跨预览原有资料、兴趣馆解密、账号隔离和拒绝降级 | 已整合 |" >> "$GITHUB_STEP_SUMMARY"
             echo "Verified combined upgrade after all 12 directed preview switches."
         fi
         ;;

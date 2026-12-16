@@ -20,7 +20,7 @@
 ## 测试与提交
 
 - 为缺陷保留最小复现和防回归断言。先找已有用例，再补缺口。新增 Android 仪器测试类要登记到 [test-plan.py](.github/scripts/test-plan.py)，确认实际执行。不能靠移除测试、跳过断言或吞掉失败来变绿。
-- 本机默认做变更范围、格式、链接等轻量核对。Android 编译、静态检查、模拟器与容器联测交给 [Verify Litz](.github/workflows/verify.yml)。按[测试说明](docs/testing.md)区分模拟器、真机和未验证部分。
+- 每次推送前先在根目录运行 `python -B .github/scripts/preflight.py`。若改动按钮、手势或方法参数，同批核对所有调用方、测试选择器、操作文档和小屏布局。先在本机完成这些轻量核对，按可验证场景集中推送。Android 编译、静态检查、模拟器与容器联测交给 [Verify Litz](.github/workflows/verify.yml)。按[测试说明](docs/testing.md)区分模拟器、真机和未验证部分。
 - 每个可独立审查的变化用一个 PR。只暂存自己的文件，核对 `git diff --cached --check` 和暂存内容。首次可测后推送功能分支并建 Draft PR，迭代时继续更新该 PR。提供提交号、验证链接、遗留风险和下一步。
 - 模块负责人不合并到 `main`，不改发布版本、不打标签、不签名、不部署。总控按已授权的范围集成，核对最新提交和测试结果。发布安装包、操作服务器和合并代码分开处理。
 

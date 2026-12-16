@@ -1,0 +1,75 @@
+"""Identity regression checks, with no APK, network, account or signing key."""
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from preflight import check_sources, gradle
+import release_history as releases
+
+
+class PublishedVersions(unittest.TestCase):
+    def test_one_code_and_predecessor_per_stable_apk(self):
+        releases.check_history()
+        self.assertEqual("5.3.0", releases.version_row("5.3.1", 40)[1])
+        for version, (code, source, digest) in releases.STABLE.items():
+            self.assertEqual((code, source, digest), releases.check_apk(
+                f"package: name='site.litzs.pulse' versionCode='{code}' versionName='{version}' targetSdkVersion='37'"
+            ))
+            with self.assertRaises(ValueError):
+                releases.version_row(version, code - 1)
+
+    def test_preview_matrix_and_direct_upgrade(self):
+        self.assertEqual(4, len(releases.PREVIEWS))
+        for name in releases.PREVIEWS:
+            self.assertEqual("5.2.3", releases.version_row(name, 38)[1])
+        self.assertEqual("5.2.3", releases.version_row("5.3.0", 39)[1])
+        for name in ("5.2.4-video", "5.2.4", "../5.3.0", "5.3.1-unregistered"):
+            with self.assertRaises(ValueError):
+                releases.version_row(name, 38)
+
+    def test_mismatched_package_digest_or_broken_upgrade_chain(self):
+        with self.assertRaises(ValueError):
+            releases.check_apk("package: name='site.example.alt' versionCode='40' versionName='5.3.1'")
+        for previous, digest in (("5.2", "0"*64), ("5.3.0", "truncated")):
+            with patch.dict(releases.STABLE, {"5.3.1": (40, previous, digest)}):
+                with self.assertRaises(ValueError):
+                    releases.check_history()
+
+    def test_preview_exit_requires_the_exact_current_main_build(self):
+        def manifest(version, code):
+            return f"package: name='site.litzs.pulse' versionCode='{code}' versionName='{version}'"
+
+        latest = next(reversed(releases.STABLE))
+        code = releases.STABLE[latest][0]
+        self.assertEqual((latest, code), releases.preview_target(manifest(latest, code)))
+        for row in [("5.3.0", 39), ("5.2.4-music", 38), (latest, code - 1)]:
+            with self.assertRaises(ValueError):
+                releases.preview_target(manifest(*row))
+
+    def test_preflight_catches_truncated_code_and_broken_resources(self):
+        with TemporaryDirectory() as temp:
+            app = Path(temp) / "app"
+            app.mkdir()
+            source = app / "Session.kt"
+            for bad in (b"", b"   \n", b"a\x00b", b"<<<<<<< HEAD\r\n"):
+                source.write_bytes(bad)
+                with self.assertRaises(SystemExit):
+                    check_sources([source])
+            resource = app / "widget.xml"
+            resource.write_text("<layout><item></layout>", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                check_sources([resource])
+            resource.write_text("<layout><item/></layout>", encoding="utf-8")
+            check_sources([resource])
+
+    def test_gradle_cannot_mix_two_releases(self):
+        source = ('versionName = if (migrationFile == null) "5.3.1" else "4.1"\n'
+                  'versionCode = if (migrationFile == null) 40 else 18')
+        self.assertEqual(("5.3.1", "40"), gradle(source))
+        with self.assertRaises(ValueError):
+            gradle(source.replace(" 40 ", " 39 "))
+
+
+if __name__ == "__main__":
+    unittest.main()

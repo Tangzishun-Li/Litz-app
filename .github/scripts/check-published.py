@@ -20,7 +20,12 @@ tag=os.environ["PUBLIC_TAG"]
 preview=bool(update_cache.PREVIEW.fullmatch(tag))
 if not preview and not update_cache.STABLE.fullmatch(tag):
     raise ValueError("Expected a stable release or a recognized module preview")
-stable_kits = ("v5.2", "v5.2.1", "v5.2.2", "v5.2.3", "v5.3.0")
+import release_history
+release_history.check_history()
+stable_kits = {"v" + name for name in release_history.STABLE}
+install = tag in stable_kits or tag[1:] in release_history.PREVIEWS
+if not install and (preview or tuple(map(int, tag[1:].split("."))) >= (5, 2)):
+    raise ValueError("New releases must include a verified upgrade path")
 tools=Path(os.environ["ANDROID_HOME"])/"build-tools"/"36.0.0"
 certificate="6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724"
 # Shared runner IPs can exhaust the anonymous metadata quota. The separate
@@ -77,7 +82,8 @@ with tempfile.TemporaryDirectory() as work:
         result.update(block)
     if result.hexdigest()!=sha:
         raise RuntimeError("Resumed download differs from official release")
-    if tag in stable_kits or tag.startswith("v5.2.4-"):
+    if install:
+        release_history.check_apk(meta.splitlines()[0])
         output = Path("out/test")
         output.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(apk, output/"release.apk")
@@ -120,3 +126,7 @@ if kits:
             raise ValueError("Invalid starter kit")
     with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
         print(f"\n{name} · 已核对公开下载、摘要和 {len(allow)} 份模板及许可文件。", file=summary)
+
+if "GITHUB_OUTPUT" in os.environ:
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print("install=" + str(install).lower(), file=output)

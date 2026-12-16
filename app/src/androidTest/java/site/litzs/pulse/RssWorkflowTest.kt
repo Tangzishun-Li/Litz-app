@@ -13,7 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -42,6 +42,8 @@ import site.litzs.pulse.widget.*
 /** Capture commands at the UI boundary. Nothing is sent to an actual feed account. */
 class RssWorkflowTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
+    // Reading an article resumes from SQLite on IO. Schedule recomposition on
+    // the test clock instead of running it inline on the database worker.
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val actions = mutableListOf<FeedAction>()
@@ -162,6 +164,7 @@ class RssWorkflowTest {
         ui.mainClock.advanceTimeBy(6100)
         gallery("rss-inbox")
         tap(source.story.title)
+        ui.waitForIdle()
         waitFor("沿河走一公里")
         assertTrue(source.writes.isEmpty())
         gallery("rss-reader")

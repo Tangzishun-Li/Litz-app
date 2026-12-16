@@ -68,8 +68,7 @@ official_start() {
 
 official_upgrade() {
     local cert='6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724'
-    [[ "$version:$code" == 5.2:34 || "$version:$code" == 5.2.1:35 || "$version:$code" == 5.2.2:36 || "$version:$code" == 5.2.3:37 ||
-       "$version:$code" == 5.3.0:39 || "$version:$code" =~ ^5[.]2[.]4-(music|reader|interests|rss):38$ ]]
+    python3 -B .github/scripts/release_history.py prior "$version" "$code" >/dev/null
     local -a packages=("$work/previous.apk" "$release")
     if [[ "${FROM_PREVIEW:-default}" == cycle ]]; then
         packages+=("$work/reader.apk" "$work/interests.apk" "$work/rss.apk")
