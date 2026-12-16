@@ -24,6 +24,27 @@ class MusicShelfUiTest {
     private val key = "a".repeat(24)
     private val list = "b".repeat(24)
 
+    private fun artPng(color:Int)=java.io.ByteArrayOutputStream().use {buffer->
+        val bitmap=Bitmap.createBitmap(24,24,Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(color)
+            check(bitmap.compress(Bitmap.CompressFormat.PNG,100,buffer))
+            buffer.toByteArray()
+        }finally {bitmap.recycle()}
+    }
+
+    private fun expectBlueCover(tag:String) {
+        ui.waitUntil(10_000) {
+            val nodes=ui.onAllNodesWithTag(tag,useUnmergedTree=true)
+            val visible=nodes.fetchSemanticsNodes().indices.firstOrNull { nodes[it].isDisplayed() }
+            if(visible==null)false else {
+                val pixels=nodes[visible].captureToImage().asAndroidBitmap()
+                val color=pixels.getPixel(pixels.width/2,pixels.height/2)
+                android.graphics.Color.blue(color)>230 && android.graphics.Color.red(color)<30
+            }
+        }
+    }
+
     @Test fun navidromeKeepsCredentialsOutOfUrisAndReadsCues():Unit = kotlinx.coroutines.runBlocking {
         val gate="g".repeat(42)
         val password="test password for an offline fixture"
@@ -183,14 +204,7 @@ class MusicShelfUiTest {
         val ref="litz-nas:"+nas.identity+":track-1"
         val album=Track("nas-"+site.litzs.pulse.reader.digest(ref),"冬日","河岸","小径","飞牛",140,
             "song","","",100,"",ref,"art-1")
-        val png=java.io.ByteArrayOutputStream().use {buffer->
-            val bitmap=Bitmap.createBitmap(24,24,Bitmap.Config.ARGB_8888)
-            try {
-                bitmap.eraseColor(android.graphics.Color.BLUE)
-                bitmap.compress(Bitmap.CompressFormat.PNG,100,buffer)
-                buffer.toByteArray()
-            }finally {bitmap.recycle()}
-        }
+        val png=artPng(android.graphics.Color.BLUE)
         val fetched=java.util.concurrent.atomic.AtomicInteger()
         assertNull(NasAccess.read(c,NasRoute.HOME))
         try {
@@ -239,17 +253,25 @@ class MusicShelfUiTest {
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         val profile = NasProfile(NasRoute.RELAY, "https://music.invalid", "", "fixture", "k".repeat(40), false)
         val reads = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val artReads = java.util.concurrent.atomic.AtomicInteger()
+        val jacket = artPng(android.graphics.Color.BLUE)
         val rejected = java.util.concurrent.atomic.AtomicBoolean(false)
         val played = java.util.concurrent.atomic.AtomicReference<List<Track>>()
         PlaybackTransport.fixture = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
             val req = chain.request()
-            if (!req.url.encodedPath.endsWith("search3.view") || req.url.query != null ||
-                req.header("X-Litz-Gate") != "k".repeat(40)) {
+            if (req.url.query != null || req.method!="POST" || req.header("X-Litz-Gate") != "k".repeat(40)) {
                 rejected.set(true)
                 throw java.io.IOException()
             }
             val form = req.body as okhttp3.FormBody
             val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+            if (req.url.encodedPath=="/rest/getCoverArt.view") {
+                if (fields["id"]!="al-blue_v1" || fields["size"]!="164") rejected.set(true)
+                artReads.incrementAndGet()
+                return@addInterceptor okhttp3.Response.Builder().protocol(okhttp3.Protocol.HTTP_1_1)
+                    .request(req).code(200).message("OK").body(jacket.toResponseBody("image/png".toMediaType())).build()
+            }
+            if (!req.url.encodedPath.endsWith("search3.view"))rejected.set(true)
             if (fields["query"] != "\"\"" || fields["albumCount"] != "0" || fields["artistCount"] != "0")
                 rejected.set(true)
             val offset = fields.getValue("songOffset").toInt()
@@ -257,6 +279,7 @@ class MusicShelfUiTest {
             val songs = JSONArray()
             for (i in offset until minOf(127, offset + fields.getValue("songCount").toInt())) {
                 songs.put(JSONObject().put("id","track" + i).put("title", "音轨 " + i)
+                    .also { if(i==0)it.put("coverArt","al-blue_v1") }
                     .put("artist", "歌手 " + i).put("album", "唱片 " + i).put("duration", 180))
             }
             val root = JSONObject().put("status", "ok").put("searchResult3", JSONObject().put("song", songs))
@@ -271,6 +294,8 @@ class MusicShelfUiTest {
             NasAccess.select(c, profile)
             ui.setContent { ChajianTheme { NasListening({}) { rows, _ -> played.set(rows) } } }
             shown("音轨 0")
+            expectBlueCover("track-art")
+            assertEquals(1,artReads.get())
             ui.onNodeWithTag("nas-song-0").performClick()
             assertEquals(120, played.get().size)
             assertEquals(120, played.get().map { it.album }.distinct().size)
@@ -318,12 +343,19 @@ class MusicShelfUiTest {
         val cursor=NasTrail()
         val stream=androidx.compose.runtime.mutableStateOf(true)
         val catalogCount=java.util.concurrent.atomic.AtomicInteger()
+        val jacket=artPng(android.graphics.Color.BLUE)
+        val artReads=java.util.concurrent.atomic.AtomicInteger()
         PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
             val req=chain.request()
             val root=JSONObject().put("status","ok")
-            if(req.url.encodedPath.endsWith("getAlbumList2.view")) {
+            if(req.url.encodedPath.endsWith("getCoverArt.view")) {
+                artReads.incrementAndGet()
+                return@addInterceptor okhttp3.Response.Builder().protocol(okhttp3.Protocol.HTTP_1_1)
+                    .request(req).code(200).message("OK").body(jacket.toResponseBody("image/png".toMediaType())).build()
+            } else if(req.url.encodedPath.endsWith("getAlbumList2.view")) {
                 val albums=JSONArray()
-                repeat(36) { i->albums.put(JSONObject().put("id","r"+i).put("name","唱片 $i").put("songCount",128)) }
+                repeat(36) { i->albums.put(JSONObject().put("id","r"+i).put("name","唱片 $i").put("songCount",128)
+                    .put("coverArt","al-shared_v1")) }
                 root.put("albumList2",JSONObject().put("album",albums))
                 catalogCount.incrementAndGet()
             } else {
@@ -346,10 +378,13 @@ class MusicShelfUiTest {
             loaded("专辑")
             ui.onNodeWithText("专辑").performClick()
             loaded("唱片 0")
+            expectBlueCover("nas-group-art")
             ui.onNodeWithTag("nas-recordings").performScrollToIndex(20)
             loaded("唱片 20")
             ui.onNodeWithText("唱片 20").performClick()
             loaded("歌曲 0")
+            expectBlueCover("track-art")
+            assertEquals(1,artReads.get())
             ui.onNodeWithContentDescription("收录飞牛曲库").performClick()
             ui.onNodeWithText("仅当前页 · 128 首").performClick()
             ui.onNodeWithText("确认收录").performClick()
@@ -861,6 +896,7 @@ class MusicShelfUiTest {
     }
 
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun sixFormatsPlayThroughAPostOnlyNasWithRealDecoderAndRangeSeeks() {
         val driver=InstrumentationRegistry.getInstrumentation()
         val c=driver.targetContext
@@ -871,13 +907,19 @@ class MusicShelfUiTest {
         val home=NasProfile(NasRoute.HOME,"https://audio.invalid","listener","only-fixture","",false)
         val samples=formats.keys.mapIndexed { i,name ->
             val doc="litz-nas:"+home.identity+":demo"+i
-            Track("nas-"+site.litzs.pulse.reader.digest(doc),name,"试音","合成曲集","飞牛",12,"song","","",0,"",doc)
+            Track("nas-"+site.litzs.pulse.reader.digest(doc),name,"试音","合成曲集","飞牛",12,"song","","",0,"",doc,
+                if(i==0)"al-session-blue" else "")
         }
+        val jacket=artPng(android.graphics.Color.BLUE)
         val requests=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val ranges=java.util.concurrent.atomic.AtomicInteger()
         PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor { chain->
             val req=chain.request()
             check(req.url.host=="audio.invalid" && req.url.query==null && req.method=="POST")
+            if(req.url.encodedPath=="/rest/getCoverArt.view") {
+                return@addInterceptor okhttp3.Response.Builder().protocol(okhttp3.Protocol.HTTP_1_1)
+                    .request(req).code(200).message("OK").body(jacket.toResponseBody("image/png".toMediaType())).build()
+            }
             check(req.url.encodedPath.endsWith("/stream.view"))
             val form=okio.Buffer().apply {req.body!!.writeTo(this)}.readUtf8().split('&')
             check("format=raw" in form)
@@ -913,6 +955,28 @@ class MusicShelfUiTest {
                 assertEquals(track.name,formats.getValue(track.name).second,format.codec)
                 assertEquals(NasRoute.HOME,LitzPlayer.route.value)
                 assertTrue(track.name,format.seekable)
+                if(track==samples.first()) {
+                    val occurrence=LitzPlayer.state.value.currentId
+                    ui.waitUntil(6000) {
+                        ui.runOnIdle {
+                            val player=LitzPlayer.service?.sessions?.singleOrNull()?.player
+                            player?.mediaMetadata?.artworkData!=null
+                        }
+                    }
+                    ui.runOnIdle {
+                        val player=checkNotNull(LitzPlayer.service).sessions.single().player
+                        assertEquals(occurrence.toString(),player.currentMediaItem?.mediaId)
+                        assertNull(player.mediaMetadata.artworkUri)
+                        val bytes=checkNotNull(player.mediaMetadata.artworkData)
+                        assertTrue(bytes.size<=131072)
+                        val image=checkNotNull(android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size))
+                        assertTrue(android.graphics.Color.blue(image.getPixel(0,0))>230)
+                        image.recycle()
+                    }
+                } else ui.runOnIdle {
+                    val player=checkNotNull(LitzPlayer.service).sessions.single().player
+                    assertNull(player.currentMediaItem?.mediaMetadata?.artworkData)
+                }
                 ui.runOnIdle {LitzPlayer.seek(c,7250)}
                 ui.waitUntil(8000) {LitzPlayer.state.value.let {it.track?.key==track.key && it.playing && it.position>=7000}}
                 assertTrue(LitzPlayer.state.value.error.isEmpty())

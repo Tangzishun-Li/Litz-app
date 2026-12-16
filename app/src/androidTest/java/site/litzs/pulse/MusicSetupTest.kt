@@ -7,6 +7,8 @@ import java.nio.ByteBuffer
 import java.util.Base64
 import kotlinx.coroutines.*
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -170,6 +172,150 @@ class MusicSetupTest {
             withTimeout(3000) {reader.cancelAndJoin()}
             assertTrue(request.isCanceled())
         } finally { release.countDown(); reader.cancel() }
+    }
+
+    @Test fun nasSongsKeepTheirOwnArtAndAnAlbumFallbackAcrossQueueRestores():Unit=runBlocking {
+        val home=NasProfile(NasRoute.HOME,"https://fixture.invalid","demo","fixture","",false)
+        val songs=JSONArray()
+            .put(JSONObject().put("id","a").put("albumId","A").put("coverArt","mf-a_v3"))
+            .put(JSONObject().put("id","b").put("albumId","A").put("coverArt",JSONObject.NULL))
+            .put(JSONObject().put("id","c").put("coverArt","https://ignored.invalid/image"))
+        val api=NasMusic(home,okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            val root=JSONObject().put("status","ok")
+            when(request.url.encodedPath) {
+                "/rest/search3.view" -> root.put("searchResult3",JSONObject().put("song",songs))
+                "/rest/getAlbum.view" -> root.put("album",JSONObject().put("song",songs).put("coverArt","al-A_v2"))
+                "/rest/getPlaylist.view" -> root.put("playlist",JSONObject().put("entry",songs).put("coverArt","pl-mix"))
+                "/rest/getAlbumList2.view" -> root.put("albumList2",JSONObject().put("album",
+                    JSONArray().put(JSONObject().put("id","A"))))
+                else -> throw java.io.IOException("unexpected request")
+            }
+            okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body(JSONObject().put("subsonic-response",root).toString().toResponseBody()).build()
+        }.build())
+        val flat=api.browse(NasList.TRACKS,0).tracks
+        assertEquals(listOf("mf-a_v3","A",""),flat.map {it.nasCover})
+        val group=api.browse(NasList.RECENT,0).groups.single()
+        assertEquals("A",group.cover)
+        val album=api.browse(NasList.RECENT,0,group=group).tracks
+        assertEquals(listOf("mf-a_v3","al-A_v2","al-A_v2"),album.map {it.nasCover})
+        val mixed=api.browse(NasList.PLAYLISTS,0,group=group.copy(album=false,cover="pl-mix")).tracks
+        assertEquals(flat,mixed)
+        val saved=LitzPlayer.savedQueue(Deck(album))
+        val restored=LitzPlayer.readQueue(saved)
+        assertEquals("al-A_v2",restored.songs.first().pressing.nasAlbumArt)
+        assertEquals("mf-a_v3",restored.songs.first().nasCover)
+        saved.getJSONArray("items").getJSONObject(0).getJSONObject("pressing").remove("nasAlbumArt")
+        assertEquals("",LitzPlayer.readQueue(saved).songs.first().pressing.nasAlbumArt)
+        assertFalse(saved.toString().contains("fixture.invalid"))
+    }
+
+    @Test fun sharedArtRejectsPlaceholdersAndStaleWritesWithoutCrossingAccounts():Unit=runBlocking {
+        val c=InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val profile=NasProfile(NasRoute.HOME,"https://covers.invalid","demo","sample","",false)
+        val other=NasProfile(NasRoute.HOME,"https://covers.invalid","other","sample","",false)
+        val prefs=MusicRoutes.prefs(c)
+        val show=prefs.getBoolean("showNasArt",true)
+        val log=java.util.concurrent.CopyOnWriteArrayList<String>()
+        val started=CompletableDeferred<Unit>()
+        val release=java.util.concurrent.CountDownLatch(1)
+        fun art(color:Int):ByteArray {
+            val bitmap=android.graphics.Bitmap.createBitmap(18,18,android.graphics.Bitmap.Config.ARGB_8888)
+            val out=java.io.ByteArrayOutputStream()
+            try {
+                bitmap.eraseColor(color)
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out))
+                return out.toByteArray()
+            } finally {bitmap.recycle()}
+        }
+        val real=art(android.graphics.Color.BLUE)
+        val standIn=art(android.graphics.Color.GRAY)
+        fun song(p:NasProfile,cover:String,second:String=""):Track {
+            val doc="litz-nas:"+p.identity+":item"
+            return Track("nas-"+site.litzs.pulse.reader.digest(doc),"样音","合成","曲集","飞牛",60,
+                "song","","",1200,"",doc,cover,Pressing(nasAlbumArt=second))
+        }
+        val first=song(profile,"album")
+        val group=NasGroup("group","测试","合成",1,true,cover="album")
+        PlaybackTransport.fixture=okhttp3.OkHttpClient.Builder().addInterceptor {chain->
+            val r=chain.request()
+            val f=r.body as okhttp3.FormBody
+            val fields=(0 until f.size).associate {f.name(it) to f.value(it)}
+            val id=fields.getValue("id")
+            log.add(id+"-"+fields["size"])
+            val response=okhttp3.Response.Builder().request(r).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+            val data=when(id) {
+                "pending"->{response.header("Cache-Control","no-store");standIn}
+                "broken"->byteArrayOf(2,4,5)
+                "forbidden"->{response.code(403);standIn}
+                "late"->{started.complete(Unit);release.await(12,java.util.concurrent.TimeUnit.SECONDS);real}
+                else->real
+            }
+            response.body(data.toResponseBody()).build()
+        }.build()
+        try {
+            NasAccess.select(c,profile)
+            PhoneAudio.clearCovers(c)
+            val directory=java.io.File(c.cacheDir,"song-art").apply {mkdirs()}
+            // Legacy 5.3.1 paths can contain valid, but unrelated, placeholder PNGs.
+            java.io.File(directory,site.litzs.pulse.reader.digest(first.key)).writeBytes(standIn)
+            java.io.File(directory,"group-"+site.litzs.pulse.reader.digest(profile.identity+"|album")).writeBytes(standIn)
+            prefs.edit().putBoolean("showNasArt",false).apply()
+            assertNull(PhoneAudio.listArt(c,first))
+            assertNull(PhoneAudio.groupArt(c,profile,group))
+            assertTrue(log.isEmpty())
+            prefs.edit().putBoolean("showNasArt",true).apply()
+            val shared=listOf(async {PhoneAudio.listArt(c,first)},async {PhoneAudio.groupArt(c,profile,group)},
+                async {PhoneAudio.listArt(c,first)}).awaitAll()
+            val thumb=checkNotNull(shared.first())
+            assertTrue(shared.all {it==thumb})
+            assertArrayEquals(real,thumb.readBytes())
+            assertEquals(listOf("album-164"),log.toList())
+            thumb.writeBytes(byteArrayOf(1,2,3))
+            assertArrayEquals(real,checkNotNull(PhoneAudio.listArt(c,first)).readBytes())
+            assertEquals(2,log.size)
+            val full=checkNotNull(PhoneAudio.playingArt(c,first))
+            assertEquals("album-560",log.last())
+            assertNotEquals(full,thumb)
+            assertEquals(full,PhoneAudio.listArt(c,first))
+            assertEquals(full,PhoneAudio.groupArt(c,profile,group))
+            assertEquals(3,log.size)
+            val own=song(profile,"own","album")
+            assertNotEquals(full,checkNotNull(PhoneAudio.listArt(c,own)))
+            assertEquals("own-164",log.last())
+            assertNull(PhoneAudio.listArt(c,song(profile,"pending")))
+            assertNull(PhoneAudio.listArt(c,song(profile,"pending")))
+            assertEquals(1,log.count {it=="pending-164"})
+            PhoneAudio.retryListArt()
+            val alternate=song(profile,"pending","album-2")
+            assertArrayEquals(real,checkNotNull(PhoneAudio.listArt(c,alternate)).readBytes())
+            assertEquals(listOf("pending-164","album-2-164"),log.takeLast(2))
+            assertNull(PhoneAudio.listArt(c,song(profile,"broken")))
+            assertNull(PhoneAudio.listArt(c,song(profile,"forbidden","unused")))
+            assertEquals("forbidden-164",log.last())
+            val inflight=async { PhoneAudio.listArt(c,song(profile,"late")) }
+            withTimeout(8000){started.await()}
+            val files=directory.list().orEmpty().toSet()
+            NasAccess.select(c,other)
+            release.countDown()
+            assertNull(inflight.await())
+            assertEquals(files,directory.list().orEmpty().toSet())
+            assertNull(PhoneAudio.listArt(c,first))
+            assertNull(PhoneAudio.playingArt(c,first))
+            assertNull(PhoneAudio.groupArt(c,profile,group))
+            assertEquals("late-164",log.last())
+            val newFile=checkNotNull(PhoneAudio.listArt(c,song(other,"album")))
+            assertNotEquals(thumb,newFile)
+            assertEquals(3,log.count {it=="album-164"})
+        } finally {
+            release.countDown()
+            prefs.edit().putBoolean("showNasArt",show).apply()
+            PlaybackTransport.fixture=null
+            NasAccess.forget(c,NasRoute.HOME)
+            PhoneAudio.clearCovers(c)
+        }
     }
 
     @Test fun pagePreviewIsBoundedAndNeverFollowsAnotherUser() {
