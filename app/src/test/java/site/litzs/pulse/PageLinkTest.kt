@@ -1,6 +1,8 @@
 package site.litzs.pulse
 
+import java.net.ConnectException
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.InetAddress
 import java.net.Socket
 import org.junit.Assert.*
@@ -22,6 +24,18 @@ class PageLinkTest {
         }
     private fun String.code() = substringAfter(' ').substringBefore(' ').toInt()
     private fun String.body() = substringAfter("\r\n\r\n")
+
+    private fun PageLink.assertStopped() {
+        // Closing the ServerSocket can wake a pending accept asynchronously. Wait for
+        // its actual exit, then require refusal at connect, not a failed HTTP read.
+        assertEquals(PageLink.State.CLOSED, state())
+        assertNull(pairingCode())
+        assertTrue("Listening thread did not stop", awaitListenerExit(3000))
+        val endpoint = InetSocketAddress(loop.ip, url.dropLast(1).substringAfterLast(':').toInt())
+        assertThrows(ConnectException::class.java) {
+            Socket().use { it.connect(endpoint, 1500) }
+        }
+    }
 
     @Test fun exactLanScopeIncludingNonOctetSubnets() {
         val range = ReadingAddress(ip("192.168.11.50"),23)
@@ -71,19 +85,18 @@ class PageLinkTest {
             assertEquals(409,page.req("POST /next","$auth\r\nIf-Match: $id").code())
             assertEquals(listOf(true),actions)
             now+=90_001
-            assertEquals(PageLink.State.CLOSED,page.state())
-            assertTrue(runCatching { page.req("GET /page",auth) }.isFailure)
+            page.assertStopped()
         }
     }
     @Test fun endsAfterFiveIncorrectCodesOrThreeMinutesWaiting() {
         var now=0L
         PageLink(loop,"", {now}) {false}.use { page ->
             repeat(5) { assertEquals(403,page.req("POST /link","X-Reading-Code: 0").code()) }
-            assertEquals(PageLink.State.CLOSED,page.state())
+            page.assertStopped()
         }
         PageLink(loop,"", {now}) {false}.use { page ->
             now+=180_000
-            assertNull(page.pairingCode())
+            page.assertStopped()
         }
     }
 }
