@@ -21,8 +21,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import site.litzs.pulse.data.*
 import android.content.Context
 import android.content.Intent
@@ -73,10 +71,10 @@ private fun barMode(deck: Deck) = when {
 internal fun GlobalPlayback(window: MusicWindow, root: Boolean, musicPage: Boolean = false) {
     val c = LocalContext.current
     // Progress updates must not run the transition or recompose the whole host.
-    val display = remember {
-        LitzPlayer.state.map { barMode(it) }.distinctUntilChanged()
+    val playback = LitzPlayer.state.collectAsStateWithLifecycle()
+    val state by remember(playback) {
+        derivedStateOf(structuralEqualityPolicy()) { barMode(playback.value) }
     }
-    val state by display.collectAsStateWithLifecycle(initialValue = barMode(LitzPlayer.state.value))
     LaunchedEffect(window.page, state) {
         if (state == BarMode.NONE) window.reveal()
         if (window.page >= 0 && state == BarMode.RESUME) LitzPlayer.showPlayer(c)
@@ -109,8 +107,10 @@ internal fun GlobalPlayback(window: MusicWindow, root: Boolean, musicPage: Boole
 /** A small pull tab, always above system gestures. Restoring never starts audio. */
 @Composable
 private fun PlaybackHandle(stopped: Boolean, restore: () -> Unit) {
-    val flow = remember { LitzPlayer.state.map { it.currentId }.distinctUntilChanged() }
-    val id by flow.collectAsStateWithLifecycle(initialValue = LitzPlayer.state.value.currentId)
+    val playback = LitzPlayer.state.collectAsStateWithLifecycle()
+    val id by remember(playback) {
+        derivedStateOf(structuralEqualityPolicy()) { playback.value.currentId }
+    }
     var pull by remember(id) { mutableFloatStateOf(0f) }
     val label = if (stopped) "恢复播放条" else "显示播放条"
     Box(Modifier.heightIn(min = 48.dp).testTag(if (stopped) "music-restore" else "music-reveal")
