@@ -1,5 +1,6 @@
 package site.litzs.pulse
 
+import android.os.Looper
 import android.os.SystemClock
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedDispatcher
@@ -20,9 +21,11 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
@@ -30,6 +33,8 @@ import site.litzs.pulse.ui.theme.ChajianTheme
 
 class MusicJourneyTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
+    // Use the scheduled test dispatcher. With the v1 unconfined rule an IO
+    // completion could resume recomposition on its worker and create a Dialog there.
     @get:Rule val ui = createComposeRule()
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
     private fun waitFor(title: String) {
@@ -164,6 +169,44 @@ class MusicJourneyTest {
             ready(false)
             ui.onNodeWithText("夜航").assertExists()
         } finally { NasAccess.forget(c, NasRoute.HOME) }
+    }
+
+    @Test fun aCompletedLibraryQueryAlwaysShowsItsDialogOnTheMainLooper() {
+        val requested = mutableIntStateOf(0)
+        var openedOn: Looper? = null
+        ui.setContent {
+            ChajianTheme {
+                val generation = requested.intValue
+                var ready by remember { mutableIntStateOf(0) }
+                LaunchedEffect(generation) {
+                    if (generation != 0) {
+                        ready = withContext(Dispatchers.IO) {
+                            check(Looper.myLooper() !== Looper.getMainLooper())
+                            generation
+                        }
+                    }
+                }
+                if (generation != 0 && ready == generation) {
+                    val looper = remember(generation) { Looper.myLooper() }
+                    SideEffect { openedOn = looper }
+                    LibrarySheet("专辑详情", close = { requested.intValue = 0 }, initiallyFull = true) {
+                        androidx.compose.material3.Text("已载入专辑 $generation")
+                    }
+                }
+            }
+        }
+        repeat(3) { i ->
+            ui.runOnIdle {
+                openedOn = null
+                requested.intValue = i + 1
+            }
+            val label = "已载入专辑 ${i + 1}"
+            waitFor(label)
+            ui.onNodeWithText(label).assertIsDisplayed()
+            ui.runOnIdle { Assert.assertSame(Looper.getMainLooper(), openedOn) }
+            ui.onNodeWithContentDescription("返回上一级").performClick()
+            ui.waitUntil(5000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isEmpty() }
+        }
     }
 
     @Test fun anUnpairedLibraryCanBeSortedFilteredAndSearchedWithoutNetwork() {
