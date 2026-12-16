@@ -11,7 +11,7 @@ groups = {
     "navigation": "NavigationTest PhoneStudioTest PreviewDeskTest",
     "feeds": "RssWorkflowTest",
     "features": "FeatureJourneyTest",
-    "interactions": "InteractionRegressionTest",
+    "interactions": "InteractionRegressionTest MacPairingTest",
     "tools": "PhoneProofTest DistributionTest FeedAndWidgetTest QuotaProvidersTest QuotaStorageTest MobileShelfTest MusicShelfUiTest MusicSetupTest TrafficDeviceTest ArchiveAndStudioTest",
     "data": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
     "widgets": "ReadingWidgetTest VisualChecks",
