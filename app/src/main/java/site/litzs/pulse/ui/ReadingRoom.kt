@@ -111,6 +111,7 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
     ReaderSurface(r,back)
     if (v.online) SerialReader(r)
     ReadingPanels(r)
+    ReadingCompanion(r)
     r.filterSeed?.let { FilterDesk(r,it){ r.filterSeed=null } }
 }
 
@@ -311,6 +312,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                 Strong(r.book.title, 17, text)
                 Small(r.position.title, faint, lines = 1)
             }
+            if (r.cast.active) IconButton({r.offerCast()}) { Glyph(Mark.PC, accent, 22.dp, "正在投屏") }
             if(r.book.online)TextButton({r.swap()}) {
                 Column(horizontalAlignment=Alignment.CenterHorizontally) {
                     Text("换源",color=text)

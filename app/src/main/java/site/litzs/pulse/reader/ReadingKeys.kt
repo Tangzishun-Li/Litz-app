@@ -17,7 +17,7 @@ import androidx.lifecycle.compose.currentStateAsState
 import site.litzs.pulse.MainActivity
 
 internal val ReadingSession.acceptsPageKeys:Boolean
-    get() = !visible && page==null && draft==null && !busy && error.isEmpty() &&
+    get() = !visible && !cast.showing && page==null && draft==null && !busy && error.isEmpty() &&
         !viewingPicture && selection==null && footnote==null && external.isBlank() &&
         filterSeed==null && changeAt<0 && pendingSection<0 && !browsingResults && !inspecting
 

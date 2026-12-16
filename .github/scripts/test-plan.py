@@ -6,7 +6,7 @@ import sys
 groups = {
     "identity": "StartupAndCardsTest",
     "reader": "ReadingLibraryTest RuleSubscriptionTest CoverArtTest ReaderUiTest LegadoPagesTest",
-    "pagination": "TypesetterTest",
+    "pagination": "TypesetterTest ReadingCastTest",
     "performance": "ReadingPerformanceTest ReaderPaintTest",
     "navigation": "NavigationTest PhoneStudioTest PreviewDeskTest",
     "feeds": "RssWorkflowTest",

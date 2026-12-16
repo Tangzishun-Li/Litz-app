@@ -88,6 +88,7 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
         if(bounds.width<100||bounds.height<100)null else NativeLayout(r.context,book,type,bounds.width,bounds.height,scale)
     }
     var shown by remember {mutableStateOf<NativePage?>(null)}
+    DisposableEffect(r) { onDispose { r.cast.nativePage = null } }
     var hit by remember {mutableStateOf<IntRange?>(null)}
     var drag by remember {mutableFloatStateOf(0f)}
     val shift by animateFloatAsState(drag,tween(if(drag==0f)125 else 15),label="跟随翻页")
@@ -121,6 +122,7 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
             r.endSelection()
             r.position=page.pointer(book.pages.size)
             shown=page
+            r.cast.nativePage=page
             r.busy=false
         }
         try {

@@ -514,6 +514,9 @@ internal fun ReadingTools(r: ReadingSession) {
             ReadingToolRow(Mark.READ,"阅读帮助","手势、按键和常见操作"){guide=true}
         }
         ReadingToolGroup("本书") {
+            ReadingToolRow(Mark.PC, "网页投屏", if (r.cast.active) "已连接 · 管理或结束投屏" else "用电脑浏览器接着读") {
+                r.offerCast()
+            }
             if(ProgressReview.enabled(r.book))ReadingToolRow(Mark.CLOUD,"本书进度","对照手机和服务器的位置") {
                 r.auto=false
                 r.persist(false)
