@@ -117,7 +117,7 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
 @Composable
 internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
     val v=r.book
-    Box(Modifier.fillMaxSize().background(r.background).systemBarsPadding()) {
+    Box(Modifier.fillMaxSize().background(r.background).systemBarsPadding().readingKeys(r)) {
         Column(Modifier.fillMaxSize()) {
             if (r.style.heading!=0 && !v.fixed) RunningHead(r, false)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -169,7 +169,7 @@ internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
                         TextButton(onClick = back) { Text("返回", color = r.foreground) }
                     }
             }
-            if (r.style.showFooter) RunningHead(r, true)
+            if (r.style.showFooter) ReadingMusic(r)
         }
         if (!r.visible && !r.viewingPicture && r.currentMark != null) {
             Canvas(Modifier.align(Alignment.TopEnd).padding(end = 19.dp).size(14.dp, 26.dp)) {
@@ -334,6 +334,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
         shadowElevation = 7.dp,
     ) {
         Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 13.dp)) {
+            ReadingMusic(r,inControls=true)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if(r.browsingResults)TextButton({r.finishResults(true)}){Text("回到查找前",color=accent)}
                 else if (r.history && !fixed)

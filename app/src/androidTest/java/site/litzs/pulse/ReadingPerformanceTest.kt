@@ -2,6 +2,7 @@ package site.litzs.pulse
 
 import android.net.Uri
 import android.os.*
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -177,6 +178,158 @@ class ReadingPerformanceTest {
             ReadingStyle.remove(ctx,v.id)
             runBlocking {ReaderStore.remove(ctx,v)}
             file.delete()
+        }
+    }
+
+    @Test fun physicalPageKeysRespectFocusDirectionLongPressAndBoundaries() {
+        val v=volume.copy(id=digest("reader-key-fixture"),kind="PDF")
+        lateinit var session:ReadingSession
+        lateinit var window:android.view.Window
+        try {
+            ReadingStyle().save(ctx,v.id)
+            ui.setContent {
+                window=fixtureWindow(androidx.compose.ui.platform.LocalView.current.context)
+                val scope=rememberCoroutineScope()
+                session=remember {ReadingSession(ctx,v,scope)}
+                Column(Modifier.fillMaxSize().readingKeys(session).safeDrawingPadding()) {
+                    androidx.compose.material3.OutlinedTextField("编辑",{},singleLine=true)
+                }
+            }
+            fun press(code:Int,repeat:Int=0,modifiers:Int=0)=ui.runOnIdle {
+                val time=SystemClock.uptimeMillis()
+                val down=KeyEvent(time,time,KeyEvent.ACTION_DOWN,code,repeat,modifiers)
+                val used=window.superDispatchKeyEvent(down)
+                window.superDispatchKeyEvent(KeyEvent.changeAction(down,KeyEvent.ACTION_UP))
+                used
+            }
+            fun expect(section:Int?) {
+                ui.runOnIdle {
+                    assertEquals(section,session.jumping?.section)
+                    session.jumping=null
+                }
+            }
+            assertTrue(press(KeyEvent.KEYCODE_PAGE_DOWN))
+            expect(1)
+            assertTrue(press(KeyEvent.KEYCODE_PAGE_DOWN,3))
+            expect(null)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            expect(null)
+            ui.runOnIdle {assertEquals("已经在首页",session.notice)}
+            press(KeyEvent.KEYCODE_VOLUME_DOWN)
+            expect(null)
+            ui.runOnIdle {
+                session.set(session.style.copy(volume=true,reverse=true))
+                session.position=Pointer(1)
+            }
+            press(KeyEvent.KEYCODE_VOLUME_DOWN)
+            expect(2)
+            press(KeyEvent.KEYCODE_VOLUME_UP)
+            expect(0)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            expect(0)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            expect(2)
+            press(KeyEvent.KEYCODE_SPACE,modifiers=KeyEvent.META_SHIFT_ON)
+            expect(0)
+            press(KeyEvent.KEYCODE_PAGE_DOWN,modifiers=KeyEvent.META_CTRL_ON)
+            expect(null)
+            ui.runOnIdle {session.position=Pointer(2)}
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            expect(null)
+            ui.runOnIdle {
+                assertEquals("已经到末页",session.notice)
+                session.page=ReaderSheet.TOOLS
+            }
+            press(KeyEvent.KEYCODE_VOLUME_UP)
+            expect(null)
+            ui.runOnIdle {session.page=null;session.visible=true}
+            press(KeyEvent.KEYCODE_PAGE_UP)
+            expect(null)
+            ui.runOnIdle {session.visible=false}
+            ui.onNode(hasSetTextAction()).performClick().assertIsFocused()
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            press(KeyEvent.KEYCODE_PAGE_UP)
+            press(KeyEvent.KEYCODE_VOLUME_UP)
+            expect(null)
+        } finally {ReadingStyle.remove(ctx,v.id)}
+    }
+
+    @Test fun realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled() {
+        val directory=File(ctx.cacheDir,"install").apply {mkdirs()}
+        val sample=File(directory,"reader-transport.wav")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("codec-fixture/Canyon.wav").use {input->
+            sample.outputStream().use {input.copyTo(it)}
+        }
+        val uri=androidx.core.content.FileProvider.getUriForFile(ctx,ctx.packageName+".install",sample).toString()
+        val tracks=listOf("溪流","黄昏").mapIndexed {i,name->
+            Track((490+i).toString().padStart(24,'7'),name,"合成乐队","四季","本机",12,"song","","",
+                sample.length(),"",uri)
+        }
+        val text=File(ctx.cacheDir,"雨后山林.txt")
+        text.writeText("第一章　山中\n"+List(50){"清溪边的青苔还带着雨水，山里传来一声鸟鸣。沿着石阶向前，便能看见远处的村落。"}.joinToString("\n"))
+        val v=runBlocking {
+            ReaderStore.importBook(ctx,Uri.fromFile(text))
+            ReaderStore.books(ctx).first {it.title=="雨后山林"}
+        }
+        var enabled by mutableStateOf(true)
+        val old=LitzPlayer.state.value
+        lateinit var session:ReadingSession
+        fun awaitTrack(index:Int,playing:Boolean) {
+            ui.waitUntil(15000) {
+                val state=LitzPlayer.state.value
+                state.track?.key==tracks[index].key && state.playing==playing && !state.loading &&
+                    (!playing || state.position>0)
+            }
+        }
+        try {
+            ReadingStyle().save(ctx,v.id)
+            ui.setContent {
+                val scope=rememberCoroutineScope()
+                session=remember {ReadingSession(ctx,v,scope)}
+                val parts=if(enabled)Part.entries.toSet() else Part.entries.toSet()-Part.MUSIC
+                CompositionLocalProvider(LocalParts provides parts) {
+                    ChajianTheme {ReaderSurface(session){}}
+                }
+            }
+            ui.waitUntil(12000){!session.busy && session.position.cfi.isNotEmpty()}
+            ui.runOnIdle {LitzPlayer.adopt(ctx,Deck(tracks))}
+            val expand=ui.onNodeWithContentDescription("展开阅读音乐")
+            ui.waitUntil(6000){ui.onAllNodesWithContentDescription("展开阅读音乐").fetchSemanticsNodes().isNotEmpty()}
+            val paper=ui.onNodeWithContentDescription("清溪边",substring=true)
+            val bounds=paper.fetchSemanticsNode().boundsInRoot
+            val point=ui.runOnIdle {session.position}
+            expand.performTouchInput {click(center)}
+            val play=ui.onNodeWithContentDescription("继续播放音乐")
+            assertTrue(play.fetchSemanticsNode().boundsInRoot.top>=bounds.bottom)
+            assertEquals(bounds,paper.fetchSemanticsNode().boundsInRoot)
+            play.performTouchInput {click(center)}
+            awaitTrack(0,true)
+            ui.onNodeWithContentDescription("暂停音乐").performClick()
+            awaitTrack(0,false)
+            capture("music")
+            play.performClick()
+            awaitTrack(0,true)
+            ui.onNodeWithContentDescription("播放下一首").performClick()
+            awaitTrack(1,true)
+            ui.onNodeWithText("黄昏").assertIsDisplayed()
+            ui.onNodeWithContentDescription("收起阅读音乐").performClick()
+            expand.assertIsDisplayed()
+            assertEquals(bounds,paper.fetchSemanticsNode().boundsInRoot)
+            ui.runOnIdle {assertEquals(point,session.position);enabled=false}
+            expand.assertDoesNotExist()
+            ui.runOnIdle {session.visible=true}
+            ui.onNodeWithContentDescription("播放下一首").assertDoesNotExist()
+            ui.runOnIdle {enabled=true;session.set(session.style.copy(footer=false))}
+            ui.onNodeWithContentDescription("播放下一首").assertIsDisplayed()
+        } finally {
+            ui.runOnIdle {
+                LitzPlayer.stop(ctx,true)
+                if(old.track!=null)LitzPlayer.adopt(ctx,old)
+            }
+            ReadingStyle.remove(ctx,v.id)
+            runBlocking {ReaderStore.remove(ctx,v)}
+            sample.delete()
+            text.delete()
         }
     }
 

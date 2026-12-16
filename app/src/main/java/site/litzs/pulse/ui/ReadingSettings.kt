@@ -262,7 +262,9 @@ private fun PageSettings(r: ReadingSession) {
             r.set(s.copy(turnMs = listOf(70, 110, 220)[it]))
         }
     }
-    BookSwitch("音量键翻页", s.volume, "音量减向后翻，音量加向前翻") { r.set(s.copy(volume = it)) }
+    Section("按键翻页")
+    Small("方向键或翻页键逐屏翻页，空格向后，Shift + 空格向前。长按只翻一屏。",lines=3)
+    BookSwitch("音量键翻页", s.volume, "音量减向后，音量加向前。打开菜单后恢复系统音量键。") { r.set(s.copy(volume = it)) }
     StepSetting("自动间隔", s.rate, 5..180, " 秒", 5) { r.set(s.copy(rate = it)) }
     if(!r.previewing)Button(
         onClick = {
@@ -442,6 +444,7 @@ internal fun ReadingTools(r: ReadingSession) {
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
             Strong("翻页与返回",17)
             Text("轻点中央呼出工具栏。屏幕两侧边缘留给系统返回。在翻页设置中可改热区、方向和音量键操作。")
+            Text("可用方向键、Page Up 和 Page Down 翻页。空格下一屏，Shift + 空格上一屏。打开菜单或输入文字时暂停按键翻页。")
             if(r.book.fixed) Text("双指或双击缩放。漫画可切长条模式，PDF 可直接按页码定位。")
             else {
                 Strong("摘记与查找",17)
