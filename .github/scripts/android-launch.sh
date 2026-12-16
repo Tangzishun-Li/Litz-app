@@ -73,6 +73,32 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUIT
         predecessor=5.2.3
         digest=c9303326eddea685dccd5b0d8050e2792605aae02d4f46a80fa43f649ca628e1
     fi
+    # Public predecessors are fixed APKs, never caller-provided URLs or hashes.
+    preview_digest() {
+        case "$1" in
+            music) echo 5166df0cd16d9ff8d34611e42df5de5b9cc4e5b6abafc60eb518e65858e33029 ;;
+            reader) echo 2ac3f78fe58d74477de80b9a93f2c7d70845f246c5a9b9cd1efd3a983bb67d78 ;;
+            interests) echo c15b72ccfe948a7526259b809a390e2787b1c4e00e9d2e17990c2b084e6a0fe0 ;;
+            rss) echo 0439736d587ac6426bc34bc62c9c79d215b2627c7c1a9a1148b6d78a1e47dec7 ;;
+            *) return 2 ;;
+        esac
+    }
+    case "${FROM_PREVIEW:-default}" in
+        default) ;;
+        cycle)
+            [[ "$SUITE" == signed && "$version:$code" == 5.2.4-music:38 ]]
+            echo "$(preview_digest music)  out/test/release.apk" | sha256sum -c -
+            for lane in reader interests rss; do
+                python3 -B .github/scripts/fetch_baseline.py "5.2.4-$lane" "$(preview_digest "$lane")" "$work/$lane.apk"
+            done
+            ;;
+        *)
+            [[ "$SUITE" == signed && "$version:$code" == 5.3.0:39 ]]
+            digest=$(preview_digest "$FROM_PREVIEW")
+            predecessor="5.2.4-$FROM_PREVIEW"
+            ;;
+    esac
+    echo "Predecessor $predecessor for $version"
     python3 -B .github/scripts/fetch_baseline.py "$predecessor" "$digest" "$work/previous.apk"
     echo "$digest  $work/previous.apk" | sha256sum -c -
   "$tools/apksigner" verify "$work/previous.apk"
@@ -113,6 +139,15 @@ else
           sign_lab "$lane" "$work/aligned-$lane.apk"
           sign_lab "tests-$lane" "$folder/tests.apk"
       done
+      if [[ "${INCLUDE_STABLE:-}" == true ]]; then
+          folder="out/peers/combined"
+          "$tools/aapt" dump badging "$folder/release.apk" > "$work/combined-identity"
+          grep -Fq "package: name='site.litzs.pulse' versionCode='39' versionName='5.3.0'" "$work/combined-identity"
+          if grep -q application-debuggable "$work/combined-identity"; then exit 1; fi
+          "$tools/zipalign" -P 16 -f 4 "$folder/release.apk" "$work/aligned-combined.apk"
+          sign_lab combined "$work/aligned-combined.apk"
+          sign_lab tests-combined "$folder/tests.apk"
+      fi
   fi
   unset LAUNCH_PASS
 fi
@@ -168,6 +203,8 @@ adb shell wm density 320
 adb shell settings put system screen_off_timeout 1800000
 adb shell input keyevent 82
 [[ "$(adb shell settings get global airplane_mode_on | tr -d '\r')" == 1 ]]
+# Run the same directed edges on the lab builds and on the original signed releases.
+chain=(music reader music interests music rss reader interests reader rss interests rss music)
 . .github/scripts/upgrade-official.sh
 if [[ "$SUITE" == signed ]]; then
   official_upgrade
@@ -225,8 +262,6 @@ scenario() {
 }
 case "$SUITE" in
     previews)
-        # A single Euler circuit covers every directed edge once, without clearing any data.
-        chain=(music reader music interests music rss reader interests reader rss interests rss music)
         run_tests original -e hosted 1 -e upgrade original -e targetCode "$code" -e previewMatrix 1
         installed_identity 5.2.3 > "$work/installed-before"
         for ((i=0; i<${#chain[@]}; i++)); do
@@ -247,6 +282,19 @@ case "$SUITE" in
             echo "| 5.2.4-$lane | 绑定、藏书、订阅与播放队列已保留 | $i / 12 |" >> "$GITHUB_STEP_SUMMARY"
         done
         run_tests restarted -e hosted 1 -e upgrade restarted -e targetCode "$code" -e previewMatrix 1
+        if [[ "${INCLUDE_STABLE:-}" == true ]]; then
+            adb install -r "$work/combined.apk"
+            adb install -r -t "$work/tests-combined.apk"
+            installed_identity 5.3.0 > "$work/installed-after"
+            cmp "$work/installed-before" "$work/installed-after"
+            official_start
+            adb push "$work/music.apk" /data/local/tmp/litz-next-preview.apk
+            run_tests direct -e hosted 1 -e upgrade direct -e targetCode 39 -e previewMatrix 1 -e installedVersion 5.3.0
+            official_start
+            run_tests restarted -e hosted 1 -e upgrade restarted -e targetCode 39 -e previewMatrix 1
+            echo "| 5.3.0 | 跨预览原有资料、兴趣馆解密、账号隔离和拒绝降级 | 已整合 |" >> "$GITHUB_STEP_SUMMARY"
+            echo "Verified combined upgrade after all 12 directed preview switches."
+        fi
         ;;
     reader)
         seed

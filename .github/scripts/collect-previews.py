@@ -17,16 +17,18 @@ def api(suffix):
 
 
 def select(channel):
-    ref = "preview/" + channel
+    stable = channel == "combined"
+    ref = "main" if stable else "preview/" + channel
+    event = "push" if stable else "workflow_dispatch"
     head = api(f"git/ref/heads/{ref}")["object"]["sha"]
     if not re.fullmatch("[0-9a-f]{40}", head):
         raise ValueError("Invalid preview commit")
-    query = urlencode({"branch": ref, "event": "workflow_dispatch", "per_page": 20})
+    query = urlencode({"branch": ref, "event": event, "per_page": 20})
     runs = api("actions/workflows/verify.yml/runs?" + query)["workflow_runs"]
     run = next((x for x in runs if x["head_sha"] == head and x["head_branch"] == ref and
                 x["head_repository"]["full_name"] == REPOSITORY), None)
     if not run or run["status"] != "completed" or run["conclusion"] != "success":
-        raise ValueError(f"{ref} requires a successful workflow_dispatch at its current head")
+        raise ValueError(f"{ref} requires a successful {event} verification at its current head")
     return head, run["id"]
 
 
@@ -62,6 +64,11 @@ if __name__ == "__main__":
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
         print("| 模块 | 提交 | 验证运行 | 未签名 APK SHA-256 |\n| --- | --- | --- | --- |", file=out)
     heads = {channel: gather(channel) for channel in CHANNELS}
+    if os.environ.get("INCLUDE_STABLE") == "true":
+        if os.environ.get("GITHUB_REF") != "refs/heads/main":
+            raise RuntimeError("The integration build must come from verified main")
+        if gather("combined") != os.environ["GITHUB_SHA"]:
+            raise RuntimeError("The main revision changed during collection")
     for channel, head in heads.items():
         if api(f"git/ref/heads/preview/{channel}")["object"]["sha"] != head:
             raise ValueError("Preview changed during collection")

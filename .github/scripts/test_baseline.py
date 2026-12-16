@@ -31,6 +31,18 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(read.call_count, 3)
         self.assertEqual(self.dest.read_bytes(), self.data)
 
+    def test_preview_must_be_an_explicit_channel_under_the_project(self):
+        download = Mock(return_value=self.response(self.data))
+        for version in ("5.2.4-unknown", "../other", "5.2.4-reader/../../other", "5.2.4-music?foo"):
+            with self.assertRaises(ValueError):
+                fetch(version, self.digest, self.dest, download, delay=Mock())
+        download.assert_not_called()
+        fetch("5.2.4-interests", self.digest, self.dest, download, delay=Mock())
+        request = download.call_args.args[0]
+        self.assertEqual(request.full_url, "https://github.com/Tangzishun-Li/Litz-app/releases/"
+                         "download/v5.2.4-interests/Litz-5.2.4-interests.apk")
+        self.assertEqual(self.dest.read_bytes(), self.data)
+
     def test_repeated_disconnects_leave_no_installable_input(self):
         read = Mock(side_effect=ConnectionResetError())
         with self.assertRaises(ConnectionResetError):

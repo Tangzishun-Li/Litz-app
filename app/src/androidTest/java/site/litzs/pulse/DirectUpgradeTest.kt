@@ -13,6 +13,9 @@ import org.junit.Test
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.sample
+import site.litzs.pulse.widget.RefreshPlan
+import site.litzs.pulse.widget.Schedule
+import site.litzs.pulse.widget.SourceSchedule
 
 /** This class also loads on the released binary. Keep the seed calls ABI-compatible. */
 class DirectUpgradeTest {
@@ -31,7 +34,7 @@ class DirectUpgradeTest {
         val target = checkNotNull(args.getString("targetCode")).toInt()
         check(target > 33)
         val batch = args.getString("previewMatrix") == "1"
-        if (batch) check(Build.VERSION.SDK_INT == 37 && target == 38)
+        if (batch) check(Build.VERSION.SDK_INT == 37 && target in 38..39)
         val previous = if (batch) 37 else 33
         assertEquals(if (phase == "original") previous else target, info.versionCode)
     }
@@ -96,18 +99,71 @@ class DirectUpgradeTest {
         assertFalse(deck.playing)
     }
 
+    /** This is the same source ID with different permissions in two accounts at the same endpoint. */
+    private fun verifyFeedAccounts() {
+        val first = "a".repeat(64)
+        val second = "b".repeat(64)
+        val source = Feed(81, "离线合成订阅", "", 0, false)
+        if (!proof.getBoolean("seededPlans", false)) {
+            check(SourceSchedule.account(c) == null)
+            SourceSchedule.save(c, source, Schedule(95), true, false)
+            SourceSchedule.bind(c, first)
+            SourceSchedule.bind(c, second)
+            assertNull(SourceSchedule.find(c, 81))
+            SourceSchedule.save(c, source, Schedule(60), false, false)
+            check(proof.edit().putBoolean("seededPlans", true).commit())
+        }
+        assertEquals(second, SourceSchedule.account(c))
+        val secondRule = checkNotNull(SourceSchedule.find(c, 81))
+        assertEquals(60, secondRule.clock.minutes)
+        assertFalse(secondRule.grab)
+        assertTrue(SourceSchedule.take(c, SourceSchedule.scope(), false, Long.MAX_VALUE).isEmpty())
+        SourceSchedule.bind(c, first)
+        val firstRule = checkNotNull(SourceSchedule.find(c, 81))
+        assertEquals(95, firstRule.clock.minutes)
+        assertTrue(firstRule.grab)
+        SourceSchedule.bind(c, second)
+        assertFalse(checkNotNull(SourceSchedule.find(c, 81)).grab)
+        assertFalse(RefreshPlan.RSS.rssOption(c, "grab"))
+    }
+
+    private suspend fun verifyInterestVault() {
+        val vault = site.litzs.pulse.interests.InterestVault(c)
+        val before = vault.load()
+        val item = site.litzs.pulse.interests.Keepsake(
+            "gh:demo-litz/offline", site.litzs.pulse.interests.Origin.GITHUB, "本机示例",
+            "https://github.com/demo-litz/offline", 1700000000L, note = "跨版本备注", topics = setOf("合成专题")
+        )
+        if (!proof.contains("vaultRevision")) {
+            assertTrue(before.active.entries.isEmpty())
+            val saved = vault.save(before.change(before.active.copy(entries = listOf(item))))
+            check(proof.edit().putLong("vaultRevision", saved.revision).commit())
+        }
+        val after = vault.load()
+        assertEquals(proof.getLong("vaultRevision", -1), after.revision)
+        assertEquals(item, after.active.entries.single())
+    }
+
     @Test fun verifyAfterSingleInstall(): Unit = runBlocking {
         guard("direct")
         verify()
         val args = InstrumentationRegistry.getArguments()
         if (args.getString("previewMatrix") == "1") {
             assertEquals(args.getString("installedVersion"), info.versionName)
+            if (info.versionName == "5.3.0") {
+                assertTrue(proof.getBoolean("seededPlans", false))
+                assertTrue(proof.contains("vaultRevision"))
+            }
+            verifyFeedAccounts()
+            verifyInterestVault()
             assertEquals("RSS,INTERESTS,BOOKS", c.getSharedPreferences("sections_v3", 0).getString("dock", null))
             val dock = site.litzs.pulse.ui.ModuleLayout.saved(c).map { it.name }
             assertEquals("RSS", dock.first())
             assertEquals("BOOKS", dock.last())
-            assertEquals(info.versionName == "5.2.4-interests", dock[1] == "INTERESTS")
-            args.getString("nextVersion")?.let { next ->
+            assertEquals(info.versionName in setOf("5.2.4-interests", "5.3.0"), dock[1] == "INTERESTS")
+            val combined = info.versionName == "5.3.0"
+            val candidate = if (combined) "5.2.4-music" else args.getString("nextVersion")
+            candidate?.let { next ->
                 // Exercise the same package, certificate and version checks as the update page.
                 val file = File(c.cacheDir, "lab-preview.apk")
                 try {
@@ -116,8 +172,17 @@ class DirectUpgradeTest {
                         shell.executeShellCommand("cat /data/local/tmp/litz-next-preview.apk")
                     ).use { input -> file.outputStream().use { input.copyTo(it) } }
                     assertThrows(IllegalArgumentException::class.java) { Releases.verify(c, file, next) }
-                    Releases.verify(c, file, next, previewSelected = true)
-                    UpdatePoints.save(c)
+                    if (combined) {
+                        val older = checkNotNull(c.packageManager.getPackageArchiveInfo(file.absolutePath, 0))
+                        assertEquals(next, older.versionName)
+                        assertEquals(c.packageName, older.packageName)
+                        assertThrows(IllegalArgumentException::class.java) {
+                            Releases.verify(c, file, next, previewSelected = true)
+                        }
+                    } else {
+                        Releases.verify(c, file, next, previewSelected = true)
+                        UpdatePoints.save(c)
+                    }
                 } finally {
                     file.delete()
                 }
@@ -130,5 +195,11 @@ class DirectUpgradeTest {
         guard("restarted")
         assertTrue(proof.getBoolean("verified", false))
         verify()
+        if (info.versionName == "5.3.0" && InstrumentationRegistry.getArguments().getString("previewMatrix") == "1") {
+            assertTrue(proof.contains("vaultRevision"))
+            assertTrue(proof.getBoolean("seededPlans", false))
+            verifyInterestVault()
+            verifyFeedAccounts()
+        }
     }
 }
