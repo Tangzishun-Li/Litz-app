@@ -36,7 +36,9 @@ internal class ArticlePage(
 /** All calls run in an IO transaction. Article IDs remain opaque text. The server's
  * last observation and the user's pending intent are separate until an exact ack.
  */
-internal class ReaderStore(private val db: SQLiteDatabase, private val account: String) {
+internal class ReaderStore(
+    private val db: SQLiteDatabase, private val account: String, private val gateway: Boolean = false,
+) {
     init {
         if (db.version == 0) {
             db.execSQL("""CREATE TABLE sources(
@@ -81,7 +83,7 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
     private fun byline(item: RssEntry) {
         if (item.author.isEmpty()) run("DELETE FROM meta WHERE key=?", "byline." + item.id)
         else meta("byline." + item.id, item.author)
-        ReaderWeb.address(item.sourceIcon, true)?.let { meta("icon." + item.feed, it) }
+        GatewayImages.image(item.sourceIcon, gateway)?.let { meta("icon." + item.feed, it) }
     }
     private fun bit(flag: Boolean) = if (flag) 1 else 0
 

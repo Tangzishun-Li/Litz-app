@@ -28,20 +28,23 @@ private val allowedText = Safelist.none().addTags(
 ).addAttributes("a", "href").addProtocols("a", "href", "https")
     .addAttributes("figure", "data-media", "data-url", "data-label")
 
-/** A reference is inert even when stored offline. It is never a URL for the signed transport. */
+/** A reference is inert. Only a gateway image ID can select a resource at the fixed signed endpoint. */
 internal data class ReaderFigure(val type: String, val url: String, val label: String) {
     fun element(): Element = Element("figure").attr("data-media", type)
         .attr("data-url", url).attr("data-label", label)
     override fun toString() = "ReaderFigure(private)"
 }
 
-internal fun readerFigure(type: String, raw: String, alt: String): ReaderFigure? {
+internal fun readerFigure(type: String, raw: String, alt: String, gateway: Boolean = false): ReaderFigure? {
     if (type !in setOf("image", "video", "audio")) return null
+    val label = GatewayImages.visible(alt).take(160).filterNot { it.isISOControl() || it in '\u202a'..'\u202e' }.trim()
+    if (gateway && type == "image" && GatewayImages.id(raw) != null) return ReaderFigure(type, raw, label)
     val url = if (type == "image") ReaderWeb.address(raw, true) ?: return null else httpsSource(raw)
-    val host = url.toHttpUrlOrNull()?.host?.trimEnd('.') ?: return null
+    val parsed = url.toHttpUrlOrNull() ?: return null
+    if (GatewayImages.embeddedIn(parsed)) return null
+    val host = parsed.host.trimEnd('.')
     if (host.isBlank() || host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
         host.contains(':') || host.all { it.isDigit() || it == '.' } || host.startsWith("0x")) return null
-    val label = alt.take(160).filterNot { it.isISOControl() || it in '\u202a'..'\u202e' }.trim()
     return ReaderFigure(type, url, label)
 }
 

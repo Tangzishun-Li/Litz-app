@@ -127,7 +127,9 @@ internal fun ReaderArticle(
     LaunchedEffect(page, style.markdown, displayed, retry) {
         val entry = page?.entry ?: return@LaunchedEffect
         try {
-            blocks = withContext(Dispatchers.Default) { articleBlocks(entry, displayed, style.markdown) }
+            blocks = withContext(Dispatchers.Default) {
+                articleBlocks(entry, displayed, style.markdown, actions.session.gateway)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -213,14 +215,16 @@ internal fun ReaderArticle(
                     speaking = index
                     if (index != null) jobs.launch { list.animateScrollToItem(index + 1) }
                 }
-                IconButton(settings) { Glyph(Mark.EDIT, style.foreground, 21.dp, "正文排版") }
+                IconButton(settings, Modifier.semantics { contentDescription = "正文排版" }) {
+                    Text("Aa", color = style.foreground, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
                 Box {
                     IconButton({ menus = true }) { Glyph(Mark.MORE, style.foreground, 21.dp, "更多文章操作") }
                     DropdownMenu(expanded = menus, onDismissRequest = { menus = false }) {
                         if (item.link.isNotBlank()) DropdownMenuItem({ Text("查看原文") }, {
                             menus = false
                             launch(false)
-                        }, leadingIcon = { Glyph(Mark.SEND, Tide, 19.dp) })
+                        }, leadingIcon = { Glyph(Mark.EYE, Tide, 19.dp) })
                         DropdownMenuItem({ Text("喜好与标记") }, {
                             menus = false
                             menu()

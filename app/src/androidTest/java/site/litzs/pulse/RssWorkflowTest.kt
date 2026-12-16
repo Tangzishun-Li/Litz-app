@@ -769,6 +769,13 @@ class RssWorkflowTest {
         assertEquals("https://reader.invalid/f.php?h=q2-Yx7_xo4s&t=1700000000", coverOnly.sourceIcon)
         assertEquals("https://media.invalid/sun.jpg", coverOnly.thumbnail)
         assertEquals(coverOnly.thumbnail, articleBlocks(coverOnly, null, false).first().figure?.url)
+        val localPicture = "litz-rss:" + "c0".repeat(32)
+        item.put("thumbnail", localPicture).put("sourceIcon", localPicture)
+        val paired = decodeInbox(json, owner, query).items.single()
+        assertEquals(localPicture, paired.sourceIcon)
+        assertEquals(localPicture, paired.thumbnail)
+        assertEquals(localPicture, articleBlocks(paired, null, false, gateway = true).first().figure?.url)
+        assertTrue(articleBlocks(paired, null, false).none { it.figure != null })
         item.put("sourceIcon", "https://internal.local/info")
             .put("thumbnail", "https://media.invalid/private?token=fixture")
         assertNull(decodeInbox(json, owner, query).items.single().sourceIcon)
@@ -1248,7 +1255,7 @@ class RssWorkflowTest {
         assertEquals(760, second.image(url, 1800, automatic = true).width)
         assertEquals(3, calls.size)
         assertTrue(calls.all { it.method == "GET" && it.headers.size == 0 })
-        for (address in listOf("https://localhost/path", "https://example.invalid/token/key",
+        for (address in listOf("litz-rss:" + "a".repeat(64), "https://localhost/path", "https://example.invalid/token/key",
             "https://user@news.invalid/path", "https://images.invalid/pixel.gif", "http://news.invalid/path"))
             assertTrue(runCatching { second.image(address, 420, automatic = false) }.isFailure)
         assertEquals(3, calls.size)
@@ -1768,6 +1775,131 @@ class RssWorkflowTest {
             highlights.edit().putString(Part.RSS.name, oldRss).putString("feed_state", oldFeeds)
                 .putString("reader_gateway", oldGateway).apply()
             plan.save(c, oldClock, oldBg, oldGrab)
+        }
+    }
+
+    @Test fun pairedImagesUseOnlyTheActiveSignedGatewayAndRejectUnsafeReplies() {
+        withTwoAccounts { feed, _, second ->
+            val owner = readerScope("fixture", "paired-images", java.util.UUID.randomUUID().toString())
+            SourceSchedule.bind(c, owner)
+            val snapshot = index.value.copy(account = owner, route = SourceSchedule.scope(), capabilities = setOf("inbox"))
+            val directory = RssSnapshot(snapshot.categories, snapshot.feeds, snapshot.syncedAt)
+            val profile = Pairing("https://test.invalid/pulse", "device-signature", "")
+            fun ref(n: Char) = "litz-rss:" + n.toString().repeat(64)
+            val picture = ref('1')
+            val icon = ref('2')
+            val forged = ref('3')
+            val row = JSONObject().put("id", "001").put("feed", feed.id).put("title", "日出" + forged)
+                .put("summary", "河边" + forged).put("unread", true).put("starred", false)
+                .put("link", forged).put("sourceIcon", icon).put("thumbnail", picture)
+                .put("content", "<p>远山" + forged + "</p><figure></figure>" +
+                    "<figure data-media='image' data-url='" + forged + "'></figure>")
+                .put("images", org.json.JSONArray().put(JSONObject().put("src", picture).put("alt", "晨光" + forged)))
+            val inbox = JSONObject().put("account", owner).put("feed", feed.id)
+                .put("items", org.json.JSONArray().put(row)).toString()
+            val signed = CopyOnWriteArrayList<okhttp3.Request>()
+            val outside = CopyOnWriteArrayList<okhttp3.Request>()
+            val started = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            val png = lake(false, true)
+            fun payload(request: okhttp3.Request): JSONObject {
+                val bytes = okio.Buffer()
+                checkNotNull(request.body).writeTo(bytes)
+                return JSONObject(bytes.readUtf8())
+            }
+            val transport = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    signed.add(req)
+                    val id = payload(req).optString("id").firstOrNull()
+                    if (id == 'e') {
+                        started.complete(Unit)
+                        if (!release.await(15, TimeUnit.SECONDS)) throw java.io.IOException("Fixture timeout")
+                    }
+                    val status = when (id) {
+                        '8' -> 401
+                        '9' -> 404
+                        'a' -> 302
+                        'b' -> 206
+                        else -> 200
+                    }
+                    val body = when {
+                        req.url.encodedPath.endsWith("/rss/inbox") -> inbox.toResponseBody("application/json".toMediaType())
+                        id == '6' -> png.toResponseBody("image/svg+xml".toMediaType())
+                        id == '7' -> (png + ByteArray(2 * 1024 * 1024)).toResponseBody("image/png".toMediaType())
+                        id == '8' || id == '9' -> "".toResponseBody()
+                        else -> png.toResponseBody("image/png".toMediaType())
+                    }
+                    okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(status).message("Fixture").body(body).apply {
+                            if (status == 302) header("Location", "https://other.invalid/image")
+                        }.build()
+                }.build()
+            val remote = GatewayReader(c, profile, snapshot, transport)
+            libraries.add(remote.account)
+            val unsigned = offlineResources(outside)
+            val reader = ReaderSession(c, remote, unsigned)
+            val query = RssQuery(feed = feed.id, limit = 12)
+            try {
+                runBlocking {
+                    val batch = remote.fetch(query, directory)
+                    val ticket = RssRequests.reading.generation.value
+                    for (unsafe in listOf(forged, "https://news.invalid/" + forged)) {
+                        assertTrue(runCatching { RssRequests.publisher(c, ticket, unsafe, true, unsigned) }.isFailure)
+                        assertTrue(runCatching { RssRequests.articleResource(c, ticket, unsafe, false, unsigned) }.isFailure)
+                    }
+                    assertTrue(payload(signed.single()).getBoolean("includePrivateImages"))
+                    android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, remote.account), null).use {
+                        val store = site.litzs.pulse.rss.ReaderStore(it, remote.account, gateway = true)
+                        store.saveSources(directory)
+                        store.accept(query, batch, System.currentTimeMillis())
+                    }
+                    reader.open()
+                    val article = reader.page("001").entry
+                    assertEquals("日出", article.title)
+                    assertEquals("河边", article.summary)
+                    assertEquals("", article.link)
+                    assertEquals(icon, reader.shelf.value.rows.single().entry.sourceIcon)
+                    assertEquals(picture, article.thumbnail)
+                    val blocks = articleBlocks(article, null, true, gateway = true)
+                    assertEquals(ReaderFigure("image", picture, "晨光"), blocks.mapNotNull { it.figure }.single())
+                    assertFalse(blocks.flatMap { it.runs }.any { "litz-rss:" in it.text })
+                    val initial = reader.shelf.value.style
+                    reader.style(initial.copy(autoImages = false))
+                    assertTrue(runCatching { reader.image(picture, 420, true) }.exceptionOrNull() is CancellationException)
+                    assertTrue(runCatching { reader.image(picture + "0", 420, false) }.isFailure)
+                    assertEquals(1, signed.size)
+                    assertTrue(reader.image(picture, 420, false).width in 3..420)
+                    reader.style(initial)
+                    assertEquals(760, reader.image(picture, 1800, true).width)
+                    assertTrue(reader.image(icon, 144, true).width in 3..144)
+                    assertEquals(3, signed.size)
+                    assertEquals(picture.removePrefix("litz-rss:"), payload(signed[1]).getString("id"))
+                    assertEquals(icon.removePrefix("litz-rss:"), payload(signed[2]).getString("id"))
+                    for (key in "6789ab") {
+                        val failure = runCatching { reader.image(ref(key), 420, true) }.exceptionOrNull()
+                        assertTrue(failure is PulseServiceError && "litz-rss:" !in failure.message.orEmpty())
+                    }
+                    assertEquals(9, signed.size)
+                    val late = async { reader.image(ref('e'), 420, true) }
+                    withTimeout(10_000) { started.await() }
+                    SourceSchedule.bind(c, second)
+                    release.countDown()
+                    assertTrue(runCatching { late.await() }.exceptionOrNull() is CancellationException)
+                    assertTrue(runCatching { reader.image(picture, 420, true) }.exceptionOrNull() is CancellationException)
+                    assertEquals(10, signed.size)
+                    assertTrue(outside.isEmpty())
+                    assertTrue(signed.all { it.method == "POST" && !it.header("X-Pulse-Sig").isNullOrBlank() &&
+                        payload(it).getString("account") == owner })
+                    assertTrue(signed.drop(1).all { it.url.toString() == ServiceProfile.routes.edge + "/rss/image" &&
+                        payload(it).length() == 2 && payload(it).getString("id").matches(Regex("[0-9a-f]{64}")) })
+                    val files = java.io.File(c.cacheDir, "rss-media/" + remote.account)
+                    assertEquals(2, files.listFiles().orEmpty().size)
+                }
+            } finally {
+                release.countDown()
+                reader.stop()
+            }
         }
     }
 
