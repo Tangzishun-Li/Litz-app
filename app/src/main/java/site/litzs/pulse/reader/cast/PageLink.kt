@@ -11,6 +11,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -56,6 +57,12 @@ internal class PageLink(
     private val library: ShelfEndpoint? = null,
     private val turn: (Boolean) -> Boolean,
 ) : Closeable {
+    private companion object {
+        // A closed socket can retain its OS binding until the blocked accept() returns.
+        // Keep only a short-lived signal, never a session, a book or an access code.
+        val retiring = ConcurrentHashMap<InetSocketAddress, CountDownLatch>()
+    }
+
     private val rng = SecureRandom()
     private fun newCode() = rng.nextInt(100_000_000).toString().padStart(8, '0')
     private var code = newCode()
@@ -65,17 +72,23 @@ internal class PageLink(
     private val nonce = secret(18)
     private val index = html.replace("{{NONCE}}", nonce).toByteArray()
     private val live = AtomicBoolean(true)
+    private val released = CountDownLatch(1)
     private val server = ServerSocket().apply {
         try {
             require(port == 0 || port in 1024..65535)
+            val endpoint = InetSocketAddress(address.ip, port)
+            // Only the next fixed-port opener, on the service's I/O dispatcher, waits.
+            // A live listener (including another app) goes straight to the real bind.
+            if (port != 0) retiring[endpoint]?.await(2, TimeUnit.SECONDS)
             reuseAddress = true
-            bind(InetSocketAddress(address.ip, port), 4)
+            bind(endpoint, 4)
         } catch (error: Exception) {
             close()
             throw error
         }
     }
     val boundPort get() = server.localPort
+    private val binding = InetSocketAddress(address.ip, boundPort)
     private val host = address.ip.hostAddress + ":" + server.localPort
     val url = "http://$host/"
     private val clients = ConcurrentHashMap<Socket, Long>()
@@ -133,26 +146,34 @@ internal class PageLink(
 
     init {
         listener = thread(name = "Litz reading page", isDaemon = true) {
-            while (live.get()) {
-                val client = try { server.accept() } catch (_: java.io.IOException) { break }
-                clients[client] = clock()
-                try {
-                    val source = client.inetAddress as? Inet4Address
-                    if (!live.get() || source == null || !address.accepts(source)) {
-                        discard(client)
-                        continue
-                    }
-                    workers.execute {
-                        try {
-                            client.soTimeout = 2_500
-                            serve(client, source.hostAddress.orEmpty())
-                        } catch (_: java.io.IOException) {
-                            // A tab can close while a page is being delivered.
-                        } finally { discard(client) }
-                    }
-                } catch (_: java.util.concurrent.RejectedExecutionException) { discard(client) }
+            try { listen() } finally {
+                try { close() } finally {
+                    retiring.remove(binding, released)
+                    released.countDown()
+                }
             }
-            close()
+        }
+    }
+
+    private fun listen() {
+        while (live.get()) {
+            val client = try { server.accept() } catch (_: java.io.IOException) { break }
+            clients[client] = clock()
+            try {
+                val source = client.inetAddress as? Inet4Address
+                if (!live.get() || source == null || !address.accepts(source)) {
+                    discard(client)
+                    continue
+                }
+                workers.execute {
+                    try {
+                        client.soTimeout = 2_500
+                        serve(client, source.hostAddress.orEmpty())
+                    } catch (_: java.io.IOException) {
+                        // A tab can close while a page is being delivered.
+                    } finally { discard(client) }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) { discard(client) }
         }
     }
 
@@ -316,6 +337,7 @@ internal class PageLink(
 
     @Synchronized override fun close() {
         if (!live.getAndSet(false)) return
+        retiring[binding] = released
         bearer = ""
         peer = ""
         snapshot = Snapshot(0, byteArrayOf(), false)

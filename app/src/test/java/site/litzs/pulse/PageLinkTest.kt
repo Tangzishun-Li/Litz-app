@@ -166,9 +166,12 @@ class PageLinkTest {
             }
             address
         }
-        PageLink(loop, "again", port = port) { false }.use { link ->
-            assertEquals(port, link.boundPort)
-            assertEquals("again", link.req("GET /").body())
+        // Restart immediately after each response, without a sleep, retry or test-side join.
+        repeat(24) { cycle ->
+            PageLink(loop, "again-$cycle", port = port) { false }.use { link ->
+                assertEquals(port, link.boundPort)
+                assertEquals("again-$cycle", link.req("GET /").body())
+            }
         }
     }
 
