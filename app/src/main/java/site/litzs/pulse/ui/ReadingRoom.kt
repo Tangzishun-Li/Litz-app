@@ -313,13 +313,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                 Small(r.position.title, faint, lines = 1)
             }
             if (r.cast.active) IconButton({r.offerCast()}) { Glyph(Mark.PC, accent, 22.dp, "正在投屏") }
-            if(r.book.online)TextButton({r.swap()}) {
-                Column(horizontalAlignment=Alignment.CenterHorizontally) {
-                    Text("换源",color=text)
-                    if(r.editions.running)Small("搜索中",accent,lines=1)
-                    else if(r.editions.choices.isNotEmpty())Small("${r.editions.choices.size} 个版本",accent,lines=1)
-                }
-            }
+
             if (!r.book.comic)
                 IconButton(onClick = { r.page = ReaderSheet.LOOKUP }) {
                     Glyph(Mark.SEARCH, text, 22.dp, "书内搜索")
@@ -402,25 +396,37 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = faint.copy(alpha = .18f))
             Row {
-                listOf(
-                        Triple(ReaderSheet.CONTENTS, "目录", Mark.SORT),
-                        Triple(ReaderSheet.NOTES, "笔记", Mark.NOTE),
-                        Triple(ReaderSheet.SETTINGS, if (fixed) "画面" else "排版", Mark.SETTINGS),
-                        Triple(ReaderSheet.TOOLS, "工具", Mark.GRID),
-                    )
-                    .forEach { (dest, label, icon) ->
-                        Column(
-                            Modifier.weight(1f)
-                                .clip(RoundedCornerShape(13.dp))
-                                .clickable { r.page = dest }
-                                .padding(vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Glyph(icon, text, 22.dp)
-                            Small(label, text, lines = 1)
+                @Composable
+                fun RowScope.action(icon:Mark,label:String,status:String="",click:()->Unit) {
+                    Column(
+                        Modifier.weight(1f)
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable(role=Role.Button,onClick=click)
+                            .padding(vertical=6.dp),
+                        horizontalAlignment=Alignment.CenterHorizontally,
+                        verticalArrangement=Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(Modifier.height(22.dp),contentAlignment=Alignment.Center) {
+                            if(status.isEmpty())Glyph(icon,text,22.dp)
+                            else Small(status,accent,lines=1)
                         }
+                        Small(label,text,lines=1)
                     }
+                }
+                action(Mark.SORT,"目录") { r.page=ReaderSheet.CONTENTS }
+                if(r.book.online) {
+                    val status=when {
+                        r.editions.running -> "搜索中"
+                        r.editions.choices.isNotEmpty() -> r.editions.choices.size.toString()+" 个版本"
+                        else -> ""
+                    }
+                    action(Mark.REFRESH,"换源",status) { r.swap() }
+                } else action(if(r.auto)Mark.PAUSE else Mark.PLAY,if(r.auto)"暂停翻页" else "自动翻页") {
+                    r.auto=!r.auto
+                    r.visible=false
+                }
+                action(Mark.SETTINGS,if(fixed)"画面" else "排版") { r.page=ReaderSheet.SETTINGS }
+                action(Mark.GRID,"更多") { r.page=ReaderSheet.TOOLS }
             }
         }
     }

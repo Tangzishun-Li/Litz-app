@@ -1054,6 +1054,35 @@ class RuleSubscriptionTest {
         }finally{ReaderStore.remove(c,v)}
     }
 
+    @Test fun sourceRatingsRespectAuthorAndSavedOrderWithoutChangingRules() {
+        val sites=List(4){ i->ReadingSource(fixtureBook("https://rate$i.invalid/","评分 "+i)) }
+        val saved=SourceRatings.read(c)
+        val hit=ShelfHit("纸船","林晓","https://novel.invalid/title")
+        val book=Volume(digest("paper-boat"),hit.title,hit.author,"连载",1L,listOf(Leaf("上卷","one")))
+        val old=OriginalWork(book,book.title,book.author,"first","",listOf("上卷"),0,0,"","",false)
+        val order=sites.mapIndexed { i,s -> s.id to i }.toMap()
+        val choices=sites.map { SearchEdition(it,hit) }
+        val incomplete=SearchEdition(sites.last(),hit.copy(author=""))
+        val original=Sources.change(c,sites)
+        val revision=Sources.revision.value
+        try {
+            SourceRatings.set(c,sites[0].id,-1)
+            SourceRatings.set(c,sites[3].id,1)
+            val scores=SourceRatings.read(c)
+            assertEquals(listOf(choices[3],choices[1],choices[2],choices[0],incomplete),
+                (choices+incomplete).reversed().sortedWith(SourceRatings.rank(old,order,scores)))
+            assertFalse(old.compatible(SearchEdition(sites.last(),hit.copy(author="另一位作者"))))
+            assertEquals(1,scores[sites[3].modified {put("bookSourceName","改名")}.id])
+            SourceRatings.set(c,sites[0].id,1)
+            assertEquals(1,SourceRatings.read(c)[sites[0].id])
+            sites.forEach {SourceRatings.set(c,it.id,0)}
+            assertEquals(choices,choices.reversed().sortedWith(SourceRatings.rank(old,order,SourceRatings.read(c))))
+            assertEquals(revision,Sources.revision.value)
+            assertEquals(original,Sources.list(c))
+            assertTrue(Sources.list(c).take(4).all {it.enabled})
+        } finally {sites.forEach {SourceRatings.set(c,it.id,saved[it.id] ?: 0)}}
+    }
+
     @Test fun repeatedFailuresDeferOnlyTheBrokenRuleAndRecoverAfterAManualSuccess() {
         val a=ReadingSource(fixtureBook("https://garden.invalid/","庭院"))
         val b=ReadingSource(fixtureBook("https://field.invalid/","原野"))
@@ -1226,6 +1255,8 @@ class RuleSubscriptionTest {
                 val alt=Editions.replace(c,plan,3,true)
                 assertEquals(3,alt.pages.size)
                 assertEquals("修订版",Editions.details(c,alt).overrideName)
+                assertEquals(b.id,Editions.details(c,alt).chapterSite)
+                assertEquals(a.id,Editions.details(c,alt,2).chapterSite)
                 assertTrue(ReaderStore.content(c,alt,1).contains("新版本"))
                 assertEquals(novel.pages[2],alt.pages[2])
                 assertTrue(ReaderStore.content(c,Serials.page(c,alt,2),2).contains("灯塔"))

@@ -381,6 +381,7 @@ class ReadingPerformanceTest {
             val first=ReadingSource(fixtureBook(fixture.origin+"/","山间书屋"))
             val other=ReadingSource(fixtureBook(fixture.origin+"/second/","湖畔书屋")
                 .put("searchUrl","/alternates?q={{key}}"))
+            val savedRatings=SourceRatings.read(ctx)
             Sources.change(ctx,listOf(other,first))
             val v=runBlocking {
                 val hit=Catalog.find(ctx,first,"远山").items.single()
@@ -410,12 +411,27 @@ class ReadingPerformanceTest {
                 lookup=session.editions
                 val firstPage=ui.onNodeWithContentDescription("初夏的风",substring=true)
                 firstPage.performTouchInput {click(center)}
+                ui.onNodeWithText("笔记").assertDoesNotExist()
+                ui.onNodeWithText("更多").assertIsDisplayed()
+                capture("reader-serial-controls")
                 ui.onNodeWithText("换源").performClick()
                 visible("找版本")
+                val revision=Sources.revision.value
+                ui.onNodeWithContentDescription("踩 当前书源 山间书屋").assertIsDisplayed().performClick()
+                ui.onNodeWithContentDescription("撤回踩 当前书源 山间书屋").assertIsOn()
+                assertEquals(-1,SourceRatings.read(ctx)[first.id])
+                assertEquals(revision,Sources.revision.value)
+                assertEquals(0,fixture.requests.count {it=="/alternates"})
                 ui.onNodeWithText("找版本").performClick()
                 ui.waitUntil(12000){session.editions.running && session.editions.choices.size==1}
                 ui.onNodeWithText("另一作者",substring=true).assertDoesNotExist()
                 ui.onNodeWithText("另一本书").assertDoesNotExist()
+                visible("阿青 · 湖畔书屋")
+                ui.onNodeWithContentDescription("赞 候选书源 湖畔书屋").assertIsDisplayed().performClick()
+                assertEquals(1,SourceRatings.read(ctx)[other.id])
+                ui.onNodeWithContentDescription("撤回赞 候选书源 湖畔书屋").assertIsOn().performClick()
+                assertFalse(other.id in SourceRatings.read(ctx))
+                ui.runOnIdle {assertTrue(session.editions.running);assertEquals(1,session.editions.choices.size)}
                 capture("edition-search")
                 ui.onNodeWithText("继续阅读").performClick()
                 firstPage.performTouchInput {click(Offset(width*.82f,center.y))}
@@ -425,6 +441,8 @@ class ReadingPerformanceTest {
                 visible("搜索中")
                 ui.onNodeWithText("换源").performClick()
                 visible("停止")
+                ui.onNodeWithContentDescription("撤回踩 当前书源 山间书屋").assertIsOn().performClick()
+                assertFalse(first.id in SourceRatings.read(ctx))
                 ui.onNodeWithText("停止").performClick()
                 ui.runOnIdle {assertFalse(session.editions.running)}
                 visible("阿青 · 湖畔书屋")
@@ -437,6 +455,10 @@ class ReadingPerformanceTest {
                 ui.onNodeWithText("试读").performClick()
                 visible("收起试读")
                 ui.onNodeWithText("海面上的灯塔",substring=true).assertIsDisplayed()
+                ui.onNodeWithContentDescription("踩 试读书源 湖畔书屋").performClick()
+                ui.onNodeWithContentDescription("撤回踩 试读书源 湖畔书屋").assertIsOn()
+                assertEquals(-1,SourceRatings.read(ctx)[other.id])
+                assertEquals(revision,Sources.revision.value)
                 capture("edition-trial")
                 ui.onNodeWithText("收起试读").performClick()
                 assertEquals(1,ReaderStore.load(ctx,v.id).page)
@@ -460,6 +482,7 @@ class ReadingPerformanceTest {
                 assertTrue(runBlocking {ReaderStore.content(ctx,changed,3)}.contains("新版本"))
             } finally {
                 ui.runOnIdle {lookup?.clear()}
+                listOf(first,other).forEach {SourceRatings.set(ctx,it.id,savedRatings[it.id] ?: 0)}
                 ReadingStyle.remove(ctx,v.id)
                 runBlocking {ReaderStore.remove(ctx,v)}
                 Sources.change(ctx,previous,setOf(first.id,other.id))

@@ -8,6 +8,27 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import site.litzs.pulse.data.Part
 
+/** Local preference only. Rating a source never edits its rule or invalidates a running lookup. */
+internal object SourceRatings {
+    private val idPattern=Regex("[0-9a-f]{32}")
+    private fun prefs(c:Context)=c.getSharedPreferences("reading_source_ratings",Context.MODE_PRIVATE)
+    fun valid(id:String)=idPattern.matches(id)
+    fun read(c:Context):Map<String,Int> = buildMap {
+        for((id,value) in prefs(c).all)if(value is Int && (value==1 || value==-1) && valid(id))put(id,value)
+    }
+    fun set(c:Context,id:String,score:Int) {
+        require(valid(id) && score in -1..1)
+        if(!Part.READER.enabled(c))return
+        val editor=prefs(c).edit()
+        if(score==0)editor.remove(id) else editor.putInt(id,score)
+        editor.apply()
+    }
+    fun rank(old:OriginalWork?,order:Map<String,Int>,scores:Map<String,Int>) =
+        compareByDescending<SearchEdition> { old?.matches(it)==true }
+            .thenByDescending { scores[it.site.id] ?: 0 }
+            .thenBy { order[it.site.id] ?: Int.MAX_VALUE }
+}
+
 /** Short-lived failures are specific to one rule revision. Never change the user's source order. */
 internal class EditionHealth(private val clock:()->Long={SystemClock.elapsedRealtime()}) {
     private data class Failure(val version:String,val count:Int,val until:Long)
@@ -114,7 +135,8 @@ internal class EditionLookup(private val context:Context,private val scope:Corou
             pages.clear()
             filter.value=""
             searched=term.trim()
-            val planned=health.order(sources)
+            val scores=SourceRatings.read(context)
+            val planned=health.order(sources.sortedByDescending {scores[it.id] ?: 0})
             queue=planned.first
             started=queue
             deferred=planned.second

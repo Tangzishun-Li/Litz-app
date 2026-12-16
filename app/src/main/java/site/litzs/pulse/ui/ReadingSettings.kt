@@ -497,6 +497,9 @@ internal fun ReadingTools(r: ReadingSession) {
                 r.page=null
                 r.visible=false
             }
+            ReadingToolRow(Mark.NOTE,"书签与笔记","查看、查找或导出摘记") {
+                r.page=ReaderSheet.NOTES
+            }
             if(!r.book.fixed)ReadingToolRow(Mark.EYE,"阅读尺","拖动横条逐行定位",r.style.ruler) {
                 r.set(r.style.copy(ruler=!r.style.ruler))
             }
