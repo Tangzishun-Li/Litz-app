@@ -99,7 +99,7 @@ internal object LibrarySettings {
         for(k in listOf("font","spacing","paper"))if(reader.has(k))style.putInt(k,reader.getInt(k))
         style.apply()
         styleKeys.forEach{(key,value)->ReadingStyle.load(c,key,value).save(c,key)}
-        if(parts.has("dock"))ModuleLayout.store(c,ModuleLayout.parse(parts.getString("dock")))
+        if(parts.has("dock"))ModuleLayout.restore(c,parts.getString("dock"))
         for(part in Part.entries)if(parts.has(part.name)){
             val flag=parts.getBoolean(part.name)
             if(flag!=part.enabled(c))part.change(c,flag)
