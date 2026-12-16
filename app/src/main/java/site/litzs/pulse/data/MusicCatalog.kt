@@ -9,7 +9,8 @@ import java.text.Collator
 import java.util.Locale
 
 internal enum class ShelfSection(val title: String) {
-    MIXES("我的歌单"), ALBUMS("收藏专辑"), ARTISTS("关注歌手"), RECENT("最近播放"), ADDED("最近入库")
+    MIXES("我的歌单"), ALBUMS("收藏专辑"), ARTISTS("关注歌手"), RECENT("最近播放"),
+    FREQUENT("最近常听"), ADDED("最近入库")
 }
 
 internal data class ShelfPlan(
@@ -35,7 +36,10 @@ internal data class ShelfPlan(
             val all = ShelfSection.entries.associateBy { it.name }
             val saved = p.getString("shelf", "").orEmpty().split(',').mapNotNull(all::get)
             val hidden = p.getStringSet("hidden-shelves", emptySet()).orEmpty()
-            return ShelfPlan((saved + all.values).distinct(), hidden.mapNotNull(all::get).toSet())
+            val excluded = hidden.mapNotNull(all::get).toMutableSet()
+            // Respect hidden history on an older layout until the new section is explicitly configured.
+            if (ShelfSection.FREQUENT !in saved && ShelfSection.RECENT in excluded) excluded += ShelfSection.FREQUENT
+            return ShelfPlan((saved + all.values).distinct(), excluded)
         }
     }
 }

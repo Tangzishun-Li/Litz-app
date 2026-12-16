@@ -77,6 +77,13 @@ class MusicCatalogTest {
             MusicRoutes.prefs(c).edit().putString("shelf","ADDED,ADDED,unknown").apply()
             assertEquals(ShelfSection.ADDED,ShelfPlan.read(c).order.first())
             assertEquals(ShelfSection.entries.size,ShelfPlan.read(c).order.size)
+            MusicRoutes.prefs(c).edit().putString("shelf","RECENT,ADDED")
+                .putStringSet("hidden-shelves", setOf("RECENT")).apply()
+            val upgraded = ShelfPlan.read(c)
+            assertTrue(ShelfSection.FREQUENT in upgraded.hidden)
+            upgraded.show(ShelfSection.FREQUENT, true).save(c)
+            assertFalse(ShelfSection.FREQUENT in ShelfPlan.read(c).hidden)
+            assertTrue(ShelfSection.RECENT in ShelfPlan.read(c).hidden)
         } finally { saved.save(c) }
     }
 

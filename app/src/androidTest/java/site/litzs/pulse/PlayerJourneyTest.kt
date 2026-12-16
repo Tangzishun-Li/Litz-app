@@ -108,7 +108,7 @@ class PlayerJourneyTest {
         ui.onNodeWithTag("open-player").performClick()
         waitTag("player-cover")
         fun select(label: String) {
-            ui.onNodeWithText("换源").performClick()
+            ui.onNodeWithContentDescription("换源").assertIsDisplayed().performClick()
             ui.waitUntil(10_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText(label).performClick()
         }
@@ -160,7 +160,7 @@ class PlayerJourneyTest {
             ui.onNodeWithTag("open-player").performClick()
             waitTag("player-cover")
             fun switchTo(target: Track, playing: Boolean) {
-                ui.onNodeWithText("换源").performClick()
+                ui.onNodeWithContentDescription("换源").assertIsDisplayed().performClick()
                 ui.waitUntil(10_000) { ui.onAllNodesWithText("资料匹配").fetchSemanticsNodes().isNotEmpty() }
                 ui.onNodeWithText("可选版本  1").assertIsDisplayed()
                 ui.onNodeWithText("资料匹配").performClick()
@@ -279,12 +279,21 @@ class PlayerJourneyTest {
         val saved = LitzPlayer.state.value
         ui.onNodeWithTag("open-player").performClick()
         waitTag("player-cover")
-        ui.onNodeWithText("歌词").performClick()
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("查看歌词").assertIsDisplayed().performClick()
+        waitTag("lyric-lines")
         ui.onNodeWithTag("player-lyrics").performTouchInput { swipeUp() }
         ui.waitUntil(8_000) { ui.onAllNodesWithText("回到当前").fetchSemanticsNodes().isNotEmpty() }
-        val peek = ui.onNodeWithTag("queue-peek")
-        peek.performTouchInput { down(center); moveBy(Offset(0f, -height.toFloat())); cancel() }
+        val peek = ui.onNodeWithTag("queue-button").assertIsDisplayed().assertHasClickAction()
+        val button = peek.fetchSemanticsNode()
+        val minimum = 48 * c.resources.displayMetrics.density - 1
+        assertTrue(button.boundsInRoot.width >= minimum && button.boundsInRoot.height >= minimum)
+        val hint = button.config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        assertTrue(hint.startsWith("3 首") && hint.contains(songs[2].name))
+        ui.onNodeWithText("接下来").assertDoesNotExist()
+        peek.performTouchInput { down(center); moveBy(Offset(0f, -height.toFloat())) }
+        ui.onNodeWithText("松开展开队列").assertIsDisplayed()
+        peek.performTouchInput { cancel() }
+        ui.onNodeWithText("松开展开队列").assertDoesNotExist()
         ui.onNodeWithTag("queue-list").assertDoesNotExist()
         peek.performTouchInput { down(center); moveBy(Offset(0f, -height.toFloat())); moveTo(center); up() }
         ui.onNodeWithText("回到当前").assertIsDisplayed()
@@ -322,7 +331,7 @@ class PlayerJourneyTest {
         ui.waitForIdle()
         ui.onNodeWithTag("player-cover").assertIsDisplayed()
         ui.onNodeWithTag("player-cover").performTouchInput { swipeUp() }
-        ui.waitUntil(8000) { ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty() }
+        waitTag("lyric-lines")
         ui.onNodeWithTag("player-lyrics").performTouchInput { swipeUp() }
         ui.waitUntil(8000) { ui.onAllNodesWithText("回到当前").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("回到当前").performClick()
@@ -351,15 +360,46 @@ class PlayerJourneyTest {
         try {
             ui.onNodeWithTag("open-player").performClick()
             waitTag("player-cover")
-            ui.onNodeWithText("歌词").performClick()
-            ui.waitUntil(12000) {ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty()}
-            ui.onNodeWithText("全屏").performClick()
+            ui.onNodeWithContentDescription("查看歌词").assertIsDisplayed().performClick()
+            waitTag("lyric-lines")
+            val beforeExpand = ui.onNodeWithTag("lyric-lines").fetchSemanticsNode().boundsInRoot
+            val stage = ui.onNodeWithTag("player-stage").fetchSemanticsNode().boundsInRoot
+            assertTrue("Lyrics should have most of the portrait player", beforeExpand.height > stage.height * .55f)
+            ui.onNodeWithText("校准歌词").assertDoesNotExist()
+            ui.onNodeWithTag("player-song-details").assertDoesNotExist()
+            ui.onNodeWithContentDescription("换源").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithContentDescription("全屏歌词").performClick()
             ui.waitUntil(8000) {ui.onAllNodesWithText("副句 5").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("副句 5").assertIsDisplayed().assertIsSelected()
+            val expanded = ui.onNodeWithTag("lyric-lines").fetchSemanticsNode().boundsInRoot
+            assertTrue(expanded.height > beforeExpand.height)
+            ui.onNodeWithContentDescription("展开播放队列").performClick()
+            waitTag("queue-list")
+            ui.onNodeWithContentDescription("返回歌词").assertIsDisplayed().performClick()
+            waitTag("lyric-lines")
+            ui.onNodeWithContentDescription("退出全屏歌词").assertIsDisplayed()
             ui.onNodeWithText("副句 5").assertIsDisplayed()
+            fun options() = ui.onNodeWithContentDescription("歌词选项").performClick()
+            options()
+            ui.onNodeWithText("校准歌词").assertIsDisplayed().performClick()
+            ui.onNodeWithText("早 0.2 秒").performClick()
+            ui.onNodeWithText("提前 200 ms").assertIsDisplayed()
+            ui.onNodeWithText("复位").performClick()
+            ui.onNodeWithContentDescription("完成校准").performClick()
+            options()
             ui.onNodeWithText("跟唱").performClick()
+            options()
             ui.onNodeWithText("标准模式").assertExists().performClick()
+            options()
+            ui.onNodeWithText("歌词与翻译").performClick()
+            ui.onNodeWithText("关闭副行").performClick()
+            ui.onNodeWithText("副句 5").assertDoesNotExist()
+            options()
+            ui.onNodeWithText("歌词与翻译").performClick()
+            ui.onNodeWithText("自动匹配译文").performClick()
+            ui.onNodeWithText("副句 5").assertIsDisplayed()
             driver.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            ui.waitUntil(8000) {ui.onAllNodesWithText("全屏").fetchSemanticsNodes().isNotEmpty()}
+            ui.waitUntil(8000) {ui.onAllNodesWithContentDescription("全屏歌词").fetchSemanticsNodes().isNotEmpty()}
             ui.onNodeWithContentDescription("返回封面").performClick()
             waitTag("player-cover")
             assertEquals(song.key,LitzPlayer.state.value.track?.key)
@@ -438,8 +478,8 @@ class PlayerJourneyTest {
     @Test fun cancelledAndInterruptedSeekOnlyPreviewLyricsThenExactSeekSurvivesRestore() {
         ui.onNodeWithTag("open-player").performClick()
         waitTag("player-cover")
-        ui.onNodeWithText("歌词").performClick()
-        ui.waitUntil(8000) { ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("查看歌词").assertIsDisplayed().performClick()
+        waitTag("lyric-lines")
         val slider = ui.onNodeWithTag("music-seek")
         slider.performTouchInput {
             down(center)
