@@ -230,7 +230,13 @@ class GalleryTest {
         capture("sunrise")
         ui.runOnIdle { start=false; target=Destination.MUSIC }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("飞牛音乐").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("在线发现与榜单").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("最近常听").assertDoesNotExist()
         capture("music-welcome")
+        ui.onNodeWithText("在线发现与榜单").assertIsDisplayed().performClick()
+        ui.onNodeWithText("在线发现").assertIsDisplayed()
+        ui.onNodeWithText("榜单").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithContentDescription("返回音乐首页").performClick()
         ui.onNodeWithContentDescription("整理与任务").performClick()
         ui.onNodeWithText("导入与空间").assertIsDisplayed()
         capture("music-manage")

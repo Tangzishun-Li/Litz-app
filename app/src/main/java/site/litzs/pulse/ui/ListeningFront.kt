@@ -54,6 +54,50 @@ internal fun ListeningFront(route: NasRoute?, doors: MusicDoors, find: () -> Uni
 }
 
 @Composable
+internal fun ListeningStart(route: NasRoute?, doors: MusicDoors) {
+    val hasSource = doors.online || route != null
+    val title = when {
+        doors.online -> "在线发现与榜单"
+        route != null -> "搜索飞牛曲库"
+        else -> "我的歌单"
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 17.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+            .background(Brush.linearGradient(listOf(Color(0xffffefd8), Color(0xfff7d5ac))))
+            .clickable {
+                when {
+                    doors.online -> doors.choose(0)
+                    route != null -> doors.search(MusicOrigin.NAS)
+                    else -> doors.mixes()
+                }
+            }) {
+            val illustrated = maxWidth >= (296 * LocalDensity.current.fontScale).dp
+            val side = (maxWidth * .31f).coerceIn(90.dp, 132.dp)
+            if (illustrated) {
+                Vinyl(Modifier.align(Alignment.CenterEnd).offset(x = side * .29f, y = (-4).dp).size(side))
+                AlbumPrint(9, Modifier.align(Alignment.CenterEnd)
+                    .offset(x = -side * .28f, y = side * .14f).rotate(-9f)
+                    .size(side * .82f).shadow(7.dp, RoundedCornerShape(9.dp)))
+            }
+            Column(Modifier.fillMaxWidth().heightIn(min = if (illustrated) side + 20.dp else 98.dp)
+                .padding(start = 18.dp, end = if (illustrated) side * 1.22f else 18.dp, top = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Strong(title, 20, Navy, Modifier.weight(1f, fill = false), lines = 2)
+                    Glyph(Mark.NEXT, Navy, 17.dp)
+                }
+                Text(if (hasSource) "按歌名、歌手或专辑查找" else "创建歌单，按自己的顺序听",
+                    color = Navy, fontSize = 14.sp, lineHeight = 21.sp)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Section("我的音乐")
+        if (hasSource) ListeningLink(Mark.LIBRARY, "我的歌单", doors.mixes)
+        ListeningLink(Mark.COPY, "离线副本") { doors.library(MusicView.COPIED) }
+    }
+}
+
+@Composable
 private fun SourceLink(modifier: Modifier, mark: Mark, title: String, ink: Color, open: () -> Unit) {
     Row(modifier.clickable(onClick = open).heightIn(min = 54.dp).padding(start = 12.dp, end = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {

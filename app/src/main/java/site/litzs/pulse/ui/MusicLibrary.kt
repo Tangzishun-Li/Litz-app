@@ -94,7 +94,7 @@ internal fun MusicLibrary(
                 Box(Modifier.clip(CircleShape).background(if (selected) Navy else Panel)
                     .clickable { select(entry) }.heightIn(min = 48.dp).padding(horizontal = 13.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center) {
-                    Strong(entry.title, 14, if (selected) Color.White else Quiet)
+                    Strong(entry.title, 14, if (selected) Color.White else Quiet, Modifier.width(IntrinsicSize.Max))
                 }
             }
         }
@@ -213,7 +213,8 @@ private fun LocalFavorites(doors: MusicDoors, revision: Long, play: PlaySelectio
             .heightIn(min = 48.dp).padding(start = 13.dp, end = if (available) 0.dp else 13.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Glyph(Mark.BOOKMARK, Tide, 18.dp)
-            Strong("本机收藏", 14, Tide)
+            // A scrolling row has no horizontal bound. Measure the complete label before laying it out.
+            Strong("本机收藏", 14, Tide, Modifier.width(IntrinsicSize.Max))
         }
         if (available) IconButton({
             loading = true

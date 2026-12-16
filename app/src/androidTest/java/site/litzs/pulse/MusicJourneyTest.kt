@@ -122,6 +122,7 @@ class MusicJourneyTest {
             tab(1)
             waitFor("本机收藏")
             readable("本机收藏")
+            readable("单曲")
             Assert.assertEquals(12_000L, LitzPlayer.state.value.position)
             Assert.assertFalse(LitzPlayer.state.value.playing)
         } finally { ui.runOnIdle { LitzPlayer.publish(c, old) } }

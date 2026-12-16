@@ -199,15 +199,13 @@ private fun QueueButton(deck: Deck, open: () -> Unit, hint: (String?) -> Unit) {
         Canvas(Modifier.size(25.dp).graphicsLayer { translationY = -lift * 6.dp.toPx() }) {
             val u = size.width / 24f
             val ink = if (pull >= 1f) Tide else Navy
-            for (y in listOf(5, 12, 19)) {
-                drawLine(ink, Offset(2.5f*u, y*u), Offset((if (y == 5) 21 else 12)*u, y*u), 2*u, StrokeCap.Round)
+            // The dotted list follows the mini-player, distinct from the ordered mode arrow.
+            repeat(3) { row ->
+                val y = (5 + row * 7) * u
+                drawCircle(ink, 1.55f * u, Offset(3 * u, y))
+                val end = if (row == 2) 16 else 21
+                drawLine(ink, Offset(8 * u, y), Offset(end * u, y), 2 * u, StrokeCap.Round)
             }
-            drawPath(Path().apply {
-                moveTo(16*u, 11*u)
-                lineTo(22*u, 15.5f*u)
-                lineTo(16*u, 20*u)
-                close()
-            }, ink)
         }
     }
 }

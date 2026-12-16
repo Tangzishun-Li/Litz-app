@@ -211,8 +211,12 @@ internal fun MusicHome(
     var mix by remember { mutableStateOf<Mix?>(null) }
     var menu by remember { mutableStateOf<CollectionAction?>(null) }
     var findSaved by rememberSaveable { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf(false) }
     val snap by produceState(MusicHomeSnapshot(), revision) {
-        try { value = ListeningLibrary.home(c) }
+        try {
+            value = ListeningLibrary.home(c)
+            loaded = true
+        }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { issue = "暂时无法读取音乐收藏，请稍后重试" }
     }
@@ -306,13 +310,8 @@ internal fun MusicHome(
                 }
             }
         }
-        if (snap.mixes.isEmpty() && snap.recent.isEmpty() && snap.added.isEmpty()) item("discover") {
-            Column(Modifier.padding(horizontal = 18.dp)) {
-                Section("我的音乐")
-                ListeningLink(Mark.LIBRARY, "我的歌单", doors.mixes)
-                ListeningLink(Mark.COPY, "离线副本") { doors.library(MusicView.COPIED) }
-                if (doors.online) ListeningLink(Mark.SEARCH, "在线发现与榜单") { doors.choose(0) }
-            }
+        if (loaded && snap.mixes.isEmpty() && snap.saved.isEmpty() && snap.recent.isEmpty() && snap.added.isEmpty()) {
+            item("discover") { ListeningStart(route, doors) }
         }
     }
     if (findSaved) SavedCollection(snap, close = { findSaved = false },
