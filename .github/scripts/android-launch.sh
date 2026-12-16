@@ -20,16 +20,28 @@ if [[ "$SUITE" == music17 || "$SUITE" == previews || ( "$SUITE" == signed && "${
 fi
 pkg=site.litzs.pulse
 (cd out/test && sha256sum -c SHA256SUMS)
+install_test_sdk() {
+    local attempt
+    for attempt in 1 2 3; do
+        if sdkmanager "$@" >/dev/null; then return 0; fi
+        if ((attempt < 3)); then
+            echo "::warning::Android SDK setup failed on attempt $attempt. Retrying before the device starts."
+            sleep "$((attempt * 6))"
+        fi
+    done
+    echo "::error::Android SDK setup failed before installing Litz"
+    return 1
+}
 if [[ $api == 37 ]]; then
     # Hosted runners may have an avdmanager that writes target=android-0 for a
     # dotted SDK. This breaks graphics readback even when ro.build.version.sdk=37.
     # https://github.com/actions/runner-images/issues/14484
-    sdkmanager "cmdline-tools;22.0" >/dev/null
+    install_test_sdk "cmdline-tools;22.0"
     export PATH="$ANDROID_HOME/cmdline-tools/22.0/bin:$PATH"
     hash -r
     test "$(command -v avdmanager)" == "$ANDROID_HOME/cmdline-tools/22.0/bin/avdmanager"
 fi
-sdkmanager "platform-tools" "emulator" "build-tools;36.0.0" "$image" >/dev/null
+install_test_sdk "platform-tools" "emulator" "build-tools;36.0.0" "$image"
 echo no | avdmanager create avd --name LitzTest --package "$image" >/dev/null
 if [[ $api == 37 ]]; then
     grep -Ex 'target=android-37[.]0' "$ANDROID_AVD_HOME/LitzTest.ini"
