@@ -94,7 +94,7 @@ internal data class ReadingStyle(
     val showTime: Boolean = true,
     val longSummary: Boolean = false,
     val readIndicator: Int = 1,
-    val showIcon: Boolean = false,
+    val showIcon: Boolean = true,
     val showImage: Boolean = true,
     val oldestUnread: Boolean = false,
     val stickyDate: Boolean = false,
@@ -120,6 +120,8 @@ internal data class ReadingStyle(
     val preferFull: Boolean = false,
     val voteDays: Int = 7,
     val readSpeed: Float = 1f,
+    val autoImages: Boolean = true,
+    val autoFull: Boolean = true,
 )
 
 internal data class ReaderProfile(val nickname: String = "", val bio: String = "", val portrait: String = "") {

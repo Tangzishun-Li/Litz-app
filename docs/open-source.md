@@ -10,9 +10,11 @@ Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者�
 
 独立 RSS 阅读继续对照上述修订的 ReadingPage、Metadata、PullToLoad、ReaderImagePage、TtsButton 和排版设置。在 Litz 中自行实现切篇、署名、原生插图、段落朗读控制与目录查找，沿用现有协议和组件，没有引入网页执行环境或新的第三方库。各项使用边界见[功能对照](rss-reader.md)。
 
-在 [RSS 模块](../app/src/main/java/site/litzs/pulse/rss) 中，`ReadYouModel.kt` 从 `Timeline.kt` 和 `PersonalItem.kt` 适配分区、标记与喜好记录。`InterestEngine.kt` 沿用本机主题评分算法，改用 Litz 的账号和文章标识，限制候选范围。`ArticleMarkdown.kt` 使用应用现有的 CommonMark 与 jsoup，正文渲染不加载外部资源。[ArticleSwipe.kt](../app/src/main/java/site/litzs/pulse/ui/ArticleSwipe.kt) 移植松手触发与取消手势，适配 Litz 图标和账号偏好。`ReaderStyle.kt` 按原版导出格式单独实现白名单导入。修改记录见文件头。没有打包原应用、签名、更新器或个人配置。
+在 [RSS 模块](../app/src/main/java/site/litzs/pulse/rss) 中，`ReadYouModel.kt` 从 `Timeline.kt` 和 `PersonalItem.kt` 适配分区、标记与喜好记录。`InterestEngine.kt` 沿用本机主题评分算法，改用 Litz 的账号和文章标识，限制候选范围。`ArticleMarkdown.kt` 使用应用现有的 CommonMark 与 jsoup，Markdown 转换不加载外部资源。[ArticleSwipe.kt](../app/src/main/java/site/litzs/pulse/ui/ArticleSwipe.kt) 移植松手触发与取消手势，适配 Litz 图标和账号偏好。`ReaderStyle.kt` 按原版导出格式单独实现白名单导入。修改记录见文件头。没有打包原应用、签名、更新器或个人配置。
 
-同日从 `ReaderCompanion.kt`、`Timeline.kt` 和 `BriefRanking.kt` 适配[阅读助手](../app/src/main/java/site/litzs/pulse/rss/ReaderCompanion.kt)，改为使用当前 FreshRSS 登录和按次确认的公开候选评分。四个公开发现示例参考 `DiscoveryPage.kt`。收件箱、来源管理、正文、发现和设置沿用原版交互目标，按 Litz 设计规范重新实现。OPML、设置文件、Fever 及 Google Reader 兼容接口按数据格式独立实现。参见 [RSS 阅读指南](rss-reader.md)。
+同日从 `ReaderCompanion.kt`、`Timeline.kt` 和 `BriefRanking.kt` 适配[阅读助手](../app/src/main/java/site/litzs/pulse/rss/ReaderCompanion.kt)，改为使用当前 FreshRSS 登录和按次确认的公开候选评分。四个公开发现示例参考 `DiscoveryPage.kt`。最新文章、来源管理、正文、发现和设置沿用原版交互目标，按 Litz 设计规范重新实现。OPML、设置文件、Fever 及 Google Reader 兼容接口按数据格式独立实现。参见 [RSS 阅读指南](rss-reader.md)。
+
+2026-12-17，图文列表和正文工具参考上述修订中的 ReaderLists、FeedIcon、TopBar、BottomBar 与 ReaderState。列表布局、来源头像回退、图片缓存和短文自动补全由 Litz 自行实现，未复制图标或插画，未引入新的运行依赖。
 
 ## 中文排版与交互
 

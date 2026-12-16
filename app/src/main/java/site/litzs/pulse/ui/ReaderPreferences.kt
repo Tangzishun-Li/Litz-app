@@ -127,7 +127,18 @@ internal fun ReaderPreferences(
                 PreferenceFlag("分享时仅发送链接", style.shareLinkOnly) { style = style.copy(shareLinkOnly = it) }
             }
             if (tab == 1) {
+                Strong("自动访问与隐私")
+                PreferenceFlag("自动载入图片和来源头像", style.autoImages) {
+                    style = style.copy(autoImages = it, showImage = it || style.showImage)
+                }
+                PreferenceFlag("打开短文时自动补全", style.autoFull) { style = style.copy(autoFull = it) }
+                Small("图片和全文会直接访问公开站点，站点能看到你的网络地址。关闭后只在点按时访问。仅对当前账号生效。", lines = 5)
+                HorizontalDivider(color = Line)
                 Strong("图片")
+                PreferenceFlag("显示文章配图", style.showImage) {
+                    style = style.copy(showImage = it, autoImages = it && style.autoImages)
+                }
+                PreferenceFlag("显示来源头像", style.showIcon) { style = style.copy(showIcon = it) }
                 PreferenceFlag("图片优先铺满宽度", style.maximize) { style = style.copy(maximize = it) }
                 ReadingSlider("图片边距", style.picturePadding.toFloat(), 0f..48f, 1f) {
                     style = style.copy(picturePadding = it.roundToInt())
@@ -136,15 +147,12 @@ internal fun ReaderPreferences(
                     style = style.copy(pictureCorners = it.roundToInt())
                 }
                 HorizontalDivider(color = Line)
-                Strong("收件箱")
+                Strong("最新文章")
                 Options(listOf("不显示摘要", "短摘要", "长摘要"), if (style.compact) 0 else if (style.longSummary) 2 else 1) {
                     style = style.copy(compact = it == 0, longSummary = it == 2)
                 }
                 PreferenceFlag("显示来源", style.showSource) { style = style.copy(showSource = it) }
                 PreferenceFlag("显示时间", style.showTime) { style = style.copy(showTime = it) }
-                PreferenceFlag("显示来源首字图标", style.showIcon) { style = style.copy(showIcon = it) }
-                PreferenceFlag("显示列表和正文图片入口", style.showImage) { style = style.copy(showImage = it) }
-                Small("图片只在点按载入后访问原站，离开文章后释放。", lines = 2)
                 PreferenceFlag("固定当前日期", style.stickyDate) { style = style.copy(stickyDate = it) }
                 PreferenceFlag("未读列表默认最早优先", style.oldestUnread) { style = style.copy(oldestUnread = it) }
                 Small("阅读状态提示")

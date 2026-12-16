@@ -16,6 +16,7 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.json.JSONObject
+import site.litzs.pulse.rss.ReaderWeb
 
 internal fun rssMessage(error: Exception): String = when (error) {
     is java.net.ConnectException -> "无法连接订阅服务，请检查网关和网络"
@@ -33,6 +34,18 @@ internal object RssRequests {
         .callTimeout(25, TimeUnit.SECONDS)
         .readTimeout(24, TimeUnit.SECONDS)
         .build()
+    // An article must never share an authenticated connection, cookies or proxy with the service API.
+    private val articleClient by lazy {
+        OkHttpClient.Builder()
+            .proxy(java.net.Proxy.NO_PROXY)
+            .dns(ReaderWeb.publicDns())
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
     class Group(private val part: Part) {
         val pending = mutableSetOf<Call>()
         private val revision = MutableStateFlow(0L)
@@ -138,9 +151,23 @@ internal object RssRequests {
         }
     }
 
+    // Only the reader's foreground media and article extraction use this transport. User-entered
+    // subscription and account URLs retain their own explicit login and discovery paths.
+    suspend fun articleResource(
+        context: Context, ticket: Long, url: String, image: Boolean, transport: Call.Factory? = null,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val target = ReaderWeb.address(url, image) ?: throw PulseServiceError("此链接不适合自动访问")
+        val request = okhttp3.Request.Builder().url(target).build()
+        execute(reading, context, ticket, (transport ?: articleClient).newCall(request),
+            (if (image) 5L else 2L) * 1024 * 1024, {
+                if (!reading.active(context, ticket)) throw CancellationException("RSS 阅读已停用")
+            }, image, article = true) { PulseServiceError("原站暂时不可用") }
+    }
+
     private suspend fun execute(
         group: Group, context: Context, ticket: Long, call: Call, max: Long,
-        checkActive: () -> Unit, image: Boolean = false, failure: (Response) -> PulseServiceError,
+        checkActive: () -> Unit, image: Boolean = false, article: Boolean = false,
+        failure: (Response) -> PulseServiceError,
     ): ByteArray {
         val bytes = suspendCancellableCoroutine<ByteArray> { continuation ->
             synchronized(this@RssRequests) {
@@ -164,6 +191,11 @@ internal object RssRequests {
                             if (!it.isSuccessful) throw failure(it)
                             val body = it.body ?: throw PulseServiceError("服务未返回数据")
                             if (image && body.contentType()?.type != "image") throw PulseServiceError("来源未提供图片")
+                            if (article && !image && body.contentType()?.let { type ->
+                                    type.type == "text" && type.subtype in setOf("html", "plain") ||
+                                        type.type == "application" && type.subtype == "xhtml+xml"
+                                } != true) throw PulseServiceError("原站未提供可读网页")
+                            if (body.contentLength() > max) throw PulseServiceError("内容过大")
                             val source = body.source()
                             if (source.request(max + 1)) throw PulseServiceError("订阅响应过大，请缩小范围")
                             source.readByteArray()

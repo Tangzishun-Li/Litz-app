@@ -196,6 +196,100 @@ class ArticleToolsTest {
         assertEquals(0f, articlePull(-80f, 0f, true, true), 0f)
     }
 
+    @Test fun readYouAutomaticRequestsStripCampaignsRejectTrackersAndCheckEveryResolvedAddress() {
+        val base = "https://media.invalid/"
+        assertEquals(base + "sea.jpg?w=640", ReaderWeb.address(base + "sea.jpg?w=640&utm_source=demo#route", true))
+        assertEquals(base + "story?id=42", ReaderWeb.address(base + "story?id=42&fbclid=test", false))
+        assertEquals(base + "f.php?aa35acdf", ReaderWeb.icon(base + "f.php?aa35acdf", null))
+        for (query in listOf("af0123BC", "h=af0123BC", "h=af0123BC&t=1700000000",
+            "h=q2-Yx7_xo4s", "h=q2-Yx7_xo4s&t=1700000000")) {
+            val icon = "/f.php?" + query
+            val expected = "https://rss.invalid" + icon
+            assertEquals(expected, ReaderWeb.icon(icon, base, "https://rss.invalid/api/greader.php"))
+            assertEquals(expected, ReaderWeb.address(expected, true))
+        }
+        for (bad in listOf("h=test", "h=12345", "h=abc123&t=", "h=abc123&t=1.5", "h=abc123&t=-1",
+            "h=abc123&t=1234567890123", "h=abc123&h=abc123", "t=10&h=abc123", "h=abc123&w=128",
+            "h=abc123&utm_source=demo", "w=100", "abcdef&t=5", "h=%61bc123", "h=abc123&t=0&key=test",
+            "q2-Yx7_xo4s", "h=q2-Yx7_xo4", "h=q2-Yx7_xo4ss", "h=q2-Yx7_xo4s=", "h=q2-Yx7_xo4s&t=1&w=2"))
+            assertNull(ReaderWeb.address(base + "f.php?" + bad, true))
+        assertNull(ReaderWeb.address(base + "f.php/extra?h=abc123", true))
+        val resized = base + "lake.jpg@672w_378h_1c.webp"
+        assertEquals(resized, ReaderWeb.address(resized, true))
+        assertNull(ReaderWeb.address(resized, false))
+        assertNull(ReaderWeb.address(base + "author@name.invalid/pic", true))
+        assertEquals(base + "favicon.ico", ReaderWeb.icon(base + "?auth=hidden", base + "page?token=hidden"))
+        assertNull(ReaderWeb.icon(null, "https://user@media.invalid/"))
+        for (bad in listOf("https://127.1/x", "https://0x7f000001/x", "https://[::1]/",
+            "https://user:pass@media.invalid/", "https://host.local/x", "https://intranet/x",
+            "https://localhost/x", "http://media.invalid/x", "https://media.invalid:8443/x",
+            "https://tracking.invalid/x", base + "capture?%74oken=test", base + "photo?signature=demo",
+            base + "token/private", base + "%2574oken/private", base + "unsubscribe/demo",
+            base + "open.gif", base + "pixel.jpg", base + "1x1.png", base + "a?id=token/demo")) {
+            assertNull(ReaderWeb.address(bad, true))
+            assertNull(ReaderWeb.address(bad, false))
+        }
+        assertNull(ReaderWeb.address(base + "scene?w=1", true))
+        assertNull(ReaderWeb.address(base + "scene?w=800", false))
+
+        fun address(vararg parts: Int) = java.net.InetAddress.getByAddress(ByteArray(parts.size) { parts[it].toByte() })
+        fun v6(a: Int, b: Int, c: Int = 0, d: Int = 0) = java.net.InetAddress.getByAddress(
+            byteArrayOf(a.toByte(), b.toByte(), c.toByte(), d.toByte()) + ByteArray(12))
+        val allowed = address(8, 8, 8, 8)
+        val routed = v6(0x26, 0x06, 0x47, 0)
+        fun resolver(vararg values: java.net.InetAddress) = ReaderWeb.publicDns(object : okhttp3.Dns {
+            override fun lookup(hostname: String) = values.toList()
+        })
+        assertEquals(listOf(allowed, routed), resolver(allowed, routed).lookup("public.invalid"))
+        for (local in listOf(address(0, 0, 0, 0), address(127, 0, 0, 1), address(10, 0, 0, 1),
+            address(192, 168, 1, 1), address(172, 16, 1, 1), address(169, 254, 169, 254),
+            address(100, 64, 0, 1), address(198, 18, 1, 1), address(192, 0, 2, 1), address(224, 0, 0, 1),
+            v6(0xfc, 0), v6(0xfe, 0x80), v6(0x20, 1, 0xd, 0xb8), v6(0x20, 2, 0x7f), v6(0, 0x64, 0xff, 0x9b))) {
+            assertFalse(ReaderWeb.routable(local))
+            val mixed = resolver(allowed, local)
+            assertTrue(runCatching { mixed.lookup("mixed.invalid") }.exceptionOrNull() is java.net.UnknownHostException)
+        }
+        assertTrue(runCatching { resolver().lookup("empty.invalid") }.isFailure)
+    }
+
+    @Test fun readYouShortArticlesPreserveEmbeddedMediaAndOlderCoverOnlyRows() {
+        val link = "https://news.invalid/post"
+        val old = RssEntry("1", 7, "清晨", link, 1, "河边", true, false, "<p>河边</p>",
+            "https://news.invalid/original.jpg")
+        assertTrue(needsArticleText(old))
+        assertFalse(needsArticleText(old.copy(content = "文章".repeat(260))))
+        assertTrue(needsArticleText(old.copy(content = "文章".repeat(260), truncated = true)))
+        assertFalse(needsArticleText(old.copy(link = link + "?token=hidden", truncated = true)))
+        assertFalse(improvesArticle(old, readerContent("<p>短</p>", link)))
+        assertFalse(improvesArticle(old, readerContent("请先登录才能查看完整文章", link)))
+        val complete = readerContent("""<article>
+            <h2>一条长长的河流，连着远处的水乡和田野。</h2>
+            <img data-original="/first.jpg" src="/pixel.gif" alt="远山">
+            <picture><source srcset="/second.jpg 1x, /third.jpg 2x"><img></picture>
+            <img style="width: 01px;" src="/small"><img src="/pixel.gif">
+            <div style="opacity:0"><img src="/secret-image"></div>
+            <img data-lazy-src="/last.jpg?utm_source=example">
+            </article>""", link, true)
+        assertTrue(improvesArticle(old, complete))
+        assertEquals(listOf("first", "second", "last").map { "https://news.invalid/" + it + ".jpg" }, complete.images)
+        assertEquals(complete.images, articleBlocks(old, complete, true).mapNotNull { it.figure?.url })
+        assertEquals(old.thumbnail, articleBlocks(old, null, false).first().figure?.url)
+        val textOnly = readerContent("<article>多一段更长的正文</article>", link, true)
+        assertEquals(old.thumbnail, articleBlocks(old, textOnly, false).first().figure?.url)
+        val cover = readerContent("""<meta property="og:image" content="/lake.jpg"><article>长文</article>""", link, true)
+        assertEquals("https://news.invalid/lake.jpg", articleBlocks(old, cover, false).first().figure?.url)
+        val channel = """<rss><channel><image><url>/logo.png</url></image><item><guid>1</guid>
+            <enclosure type="image/png" url="/lake.jpg"/></item></channel></rss>"""
+        val item = FeedDocument.parse(channel, ReaderSource("湖", link, id = 5)).rows.single()
+        assertEquals("https://news.invalid/logo.png", item.sourceIcon)
+        assertEquals(cover.images.single(), item.thumbnail)
+        val video = """<feed><entry><id>preview</id><media:group>
+            <media:content type="video/mp4" url="/movie"/>
+            <media:thumbnail url="/preview.jpg"/></media:group></entry></feed>"""
+        assertEquals("https://news.invalid/preview.jpg",
+            FeedDocument.parse(video, ReaderSource("相册", link, id = 6)).rows.single().thumbnail)
+    }
+
     @Test fun readYouDirectConnectionsNeverDowngradeOrReuseTheGatewayNamespace() {
         val base = "https://rss.invalid/sub"
         val endpoint = freshEndpoint(base + "/")

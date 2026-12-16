@@ -5,6 +5,7 @@ import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import org.jsoup.select.NodeTraversor
 import org.jsoup.select.NodeVisitor
+import site.litzs.pulse.data.RssEntry
 
 internal data class ReaderRun(val text: String, val bold: Boolean, val italic: Boolean,
                               val code: Boolean, val strike: Boolean, val link: String = "")
@@ -32,9 +33,22 @@ internal fun readerMatches(blocks: List<ReaderBlock>, query: String): List<Pair<
     }.take(200).toList()
 }
 
-/** Convert sanitized HTML or Markdown into native, selectable text. No WebView,
- * image loader, script or remote stylesheet runs when opening a story offline.
- */
+/** Older articles and image enclosures may have a cover without inline figure placeholders. */
+internal fun articleBlocks(entry: RssEntry, saved: ReaderContent?, markdown: Boolean): List<ReaderBlock> {
+    val text = readerText(saved?.html ?: entry.content.orEmpty(), markdown)
+    val pictures = if (text.any { it.figure?.type == "image" }) emptyList() else {
+        val candidates = saved?.images.orEmpty().ifEmpty { listOfNotNull(entry.thumbnail) }
+        candidates.distinct().take(16).mapNotNull { url ->
+            readerFigure("image", url, "")?.let { ReaderBlock("figure", 0, emptyList(), it) }
+        }
+    }
+    if (text.isNotEmpty()) return pictures + text
+    if (pictures.isNotEmpty() && entry.summary.isBlank()) return pictures
+    val summary = entry.summary.ifBlank { "来源未提供正文，可在更多操作中查看原文。" }
+    return pictures + ReaderBlock("body", 0, listOf(ReaderRun(summary, false, false, false, false)))
+}
+
+/** Convert sanitized HTML or Markdown into native, selectable text. No WebView, scripts or remote styles. */
 internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
     val html = ArticleMarkdown.render(content, markdown)
     val root = Jsoup.parseBodyFragment(html).body()

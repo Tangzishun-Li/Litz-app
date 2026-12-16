@@ -77,12 +77,8 @@ internal fun ReaderDirectory(
                 onClick = { show(feed.id) }, onLongClick = { edit = feed }, onLongClickLabel = "编辑来源")
                 .padding(start = 15.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Badge(when (type) {
-                    Kind.Video -> Mark.PLAY
-                    Kind.Social -> Mark.NOTE
-                    Kind.Image -> Mark.GRID
-                    Kind.Article -> Mark.RSS
-                }, Tide, SoftSea, 40.dp)
+                if (shelf.style.showIcon) ReaderSourceIcon(feed.title, articles.firstOrNull(), actions.session,
+                    shelf.style, 40.dp)
                 Column(Modifier.weight(1f)) {
                     Strong(feed.title, 16, lines = 2)
                     Small(groups[feed.categoryId].orEmpty() + " · " + type.label +
@@ -150,7 +146,7 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             PreferenceFlag("点击文章时在浏览器打开", rule.browser) {
                 rule = rule.copy(browser = it, fullContent = if (it) false else rule.fullContent)
             }
-            Small("浏览器会访问原文站点。阅读器内可手动加载全文，离线时仍可看订阅内容。", lines = 3)
+            Small("浏览器会访问原站。阅读器可自动补全短文，离线时保留订阅内容和已保存的全文。", lines = 3)
             HorizontalDivider(color = Line)
             Shortcut(Mark.READ, "查看此来源的文章", "包括移到其他分区的内容", click = show)
             Shortcut(Mark.REFRESH, "只同步这个源", "仅加载这个来源的文章", Tide, SoftSea) {

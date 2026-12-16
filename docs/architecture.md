@@ -24,7 +24,7 @@ Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内
 | [RefreshPlan.kt](../app/src/main/java/site/litzs/pulse/widget/RefreshPlan.kt) | 各模块的间隔、工作名称、WorkManager 调度与取消 |
 | [widget](../app/src/main/java/site/litzs/pulse/widget) | 卡片绘制、选择器、预览和独立的桌面实例设置 |
 | [ServiceProfile.kt](../app/src/main/java/site/litzs/pulse/data/ServiceProfile.kt) · [PhoneIdentity.kt](../app/src/main/java/site/litzs/pulse/data/PhoneIdentity.kt) | 本机服务地址、设备密钥与已签名请求 |
-| [RssReaderPort.kt](../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) | 维护预览只读。独立的收件箱使用 [ReaderSession](../app/src/main/java/site/litzs/pulse/rss/ReaderSession.kt)，按账号同步文章与标记。外部阅读器继续独立使用 |
+| [RssReaderPort.kt](../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) | 维护预览只读。「最新文章」使用 [ReaderSession](../app/src/main/java/site/litzs/pulse/rss/ReaderSession.kt)，按账号同步文章与标记。外部阅读器继续独立使用 |
 | [RSS 阅读](rss-reader.md) · [ReaderStore](../app/src/main/java/site/litzs/pulse/rss/ReaderStore.kt) · [ReaderSchedule](../app/src/main/java/site/litzs/pulse/rss/ReaderSchedule.kt) | 网关、直连与本地账号各有离线库。阅读任务按当前账号调度，和维护抓取分开。停用模块取消定时读取并隐藏文章卡内容，已下载资料留在手机 |
 | [BlogStudio.kt](../app/src/main/java/site/litzs/pulse/data/BlogStudio.kt) | 本机草稿、兼容 `/api/studio` 的站点会话、文章、版本记录与提交。遇到写入冲突要求重新核对。可选的设备写入方式要求站点另行授权，并为每个请求核对设备签名。通用网关不授予站点权限 |
 | [gateway.py](../selfhost/gateway.py) | 可选 HTTPS 反代后的单用户 WSGI 服务，分开处理手机、采集器、NAS 和备份访问 |
@@ -64,7 +64,7 @@ flowchart LR
 | [网页书架](web-library.md) | 前台服务只开放普通书架中已有的可读内容，校验会话和阅读位置。停用或网络变化后撤销连接 | 同一局域网的浏览器保存自己的排版选项，接续时旧会话失效。书页不经远端网关 |
 | [个人歌单](music-account.md) | 显示目标服务，确认后签名提交所需字段。播放队列、离线副本和飞牛录音关联仍在本机 | 自建音乐服务保存授权。网关在授权变更时隔离新旧账号，管理凭据留在服务器 |
 | [歌单自动入库](playlist-follow.md) | 选择歌单和要补的历史曲目，显示领取与写入状态 | 网关保存已见标识及任务。配对的飞牛主动领取、写入音乐目录并回执。接收端不接收网易云登录凭据 |
-| [RSS 阅读](rss-reader.md) | 不同账号分别保存正文、位置、设置和待同步标记。阅读和维护可独立关闭 | 网关读取已有文章，支持的账号可写回已读和星标。插图由手机在用户点选时加载 |
+| [RSS 阅读](rss-reader.md) | 不同账号分别保存正文、位置、设置和待同步标记。阅读和维护可独立关闭 | 网关读取已有文章，支持的账号可写回已读和星标。手机在前台按当前账号的设置载入安全图片并尝试补全短文 |
 
 ## Archive v1
 

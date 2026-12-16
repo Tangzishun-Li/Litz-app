@@ -554,7 +554,7 @@ private fun RemoteControlApp(
                                                 back,
                                             )
                                         Destination.READ_YOU, Destination.RSS_RESUME ->
-                                            if (behind) Heading("RSS 阅读", "文章收件箱")
+                                            if (behind) Heading("RSS 阅读", "最新文章")
                                             else RssReaderHost(profile, status.index, embedded = true,
                                                 start = if (tab == Destination.RSS_RESUME) ReaderStart.Resume
                                                     else ReaderStart.Inbox, close = back)
