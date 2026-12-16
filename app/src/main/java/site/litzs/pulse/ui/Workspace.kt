@@ -58,7 +58,8 @@ internal enum class Destination(
     SETTINGS("设置", "site.litzs.pulse.OPEN_SETTINGS"),
     CONNECTION("连接设置", "site.litzs.pulse.OPEN_CONNECTION"),
     MANAGE("设备管理", "site.litzs.pulse.OPEN_MANAGE", Part.DEVICES),
-    DETAIL("设备详情", null, Part.DEVICES);
+    DETAIL("设备详情", null, Part.DEVICES),
+    INTERESTS("兴趣馆", "site.litzs.pulse.OPEN_INTERESTS", Part.INTERESTS);
 
     companion object {
         fun fromAction(action: String?) =
@@ -631,11 +632,16 @@ internal fun Workspace(
                     }
                 }
             }
+        if (library && Part.INTERESTS in active) item {
+            Shortcut(Mark.BOOKMARK, "兴趣馆", "跨平台收藏、开源项目与时光回顾", Plum, SoftPlum) {
+                open(Destination.INTERESTS)
+            }
+        }
         if (library && Part.BLOG in active) item {
             Shortcut(Mark.EDIT,"博客工作室","写文章、修订草稿与发布",Tide,SoftSea) { open(Destination.BLOG) }
         }
         if(library){
-            val other = active.filter { it !in listOf(Part.MUSIC,Part.READER,Part.RSS,Part.BLOG) }
+            val other = active.filter { it !in listOf(Part.MUSIC,Part.READER,Part.RSS,Part.BLOG,Part.INTERESTS) }
             if(other.isNotEmpty()) item { Section("更多模块") }
             items(other){p->Shortcut(p.mark,p.title,p.explanation){open(p.landing)}}
             if(active.isEmpty()) item {Shortcut(Mark.SETTINGS,"管理模块","调整底部位置或启用其他模块"){open(Destination.MODULES)}}
