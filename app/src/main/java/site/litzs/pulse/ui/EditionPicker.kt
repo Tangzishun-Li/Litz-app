@@ -9,6 +9,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -53,6 +54,25 @@ private fun EditionHeader(reserve:Dp,content:@Composable ColumnScope.(Boolean)->
 }
 
 @Composable
+private fun SourceVoteButtons(label:String,score:Int,enabled:Boolean,change:(Int)->Unit) {
+    Row(horizontalArrangement=Arrangement.spacedBy(2.dp)) {
+        for(direction in listOf(1,-1)) {
+            val on=score==direction
+            val action=if(direction==1)"赞" else "踩"
+            val color=if(direction==1)Tide else Copper
+            val surface=if(direction==1)SoftSea else SoftOrange
+            Box(Modifier.clip(RoundedCornerShape(13.dp)).background(if(on)surface else Quiet.copy(alpha=.06f))
+                .semantics {contentDescription=(if(on)"撤回" else "")+action+" "+label}
+                .toggleable(on,enabled=enabled,role=Role.Button){change(if(it)direction else 0)}
+                .sizeIn(minWidth=44.dp,minHeight=44.dp).padding(horizontal=5.dp),contentAlignment=Alignment.Center) {
+                Text((if(on)"已" else "")+action,color=if(on)color else Quiet,fontSize=14.sp,
+                    fontWeight=if(on)FontWeight.Bold else FontWeight.Medium,maxLines=1)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,initial:EditionPreview?=null,
                            reader:ReadingSession?=null,done:(Volume)->Unit) {
     val c=LocalContext.current
@@ -76,6 +96,14 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,initial:EditionPreview
     var selected by remember {mutableIntStateOf(initial?.suggested ?: -1)}
     var sample by remember {mutableStateOf("")}
     var prompt by remember {mutableStateOf<Pair<ReadingSource,String>?>(null)}
+    var ratings by remember(c) { mutableStateOf(SourceRatings.read(c)) }
+    // Keep the row under the user's finger stable until an explicit new search.
+    var ranking by remember(c) { mutableStateOf(ratings) }
+    fun rate(id:String,score:Int) {
+        if(!SourceRatings.valid(id) || !Part.READER.enabled(c))return
+        SourceRatings.set(c,id,score)
+        ratings=if(score==0)ratings-id else ratings+(id to score)
+    }
     LaunchedEffect(v.id,at) {
         if(initial!=null)return@LaunchedEffect
         try {
@@ -130,18 +158,18 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,initial:EditionPreview
     val original=old
     val preview=current
     val priorities=remember(sites){sites.mapIndexed {i,site->site.id to i}.toMap()}
-    val shown by produceState(emptyList<SearchEdition>(),exactAuthor,original,filter,priorities,group) {
+    val shown by produceState(emptyList<SearchEdition>(),exactAuthor,original,filter,priorities,group,ranking) {
         val query=filter.trim()
         val exact=exactAuthor
         val groupName=group
+        val order=SourceRatings.rank(original,priorities,ranking)
         snapshotFlow {choices.toList()}.collect {snapshot->
             value=withContext(Dispatchers.Default) {
                 snapshot.filter {item->
                     (groupName.isBlank() || groupName in item.site.groups) &&
                     (!exact || original==null || original.author.isBlank() || original.matches(item)) &&
                     (item.hit.title.contains(query,true) || item.hit.author.contains(query,true) || item.site.name.contains(query,true))
-                }.sortedWith(compareBy<SearchEdition> {if(original?.matches(it)==true)0 else 1}
-                    .thenBy {priorities[it.site.id]?:Int.MAX_VALUE})
+                }.sortedWith(order)
             }
             if(snapshot.size>200)delay(80)
         }
@@ -151,7 +179,10 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,initial:EditionPreview
         val base=original?:return
         if(loading.isNotBlank())return
         note=""
-        if(reset)listState.requestScrollToItem(0)
+        if(reset) {
+            ranking=ratings
+            listState.requestScrollToItem(0)
+        }
         lookup.find(base,input,keyword,reset)
     }
     LibrarySheet(if(preview==null)"切换书源" else "核对新目录",::back,v.title+" · "+v.pages[at].title) {
@@ -167,6 +198,19 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,initial:EditionPreview
             val searchSites=remember(group,sites){sites.filter {group.isEmpty() || group in it.groups}}
             val idle=loading.isBlank() && !lookup.running
             EditionHeader(104.dp) {
+                if(SourceRatings.valid(original.chapterSite)) {
+                    val name=original.overrideName.ifBlank { original.book.sourceName }.ifBlank { "未命名" }
+                    Row(Modifier.fillMaxWidth().padding(bottom=6.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Strong("当前书源 · "+name,15)
+                            Small("再点撤回，影响下次换源排序",lines=2)
+                        }
+                        SourceVoteButtons("当前书源 "+name,ratings[original.chapterSite] ?: 0,loading.isBlank()) {
+                            rate(original.chapterSite,it)
+                        }
+                    }
+                }
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     OutlinedTextField(keyword,{keyword=it.take(120)},Modifier.weight(1f),singleLine=true,
                         label={Text("用原书名搜索")},shape=RoundedCornerShape(17.dp))
@@ -233,6 +277,9 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,initial:EditionPreview
                             if(edition.hit.latest.isNotBlank())Small(edition.hit.latest)
                             if(edition.hit.words.isNotBlank())Small(edition.hit.words)
                         }
+                        SourceVoteButtons("候选书源 "+edition.site.name,ratings[edition.site.id] ?: 0,loading.isBlank()) {
+                            rate(edition.site.id,it)
+                        }
                         IconButton({if(choices.any {it===edition}){lookup.stop("");menu=edition}},enabled=loading.isBlank()){
                             Glyph(Mark.MORE,Tide,20.dp,"版本详情与书源 "+edition.site.name)
                         }
@@ -252,7 +299,17 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,initial:EditionPreview
     }
     if(sample.isNotBlank() && preview!=null)AlertDialog(onDismissRequest={sample=""},
         title={Text(preview.toc[selected].name,maxLines=2,overflow=TextOverflow.Ellipsis)},
-        text={Text(sample,Modifier.verticalScroll(rememberScrollState()))},
+        text={
+            val source=preview.edition.site
+            Column {
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Strong(source.name,15,Print,Modifier.weight(1f))
+                    SourceVoteButtons("试读书源 "+source.name,ratings[source.id] ?: 0,true){rate(source.id,it)}
+                }
+                Text(sample,Modifier.verticalScroll(rememberScrollState()).padding(top=10.dp))
+            }
+        },
+        dismissButton={if(initial==null)TextButton({back()}){Text("返回候选")}},
         confirmButton={TextButton({sample=""}){Text("收起试读")}})
     prompt?.let {(site,host)->
         RulePermissionDialog(site,host,{prompt=null}) {approved->

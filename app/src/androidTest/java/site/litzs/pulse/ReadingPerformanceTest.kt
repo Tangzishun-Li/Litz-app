@@ -381,6 +381,7 @@ class ReadingPerformanceTest {
             val first=ReadingSource(fixtureBook(fixture.origin+"/","山间书屋"))
             val other=ReadingSource(fixtureBook(fixture.origin+"/second/","湖畔书屋")
                 .put("searchUrl","/alternates?q={{key}}"))
+            val savedRatings=SourceRatings.read(ctx)
             Sources.change(ctx,listOf(other,first))
             val v=runBlocking {
                 val hit=Catalog.find(ctx,first,"远山").items.single()
@@ -410,12 +411,27 @@ class ReadingPerformanceTest {
                 lookup=session.editions
                 val firstPage=ui.onNodeWithContentDescription("初夏的风",substring=true)
                 firstPage.performTouchInput {click(center)}
+                ui.onNodeWithText("笔记").assertDoesNotExist()
+                ui.onNodeWithText("更多").assertIsDisplayed()
+                capture("reader-serial-controls")
                 ui.onNodeWithText("换源").performClick()
                 visible("找版本")
+                val revision=Sources.revision.value
+                ui.onNodeWithContentDescription("踩 当前书源 山间书屋").assertIsDisplayed().performClick()
+                ui.onNodeWithContentDescription("撤回踩 当前书源 山间书屋").assertIsOn()
+                assertEquals(-1,SourceRatings.read(ctx)[first.id])
+                assertEquals(revision,Sources.revision.value)
+                assertEquals(0,fixture.requests.count {it=="/alternates"})
                 ui.onNodeWithText("找版本").performClick()
                 ui.waitUntil(12000){session.editions.running && session.editions.choices.size==1}
                 ui.onNodeWithText("另一作者",substring=true).assertDoesNotExist()
                 ui.onNodeWithText("另一本书").assertDoesNotExist()
+                visible("阿青 · 湖畔书屋")
+                ui.onNodeWithContentDescription("赞 候选书源 湖畔书屋").assertIsDisplayed().performClick()
+                assertEquals(1,SourceRatings.read(ctx)[other.id])
+                ui.onNodeWithContentDescription("撤回赞 候选书源 湖畔书屋").assertIsOn().performClick()
+                assertFalse(other.id in SourceRatings.read(ctx))
+                ui.runOnIdle {assertTrue(session.editions.running);assertEquals(1,session.editions.choices.size)}
                 capture("edition-search")
                 ui.onNodeWithText("继续阅读").performClick()
                 firstPage.performTouchInput {click(Offset(width*.82f,center.y))}
@@ -425,6 +441,8 @@ class ReadingPerformanceTest {
                 visible("搜索中")
                 ui.onNodeWithText("换源").performClick()
                 visible("停止")
+                ui.onNodeWithContentDescription("撤回踩 当前书源 山间书屋").assertIsOn().performClick()
+                assertFalse(first.id in SourceRatings.read(ctx))
                 ui.onNodeWithText("停止").performClick()
                 ui.runOnIdle {assertFalse(session.editions.running)}
                 visible("阿青 · 湖畔书屋")
@@ -437,6 +455,10 @@ class ReadingPerformanceTest {
                 ui.onNodeWithText("试读").performClick()
                 visible("收起试读")
                 ui.onNodeWithText("海面上的灯塔",substring=true).assertIsDisplayed()
+                ui.onNodeWithContentDescription("踩 试读书源 湖畔书屋").performClick()
+                ui.onNodeWithContentDescription("撤回踩 试读书源 湖畔书屋").assertIsOn()
+                assertEquals(-1,SourceRatings.read(ctx)[other.id])
+                assertEquals(revision,Sources.revision.value)
                 capture("edition-trial")
                 ui.onNodeWithText("收起试读").performClick()
                 assertEquals(1,ReaderStore.load(ctx,v.id).page)
@@ -460,6 +482,7 @@ class ReadingPerformanceTest {
                 assertTrue(runBlocking {ReaderStore.content(ctx,changed,3)}.contains("新版本"))
             } finally {
                 ui.runOnIdle {lookup?.clear()}
+                listOf(first,other).forEach {SourceRatings.set(ctx,it.id,savedRatings[it.id] ?: 0)}
                 ReadingStyle.remove(ctx,v.id)
                 runBlocking {ReaderStore.remove(ctx,v)}
                 Sources.change(ctx,previous,setOf(first.id,other.id))
@@ -632,6 +655,127 @@ class ReadingPerformanceTest {
         ui.runOnIdle {assertTrue(actions.isEmpty())}
         resume.assertIsDisplayed().assertTextContains("在架").performTouchInput {click(center)}
         ui.runOnIdle {assertEquals(listOf(owned.id),actions)}
+    }
+
+    @Test fun sourceToolbarWith455RowsCanFilterSeveralGroupsAndPreviewBeforeWriting() {
+        val before=Sources.list(ctx)
+        val saved=SourceGrouping.load(ctx)
+        val batch=List(455){i-> ReadingSource(fixtureBook("https://group$i.invalid/","溪谷 "+(i+1))
+            .put("bookSourceGroup",when(i) {0 -> ""; 1 -> "冬日,故事";2 -> "冬日";else -> "书单 "+(i+1)})) }
+        var open by mutableStateOf(true)
+        fun visible(value:String) {
+            ui.waitUntil(12000){ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText(value).assertIsDisplayed()
+        }
+        fun tap(value:String) {visible(value);ui.onNodeWithText(value).performClick()}
+        try {
+            SourceGrouping(emptyList()).save(ctx)
+            Sources.change(ctx,batch,before.mapTo(hashSetOf()){it.id})
+            ui.setContent { ChajianTheme { if(open)OnlineLibrary(true,{open=false},{fail("Unexpected book")}) } }
+            visible("溪谷 1")
+            ui.onNode(hasSetTextAction()).assertDoesNotExist()
+            capture("source-manager")
+            ui.onNodeWithContentDescription("搜索书源").performClick()
+            ui.onNode(hasSetTextAction()).performTextReplacement("溪谷 455")
+            val lastRow=hasText("溪谷 455") and hasAnyAncestor(hasTestTag("litz-source-list"))
+            ui.waitUntil(12000){ui.onAllNodes(lastRow).fetchSemanticsNodes().size==1}
+            ui.onNode(lastRow).assertIsDisplayed().assertIsEnabled()
+            visible("当前 1  ·  全部状态")
+            ui.onNodeWithText("溪谷 1").assertDoesNotExist()
+            ui.onNodeWithContentDescription("收起书源搜索").performClick()
+            visible("溪谷 1")
+            ui.onNodeWithContentDescription("筛选分组").performClick()
+            tap("未分组")
+            tap("冬日")
+            capture("source-groups")
+            ui.onNode(hasSetTextAction()).performTextReplacement("455")
+            tap("书单 455")
+            tap("确定分组")
+            visible("当前 4  ·  全部状态")
+            visible("溪谷 455")
+            tap("批量")
+            tap("全选当前")
+            visible("已选 4")
+            ui.onNodeWithText("分组").performScrollTo().performClick()
+            visible("整理 4 个书源")
+            ui.onNode(hasSetTextAction()).performTextReplacement("选读，选读")
+            tap("保存")
+            visible("已更新 4 个书源")
+            assertEquals("冬日,故事,选读",Sources.list(ctx)[1].group)
+            assertEquals(4,Sources.list(ctx).count {"选读" in it.groups})
+            tap("自动分组")
+            visible("添加规则")
+            ui.waitUntil(8000){ui.onAllNodes(hasText("添加规则") and isEnabled()).fetchSemanticsNodes().size==1}
+            tap("添加规则")
+            visible("添加分组规则")
+            ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("^溪谷 45[0-5]$")
+            ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("近读")
+            tap("预览命中")
+            visible("命中 6 个")
+            assertTrue(Sources.list(ctx).none { "近读" in it.groups })
+            tap("同时整理已有书源")
+            capture("source-rule-preview")
+            tap("保存并整理")
+            visible("已整理 6 个书源")
+            assertEquals(6,Sources.list(ctx).count {"近读" in it.groups})
+            assertEquals("书单 455,选读,近读",Sources.list(ctx).last().group)
+        } finally {
+            ui.runOnIdle {open=false}
+            SourceGrouping(saved).save(ctx)
+            Sources.change(ctx,before,batch.mapTo(hashSetOf()){it.id})
+        }
+    }
+
+    @Test fun pastedSourceCanPickExistingGroupsAndReviewMatchesBeforeImport() {
+        val before=Sources.list(ctx)
+        val saved=SourceGrouping.load(ctx)
+        val local=ReadingSource(fixtureBook("https://pebble.invalid/","青石书屋",1L)
+            .put("pulseId",digest("retained-stone")).put("bookSourceGroup","常用")
+            .put("enabled",false))
+        val other=ReadingSource(fixtureBook("https://river-bank.invalid/","山野小馆").put("bookSourceGroup","河畔"))
+        val item=fixtureBook(local.url,"新版书屋",2L)
+        val json=JSONArray().put(item).put(item).toString()
+        var open by mutableStateOf(true)
+        fun clickText(label:String) {
+            ui.waitUntil(12000){ui.onAllNodes(hasText(label) and isEnabled()).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performClick()
+        }
+        try {
+            SourceGrouping(listOf(SourceGroupRule(SourceField.NAME,"^青石","本地精选"))).save(ctx)
+            Sources.change(ctx,listOf(local,other))
+            ui.setContent {ChajianTheme {if(open)OnlineLibrary(true,{open=false},{fail("Unexpected book")})}}
+            ui.waitUntil(12000){ui.onAllNodesWithContentDescription("导入与更多书源操作").fetchSemanticsNodes().size==1}
+            ui.onNodeWithContentDescription("导入与更多书源操作").performClick()
+            ui.onNodeWithText("导入文件").assertHasClickAction()
+            clickText("新建 / 粘贴")
+            clickText("导入 JSON")
+            ui.onNode(hasSetTextAction()).performTextReplacement(json)
+            ui.onNodeWithText("检查并选择").performScrollTo().performClick()
+            clickText("导入选项")
+            ui.onNodeWithContentDescription("选择已有分组").performScrollTo().performClick()
+            clickText("河畔")
+            clickText("确定分组")
+            ui.onNodeWithText("预览自动分组 · 1 条规则").performScrollTo().performClick()
+            val summary="本次命中 1 个 · 追加 1 个"
+            ui.waitUntil(12000){ui.onAllNodesWithText(summary).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(summary).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("示例  青石书屋").performScrollTo().assertIsDisplayed()
+            capture("source-import-options")
+            assertEquals(local.raw.toString(),Sources.list(ctx).first().raw.toString())
+            clickText("确定")
+            clickText("导入所选  1")
+            ui.waitUntil(12000){ui.onAllNodesWithText("已保存 1 个书源").fetchSemanticsNodes().size==1}
+            val imported=Sources.list(ctx).single {it.url==local.url}
+            assertEquals(local.id,imported.id)
+            assertEquals("青石书屋",imported.name)
+            assertFalse(imported.enabled)
+            assertEquals("常用,小说,旅行,河畔,本地精选",imported.group)
+            assertEquals(2L,imported.raw.getLong("lastUpdateTime"))
+        } finally {
+            ui.runOnIdle {open=false}
+            SourceGrouping(saved).save(ctx)
+            Sources.change(ctx,before,setOf(local.id,other.id))
+        }
     }
 
     @Test fun shortPreviewCanReachTheLastSourceAndSubmitTheRemainingSelection() {
