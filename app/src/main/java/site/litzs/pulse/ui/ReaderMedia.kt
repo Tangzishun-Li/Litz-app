@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -296,17 +297,24 @@ internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: Re
                     if (picture != null) {
                         var zoom by remember { mutableFloatStateOf(1f) }
                         var shift by remember { mutableStateOf(Offset.Zero) }
-                        val transform = rememberTransformableState { scale, pan, _ ->
-                            zoom = (zoom * scale).coerceIn(1f, 6f)
-                            shift = if (zoom == 1f) Offset.Zero else shift + pan
+                        var center by remember { mutableStateOf(Offset.Zero) }
+                        val transform = rememberTransformableState { centroid, scale, pan, _ ->
+                            val next = (zoom * scale).coerceIn(1f, 6f)
+                            val pivot = if (centroid == Offset.Unspecified) Offset.Zero else centroid - center
+                            val moved = pivot - (pivot - shift) * (next / zoom) + pan
+                            val bounds = center * (next - 1f)
+                            shift = Offset(moved.x.coerceIn(-bounds.x, bounds.x), moved.y.coerceIn(-bounds.y, bounds.y))
+                            zoom = next
                         }
                         Image(picture, "正文图片", Modifier.fillMaxSize().padding(horizontal = style.picturePadding.dp)
-                            .clip(RoundedCornerShape(style.pictureCorners.dp)).graphicsLayer {
+                            .clip(RoundedCornerShape(style.pictureCorners.dp))
+                            .onSizeChanged { center = Offset(it.width / 2f, it.height / 2f) }
+                            .transformable(transform).graphicsLayer {
                             scaleX = zoom
                             scaleY = zoom
                             translationX = shift.x.coerceIn(-size.width * (zoom - 1) / 2, size.width * (zoom - 1) / 2)
                             translationY = shift.y.coerceIn(-size.height * (zoom - 1) / 2, size.height * (zoom - 1) / 2)
-                        }.transformable(transform), contentScale = if (style.maximize) ContentScale.FillWidth else ContentScale.Fit)
+                        }, contentScale = if (style.maximize) ContentScale.FillWidth else ContentScale.Fit)
                     } else if (request == 0 || error.isNotBlank()) {
                         Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {

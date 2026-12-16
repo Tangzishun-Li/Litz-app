@@ -139,6 +139,14 @@ class RssWorkflowTest {
     @Test fun readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit() {
         val source = fixture()
         val standalone = mutableStateOf(false)
+        val album = readerContent("""<p>第一缕晨光落在芦苇顶端，水面上的雾还没有散。</p>
+            <figure><img src="/lake.jpg" alt="日出前的湖面"><figcaption>第一天 · 藏在雾里的湖</figcaption></figure>
+            <p>到了第二个清晨，岸边的木桥已经能看得很清楚。</p>""", "https://images.invalid/")
+        source.page = {
+            RssBatch(source.rows.map { row ->
+                if (row.id == "002") row.copy(content = album.html, author = "自然笔记编辑部") else row
+            }, null)
+        }
         val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
         index.value = index.value.copy(account = "a".repeat(64))
         val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
@@ -186,6 +194,13 @@ class RssWorkflowTest {
         assertEquals(setOf("001"), source.writes.single().ids)
         ui.onNodeWithContentDescription("下一篇").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("上一篇").fetchSemanticsNodes().isNotEmpty() }
+        waitFor("载入图片")
+        ui.onNodeWithText("日出前的湖面").assertExists()
+        ui.onNodeWithText("自然笔记编辑部").assertExists()
+        gallery("rss-inline")
+        tap("图片 · 1")
+        waitFor("载入这张图片？")
+        ui.onNodeWithContentDescription("关闭图片").performClick()
         ui.onNodeWithContentDescription("返回收件箱").performClick()
         waitFor(source.story.title)
         ui.onNodeWithText(source.story.title).performTouchInput { longClick() }
@@ -314,6 +329,47 @@ class RssWorkflowTest {
             assertNull(RssIntegration.installed(c))
         } finally {
             if (wasEnabled) runBlocking { Part.RSS.change(c, true) }
+        }
+    }
+
+    @Test fun changingGatewayDoesNotReplaceTheLocalReaderOrResetItsOpenPage() {
+        val before = ReaderAccounts.load(c)
+        val local = ReaderLogin("device", "合成本地阅读", "local", ReaderService.Local)
+        libraries.add(local.id)
+        val first = fixture()
+        val second = fixture()
+        val active = mutableStateOf(true)
+        val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, state ->
+            if (state?.account == first.account) first else second
+        }
+        try {
+            before.withLogin(local).save(c, RssRequests.reading.generation.value)
+            index.value = index.value.copy(account = first.account)
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        if (active.value) RssReaderHost(null, index.value, embedded = true) { active.value = false }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-tab-3").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("rss-tab-3").performClick()
+            ui.onNodeWithText("阅读设置").assertIsDisplayed()
+            val installed = checkNotNull(RssIntegration.installed(c))
+            val ticket = RssRequests.reading.generation.value
+            ui.runOnIdle {
+                ReaderSchedule.gatewayChanged(c)
+                index.value = index.value.copy(account = second.account)
+            }
+            ui.waitForIdle()
+            assertTrue(RssRequests.reading.active(c, ticket))
+            assertSame(installed, RssIntegration.installed(c))
+            assertEquals(local.id, ReaderSchedule.owner(c))
+            ui.onNodeWithText("阅读设置").assertIsDisplayed()
+        } finally {
+            ui.runOnIdle { active.value = false }
+            ui.waitForIdle()
+            before.save(c, RssRequests.reading.generation.value)
         }
     }
 
@@ -576,6 +632,7 @@ class RssWorkflowTest {
     @Test fun readYouDirectLoginChecksOriginsAndNeverSendsADeviceKey(): Unit = runBlocking {
         val requests = mutableListOf<okhttp3.Request>()
         var foreign = false
+        var image = "<img src='private' width='1'>"
         val send: suspend (okhttp3.Request) -> String = { request ->
             requests.add(request)
             check(request.url.isHttps && request.url.host == "rss.invalid")
@@ -595,7 +652,7 @@ class RssWorkflowTest {
                         assertEquals("user/-/state/com.google/starred", request.url.queryParameter("it"))
                         """{"items":[{"id":"001","origin":{"streamId":"feed/81"},"title":"观察",
                            "categories":["user/-/state/com.google/starred"],
-                           "summary":{"content":"<h2>河边</h2><p hidden>隐藏</p><script>bad</script><img src='private'>"},
+                           "summary":{"content":"<h2>河边</h2><p hidden>隐藏</p><script>bad</script>$image"},
                            "alternate":[{"href":"https://rss.invalid/example"}]}],"continuation":"004"}"""
                     }
                     url.contains("stream/items/contents") -> {
@@ -613,6 +670,18 @@ class RssWorkflowTest {
         val rows = remote.fetch(RssQuery(starredOnly = true, cursor = "003", limit = 12), remote.directory())
         assertEquals("004", rows.next)
         assertEquals("<h2>河边</h2>", rows.items.single().content)
+        assertNull(rows.items.single().thumbnail)
+        image = "<img src='private'>"
+        val illustrated = remote.fetch(RssQuery(starredOnly = true, cursor = "003", limit = 12), remote.directory())
+            .items.single()
+        assertEquals("https://rss.invalid/private", illustrated.thumbnail)
+        val body = illustrated.content.orEmpty()
+        assertEquals("<h2>河边</h2>", body.substringBefore("<figure"))
+        assertFalse(body.contains("<img") || body.contains("hidden") || body.contains("script"))
+        val blocks = readerText(body, true)
+        assertEquals(listOf("h2", "figure"), blocks.map { it.role })
+        assertEquals(illustrated.thumbnail, blocks.last().figure?.url)
+        assertTrue(requests.none { it.url.encodedPath == "/private" })
         val batch = FlagBatch(Flag.Star, false, listOf(ArticleTarget("001", 81L)))
         foreign = true
         assertTrue(runCatching { remote.submit(batch) }.isFailure)

@@ -52,7 +52,7 @@ internal fun ReaderArticle(
     var speaking by remember { mutableStateOf<Int?>(null) }
     var hidden by remember(style.hideBars) { mutableStateOf(false) }
     val useFull = showFull && full != null
-    var guide by remember { mutableStateOf(false) }
+    var guideProgress by remember { mutableStateOf<Int?>(null) }
     val album = remember(blocks, useFull, item.thumbnail, style.showImage) {
         val inline = blocks.orEmpty().mapNotNull { it.figure?.takeIf { ref -> ref.type == "image" }?.url }
         val legacy = if (useFull) full?.images.orEmpty() else listOfNotNull(item.thumbnail)
@@ -147,7 +147,8 @@ internal fun ReaderArticle(
                 IconButton(close) { Glyph(Mark.BACK, style.accent, desc = "返回收件箱") }
                 Column(Modifier.weight(1f).heightIn(min = 48.dp)
                     .semantics { contentDescription = "目录与查找" }
-                    .clickable(enabled = blocks != null) { guide = true }, verticalArrangement = Arrangement.Center) {
+                    .clickable(enabled = blocks != null) { guideProgress = (progress * 100).toInt() },
+                    verticalArrangement = Arrangement.Center) {
                     Strong(row.source, 15, style.accent)
                     Small("目录 · 查找", style.muted, lines = 1)
                 }
@@ -295,10 +296,12 @@ internal fun ReaderArticle(
         }
     }
     ReaderGallery(album, actions.session, style)
-    if (guide) ReaderGuide(blocks.orEmpty(), (progress * 100).toInt(), style, {
-        guide = false
-        jobs.launch { list.scrollToItem(it); hidden = false }
-    }, { actions.work { this.style(style.copy(focusWords = !style.focusWords)) } }) { guide = false }
+    guideProgress?.let { percent ->
+        ReaderGuide(blocks.orEmpty(), percent, style, { index ->
+            guideProgress = null
+            jobs.launch { list.scrollToItem(index); hidden = false }
+        }, { actions.work { this.style(style.copy(focusWords = !style.focusWords)) } }) { guideProgress = null }
+    }
     if (confirm) AlertDialog({ confirm = false }, title = { Text("从原站提取全文？") },
         text = { Text("将直接访问 " + item.link.toHttpUrlOrNull()?.host +
             " 并在本机保存提取的正文，图片仍按需载入。原订阅内容会保留。") },

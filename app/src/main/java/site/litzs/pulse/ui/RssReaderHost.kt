@@ -17,6 +17,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.*
+import site.litzs.pulse.widget.SourceSchedule
 
 internal val LocalRssReader = staticCompositionLocalOf<(Context, Pairing?, FeedIndex?) -> ReaderRemote?> {
     { c, profile, index ->
@@ -47,7 +48,6 @@ private fun ReaderRoute(
 ) {
     val gatewayFactory = LocalRssReader.current
     var connected by remember { mutableStateOf<FeedIndex?>(null) }
-    val gateway = remember(gatewayFactory, connected, index?.account) { gatewayFactory(c, profile, connected ?: index) }
     var vault by remember { mutableStateOf<ReaderAccounts?>(null) }
     var locked by remember { mutableStateOf(false) }
     var accounts by remember { mutableStateOf(start == ReaderStart.Accounts) }
@@ -75,14 +75,18 @@ private fun ReaderRoute(
         return
     }
     val login = saved.login
-    val remote = remember(login, gateway) {
-        if (login != null) DirectReader.open(c, login, ticket) else gateway
+    // A maintenance account switch must never tear down a direct or local reading session.
+    val gateway = if (login == null || accounts) {
+        val binding by SourceSchedule.bindingRevision.collectAsState()
+        remember(gatewayFactory, binding, connected, index?.account) { gatewayFactory(c, profile, connected ?: index) }
+    } else null
+    val remote = if (login == null) gateway else remember(login, ticket) { DirectReader.open(c, login, ticket) }
+    val inboxProfile = profile?.takeIf {
+        !locked && saved.selected == null && (start == ReaderStart.Inbox || start == ReaderStart.Resume)
     }
-    val pairedInbox = !locked && profile != null && saved.selected == null &&
-        (start == ReaderStart.Inbox || start == ReaderStart.Resume)
-    if (!accounts && remote == null && pairedInbox && profile != null) {
+    if (!accounts && remote == null && inboxProfile != null) {
         val first: @Composable () -> Unit = {
-            ReaderWelcome(c, profile, ticket, close, { accounts = true }) {
+            ReaderWelcome(c, inboxProfile, ticket, close, { accounts = true }) {
                 syncFirst = true
                 connected = it
             }
@@ -92,7 +96,7 @@ private fun ReaderRoute(
     }
     if (accounts || remote == null || locked) {
         val back = {
-            if ((remote != null || pairedInbox) && accounts && !locked && start != ReaderStart.Accounts)
+            if ((remote != null || inboxProfile != null) && accounts && !locked && start != ReaderStart.Accounts)
                 accounts = false else close()
         }
         ReaderWindow(back, secure = true) {
