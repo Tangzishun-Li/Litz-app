@@ -88,6 +88,59 @@ class PlayerJourneyTest {
         lyrics.delete()
     }
 
+    @Test fun pullingDownKeepsMusicPlayingAndClosingRetainsTheQueueUntilExplicitResume() {
+        val original = LitzPlayer.state.value
+        ui.runOnIdle { LitzPlayer.toggle(c) }
+        until("audio starts") { LitzPlayer.state.value.playing && LitzPlayer.state.value.position >= original.position }
+        val strip = ui.onNodeWithTag("music-strip")
+        strip.performTouchInput { down(center); moveBy(Offset(0f, height * .7f)); cancel() }
+        strip.assertIsDisplayed()
+        strip.performTouchInput { swipeLeft() }
+        ui.onNodeWithTag("dock-HOME").assertIsSelected()
+        strip.performTouchInput { swipeDown() }
+        waitTag("music-reveal")
+        waitTag("music-strip", false)
+        ui.onNodeWithTag("player-stage").assertDoesNotExist()
+        assertTrue(LitzPlayer.state.value.playing)
+        assertEquals(original.currentId, LitzPlayer.state.value.currentId)
+        ui.onNodeWithTag("music-reveal").performTouchInput { swipeUp() }
+        waitTag("music-strip")
+        strip.performTouchInput { swipeDown() }
+        waitTag("music-reveal")
+        ui.onNodeWithTag("music-reveal").performClick()
+        waitTag("music-strip")
+        val resumePoint = LitzPlayer.state.value.position
+        ui.onNodeWithContentDescription("关闭播放器并停止播放").assertHasClickAction()
+        ui.onNodeWithTag("music-close").performClick()
+        waitTag("music-strip", false)
+        ui.onNodeWithTag("music-reveal").assertDoesNotExist()
+        ui.onNodeWithTag("music-restore").assertDoesNotExist()
+        val closed = LitzPlayer.state.value
+        assertTrue(closed.dismissed && !closed.loading && !closed.playing)
+        assertNull(LitzPlayer.service)
+        assertEquals(original.ids, closed.ids)
+        assertEquals(original.currentId, closed.currentId)
+        assertTrue(closed.position >= resumePoint)
+        val saved = LitzPlayer.savedQueue(closed)
+        val recovered = LitzPlayer.readQueue(saved)
+        assertTrue(recovered.dismissed)
+        assertEquals(closed.position, recovered.position)
+        assertEquals(closed.ids, recovered.ids)
+        saved.remove("playerClosed")
+        assertFalse(LitzPlayer.readQueue(saved).dismissed)
+        ui.onNodeWithTag("dock-MUSIC").performClick()
+        waitTag("music-restore")
+        ui.onNodeWithTag("music-restore").performClick()
+        waitTag("music-strip")
+        assertEquals(closed.copy(dismissed = false), LitzPlayer.state.value)
+        assertNull(LitzPlayer.service)
+        ui.runOnIdle { LitzPlayer.toggle(c) }
+        until("resume from saved progress") {
+            val current = LitzPlayer.state.value
+            current.playing && current.currentId == original.currentId && current.position >= closed.position
+        }
+    }
+
     @Test fun switchingRecordingsRechecksTheLiveOffsetAndOnlyReplacesTheSelectedCopy() {
         val original = songs[1].copy(key = "4".repeat(24), name = "南桥试音")
         val other = original.copy(key = "5".repeat(24), source = "手机", duration = 119)

@@ -26,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -415,7 +417,7 @@ private fun RemoteControlApp(
     UpdateNotice(open)
     val musicAllowed = Part.MUSIC in activeParts
     val showMusicBar = musicAllowed && tab !in setOf(Destination.READING, Destination.CARD)
-    LaunchedEffect(musicAllowed) { if (!musicAllowed) musicWindow.close() }
+    LaunchedEffect(musicAllowed) { if (!musicAllowed) { musicWindow.close(); musicWindow.reveal() } }
     CompositionLocalProvider(LocalParts provides activeParts, LocalDock provides roots, LocalMusicWindow provides musicWindow) {
         val previewing = motion.active
         Column(Modifier.fillMaxSize().background(Paper)){
@@ -659,12 +661,15 @@ private fun RemoteControlApp(
                 }
             }
         }
-        if (showMusicBar) GlobalPlayback(musicWindow, rootActive)
-        if(rootActive) Box(Modifier.navigationBarsPadding().background(Panel)){
+        if (showMusicBar) GlobalPlayback(musicWindow, rootActive, musicPage = tab == Destination.MUSIC)
+        if (rootActive) Box(Modifier.background(Paper).navigationBarsPadding()
+            .then(if (!previewing) Modifier.tabMotion(rootTab, roots, slide, changeTab) else Modifier)) {
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             Dock(rootTab, slide, motion) { dest ->
-                if (slideTarget == null && !motion.active) {
-                    slide.drag(dest, if (roots.indexOf(dest)>roots.indexOf(rootTab)) -1 else 1,0f)
-                    slide.finish(true,changeTab)
+                if (slide.preview == null && !motion.active) {
+                    val later = roots.indexOf(dest) > roots.indexOf(rootTab)
+                    slide.drag(dest, if (later != rtl) -1 else 1, 0f)
+                    slide.finish(true, changeTab)
                 }
             }
         }
