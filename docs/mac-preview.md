@@ -14,7 +14,7 @@
 
 ## 工作台
 
-下图来自[原生界面演示](https://github.com/Tangzishun-Li/Litz-app/pull/37)，设备、文章数和额度均为合成数据。点图可查看原尺寸。
+图册来自[原生界面演示](https://github.com/Tangzishun-Li/Litz-app/pull/37)，并与 [5.3.3 集成验证](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49930037967)的七张对应截图核对过。设备、文章数和额度均为合成数据。点图可查看原尺寸。
 
 | 浅色工作台 | 深色工作台 |
 | :---: | :---: |

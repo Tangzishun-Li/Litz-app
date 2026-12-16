@@ -11,7 +11,9 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "Tangzishun-Li/Litz-app"
-SHOTS = """home music player lyrics queue catalog rss-stream rss-inline
+SHOTS = """home sunrise library settings devices widgets books book-sources book-subscriptions
+music player lyrics queue catalog albums music-search karaoke music-manage music-interrupted music-versions
+feeds rss-independent rss-stream rss-inline
 rss-article-menu rss-privacy rss-inbox rss-reader rss-find rss-typography
 rss-directory rss-source-options rss-reader-settings""".split()
 FILES = {f"gallery/{name}.png": f"{name}.png" for name in SHOTS}
