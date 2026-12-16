@@ -14,7 +14,7 @@ from zipfile import ZipFile
 for kind in ["debug","release","tests"]:
     with ZipFile(f"out/test/{kind}.apk") as apk:
         fixtures=[f for f in apk.namelist() if f.startswith("assets/codec-fixture/")]
-        assert len(fixtures)==(6 if kind=="tests" else 0),kind
+        assert len(fixtures)==(7 if kind=="tests" else 0),kind
 PY
 "$bt/aapt" dump badging out/test/release.apk > "$RUNNER_TEMP/release.txt"
 "$bt/aapt" dump badging out/test/debug.apk > "$RUNNER_TEMP/debug.txt"
