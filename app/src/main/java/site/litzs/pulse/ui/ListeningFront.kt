@@ -92,7 +92,7 @@ private fun FavoriteLinks(count: Int, doors: MusicDoors, showOnline: Boolean, fi
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     Glyph(Mark.HEART, Copper, 22.dp)
-                    Strong("我喜欢", 16, modifier = Modifier.widthIn(min = (51 * scale).dp), lines = 2)
+                    Strong("我喜欢", 16, modifier = Modifier.width((54 * scale).dp), lines = 2)
                     if (count > 0) Small(count.toString(), lines = 1)
                 }
                 if (count > 0) IconButton(play) {

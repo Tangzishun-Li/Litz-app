@@ -25,6 +25,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -171,6 +173,25 @@ internal fun SkipButton(by: Int, ink: Color = Navy, edge: Dp = 52.dp, action: ()
     }
 }
 
+/** Keep short titles large. Fit modest overflow before starting a marquee for long names. */
+@Composable
+private fun PlaybackTitle(name: String, compact: Boolean) {
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(color = Print, fontWeight = FontWeight.Bold)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val width = constraints.maxWidth
+        val size = remember(name, compact, width, style, measurer) {
+            val sizes = if (compact) listOf(21, 20, 19) else listOf(26, 24, 22)
+            sizes.firstOrNull { candidate ->
+                measurer.measure(name, style.copy(fontSize = candidate.sp), softWrap = false,
+                    maxLines = 1).size.width <= width
+            } ?: sizes.last()
+        }
+        Text(name, Modifier.basicMarquee(), style = style, fontSize = size.sp,
+            lineHeight = if (compact) 27.sp else 33.sp, maxLines = 1)
+    }
+}
+
 @Composable
 private fun FavoriteGlyph(liked: Boolean) {
     if (!liked) {
@@ -242,7 +263,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val motion=remember(scope){ ReturnMotion(scope) }
     val bounds=remember { SleeveBounds() }
     val edition=t.album.ifBlank {t.name}.hashCode()
-    val tint=remember(t.key){ mutableStateOf(sleeveTone(edition)) }
+    val tint=remember(t.key, t.cover, t.pressing.art, edition){ mutableStateOf(sleeveTone(edition)) }
     val ordinal=remember(deck.shuffled,deck.index){if(deck.shuffled.isEmpty())deck.index else deck.shuffled.indexOf(deck.ids[deck.index])}
     val browser = remember { QueueBrowser() }
     fun leaveQueue() {
@@ -324,9 +345,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                         Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
                             .testTag("player-song-details").clickable(onClickLabel = "歌曲详情") { details=true }
                             .padding(vertical = 4.dp)) {
-                            Text(t.name, Modifier.basicMarquee(), fontSize = if (compact) 21.sp else 26.sp,
-                                lineHeight = if (compact) 27.sp else 33.sp,
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = Print, maxLines = 1)
+                            PlaybackTitle(t.name, compact)
                             val credit = listOf(t.artist, t.album.takeUnless { it == t.name }.orEmpty())
                                 .filter { it.isNotBlank() }.joinToString("  ·  ")
                             if (credit.isNotBlank()) Text(credit, fontSize = 16.sp, color = Quiet, maxLines = 1,

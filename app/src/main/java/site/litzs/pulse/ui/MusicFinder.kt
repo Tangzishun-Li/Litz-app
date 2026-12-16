@@ -330,7 +330,9 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
                 }, 15, if (keep && available) Tide else Copper, lines=3)
                 Small("只替换队列里的当前一项。其他同名歌曲和歌单保持不变。",lines=3)
             }},
-            confirmButton={TextButton({switch(target,keep)},enabled=available) {
+            confirmButton={Button({switch(target,keep)}, enabled=available,
+                colors=ButtonDefaults.buttonColors(containerColor=Navy),
+                contentPadding=PaddingValues(horizontal=14.dp,vertical=10.dp)) {
                 Text(if(keep)"保留位置" else "从头替换")
             }},
             dismissButton={Row {
