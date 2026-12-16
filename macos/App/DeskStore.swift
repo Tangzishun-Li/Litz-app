@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WidgetKit
 
@@ -131,8 +132,25 @@ final class DeskStore: ObservableObject {
         }
         Task {
             while !Task.isCancelled {
-                if music.state.playing { music.update() }
+                if music.state.playing {
+                    music.update()
+                    if settings.cards.contains(where: { $0.kind == .music }) && settings.showCards {
+                        objectWillChange.send()
+                    }
+                }
+                let instant = Date()
+                if settings.rotate && Int(instant.timeIntervalSince1970 / 8) != Int(now.timeIntervalSince1970 / 8) {
+                    now = instant
+                }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        Task {
+            // Changing tracks or pausing should update the menu immediately, even at a slow sampling rate.
+            for await _ in music.$state.removeDuplicates(by: {
+                $0.title == $1.title && $0.playing == $1.playing
+            }).values {
+                objectWillChange.send()
             }
         }
     }

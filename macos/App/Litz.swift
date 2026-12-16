@@ -30,12 +30,19 @@ struct LitzApp: App {
     init() { loadType() }
 
     var body: some Scene {
-        Window("Litz", id: Position.main) {
+        // A single Window scene quits on close. A keyed group keeps meters running,
+        // while openWindow(value:) raises the same workspace on every menu click.
+        WindowGroup("Litz", id: Position.main, for: String.self) { _ in
             Workbench(store: store).onAppear { store.start() }
+        } defaultValue: {
+            Position.main
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1080, height: 735)
-        .commands { DeskCommands(store: store, showBar: $showBar) }
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+            DeskCommands(store: store, showBar: $showBar)
+        }
 
         MenuBarExtra(isInserted: $showBar) {
             QuickLookView(store: store, music: store.music).onAppear { store.start() }
@@ -56,7 +63,7 @@ private struct DeskCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button("设置菜单栏…") {
                 store.section = .menu
-                openWindow(id: Position.main)
+                openWindow(id: Position.main, value: Position.main)
                 NSApp.activate()
             }
             .keyboardShortcut(",", modifiers: .command)
@@ -81,7 +88,7 @@ struct QuickLookView: View {
 
     private func open(_ section: SectionID) {
         store.section = section
-        openWindow(id: Position.main)
+        openWindow(id: Position.main, value: Position.main)
         NSApp.activate()
     }
 
@@ -127,7 +134,7 @@ struct QuickLookView: View {
             if store.settings.enabled.contains(.music) {
                 PlayerStrip(music: music, privateMode: store.settings.concealNames)
             }
-            if store.credentials == nil || store.state.error == .unauthorized {
+            if (store.credentials == nil && store.state.report == nil) || store.state.error == .unauthorized {
                 Button("连接我的服务器") { open(.connection) }.buttonStyle(.link)
             } else if let issue = store.state.error {
                 Text(issue.message).font(.caption).foregroundStyle(Color.copper)
