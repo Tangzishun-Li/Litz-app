@@ -33,6 +33,7 @@ internal data class RssEntry(
     val summary:String, val unread:Boolean, val starred:Boolean, val content:String?=null, val thumbnail:String?=null,
     val truncated: Boolean = false,
     val author: String = "",
+    val sourceIcon: String? = null,
 ) {
     override fun toString() = "RssEntry(private)"
 }

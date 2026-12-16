@@ -7,6 +7,7 @@ Read You and Read You · Litz contributors · GPL-3.0-only
 https://github.com/Tangzishun-Li/ReadYou/tree/43bbe0f31ffbb13cd32805f10fd990f13a9e8e53
 2026-12-16 · Litz 移植 Timeline、PersonalItem、InterestEngine、ArticleMarkdown、ArticleSwipe、ReaderCompanion 与 BriefRanking，适配账号隔离、单篇标记、离线选文、正文排版及手动简报。发现示例参考 DiscoveryPage。保留原许可 ReadYou-GPL-3.0.txt，改动说明见 docs/open-source.md。
 2026-12-16 · 独立阅读入口和正文交互参考同一修订的 ReadingPage、Metadata、PullToLoad、ReaderImagePage 与 TtsButton。Litz 自行实现原生文内媒体、双向切篇与离线朗读控制。
+2026-12-17 · 列表配图、来源头像和正文操作参考同一修订的 ReaderLists、FeedIcon、TopBar、BottomBar 和 ReaderState。Litz 自行实现布局、图片缓存和短文补全。
 
 Litz 是自由软件，按 GNU 通用公共许可证第 3 版发布，不附带任何担保。完整条款见同目录的 Legado-GPL-3.0.txt。与发行版对应的源码、构建脚本和修改说明可从项目的 Releases 页按版本下载。
 

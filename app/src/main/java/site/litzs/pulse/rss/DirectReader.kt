@@ -122,7 +122,8 @@ internal class DirectReader(
             val label = cat?.optString("label").orEmpty().take(256)
             val address = row.optString("url").ifBlank { stream.removePrefix("feed/") }
             ReaderSource(title, httpsSource(address), label.takeUnless { it == "Uncategorized" }.orEmpty(),
-                id = streamId(stream), stream = stream, category = cat?.optString("id").orEmpty())
+                id = streamId(stream), stream = stream, category = cat?.optString("id").orEmpty(),
+                sourceIcon = ReaderWeb.icon(row.optString("iconUrl"), row.optString("htmlUrl"), login.endpoint))
         }
         check(sources.distinctBy { it.id }.size == sources.size)
         streams = sources.associateBy { it.id }
@@ -163,7 +164,7 @@ internal class DirectReader(
                 val feed = streamId(row.getJSONObject("origin").getString("streamId"))
                 if (feed !in allowed) continue
                 check(query.feed == null || query.feed == feed)
-                val entry = readArticle(row, feed)
+                val entry = readArticle(row, feed).copy(sourceIcon = streams[feed]?.sourceIcon)
                 if (query.unreadOnly && !entry.unread || query.starredOnly && !entry.starred) continue
                 add(entry)
             }
@@ -273,15 +274,21 @@ internal class DirectReader(
             fun tagged(tag: String) = (0 until states.length()).any {
                 states.optString(it).endsWith("/state/com.google/" + tag)
             }
-            val original = (row.optJSONObject("summary") ?: row.optJSONObject("content"))
-                ?.optString("content").orEmpty()
+            val summary = row.optJSONObject("summary")?.optString("content").orEmpty()
+            val original = row.optJSONObject("content")?.optString("content").orEmpty()
             val link = row.optJSONArray("alternate")?.optJSONObject(0)?.optString("href").orEmpty()
-            val body = readerContent(original, articleUrl(link))
+            val excerpt = readerContent(summary, articleUrl(link))
+            val article = if (original.isBlank() || original == summary) excerpt else readerContent(original, articleUrl(link))
+            val body = if (article.summary.length > excerpt.summary.length ||
+                article.summary.length == excerpt.summary.length && article.html.length > excerpt.html.length)
+                article else excerpt
             val title = Jsoup.parseBodyFragment(row.optString("title").take(2048)).text().take(240)
             return RssEntry(id, feed, title.ifBlank { "无标题" }, articleUrl(link),
                 row.optLong("published").takeIf { it in 1..253402300799L } ?: 0,
                 body.summary, !tagged("read"), tagged("starred"),
-                body.html, body.images.firstOrNull(), body.truncated, articleAuthor(row.opt("author") as? String))
+                body.html, body.images.firstOrNull() ?: excerpt.images.firstOrNull() ?: article.images.firstOrNull()
+                    ?: enclosureImage(row, articleUrl(link)),
+                body.truncated, articleAuthor(row.opt("author") as? String))
         }
     }
 }

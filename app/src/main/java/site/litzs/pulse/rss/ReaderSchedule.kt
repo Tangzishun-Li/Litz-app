@@ -147,7 +147,7 @@ internal object ReaderSchedule {
             }
             manager.createNotificationChannel(NotificationChannel(channel, "阅读 · " + top.label, importance))
             manager.notify(NOTICE, Notification.Builder(c, channel).setSmallIcon(R.drawable.ic_notice)
-                .setContentTitle("阅读收件箱").setContentText("关注的来源新增 " + changes.size + " 篇未读文章")
+                .setContentTitle("最新文章").setContentText("关注的来源新增 " + changes.size + " 篇未读文章")
                 .setContentIntent(ReaderCards.open(c)).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setAutoCancel(true).build())
         } catch (_: SecurityException) { /* Notification permission may have changed. */ }
@@ -186,7 +186,7 @@ internal object ReaderSchedule {
                 if (settings.notify) announce(c, changes(previous, after))
                 result = when {
                     page == null -> "本次超时，已完成的来源保留"
-                    reader.warning != null -> "部分来源读取失败，请在收件箱重试"
+                    reader.warning != null -> "部分来源读取失败，请在最新文章重试"
                     else -> "同步完成 · " + page.items.size + " 篇"
                 }
             }
@@ -198,7 +198,7 @@ internal object ReaderSchedule {
                 is java.net.SocketTimeoutException -> "连接超时，稍后会按计划重试"
                 is android.database.sqlite.SQLiteException -> "本机文章库不可用，请检查存储"
                 is PulseServiceError -> "来源或账号暂时不可用，请在前台重试"
-                else -> "未能同步，请在收件箱手动重试"
+                else -> "未能同步，请在最新文章手动重试"
             }
         } finally {
             synchronized(RssRequests) {

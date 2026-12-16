@@ -94,8 +94,9 @@ internal fun decodeInbox(json: JSONObject, owner: String, query: RssQuery): RssB
         RssEntry(id, feed, row.getString("title").take(500), articleUrl(row.optString("link")),
             row.optLong("published").takeIf { it in 1..253402300799L } ?: 0,
             row.optString("summary").take(1000), row.getBoolean("unread"), row.getBoolean("starred"),
-            html.take(96000), thumbnail, row.optBoolean("truncated") || raw.length > 96000 || html.length > 96000,
-            articleAuthor(row.opt("author") as? String))
+            html.take(96000), thumbnail ?: ReaderWeb.address(row.opt("thumbnail") as? String, true),
+            row.optBoolean("truncated") || raw.length > 96000 || html.length > 96000,
+            articleAuthor(row.opt("author") as? String), ReaderWeb.address(row.opt("sourceIcon") as? String, true))
     }
     return RssBatch(rows, json.opt("next") as? String)
 }
@@ -125,7 +126,7 @@ internal class GatewayReader(
         check(current() && bound.supports("inbox"))
         val request = JSONObject().put("account", owner).put("feed", query.feed)
             .put("view", query.streamName).put("cursor", query.cursor).put("limit", query.limit)
-            .put("inlineImages", true).put("includeAuthor", true)
+            .put("inlineImages", true).put("includeAuthor", true).put("includeMedia", true)
         val result = RssRequests.call(context, profile, "/rss/inbox", request, ticket, reader = true)
         return decodeInbox(JSONObject(result), owner, query)
     }

@@ -10,6 +10,7 @@ internal data class ReaderSource(
     val title: String, val address: String, val folder: String = "",
     val notify: Boolean = false, val fullContent: Boolean = false, val browser: Boolean = false,
     val id: Long = 0, val stream: String = "", val category: String = "",
+    val sourceIcon: String? = null,
 ) {
     override fun toString() = "ReaderSource(private)"
 }

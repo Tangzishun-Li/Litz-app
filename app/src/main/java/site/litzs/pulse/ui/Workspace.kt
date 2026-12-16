@@ -475,13 +475,13 @@ private fun ReaderAccess(library: Boolean, open: (Destination) -> Unit) {
         .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.weight(1f).testTag(prefix + "open-READ_YOU").clip(Corners)
-            .clickable(role = Role.Button, onClickLabel = "打开文章收件箱") { open(Destination.READ_YOU) }
+            .clickable(role = Role.Button, onClickLabel = "打开最新文章") { open(Destination.READ_YOU) }
             .heightIn(min = 58.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Badge(Mark.NOTE, Foam, Navy, 40.dp)
             Column(Modifier.weight(1f)) {
                 Strong("RSS 阅读", 17, Navy)
-                Small("收件箱 · 未读与星标", Tide, lines = 2)
+                Small("最新文章 · 未读与星标", Tide, lines = 2)
             }
         }
         Row(Modifier.testTag(prefix + "resume-READ_YOU").clip(CircleShape).background(Panel)

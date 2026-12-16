@@ -19,7 +19,7 @@ enum class Part(val title: String, val explanation: String) {
     TRAFFIC("节点管理", "订阅流量、快速复制与到期提醒"),
     BLOG("博客工作室", "文章、草稿与发布记录"),
     INTERESTS("兴趣馆", "跨平台收藏、项目动态与兴趣时间线"),
-    READ_YOU("RSS 阅读", "文章收件箱、离线阅读、星标与发现");
+    READ_YOU("RSS 阅读", "最新文章、离线阅读、星标与发现");
 
     fun enabled(ctx: Context): Boolean {
         val parts = ctx.getSharedPreferences("sections_v3", 0)

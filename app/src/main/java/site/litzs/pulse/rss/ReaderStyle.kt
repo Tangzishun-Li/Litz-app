@@ -132,6 +132,7 @@ internal fun ReadingStyle.encode() = JSONObject()
     .put("voteDays", voteDays).put("readSpeed", readSpeed.toDouble())
     .put("compact", compact).put("markOnOpen", markOnOpen)
     .put("paper", paper).put("recommend", recommend)
+    .put("autoImages", autoImages).put("autoFull", autoFull)
     .toString()
 
 internal fun savedStyle(value: String?): ReadingStyle {
@@ -146,6 +147,8 @@ internal fun savedStyle(value: String?): ReadingStyle {
         swipeNext = json.optBoolean("pullToSwitchArticle", json.optBoolean("swipeNext", true)),
         shareLinkOnly = json.optBoolean("shareLinkOnly"),
         preferFull = json.optBoolean("preferFull"),
+        autoImages = json.optBoolean("autoImages", json.optBoolean("flowArticleListImage", true)),
+        autoFull = json.optBoolean("autoFull", true),
         voteDays = json.optInt("voteDays").takeIf { it in InterestEngine.durations } ?: 7,
         readSpeed = json.optDouble("readSpeed", 1.0).toFloat().coerceIn(.6f, 2f),
     )

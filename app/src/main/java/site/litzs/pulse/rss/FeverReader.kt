@@ -32,6 +32,8 @@ internal class FeverReader(
     private fun ids(raw: String) = raw.split(',').mapNotNull { it.trim().toLongOrNull()?.takeIf { n -> n > 0 } }
     private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 
+    private var icons = emptyMap<Long, String?>()
+
     override suspend fun sources(): List<ReaderSource> {
         val group = call("groups")
         val feeds = call("feeds")
@@ -46,8 +48,9 @@ internal class FeverReader(
             require(id > 0)
             val owner = folders[id] ?: 0L
             ReaderSource(row.optString("title").take(256).ifBlank { "未命名" }, httpsSource(row.optString("url")),
-                labels[owner].orEmpty().take(256), id = id, category = owner.toString())
-        }
+                labels[owner].orEmpty().take(256), id = id, category = owner.toString(),
+                sourceIcon = ReaderWeb.icon(null, row.optString("site_url")))
+        }.also { sources -> icons = sources.associate { it.id to it.sourceIcon } }
     }
 
     override suspend fun directory(): RssSnapshot {
@@ -93,7 +96,8 @@ internal class FeverReader(
             val body = readerContent(row.optString("html"), url)
             rows.add(RssEntry(id.toString(), feed, row.optString("title").take(240).ifBlank { "无标题" }, url,
                 row.optLong("created_on_time").coerceIn(0, 253402300799L), body.summary, unread, starred,
-                body.html, body.images.firstOrNull(), body.truncated, articleAuthor(row.opt("author") as? String)))
+                body.html, body.images.firstOrNull(), body.truncated, articleAuthor(row.opt("author") as? String),
+                icons[feed]))
             if (rows.size == query.limit) break
         }
         return RssBatch(rows, if (selected != null && selected.size <= query.limit) null else cursor)
