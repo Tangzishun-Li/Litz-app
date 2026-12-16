@@ -33,6 +33,8 @@ internal data class AccountCard(val title: String, val key: String? = null, val 
 internal class AccountLibrary(
     private val request: suspend (JSONObject) -> JSONObject,
     private val control: suspend (String, List<String>) -> Int,
+    private val followRequest: (suspend (JSONObject) -> JSONObject)? = null,
+    val issueNasCode: (suspend () -> LinkCode)? = null,
 ) {
     constructor(c: Context, p: Pairing?) : this(
         { data ->
@@ -43,10 +45,36 @@ internal class AccountLibrary(
             check(Part.MUSIC.enabled(c))
             MusicApi.control(p, op, keys)
         },
+        followRequest = { data ->
+            check(Part.MUSIC.enabled(c))
+            val result = Seoul.followPlaylist(p, data.toString())
+            currentCoroutineContext().ensureActive()
+            check(Part.MUSIC.enabled(c))
+            JSONObject(result)
+        },
+        issueNasCode = {
+            check(Part.MUSIC.enabled(c))
+            Station.pair(p, "nas", "飞牛 NAS")
+        },
     )
     private fun args(op: String) = JSONObject().put("kind", "account_playlists")
         .put("source", "netease").put("op", op)
     private val key = Regex("[a-f0-9]{24}")
+
+    val supportsFollow get() = followRequest != null
+
+    suspend fun follow(card: AccountCard, op: String = "state", revision: String? = null): FollowState {
+        require(card.key != null && key.matches(card.key) && card.publicId == null)
+        require(op in setOf("state", "start", "check", "pause", "resume", "stop"))
+        val input = JSONObject().put("op", op).put("key", card.key)
+        if (op != "state") {
+            require(revision != null && revision.matches(Regex("[a-f0-9]{32}")))
+            input.put("revision", revision)
+        }
+        val body = checkNotNull(followRequest).invoke(input)
+        currentCoroutineContext().ensureActive()
+        return FollowState.parse(body)
+    }
 
     suspend fun lists(): List<Track> {
         val body = request(args("lists"))

@@ -250,6 +250,7 @@ private fun ColumnScope.CloudSongs(
     fun toggle(index: Int) {
         selection = if (index in selection) selection - index else selection + index
     }
+    PlaylistFollow(api, card, chooseHistory = if (rows.isEmpty()) null else ({ picking = true }))
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (issue.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
         Small(issue, Copper, Modifier.weight(1f), 3)

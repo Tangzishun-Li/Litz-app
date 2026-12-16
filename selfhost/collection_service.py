@@ -18,6 +18,7 @@ from urllib.request import Request
 
 from sampler import http
 import music_shelf
+import playlist_follow
 from music_account import AccountPlaylists
 from music_shelf import Problem, check
 from process_stats import Snapshots
@@ -176,6 +177,7 @@ class Library:
         self.db = str(db)
         self.engine = MusicEngine(helper)
         self.personal = AccountPlaylists()
+        self.follows = playlist_follow.Follows(self)
         self.costs = Snapshots()
         with self.connect() as conn:
             conn.executescript("""
@@ -197,6 +199,7 @@ class Library:
                 CREATE INDEX IF NOT EXISTS updated ON jobs(changed);
             """)
             music_shelf.install(conn)
+            playlist_follow.install(conn)
 
     @contextmanager
     def connect(self):
@@ -328,13 +331,19 @@ class Library:
                 c.execute("INSERT OR REPLACE INTO job_receipts VALUES(?,?)", (data["job"], proof))
                 return {"ok": True}
             self.unlease(c, now)
+            # Only an authenticated receiver may wake the background check.
+            # The worker never holds this transaction across a provider call.
+            if not self.paused(c):
+                self.follows.wake(c, now)
             scan = music_shelf.claim(c, user["id"], data.get("catalog") is True, now)
             if scan:
                 return scan
             if self.paused(c) or c.execute("SELECT 1 FROM jobs WHERE state='working'").fetchone():
                 return {"wait": 60}
             r = c.execute("SELECT j.id,t.item FROM jobs j JOIN tracks t ON t.id=j.track WHERE "
-                          "j.state='waiting' ORDER BY j.changed,j.rowid LIMIT 1").fetchone()
+                          "j.state='waiting' AND (NOT EXISTS (SELECT 1 FROM options WHERE k='netease_changing') "
+                          "OR NOT EXISTS (SELECT 1 FROM playlist_auto_jobs WHERE job=j.id)) "
+                          "ORDER BY j.changed,j.rowid LIMIT 1").fetchone()
             if not r:
                 return {"wait": 30}
             lease = secrets.token_hex(16)
@@ -480,6 +489,8 @@ class Library:
             return self.find(data)
         if path == "/music/control":
             return self.control(data)
+        if path == "/music/follow":
+            return self.follows.phone(data)
         if path == "/music/library":
             return self.status(data)
         raise Problem(404)
