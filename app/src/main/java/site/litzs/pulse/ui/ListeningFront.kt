@@ -19,16 +19,18 @@ import site.litzs.pulse.data.*
 /** A saved queue owns the transport. Browsing the home page never creates or starts a queue. */
 @Composable
 internal fun ListeningFront(
-    snap: MusicHomeSnapshot, route: NasRoute?, doors: MusicDoors, play: PlaySelection,
+    snap: MusicHomeSnapshot, plan: ShelfPlan, route: NasRoute?, doors: MusicDoors, play: PlaySelection,
     find: () -> Unit, likes: () -> Unit
 ) {
     val c = LocalContext.current
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     val current = deck.track
-    val last = snap.recent.firstOrNull()
-    val song = current ?: last ?: snap.likesCover ?: snap.added.firstOrNull()
+    val last = snap.recent.firstOrNull()?.takeUnless { ShelfSection.RECENT in plan.hidden }
+    val added = snap.added.firstOrNull()?.takeUnless { ShelfSection.ADDED in plan.hidden }
+    val song = current ?: last ?: snap.likesCover ?: added
     val failed = current != null && deck.error.isNotBlank()
     val active = current != null && (deck.playing || deck.loading) && !failed
+    val retryable = failed && deck.failure in setOf(PlaybackIssue.NETWORK, PlaybackIssue.OTHER, PlaybackIssue.NONE)
     val source = when {
         song == null -> if (route == null) "直连或中转" else route.label
         song.onNas -> "飞牛音乐"
@@ -47,8 +49,8 @@ internal fun ListeningFront(
     fun listen() {
         if (current != null || LitzPlayer.state.value.track != null) {
             val live = LitzPlayer.state.value
-            if (live.currentId == deck.currentId && live.error.isBlank()) LitzPlayer.toggle(c)
-            if (!active) doors.player()
+            if ((!failed || retryable) && active == (live.playing || live.loading)) deck.toggleHere(c)
+            if (!active || live.currentId != deck.currentId) doors.player()
         } else when {
             last != null -> play(snap.recent, last)
             snap.likesCover != null -> likes()
@@ -62,7 +64,8 @@ internal fun ListeningFront(
             label = label, title = song?.name ?: "飞牛音乐",
             artist = song?.artist?.ifBlank { source } ?: source,
             art = song, action = when {
-                failed -> "恢复播放"
+                retryable -> "重试播放"
+                failed -> "恢复选项"
                 active -> "暂停"
                 current != null && !deck.ended && deck.position > 0 -> clockText(deck.position)
                 song != null -> "播放"
@@ -73,25 +76,37 @@ internal fun ListeningFront(
             icon = when { failed -> Mark.REFRESH; active -> Mark.PAUSE; song == null -> Mark.SERVER; else -> Mark.PLAY },
             open = if (current != null) doors.player else ::listen, listen = ::listen)
         SourcePair(showNas = song != null, route = route, doors = doors)
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(Panel),
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).clickable { doors.library(MusicView.FAVORITES) }
-                .heightIn(min = 60.dp).padding(start = 14.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Glyph(Mark.HEART, Copper, 22.dp)
-                Strong("我喜欢", 16, lines = 2)
-                if (snap.liked > 0) {
-                    Small(snap.liked.toString(), lines = 1)
-                    IconButton(likes) {
-                        Glyph(Mark.PLAY, Tide, 16.dp, "播放我喜欢",
-                            Modifier.background(SoftSea, CircleShape).padding(8.dp))
-                    }
+        FavoriteLinks(snap.liked, doors, doors.online && song != null, find, likes)
+    }
+}
+
+@Composable
+private fun FavoriteLinks(count: Int, doors: MusicDoors, showOnline: Boolean, find: () -> Unit, play: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(Panel)) {
+        val scale = LocalDensity.current.fontScale
+        val stacked = showOnline && maxWidth < (155 + 155 * scale + count.toString().length * 8 * scale).dp
+        Column {
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).clickable { doors.library(MusicView.FAVORITES) }
+                    .heightIn(min = 60.dp).padding(start = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Glyph(Mark.HEART, Copper, 22.dp)
+                    Strong("我喜欢", 16, lines = 2)
+                    if (count > 0) Small(count.toString(), lines = 1)
                 }
+                if (count > 0) IconButton(play) {
+                    Glyph(Mark.PLAY, Tide, 16.dp, "播放我喜欢",
+                        Modifier.background(SoftSea, CircleShape).padding(8.dp))
+                }
+                if (showOnline && !stacked) TextButton({ doors.choose(1) }) {
+                    Strong("在线收藏", 15, Tide)
+                }
+                IconButton(find) { Glyph(Mark.SEARCH, Print, 21.dp, "查找收藏") }
             }
-            if (doors.online && song != null) TextButton({ doors.choose(1) }) {
-                Strong("在线收藏", 15, Tide)
+            if (stacked) Box(Modifier.padding(horizontal = 6.dp)) {
+                ListeningLink(Mark.BOOKMARK, "在线收藏") { doors.choose(1) }
             }
-            IconButton(find) { Glyph(Mark.SEARCH, Print, 21.dp, "查找收藏") }
         }
     }
 }
@@ -139,7 +154,7 @@ private fun ListeningJacket(
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
             Row(Modifier.clip(CircleShape).background(Color.White).clickable(onClick = listen)
-                .heightIn(min = 46.dp).padding(horizontal = 14.dp),
+                .heightIn(min = 48.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Glyph(icon, Navy, 18.dp, if (icon == Mark.PLAY && action != "播放") "从上次位置继续" else null)
                 Strong(action, 15, Navy, lines = 2)

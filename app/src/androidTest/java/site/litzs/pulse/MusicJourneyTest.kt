@@ -6,13 +6,19 @@ import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -53,6 +59,38 @@ class MusicJourneyTest {
         ui.onNodeWithText("导入 M3U 歌单").assertIsDisplayed()
         Assert.assertEquals(before.currentId, LitzPlayer.state.value.currentId)
         Assert.assertEquals(before.playing, LitzPlayer.state.value.playing)
+    }
+
+    @Test fun narrowHomeKeepsBothSourcesAndTheManagementActionReadableAtLargeType() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val old = LitzPlayer.state.value
+        val song = Track("7".repeat(24), "一段需要折行的合成录音标题", "纸船", "午后", "本机", 145,
+            "song", "", "", 0, "", "content://fixture.invalid/afternoon")
+        try {
+            ui.runOnIdle { LitzPlayer.publish(c, Deck(listOf(song), position=12_000L, duration=145_000L)) }
+            ui.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.45f)) {
+                    ChajianTheme {
+                        Box(Modifier.size(320.dp, 640.dp)) {
+                            MusicDesk(SettingsState(pairing=Pairing("https://fixture.invalid","","")), false)
+                        }
+                    }
+                }
+            }
+            ui.onNodeWithContentDescription("整理与任务").assertIsDisplayed().assertHasClickAction()
+            val home = ui.onNodeWithTag("music-home")
+            listOf("飞牛音乐", "网易云歌单", "我喜欢", "在线收藏").forEach { title ->
+                home.performScrollToNode(hasText(title))
+                ui.onNodeWithText(title).assertIsDisplayed().assertHasClickAction()
+                val metrics = mutableListOf<TextLayoutResult>()
+                ui.onNodeWithText(title, useUnmergedTree=true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(metrics) }
+                Assert.assertFalse(title, metrics.single().hasVisualOverflow)
+            }
+            Assert.assertEquals(12_000L, LitzPlayer.state.value.position)
+            Assert.assertFalse(LitzPlayer.state.value.playing)
+        } finally { ui.runOnIdle { LitzPlayer.publish(c, old) } }
     }
 
     @Test fun pairedCloudEntryOpensPlaylistSearchWithoutSendingAnything() {

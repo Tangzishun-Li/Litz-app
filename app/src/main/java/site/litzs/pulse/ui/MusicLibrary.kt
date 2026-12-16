@@ -116,9 +116,8 @@ internal fun MusicLibrary(
                         else found.groups.size.toString() + " 组")
                 }
             } else {
-                TextButton(doors.newMix) { Text("新建") }
-                TextButton(doors.manage) { Text("导入与整理") }
-                TextButton(doors.mixes) { Text("管理") }
+                TextButton(doors.newMix) { Text("新建歌单") }
+                TextButton(doors.mixes) { Text("管理歌单") }
             }
             Spacer(Modifier.weight(1f))
             if (origin == MusicOrigin.NAS && !isMix) TextButton(doors.nas) { Text("浏览飞牛") }

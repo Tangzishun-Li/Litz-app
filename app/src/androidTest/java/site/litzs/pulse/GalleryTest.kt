@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -104,6 +106,7 @@ class GalleryTest {
         var target by mutableStateOf(Destination.HOME)
         var start by mutableStateOf(false)
         var player by mutableStateOf(false)
+        var narrowMusic by mutableStateOf(false)
         var extra by mutableStateOf(0)
         var demos by mutableStateOf(emptyList<Track>())
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0,0)) }
@@ -141,7 +144,11 @@ class GalleryTest {
                                 Destination.RSS -> FeedsScreen(state.pairing,status,0,{},{},{},{})
                                 Destination.WIDGETS -> WidgetLibrary(state,{},{_,_,_->},0,{})
                                 Destination.BOOKS -> Bookshelf{}
-                                Destination.MUSIC -> MusicDesk(state,active=false)
+                                Destination.MUSIC -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                                    val metrics = if (narrowMusic) Density(constraints.maxWidth / 320f, 1.45f)
+                                        else LocalDensity.current
+                                    CompositionLocalProvider(LocalDensity provides metrics) { MusicDesk(state,active=false) }
+                                }
                                 Destination.SETTINGS -> PreferencesDesk(state){}
                                 Destination.TRAFFIC -> TrafficDesk(active=false)
                                 Destination.UPDATES -> UpdatesPage("5.2.4-music", previewRows)
@@ -271,6 +278,9 @@ class GalleryTest {
         homePlaylists.performScrollToIndex(0)
         ui.onNodeWithText("夜航电台").assertIsDisplayed()
         capture("music")
+        ui.runOnIdle { narrowMusic=true }
+        capture("music-narrow")
+        ui.runOnIdle { narrowMusic=false }
         ui.onNodeWithTag("music-tab-1").performClick()
         ui.onNodeWithText("单曲").assertExists()
         ui.waitUntil(10_000) {ui.onAllNodesWithTag("music-results").fetchSemanticsNodes().isNotEmpty()}
@@ -288,6 +298,27 @@ class GalleryTest {
         ui.waitUntil(10_000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
         capture("player")
         val paused = LitzPlayer.state.value
+        // Exercise the bitmap path, not only the turntable shown when no cover exists.
+        val sleeve = Bitmap.createBitmap(600,600,Bitmap.Config.ARGB_8888)
+        val hash = try {
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            with(android.graphics.Canvas(sleeve)) {
+                drawColor(0xff25445c.toInt())
+                paint.color = 0xfff7b879.toInt()
+                drawCircle(395f,230f,164f,paint)
+                repeat(15) { i ->
+                    paint.color = if (i%2==0) 0xffefdfbf.toInt() else 0xff418d8c.toInt()
+                    drawCircle(140f+3f*i,760f,430f-19f*i,paint)
+                }
+            }
+            val out = java.io.ByteArrayOutputStream()
+            check(sleeve.compress(Bitmap.CompressFormat.PNG,100,out))
+            ReleaseLookup.store(c,out.toByteArray())
+        } finally { sleeve.recycle() }
+        val jacket = track.copy(name="沿着灯塔的海岸线走到日落以后", pressing=Pressing(art=hash))
+        ui.runOnIdle { LitzPlayer.publish(c,paused.copy(songs=listOf(jacket)+songs.drop(1))) }
+        ui.onNodeWithText(jacket.name).assertIsDisplayed()
+        capture("music-art")
         ui.runOnIdle {
             LitzPlayer.publish(c, paused.copy(failure=PlaybackIssue.NETWORK, seekable=false, error="网络连接中断，已为你保留进度"))
         }

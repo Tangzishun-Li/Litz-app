@@ -13,6 +13,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -45,33 +46,41 @@ internal class MusicDoors(
 
 @Composable
 internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
-    val titles = listOf("在线发现", "服务器收藏", "入库任务", "已写入")
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp).heightIn(min = 58.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (tab < 4) {
-            IconButton(back) { Glyph(Mark.BACK, Tide, 21.dp, "返回音乐首页") }
-            Strong(titles[tab], 21, modifier = Modifier.weight(1f))
-        } else {
-            listOf("首页", "曲库", "搜索音乐").forEachIndexed { i, title ->
-                val chosen = tab == 4 + i
-                val progress by animateFloatAsState(if (chosen) 1f else 0f, label = "音乐导航")
-                Column(Modifier.clip(RoundedCornerShape(16.dp)).testTag("music-tab-" + i)
-                    .semantics { selected = chosen; role = Role.Tab }
-                    .clickable { doors.choose(4 + i) }.padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(title, fontSize = (16 + 5 * progress).sp, fontWeight = FontWeight.Bold,
-                        color = lerp(Quiet, Print, progress), lineHeight = 30.sp, maxLines = 1)
-                    Spacer(Modifier.height(3.dp).width((21 * progress).dp).background(Tide, CircleShape))
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = LocalDensity.current.fontScale
+        val compact = maxWidth < (185 * scale + 112).dp
+        val brief = maxWidth < (140 * scale + 103).dp
+        val titles = listOf("在线发现", "服务器收藏", "入库任务", "已写入")
+        Row(Modifier.fillMaxWidth().padding(start = if (compact) 8.dp else 16.dp, end = 8.dp)
+            .heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (tab < 4) {
+                IconButton(back) { Glyph(Mark.BACK, Tide, 21.dp, "返回音乐首页") }
+                Strong(titles[tab], 21, modifier = Modifier.weight(1f))
+            } else {
+                listOf("首页", "曲库", if (brief) "搜索" else "搜索音乐").forEachIndexed { i, title ->
+                    val chosen = tab == 4 + i
+                    val progress by animateFloatAsState(if (chosen) 1f else 0f, label = "音乐导航")
+                    Column(Modifier.clip(RoundedCornerShape(16.dp)).testTag("music-tab-" + i)
+                        .semantics { selected = chosen; role = Role.Tab }
+                        .clickable { doors.choose(4 + i) }.widthIn(min = 48.dp)
+                        .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(title, fontSize = (16 + (if (compact) 2 else 5) * progress).sp,
+                            fontWeight = FontWeight.Bold, color = lerp(Quiet, Print, progress),
+                            lineHeight = 30.sp, maxLines = 1)
+                        Spacer(Modifier.height(3.dp).width((21 * progress).dp).background(Tide, CircleShape))
+                    }
                 }
+                Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.weight(1f))
-        }
-        Row(Modifier.clip(CircleShape).clickable(onClick = doors.manage)
-            .semantics { contentDescription = "整理与任务" }
-            .heightIn(min = 48.dp).padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Glyph(Mark.GRID, Tide, 18.dp)
-            Strong("管理", 15, Tide)
+            Row(Modifier.clip(CircleShape).clickable(onClick = doors.manage)
+                .semantics { contentDescription = "整理与任务" }
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                Glyph(Mark.GRID, Tide, if (compact) 21.dp else 18.dp)
+                if (!compact) Strong("管理", 15, Tide)
+            }
         }
     }
 }
@@ -155,7 +164,7 @@ private fun ShelfSettings(close: () -> Unit) {
 @Composable
 private fun CoverTile(
     title: String, detail: String, art: Track?, round: Boolean, open: () -> Unit,
-    play: () -> Unit, hold: (() -> Unit)? = null, pinned: Boolean = false
+    play: () -> Unit, hold: (() -> Unit)? = null, pinned: Boolean = false, emptyMix: Boolean = false
 ) {
     Column(Modifier.width(111.dp)) {
         Box(Modifier.size(111.dp).clip(if (round) CircleShape else RoundedCornerShape(17.dp))
@@ -163,9 +172,10 @@ private fun CoverTile(
             if (art == null) AlbumPrint(title.hashCode(), Modifier.fillMaxSize()) else Cover(art, 111.dp)
             if (pinned) Glyph(Mark.PIN, Color.White, 16.dp, "已置顶",
                 Modifier.padding(6.dp).background(Navy.copy(.76f), CircleShape).padding(4.dp))
-            Box(Modifier.align(Alignment.BottomEnd).size(46.dp).clickable(onClick = play),
+            Box(Modifier.align(Alignment.BottomEnd).size(48.dp).clickable(onClick = play),
                 contentAlignment = Alignment.Center) {
-                Glyph(Mark.PLAY, Color.White, 15.dp, "播放" + title,
+                Glyph(if (emptyMix) Mark.ADD else Mark.PLAY, Color.White, 15.dp,
+                    if (emptyMix) "向" + title + "添加歌曲" else "播放" + title,
                     Modifier.background(Navy.copy(.84f), CircleShape).padding(8.dp))
             }
         }
@@ -232,7 +242,7 @@ internal fun MusicHome(
         contentPadding = PaddingValues(top = 3.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item("listening") {
-            ListeningFront(snap, route, doors, play, find = { findSaved = true }, likes = {
+            ListeningFront(snap, plan, route, doors, play, find = { findSaved = true }, likes = {
                 work {
                     val songs = ListeningLibrary.entries(c, MusicView.FAVORITES).map { it.track }
                     if (songs.isNotEmpty()) play(songs, null) else doors.library(MusicView.FAVORITES)
@@ -247,7 +257,7 @@ internal fun MusicHome(
                 items(featured, key = { it.mix.id }) { tile ->
                     val m = tile.mix
                     CoverTile(m.title, m.size.toString() + " 首", tile.cover, false,
-                        { mix = m }, { listen(m) }, { hold(m) }, true)
+                        { mix = m }, { listen(m) }, { hold(m) }, true, m.size == 0)
                 }
             }
         }
@@ -258,7 +268,7 @@ internal fun MusicHome(
                         items(if (combine) snap.mixes else mixes, key = { it.mix.id }) { tile ->
                             val m = tile.mix
                             CoverTile(m.title, m.size.toString() + " 首", tile.cover, false,
-                                { mix = m }, { listen(m) }, { hold(m) }, m.pinned)
+                                { mix = m }, { listen(m) }, { hold(m) }, m.pinned, m.size == 0)
                         }
                     }
                 }

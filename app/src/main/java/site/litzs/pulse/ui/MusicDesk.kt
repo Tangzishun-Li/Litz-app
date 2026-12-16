@@ -666,10 +666,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     }
     if(managing) MusicManagement(doors) { managing=false }
     if(cloudPlaylists) key(p) {
-        CloudPlaylistEntry(p, { cloudPlaylists=false }) { list, start ->
-            cloudPlaylists=false
-            play(list,start)
-        }
+        CloudPlaylistEntry(p, { cloudPlaylists=false }, ::play)
     }
     if (shelf == "stream")
         NasListening(close = { shelf="" },trail=trail, play = ::play)
