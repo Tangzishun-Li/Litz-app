@@ -45,6 +45,13 @@ def install(conn):
                 AND EXISTS(SELECT 1 FROM playlist_auto_jobs WHERE job=NEW.id AND revoked=1);
             DELETE FROM playlist_auto_jobs WHERE job=NEW.id AND (NEW.state<>'waiting' OR revoked=1);
         END;
+        -- Unpairing a NAS fails even unclaimed jobs. Retrying one manually
+        -- creates new consent, independent of the previous account.
+        CREATE TRIGGER IF NOT EXISTS playlist_manual_retry AFTER UPDATE OF state ON jobs
+        WHEN OLD.state='failed' AND NEW.state='waiting'
+        BEGIN
+            DELETE FROM playlist_auto_jobs WHERE job=NEW.id;
+        END;
     """)
 
 

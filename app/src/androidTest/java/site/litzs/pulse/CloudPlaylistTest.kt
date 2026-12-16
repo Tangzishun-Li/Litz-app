@@ -197,7 +197,7 @@ class CloudPlaylistTest {
         tap("我喜欢的音乐")
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("playlist-follow").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("playlist-follow").performClick()
-        tap("关闭")
+        tap("收起")
         assertTrue(changes.isEmpty())
         ui.onNodeWithTag("playlist-follow").performClick()
         tap("仅同步新增歌曲")
@@ -221,22 +221,41 @@ class CloudPlaylistTest {
         assertEquals(listOf(listOf(item(20, "曲目 21").getString("key"))), tasks.toList())
     }
 
-    @Test fun missingReceiverOffersPairingWithoutCreatingACodeOrStartingSync() {
+    @Test fun missingReceiverRequiresAnExplicitPairingTapAndNeverStartsSync() {
         val requests = CopyOnWriteArrayList<String>()
+        val codes = CopyOnWriteArrayList<String>()
+        val card = item(808, "我的歌单", "playlist")
         val api = AccountLibrary(
-            request = { error("unused") }, control = { _, _ -> error("unused") },
+            request = { input ->
+                when (input.getString("op")) {
+                    "lists" -> JSONObject().put("items", JSONArray().put(card)).put("state", "ready")
+                    "open" -> page(0, 3, 3)
+                    else -> error("unexpected request")
+                }
+            },
+            control = { _, _ -> error("unused") },
             followRequest = { request ->
                 requests.add(request.getString("op"))
                 JSONObject().put("state", "pair")
             },
-            issueNasCode = { error("pairing requires a separate tap") },
+            issueNasCode = {
+                codes.add("pair")
+                LinkCode("fixture", "A".repeat(20), 1_800_000_000L)
+            },
         )
-        ui.setContent { ChajianTheme { PlaylistFollow(api, AccountCard("我的歌单", key = "b".repeat(24))) } }
+        ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("我的歌单").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("我的歌单").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("playlist-follow").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("playlist-follow").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("生成飞牛配对码").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("生成飞牛配对码").performScrollTo().assertIsDisplayed().assertHasClickAction()
         frame("receiver")
         ui.onNodeWithText("仅同步新增歌曲").assertDoesNotExist()
+        assertTrue(codes.isEmpty())
+        ui.onNodeWithText("生成飞牛配对码").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("复制配对码").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("pair"), codes.toList())
         assertTrue(requests.isNotEmpty() && requests.all { it == "state" })
     }
 }

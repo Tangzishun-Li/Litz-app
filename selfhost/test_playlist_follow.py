@@ -365,6 +365,23 @@ class FollowTest(unittest.TestCase):
         self.library.control({"op": "retry", "keys": [song(3)["key"]]})
         self.assertEqual(song(3)["key"], self.claims()["track"]["key"])
 
+    def test_manual_retry_after_replacing_receiver_outlives_account_revocation(self):
+        self.ask("start")
+        self.source[27].append(song(3))
+        self.ask("check")
+        self.library.manage("remove", {"id": self.receiver})
+        self.pair()
+        self.assertEqual("off", self.ask()["state"])
+        self.assertNotIn("job", self.claims())
+        self.assertEqual({song(3)["key"]: "failed"}, self.jobs())
+        self.library.control({"op": "retry", "keys": [song(3)["key"]]})
+        with self.library.personal.session_lock, self.library.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            playlist_follow.invalidate(c)
+            self.scope = ""
+        self.assertEqual({song(3)["key"]: "waiting"}, self.jobs())
+        self.assertEqual(song(3)["key"], self.claims()["track"]["key"])
+
     def test_stop_restart_and_stale_action(self):
         self.ask("start")
         prior = self.ask()

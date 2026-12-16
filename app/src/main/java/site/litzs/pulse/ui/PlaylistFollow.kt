@@ -41,6 +41,7 @@ private fun syncError(error: Exception): String = when {
     else -> "没有收到完整结果。请刷新状态，核对操作是否生效。"
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaylistFollow(api: AccountLibrary, card: AccountCard, chooseHistory: (() -> Unit)? = null) {
     if (card.key == null || !api.supportsFollow) return
@@ -172,12 +173,14 @@ internal fun PlaylistFollow(api: AccountLibrary, card: AccountCard, chooseHistor
                             }
                             if (active || paused) {
                                 HorizontalDivider()
-                                TextButton({ perform(if (paused) "resume" else "pause") }) {
-                                    Glyph(if (paused) Mark.PLAY else Mark.PAUSE, Tide, 18.dp)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(if (paused) "恢复检查" else "暂停检查")
+                                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    TextButton({ perform(if (paused) "resume" else "pause") }) {
+                                        Glyph(if (paused) Mark.PLAY else Mark.PAUSE, Tide, 18.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(if (paused) "恢复检查" else "暂停检查", color = Tide)
+                                    }
+                                    TextButton({ ending = true }) { Text("关闭同步", color = Copper) }
                                 }
-                                TextButton({ ending = true }) { Text("关闭同步", color = Copper) }
                             }
                         }
                     }
@@ -185,7 +188,7 @@ internal fun PlaylistFollow(api: AccountLibrary, card: AccountCard, chooseHistor
             },
             dismissButton = {
                 TextButton({ if (ending) ending = false else expanded = false }) {
-                    Text(if (ending) "返回" else "关闭")
+                    Text(if (ending) "返回" else "收起")
                 }
             },
             confirmButton = {
