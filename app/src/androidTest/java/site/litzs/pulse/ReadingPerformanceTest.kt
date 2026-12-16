@@ -2,6 +2,7 @@ package site.litzs.pulse
 
 import android.net.Uri
 import android.os.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -23,6 +24,7 @@ import org.junit.Assert.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.*
+import site.litzs.pulse.ui.theme.ChajianTheme
 
 class ReadingPerformanceTest {
     @get:Rule val ui=createComposeRule()
@@ -33,6 +35,86 @@ class ReadingPerformanceTest {
     }
     private val volume=Volume(digest("bench-book"),"山野札记","星河","TXT",1L,
         List(3){ Leaf("章节 "+it,"part-"+it) })
+
+    // Only the hosted, seeded emulator reaches these synthetic scenes.
+    private fun capture(name:String) {
+        ui.waitForIdle()
+        val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.waitForIdle(250,5000)
+        val bitmap=checkNotNull(automation.takeScreenshot())
+        try {
+            val directory=File(ctx.getExternalFilesDir(null),"reader-gallery").apply {mkdirs()}
+            File(directory,"$name.png").outputStream().use {output->
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,output))
+            }
+        } finally {bitmap.recycle()}
+    }
+
+    @Test fun chooseOneOfHundredsOfGroupsAndRetryOnlyTheFailedBook() {
+        val folders=List(350){FOLDER+"书单 "+(it+1)}
+        val tabs=listOf("全部","在读","收藏")+folders
+        val rows=listOf("雪线以北","花窗下的雨","手写的时间","一盏茶","山路弯弯","岛屿图志").mapIndexed {i,name->
+            volume.copy(id=digest("shelf-sample-"+i),title=name,kind=if(i<2)"连载" else "TXT",
+                groups=listOf("书单 350"),author=listOf("竹影","月白","泉石")[i%3],
+                failed=i==0,newChapters=if(i==1)2 else 0,percent=if(i==0)45 else 0,plate=i)
+        }
+        var current by mutableStateOf("全部")
+        var opened:Volume?=null
+        var retried:Volume?=null
+        val actions=mutableListOf<ShelfPanel>()
+        val mode=ShelfOptions(portrait=3)
+        ui.setContent {
+            ChajianTheme {
+                Column(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
+                    ShelfHeader(rows,rows,current,tabs,mode,FolderStyle(),false,false,emptyList(),false,"",false,
+                        select={},manage={},sortMode={},categoryChange={current=it},show={actions.add(it)},
+                        keyword={},search={},update={},unlock={},recent=rows.first(),read={opened=it})
+                    ShelfGrid(rows,rows,emptyList(),current,mode,false,false,false,false,emptyList(),false,
+                        {},{},{opened=it},{},{},{},{},retry={retried=it})
+                }
+            }
+        }
+        val retry=ui.onNodeWithText("重试查更").assertIsDisplayed()
+        capture("shelf")
+        retry.performTouchInput {click(center)}
+        ui.runOnIdle {assertEquals(rows.first(),retried);assertNull(opened)}
+        listOf("导入","找书","书源","订阅","足迹").forEach {label->
+            ui.onNodeWithText(label).assertIsDisplayed().performTouchInput {click(center)}
+        }
+        ui.runOnIdle {
+            assertEquals(listOf(ShelfPanel.ADD,ShelfPanel.REMOTE,ShelfPanel.SOURCES,ShelfPanel.RULES,ShelfPanel.HISTORY),actions)
+        }
+        ui.onNodeWithContentDescription("切换书组").performClick()
+        ui.onNodeWithText("自建 350").performClick()
+        ui.onNode(hasText("在读") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        capture("groups")
+        ui.onNodeWithTag("shelf-group-query").performTextInput("350")
+        ui.onNode(hasText("书单 350") and hasAnyAncestor(isDialog())).assertIsDisplayed().performClick()
+        ui.runOnIdle {assertEquals(folders.last(),current)}
+        ui.onNodeWithText("书单 350").assertIsDisplayed()
+    }
+
+    @Test fun toolsKeepCatalogActionsHelpAndStatisticsReachable() {
+        val v=volume.copy(kind="连载",sourceName="合成书站")
+        ui.setContent {
+            ChajianTheme {
+                val scope=rememberCoroutineScope()
+                val session=remember {ReadingSession(ctx,v,scope).apply {page=ReaderSheet.TOOLS}}
+                Box(Modifier.fillMaxSize().background(Paper)){ReadingPanels(session)}
+            }
+        }
+        listOf("当前书源","换源","更新目录","目录日志","自动翻页").forEach {label->
+            ui.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
+        }
+        capture("tools")
+        ui.onNodeWithText("阅读帮助").performScrollTo().performClick()
+        ui.onNodeWithText("翻页与返回").assertIsDisplayed()
+        ui.onNodeWithText("知道了").performClick()
+        ui.onNodeWithText("快速替换").performScrollTo().performClick()
+        ui.onNodeWithText("应用替换").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("阅读统计").performScrollTo().performClick()
+        ui.onNodeWithText("阅读记录").assertIsDisplayed()
+    }
 
     private fun fixtureWindow(ctx:android.content.Context):android.view.Window {
         var c=ctx

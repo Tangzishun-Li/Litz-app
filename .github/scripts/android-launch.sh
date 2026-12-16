@@ -303,6 +303,7 @@ case "$SUITE" in
         grep -q 'stream=epub medianMs=' "$report/pagination.log"
         grep -q 'stream=sources=1800 ' "$report/reader.log"
     run_tests performance
+    adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery"
     for measure in shelf1000 pages chapters; do
       test "$(grep -c "stream=reader52=$measure round=" "$report/performance.log")" -eq 5
     done

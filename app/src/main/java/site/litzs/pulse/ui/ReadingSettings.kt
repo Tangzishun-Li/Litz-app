@@ -7,6 +7,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -430,10 +431,35 @@ internal fun ReadingSettings(r: ReadingSession) {
 }
 
 @Composable
+internal fun ReadingToolGroup(title:String,content:@Composable ColumnScope.()->Unit) {
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        Strong(title,14,Quiet,Modifier.padding(start=4.dp,top=4.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper),content=content)
+    }
+}
+
+@Composable
+internal fun ReadingToolRow(icon:Mark,label:String,detail:String="",checked:Boolean?=null,click:()->Unit) {
+    val action=if(checked==null)Modifier.clickable(role=Role.Button,onClick=click)
+        else Modifier.toggleable(value=checked,role=Role.Switch){click()}
+    Row(Modifier.fillMaxWidth().then(action).heightIn(min=52.dp).padding(horizontal=15.dp,vertical=9.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Glyph(icon,Tide,20.dp)
+        Column(Modifier.weight(1f)) {
+            Strong(label,16,lines=2)
+            if(detail.isNotBlank())Small(detail,lines=2)
+        }
+        if(checked==null)Glyph(Mark.BACK,Quiet,16.dp,modifier=Modifier.rotate(180f))
+        else Switch(checked,null)
+    }
+}
+
+@Composable
 internal fun ReadingTools(r: ReadingSession) {
     var page by remember { mutableStateOf("") }
     var text by remember { mutableStateOf(r.style.clean) }
     var guide by remember {mutableStateOf(false)}
+    var quick by rememberSaveable {mutableStateOf(false)}
     if(guide)AlertDialog(onDismissRequest={guide=false},title={Text("阅读帮助")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
             Strong("翻页与返回",17)
@@ -479,33 +505,48 @@ internal fun ReadingTools(r: ReadingSession) {
                 Text("前往")
             }
         }
-        if (r.book.kind == "PDF" && android.os.Build.VERSION.SDK_INT >= 35) PdfExtract(r)
-        if(r.book.online)SerialTools(r,false)
-        if(ProgressReview.enabled(r.book)) {
-            Shortcut(Mark.CLOUD,"本书进度","对照服务器，选择保留手机或服务器的位置") {
+        if(r.book.online) {
+            Strong("书源与目录",14,Quiet,Modifier.padding(start=4.dp,top=4.dp))
+            SerialTools(r,false)
+        }
+        ReadingToolGroup("阅读辅助") {
+            ReadingToolRow(if(r.auto)Mark.PAUSE else Mark.PLAY,if(r.auto)"暂停自动翻页" else "自动翻页",
+                "每 "+r.style.rate+" 秒翻一屏，点按暂停") {
+                r.auto=!r.auto
+                r.page=null
+                r.visible=false
+            }
+            if(!r.book.fixed)ReadingToolRow(Mark.EYE,"阅读尺","拖动横条逐行定位",r.style.ruler) {
+                r.set(r.style.copy(ruler=!r.style.ruler))
+            }
+            if(r.supportsPace)ReadingToolRow(Mark.CLOCK,"模拟阅读",if(r.paced)r.paceLabel else "按天开放章节") {
+                r.page=ReaderSheet.PACE
+            }
+            if(!r.book.fixed) {
+                ReadingToolRow(Mark.NOTE,"显示本章段评","在页眉查看自己的文字笔记",r.pace.comments) {
+                    r.setSchedule(r.pace.copy(comments=!r.pace.comments))
+                }
+                if(r.pace.comments)ReadingToolRow(Mark.READ,"查看本章段评 · "+r.chapterComments().size) {
+                    r.page=ReaderSheet.COMMENTS
+                }
+            }
+            ReadingToolRow(Mark.READ,"阅读帮助","手势、按键和常见操作"){guide=true}
+        }
+        ReadingToolGroup("本书") {
+            if(ProgressReview.enabled(r.book))ReadingToolRow(Mark.CLOUD,"本书进度","对照手机和服务器的位置") {
                 r.auto=false
                 r.persist(false)
                 compare=ReaderStore.progress(r.context,r.book)
             }
-        }
-        TextButton({guide=true}){Text("阅读帮助")}
-        if(r.supportsPace)Shortcut(Mark.CLOCK,"模拟阅读",if(r.paced)r.paceLabel else "按天开放章节，保留原有进度") {r.page=ReaderSheet.PACE}
-        if(!r.book.fixed) {
-            BookSwitch("显示本章段评",r.pace.comments,"在页眉放一个段评入口，只显示自己的文字笔记。"){r.setSchedule(r.pace.copy(comments=it))}
-            if(r.pace.comments)TextButton({r.page=ReaderSheet.COMMENTS}) { Text("查看本章段评 · "+r.chapterComments().size) }
-        }
-        Shortcut(Mark.CLOCK, "阅读统计", "最近七天与章节用时") { r.page = ReaderSheet.INFO }
-        Shortcut(Mark.PLAY, if (r.auto) "暂停自动翻页" else "自动翻页", "每 " + r.style.rate + " 秒翻一屏，点按暂停") {
-            r.auto = !r.auto
-            r.page = null
-            r.visible = false
-        }
-        if (!r.book.fixed) {
-            BookSwitch("阅读尺", r.style.ruler, "拖动绿色横条，逐行定位") { r.set(r.style.copy(ruler = it)) }
+            ReadingToolRow(Mark.CHART,"阅读统计","最近七天与章节用时"){r.page=ReaderSheet.INFO}
+            if(r.book.kind=="PDF" && android.os.Build.VERSION.SDK_INT>=35)PdfExtract(r)
             if(r.book.kind in listOf("TXT","连载")){
-                Shortcut(Mark.READ,"编辑本章内容","修订段落、调整顺序或恢复原文") {chapterEdit=true}
-                Shortcut(Mark.EDIT,"本书替换","预览、排序、查看冲突或停用本书替换规则") {r.filterSeed=""}
+                ReadingToolRow(Mark.EDIT,"编辑本章内容","修订段落、排序或恢复原文"){chapterEdit=true}
+                ReadingToolRow(Mark.SORT,"本书替换","预览和管理本书的替换规则"){r.filterSeed=""}
             }
+            if(!r.book.fixed)ReadingToolRow(Mark.NOTE,if(quick)"收起快速替换" else "快速替换","应用于当前排版方案"){quick=!quick}
+        }
+        if (!r.book.fixed && quick) {
             Section("快速替换 · 当前排版方案")
             Small("每行一条，使用 原词=>新词。右侧留空可隐藏重复文案。仅影响本机文字书的显示和检索，保留原件。", lines = 4)
             OutlinedTextField(
@@ -539,7 +580,7 @@ internal fun ReadingTools(r: ReadingSession) {
 private fun PdfExtract(r: ReadingSession) {
     var open by remember { mutableStateOf(false) }
     var selected by remember { mutableIntStateOf(r.position.section) }
-    Shortcut(Mark.NOTE, "提取本页文字", "长按选择片段，复制或存入摘记") {
+    ReadingToolRow(Mark.NOTE, "提取本页文字", "长按选择片段，复制或存入摘记") {
         selected = r.position.section
         open = true
     }
