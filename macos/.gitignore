@@ -1,0 +1,11 @@
+.build/
+build/
+.swiftpm/
+*.app/
+*.appex/
+*.xcuserstate
+*.mobileprovision
+*.provisionprofile
+*.dSYM/
+*.zip
+*.icns
