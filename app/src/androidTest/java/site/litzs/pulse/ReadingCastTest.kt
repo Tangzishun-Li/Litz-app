@@ -93,12 +93,30 @@ class ReadingCastTest {
         assertFalse(js("document.body.textContent").contains("这行不属于当前页"))
         assertEquals("true", js("document.getElementById('next').getBoundingClientRect().width > 20"))
         val directory = File(ctx.getExternalFilesDir(null),"cast-fixtures").apply {mkdirs()}
+        // JavaScript can be ahead of Chromium's composited surface by several frames.
+        val painted=CountDownLatch(1)
+        ui.runOnUiThread {
+            browser.postVisualStateCallback(17L, object: WebView.VisualStateCallback() {
+                override fun onComplete(requestId:Long) { browser.postOnAnimation { painted.countDown() } }
+            })
+        }
+        assertTrue(painted.await(6,TimeUnit.SECONDS))
+        driver.waitForIdleSync()
+        android.os.SystemClock.sleep(380)
         val frame=checkNotNull(driver.uiAutomation.takeScreenshot())
         try {
             File(directory,"screen.png").outputStream().use { check(frame.compress(Bitmap.CompressFormat.PNG,100,it)) }
         } finally { frame.recycle() }
+        val text=js("document.querySelector('article').textContent")
         js("document.getElementById('next').click()")
         ui.waitUntil(12_000) { !session.position.same(before) }
+        ui.waitUntil(12_000) {
+            val now=js("document.querySelector('article').textContent")
+            now!=text && now.contains("水声")
+        }
+        js("document.getElementById('style').click();document.getElementById('more').click()")
+        assertEquals("\"26px\"",js("document.documentElement.style.getPropertyValue('--size')"))
+        js("document.getElementById('done').click()")
         ui.runOnIdle { session.cast.controls=false }
         ui.waitUntil(12_000) { js("document.getElementById('nav').hidden") == "true" }
         val changed = session.position

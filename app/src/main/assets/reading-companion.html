@@ -134,7 +134,11 @@ async function request(path,method,headers={}){
  } finally { clearTimeout(limit) }
 }
 function paint(data){
- if(data.loading){$('sync').textContent='等待手机排版完成…';return}
+ if(data.loading){
+  words.replaceChildren(); $('pictures').replaceChildren()
+  allowed=false; $('nav').hidden=true
+  $('sync').textContent='等待手机排版完成…';return
+ }
  const seq=String(data.id)
  const changed=words.dataset.seq!==seq
  words.dataset.seq=seq
@@ -142,7 +146,7 @@ function paint(data){
  $('chapter').textContent=data.chapter
  $('location').textContent=[data.counter,data.percent+'%'].filter(Boolean).join('   ·   ')
  $('progress').style.width=Math.max(0,Math.min(100,data.percent))+'%'
- words.textContent=data.text
+ words.textContent=data.text.trim()
  $('pictures').replaceChildren()
  for(const file of data.images||[]){
   const img=new Image()

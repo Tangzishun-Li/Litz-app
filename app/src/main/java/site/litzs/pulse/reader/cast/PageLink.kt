@@ -51,7 +51,7 @@ internal class PageLink(
     private val server = ServerSocket(0, 4, address.ip)
     private val host = address.ip.hostAddress + ":" + server.localPort
     val url = "http://$host/"
-    private val clients = ConcurrentHashMap.newKeySet<Socket>()
+    private val clients = ConcurrentHashMap<Socket, Long>()
     private val workers = ThreadPoolExecutor(0, 3, 10, TimeUnit.SECONDS, SynchronousQueue())
     private val born = clock()
     private var touched = born
@@ -68,6 +68,8 @@ internal class PageLink(
     @Synchronized fun state(): State {
         if (!live.get()) return State.CLOSED
         val now = clock()
+        // Read timeouts do not cover slow or abandoned response bodies.
+        clients.entries.forEach { if (now - it.value > 12_000L) discard(it.key) }
         if (failures >= 5 || (bearer.isEmpty() && now - born >= 180_000) ||
             now - touched >= 90_000 && bearer.isNotEmpty() || now - born >= 14_400_000) {
             close()
@@ -90,7 +92,7 @@ internal class PageLink(
         thread(name = "Litz reading page", isDaemon = true) {
             while (live.get()) {
                 val client = try { server.accept() } catch (_: java.io.IOException) { break }
-                clients.add(client)
+                clients[client] = clock()
                 try {
                     val source = client.inetAddress as? Inet4Address
                     if (!live.get() || source == null || !address.accepts(source)) {
@@ -223,7 +225,7 @@ internal class PageLink(
         peer = ""
         snapshot = Snapshot(0, byteArrayOf(), false)
         runCatching { server.close() }
-        clients.forEach { discard(it) }
+        clients.keys.forEach { discard(it) }
         workers.shutdownNow()
     }
 }
