@@ -54,6 +54,7 @@ internal object RssRequests {
                 "FreshRSS 账号已变化，请重新读取状态"
             }
             "feed_missing" -> "这个订阅源已移除，请重新读取状态"
+            "article_missing" -> "部分文章已不在原订阅中，本次标记尚未同步"
             "folder_missing" -> "分类已变化，请重新读取状态"
             "folder_exists" -> "已有同名分类，请换个名称"
             "auth" -> "FreshRSS 登录失败，请核对服务器上的 API 密码"
@@ -110,7 +111,8 @@ internal object RssRequests {
                                 }
                             }
                             val source = it.body?.source() ?: throw PulseServiceError("服务未返回数据")
-                            if (source.request(524289L)) throw PulseServiceError("订阅响应过大，请缩小范围")
+                            val max = if (path == "/rss/inbox") 3L * 1024 * 1024 else 524288L
+                            if (source.request(max + 1)) throw PulseServiceError("订阅响应过大，请缩小范围")
                             source.readUtf8()
                         }
                         checkActive()

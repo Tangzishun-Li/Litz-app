@@ -4,6 +4,12 @@
 
 Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者为 [Tangzishun-Li](https://github.com/Tangzishun-Li)。每个公开版本附带指向对应 Git 标签下源码的链接，包含应用源文件、修改后的组件、Gradle Wrapper、依赖版本与构建说明。软件按许可证提供，不附带担保。再发布修改版本时请保留原有版权与许可声明，注明修改和日期，依照许可证向接收者提供相应源码。第三方独立作品保留各自条款。
 
+## RSS 文章阅读
+
+2026-12-16，Litz 从 [Read You · Litz 0.16.2-litz.5](https://github.com/Tangzishun-Li/ReadYou/tree/43bbe0f31ffbb13cd32805f10fd990f13a9e8e53) 移植阅读组件。上游为 [Read You](https://github.com/ReadYouApp/ReadYou)，版权归各自贡献者，按 [GPLv3](../app/src/main/assets/licenses/ReadYou-GPL-3.0.txt) 发布。核对发行源码归档的 SHA-256 为 `0a66256cda510336b3ab80460eb88f93c569be57296d97106fe6cc86608ad1af`。
+
+在 [RSS 模块](../app/src/main/java/site/litzs/pulse/rss) 中，`ReadYouModel.kt` 从 `Timeline.kt` 和 `PersonalItem.kt` 适配分区、标记与喜好记录。`InterestEngine.kt` 沿用本机主题评分算法，改用 Litz 的账号和文章标识，限制候选范围。`ArticleMarkdown.kt` 使用应用现有的 CommonMark 与 jsoup，正文渲染不加载外部资源。修改记录见文件头。没有打包原应用、签名、更新器或个人配置。
+
 ## 中文排版与交互
 
 来源为 [HapeLee/legado-with-MD3 的 comic 分支固定修订](https://github.com/HapeLee/legado-with-MD3/tree/c42f954830ab2c36ca411dc75d88ccf590ab8ce1/app/src/main/java/io/legado/app/feature/reader/core)，感谢「阅读」及衍生项目的开发者。授权原文见 [Legado GPLv3](../app/src/main/assets/licenses/Legado-GPL-3.0.txt)。

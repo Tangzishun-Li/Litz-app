@@ -7,8 +7,49 @@ import kotlinx.coroutines.CancellationException
 import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.*
 
 class ArticleToolsTest {
+    @Test fun readYouVotesStayLocalExpireAndKeepDiscoveryDiverse() {
+        val now = InterestEngine.DAY * 100
+        fun article(id: String, text: String, source: Long = 1L) =
+            RssEntry(id, source, text, "", now / 1000, "", true, false)
+        val seed = article("0", "日常读书")
+        val pool = listOf(seed, article("1","湿地观鸟"), article("2","湿地植物"), article("3","湿地记录"),
+            article("4","文具世界",2), article("5","湿地",3).copy(published=1))
+        val vote = InterestEngine.vote("a",seed,"","湿地",true,7,now)
+        val result = InterestEngine.brief("a",pool,listOf(vote),now)
+        assertEquals(2,result.count { it.item.feed == 1L })
+        assertEquals("4",result.last().item.id)
+        assertTrue(result.last().explore)
+        assertTrue(result.none { it.item.id in listOf("0","5") })
+        assertTrue(InterestEngine.brief("b",pool,listOf(vote),now).isEmpty())
+        assertTrue(InterestEngine.brief("a",pool,listOf(vote),vote.expires).isEmpty())
+        assertTrue(InterestEngine.brief("a",pool,listOf(vote.copy(positive=false)),now).isEmpty())
+    }
+
+    @Test fun readYouSectionsKeepSingleArticleOverridesSeparateFromSources() {
+        val entry = RssEntry("001",3,"河岸观察","",123,"候鸟",true,false)
+        val row = Story(entry,"摄影笔记","纪实",9,Kind.Image,Kind.Article,Marker.Jade)
+        assertTrue(InboxFilter(kind=Kind.Image).select(listOf(row)).isEmpty())
+        assertTrue(InboxFilter(kind=Kind.Article,mode=ViewMode.Marked,query="候鸟").includes(row))
+        assertTrue(InboxFilter(kind=Kind.Image,source=3).includes(row))
+        assertFalse(InboxFilter(folder=8).includes(row))
+        assertFalse(InboxFilter(mode=ViewMode.Stars).includes(row))
+        assertTrue(InboxFilter(kind=Kind.Image).includes(row.copy(section=null)))
+        assertEquals(Kind.Video, Feed(3,"示例","",0,kind="bili").defaultKind())
+        assertEquals(Kind.Social, Kind.guess("微博记录", ""))
+        assertEquals(Kind.Image, Kind.guess("摄影精选", ""))
+        assertEquals(Kind.Article, Kind.guess("城市日记", ""))
+    }
+
+    @Test fun readYouMarkdownPreservesRealHtmlAndSupportsPlainTextHeadings() {
+        val html = "<pre># source</pre>"
+        assertEquals(html, ArticleMarkdown.render(html, true))
+        assertTrue(ArticleMarkdown.render("# 湖畔\n\n**小雨**", true).contains("<strong>小雨</strong>"))
+        assertEquals("# 湖畔", ArticleMarkdown.render("# 湖畔", false))
+    }
+
     private val access = mapOf(ArticleAction.TRANSLATE to setOf(ArticleRoute.SERVER, ArticleRoute.OFFLINE))
     private val prefs = ArticlePolicy("first", mapOf(12L to access))
     private fun request(account: String="first", id: Long=12, route: ArticleRoute=ArticleRoute.SERVER,
