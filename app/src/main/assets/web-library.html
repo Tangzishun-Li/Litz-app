@@ -1,0 +1,847 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Litz · 网页书架</title>
+<style>
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0}
+body{color:#172f34;background:#f6f6f0;font:16px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+[hidden]{display:none!important}
+button,input,select{font:inherit;color:inherit}
+button{-webkit-appearance:none;appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;white-space:nowrap;border:1px solid transparent;padding:8px 14px;min-height:43px;border-radius:12px;background:transparent}
+button:hover{background:rgba(18,90,74,.08)}
+button:disabled{cursor:default;opacity:.38}
+button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:3px solid #bc803e;outline-offset:2px}
+button svg,header svg,.search svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;flex-shrink:0}
+input,select{background:#fff;border:1px solid #d7ded6;border-radius:12px;padding:10px 13px;min-width:0;max-width:100%}
+h1,h2,h3,p{margin:0}
+h1,h2{font-family:Georgia,"Songti SC","Noto Serif CJK SC",serif;line-height:1.35}
+h1{font-size:32px}h2{font-size:24px}
+.primary{background:#106150;color:#fff}
+.primary:hover{background:#164a43}
+.outline{border-color:#cad6ce}
+.muted{color:#556961;font-size:15px}
+.wrap{max-width:1100px;margin:auto;padding:0 32px}
+.brand{display:flex;align-items:center;gap:9px;font:bold 26px Georgia,serif;letter-spacing:-1px;color:#145948}
+.brand svg{width:32px;height:30px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+.flex{display:flex;align-items:center;gap:12px}
+.spacer{flex:1}
+#door{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px}
+.invite{display:flex;align-items:stretch;max-width:795px;width:100%;background:#fff;border:1px solid #e0e5dc;border-radius:28px;overflow:hidden;box-shadow:0 14px 52px rgba(35,59,48,.07)}
+.plate{background:#164a43;color:#f7f5dd;display:flex;flex-direction:column;justify-content:space-between;flex:1}
+.plate .brand{color:#f7f5dd;margin:32px}
+.plate>svg{width:100%;display:block}
+.sign{width:54%;padding:54px 42px;align-self:center}
+.sign h1{margin-bottom:9px}
+#login{margin:28px 0 0}
+#login label{font-size:15px;font-weight:600}
+#code{width:100%;margin:8px 0 16px;font:27px/1.33 ui-monospace,monospace;letter-spacing:.22em;text-align:center}
+#enter{width:100%;min-height:50px}
+#feedback{margin-top:16px;color:#9b4830;min-height:24px}
+#mast{display:flex;align-items:center;padding:22px 0;border-bottom:1px solid #dce1d9;gap:10px}
+.linked{margin-left:10px;font-size:14px;color:#43675c;display:flex;gap:8px;align-items:center}
+.linked:before{content:"";width:7px;height:7px;border-radius:50%;background:#398471}
+#shelf{padding-bottom:40px}
+#opening{margin:38px 0 22px;display:flex;align-items:baseline;gap:16px}
+#opening h1{letter-spacing:.08em}
+#tools{display:flex;align-items:stretch;gap:10px;flex-wrap:wrap;margin-bottom:20px}
+.search{display:flex;align-items:center;gap:10px;flex:1;background:#fff;padding:0 16px;color:#547266;border:1px solid #d7ded6;border-radius:13px;min-width:180px}
+.search input{width:100%;padding:11px 0;border:0;flex:1;outline:none;color:#203837;background:transparent}
+.search:focus-within{outline:2px solid #287160}
+#group{max-width:185px}
+#shelves{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(292px,100%),1fr));gap:14px}
+.book{position:relative;width:100%;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:17px;padding:18px;border:1px solid #e2e5df;background:#fff;border-radius:18px;overflow:hidden;text-align:left;white-space:normal}
+.book:hover{background:#fafdf9;border-color:#9dbeb1}
+.book.recent{background:#e2f0e8;border-color:#cddece}
+.book.recent:hover{background:#d7ebe0}
+.cover{height:122px;width:87px;flex:none;position:relative;overflow:hidden;border-radius:3px 8px 8px 3px;box-shadow:0 5px 10px rgba(32,46,45,.12);background:#22574e}
+.cover:after{content:"";position:absolute;top:0;bottom:0;left:4px;border-left:1px solid rgba(255,255,255,.3)}
+.cover i{display:block;position:absolute;border:1px solid #ffe8ba;bottom:-58px;width:126px;height:120px;left:-16px;border-radius:50%;box-shadow:0 -10px 0 -9px #ffe8ba,0 -21px 0 -20px #ffe8ba}
+.cover b{font:600 30px/1.2 Georgia,"Songti SC",serif;position:absolute;top:17px;right:11px;color:#f7f4da}
+.book:nth-child(4n+2) .cover{background:#865238}
+.book:nth-child(4n+3) .cover{background:#586583}
+.book:nth-child(4n) .cover{background:#796143}
+.cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.book .details{flex:1;min-width:0}
+.book .details>span{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.book .tag{font-size:13px;color:#346355;letter-spacing:.04em}
+.book .title{font-size:19px;font-weight:650;line-height:1.5;margin:7px 0 2px}
+.book .author{color:#566863;font-size:15px}
+.book .where{font-size:14px;color:#51645c;margin:9px 0 5px}
+.meter{height:3px;background:#dfe5df;border-radius:4px}
+.meter i{display:block;background:#31816a;height:100%;border-radius:4px}
+#moreBooks,#empty{display:block;text-align:center;margin:30px auto}
+#reading{display:flex;position:fixed;top:0;right:0;left:0;bottom:0;flex-direction:column;background:#fbfaf6;color:#243631}
+#reading.ink{background:white;color:black}
+#reading.night{background:#202a28;color:#e8e9db}
+#reading.night button:hover{background:#36423f}
+#toolbar,#turns{display:flex;align-items:center;gap:6px;padding:10px 20px;flex:none}
+#toolbar{border-bottom:1px solid rgba(119,135,122,.24)}
+#toolbar .place{min-width:0;flex:1;margin:0 12px;text-align:left;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:600}
+#stage{display:flex;flex:1;min-height:0;position:relative}
+#paper{flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;scroll-behavior:auto;outline:none}
+#column{width:100%;margin:0 auto;padding:38px 26px 56px;max-width:780px}
+#chapter{font-size:1.4em;margin:0 0 1em;overflow-wrap:anywhere}
+#article{font-family:"Songti SC","Noto Serif CJK SC","Source Han Serif SC",serif;overflow-wrap:break-word;word-break:break-word;white-space:pre-wrap;text-align:justify;tab-size:2}
+#column.sans #article{font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+#picture{display:block;width:100%;max-width:1240px;margin:auto;height:auto}
+#reading.picture #column{padding:0;max-width:none!important}
+#hint{margin:auto;padding:52px 10px;text-align:center}
+#turns{justify-content:center;border-top:1px solid rgba(119,135,122,.24)}
+#turns button{min-width:50px}
+#turns .outline{border-color:rgba(124,137,121,.43)}
+#count{font-variant-numeric:tabular-nums;text-align:center;min-width:140px;font-size:15px}
+#meter{height:3px;position:absolute;left:0;right:0;bottom:0;background:rgba(6,71,51,.06)}
+#meter i{display:block;height:100%;width:0;background:#3e927c}
+#drawer,#settings{width:306px;max-width:100%;background:#fff;color:#1b332e;border-right:1px solid #d9e0da;display:flex;flex-direction:column}
+#settings{border:0;border-left:1px solid #d9e0da;padding:12px 17px;overflow:auto;display:block}
+.drawer-top{padding:10px 13px 8px;flex:none}
+#drawer h2,#settings h2{font-size:20px}
+#filter{margin-top:6px;width:100%}
+#entries{overflow:auto;flex:1;padding:4px 9px}
+#entries button{display:flex;justify-content:space-between;text-align:left;width:100%;white-space:normal;padding:9px 11px;gap:8px;font-size:15px}
+#entries .active,#tools [aria-pressed=true]{color:#0a5944;background:#d9eee2}
+#entries button[disabled]{opacity:.58}
+#entries small{flex:none}
+#entries .subchapter{padding-left:26px;font-size:14px}
+#tocNav{justify-content:space-evenly;padding:6px 0;border-top:1px solid #e3e8e3;font-size:14px}
+#settings label{display:block;margin:20px 0 8px}
+#settings output{float:right;font-variant-numeric:tabular-nums}
+#settings input{width:100%;height:30px;padding:0;margin:0;accent-color:#186b54}
+#settings .flex{gap:3px}
+#settings button{padding-inline:11px}
+#settings select{width:100%}
+#resets{margin-top:18px;width:100%}
+#overlay{position:fixed;top:0;right:0;left:0;bottom:0;background:rgba(14,29,26,.4);display:flex;align-items:center;justify-content:center;padding:20px;z-index:8}
+#card{color:#192f29;background:#fff;max-width:422px;width:100%;padding:24px;border-radius:22px;max-height:95%;overflow:auto}
+#card h2{margin-bottom:12px}
+#card p{white-space:pre-wrap;overflow-wrap:anywhere}
+#handoffCode{margin:18px 0;padding:17px;text-align:center;font:26px ui-monospace,monospace;letter-spacing:.16em;background:#e3f2e9;border-radius:14px}
+#card .flex{justify-content:flex-end;flex-wrap:wrap;margin-top:20px}
+#notice{position:fixed;max-width:90%;width:max-content;bottom:72px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:12px;color:#fff;background:#194b40;z-index:6;font-size:15px}
+@media(max-width:820px){
+ #drawer,#settings{position:absolute;top:0;bottom:0;z-index:4;box-shadow:0 12px 28px rgba(23,39,33,.16)}
+ #drawer{left:0}#settings{right:0}
+ #mast{gap:1px;padding:15px 0}
+ .wrap{padding-left:20px;padding-right:20px}
+ #toolbar,#turns{padding:7px 11px;gap:2px}
+ #toolbar button,#turns button{padding:8px 10px}
+ #toolbar .place{margin:0 8px}
+ #count{min-width:100px}
+}
+@media(max-width:600px){
+ .invite{display:block;max-width:410px}
+ .plate .brand{margin:20px 24px}
+ .plate>svg{display:none}
+ .sign{width:auto;padding:30px 24px}
+ .wrap{padding-left:16px;padding-right:16px}
+ .linked,.narrowHide{display:none}
+ #opening{margin:24px 0 16px} h1{font-size:27px}
+ #tools{gap:8px} #tools .search{flex:1 0 100%}
+ #group{flex:1;max-width:none}
+ #mast button{padding:8px 9px}
+ #column{padding:24px 17px 36px}
+ #toolbar button,#turns button{min-width:42px;padding:8px 6px}
+ #count{min-width:72px;flex:1;font-size:14px}
+ #toolbar .place{font-size:15px;margin:0 4px}
+ #shelves{display:block}
+ .book{margin-bottom:10px}
+}
+@media(max-height:490px){
+ #toolbar,#turns{padding-block:1px} #column{padding-top:14px}
+ #door{padding:8px} .sign{padding:16px}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+ <defs>
+  <symbol id="book" viewBox="0 0 28 24"><path d="M14 21Q9 17 2 18V3q7-1 12 3 5-4 12-3v15q-7-1-12 3Zm0-15v15"/></symbol>
+  <symbol id="hand" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="12" rx="2"/><path d="M8 20h8m-4-5v5m-4-11h8l-3-3m3 3-3 3"/></symbol>
+  <symbol id="find" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="toc" viewBox="0 0 24 24"><path d="M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11"/></symbol>
+  <symbol id="left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+ </defs>
+</svg>
+<main id="door">
+ <div class="invite">
+  <div class="plate">
+   <div class="brand"><svg aria-hidden="true"><use href="#book"/></svg>Litz</div>
+   <svg viewBox="0 0 350 280" aria-hidden="true">
+    <circle cx="215" cy="83" r="61" fill="#f1be78"/>
+    <path d="M0 138Q137 60 350 182V280H0Z" fill="#53887a"/>
+    <path d="M0 199Q142 230 350 101V280H0Z" fill="#91b49d"/>
+    <g fill="none" stroke="#f2f4ce" stroke-width="2.2">
+     <path d="M20 167Q110 155 175 220Q248 156 330 167L302 220Q233 212 175 247Q113 212 48 220Z"/>
+     <path d="M175 220V247M34 187Q112 172 175 229Q237 171 317 187M43 203Q115 193 175 239Q230 191 308 203"/>
+    </g>
+   </svg>
+  </div>
+  <div class="sign">
+   <h1>在这里接着读</h1>
+   <p class="muted">请连接手机所在的局域网，在 Litz 的「网页书架」或上一台设备上获取连接码。</p>
+   <form id="login" autocomplete="off">
+    <label for="code">一次性连接码</label>
+    <input id="code" inputmode="numeric" maxlength="9" required autocomplete="off" spellcheck="false" placeholder="0000 0000">
+    <button id="enter" class="primary" type="submit">打开书架</button>
+   </form>
+   <p role="alert" id="feedback"></p>
+  </div>
+ </div>
+</main>
+<main id="shelf" class="wrap" hidden>
+ <header id="mast">
+  <div class="brand"><svg aria-hidden="true"><use href="#book"/></svg>Litz</div>
+  <span class="linked">手机已连接</span>
+  <span class="spacer"></span>
+  <button id="switch"><svg aria-hidden="true"><use href="#hand"/></svg>换设备</button>
+  <button class="outline" id="end">结束阅读</button>
+ </header>
+ <div id="opening"><h1>书房</h1><span class="muted" id="summary"></span><span class="spacer"></span><button id="reload">刷新</button></div>
+ <div id="tools">
+  <label class="search"><svg aria-hidden="true"><use href="#find"/></svg><input type="search" id="search" placeholder="书名、作者或分组" aria-label="搜索书架"></label>
+  <select id="group" aria-label="筛选书组"><option value="">全部书组</option></select>
+  <button class="outline" id="recent" aria-pressed="false">在读</button>
+  <button class="outline" id="stars" aria-pressed="false">收藏</button>
+ </div>
+ <div id="shelves"></div>
+ <p id="empty" class="muted" hidden>没有符合条件的书</p>
+ <button id="moreBooks" class="outline" hidden>更多藏书</button>
+</main>
+<main id="reading" hidden>
+ <header id="toolbar">
+  <button id="back" title="返回书架" aria-label="返回书架"><svg aria-hidden="true"><use href="#left"/></svg>书架</button>
+  <div class="place" id="title"></div>
+  <button id="catalog" aria-label="目录"><svg aria-hidden="true"><use href="#toc"/></svg><span class="narrowHide">目录</span></button>
+  <button id="style" aria-label="排版">Aa<span class="narrowHide">排版</span></button>
+  <button id="pass" title="换设备" aria-label="换设备"><svg aria-hidden="true"><use href="#hand"/></svg><span class="narrowHide">接着读</span></button>
+ </header>
+ <section id="stage">
+  <aside id="drawer" hidden>
+   <div class="drawer-top">
+    <div class="flex"><h2 class="spacer">目录</h2><button id="closeToc" aria-label="收起目录"><svg aria-hidden="true"><use href="#close"/></svg></button></div>
+    <input type="search" placeholder="搜索章节" aria-label="搜索章节" id="filter">
+   </div>
+   <div id="entries"></div>
+   <div id="tocNav" class="flex"><button id="tocPrev">上一组</button><span id="tocCount"></span><button id="tocNext">下一组</button></div>
+  </aside>
+  <div id="paper" tabindex="0">
+   <div id="column">
+    <h2 id="chapter"></h2>
+    <article id="article"></article>
+    <img id="picture" alt="页面" hidden>
+    <p id="hint" class="muted" hidden></p>
+   </div>
+  </div>
+  <aside id="settings" hidden>
+   <div class="flex"><h2 class="spacer">排版</h2><button id="closeStyle" aria-label="收起排版"><svg aria-hidden="true"><use href="#close"/></svg></button></div>
+   <label for="size">字号<output id="sz"></output></label>
+   <input id="size" type="range" min="14" max="40" step="1" value="22">
+   <label for="leading">行距<output id="ld"></output></label>
+   <input id="leading" type="range" min="130" max="260" step="5" value="185">
+   <label for="width">行宽<output id="wd"></output></label>
+   <input id="width" type="range" min="12" max="54" value="32">
+   <label for="font">字体</label>
+   <select id="font"><option value="">宋体 / 衬线</option><option value="sans">黑体 / 无衬线</option></select>
+   <label for="paperColor">纸张</label>
+   <select id="paperColor"><option value="">暖白</option><option value="ink">墨水屏</option><option value="night">夜读</option></select>
+   <button id="resets" class="outline">恢复默认</button>
+  </aside>
+ </section>
+ <footer id="turns">
+  <button id="prevChapter" aria-label="上一章">上章</button>
+  <button id="prev" class="outline" aria-label="上一页"><svg aria-hidden="true"><use href="#left"/></svg><span class="narrowHide">上一页</span></button>
+  <span id="count"></span>
+  <button id="next" class="outline" aria-label="下一页"><span class="narrowHide">下一页</span><svg aria-hidden="true"><use href="#right"/></svg></button>
+  <button id="nextChapter" aria-label="下一章">下章</button>
+  <div id="meter"><i id="progress"></i></div>
+ </footer>
+</main>
+<div id="overlay" hidden>
+ <section id="card" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+  <h2 id="dialogTitle"></h2>
+  <p id="message"></p>
+  <div id="handoffCode" hidden></div>
+  <div class="flex"><button id="cancel"></button><button class="primary" id="confirm"></button></div>
+ </section>
+</div>
+<div id="notice" role="status" hidden></div>
+<script nonce="{{NONCE}}">
+(function () {
+'use strict';
+function $(id) { return document.getElementById(id); }
+function elem(tag, cls, text) {
+  var node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function action(id, fn) { $(id).onclick = fn; }
+var key = '', ping, handTimer, toastId, seq = 0, tocSeq = 0;
+var books = [], groupNames = [], recent = false, stars = false, limit = 36;
+var book = null, chapter = null, toc = [], tocPage = 0, first = 0, covers = [];
+var writing = false, pending = null, after = null, timer, locked = false, navigating = false;
+var silent = false, silence, lastSaved = -1, lastAnchor = 0, coverBusy = false;
+var panel = $('paper'), article = $('article'), picture = $('picture');
+function notify(msg) {
+  clearTimeout(toastId);
+  $('notice').textContent = msg;
+  $('notice').hidden = false;
+  toastId = setTimeout(function () { $('notice').hidden = true; }, 3200);
+}
+function dismiss() {
+  $('overlay').hidden = true;
+  $('handoffCode').textContent = '';
+  clearTimeout(handTimer);
+}
+function dialog(title, body, primary, ok, secondary, cancel, code) {
+  dismiss();
+  $('dialogTitle').textContent = title;
+  $('message').textContent = body;
+  $('confirm').textContent = primary;
+  $('cancel').textContent = secondary || '取消';
+  $('cancel').hidden = !secondary;
+  $('handoffCode').hidden = !code;
+  if (code) $('handoffCode').textContent = code.slice(0, 4) + ' ' + code.slice(4);
+  action('cancel', function () { dismiss(); if (cancel) cancel(); });
+  action('confirm', function () { dismiss(); if (ok) ok(); });
+  $('overlay').hidden = false;
+  $('confirm').focus();
+}
+function clearReader() {
+  tocSeq++;
+  toc = []; book = null; chapter = null;
+  pending = after = null;
+  writing = locked = navigating = false;
+  clearTimeout(timer); clearTimeout(silence);
+  silent = false;
+  $('drawer').hidden = $('settings').hidden = true;
+  $('title').textContent = $('chapter').textContent = article.textContent = '';
+  $('entries').textContent = $('hint').textContent = $('filter').value = '';
+  picture.hidden = true; picture.removeAttribute('src');
+  $('reading').hidden = true;
+}
+function disconnect(reason) {
+  key = '';
+  seq++;
+  clearInterval(ping); dismiss(); clearReader();
+  books = []; covers = []; groupNames = []; coverBusy = false;
+  $('shelf').hidden = $('notice').hidden = true;
+  $('shelves').textContent = $('summary').textContent = $('search').value = '';
+  $('group').length = 1;
+  $('code').value = '';
+  $('door').hidden = false;
+  $('feedback').textContent = reason;
+}
+function request(route, params, callback) {
+  var owner = key, pair = route === 'POST /link';
+  if (!owner && !pair) return;
+  var pieces = route.split(' '), xhr = new XMLHttpRequest();
+  xhr.open(pieces[0], pieces[1], true);
+  xhr.timeout = 12000;
+  if (owner) xhr.setRequestHeader('Authorization', 'Bearer ' + owner);
+  Object.keys(params).forEach(function (field) {
+    xhr.setRequestHeader('X-' + field, String(params[field]));
+  });
+  xhr.onloadend = function () {
+    if (owner !== key) return;
+    var result = xhr.responseText || '';
+    if (xhr.status === 403 && !pair) {
+      disconnect('此设备的连接已结束。可在手机上获取新的接续码。');
+      return;
+    }
+    if (xhr.status === 200 && result.charAt(0) === '{') {
+      try { result = JSON.parse(result); } catch (e) { callback(0); return; }
+    }
+    callback(xhr.status, result);
+  };
+  xhr.send(null);
+}
+function heartbeat() {
+  if (!key || document.hidden) return;
+  request('GET /ping', {}, function (status) {
+    if (status !== 204) disconnect('连接已断开，请检查手机上的网页书架。');
+  });
+}
+function connect() {
+  var pin = $('code').value.replace(/\s/g, '');
+  if (!/^[0-9]{8}$/.test(pin)) { $('feedback').textContent = '请输入 8 位连接码'; return; }
+  $('feedback').textContent = '';
+  $('enter').disabled = true;
+  request('POST /link', {'Reading-Code':pin}, function (status, answer) {
+    $('enter').disabled = false;
+    $('code').value = '';
+    if (status !== 200 || typeof answer !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(answer)) {
+      $('feedback').textContent = status === 403 ? '连接码无效或已过期，请使用新的连接码。' : '未能连接，请确认手机还在同一网络。';
+      return;
+    }
+    key = answer;
+    $('door').hidden = true;
+    $('shelf').hidden = false;
+    ping = setInterval(heartbeat, 15000);
+    loadShelf();
+  });
+}
+$('login').onsubmit = function (event) { event.preventDefault(); connect(); };
+
+function loadShelf() {
+  var revision = ++seq, prev = $('group').value;
+  books = []; groupNames = []; covers = []; limit = 36;
+  $('shelves').textContent = '';
+  $('summary').textContent = '正在整理…';
+  $('group').length = 1;
+  $('moreBooks').hidden = $('empty').hidden = true;
+  function load(page) {
+    request('GET /shelf', {Page:page}, function (status, data) {
+      if (seq !== revision) return;
+      if (status !== 200) { $('summary').textContent = '加载中断，请刷新'; return; }
+      data.books.forEach(function (item) {
+        if (item.current) books.unshift(item); else books.push(item);
+        item.groups.forEach(function (name) {
+          if (groupNames.indexOf(name) < 0) {
+            groupNames.push(name);
+            var option = elem('option', '', name);
+            option.value = name;
+            $('group').appendChild(option);
+          }
+        });
+      });
+      if (groupNames.indexOf(prev) >= 0) $('group').value = prev;
+      if (!page || !data.more) drawBooks();
+      if (data.more) load(page + 1);
+    });
+  }
+  load(0);
+}
+function paintCovers() {
+  if (coverBusy || !covers.length || !key) return;
+  var target = covers.shift();
+  coverBusy = true;
+  request('GET /cover', {Book:target.id}, function (status, data) {
+    if (status === 200 && document.body.contains(target.node)) {
+      var image = elem('img'); image.alt = '';
+      image.src = 'data:image/jpeg;base64,' + data.image;
+      target.node.appendChild(image);
+    }
+    coverBusy = false;
+    paintCovers();
+  });
+}
+function drawBooks() {
+  var query = $('search').value.trim().toLowerCase(), group = $('group').value;
+  var shown = books.filter(function (item) {
+    return (!stars || item.favorite) && (!recent || item.opened) &&
+      (!group || item.groups.indexOf(group) >= 0) &&
+      (item.title + ' ' + item.author + ' ' + item.groups.join(' ')).toLowerCase().indexOf(query) >= 0;
+  });
+  $('summary').textContent = (shown.length === books.length ? '' : shown.length + ' / ') + books.length + ' 本藏书';
+  $('shelves').textContent = '';
+  $('empty').hidden = shown.length !== 0;
+  $('empty').textContent = books.length ? '没有符合条件的书' : '可以先在手机上导入书籍，再刷新书架。';
+  $('moreBooks').hidden = shown.length <= limit;
+  covers = [];
+  shown.slice(0, limit).forEach(function (item) {
+    var row = elem('button', item.current ? 'book recent' : 'book');
+    row.setAttribute('aria-label', item.title + ' · ' + item.author);
+    var cover = elem('span', 'cover');
+    cover.setAttribute('aria-hidden', 'true');
+    cover.appendChild(elem('i'));
+    cover.appendChild(elem('b', '', item.title.slice(0, 1)));
+    row.appendChild(cover);
+    if (item.cover) covers.push({id:item.id, node:cover});
+    var details = elem('span', 'details');
+    var type = item.current ? '接着读' : item.format;
+    details.appendChild(elem('span', 'tag', type + (item.favorite ? ' · 收藏' : '')));
+    details.appendChild(elem('span', 'title', item.title));
+    details.appendChild(elem('span', 'author', item.author || item.groups[0] || item.format));
+    var where = item.opened || item.progress ? item.progress + '% · ' + item.chapter : '未读';
+    details.appendChild(elem('span', 'where', item.readable ? where : '请在手机上阅读'));
+    var track = elem('span', 'meter'), line = elem('i');
+    line.style.width = item.progress + '%'; track.appendChild(line); details.appendChild(track);
+    row.appendChild(details);
+    row.onclick = function () { openBook(item); };
+    $('shelves').appendChild(row);
+  });
+  paintCovers();
+}
+function refine() { limit = 36; drawBooks(); }
+$('search').oninput = refine;
+$('group').onchange = refine;
+action('recent', function () { recent = !recent; $('recent').setAttribute('aria-pressed', String(recent)); refine(); });
+action('stars', function () { stars = !stars; $('stars').setAttribute('aria-pressed', String(stars)); refine(); });
+action('moreBooks', function () { limit += 36; drawBooks(); });
+action('reload', loadShelf);
+
+// Keep both edges on full lines even when the device uses fractional font metrics.
+// Clip the viewport, never a composited layer as tall as the entire chapter.
+function lines() {
+  var cut = { top:0, bottom:0 };
+  if (chapter && article.firstChild) {
+    var box = article.getBoundingClientRect(), page = panel.getBoundingClientRect();
+    var height = parseFloat(getComputedStyle(article).lineHeight);
+    var row = box.height / Math.max(1, Math.round(box.height / height));
+    if (row > 0 && page.height > row * 2) {
+      if (box.top < page.top) {
+        var firstLine = Math.ceil((page.top - box.top - 2) / row);
+        cut.top = Math.max(0, box.top - page.top + firstLine * row);
+      }
+      if (box.bottom > page.bottom) {
+        var lastLine = Math.floor((page.bottom - box.top + 2) / row);
+        cut.bottom = Math.max(0, page.bottom - box.top - lastLine * row);
+      }
+    }
+  }
+  panel.style.clipPath = 'inset(' + cut.top + 'px 0 ' + cut.bottom + 'px 0)';
+  return cut;
+}
+function readingOffset() {
+  if (!chapter || !article.firstChild || panel.scrollTop <= 1) return 0;
+  if (silent) return lastAnchor;
+  var rect = panel.getBoundingClientRect(), node = article.firstChild;
+  var edge = rect.top + lines().top + 2;
+  var left = 0, right = node.length, range = document.createRange();
+  // Binary search by line instead of storing a percentage of the scroll height.
+  // The same passage can then wrap differently on the second screen.
+  while (left < right) {
+    var mid = Math.floor((left + right) / 2);
+    range.setStart(node, mid);
+    range.setEnd(node, mid + 1);
+    if (range.getBoundingClientRect().bottom <= edge) left = mid + 1;
+    else right = mid;
+  }
+  return Math.min(first + left, chapter.text.length);
+}
+function restore(offset) {
+  if (!chapter) return;
+  lastAnchor = offset;
+  silent = true;
+  clearTimeout(silence);
+  if (offset < 0) panel.scrollTop = panel.scrollHeight;
+  else if (offset <= first || !article.firstChild) panel.scrollTop = 0;
+  else {
+    var node = article.firstChild, range = document.createRange();
+    var pos = Math.min(node.length - 1, offset - first);
+    range.setStart(node, pos); range.setEnd(node, pos + 1);
+    panel.scrollTop += range.getBoundingClientRect().top - panel.getBoundingClientRect().top
+      - Math.max(10, (parseFloat(getComputedStyle(article).lineHeight) - range.getBoundingClientRect().height) / 2 + 4);
+  }
+  updateTurnBar();
+  silence = setTimeout(function () {
+    silent = false;
+    if (lastAnchor < 0) { lastAnchor = readingOffset(); queuePosition(lastAnchor); }
+  }, 100);
+}
+function bottom() { return panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 2; }
+function updateTurnBar() {
+  var active = !!chapter;
+  lines();
+  var unit = book && /^(PDF|CBZ|图漫)$/.test(book.format) ? '页' : '章';
+  $('count').textContent = active ? '第 ' + (chapter.index + 1) + ' ' + unit + ' / 共 ' + chapter.count + ' ' + unit : '';
+  $('prevChapter').disabled = !active || chapter.index === 0;
+  $('nextChapter').disabled = !active || chapter.index === chapter.count - 1;
+  $('prev').disabled = $('prevChapter').disabled && panel.scrollTop <= 1;
+  $('next').disabled = $('nextChapter').disabled && bottom();
+  if (active) {
+    var portion = panel.scrollHeight <= panel.clientHeight ? 1 : panel.scrollTop / (panel.scrollHeight - panel.clientHeight);
+    $('progress').style.width = (chapter.index + portion) * 100 / chapter.count + '%';
+  } else $('progress').style.width = '0';
+}
+function conflict(code) {
+  locked = true;
+  pending = after = null;
+  navigating = writing = false;
+  var stale = code === 409;
+  dialog(stale ? '阅读位置已更新' : '这次进度没有保存',
+    stale ? '另一端已更改阅读位置或目录。重新载入手机上的最新位置后再继续。' :
+      '请检查手机连接。重新载入时会接续上一次成功保存的位置。',
+    '重新载入', function () { var old = book; clearReader(); openBook(old); },
+    '回到书架', returnShelf);
+}
+function flush() {
+  clearTimeout(timer);
+  if (writing || locked || !chapter) return;
+  if (pending === lastSaved) pending = null;
+  if (pending === null) {
+    var run = after; after = null;
+    if (run) run();
+    return;
+  }
+  var offset = pending, before = chapter;
+  writing = true; pending = null;
+  request('POST /position', {Ticket:before.ticket, Offset:offset}, function (status, data) {
+    if (before !== chapter) return;
+    writing = false;
+    if (status !== 200) { conflict(status); return; }
+    before.ticket = data.ticket;
+    lastSaved = offset;
+    book.progress = data.progress;
+    flush();
+  });
+}
+function queuePosition(offset) {
+  if (!chapter || locked || navigating || offset < 0) return;
+  pending = offset;
+  clearTimeout(timer);
+  timer = setTimeout(flush, 340);
+}
+function settle(run) {
+  if (navigating || locked || after) return;
+  if (!chapter) { run(); return; }
+  after = run;
+  flush();
+}
+panel.onscroll = function () {
+  if (silent || !chapter || navigating) return;
+  lastAnchor = readingOffset();
+  updateTurnBar();
+  queuePosition(lastAnchor);
+};
+function render(page, previous, explicit) {
+  chapter = page;
+  $('hint').hidden = true;
+  $('chapter').textContent = page.chapter;
+  $('chapter').hidden = !!page.image;
+  $('reading').classList.toggle('picture', !!page.image);
+  picture.hidden = !page.image;
+  if (page.image) {
+    picture.onload = function () { if (page === chapter) { restore(previous ? -1 : 0); updateTurnBar(); } };
+    picture.src = 'data:image/jpeg;base64,' + page.image;
+  } else picture.removeAttribute('src');
+  first = page.text.slice(0, page.chapter.length + 1) === page.chapter + '\n' ? page.chapter.length + 1 : 0;
+  article.textContent = page.text.slice(first);
+  if (!page.image && !page.text.trim()) {
+    $('hint').textContent = '这一页没有可显示的正文，可以继续翻页。'; $('hint').hidden = false;
+  }
+  $('style').disabled = !!page.image;
+  $('drawer').hidden = $('settings').hidden = true;
+  $('filter').value = '';
+  lastSaved = explicit ? -1 : page.offset;
+  restore(previous ? -1 : page.offset);
+  if (explicit && !previous) queuePosition(page.offset);
+}
+function loadChapter(index, previous) {
+  if (!book || navigating || locked) return;
+  if (index !== null && chapter && (index < 0 || index >= chapter.count)) return;
+  settle(function () {
+    navigating = true;
+    var target = book, params = {Book:target.id};
+    if (index !== null) params.Chapter = index;
+    if (chapter) params.Ticket = chapter.ticket;
+    request('GET /chapter', params, function (status, data) {
+      if (target !== book) return;
+      navigating = false;
+      if (status === 409) { conflict(status); return; }
+      if (status !== 200) {
+        var help = status === 424 ? '此章尚未缓存。请在目录中选已缓存的章节，或先用手机缓存。' :
+          status === 404 ? '这本书或章节已不可用，请刷新书架。' : '无法打开这一节，请尝试其他章节或在手机上阅读。';
+        if (chapter) notify(help);
+        else { $('hint').textContent = help; $('hint').hidden = false; }
+        if (status === 424) toggleDrawer('drawer', true);
+        return;
+      }
+      render(data, previous, index !== null);
+    });
+  });
+}
+function openBook(item) {
+  if (!item || !item.readable) { notify('这个格式暂时需要在手机上阅读'); return; }
+  seq++; covers = [];
+  book = item;
+  $('title').textContent = item.title;
+  $('shelf').hidden = true;
+  $('reading').hidden = false;
+  $('reading').classList.remove('picture');
+  $('hint').textContent = '正在打开…';
+  $('hint').hidden = false;
+  updateTurnBar();
+  loadChapter(null, false);
+}
+function returnShelf() {
+  clearReader();
+  $('shelf').hidden = false;
+  loadShelf();
+}
+function turn(forward) {
+  if (!chapter || navigating || locked) return;
+  var atEnd = forward ? bottom() : panel.scrollTop <= 1;
+  if (atEnd) {
+    loadChapter(chapter.index + (forward ? 1 : -1), !forward);
+    return;
+  }
+  clearTimeout(silence); silent = false;
+  var cut = lines();
+  var overlap = chapter.image ? 20 : (forward ? cut.bottom : cut.top) + 6;
+  panel.scrollTop += (forward ? 1 : -1) * Math.max(1, panel.clientHeight - overlap);
+  lastAnchor = readingOffset();
+  queuePosition(lastAnchor);
+  updateTurnBar();
+}
+action('back', function () { settle(returnShelf); });
+action('prev', function () { turn(false); });
+action('next', function () { turn(true); });
+action('prevChapter', function () { if (chapter) loadChapter(chapter.index - 1, false); });
+action('nextChapter', function () { if (chapter) loadChapter(chapter.index + 1, false); });
+
+function drawToc() {
+  var query = $('filter').value.trim().toLowerCase(), target = $('entries');
+  var results = toc.filter(function (item) { return !query || item.label.toLowerCase().indexOf(query) >= 0; });
+  var pages = Math.max(1, Math.ceil(results.length / 70));
+  tocPage = Math.min(pages - 1, Math.max(tocPage, 0));
+  target.textContent = '';
+  var focus;
+  results.slice(tocPage * 70, tocPage * 70 + 70).forEach(function (item) {
+    var current = chapter && chapter.index === item.index;
+    var row = elem('button', current ? 'active' : '');
+    row.appendChild(elem('span', '', item.label));
+    if (!item.present) {
+      row.disabled = true;
+      row.appendChild(elem('small', '', '未缓存'));
+    }
+    row.onclick = function () { loadChapter(item.index, false); };
+    target.appendChild(row);
+    if (current) {
+      focus = row;
+      chapter.headings.forEach(function (heading) {
+        if (heading[0] === item.label) return;
+        var sub = elem('button', 'subchapter', heading[0]);
+        sub.onclick = function () {
+          $('drawer').hidden = true;
+          restore(heading[1]);
+          queuePosition(heading[1]);
+        };
+        target.appendChild(sub);
+      });
+    }
+  });
+  if (!results.length) target.appendChild(elem('p', 'muted', '没有匹配的章节'));
+  $('tocNav').hidden = pages === 1;
+  $('tocCount').textContent = (tocPage + 1) + ' / ' + pages;
+  $('tocPrev').disabled = tocPage === 0;
+  $('tocNext').disabled = tocPage + 1 >= pages;
+  target.scrollTop = focus && !query ? focus.offsetTop - target.offsetTop - 80 : 0;
+}
+function loadToc() {
+  var rev = ++tocSeq;
+  toc = [];
+  $('tocNav').hidden = true;
+  $('entries').textContent = '正在读取目录…';
+  function append(page) {
+    request('GET /contents', {Book:book.id, Page:page}, function (status, data) {
+      if (rev !== tocSeq) return;
+      if (status !== 200) { $('entries').textContent = '目录暂时不可用，请关闭后重试。'; return; }
+      data.entries.forEach(function (item, i) {
+        toc.push({index:data.first + i, label:item[0], present:item[1]});
+      });
+      if (!page || !data.more) {
+        tocPage = Math.floor((chapter ? chapter.index : data.current) / 70);
+        drawToc();
+      }
+      if (data.more && !$('drawer').hidden) append(page + 1);
+    });
+  }
+  append(0);
+}
+function toggleDrawer(id, force) {
+  var open = force || $(id).hidden, position = readingOffset();
+  $('drawer').hidden = $('settings').hidden = true;
+  $(id).hidden = !open;
+  if (id === 'drawer' && open && book) loadToc();
+  else tocSeq++;
+  restore(position);
+}
+action('catalog', function () { toggleDrawer('drawer'); });
+action('closeToc', function () { toggleDrawer('drawer'); });
+action('style', function () { toggleDrawer('settings'); });
+action('closeStyle', function () { toggleDrawer('settings'); });
+action('tocPrev', function () { tocPage--; drawToc(); });
+action('tocNext', function () { tocPage++; drawToc(); });
+$('filter').oninput = function () { tocPage = 0; drawToc(); };
+
+var defaults = {size:'22', leading:'185', width:'32', font:'', paperColor:''};
+function applyStyle() {
+  var at = readingOffset(), values = {};
+  Object.keys(defaults).forEach(function (id) { values[id] = $(id).value; });
+  $('sz').textContent = values.size + ' px';
+  $('ld').textContent = (values.leading / 100).toFixed(2);
+  $('wd').textContent = values.width + ' 字';
+  $('column').style.fontSize = values.size + 'px';
+  $('column').style.maxWidth = (values.size * values.width + 52) + 'px';
+  article.style.lineHeight = values.leading / 100;
+  $('column').classList.toggle('sans', values.font === 'sans');
+  $('reading').classList.toggle('night', values.paperColor === 'night');
+  $('reading').classList.toggle('ink', values.paperColor === 'ink');
+  restore(at);
+  // Appearance only. Never persist a bearer, book, position or even a title here.
+  try { localStorage.setItem('litz-typography', JSON.stringify(values)); } catch (e) {}
+}
+function reset(values) {
+  Object.keys(defaults).forEach(function (id) { $(id).value = values[id] || defaults[id]; });
+  applyStyle();
+}
+Object.keys(defaults).forEach(function (id) {
+  $(id).oninput = $(id).onchange = applyStyle;
+});
+action('resets', function () { reset(defaults); });
+try { reset(JSON.parse(localStorage.getItem('litz-typography')) || defaults); } catch (e) { reset(defaults); }
+window.addEventListener('resize', function () { restore(lastAnchor); });
+
+function pass() {
+  settle(function () {
+    request('POST /handoff', {}, function (status, pin) {
+      if (status !== 200) { notify('暂时无法获取接续码'); return; }
+      var address = location.protocol + '//' + location.host + '/';
+      dialog('在另一台设备上接着读', '在新浏览器打开 ' + address + '\n输入下方连接码。3 分钟内有效，接入后本页即断开。',
+        '继续在此阅读', function () { request('POST /cancel', {}, function () {}); }, null, null, pin);
+      handTimer = setTimeout(dismiss, 180000);
+    });
+  });
+}
+action('pass', pass);
+action('switch', pass);
+action('end', function () {
+  dialog('结束网页阅读？', '手机上的网页书架也会关闭，已保存的进度会保留。',
+    '结束阅读', function () { request('POST /leave', {}, function () { disconnect('已结束本次阅读。'); }); },
+    '取消');
+});
+document.addEventListener('keydown', function (event) {
+  if (!key || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (!$('overlay').hidden) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (!$('cancel').hidden) $('cancel').click(); else $('confirm').click();
+    }
+    return;
+  }
+  if (!book || /^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
+  var k = event.key;
+  if (k === 'Escape') {
+    if (!$('drawer').hidden) toggleDrawer('drawer');
+    else if (!$('settings').hidden) toggleDrawer('settings');
+    else settle(returnShelf);
+  } else if (k === 'ArrowRight' || k === 'PageDown' || (k === ' ' && event.target.tagName !== 'BUTTON')) {
+    turn(true);
+  } else if (k === 'ArrowLeft' || k === 'PageUp') turn(false);
+  else return;
+  event.preventDefault();
+});
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) flush(); else heartbeat();
+});
+window.addEventListener('pagehide', function () {
+  disconnect('请从手机重新获取连接码。');
+});
+var pin = location.hash.slice(1);
+if (pin) {
+  try { history.replaceState(null, '', '/'); } catch (e) { location.hash = ''; }
+  if (/^[0-9]{8}$/.test(pin)) { $('code').value = pin; connect(); }
+}
+pin = '';
+})();
+</script>
+</body>
+</html>

@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import site.litzs.pulse.data.ReaderStore
@@ -34,6 +35,132 @@ class ReadingCastTest {
     @get:Rule val ui = createComposeRule()
     private val driver = InstrumentationRegistry.getInstrumentation()
     private val ctx = driver.targetContext
+
+    @Test fun webShelfOnlySharesPublicCachedBooksAndRejectsStaleLocations() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(android.os.Build.HARDWARE in setOf("goldfish", "ranchu"))
+        val book = runBlocking { seasonsFixture(ctx) }
+        val endpoint = WebShelf(ctx)
+        fun call(route: String, id: String = "", ticket: String = "", offset: String = "") =
+            endpoint.handle(ShelfRequest(route, id, "", "", ticket, offset)) { write -> write(); true }
+        ReaderStore.rememberAt(ctx, book, 0, 0, location = "", percent = 0)
+        val shelf = call("GET /shelf").json
+        assertFalse(shelf.contains(book.id))
+        assertFalse(shelf.contains("spring.xhtml"))
+        fun rows(json: String = call("GET /shelf").json): List<JSONObject> {
+            val books = JSONObject(json).getJSONArray("books")
+            return (0 until books.length()).map { books.getJSONObject(it) }
+        }
+        fun current(books: List<JSONObject>) = books.single { it.getBoolean("current") }.also {
+            assertEquals(book.title, it.getString("title"))
+        }.getString("id")
+        val handle = current(rows(shelf))
+        assertEquals(404, call("GET /chapter", book.id).status)
+        val toc = JSONObject(call("GET /contents", handle).json)
+        assertEquals(2, toc.getInt("count"))
+        val page = JSONObject(call("GET /chapter", handle).json)
+        val offset = page.getString("text").indexOf("燕子")
+        assertTrue(offset > 0)
+        val ticket = page.getString("ticket")
+        assertEquals(400, call("POST /position", ticket = ticket, offset = "-1").status)
+        assertEquals(200, call("POST /position", ticket = ticket, offset = offset.toString()).status)
+        assertEquals(409, call("POST /position", ticket = ticket, offset = "0").status)
+        val again = JSONObject(call("GET /chapter", handle).json)
+        assertEquals(offset, again.getInt("offset"))
+        ReaderStore.rememberAt(ctx, book, 1, 0, location = "", percent = 50)
+        assertEquals(409, call("POST /position", ticket = again.getString("ticket"), offset = "0").status)
+        assertEquals(1, ReaderStore.progress(ctx, book).page)
+        val prefs = ReaderStore.prefs(ctx)
+        for (suffix in listOf("private", "archived", "quiet")) {
+            // TypesetterTest may have imported another EPUB with the same title.
+            // Public editions must stay visible, and a restored book gets a fresh handle.
+            val before = rows()
+            val selected = current(before)
+            assertEquals(200, call("GET /contents", selected).status)
+            val revoked = JSONObject(call("GET /chapter", selected).json).getString("ticket")
+            val field = book.id + suffix
+            try {
+                prefs.edit().putBoolean(field, true).apply()
+                assertEquals(404, call("GET /chapter", selected).status)
+                assertEquals(404, call("GET /contents", selected).status)
+                val remaining = rows()
+                assertFalse(remaining.any { it.getString("id") == selected })
+                assertEquals(before.size - 1, remaining.size)
+                assertEquals(before.count { it.getString("title") == book.title } - 1,
+                    remaining.count { it.getString("title") == book.title })
+            } finally { prefs.edit().remove(field).apply() }
+            val restored = current(rows())
+            assertNotEquals(selected, restored)
+            assertEquals(404, call("GET /chapter", selected).status)
+            assertEquals(200, call("GET /contents", restored).status)
+            assertEquals(409, call("POST /position", ticket = revoked, offset = "0").status)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Test fun webShelfSearchTurnsPagesAndTransfersTextPositionBetweenBrowsers() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(android.os.Build.HARDWARE in setOf("goldfish", "ranchu"))
+        assertEquals(8787, WebLibrary.DEFAULT_PORT)
+        assertTrue(WebLibrary.validPort(WebLibrary.DEFAULT_PORT))
+        assertTrue(WebLibrary.validPort(9090))
+        for (bad in listOf(0, 80, 6000, 6667, 65536)) assertFalse(WebLibrary.validPort(bad))
+        val file = File(ctx.cacheDir, "江上航标.txt").apply {
+            writeText("第一章 渡江\n" + (1..180).joinToString("\n") {
+                "第$it 段。过了芦苇丛，船头对准江心的航标，沿岸的灯火已经亮了。"
+            })
+        }
+        val book = runBlocking {
+            ReaderStore.importBook(ctx, Uri.fromFile(file), file.name, true)
+            checkNotNull(ReaderStore.current(ctx))
+        }
+        ReaderStore.rememberAt(ctx, book, 0, 0, location = "", percent = 0)
+        val home = ReadingAddress(InetAddress.getByName("127.0.0.1") as Inet4Address, 32)
+        val html = ctx.assets.open("web-library.html").bufferedReader().use { it.readText() }
+        PageLink(home, html, library = WebShelf(ctx)) { false }.use { server ->
+            var pin by mutableStateOf(checkNotNull(server.pairingCode()))
+            lateinit var browser: WebView
+            ui.setContent {
+                key(pin) {
+                    AndroidView(factory = { c ->
+                        WebView(c).apply {
+                            browser = this
+                            settings.javaScriptEnabled = true
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            loadUrl(server.url + "#" + pin)
+                        }
+                    }, modifier = Modifier.fillMaxSize().systemBarsPadding(), onRelease = { it.destroy() }, update = {})
+                }
+            }
+            fun js(code: String): String {
+                val latch = CountDownLatch(1)
+                var result = ""
+                ui.runOnUiThread { browser.evaluateJavascript(code) { result = it; latch.countDown() } }
+                check(latch.await(3, TimeUnit.SECONDS))
+                return result
+            }
+            fun openBook() {
+                ui.waitForIdle()
+                ui.waitUntil(16_000) { js("!!document.querySelector('.book')") == "true" }
+                assertEquals("\"\"", js("location.hash"))
+                js("document.getElementById('search').value=" + JSONObject.quote(book.title) +
+                    ";document.getElementById('search').oninput();document.querySelector('.book').click()")
+                ui.waitUntil(16_000) { js("document.querySelector('article').textContent").contains("芦苇丛") }
+            }
+            openBook()
+            js("document.getElementById('next').click()")
+            ui.waitUntil(8_000) { ReaderStore.progress(ctx, book).location.isNotEmpty() }
+            val saved = ReaderStore.progress(ctx, book).location
+            assertTrue((ChapterText.read(ctx, book, 0).range(saved)?.first ?: 0) > 0)
+            js("document.getElementById('pass').click()")
+            ui.waitUntil(8_000) { server.pairingCode() != null }
+            ui.runOnIdle { pin = checkNotNull(server.pairingCode()) }
+            openBook()
+            ui.waitUntil(6_000) { js("document.getElementById('paper').scrollTop > 0") == "true" }
+            assertEquals(saved, ReaderStore.progress(ctx, book).location)
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Test fun screenJoinsWithOneUseCodeTurnsTheRealBookAndStopsOnNetworkChange() {
