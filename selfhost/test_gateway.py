@@ -633,6 +633,8 @@ class ServerTest(unittest.TestCase):
             self.assertNotIn("thumbnail", old["items"][1])
             richer = json.loads(self.api("/rss/inbox", dict(body, cursor="019", inlineImages=True,
                                                            includeMedia=True))[1])
+            self.assertEqual(richer, json.loads(self.api("/rss/inbox", dict(
+                body, cursor="019", inlineImages=True, includeMedia=True, includePrivateImages=True))[1]))
             self.assertNotIn("private", str(richer))
             self.assertEqual(["featured", "enclosed", "secondary"], [row["id"] for row in richer["items"]])
             sky, forest, article = richer["items"]

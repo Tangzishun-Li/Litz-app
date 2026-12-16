@@ -8,6 +8,26 @@ import org.json.JSONObject
 import org.jsoup.Jsoup
 import site.litzs.pulse.data.RssEntry
 
+/** Only the signed inbox can issue an opaque image reference. It is never a publisher URL. */
+internal object GatewayImages {
+    private const val prefix = "litz-rss:"
+    private val identifier = Regex("[0-9a-f]{64}")
+    private val embedded = Regex("litz-rss:[a-zA-Z0-9_-]+", RegexOption.IGNORE_CASE)
+
+    fun id(reference: String?): String? {
+        if (reference == null || reference.length != prefix.length + 64 || !reference.startsWith(prefix)) return null
+        return reference.substring(prefix.length).takeIf { identifier.matches(it) }
+    }
+
+    fun image(raw: String?, gateway: Boolean): String? =
+        if (gateway && id(raw) != null) raw else ReaderWeb.address(raw, image = true)
+
+    fun visible(value: String) = if (value.contains(prefix, ignoreCase = true)) embedded.replace(value, "") else value
+
+    fun embeddedIn(url: okhttp3.HttpUrl) = url.pathSegments.any { it.contains(prefix, true) } ||
+        url.query.orEmpty().contains(prefix, true) || url.fragment.orEmpty().contains(prefix, true)
+}
+
 /** Links found inside articles are untrusted, even when the feed was fetched from our own server. */
 internal object ReaderWeb {
     private val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -35,7 +55,8 @@ internal object ReaderWeb {
         if (raw.isNullOrBlank() || raw.length > 2048 || raw.any { it == '\\' || it.isWhitespace() || it.isISOControl() })
             return null
         val url = raw.toHttpUrlOrNull() ?: return null
-        if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+        if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            GatewayImages.embeddedIn(url)) return null
         val host = url.host
         val labels = host.split('.')
         if (labels.size < 2 || labels.any { !label.matches(it) } || labels.last().first() !in 'a'..'z' ||

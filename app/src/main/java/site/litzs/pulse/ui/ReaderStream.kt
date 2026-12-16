@@ -30,7 +30,10 @@ internal fun ReaderSourceIcon(
     name: String, row: Story?, session: ReaderSession, style: ReadingStyle, size: Dp,
 ) {
     val entry = row?.entry
-    val url = remember(entry?.sourceIcon, entry?.link) { ReaderWeb.icon(entry?.sourceIcon, entry?.link) }
+    val url = remember(entry?.sourceIcon, entry?.link, session.gateway) {
+        entry?.sourceIcon?.takeIf { session.gateway && GatewayImages.id(it) != null }
+            ?: ReaderWeb.icon(entry?.sourceIcon, entry?.link)
+    }
     val picture = readerPicture(session, url, 144, style.showImage && style.autoImages && style.showIcon)
     val image = picture.bitmap
     val colors = when (name.hashCode() and 3) {

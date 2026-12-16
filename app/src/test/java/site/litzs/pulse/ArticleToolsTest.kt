@@ -252,6 +252,41 @@ class ArticleToolsTest {
         assertTrue(runCatching { resolver().lookup("empty.invalid") }.isFailure)
     }
 
+    @Test fun opaquePicturesAreNeverPublisherLinksOrThirdPartyMedia() {
+        val id = "a4".repeat(32)
+        val ref = "litz-rss:" + id
+        val base = "https://news.invalid/"
+        assertEquals(id, GatewayImages.id(ref))
+        assertEquals(ref, GatewayImages.image(ref, gateway = true))
+        assertEquals(base + "lake.jpg", GatewayImages.image(base + "lake.jpg", gateway = true))
+        for (bad in listOf(id, ref + "0", ref.dropLast(1), ref.uppercase(), "litz-rss:" + id.uppercase(),
+            "litz-rss://" + id, ref + "?w=100", " " + ref, ref + "\n", "litz-rss:" + "g".repeat(64))) {
+            assertNull(GatewayImages.id(bad))
+            assertNull(GatewayImages.image(bad, gateway = true))
+        }
+        for (link in listOf(ref, base + ref, base + "litz-rss%3A" + id, base + "item?x=" + ref, base + "#" + ref)) {
+            assertEquals("", articleUrl(link))
+            assertNull(ReaderWeb.address(link, true))
+            assertNull(ReaderWeb.address(link, false))
+            assertNull(GatewayImages.image(link, gateway = false))
+            assertNull(readerFigure("image", link, ""))
+            assertNull(readerFigure("video", link, "", gateway = true))
+            assertNull(readerFigure("audio", link, "", gateway = true))
+        }
+        val picture = checkNotNull(readerFigure("image", ref, "湖面" + ref, gateway = true))
+        assertEquals("湖面", picture.label)
+        val html = picture.element().outerHtml()
+        assertTrue(readerContent(html + "<img src='" + ref + "'>", base, true).images.isEmpty())
+        assertTrue(readerText(html, true).none { it.figure != null })
+        assertTrue(readerText("![外链](" + ref + ")", true, gateway = true).none { it.figure != null })
+        assertEquals(picture, readerText(html, true, gateway = true).single().figure)
+        val row = RssEntry("1", 7, "湖岸", base, 1, "", true, false, html)
+        val foreign = ReaderContent(html, "", listOf(ref), false)
+        assertTrue(articleBlocks(row, foreign, true, gateway = true).none { it.figure != null })
+        assertEquals(ref, articleBlocks(row.copy(content = "", thumbnail = ref), null, true, gateway = true)
+            .single().figure?.url)
+    }
+
     @Test fun readYouShortArticlesPreserveEmbeddedMediaAndOlderCoverOnlyRows() {
         val link = "https://news.invalid/post"
         val old = RssEntry("1", 7, "清晨", link, 1, "河边", true, false, "<p>河边</p>",

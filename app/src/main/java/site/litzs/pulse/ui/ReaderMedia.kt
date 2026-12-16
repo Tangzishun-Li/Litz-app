@@ -222,7 +222,8 @@ internal fun ReaderInlineFigure(
 ) {
     val c = LocalContext.current
     var confirm by remember(ref) { mutableStateOf(false) }
-    val host = ref.url.toHttpUrlOrNull()?.host ?: return
+    val host = if (session.gateway && GatewayImages.id(ref.url) != null) "已配对网关"
+        else ref.url.toHttpUrlOrNull()?.host ?: return
     val image = ref.type == "image"
     val kind = when (ref.type) { "audio" -> "音频"; "video" -> "视频"; else -> "图片" }
     val photo = readerPicture(session, ref.url.takeIf { image }, 1800, style.autoImages)
@@ -319,12 +320,14 @@ internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: Re
                         Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Strong(if (photo.error) "图片暂时不可用" else "载入这张图片？", 20, Color.White)
-                            Small("会直连 " + url.toHttpUrlOrNull()?.host + "，最多 5 MiB，按账号暂存。", Cloud, lines = 4)
+                            Small(if (session.gateway && GatewayImages.id(url) != null)
+                                "从已配对网关读取，最多 2 MiB，按账号暂存。"
+                            else "会直连 " + url.toHttpUrlOrNull()?.host + "，最多 5 MiB，按账号暂存。", Cloud, lines = 4)
                             Button(photo::load) { Text(if (photo.error) "重试" else "载入图片") }
                         }
                     } else CircularProgressIndicator(color = Color.White)
                 }
-                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (urls.size > 1) Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     IconButton({ album.index-- }, enabled = index > 0) {
                         Glyph(Mark.BACK, if (index > 0) Color.White else Quiet, 18.dp, "上一张")
                     }

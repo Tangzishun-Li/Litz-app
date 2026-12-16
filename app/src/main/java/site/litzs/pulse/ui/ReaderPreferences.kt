@@ -132,7 +132,7 @@ internal fun ReaderPreferences(
                     style = style.copy(autoImages = it, showImage = it || style.showImage)
                 }
                 PreferenceFlag("打开短文时自动补全", style.autoFull) { style = style.copy(autoFull = it) }
-                Small("图片和全文会直接访问公开站点，站点能看到你的网络地址。关闭后只在点按时访问。仅对当前账号生效。", lines = 5)
+                Small("公开图片和全文会直接访问原站，对方能看到你的网络地址。网关图片仅向已配对网关请求。关闭后只在点按时访问。仅对当前账号生效。", lines = 5)
                 HorizontalDivider(color = Line)
                 Strong("图片")
                 PreferenceFlag("显示文章配图", style.showImage) {

@@ -67,7 +67,7 @@ internal class ReaderSession(
             SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
                 db.beginTransaction()
                 try {
-                    val store = ReaderStore(db, account)
+                    val store = ReaderStore(db, account, gateway)
                     val result = store.block()
                     val next = if (publish) store.shelf(System.currentTimeMillis()) else null
                     synchronized(RssRequests) {
@@ -190,7 +190,7 @@ internal class ReaderSession(
     }
 
     suspend fun image(url: String, edge: Int, automatic: Boolean) = perform {
-        val target = ReaderWeb.address(url, true) ?: throw PulseServiceError("图片地址无效")
+        val target = GatewayImages.image(url, gateway) ?: throw PulseServiceError("图片地址无效")
         val job = currentCoroutineContext().job
         fun checkImage() {
             job.ensureActive()
@@ -201,7 +201,10 @@ internal class ReaderSession(
         checkImage()
         pictures.get(target, edge, automatic, {
             checkImage()
-            RssRequests.articleResource(c, ticket, target, true, resources)
+            if (GatewayImages.id(target) != null) {
+                check(remote is GatewayReader)
+                remote.image(target, ::checkImage)
+            } else RssRequests.articleResource(c, ticket, target, true, resources)
         }) { commit ->
             synchronized(RssRequests) {
                 checkImage()
