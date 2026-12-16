@@ -24,6 +24,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -51,6 +52,7 @@ internal fun PlayerStage(
     val origin = remember { dock?.lifted }
     val entrance = remember { Animatable(1f) }
     val onExit by rememberUpdatedState(exit)
+    val hostScale = LocalDensity.current.fontScale
     Dialog(onDismissRequest = { if (enabled) motion.complete(onExit) },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
             dismissOnClickOutside = false)) {
@@ -104,7 +106,16 @@ internal fun PlayerStage(
                 shadowElevation = if (progress > 0f) 9.dp.toPx() else 0f
             }.background(Brush.verticalGradient(listOf(lerp(Color.White, color, .15f),
                 lerp(Color.White, color, .32f), Color(0xfffbf9f5), lerp(Color.White, color, .10f))))
-            .windowInsetsPadding(WindowInsets.safeDrawing), content = content)
+            .windowInsetsPadding(WindowInsets.safeDrawing)) {
+            // A Dialog installs its own density. Keep its pixels per dp and the
+            // host's text scale so expanding the player never resets typography.
+            val windowDensity = LocalDensity.current
+            val density = remember(windowDensity, hostScale) {
+                if (windowDensity.fontScale == hostScale) windowDensity
+                else Density(windowDensity.density, hostScale)
+            }
+            CompositionLocalProvider(LocalDensity provides density) { content(this@BoxWithConstraints) }
+        }
     }
 }
 

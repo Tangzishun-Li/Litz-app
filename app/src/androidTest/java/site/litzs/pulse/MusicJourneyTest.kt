@@ -207,6 +207,12 @@ class MusicJourneyTest {
             waitFor(translation[3])
             ui.onNodeWithText(song.name).assertIsDisplayed().assertHasClickAction()
             ui.onNodeWithText(translation[3]).assertIsDisplayed().assertIsSelected()
+            // Verify the actual text layout inside the player dialog.
+            val subtitle = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(translation[3], useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(subtitle) }
+            Assert.assertEquals(1.45f, subtitle.single().layoutInput.density.fontScale, .01f)
+            Assert.assertFalse(subtitle.single().hasVisualOverflow)
             ui.onNodeWithContentDescription("换源").assertIsDisplayed().assertHasClickAction()
             ui.onNodeWithContentDescription("歌词选项").assertIsDisplayed().assertHasClickAction()
             ui.onNodeWithContentDescription("展开播放队列").assertIsDisplayed().assertHasClickAction()
