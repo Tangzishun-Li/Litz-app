@@ -99,6 +99,11 @@ class PlayerJourneyTest {
         assertEquals(SwitchOption.START, d.copy(position=119_500L).switchOption(d.currentId, original, other))
         assertEquals(SwitchOption.START, d.switchOption(d.currentId, original, different))
         assertEquals(SwitchOption.CONTINUE, d.switchOption(d.currentId, original, other))
+        val known = original.copy(pressing=Pressing(recordingId="fixture-a"))
+        val conflict = other.copy(pressing=Pressing(recordingId="fixture-b"))
+        assertEquals(SwitchOption.START, Deck(listOf(known), position=900L).let {
+            it.switchOption(it.currentId, known, conflict)
+        })
         ui.runOnIdle { LitzPlayer.adopt(c, d) }
         ui.onNodeWithTag("open-player").performClick()
         waitTag("player-cover")
@@ -107,8 +112,11 @@ class PlayerJourneyTest {
             ui.waitUntil(10_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText(label).performClick()
         }
-        select("同一录音")
+        select("资料匹配")
         ui.onNodeWithText("保留位置").assertIsDisplayed()
+        ui.runOnIdle { LitzPlayer.seek(c, 119_500L) }
+        ui.onNodeWithText("保留位置").assertIsNotEnabled()
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
         ui.runOnIdle { LitzPlayer.seek(c, 78_000L) }
         ui.onNodeWithText("接续位置  1:18").assertExists()
         ui.onNodeWithText("保留位置").performClick()
@@ -163,6 +171,14 @@ class PlayerJourneyTest {
         assertEquals(d.currentId, LitzPlayer.state.value.currentId)
         ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
         ui.onNodeWithContentDescription("播放选项").performClick()
+        ui.onNodeWithText("定时停止").performClick()
+        ui.onNodeWithText("播完这首暂停").performClick()
+        until("sleep at the end of the item") { LitzPlayer.state.value.stopAfter }
+        ui.onNodeWithContentDescription("播放选项").performClick()
+        ui.onNodeWithText("定时停止").performClick()
+        ui.onNodeWithText("取消定时").performClick()
+        until("clear the timer") { !LitzPlayer.state.value.stopAfter }
+        ui.onNodeWithContentDescription("播放选项").performClick()
         ui.onNodeWithText("停止并清空队列").performScrollTo().performClick()
         ui.onNodeWithText("取消").performClick()
         assertEquals(d.ids, LitzPlayer.state.value.ids)
@@ -193,8 +209,42 @@ class PlayerJourneyTest {
             moveBy(Offset(0f, height * .35f))
             cancel()
         }
+        ui.onNodeWithTag("player-cover").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -height * .55f))
+        }
+        ui.onNodeWithText("松开查看歌词").assertIsDisplayed()
+        ui.onNodeWithTag("player-cover").performTouchInput { cancel() }
+        ui.onNodeWithText("松开查看歌词").assertDoesNotExist()
         ui.onNodeWithTag("player-cover").assertIsDisplayed()
         assertEquals(before, LitzPlayer.state.value)
+        assertNull(LitzPlayer.service)
+    }
+
+    @Test fun pullingTheQueueFromLyricsPreservesManualBrowsingWhenCancelledAndOnReturn() {
+        val saved = LitzPlayer.state.value
+        ui.onNodeWithTag("open-player").performClick()
+        waitTag("player-cover")
+        ui.onNodeWithText("歌词").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("player-lyrics").performTouchInput { swipeUp() }
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("回到当前").fetchSemanticsNodes().isNotEmpty() }
+        val peek = ui.onNodeWithTag("queue-peek")
+        peek.performTouchInput { down(center); moveBy(Offset(0f, -height.toFloat())); cancel() }
+        ui.onNodeWithTag("queue-list").assertDoesNotExist()
+        peek.performTouchInput { down(center); moveBy(Offset(0f, -height.toFloat())); moveTo(center); up() }
+        ui.onNodeWithText("回到当前").assertIsDisplayed()
+        peek.performTouchInput { swipeUp() }
+        waitTag("queue-list")
+        ui.onNodeWithContentDescription("返回歌词").assertIsDisplayed()
+        driver.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        waitTag("queue-list", false)
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("回到当前").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("回到当前").assertIsDisplayed().performClick()
+        ui.onNodeWithText("回到当前").assertDoesNotExist()
+        assertEquals(saved.currentId, LitzPlayer.state.value.currentId)
+        assertEquals(saved.position, LitzPlayer.state.value.position)
+        assertFalse(LitzPlayer.state.value.playing)
         assertNull(LitzPlayer.service)
     }
 

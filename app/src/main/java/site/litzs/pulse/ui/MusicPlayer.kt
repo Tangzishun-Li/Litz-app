@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
@@ -180,6 +181,8 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
         return
     }
     var page by rememberSaveable { mutableIntStateOf(initialPage.coerceIn(0,2)) }
+    var queueParent by rememberSaveable { mutableIntStateOf(0) }
+    val lyricState = key(deck.currentId) { rememberSaveableStateHolder() }
     var focusWords by rememberSaveable { mutableStateOf(false) }
     var versions by remember(deck.currentId) { mutableStateOf(false) }
     var details by remember(deck.currentId) { mutableStateOf(false) }
@@ -194,13 +197,12 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
         }
     }
     val scope=rememberCoroutineScope()
-    var timer by rememberSaveable { mutableStateOf(false) }
+    var options by rememberSaveable { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
     var confirmClear by remember { mutableStateOf(false) }
     val activePath by LitzPlayer.route.collectAsStateWithLifecycle()
     val sound by LitzPlayer.format.collectAsStateWithLifecycle()
-    var customTimer by remember {mutableStateOf(false)}
-    var minutesText by remember {mutableStateOf("25")}
+    var timer by rememberSaveable { mutableStateOf(false) }
     var preview by remember(deck.currentId, activePath, deck.duration, deck.seekable, deck.error) {
         mutableStateOf<SeekPreview?>(null)
     }
@@ -225,16 +227,20 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val tint=remember(t.key){ mutableStateOf(sleeveTone(edition)) }
     val ordinal=remember(deck.shuffled,deck.index){if(deck.shuffled.isEmpty())deck.index else deck.shuffled.indexOf(deck.ids[deck.index])}
     val browser = remember { QueueBrowser() }
+    fun leaveQueue() {
+        browser.reset()
+        page = queueParent
+    }
     fun exitPage() {
         when {
             focusWords -> focusWords = false
-            page == 2 && browser.back() -> Unit
+            page == 2 -> if (!browser.back()) leaveQueue()
             page == 0 -> close()
             else -> page = 0
         }
     }
     fun up() { motion.complete(::exitPage) }
-    PlayerStage(motion,page,!versions && !details && !controls && !timer && !customTimer && !confirmClear,
+    PlayerStage(motion,page,!versions && !details && !controls && !options && !timer && !confirmClear,
         ::exitPage,tint.value,bounds) {
             val compact=maxHeight<675.dp || maxWidth<340.dp
             val largeText=androidx.compose.ui.platform.LocalDensity.current.fontScale>1.3f
@@ -243,7 +249,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
             val landscape=maxWidth>maxHeight && maxWidth>540.dp
             @Composable fun Centerpiece(modifier:Modifier) {
                 Box(modifier,contentAlignment=Alignment.Center) {
-                    if (page!=0 && motion.active) {
+                    if (page!=0 && motion.active && (page!=2 || queueParent==0)) {
                         key(t.key, "preview") { Sleeve(t,false,bounds){tint.value=it} }
                     }
                     Crossfade(page,animationSpec=tween(170),label="播放内容") { section ->
@@ -259,18 +265,35 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                             }
                         },contentAlignment=Alignment.Center) {
                             when(section) {
-                                0 -> Box(Modifier.fillMaxSize().testTag("player-cover")
-                                    .recordDrag(motion,{LitzPlayer.next(c,-1)},{LitzPlayer.next(c,1)},
-                                        {page=1},::exitPage).clickable(onClickLabel="显示歌词"){page=1},
-                                    contentAlignment=Alignment.Center) {
-                                    key(t.key) { Sleeve(t,deck.playing,bounds){tint.value=it} }
+                                0 -> {
+                                    var rise by remember(deck.currentId) { mutableFloatStateOf(0f) }
+                                    val lift by animateFloatAsState(rise, if (rise > 0f) snap() else tween(170),
+                                        label = "上滑看词")
+                                    Box(Modifier.fillMaxSize().testTag("player-cover")
+                                        .recordDrag(motion, { LitzPlayer.next(c,-1) }, { LitzPlayer.next(c,1) },
+                                            { page=1 }, ::exitPage) { rise=it }
+                                        .clickable(onClickLabel="显示歌词"){page=1},
+                                        contentAlignment=Alignment.Center) {
+                                        Box(Modifier.graphicsLayer {
+                                            scaleX = 1f - lift * .065f
+                                            scaleY = scaleX
+                                            translationY = -12.dp.toPx() * lift
+                                        }) {
+                                            key(t.key) { Sleeve(t,deck.playing,bounds){tint.value=it} }
+                                        }
+                                        if (rise > 0f) Surface(Modifier.align(Alignment.BottomCenter),
+                                            color=Navy, shape=CircleShape) {
+                                            Strong(if (rise>=1f) "松开查看歌词" else "上滑查看歌词", 14, Color.White,
+                                                Modifier.padding(horizontal=18.dp, vertical=8.dp))
+                                        }
+                                    }
                                 }
-                                1 -> key(deck.currentId) {
+                                1 -> lyricState.SaveableStateProvider(checkNotNull(deck.currentId)) {
                                     SongWords(t, pairing, deck, focusWords, preview?.takeUnless { it.cancel }?.target) {
                                         focusWords = !focusWords
                                     }
                                 }
-                                else -> QueueList(deck, browser) { page=0 }
+                                else -> QueueList(deck, browser, ::leaveQueue)
                             }
                         }
                     }
@@ -314,15 +337,17 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     } else {
                         Row(Modifier.fillMaxWidth().padding(top = gap), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val from = if (t.onNas) activePath?.label ?: "飞牛" else t.provider.ifBlank { "当前音源" }
+                            val actual = sound?.takeIf { it.key == t.key }
+                            val from = actual?.route?.takeIf { it.isNotBlank() }
+                                ?: if (t.onNas) activePath?.label ?: "飞牛" else t.provider.ifBlank { "当前音源" }
                             SourceButton(from, { versions=true })
-                            val codec = sound?.takeIf { it.key == t.key }?.codec
+                            val codec = actual?.codec
                             if (!codec.isNullOrBlank()) Strong(codec, 14, Quiet, Modifier.weight(1f))
                         }
                         MusicSeek(deck, activePath, peaks, preview) { preview = it }
                     }
                     Transport(deck, compact)
-                    QueuePeek(deck, compact) { page = 2 }
+                    QueuePeek(deck, compact) { queueParent = page; page = 2 }
                 }
             }
             Column(Modifier.fillMaxSize().padding(horizontal=if (compact) 12.dp else 18.dp)) {
@@ -330,7 +355,12 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                     verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.SpaceBetween) {
                     IconButton(onClick = ::up, modifier = Modifier.background(Color.White.copy(.6f), CircleShape)) {
                         Glyph(if (page == 0) Mark.DOWN else Mark.BACK, Print, 22.dp,
-                            if (page == 0) "收起播放器" else if (focusWords) "退出全屏歌词" else "返回封面")
+                            when {
+                                page == 0 -> "收起播放器"
+                                focusWords -> "退出全屏歌词"
+                                page == 2 && queueParent == 1 -> "返回歌词"
+                                else -> "返回封面"
+                            })
                     }
                     when {
                         focusWords -> Box(Modifier.weight(1f).padding(horizontal = 8.dp),
@@ -342,24 +372,23 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                         else -> PlayerTabs(page) { page=it }
                     }
                     Box {
-                        IconButton({ timer=true }, modifier = Modifier.background(Color.White.copy(.6f), CircleShape)) {
-                            if (deck.stopAt > 0 || deck.stopAfter) Glyph(Mark.CLOCK, Tide, 22.dp, "定时停止")
-                            else Glyph(Mark.MORE, Print, 23.dp, "播放选项")
+                        IconButton({ options=true }, modifier = Modifier.background(Color.White.copy(.6f), CircleShape)) {
+                            val scheduled = deck.stopAt > 0 || deck.stopAfter
+                            Glyph(if (scheduled) Mark.CLOCK else Mark.MORE, if (scheduled) Tide else Print,
+                                23.dp, "播放选项")
                         }
-                        DropdownMenu(timer,{timer=false}) {
-                            DropdownMenuItem(text={Text("查找其他版本")},onClick={timer=false;versions=true})
-                            DropdownMenuItem(text={Text("歌曲详情与离线")},onClick={timer=false;details=true})
-                            DropdownMenuItem(text={Text("播放与网络设置")},onClick={timer=false;controls=true})
-                            if(LitzPlayer.service!=null) {
-                                DropdownMenuItem(text={Text("播完这首暂停")},onClick={timer=false;LitzPlayer.sleep(-1)})
-                                DropdownMenuItem(text={Text("自定义分钟")},onClick={timer=false;customTimer=true})
-                            }
-                            if (LitzPlayer.service!=null) listOf(15,30,45,60,90,0).forEach { minutes ->
-                                DropdownMenuItem(text={Text(if(minutes==0)"取消定时" else minutes.toString()+" 分钟后暂停")},
-                                    onClick={timer=false;LitzPlayer.sleep(minutes)})
-                            }
-                            DropdownMenuItem(text={Text("停止并清空队列",color=Copper)},
-                                onClick={timer=false;confirmClear=true})
+                        DropdownMenu(options, { options=false }) {
+                            fun select(action: () -> Unit) { options=false; action() }
+                            DropdownMenuItem({ Text("歌曲详情与离线") }, { select { details=true } },
+                                leadingIcon = { Glyph(Mark.NOTE, Tide, 20.dp) })
+                            DropdownMenuItem({ Text("查找其他版本") }, { select { versions=true } },
+                                leadingIcon = { Glyph(Mark.SEARCH, Tide, 20.dp) })
+                            if (LitzPlayer.service != null) DropdownMenuItem({ Text("定时停止") },
+                                { select { timer=true } }, leadingIcon = { Glyph(Mark.CLOCK, Tide, 20.dp) })
+                            DropdownMenuItem({ Text("播放与网络设置") }, { select { controls=true } },
+                                leadingIcon = { Glyph(Mark.SETTINGS, Tide, 20.dp) })
+                            DropdownMenuItem({ Text("停止并清空队列", color=Copper) }, { select { confirmClear=true } },
+                                leadingIcon = { Glyph(Mark.CLOSE, Copper, 19.dp) })
                         }
                     }
                 }
@@ -372,19 +401,13 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                 if(versions)key(deck.currentId, pairing) { MusicFinder(pairing,{versions=false},t){_,_->} }
                 if(details)TrackSheet(t,{details=false}){if(!playing)deck.toggleHere(c)}
                 if(controls)MusicPreferences {controls=false}
-                if(customTimer)AlertDialog(onDismissRequest={customTimer=false},title={Text("定时暂停")},
-                text={OutlinedTextField(minutesText,{minutesText=it.filter(Char::isDigit).take(3)},
-                    singleLine=true,label={Text("1 至 720 分钟")},keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(
-                        keyboardType=androidx.compose.ui.text.input.KeyboardType.Number))},
-                confirmButton={TextButton({LitzPlayer.sleep(minutesText.toInt());customTimer=false},
-                    enabled=(minutesText.toIntOrNull()?:0) in 1..720){Text("开始倒计时")}},
-                dismissButton={TextButton({customTimer=false}){Text("取消")}})
+                if (timer) PlaybackTimer(deck) { timer=false }
                 if(deck.stopAt>0) Small(clockText(deck.stopAt-SystemClock.elapsedRealtime())+" 后暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
                 if (page == 2) {
                     Centerpiece(Modifier.fillMaxWidth().weight(1f))
                     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                            .clickable { browser.reset(); page = 0 }.padding(6.dp)) {
+                            .clickable(onClick=::leaveQueue).padding(6.dp)) {
                             Strong(t.name, 15)
                             Small(deck.error.ifBlank { (if (playing) "播放中" else "已暂停") + "  ·  " + clockText(pos) },
                                 if (deck.error.isBlank()) Tide else Copper, lines = 1)

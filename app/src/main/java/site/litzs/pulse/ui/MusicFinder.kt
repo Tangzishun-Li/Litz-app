@@ -273,9 +273,9 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
                             }
                             if(version!=null)Small(when {
                                 same->"当前"
-                                t.sameRecording(version)->"同一录音"
+                                t.compatibleWith(version)->"资料匹配"
                                 else->"核对版本"
-                            },if(same || t.sameRecording(version))Tide else Copper)
+                            },if(same || t.compatibleWith(version))Tide else Copper)
                             else IconButton({detail=t}){Glyph(Mark.MORE,Tide,19.dp,"歌曲详情")}
                         }
                     }
@@ -295,7 +295,9 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
     candidate?.let { target ->
         val live by LitzPlayer.state.collectAsStateWithLifecycle()
         val option = live.switchOption(current, version, target)
-        val keep = option == SwitchOption.CONTINUE
+        val proposed = remember(target) { option }
+        val keep = proposed == SwitchOption.CONTINUE
+        val available = option != SwitchOption.EXPIRED && (!keep || option == SwitchOption.CONTINUE)
         AlertDialog(onDismissRequest={candidate=null},
             title={Text(if (keep) "保留播放位置？" else "核对录音版本")},
             text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
@@ -303,30 +305,38 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
                 VersionLine("换为", target)
                 Strong(when {
                     option==SwitchOption.EXPIRED -> "当前播放项已经改变"
-                    keep -> "接续位置  " + clockText(live.position)
-                    version?.sameRecording(target) != true -> "录音资料不一致或不完整，只能从头开始。"
-                    live.position <= 0L -> "从歌曲开头开始"
+                    keep && available -> "接续位置  " + clockText(live.position)
+                    keep -> "进度已变化，不能继续套用原位置。"
+                    version?.compatibleWith(target) != true -> "录音资料不一致或不完整，只能从头开始。"
+                    live.position <= 0L || option == SwitchOption.CONTINUE -> "从歌曲开头开始"
                     else -> "当前进度不在新版时长内，只能从头开始。"
-                }, 15, if (keep) Tide else Copper, lines=3)
+                }, 15, if (keep && available) Tide else Copper, lines=3)
                 Small("只替换队列里的当前一项。其他同名歌曲和歌单保持不变。",lines=3)
             }},
-            confirmButton={TextButton({switch(target,keep)},enabled=option!=SwitchOption.EXPIRED) {
+            confirmButton={TextButton({switch(target,keep)},enabled=available) {
                 Text(if(keep)"保留位置" else "从头替换")
             }},
             dismissButton={Row {
                 TextButton({candidate=null}){Text("取消")}
-                if(keep)TextButton({switch(target,false)}) {Text("从头替换")}
+                if(keep)TextButton({switch(target,false)},enabled=option!=SwitchOption.EXPIRED) {Text("从头替换")}
             }})
     }
 }
 
 internal enum class SwitchOption { EXPIRED, START, CONTINUE }
 
+private fun Track.compatibleWith(other: Track): Boolean {
+    val first = pressing.recordingId
+    val second = other.pressing.recordingId
+    if (first.isNotBlank() && second.isNotBlank() && first != second) return false
+    return originalLabel.title.isNotBlank() && sameRecording(other)
+}
+
 internal fun Deck.switchOption(entry: Long?, source: Track?, target: Track): SwitchOption {
     val selected = track
     if (entry == null || entry != currentId || selected == null || selected.key != source?.key ||
         target.key == selected.key || !target.song) return SwitchOption.EXPIRED
-    if (ended || position <= 0 || position >= target.duration * 1000L || !selected.sameRecording(target))
+    if (ended || position <= 0 || position >= target.duration * 1000L || !selected.compatibleWith(target))
         return SwitchOption.START
     return SwitchOption.CONTINUE
 }

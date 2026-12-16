@@ -187,7 +187,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
     val time=(position.toLong()+adjust).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt()
     val active=LyricTimeline.index(lines,time)
     val state=rememberLazyListState()
-    var manual by remember(raw) {mutableStateOf(false)}
+    var manual by rememberSaveable(raw) {mutableStateOf(false)}
     val dragging by state.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(dragging) { if(dragging)manual=true }
     LaunchedEffect(active,manual,raw,focus,sing) {

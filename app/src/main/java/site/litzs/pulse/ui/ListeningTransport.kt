@@ -2,16 +2,21 @@ package site.litzs.pulse.ui
 
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import site.litzs.pulse.data.*
@@ -146,29 +151,35 @@ internal fun Deck.upcomingIndex(): Int? {
 internal fun QueuePeek(deck: Deck, compact: Boolean, open: () -> Unit) {
     val next = remember(deck.ids, deck.shuffled, deck.index, deck.mode, deck.stopAfter) { deck.upcomingIndex() }
     val song = next?.let { deck.songs.getOrNull(it) }
+    var pull by remember(deck.currentId) { mutableFloatStateOf(0f) }
+    val lift by animateFloatAsState(pull, animationSpec = if (pull > 0f) snap() else tween(170), label = "展开待播")
     val caption = when {
+        pull >= 1f -> "松开展开队列"
+        pull > 0f -> "上拉查看队列"
         deck.stopAfter -> "播完这首暂停"
         next == null -> if (deck.ended) "队列已播完" else "已是最后一首"
         deck.mode == QueueMode.ONE -> "单曲循环"
         else -> "接下来"
     }
     Row(Modifier.fillMaxWidth().padding(top = if (compact) 3.dp else 8.dp, bottom = if (compact) 4.dp else 14.dp)
-        .clip(RoundedCornerShape(22.dp)).background(Color.White.copy(.82f))
-        .clickable(role = Role.Button, onClick = open)
+        .testTag("queue-peek")
+        .pullMusicPanel(deck.currentId, preview = { pull = (it ?: 0f).coerceAtMost(1.5f) }) { open() }
+        .graphicsLayer { translationY = -lift * 14.dp.toPx() }
+        .clip(RoundedCornerShape(22.dp)).background(Color.White.copy(.86f))
+        .clickable(role = Role.Button, onClickLabel = "展开待播队列", onClick = open)
         .heightIn(min = if (compact) 50.dp else 72.dp)
         .padding(horizontal = 13.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!compact && song != null) key(next, song.key) { Cover(song, 46.dp) }
         else Glyph(Mark.LIBRARY, Tide, 21.dp)
         Column(Modifier.weight(1f)) {
-            if (!compact || song == null) Strong(caption, if (song == null) 16 else 14, Tide)
-            if (song != null) Strong(song.name, 16)
+            if (!compact || song == null || pull > 0f) Strong(caption, if (song == null) 16 else 14, Tide)
+            if (song != null && (!compact || pull == 0f)) Strong(song.name, 16)
         }
         Strong("队列 " + deck.songs.size, 15, Navy, lines = 2)
-        Glyph(Mark.DOWN, Navy, 16.dp, modifier = Modifier.rotate(-90f))
+        Glyph(Mark.DOWN, Navy, 16.dp, modifier = Modifier.rotate(-90f - 90f * lift.coerceAtMost(1f)))
     }
 }
-
 
 @Composable
 internal fun PlayerTabs(page: Int, select: (Int) -> Unit) {
@@ -203,4 +214,40 @@ internal fun SourceButton(label: String, open: () -> Unit) {
         }
         Strong("换源", 14, Tide)
     }
+}
+
+@Composable
+internal fun PlaybackTimer(deck: Deck, close: () -> Unit) {
+    var input by rememberSaveable { mutableStateOf("30") }
+    val active = deck.stopAt > 0 || deck.stopAfter
+    fun schedule(minutes: Int) {
+        if (LitzPlayer.service != null) LitzPlayer.sleep(minutes)
+        close()
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("定时停止") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (active) Strong(if (deck.stopAfter) "播完这首暂停" else
+                clockText(deck.stopAt - android.os.SystemClock.elapsedRealtime()) + " 后暂停", 15, Tide)
+            OutlinedTextField(input, { input = it.filter(Char::isDigit).take(3) },
+                Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(16.dp),
+                label = { Text("1 至 720 分钟") },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(15, 30, 45, 60, 90).forEach { minutes ->
+                    val selected = input == minutes.toString()
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) Navy else SoftSea).clickable { input = minutes.toString() }
+                        .heightIn(min = 45.dp), contentAlignment = Alignment.Center) {
+                        Strong(minutes.toString(), 15, if (selected) Color.White else Navy)
+                    }
+                }
+            }
+            if (!deck.stopAfter) FilledTonalButton({ schedule(-1) }, Modifier.fillMaxWidth()) { Text("播完这首暂停") }
+            if (active) TextButton({ schedule(0) }, Modifier.fillMaxWidth()) { Text("取消定时") }
+        }
+    }, confirmButton = {
+        TextButton({ schedule(input.toInt()) }, enabled = (input.toIntOrNull() ?: 0) in 1..720) { Text("开始倒计时") }
+    }, dismissButton = { TextButton(close) { Text("返回") } })
 }
