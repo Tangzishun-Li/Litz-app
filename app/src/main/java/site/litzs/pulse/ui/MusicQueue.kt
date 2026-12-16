@@ -67,7 +67,7 @@ private suspend fun LazyListState.follow(slot: Int) {
 }
 
 @Composable
-internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
+internal fun QueueList(deck: Deck, browser: QueueBrowser, compact: Boolean, show: () -> Unit) {
     val c = LocalContext.current
     val directionality = androidx.compose.ui.platform.LocalLayoutDirection.current
     val order = remember(deck.ids, deck.shuffled) { deck.playbackIndices() }
@@ -153,12 +153,15 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
                 enabled = drag == null, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text(direction + if (browsing) "回到当前" else "当前曲目")
             }
-            ModeButton(deck, enabled = drag == null)
+            if (compact) ModeButton(deck, enabled = drag == null)
             if (undo) TextButton({ LitzPlayer.undo(c) }, enabled = drag == null,
                 contentPadding = PaddingValues(horizontal = 6.dp)) { Text("撤销") }
             Box {
-                IconButton({ more = true }, enabled = drag == null) {
-                    Glyph(Mark.MORE, Print, 23.dp, "队列选项")
+                TextButton({ more = true }, enabled = drag == null,
+                    contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Glyph(Mark.BOOKMARK, Tide, 18.dp, "队列选项")
+                    Spacer(Modifier.width(5.dp))
+                    Text("保存")
                 }
                 DropdownMenu(more, { more = false }) {
                     DropdownMenuItem({ Text("存为歌单") }, { more = false; save = true })

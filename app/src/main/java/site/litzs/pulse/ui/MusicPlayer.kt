@@ -293,7 +293,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                         focusWords = !focusWords
                                     }
                                 }
-                                else -> QueueList(deck, browser, ::leaveQueue)
+                                else -> QueueList(deck, browser, compact, ::leaveQueue)
                             }
                         }
                     }
@@ -327,8 +327,16 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                 } finally { savingLike = false }
                             }
                         }, Modifier.size(48.dp), enabled = !savingLike) {
-                            Glyph(Mark.HEART, if (liked == true) Copper else Quiet, 25.dp,
-                                if (liked == true) "取消喜欢" else "喜欢")
+                            if (liked == true) Canvas(Modifier.size(26.dp).semantics { contentDescription = "取消喜欢" }) {
+                                val u = size.minDimension / 24f
+                                val heart = Path().apply {
+                                    moveTo(12*u, 21*u)
+                                    cubicTo(-5*u, 11*u, 4*u, -2*u, 12*u, 7*u)
+                                    cubicTo(20*u, -2*u, 29*u, 11*u, 12*u, 21*u)
+                                    close()
+                                }
+                                drawPath(heart, Copper)
+                            } else Glyph(Mark.HEART, Quiet, 25.dp, "喜欢")
                         }
                     }
                     if (deck.error.isNotBlank()) {
@@ -405,18 +413,37 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                 if(deck.stopAt>0) Small(clockText(deck.stopAt-SystemClock.elapsedRealtime())+" 后暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
                 if (page == 2) {
                     Centerpiece(Modifier.fillMaxWidth().weight(1f))
-                    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick=::leaveQueue).padding(6.dp)) {
-                            Strong(t.name, 15)
-                            Small(deck.error.ifBlank { (if (playing) "播放中" else "已暂停") + "  ·  " + clockText(pos) },
-                                if (deck.error.isBlank()) Tide else Copper, lines = 1)
+                    val slim = compact || browser.searching
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(18.dp))
+                        .background(Color.White.copy(.74f)).padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable(onClick=::leaveQueue)
+                            .padding(3.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (!slim) Cover(t, 48.dp)
+                            Column(Modifier.weight(1f)) {
+                                Strong(t.name, if (slim) 15 else 17)
+                                if (slim) Small(deck.error.ifBlank {
+                                    (if (playing) "播放中" else "已暂停") + "  ·  " + clockText(pos)
+                                }, if (deck.error.isBlank()) Tide else Copper, lines = 1)
+                                else Small(t.artist.ifBlank { t.provider }, lines = 1)
+                            }
+                            if (!slim) Strong(if (queueParent == 1) "回到歌词" else "回到封面", 14, Tide,
+                                Modifier.padding(end = 6.dp))
                         }
-                        SkipButton(-1, edge = 46.dp) { LitzPlayer.next(c,-1) }
-                        FilledIconButton({deck.toggleHere(c)}, colors=IconButtonDefaults.filledIconButtonColors(containerColor=Navy)) {
-                            Glyph(if(playing) Mark.PAUSE else Mark.PLAY, Color.White, 21.dp, deck.transportLabel)
+                        if (slim) {
+                            SkipButton(-1, edge = 46.dp) { LitzPlayer.next(c,-1) }
+                            FilledIconButton({deck.toggleHere(c)}, colors=IconButtonDefaults.filledIconButtonColors(containerColor=Navy)) {
+                                Glyph(if(playing) Mark.PAUSE else Mark.PLAY, Color.White, 21.dp, deck.transportLabel)
+                            }
+                            SkipButton(1, edge = 46.dp) { LitzPlayer.next(c,1) }
                         }
-                        SkipButton(1, edge = 46.dp) { LitzPlayer.next(c,1) }
+                    }
+                    if (!slim) {
+                        if (deck.error.isNotBlank()) PlaybackRecovery(deck, { versions=true }, { controls=true })
+                        else MusicSeek(deck, activePath, peaks, preview) { preview=it }
+                        Transport(deck, compact = true, allowModeChange = browser.drag == null)
+                        Spacer(Modifier.height(8.dp))
                     }
                 } else if (page==1 && focusWords) {
                     Centerpiece(Modifier.fillMaxWidth().weight(1f))

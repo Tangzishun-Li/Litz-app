@@ -117,12 +117,12 @@ internal fun ModeButton(deck: Deck, enabled: Boolean = true) {
 }
 
 @Composable
-internal fun Transport(deck: Deck, compact: Boolean) {
+internal fun Transport(deck: Deck, compact: Boolean, allowModeChange: Boolean = true) {
     val c = LocalContext.current
     val active = (deck.playing || deck.loading) && deck.error.isBlank()
     Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 3.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        ModeButton(deck)
+        ModeButton(deck, enabled = allowModeChange)
         SkipButton(-1) { LitzPlayer.next(c, -1) }
         Box(Modifier.size(if (compact) 58.dp else 76.dp).shadow(if (compact) 2.dp else 6.dp, CircleShape)
             .background(Navy, CircleShape).clip(CircleShape)

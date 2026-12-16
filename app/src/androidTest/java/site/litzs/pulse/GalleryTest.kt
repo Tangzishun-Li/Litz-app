@@ -347,6 +347,10 @@ class GalleryTest {
         ui.onNodeWithText("退出全屏").performClick()
         ui.onNodeWithText("队列 6").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithText("小城夜航").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("queue-list").assertIsDisplayed()
+        ui.onNodeWithText("回到歌词").assertIsDisplayed()
+        ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
+        ui.onNodeWithContentDescription("队列选项").assertIsDisplayed()
         capture("queue")
         ui.runOnIdle {player=false;extra=2}
         ui.waitUntil(8000){ui.onAllNodesWithText("桌面音乐").fetchSemanticsNodes().isNotEmpty()}
