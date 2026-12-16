@@ -378,4 +378,119 @@ class CloudPlaylistTest {
         ui.onNodeWithText("取消").performClick()
         assertEquals(1, writes.size)
     }
+
+    @Test fun automaticFollowRequiresConsentAndManualHistoryStillNeedsASelection() {
+        val liked = item(807, "我喜欢的音乐", "playlist")
+        val changes = CopyOnWriteArrayList<String>()
+        val tasks = CopyOnWriteArrayList<List<String>>()
+        val revision = "f".repeat(32)
+        var status = "off"
+        val api = AccountLibrary(
+            request = { input ->
+                when (input.getString("op")) {
+                    "lists" -> JSONObject().put("items", JSONArray().put(liked)).put("state", "ready")
+                    "open" -> page(20, 23, 3).put("offset", 0)
+                    else -> error("unexpected request")
+                }
+            },
+            control = { action, keys ->
+                assertEquals("queue", action)
+                tasks.add(keys)
+                keys.size
+            },
+            followRequest = { request ->
+                val op = request.getString("op")
+                assertTrue(request.toString().toByteArray().size < 4096)
+                assertEquals(liked.getString("key"), request.getString("key"))
+                if (op != "state") {
+                    assertEquals(3, request.length())
+                    assertEquals(revision, request.getString("revision"))
+                    changes.add(op)
+                    status = when (op) {
+                        "start", "resume", "check" -> "active"
+                        "pause" -> "paused"
+                        "stop" -> "off"
+                        else -> error("unexpected mutation")
+                    }
+                } else assertEquals(2, request.length())
+                JSONObject().put("state", status).put("revision", revision)
+                    .put("queuePaused", false).put("baseline", 3)
+                    .put("checked", 1_780_000_000L).put("success", 1_780_000_000L)
+                    .put("added", 0).put("skipped", 0).put("pending", 0)
+            },
+        )
+        ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
+        fun tap(title: String, scroll: Boolean = false) {
+            ui.waitUntil(10_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+            val node = ui.onNodeWithText(title)
+            if (scroll) node.performScrollTo()
+            node.performClick()
+        }
+        tap("我喜欢的音乐")
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("playlist-follow").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("playlist-follow").performClick()
+        tap("收起")
+        assertTrue(changes.isEmpty())
+        ui.onNodeWithTag("playlist-follow").performClick()
+        tap("仅同步新增歌曲")
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("立即检查").fetchSemanticsNodes().isNotEmpty() }
+        frame("follow")
+        tap("立即检查")
+        tap("暂停检查", true)
+        tap("恢复检查", true)
+        tap("关闭同步", true)
+        tap("返回")
+        assertEquals(listOf("start", "check", "pause", "resume"), changes.toList())
+        tap("关闭同步", true)
+        tap("确认关闭")
+        tap("选择历史歌曲", true)
+        assertEquals("stop", changes.last())
+        assertTrue(tasks.isEmpty())
+        tap("曲目 21")
+        tap("交给飞牛")
+        ui.waitUntil(10_000) {
+            ui.onAllNodes(hasText("加入队列") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("加入队列").assertIsEnabled().performClick()
+        ui.waitUntil(5_000) { tasks.isNotEmpty() }
+        assertEquals(listOf(listOf(item(20, "曲目 21").getString("key"))), tasks.toList())
+    }
+
+    @Test fun missingReceiverRequiresAnExplicitPairingTapAndNeverStartsSync() {
+        val requests = CopyOnWriteArrayList<String>()
+        val codes = CopyOnWriteArrayList<String>()
+        val card = item(808, "我的歌单", "playlist")
+        val api = AccountLibrary(
+            request = { input ->
+                when (input.getString("op")) {
+                    "lists" -> JSONObject().put("items", JSONArray().put(card)).put("state", "ready")
+                    "open" -> page(0, 3, 3)
+                    else -> error("unexpected request")
+                }
+            },
+            control = { _, _ -> error("unused") },
+            followRequest = { request ->
+                requests.add(request.getString("op"))
+                JSONObject().put("state", "pair")
+            },
+            issueNasCode = {
+                codes.add("pair")
+                LinkCode("fixture", "A".repeat(20), 1_800_000_000L)
+            },
+        )
+        ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("我的歌单").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("我的歌单").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("playlist-follow").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("playlist-follow").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("生成飞牛配对码").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("生成飞牛配对码").performScrollTo().assertIsDisplayed().assertHasClickAction()
+        frame("receiver")
+        ui.onNodeWithText("仅同步新增歌曲").assertDoesNotExist()
+        assertTrue(codes.isEmpty())
+        ui.onNodeWithText("生成飞牛配对码").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("复制配对码").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("pair"), codes.toList())
+        assertTrue(requests.isNotEmpty() && requests.all { it == "state" })
+    }
 }

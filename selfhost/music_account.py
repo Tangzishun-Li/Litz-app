@@ -5,6 +5,7 @@ import threading
 import time
 from collections import OrderedDict
 
+import playlist_follow
 from music_shelf import check
 
 
@@ -52,8 +53,7 @@ class AccountPlaylists:
                          (secrets.token_hex(16) if linked else "",))
             conn.execute("INSERT OR REPLACE INTO options VALUES('netease_bound',?)", ('1' if linked else '0',))
             conn.execute("DELETE FROM options WHERE k='netease_changing'")
-            # Litz follow invalidate slot
-            # conn holds BEGIN IMMEDIATE under session_lock.
+            playlist_follow.invalidate(conn)
             with self.lock:
                 self.recent.clear()
 

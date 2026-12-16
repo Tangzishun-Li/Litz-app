@@ -315,7 +315,7 @@ private fun ColumnScope.CloudSongs(
             finally { savingLike = false }
         }
     }
-    // Litz playlist sync slot
+    PlaylistFollow(api, card, chooseHistory = if (rows.isEmpty()) null else ({ picking = true }))
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (issue.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
         Small(issue, Copper, Modifier.weight(1f), 3)

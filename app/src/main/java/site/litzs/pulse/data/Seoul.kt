@@ -35,22 +35,30 @@ internal object Seoul {
     private val account = http.newBuilder().retryOnConnectionFailure(false)
         .callTimeout(28, TimeUnit.SECONDS).readTimeout(24, TimeUnit.SECONDS).build()
 
-    suspend fun playlists(p: Pairing?, json: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        require(supports(p)) { "请先验证手机" }
-        val request = PhoneIdentity.request(PhoneIdentity.EDGE, "/music/search", json.toByteArray())
-        kotlinx.coroutines.suspendCancellableCoroutine { wait ->
-            val call = account.newCall(request)
-            wait.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : okhttp3.Callback {
-                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
-                    wait.resumeWith(Result.failure(e))
-                }
-                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                    wait.resumeWith(runCatching { answer("/music/search", response) })
-                }
-            })
+    private val follow = account.newBuilder().callTimeout(48, TimeUnit.SECONDS)
+        .readTimeout(44, TimeUnit.SECONDS).build()
+
+    suspend fun playlists(p: Pairing?, json: String) = playlistRequest(p, "/music/search", json)
+
+    suspend fun followPlaylist(p: Pairing?, json: String) = playlistRequest(p, "/music/follow", json)
+
+    private suspend fun playlistRequest(p: Pairing?, path: String, json: String): String =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            require(supports(p)) { "请先验证手机" }
+            val request = PhoneIdentity.request(PhoneIdentity.EDGE, path, json.toByteArray())
+            kotlinx.coroutines.suspendCancellableCoroutine { wait ->
+                val call = (if (path == "/music/follow") follow else account).newCall(request)
+                wait.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                        wait.resumeWith(Result.failure(e))
+                    }
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                        wait.resumeWith(runCatching { answer(path, response) })
+                    }
+                })
+            }
         }
-    }
 
     fun read(p: Pairing?, path: String, body: String? = null): String {
         require(p != null && supports(p)) { "请先验证手机" }
@@ -83,6 +91,10 @@ internal object Seoul {
                 val reason =
                     when (code) {
                         "playlist_expired" -> "歌单已过期，请重新打开"
+                        "follow_changed" -> "同步状态或账号有变化，请刷新后重新确认"
+                        "follow_busy" -> "正在检查另一张歌单，请稍后再试"
+                        "follow_paused" -> "飞牛入库已暂停，请先在入库任务里恢复"
+                        "follow_limit" -> "最多同步 50 张歌单，请先关闭不再需要的同步"
                         "playlist_size" -> "这张歌单超过服务的单次读取上限，请先拆分歌单"
                         "receiver_needed" -> "请启动支持曲库扫描的飞牛接收端"
                         "scan_active" -> "已有扫描任务，请更新进度"
