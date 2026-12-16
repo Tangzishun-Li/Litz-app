@@ -201,6 +201,54 @@ class ServerTest(unittest.TestCase):
         asset["browser_download_url"]="https://example.org/different"
         self.assertRaises(ValueError,update_cache.manifest,data)
 
+    def test_previews_need_a_bound_device_and_cannot_replace_latest(self):
+        import hashlib
+        import update_cache
+        def row(version, preview=True):
+            apk = version.encode()
+            tag, name = "v"+version, f"Litz-{version}.apk"
+            asset = dict(name=name, digest="sha256:"+hashlib.sha256(apk).hexdigest(), size=len(apk),
+                         browser_download_url=f"https://github.com/{update_cache.PROJECT}/releases/download/{tag}/{name}")
+            data = dict(tag_name=tag, assets=[asset])
+            if preview:
+                data.update(prerelease=True, draft=False)
+            return data
+        stable = row("5.2.3", False)
+        early = row("5.2.4-reader")
+        latest = row("5.2.10-reader")
+        music = row("5.2.4-music")
+        bad = [stable, dict(music, draft=True), dict(early, prerelease=False),
+               dict(early, prerelease="true"), row("5.2.4-internal"), "invalid", None]
+        self.assertEqual({}, update_cache.preview_catalog(bad))
+        self.assertEqual({"music":music, "reader":latest},
+                         update_cache.preview_catalog([latest, early, music, *bad]))
+        self.assertEqual({}, update_cache.preview_catalog([music,music]))
+        self.assertRaises(ValueError, update_cache.manifest, music)
+        self.assertRaises(ValueError, update_cache.manifest, stable, preview=True)
+        self.assertRaises(ValueError, update_cache.manifest, dict(early, assets=early["assets"]*2), preview=True)
+        self.activate()
+        path = "/updates/previews"
+        self.assertEqual((401,b""), self.send("/pulse-edge"+path))
+        self.assertEqual(404, self.api(path,hub=True)[0])
+        self.assertEqual((200,b"[]"), self.api(path))
+        update_cache.store(self.root, stable, io.BytesIO(b"5.2.3"))
+        def save(data):
+            update_cache.store(self.root,data,io.BytesIO(data["tag_name"][1:].encode()),preview=True)
+        save(early)
+        save(music)
+        self.assertEqual([music,early], json.loads(self.api(path)[1]))
+        target = "/updates/apk/" + early["assets"][0]["digest"][7:]
+        self.assertEqual((401,b""), self.send("/pulse-edge"+target))
+        self.assertEqual((200,b"5.2.4-reader"), self.api(target))
+        self.assertRaises(ValueError, update_cache.store, self.root, latest, io.BytesIO(b"bad"), preview=True)
+        self.assertEqual([music,early], json.loads(self.api(path)[1]))
+        save(latest)
+        self.assertEqual(404, self.api(target)[0])
+        self.assertEqual([music,latest], json.loads(self.api(path)[1]))
+        (self.root/"updates"/"preview-reader.json").write_text(json.dumps(music))
+        self.assertEqual([music], json.loads(self.api(path)[1]))
+        self.assertEqual(stable, json.loads(self.api("/updates/latest")[1]))
+
     def test_process_costs_are_read_only_after_binding_and_agent_consent(self):
         path="/processes/seoul"
         self.assertEqual(401,self.send("/pulse-edge"+path)[0])

@@ -67,6 +67,28 @@ class ReleaseDownloadTest {
         assertTrue(authorized)
     }
 
+    @Test fun changingPreviewDoesNotLoseAnotherChannelsIncompleteBytes() {
+        val song = release().copy(name = "5.2.4-music")
+        val clip = ReleaseDownload(tmp.root, song, engine { reply(it, content.copyOf(2083), unknown = true) })
+        assertThrows(IOException::class.java) { clip.fetch({}, { fail() }) }
+        val other = content.reversedArray()
+        val book = release(other).copy(name = "5.2.4-reader")
+        val read = ReleaseDownload(tmp.root, book, engine {
+            assertNull(it.header("Range"))
+            reply(it, other)
+        }).fetch({}, { assertArrayEquals(other, it.readBytes()) })
+        assertEquals("Litz-5.2.4-reader.apk", read.name)
+        assertEquals(2083L, clip.present())
+        val songFile = ReleaseDownload(tmp.root, song, engine {
+            assertEquals("bytes=2083-", it.header("Range"))
+            reply(it, content.copyOfRange(2083,content.size),206,
+                "bytes 2083-" + (content.size - 1) + "/" + content.size)
+        }).fetch({}, ::valid)
+        assertEquals("Litz-5.2.4-music.apk", songFile.name)
+        assertFalse(read.exists())
+        valid(songFile)
+    }
+
     @Test fun replacesPartialWhenServerIgnoresRange() {
         stopEarly(5017)
         val resumed = ReleaseDownload(tmp.root, release(), engine {

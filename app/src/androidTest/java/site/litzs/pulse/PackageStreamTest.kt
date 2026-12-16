@@ -34,6 +34,7 @@ class PackageStreamTest {
         check(installed in setOf(1,18) && !ServiceProfile.routes.ready)
         val fixture = File(c.cacheDir, "fixture-for-upgrade.apk")
         val target = checkNotNull(args.getString("targetVersion"))
+        val preview = checkNotNull(LitzVersion.read(target)).channel != null
         val sha = MessageDigest.getInstance("SHA-256")
         ParcelFileDescriptor.AutoCloseInputStream(
             driver.uiAutomation.executeShellCommand("cat /data/local/tmp/litz-test-next.apk")
@@ -57,7 +58,7 @@ class PackageStreamTest {
                 val alternative = requireNotNull(c.packageManager.getPackageArchiveInfo(wrong.absolutePath,0))
                 assertEquals(c.packageName, alternative.packageName)
                 assertEquals(target, alternative.versionName)
-                val error = assertThrows(IllegalArgumentException::class.java) { Releases.verify(c, wrong, target) }
+                val error = assertThrows(IllegalArgumentException::class.java) { Releases.verify(c, wrong, target, previewSelected = preview) }
                 assertEquals("安装包签名不一致",error.message)
                 assertThrows(IllegalArgumentException::class.java) { Releases.verify(c, fixture, "0.0") }
             } finally {
@@ -122,7 +123,7 @@ class PackageStreamTest {
             }) { file ->
                 val provider = c.packageName+".install"
                 assertTrue(runCatching { FileProvider.getUriForFile(c, provider, file) }.isFailure)
-                Releases.verify(c,file,target)
+                Releases.verify(c,file,target,previewSelected = preview)
             }
             worker.join(2000)
             check(!worker.isAlive)

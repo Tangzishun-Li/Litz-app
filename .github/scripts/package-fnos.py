@@ -48,7 +48,7 @@ def check_playback_code():
 
 
 def build(version, path):
-    if not re.fullmatch(r"5(?:\.[0-9]+){1,2}", version):
+    if not re.fullmatch(r"5\.[0-9]+(?:\.[0-9]+(?:-(?:music|reader|interests|rss))?)?", version):
         raise ValueError("The release kit must use the same 5.x or 5.x.y version as Litz")
     target = path / ("Litz-" + version + "-fnOS.zip")
     payload = {}
@@ -75,7 +75,7 @@ def build(version, path):
 
 if __name__ == "__main__":
     check_playback_code()
-    version, = re.findall(r'versionName = if \(migrationFile == null\) "([\d.]+)"', (ROOT/"app/build.gradle.kts").read_text())
+    version, = re.findall(r'versionName = if \(migrationFile == null\) "([\d.]+(?:-(?:music|reader|interests|rss))?)"', (ROOT/"app/build.gradle.kts").read_text())
     directory = ROOT/"out"/"fnos"
     directory.mkdir(parents=True, exist_ok=True)
     kit = build(version, directory)
