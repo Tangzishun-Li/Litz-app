@@ -352,12 +352,8 @@ internal fun ColumnScope.EditionChapterPicker(preview:EditionPreview,selected:In
     choose:(Int)->Unit,confirm:(String)->Unit,read:()->Unit) {
     val original=preview.old
     var term by remember {mutableStateOf("")}
-    val toc by chapterMatches(preview.toc,term)
-    val state=rememberLazyListState()
-    LaunchedEffect(preview,term,toc) {
-        if(toc.isNotEmpty())state.scrollToItem(
-            if(term.isNotEmpty())0 else (selected.takeIf {it>=0}?:original.chapter).coerceIn(toc.indices))
-    }
+    // Filtering starts empty. Capture one result for both initial position and lazy item keys.
+    val toc=chapterMatches(preview.toc,term).value
     EditionHeader(180.dp) {compact->
         val verified=original.matches(preview.edition)
         val source=preview.edition.site.name+" · "+preview.edition.hit.author.ifBlank {"作者未知"}
@@ -376,13 +372,16 @@ internal fun ColumnScope.EditionChapterPicker(preview:EditionPreview,selected:In
             TextButton(read,enabled=selected>=0 && enabled){Text("试读")}
         }
     }
-    LazyColumn(Modifier.weight(1f),state=state) {
-        items(toc,key={it}) {i->
-            Row(Modifier.fillMaxWidth().background(if(i==selected)SoftSea else Color.Transparent,RoundedCornerShape(12.dp))
-                .clickable(enabled=enabled){choose(i)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                RadioButton(i==selected,null,Modifier.padding(horizontal=10.dp))
-                Text((i+1).toString()+"   "+preview.toc[i].name,Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
-                if(i==preview.suggested)Small("匹配",Tide)
+    if(toc.isEmpty())Spacer(Modifier.weight(1f)) else key(preview,term) {
+        val initial=if(term.isNotEmpty())0 else (selected.takeIf {it>=0}?:original.chapter).coerceIn(toc.indices)
+        LazyColumn(Modifier.weight(1f),state=rememberLazyListState(initial)) {
+            items(toc,key={it}) {i->
+                Row(Modifier.fillMaxWidth().background(if(i==selected)SoftSea else Color.Transparent,RoundedCornerShape(12.dp))
+                    .clickable(enabled=enabled){choose(i)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    RadioButton(i==selected,null,Modifier.padding(horizontal=10.dp))
+                    Text((i+1).toString()+"   "+preview.toc[i].name,Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
+                    if(i==preview.suggested)Small("匹配",Tide)
+                }
             }
         }
     }
