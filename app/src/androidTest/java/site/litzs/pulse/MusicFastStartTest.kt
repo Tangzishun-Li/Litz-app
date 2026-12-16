@@ -50,6 +50,217 @@ class MusicFastStartTest {
             .body(bytes.toResponseBody("audio/flac".toMediaType())).build()
     }.build()
 
+    @Test fun relayOnlyFlacRecoversAtThreeSixteenWhileAsleepAndHonoursPause() {
+        val driver = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse" && android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val c = driver.targetContext
+        val power = c.getSystemService(android.os.PowerManager::class.java)
+        val signal = driver.context.assets.open("codec-fixture/Basin.flac").use { it.readBytes() }
+        val relay = NasProfile(NasRoute.RELAY, "https://audio.invalid", "demo", "offline", "g".repeat(48), false)
+        val doc = "litz-nas:" + relay.identity + ":basin"
+        val song = Track("nas-" + digest(doc), "湖畔", "合成", "样本", "飞牛", 391, "song", "", "",
+            signal.size.toLong(), "", doc, "", Pressing(sourceCodec = "FLAC"))
+        val fail = java.util.concurrent.atomic.AtomicInteger()
+        val lost = java.util.concurrent.atomic.AtomicInteger()
+        val ranges = java.util.concurrent.atomic.AtomicInteger()
+        fun shell(command: String) {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(driver.uiAutomation.executeShellCommand(command))
+                .bufferedReader().use { it.readText() }
+        }
+        fun until(phase: String, ok: () -> Boolean) {
+            val end = android.os.SystemClock.elapsedRealtime() + 23_000L
+            while (!ok() && android.os.SystemClock.elapsedRealtime() < end) android.os.SystemClock.sleep(65)
+            assertTrue(phase + " " + LitzPlayer.state.value.failure, ok())
+        }
+        PlaybackTransport.fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            check(r.method == "POST" && r.url.host == "audio.invalid" && r.url.query == null)
+            check(r.header("X-Litz-Gate") == "g".repeat(48))
+            val reply = Response.Builder().protocol(Protocol.HTTP_1_1).request(r).message("Synthetic relay")
+            if (fail.getAndUpdate { maxOf(0, it - 1) } > 0) {
+                lost.incrementAndGet()
+                return@addInterceptor reply.code(503).body("".toResponseBody()).build()
+            }
+            val range = r.header("Range")?.removePrefix("bytes=")
+            val start = range?.substringBefore('-')?.toIntOrNull() ?: 0
+            val end = minOf(range?.substringAfter('-')?.toIntOrNull() ?: signal.lastIndex, signal.lastIndex)
+            if (start > 0) ranges.incrementAndGet()
+            val data = signal.copyOfRange(start, end + 1)
+            if (range != null) reply.header("Content-Range", "bytes " + start + "-" + end + "/" + signal.size)
+            reply.code(if (range == null) 200 else 206)
+                .header("ETag", "\"signal\"").header("Content-Length", data.size.toString())
+                .body(data.toResponseBody("audio/flac".toMediaType())).build()
+        }.build()
+        try {
+            NasAccess.select(c, relay)
+            MusicRoutes.change(c, RoutePreference.ORIGINAL)
+            ui.setContent { ChajianTheme { PlayerStrip {} } }
+            ui.runOnIdle { LitzPlayer.play(c, listOf(song), offset = 196_000L) }
+            until("FLAC started") { LitzPlayer.state.value.let { it.playing && it.position >= 196_000L } }
+            val original = LitzPlayer.state.value.currentId
+            val service = checkNotNull(LitzPlayer.service)
+            shell("input keyevent KEYCODE_SLEEP")
+            until("display off") { !power.isInteractive }
+            val before = LitzPlayer.state.value.position
+            fail.set(2)
+            driver.runOnMainSync { LitzPlayer.routeChanged() }
+            until("no second route required") {
+                lost.get() >= 2 && LitzPlayer.state.value.let { it.playing && it.position > before + 500L }
+            }
+            val deck = LitzPlayer.state.value
+            assertFalse(power.isInteractive)
+            assertSame(service, LitzPlayer.service)
+            assertEquals(original, deck.currentId)
+            assertTrue(deck.position < before + 9_000L && deck.seekable && deck.error.isEmpty())
+            assertTrue(ranges.get() > 0)
+            assertEquals(NasRoute.RELAY, LitzPlayer.route.value)
+            // A pending retry cannot undo explicit pause, even after radio recovery.
+            fail.set(1)
+            driver.runOnMainSync { LitzPlayer.routeChanged() }
+            until("third failed open") { lost.get() >= 3 }
+            android.os.SystemClock.sleep(220)
+            driver.runOnMainSync { LitzPlayer.toggle(c) }
+            android.os.SystemClock.sleep(1_600)
+            assertFalse(LitzPlayer.state.value.playing)
+            assertFalse(LitzPlayer.state.value.loading)
+            val stopped = LitzPlayer.state.value.position
+            assertTrue(stopped >= before)
+            driver.runOnMainSync { LitzPlayer.toggle(c) }
+            until("retry without rebuilding the queue") {
+                LitzPlayer.state.value.let { it.playing && it.position > stopped + 300L }
+            }
+            assertEquals(original, LitzPlayer.state.value.currentId)
+            assertEquals(3, lost.get())
+
+            // A controller may be recreated after Android has removed a paused service.
+            // Use an actual media-button broadcast, never a call to LitzPlayer.toggle.
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+            until("interactive") { power.isInteractive }
+            driver.runOnMainSync { LitzPlayer.stop(c) }
+            val resumeAt = LitzPlayer.state.value.position
+            assertTrue(resumeAt >= stopped)
+            val button = android.content.Intent(android.content.Intent.ACTION_MEDIA_BUTTON)
+                .setClass(c, ResumeButton::class.java)
+                .putExtra(android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY))
+            driver.waitForIdleSync()
+            val sections = c.getSharedPreferences("sections_v3", 0)
+            val enabled = Part.MUSIC.enabled(c)
+            try {
+                sections.edit().putBoolean(Part.MUSIC.name, false).apply()
+                driver.runOnMainSync { ResumeButton().onReceive(c, button) }
+                driver.waitForIdleSync()
+                assertNull(LitzPlayer.service)
+                assertEquals(original, LitzPlayer.state.value.currentId)
+            } finally { sections.edit().putBoolean(Part.MUSIC.name, enabled).apply() }
+            c.sendBroadcast(button)
+            until("a new session restores on a media button") {
+                LitzPlayer.service !== service && LitzPlayer.state.value.let {
+                    it.currentId == original && it.playing && it.position > resumeAt + 200L
+                }
+            }
+            assertTrue(LitzPlayer.state.value.position < resumeAt + 9000L)
+            assertEquals(NasRoute.RELAY, LitzPlayer.route.value)
+        } finally {
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+            driver.runOnMainSync { LitzPlayer.stop(c, true) }
+            PlaybackTransport.fixture = null
+            NasAccess.forget(c, NasRoute.RELAY)
+        }
+    }
+
+    @Test fun signedPagesUseCachedBytesOnlyAfterSuccessfulMatchingAuthorization() {
+        val scope = NasReadBuffer()
+        val checked = java.util.concurrent.atomic.AtomicInteger()
+        val code = java.util.concurrent.atomic.AtomicInteger(200)
+        val stamp = java.util.concurrent.atomic.AtomicInteger(1)
+        val datesOnly = java.util.concurrent.atomic.AtomicBoolean(false)
+        val all = ByteArray(NasReadBuffer.BLOCK * 2) { (it % 73).toByte() }
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val network = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            calls.incrementAndGet()
+            val reply = Response.Builder().protocol(Protocol.HTTP_1_1).request(r).message("NAS fixture")
+            if (code.get() != 200) return@addInterceptor reply.code(code.get()).body("".toResponseBody()).build()
+            val start = r.header("Range")?.removePrefix("bytes=")?.substringBefore("-")?.toInt() ?: 0
+            val bytes = all.copyOfRange(start, all.size)
+            if (start > 0) reply.header("Content-Range", "bytes " + start + "-" + all.lastIndex + "/" + all.size)
+            if (datesOnly.get()) reply.header("Last-Modified", "Wed, 02 Dec 2026 10:30:0" + stamp.get() + " GMT")
+            else reply.header("ETag", "\"v" + stamp.get() + "\"")
+            reply.code(if (start > 0) 206 else 200)
+                .header("Content-Length", bytes.size.toString()).body(bytes.toResponseBody()).build()
+        }.build()
+        fun source() = NasBufferSource(OkHttpDataSource.Factory(network).createDataSource(), scope) {
+            checked.incrementAndGet()
+        }
+        val spec = request().buildUpon().setKey("nas-window/test").build()
+        fun readPrefix(count: Int): ByteArray {
+            val src = source()
+            try {
+                assertEquals(all.size.toLong(), src.open(spec))
+                val bytes = ByteArray(count)
+                var cursor = 0
+                while (cursor < count) {
+                    val n = src.read(bytes, cursor, count - cursor)
+                    check(n > 0)
+                    cursor += n
+                }
+                return bytes
+            } finally { src.close() }
+        }
+        assertArrayEquals(all.copyOf(NasReadBuffer.BLOCK), readPrefix(NasReadBuffer.BLOCK))
+        assertEquals(1, calls.get())
+        code.set(403)
+        assertTrue(runCatching { readPrefix(64) }.isFailure)
+        assertEquals(2, calls.get())
+        code.set(200)
+        assertArrayEquals(all, readPrefix(all.size))
+        assertEquals(1, checked.get())
+        assertEquals(4, calls.get())
+        stamp.set(2)
+        all[0] = 44
+        assertEquals(44, readPrefix(1)[0].toInt())
+        assertEquals(5, calls.get())
+        // Many Subsonic relays return a date and length but no ETag.
+        datesOnly.set(true)
+        assertArrayEquals(all.copyOf(NasReadBuffer.BLOCK), readPrefix(NasReadBuffer.BLOCK))
+        assertArrayEquals(all, readPrefix(all.size))
+        assertEquals(2, checked.get())
+        stamp.set(3)
+        all[0] = 23
+        assertEquals(23, readPrefix(1)[0].toInt())
+        scope.release()
+    }
+
+    @Test fun networkBudgetAndWindowAreBoundedAndCannotBridgeMissingRanges() {
+        val budget = PlaybackRecovery()
+        assertEquals(listOf(850L, 2500L, 6000L, null), List(4) { budget.next("one", it * 30L) })
+        assertNull(budget.next("one", 120L))
+        assertEquals(850L, budget.next("another", 140L))
+        assertEquals(850L, budget.next("another", 61_000L))
+        val block = NasReadBuffer.BLOCK
+        val cache = NasReadBuffer(2 * block)
+        val sample = ByteArray(block * 3) { (it % 127).toByte() }
+        val out = ByteArray(64)
+        cache.put("a", 64, sample, 64, 64)
+        cache.put("a", 256, sample, 256, 64)
+        assertFalse(cache.covers("a", 126, 136))
+        assertFalse(cache.covers("a", 200, 2))
+        assertEquals(64, cache.copy("a", 256, out, 0, 64))
+        assertArrayEquals(sample.copyOfRange(256, 320), out)
+        cache.put("a", 0, sample, 0, sample.size)
+        assertEquals(2 * block, cache.allocatedBytes())
+        assertFalse(cache.covers("a", 0, 8))
+        assertTrue(cache.covers("a", block.toLong(), block * 2L))
+        assertFalse(cache.covers("b", block.toLong(), 8))
+        cache.release()
+        cache.put("a", 0, sample, 0, 1)
+        assertEquals(0, cache.allocatedBytes())
+    }
+
     @Test fun playbackReusesCatalogTlsButNotItsWholeRequestDeadline() {
         val catalog=NasMusic.http
         val player=NasMusic.playerHttp
