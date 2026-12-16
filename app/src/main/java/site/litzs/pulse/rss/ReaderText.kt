@@ -7,7 +7,7 @@ import org.jsoup.select.NodeTraversor
 import org.jsoup.select.NodeVisitor
 
 internal data class ReaderRun(val text: String, val bold: Boolean, val italic: Boolean,
-                              val code: Boolean, val strike: Boolean)
+                              val code: Boolean, val strike: Boolean, val link: String = "")
 internal data class ReaderBlock(val role: String, val depth: Int, val runs: List<ReaderRun>)
 
 /** Convert sanitized HTML or Markdown into native, selectable text. No WebView,
@@ -24,6 +24,7 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
     val headings = setOf("h1", "h2", "h3", "h4", "h5", "h6")
     val separate = headings + setOf("p", "div", "blockquote", "pre", "tr", "li", "hr", "ul", "ol")
     var marker = ""
+    var link = ""
     var length = 0
     fun finish() {
         if (spans.any { it.text.isNotBlank() }) {
@@ -46,18 +47,19 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
         val italic = "em" in stack || "i" in stack
         val code = "code" in stack || "pre" in stack
         val strike = "del" in stack || "s" in stack
-        var remaining = marker + text
+        val value = marker + text
         marker = ""
-        while (remaining.isNotEmpty()) {
-            var end = minOf(remaining.length, 3000 - length)
-            if (end in 1 until remaining.length && remaining[end - 1].isHighSurrogate()) end--
-            if (end == 0) {
+        var start = 0
+        while (start < value.length) {
+            var end = minOf(value.length, start + 3000 - length)
+            if (end < value.length && value[end - 1].isHighSurrogate()) end--
+            if (end == start) {
                 finish()
                 continue
             }
-            spans.add(ReaderRun(remaining.take(end), bold, italic, code, strike))
-            remaining = remaining.drop(end)
-            length += end
+            spans.add(ReaderRun(value.substring(start, end), bold, italic, code, strike, link))
+            length += end - start
+            start = end
             if (length >= 3000) finish()
         }
     }
@@ -66,6 +68,7 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
             val tag = node.nodeName()
             if (tag in separate) finish()
             if (tag == "ol") counters[depth] = 0
+            if (tag == "a") link = httpsSource(node.attr("href"))
             if (tag == "li") {
                 val seq = counters[depth - 1]
                 if (seq == null) marker = "•  " else {
@@ -85,6 +88,7 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
             val tag = node.nodeName()
             if (tag in separate) finish()
             if (tag == "ol") counters.remove(depth)
+            if (tag == "a") link = ""
             if (tag == "li") marker = ""
             stack.removeAt(stack.lastIndex)
         }

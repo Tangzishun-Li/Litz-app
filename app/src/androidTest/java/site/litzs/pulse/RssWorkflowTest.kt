@@ -189,6 +189,26 @@ class RssWorkflowTest {
         waitFor("霞鹜文楷")
         gallery("rss-typography")
         tap("取消")
+        ui.onNodeWithTag("rss-tab-1").performClick()
+        waitFor("我的订阅")
+        ui.onNodeWithContentDescription("管理河岸观察").assertIsDisplayed()
+        gallery("rss-directory")
+        ui.onNodeWithContentDescription("管理河岸观察").performClick()
+        waitFor("保存来源设置")
+        gallery("rss-source-options")
+        ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+        ui.onNodeWithTag("rss-tab-2").performClick()
+        waitFor("找订阅")
+        tap("今日简报")
+        waitFor("本机简报")
+        ui.onNodeWithTag("rss-tab-3").performClick()
+        waitFor("阅读设置")
+        gallery("rss-reader-settings")
+        tap("同步与提醒")
+        waitFor("保存同步设置")
+        ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+        ui.onNodeWithTag("rss-tab-0").performClick()
+        waitFor(source.story.title)
         ui.runOnIdle { index.value = index.value.copy(account = "b".repeat(64)) }
         ui.waitForIdle()
         ui.onNodeWithText(source.story.title).assertDoesNotExist()
@@ -423,6 +443,312 @@ class RssWorkflowTest {
         assertEquals(listOf("001", "user/-/state/com.google/starred", "fixture-token"),
             List(form.size) { form.value(it) })
         assertTrue(requests.none { it.url.toString().contains("fixture") })
+    }
+
+    @Test fun readYouLocalImportRefreshAndReopenKeepFlagsAndDoNotExposePrivateFeedUrls(): Unit = runBlocking {
+        val login = DirectReader.connect("", java.util.UUID.randomUUID().toString(), "", { true },
+            { error("A local account must never log in") }, ReaderService.Local)
+        libraries.add(login.id)
+        val source = ReaderSource("清晨", "https://local.invalid/feed?synthetic=private", "摄影",
+            notify = true, fullContent = true)
+        var title = "河边的早晨"
+        val requests = mutableListOf<okhttp3.Request>()
+        val remote = DeviceReader(c, login, { true }) { request ->
+            requests.add(request)
+            """{"version":"https://jsonfeed.org/version/1.1","title":"清晨","items":[
+              {"id":"first","title":"$title","date_published":"2026-12-01T12:30:00Z",
+               "url":"https://local.invalid/first","content_html":"<h2>观察</h2><p>合成正文</p>"}]}"""
+        }
+        val first = ReaderSession(c, remote)
+        val file = java.io.File(c.noBackupFilesDir, "rss-sources-" + login.id + ".bin")
+        try {
+            assertEquals(1, first.subscribe(listOf(source, source)))
+            assertEquals(0, first.subscribe(listOf(source)))
+            assertTrue(requests.isEmpty())
+            assertFalse(file.readBytes().decodeToString().contains("synthetic=private"))
+            val id = first.download(RssQuery(limit = 12)).items.single().id
+            assertTrue(requests.single().headers.size == 0)
+            assertEquals(source.address, requests.single().url.toString())
+            val feed = first.article(id).entry.feed
+            first.position(id, 780)
+            first.mark(id, Marker.Iris)
+            first.update(login.id, listOf(RssMutation(id, read = true, starred = true)))
+            assertFalse(first.article(id).pending)
+            first.saveRule(feed, Kind.Video, site.litzs.pulse.rss.SourceRule(ReaderPriority.Quiet, notify = true))
+            first.profile(ReaderProfile("示例读者", "晨间笔记"))
+            title = "河边的早晨 · 修订"
+            assertEquals(1, first.refreshBodies(feed))
+            first.stop()
+            val reopened = ReaderSession(c, remote)
+            reopened.open()
+            val saved = reopened.article(id)
+            assertEquals(title, saved.entry.title)
+            assertEquals(780, saved.position)
+            assertEquals(Marker.Iris, saved.marker)
+            assertEquals(Kind.Video, saved.kind)
+            assertEquals(ReaderPriority.Quiet, reopened.shelf.value.rules[feed]?.priority)
+            assertEquals("示例读者", reopened.shelf.value.profile.nickname)
+            reopened.download(RssQuery(limit = 12))
+            assertTrue(reopened.article(id).entry.let { !it.unread && it.starred })
+            reopened.clearRead()
+            assertTrue(reopened.article(id).entry.starred)
+            val row = reopened.sources().single()
+            reopened.edit(row, row.copy(folder = "图册"))
+            val moved = reopened.sources().single()
+            assertEquals("图册", moved.folder)
+            assertTrue(runCatching { reopened.edit(row, null) }.isFailure)
+            reopened.edit(moved, null)
+            assertTrue(reopened.sources().isEmpty())
+            assertTrue(reopened.article(id).entry.starred)
+            reopened.stop()
+        } finally {
+            first.stop()
+            android.util.AtomicFile(file).delete()
+            LocalSecret(c, "rss-feeds-" + login.id.take(40)).save(null)
+        }
+    }
+
+    @Test fun readYouFeverVerifiesFeedBeforeMarkingAndFiltersIdsAcrossPages(): Unit = runBlocking {
+        var altered = true
+        var auth = 1
+        val changes = mutableListOf<String>()
+        val send: suspend (okhttp3.Request) -> String = { request ->
+            assertEquals("POST", request.method)
+            assertNull(request.header("Authorization"))
+            assertFalse(request.url.toString().contains("api_key"))
+            val form = request.body as okhttp3.FormBody
+            assertEquals("api_key", form.name(0))
+            assertTrue(form.value(0).matches(Regex("[0-9a-f]{32}")))
+            val names = request.url.queryParameterNames
+            val data = when {
+                "groups" in names -> """{"groups":[{"id":3,"title":"摄影"}],
+                  "feeds_groups":[{"group_id":3,"feed_ids":"11"}]}"""
+                "feeds" in names -> """{"feeds":[{"id":11,"title":"早报","url":"https://source.invalid/rss"}]}"""
+                "saved_item_ids" in names -> """{"saved_item_ids":"6,5,8"}"""
+                "items" in names -> {
+                    val id = request.url.queryParameter("with_ids")!!.toLong()
+                    val feed = if (altered) 12 else 11
+                    """{"items":[{"id":$id,"feed_id":$feed,"title":"示例","is_read":0,"is_saved":1}]}"""
+                }
+                "mark" in names -> {
+                    changes.add(request.url.queryParameter("as").orEmpty() + request.url.queryParameter("id"))
+                    "{}"
+                }
+                else -> error("Unexpected Fever operation")
+            }
+            JSONObject(data).put("auth", auth).toString()
+        }
+        val login = DirectReader.connect("https://fever.invalid/api", "reader", "fixture", { true }, send,
+            ReaderService.Fever)
+        val reader = FeverReader(login, { true }, send)
+        assertFalse(reader.editable)
+        val directory = reader.directory()
+        assertEquals("摄影", directory.categories.single().title)
+        val batch = FlagBatch(Flag.Read, true, listOf(ArticleTarget("8", 11)))
+        assertTrue(runCatching { reader.submit(batch) }.isFailure)
+        assertTrue(changes.isEmpty())
+        altered = false
+        val q = RssQuery(starredOnly = true, limit = 1)
+        val first = reader.fetch(q, directory)
+        assertEquals("8", first.items.single().id)
+        assertEquals("6", reader.fetch(q.copy(cursor = first.next), directory).items.single().id)
+        assertEquals(batch.ids, reader.submit(batch))
+        assertEquals(listOf("read8"), changes)
+        auth = 0
+        assertTrue(runCatching { reader.directory() }.isFailure)
+    }
+
+    @Test fun readYouGoogleReaderPreservesOpaqueStreamsAndOnlyEditsVerifiedSources(): Unit = runBlocking {
+        val requests = mutableListOf<okhttp3.FormBody>()
+        val stream = "feed/https://source.invalid/rss"
+        val login = ReaderLogin("https://reader.invalid/api", "one", "fixture", ReaderService.Google)
+        val reader = DirectReader(login, { true }) { request ->
+            assertEquals("reader.invalid", request.url.host)
+            when {
+                request.url.encodedPath.endsWith("subscription/list") ->
+                    """{"subscriptions":[{"id":"$stream","title":"示例","categories":[{"id":"user/-/label/A","label":"A"}]}]}"""
+                request.url.encodedPath.endsWith("subscription/edit") -> {
+                    requests.add(request.body as okhttp3.FormBody)
+                    "OK"
+                }
+                request.url.encodedPath.endsWith("token") -> "fixture"
+                request.url.encodedPath.contains("stream/contents/") -> {
+                    assertEquals("a&b/3", request.url.queryParameter("c"))
+                    """{"items":[{"id":"opaque","origin":{"streamId":"$stream"},"title":"观察"}]}"""
+                }
+                else -> error("Unexpected Reader operation")
+            }
+        }
+        val source = reader.sources().single()
+        assertEquals(sourceId(login.id, stream), source.id)
+        assertEquals("https://source.invalid/rss", source.address)
+        val query = RssQuery(feed = source.id, cursor = "a&b/3", limit = 12)
+        assertEquals("opaque", reader.fetch(query, reader.directory()).items.single().id)
+        assertTrue(runCatching { reader.edit(source.copy(title = "过期"), null) }.isFailure)
+        assertTrue(requests.isEmpty())
+        reader.edit(source, source.copy(title = "新示例", folder = "B"))
+        val edit = requests.single()
+        assertEquals("edit", edit.value(1))
+        assertEquals(stream, edit.value(2))
+        assertEquals("user/-/label/B", edit.value(4))
+        assertEquals("user/-/label/A", edit.value(5))
+    }
+
+    @Test fun readYouCompanionRequestsAreExplicitAndDoNotTransmitReadingHistory(): Unit = runBlocking {
+        val login = ReaderLogin(freshEndpoint("https://source.invalid/rss"), "test", "fixture")
+        val calls = mutableListOf<String>()
+        var supported = false
+        val companion = ReaderCompanion(login) { request ->
+            val path = request.url.encodedPath.substringAfter("/reader-v1/")
+            calls.add(path)
+            if (path == "capabilities") {
+                assertNull(request.header("Authorization"))
+                if (supported) """{"reader":1}""" else "{}"
+            } else {
+                assertEquals("GoogleLogin auth=fixture", request.header("Authorization"))
+                when (path) {
+                    "profile" -> """{"feeds":{"feed/11":{"kind":"video","priority":"urgent"}},
+                        "rankSources":["feed/11","12","not-allowed"],"applied":true}"""
+                    "brief" -> {
+                        val writer = okio.Buffer()
+                        checkNotNull(request.body).writeTo(writer)
+                        val data = JSONObject(writer.readUtf8())
+                        assertEquals(2, data.length())
+                        assertEquals("reader3", data.getString("format"))
+                        assertEquals(0, data.getJSONObject("scores").length())
+                        """{"at":123,"stale":true,"items":[{"link":"javascript:alert()","title":"隐藏"},
+                          {"link":"https://example.invalid/story","title":"公开示例"}]}"""
+                    }
+                    else -> error("Unexpected companion operation")
+                }
+            }
+        }
+        assertTrue(calls.isEmpty())
+        assertTrue(runCatching { companion.topics() }.isFailure)
+        assertEquals(listOf("capabilities"), calls)
+        supported = true
+        val topics = companion.topics()
+        assertEquals(setOf("feed/11"), topics.rankSources)
+        assertEquals(Kind.Video to ReaderPriority.Urgent, topics.rules[11L])
+        val story = fixture().story
+        val vote = InterestEngine.vote(login.id, story, "", "不发送的说明", true, 7, System.currentTimeMillis())
+        val result = companion.generate(ReaderShelf(votes = listOf(vote)), false)
+        assertTrue(result.stale)
+        assertEquals("公开示例", result.items.single().title)
+        assertEquals(listOf("capabilities", "capabilities", "profile", "capabilities", "brief"), calls)
+    }
+
+    @Test fun readYouPortableStyleAndPublisherRequestsExcludeSecretsAndBackgroundActions(): Unit = runBlocking {
+        val style = ReadingStyle(size = 22, align = 3, markOnOpen = true, markOnScroll = true, readSpeed = 1.3f)
+        val input = JSONObject(style.encode()).put("secret", "fixture")
+        val typeOnly = portableStyle(input, setOf(ReaderGroup.Type))
+        assertFalse(typeOnly.has("markOnOpen") || typeOnly.has("markOnScroll") || typeOnly.has("secret"))
+        assertFalse(typeOnly.has("initialPage"))
+        assertEquals(22, ReadingStyle().importDisplay(typeOnly).size)
+        assertEquals(3, ReadingStyle().importDisplay(typeOnly).align)
+        assertEquals(style, savedStyle(style.encode()))
+        val fromRelease = JSONObject("""{"flowArticleListDescription":2,"flowArticleListReadStatusIndicator":0,
+            "readingSubheadAlign":2,"readingTitleUpperCase":true,"pullToLoadNextFeed":2,
+            "pullToSwitchArticle":false,"markAsReadOnScroll":true,"readingBoldCharacters":true}""")
+        val imported = ReadingStyle().importDisplay(fromRelease)
+        assertEquals(0, imported.readIndicator)
+        assertTrue(imported.longSummary && imported.titleUppercase && imported.focusWords)
+        assertEquals(2, imported.subheadAlign)
+        assertEquals(2, imported.nextSource)
+        assertFalse(imported.swipeNext || imported.markOnScroll)
+        assertEquals(imported, savedStyle(imported.encode()))
+        val legacy = ReadingStyle().importDisplay(JSONObject("""{"flowArticleListReadIndicator":false,
+            "flowArticleListDesc":0}"""))
+        assertTrue(legacy.compact)
+        assertEquals(2, legacy.readIndicator)
+        val calls = mutableListOf<okhttp3.Request>()
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            calls.add(chain.request())
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("fixture").body("article".toResponseBody()).build()
+        }.build()
+        val generation = RssRequests.generation.value
+        val url = "https://source.invalid/story"
+        val result = RssRequests.publisher(c, generation, url, transport = client)
+        assertEquals("article", result.decodeToString())
+        assertEquals(0, calls.single().headers.size)
+        assertTrue(runCatching { RssRequests.publisher(c, generation, url, true, client) }.isFailure)
+        for (address in listOf("http://source.invalid", "https://user@source.invalid"))
+            assertTrue(runCatching { RssRequests.publisher(c, generation, address, transport = client) }.isFailure)
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun readYouCardAndPeriodicJobFollowTheSelectedAccountAndPart(): Unit = runBlocking {
+        val source = fixture()
+        val other = fixture()
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val wm = WorkManager.getInstance(c)
+        fun jobs() = wm.getWorkInfosForUniqueWork("rss-reader-periodic").get(10, TimeUnit.SECONDS)
+            .count { !it.state.isFinished && "part-RSS" in it.tags }
+        try {
+            ReaderSchedule.changed(c, source.account)
+            val session = ReaderSession(c, source)
+            session.open()
+            session.sync(source.account, null)
+            assertEquals(0, ReaderSchedule.plan(c, source.account).minutes)
+            ReaderCards.save(c, session, ReaderFace(enabled = true))
+            assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
+            ReaderCards.save(c, session, ReaderFace(enabled = true, titles = true, source = 81))
+            assertEquals(source.story.title, ReaderCards.content(c, 150).second)
+            ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30, charging = true))
+            ui.waitUntil(10_000) { jobs() == 1 }
+            val retired = c.getSharedPreferences("rss-reader-clock", 0).getString("revision", null)!!
+            Part.RSS.change(c, false)
+            ui.waitUntil(10_000) { jobs() == 0 }
+            assertEquals("RSS 已停用", ReaderCards.content(c, 150).first)
+            Part.RSS.change(c, true)
+            ui.waitUntil(10_000) { jobs() == 1 }
+            ReaderSchedule.changed(c, other.account)
+            ui.waitUntil(10_000) { jobs() == 0 }
+            assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
+            ReaderCards.publish(c, source.account, session.shelf.value)
+            assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
+            assertTrue(runCatching { session.open() }.exceptionOrNull() is CancellationException)
+            assertEquals(0, ReaderSchedule.plan(c, other.account).minutes)
+            ReaderSchedule.run(c, retired)
+            assertTrue(ReaderSchedule.report(c, other.account).isEmpty())
+            assertEquals(30, ReaderSchedule.plan(c, source.account).minutes)
+            session.stop()
+        } finally {
+            if (!Part.RSS.enabled(c)) Part.RSS.change(c, true)
+            ReaderSchedule.changed(c, source.account)
+            ReaderSchedule.save(c, source.account, ReaderPlan())
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun readYouDownloadedFullTextStaysSeparateAndIsInvalidatedByAChangedLink() {
+        val source = fixture()
+        val entry = source.story.copy(link = "https://source.invalid/a")
+        val directory = runBlocking { source.directory() }
+        val db = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, source.account), null)
+        db.use {
+            val store = site.litzs.pulse.rss.ReaderStore(it, source.account)
+            store.saveSources(directory)
+            store.accept(RssQuery(), RssBatch(listOf(entry), null), System.currentTimeMillis())
+            val full = readerContent("<article>提取到的内容<img src='/photo'></article>", entry.link, true)
+            store.cacheText(entry.id, entry.link, full)
+            assertEquals(listOf("https://source.invalid/photo"), store.fullText(entry.id)!!.images)
+            assertEquals(entry.content, store.article(entry.id).entry.content)
+            store.replaceBody(entry.copy(link = "https://source.invalid/b"))
+            assertNull(store.fullText(entry.id))
+            assertTrue(runCatching { store.cacheText(entry.id, entry.link, full) }.isFailure)
+            store.clearText(entry.id)
+            assertEquals(entry.content, store.article(entry.id).entry.content)
+            val change = FlagBatch(Flag.Read, true, listOf(ArticleTarget(entry.id, entry.feed)))
+            store.acknowledge(change)
+            store.clearRead(true)
+            assertTrue(store.query(RssQuery()).items.isEmpty())
+            store.accept(RssQuery(), RssBatch(listOf(entry), null), System.currentTimeMillis(), keepFlags = true)
+            assertFalse(store.article(entry.id).entry.unread)
+            store.acknowledge(change.copy(value = false))
+            assertTrue(store.article(entry.id).entry.unread)
+        }
     }
 
     @Test fun subscriptionOverviewPaginatesBeyondTheThirdProvider() {

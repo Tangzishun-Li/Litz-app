@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
@@ -18,6 +19,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.*
 
@@ -52,7 +54,8 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
         updating = work {
             try {
                 val result = download(query, pages)
-                message = if (result.items.isEmpty()) "此范围暂时没有更多文章" else "已同步 " + result.items.size + " 篇"
+                message = warning ?: if (result.items.isEmpty()) "此范围暂时没有更多文章" else "已同步 " + result.items.size + " 篇"
+                failed = warning != null
             } finally {
                 updating = null
             }
@@ -80,8 +83,10 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
             undo = reverse
             failed = false
             message = "已保存到本机"
-            retry(ids)
-            if (undo == reverse) message = "已同步标记"
+            if (!localOnly) {
+                retry(ids)
+                if (undo == reverse) message = "已同步标记"
+            }
         }
     }
 
@@ -100,6 +105,7 @@ private fun InboxFilter.remoteQuery() = RssQuery(feed = source, unreadOnly = mod
 
 @Composable
 internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -> Unit, accounts: () -> Unit) {
+    val context = LocalContext.current
     val jobs = rememberCoroutineScope()
     val actions = remember(session) { ReaderActions(session, jobs) }
     val shelf by session.shelf.collectAsState()
@@ -110,11 +116,17 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
     var menu by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
+    var section by remember { mutableIntStateOf(0) }
+    var profile by remember { mutableStateOf(false) }
+    var transfer by remember { mutableStateOf(false) }
+    var syncSettings by remember { mutableStateOf(false) }
+    var cards by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
     var readingOrder by remember { mutableStateOf<List<String>>(emptyList()) }
     var confirm by remember { mutableStateOf<List<String>>(emptyList()) }
+    var advanceAfter by remember { mutableStateOf<Long?>(null) }
     val list = rememberLazyListState()
     val pendingRows = remember(shelf.rows) { shelf.rows.filter { it.pending } }
     val byId = remember(shelf.rows) { shelf.rows.associateBy { it.entry.id } }
@@ -130,7 +142,31 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
     val query = filter.remoteQuery()
     val next = shelf.pages[query.pageKey]
     val working = actions.updating != null
-    val title = if (brief) "本机简报" else "收件箱"
+    val nextFeed = remember(shelf, filter) { nextReaderFeed(shelf, filter) }
+    val allowEnd = !working && !brief && rows.isNotEmpty() && (next == "" || session.localOnly) &&
+        shelf.style.nextSource != 0 && filter.query.isBlank() && filter.mode in listOf(ViewMode.All, ViewMode.Unread)
+    val markAtEnd = session.writable && shelf.style.nextSource == 2 && rows.any { it.entry.unread } &&
+        (filter.source != null || filter.mode == ViewMode.Unread)
+    val hint = when {
+        !allowEnd -> null
+        markAtEnd && nextFeed != null -> "确认已读并前往「" + nextFeed.title + "」"
+        markAtEnd -> "确认已读"
+        nextFeed != null -> "切换到「" + nextFeed.title + "」"
+        else -> null
+    }
+    fun advance() {
+        if (hint == null) return
+        if (markAtEnd) {
+            advanceAfter = nextFeed?.id
+            confirm = rows.filter { it.entry.unread }.map { it.entry.id }
+        } else if (nextFeed != null) filter = filter.copy(source = nextFeed.id)
+    }
+    val title = when (section) {
+        1 -> "我的订阅"
+        2 -> "发现"
+        3 -> "阅读设置"
+        else -> if (brief) "本机简报" else "收件箱"
+    }
     val filterTitle = shelf.directory.feeds.find { it.id == filter.source }?.title
         ?: shelf.directory.categories.find { it.id == filter.folder }?.title
         ?: if (filter.source != null || filter.folder != null) "原订阅" else "所有订阅"
@@ -139,14 +175,49 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
         filter = InboxFilter(oldest = filter.oldest)
         searching = false
     }
-    fun go(id: String) {
-        selected = id
-        if (shelf.style.markOnOpen && byId[id]?.entry?.unread == true && session.writable)
-            actions.toggle(byId.getValue(id), SwipeAction.Read)
+    fun go(id: String, fromList: Boolean = false) {
+        val row = byId[id] ?: return
+        val link = httpsSource(row.entry.link)
+        if (fromList && shelf.rules[row.entry.feed]?.browser == true && link.isNotEmpty()) {
+            visit(context, link)
+        } else selected = id
+        if (shelf.style.markOnOpen && row.entry.unread && session.writable)
+            actions.toggle(row, SwipeAction.Read)
     }
     fun refresh() = actions.fetch(if (brief) RssQuery(limit = 12) else query, 3)
-    LaunchedEffect(session) { actions.start() }
+    LaunchedEffect(session) {
+        actions.start().join()
+        val pref = session.shelf.value.style
+        filter = filter.copy(mode = pref.initial, oldest = pref.initial == ViewMode.Unread && pref.oldestUnread)
+        if (pref.subscriptionsFirst) section = 1
+        val pages = ReaderSchedule.onStart(context, session.account)
+        if (actions.ready && pages > 0) actions.fetch(RssQuery(limit = 12), pages)
+    }
     LaunchedEffect(filter, brief) { list.scrollToItem(0) }
+    val visibleRows by rememberUpdatedState(rows)
+    LaunchedEffect(list, filter, brief, section, shelf.style.markOnScroll) {
+        if (!shelf.style.markOnScroll || !session.writable || brief || section != 0 ||
+            filter.mode == ViewMode.Unread) return@LaunchedEffect
+        var shown = emptySet<String>()
+        snapshotFlow {
+            val layout = list.layoutInfo
+            val visible = layout.visibleItemsInfo.filter { it.offset >= layout.viewportStartOffset &&
+                it.offset + it.size <= layout.viewportEndOffset }
+            Triple(list.isScrollInProgress, layout.visibleItemsInfo.firstOrNull()?.index ?: 0,
+                visible.mapNotNull { (it.key as? String)?.takeIf { key -> key.startsWith("story-") }?.removePrefix("story-") })
+        }.collectLatest { (scrolling, first, visible) ->
+            shown = shown + visible
+            if (!scrolling && first > 1) {
+                delay(250)
+                val read = visibleRows.take(first - 1).filter { it.entry.id in shown && it.entry.unread }
+                if (read.isNotEmpty()) {
+                    shown = shown - read.map { it.entry.id }.toSet()
+                    actions.change(read.map { RssMutation(it.entry.id, read = true) },
+                        read.map { RssMutation(it.entry.id, read = false) })
+                }
+            }
+        }
+    }
     LaunchedEffect(actions.message, actions.undo) {
         if (actions.message.isNotBlank() && !actions.failed) {
             delay(5500)
@@ -158,18 +229,21 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Tool(Mark.BACK, "返回订阅维护", Navy, Paper, back)
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).clickable(onClickLabel = "个人资料") { profile = true }) {
                 Strong(title, 24, Navy)
-                Small(accountName + " · " + if (shelf.directory.fetchedAt == 0L) "尚未同步"
+                Small(shelf.profile.nickname.ifBlank { accountName } + " · " + if (shelf.directory.fetchedAt == 0L) "尚未同步"
                     else minuteTime(shelf.directory.fetchedAt), lines = 1)
             }
-            if (!brief) Tool(Mark.SEARCH, "搜索文章", if (searching) Tide else Navy) {
+            if (section == 0 && !brief) Tool(Mark.SEARCH, "搜索文章", if (searching) Tide else Navy) {
                 if (searching) filter = filter.copy(query = "")
                 searching = !searching
             }
             if (working) Tool(Mark.CLOSE, "取消同步", Copper, SoftOrange) { actions.updating?.cancel() }
-            else if (actions.ready) Tool(Mark.REFRESH, "同步文章", Tide, SoftSea) { refresh() }
-            Tool(Mark.MORE, "阅读选项", Navy) { menu = true }
+            else if (actions.ready && section <= 1) Tool(Mark.REFRESH, "同步文章", Tide, SoftSea) {
+                if (section == 0) refresh() else actions.fetch(RssQuery(limit = 12), 3)
+            }
+            if (section == 0) Tool(Mark.MORE, "阅读选项", Navy) { menu = true }
+            else ReaderAvatar(shelf.profile, accountName, 42.dp) { profile = true }
         }
         if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (!actions.ready) {
@@ -177,6 +251,29 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
                 Notice(actions.message, true)
                 TextButton({ actions.start() }) { Text("重新打开文章库") }
             } else LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Column
+        }
+        if (section != 0) {
+            if (pendingRows.isNotEmpty() || actions.message.isNotBlank()) {
+                ReaderResult(actions, pendingRows.size) { pending = true }
+            }
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when (section) {
+                    1 -> ReaderDirectory(shelf, actions, { section = 2 }, { transfer = true }) { feed ->
+                        reset()
+                        filter = filter.copy(source = feed)
+                        section = 0
+                    }
+                    2 -> ReaderDiscovery(shelf, actions, { transfer = true }, accounts, {
+                        brief = true
+                        section = 0
+                    }, { section = 1 })
+                    3 -> ReaderSettingsPage(shelf, accountName, actions, { profile = true }, accounts,
+                        { settings = true }, { history = true }, { section = 1 }, { transfer = true },
+                        { syncSettings = true }, { cards = true }, { pending = true })
+                }
+            }
+            ReaderHubBar(section) { section = it }
             return@Column
         }
         if (searching && !brief) {
@@ -191,100 +288,122 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
         }
         ReaderModes(if (brief) 4 else filter.mode.ordinal) { mode ->
             brief = mode == 4
-            if (!brief) filter = filter.copy(mode = ViewMode.entries[mode])
+            if (!brief) filter = filter.copy(mode = ViewMode.entries[mode],
+                oldest = if (mode == 1) shelf.style.oldestUnread else filter.oldest)
         }
         if (pendingRows.isNotEmpty() || actions.message.isNotBlank()) {
             ReaderResult(actions, pendingRows.size) { pending = true }
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("rss-inbox"), state = list,
-            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 26.dp)) {
-            item(key = "filters") {
-                if (brief) {
-                    Section("过去七天", "偏好记录") { history = true }
-                    Small("只从本机文章选取，每个来源最多两篇。不会把文章或偏好上传到 AI 服务。", lines = 3)
-                    Spacer(Modifier.height(10.dp))
-                } else {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).clip(CircleShape).clickable { sources = true }
-                            .heightIn(min = 44.dp).padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Glyph(Mark.FOLDER, Tide, 18.dp)
-                            Strong(filterTitle, 14, Tide, Modifier.weight(1f, fill = false))
-                            Glyph(Mark.DOWN, Tide, 14.dp, "按分类或来源筛选")
+        if (shelf.style.stickyDate && !brief) {
+            val visibleDay by remember(rows) { derivedStateOf {
+                rows.getOrNull(list.firstVisibleItemIndex - 1)?.let(::storyDay)
+            } }
+            visibleDay?.let { Caption(it, Tide, Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
+        }
+        ReaderListSurface(Modifier.fillMaxWidth().weight(1f), list, working, ::refresh, hint, ::advance) {
+            LazyColumn(Modifier.fillMaxSize().testTag("rss-inbox"), state = list,
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 26.dp)) {
+                item(key = "filters") {
+                    if (brief) {
+                        Section("过去七天", "偏好记录") { history = true }
+                        Small("只从本机文章选取，每个来源最多两篇。不会把文章或偏好上传到 AI 服务。", lines = 3)
+                        Spacer(Modifier.height(10.dp))
+                    } else {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).clip(CircleShape).clickable { sources = true }
+                                .heightIn(min = 44.dp).padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Glyph(Mark.FOLDER, Tide, 18.dp)
+                                Strong(filterTitle, 14, Tide, Modifier.weight(1f, fill = false))
+                                Glyph(Mark.DOWN, Tide, 14.dp, "按分类或来源筛选")
+                            }
+                            Small(rows.size.toString() + " 篇", Quiet)
+                            TextButton({ filter = filter.copy(oldest = !filter.oldest) }) {
+                                Glyph(Mark.SORT, Lime, 17.dp)
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (filter.oldest) "最早优先" else "最新优先", fontSize = 12.sp)
+                            }
                         }
-                        Small(rows.size.toString() + " 篇", Quiet)
-                        TextButton({ filter = filter.copy(oldest = !filter.oldest) }) {
-                            Glyph(Mark.SORT, Lime, 17.dp)
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (filter.oldest) "最早优先" else "最新优先", fontSize = 12.sp)
-                        }
+                        if (filter.source == null) ReaderKinds(filter.kind) { filter = filter.copy(kind = it) }
+                        else Small("单源视图包含所有分区", modifier = Modifier.padding(bottom = 8.dp))
                     }
-                    if (filter.source == null) ReaderKinds(filter.kind) { filter = filter.copy(kind = it) }
-                    else Small("单源视图包含所有分区", modifier = Modifier.padding(bottom = 8.dp))
                 }
-            }
-            if (!session.writable) item { Notice("当前连接只读，仍可使用本机标记、分区和排版。") }
-            if (rows.isEmpty()) item {
-                Spacer(Modifier.height(14.dp))
-                PanelBox {
-                    Badge(if (brief) Mark.NOTE else Mark.READ, Tide, SoftSea)
+                if (!session.writable) item { Notice("当前连接只读，仍可使用本机标记、分区和排版。") }
+                if (rows.isEmpty()) item {
                     Spacer(Modifier.height(14.dp))
-                    Strong(when {
-                        brief && !shelf.style.recommend -> "已关闭本机推荐"
-                        brief -> "还没有匹配的文章"
-                        shelf.rows.isEmpty() -> "从 FreshRSS 接续阅读"
-                        else -> "这里还没有文章"
-                    }, 20, lines = 2)
-                    Spacer(Modifier.height(6.dp))
-                    Small(when {
-                        brief && !shelf.style.recommend -> "可在阅读偏好中重新开启，保留的记录仍按期限失效。"
-                        brief -> "长按一篇文章，选「感兴趣」并写下喜欢的话题。简报会从七天内的其他文章中挑选。"
-                        shelf.rows.isEmpty() -> "下载已收录的文章后可以离线阅读。默认打开正文不标已读，手动修改已读和星标会同步到当前账号。"
-                        else -> "筛选只作用于已下载的文章。可继续加载或切换订阅范围。"
-                    }, lines = 5)
-                    if (brief) TextButton({ if (shelf.style.recommend) reset() else settings = true }) {
-                        Text(if (shelf.style.recommend) "去收件箱" else "阅读偏好")
-                    } else if (shelf.rows.isEmpty()) {
-                        Spacer(Modifier.height(18.dp))
-                        Button({ refresh() }, enabled = !working) { Text("同步最近文章") }
-                        TextButton(accounts) { Text("切换阅读账号") }
-                    } else TextButton({ reset() }) { Text("清除筛选") }
-                }
-            }
-            itemsIndexed(rows, key = { _, row -> "story-" + row.entry.id }) { i, row ->
-                val day = storyDay(row)
-                if (!brief && (i == 0 || day != storyDay(rows[i - 1]))) {
-                    Caption(day, Tide, Modifier.padding(top = 12.dp, bottom = 8.dp, start = 3.dp))
-                }
-                val id = row.entry.id
-                val style = if (session.writable) shelf.style
-                    else shelf.style.copy(left = SwipeAction.None, right = SwipeAction.None)
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))) {
-                    ArticleSwipe(row, style, actions::toggle) {
-                        StoryRow(row, style.compact, reasons[id].takeIf { brief }, {
-                            readingOrder = rows.map { it.entry.id }
-                            go(id)
-                        }, { target = id })
+                    PanelBox {
+                        Badge(if (brief) Mark.NOTE else Mark.READ, Tide, SoftSea)
+                        Spacer(Modifier.height(14.dp))
+                        Strong(when {
+                            brief && !shelf.style.recommend -> "已关闭本机推荐"
+                            brief -> "还没有匹配的文章"
+                            shelf.rows.isEmpty() && session.localOnly -> "从喜欢的来源开始"
+                            shelf.rows.isEmpty() -> "从已有订阅接续阅读"
+                            else -> "这里还没有文章"
+                        }, 20, lines = 2)
+                        Spacer(Modifier.height(6.dp))
+                        Small(when {
+                            brief && !shelf.style.recommend -> "可在阅读偏好中重新开启，保留的记录仍按期限失效。"
+                            brief -> "长按一篇文章，选「感兴趣」并写下喜欢的话题。简报会从七天内的其他文章中挑选。"
+                            shelf.rows.isEmpty() && session.localOnly -> "在发现中添加来源或导入 OPML。同步时手机会直接访问所选来源，标记只保存在本机。"
+                            shelf.rows.isEmpty() -> "下载已收录的文章后可以离线阅读。默认打开正文不标已读，手动修改已读和星标会同步到当前账号。"
+                            else -> "筛选只作用于已下载的文章。可继续加载或切换订阅范围。"
+                        }, lines = 5)
+                        if (brief) TextButton({ if (shelf.style.recommend) reset() else settings = true }) {
+                            Text(if (shelf.style.recommend) "去收件箱" else "阅读偏好")
+                        } else if (shelf.rows.isEmpty()) {
+                            Spacer(Modifier.height(18.dp))
+                            if (session.localOnly && shelf.directory.feeds.isEmpty()) {
+                                Button({ section = 2 }) { Text("添加订阅") }
+                                TextButton({ transfer = true }) { Text("导入 OPML") }
+                            } else Button({ refresh() }, enabled = !working) { Text("同步最近文章") }
+                            TextButton(accounts) { Text("切换阅读账号") }
+                        } else TextButton({ reset() }) { Text("清除筛选") }
                     }
                 }
-                Spacer(Modifier.height(9.dp))
-            }
-            if (!brief && shelf.rows.isNotEmpty()) item {
-                val scope = when {
-                    query.feed != null -> "当前源"
-                    query.starredOnly -> "星标"
-                    query.unreadOnly -> "未读"
-                    else -> "全部订阅"
-                }
-                if (next != "") {
-                    OutlinedButton({ actions.fetch(query.copy(cursor = next), 3) },
-                        Modifier.fillMaxWidth(), enabled = !working) {
-                        Text((if (next == null) "读取" else "继续加载") + scope + "文章")
+                itemsIndexed(rows, key = { _, row -> "story-" + row.entry.id }) { i, row ->
+                    val day = storyDay(row)
+                    if (!brief && (i == 0 || day != storyDay(rows[i - 1]))) {
+                        Caption(day, Tide, Modifier.padding(top = 12.dp, bottom = 8.dp, start = 3.dp))
                     }
-                } else Small(scope + "已到末页", modifier = Modifier.padding(10.dp))
+                    val id = row.entry.id
+                    val style = if (session.writable) shelf.style
+                        else shelf.style.copy(left = SwipeAction.None, right = SwipeAction.None)
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))) {
+                        ArticleSwipe(row, style, actions::toggle) {
+                            StoryRow(row, style, session, reasons[id].takeIf { brief }, {
+                                readingOrder = rows.map { it.entry.id }
+                                go(id, fromList = true)
+                            }, { target = id })
+                        }
+                    }
+                    Spacer(Modifier.height(9.dp))
+                }
+                if (!brief && shelf.rows.isNotEmpty() && !session.localOnly) item {
+                    val scope = when {
+                        query.feed != null -> "当前源"
+                        query.starredOnly -> "星标"
+                        query.unreadOnly -> "未读"
+                        else -> "全部订阅"
+                    }
+                    if (next != "") {
+                        OutlinedButton({ actions.fetch(query.copy(cursor = next), 3) },
+                            Modifier.fillMaxWidth(), enabled = !working) {
+                            Text((if (next == null) "读取" else "继续加载") + scope + "文章")
+                        }
+                    } else Small(scope + "已到末页", modifier = Modifier.padding(10.dp))
+                }
+                if (hint != null) item {
+                    TextButton(::advance, Modifier.fillMaxWidth()) { Text(hint) }
+                }
             }
         }
+        ReaderHubBar(section) { section = it }
     }
+    if (profile) ReaderProfileEditor(shelf, accountName, actions) { profile = false }
+    if (transfer) ReaderTransfer(shelf.style, session, { transfer = false; settings = true }) { transfer = false }
+    if (syncSettings) ReaderSyncSettings(actions) { syncSettings = false }
+    if (cards) ReaderCardSettings(actions, shelf) { cards = false }
     if (sources) ReaderSources(shelf, filter, { sources = false }) {
         filter = it
         sources = false
@@ -293,22 +412,26 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
         { menu = false }, { menu = false; settings = true }, { menu = false; accounts() },
         { menu = false; history = true }, { menu = false; pending = true },
         { menu = false; confirm = rows.filter { it.entry.unread }.map { it.entry.id } })
-    if (confirm.isNotEmpty()) AlertDialog({ confirm = emptyList() },
+    if (confirm.isNotEmpty()) AlertDialog({ confirm = emptyList(); advanceAfter = null },
         title = { Text("将这 " + confirm.size + " 篇标为已读？") },
-        text = { Text("只处理当前列表中已下载的未读文章，完成后同步到 FreshRSS。未加载的文章不受影响。") },
+        text = { Text("只处理当前列表中已下载的未读文章，未加载的文章不受影响。" +
+            if (session.localOnly) "状态仅在本机保存。" else "完成后同步到当前账号。") },
         confirmButton = {
             TextButton({
                 actions.change(confirm.map { RssMutation(it, read = true) }, confirm.map { RssMutation(it, read = false) })
+                advanceAfter?.let { filter = filter.copy(source = it) }
+                advanceAfter = null
                 confirm = emptyList()
             }) { Text("确认标为已读") }
-        }, dismissButton = { TextButton({ confirm = emptyList() }) { Text("取消") } })
+        }, dismissButton = { TextButton({ confirm = emptyList(); advanceAfter = null }) { Text("取消") } })
     if (pending) ReaderOutbox(pendingRows, actions) { pending = false }
     if (history) ReaderVotes(shelf.votes, actions) { history = false }
     selected?.let { id ->
         val current = byId[id]
         if (current != null) key(id) {
             val pos = readingOrder.indexOf(id)
-            ReaderArticle(current, shelf.style, actions, { selected = null }, { settings = true }, { target = id },
+            ReaderArticle(current, shelf.style, shelf.rules[current.entry.feed]?.fullContent ?: shelf.style.preferFull,
+                actions, { selected = null }, { settings = true }, { target = id },
                 readingOrder.getOrNull(pos - 1)?.takeIf { it in byId }?.let { previous -> { go(previous) } },
                 readingOrder.getOrNull(pos + 1)?.takeIf { it in byId }?.let { nextId -> { go(nextId) } })
         }
@@ -382,17 +505,21 @@ private fun storyDay(row: Story): String {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StoryRow(row: Story, compact: Boolean, pick: Related?, open: () -> Unit, more: () -> Unit) {
+private fun StoryRow(row: Story, style: ReadingStyle, session: ReaderSession, pick: Related?, open: () -> Unit, more: () -> Unit) {
     val article = row.entry
+    val compact = style.compact
     Column(Modifier.fillMaxWidth().background(Panel)
         .combinedClickable(onClick = open, onLongClick = more, onLongClickLabel = "文章操作")
         .padding(start = 16.dp, end = 12.dp, bottom = if (compact) 10.dp else 15.dp, top = 3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (article.unread) Dot(Tide)
-            Small(row.source, if (article.unread) Tide else Quiet, Modifier.weight(1f), lines = 1)
+            if (article.unread && style.readIndicator != 2 && (style.readIndicator != 0 || !article.starred)) Dot(Tide)
+            if (style.showIcon) Box(Modifier.size(24.dp).background(SoftSea, CircleShape),
+                contentAlignment = Alignment.Center) { Small(row.source.take(1), Tide) }
+            if (style.showSource) Small(row.source, if (article.unread) Tide else Quiet, Modifier.weight(1f), lines = 1)
+            else Spacer(Modifier.weight(1f))
             if (article.starred) Glyph(Mark.BOOKMARK, Copper, 16.dp, "已加星标")
             if (row.pending) Glyph(Mark.CLOCK, Copper, 16.dp, "尚未同步")
-            if (article.published > 0L) Small(Instant.ofEpochSecond(article.published)
+            if (style.showTime && article.published > 0L) Small(Instant.ofEpochSecond(article.published)
                 .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm")))
             IconButton(more, Modifier.size(40.dp)) { Glyph(Mark.MORE, Quiet, 19.dp, "文章操作") }
         }
@@ -403,13 +530,15 @@ private fun StoryRow(row: Story, compact: Boolean, pick: Related?, open: () -> U
         if (!compact && article.summary.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(remember(article.summary) { article.summary.replace(Regex("\\s+"), " ") },
-                color = Quiet, fontSize = 14.sp, lineHeight = 21.sp, maxLines = 2,
+                color = Quiet, fontSize = 14.sp, lineHeight = 21.sp, maxLines = if (style.longSummary) 4 else 2,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             row.marker?.let { Small(it.label, Color(it.light)) }
-            Small(row.kind.label + if (article.unread) " · 未读" else " · 已读", Quiet)
+            val show = style.readIndicator != 2 && (style.readIndicator != 0 || !article.starred)
+            Small(row.kind.label + when { !show -> ""; article.unread -> " · 未读"; else -> " · 已读" }, Quiet)
+            if (style.showImage && article.thumbnail != null) ReaderPictures(listOf(article.thumbnail), session, style)
             if (pick != null) Small(if (pick.explore) "换个话题" else pick.reason, Tide, lines = 1)
         }
     }

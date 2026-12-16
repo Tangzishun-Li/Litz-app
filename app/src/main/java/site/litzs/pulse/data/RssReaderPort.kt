@@ -3,6 +3,7 @@ package site.litzs.pulse.data
 import android.content.Context
 import kotlinx.coroutines.flow.Flow
 import site.litzs.pulse.widget.SourceSchedule
+import site.litzs.pulse.rss.ReaderSchedule
 
 /** Versioned integration boundary for an optional reader module. No reader is loaded by default.
  * Stable IDs are scoped to a user-selected account. Credentials are owned by the implementation.
@@ -48,10 +49,13 @@ internal object RssIntegration {
         return RssSnapshot(saved.categories,saved.feeds,saved.syncedAt)
     }
     fun install(ctx:Context,implementation:RssReaderPort){
-        val previous = synchronized(this) {
+        val previous = synchronized(RssRequests) {
             require(implementation.api==1 && Part.RSS.enabled(ctx))
-            if (reader === implementation) return
-            reader.also { reader = implementation }
+            ReaderSchedule.interrupt()
+            synchronized(this) {
+                if (reader === implementation) return
+                reader.also { reader = implementation }
+            }
         }
         previous?.stop()
     }
@@ -68,6 +72,7 @@ internal object RssIntegration {
     }
     fun accountChanged(ctx: Context) {
         stop()
+        ReaderSchedule.gatewayChanged(ctx)
         dismissChannel(ctx, SourceSchedule.CHANNEL)
         ctx.getSharedPreferences("refresh", 0).edit().putBoolean("rss_grab", false).apply()
         // Only the last server response is ephemeral. Per-account rules remain intact.
@@ -77,6 +82,7 @@ internal object RssIntegration {
 
     fun stop() {
         RssRequests.stop()
+        ReaderSchedule.interrupt()
         val previous = synchronized(this) { reader.also { reader = null } }
         previous?.stop()
     }

@@ -4,6 +4,8 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 import site.litzs.pulse.data.*
 
 internal data class ReaderShelf(
@@ -13,6 +15,8 @@ internal data class ReaderShelf(
     val votes: List<InterestEvent> = emptyList(),
     val assigned: Map<Long, Kind> = emptyMap(),
     val pages: Map<String, String> = emptyMap(),
+    val profile: ReaderProfile = ReaderProfile(),
+    val rules: Map<Long, SourceRule> = emptyMap(),
 ) {
     override fun toString() = "ReaderShelf(private)"
 }
@@ -45,7 +49,21 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
             db.execSQL("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             db.version = 1
         }
-        check(db.version == 1)
+        if (db.version == 1) {
+            db.execSQL("ALTER TABLE articles ADD COLUMN thumbnail TEXT")
+            db.version = 2
+        }
+        if (db.version == 2) {
+            db.execSQL("""CREATE TABLE fulltext(
+                id TEXT PRIMARY KEY, link TEXT NOT NULL, html TEXT NOT NULL, images TEXT, truncated INTEGER)""")
+            db.version = 3
+        }
+        if (db.version == 3) {
+            db.execSQL("CREATE TABLE read_local(id TEXT PRIMARY KEY, source INTEGER NOT NULL)")
+            db.execSQL("ALTER TABLE sources ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
+            db.version = 4
+        }
+        check(db.version == 4)
     }
 
     private fun run(sql: String, vararg args: Any?) = db.execSQL(sql, args)
@@ -60,40 +78,97 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         db.execSQL("UPDATE sources SET subscribed=0")
         directory.feeds.forEach { source ->
             run("INSERT OR IGNORE INTO sources(feed) VALUES(?)", source.id)
-            run("UPDATE sources SET name=?,folder=?,label=?,kind=?,subscribed=1 WHERE feed=?",
+            run("UPDATE sources SET name=?,folder=?,label=?,kind=?,paused=?,subscribed=1 WHERE feed=?",
                 source.title, source.categoryId, folders[source.categoryId] ?: "未分类",
-                source.defaultKind().code, source.id)
+                source.defaultKind().code, bit(source.disabled), source.id)
         }
     }
 
-    fun accept(query: RssQuery, batch: RssBatch, now: Long) {
+    fun accept(query: RssQuery, batch: RssBatch, now: Long, keepFlags: Boolean = false) {
         for (item in batch.items) {
-            run("INSERT OR IGNORE INTO articles(id,source) VALUES(?,?)", item.id, item.feed)
+            if (keepFlags) {
+                run("""INSERT OR IGNORE INTO articles(id,source,seen,star)
+                    VALUES(?,?,EXISTS(SELECT 1 FROM read_local WHERE id=? AND source=?),?)""",
+                    item.id, item.feed, item.id, item.feed, bit(item.starred))
+            } else run("INSERT OR IGNORE INTO articles(id,source,seen,star) VALUES(?,?,?,?)",
+                item.id, item.feed, bit(!item.unread), bit(item.starred))
             // A different source cannot inherit another article's flags, position or notes.
             check(list("SELECT source FROM articles WHERE id=?", item.id) { getLong(0) }.single() == item.feed)
+            run("DELETE FROM fulltext WHERE id=? AND link<>?", item.id, item.link)
             run("""UPDATE articles SET title=?,link=?,published=?,summary=?,html=?,truncated=?,
-                touched=?,seen=?,star=? WHERE id=? AND source=?""",
+                touched=?,thumbnail=? WHERE id=? AND source=?""",
                 item.title, item.link, item.published, item.summary, item.content.orEmpty(), bit(item.truncated),
-                now, bit(!item.unread), bit(item.starred), item.id, item.feed)
+                now, item.thumbnail, item.id, item.feed)
+            if (!keepFlags) run("UPDATE articles SET seen=?,star=? WHERE id=?",
+                bit(!item.unread), bit(item.starred), item.id)
         }
         meta("synced", (now / 1000).toString())
         meta(query.pageKey, batch.next.orEmpty())
         run("DELETE FROM interests WHERE expires<=?", now)
-        // Retain personal work and any unconfirmed changes. Limit transient article bodies.
-        db.execSQL("""DELETE FROM articles WHERE id IN (
-            SELECT id FROM articles WHERE want_read IS NULL AND want_star IS NULL AND star=0
-            AND section IS NULL AND marker IS NULL AND id NOT IN (SELECT id FROM interests)
-            ORDER BY touched DESC, published DESC, rowid DESC LIMIT -1 OFFSET 1200)""")
+        val days = list("SELECT value FROM meta WHERE key='archive'") { getInt(0) }.firstOrNull() ?: 0
+        if (days > 0) prune(keepFlags, now - days * 86_400_000L)
+        prune(keepFlags, null)
     }
+
+    // A local feed has no server to restore old read state. Keep only the opaque
+    // identifiers of read articles that fall out of the transient cache.
+    private fun prune(local: Boolean, before: Long?) {
+        val condition = """want_read IS NULL AND want_star IS NULL AND star=0 AND position=0
+            AND section IS NULL AND marker IS NULL AND id NOT IN (SELECT id FROM interests)
+            AND id NOT IN (SELECT id FROM fulltext)"""
+        val targets = "SELECT id FROM articles WHERE " + condition + if (before != null)
+            " AND seen=1 AND touched<" + before else " ORDER BY touched DESC, published DESC, rowid DESC LIMIT -1 OFFSET 1200"
+        if (local) db.execSQL("INSERT OR REPLACE INTO read_local SELECT id,source FROM articles WHERE seen=1 AND id IN (" + targets + ")")
+        db.execSQL("DELETE FROM articles WHERE id IN (" + targets + ")")
+    }
+
+    fun retention(days: Int) {
+        require(days in listOf(0, 1, 2, 3, 7, 14, 30))
+        meta("archive", days.toString())
+    }
+
+    fun clearRead(local: Boolean) = prune(local, Long.MAX_VALUE)
+
+    fun fullText(id: String): ReaderContent? = list(
+        "SELECT f.html,f.images,f.truncated FROM fulltext f JOIN articles a ON f.id=a.id AND a.link=f.link WHERE f.id=?",
+        id,
+    ) {
+        val media = JSONArray(getString(1))
+        ReaderContent(getString(0), "", List(media.length()) { media.getString(it) }, getInt(2) != 0)
+    }.singleOrNull()
+
+    fun cacheText(id: String, link: String, content: ReaderContent) {
+        require(link.isNotBlank() && article(id).entry.link == link)
+        run("INSERT OR REPLACE INTO fulltext VALUES(?,?,?,?,?)", id, link, content.html,
+            JSONArray(content.images).toString(), bit(content.truncated))
+    }
+
+    fun clearText(id: String) = run("DELETE FROM fulltext WHERE id=?", id)
+
+    fun polled(id: Long, timestamp: Long) = meta("poll." + id, timestamp.toString())
+    fun polls() = list("SELECT key,value FROM meta WHERE key LIKE 'poll.%'") {
+        getString(0).substringAfter('.').toLong() to getString(1).toLong()
+    }.toMap()
 
     private val rowQuery = """SELECT a.id,a.source,a.title,a.link,a.published,a.summary,
         COALESCE(want_read,seen),COALESCE(want_star,star),truncated,
         name,label,folder,COALESCE(assigned,kind),section,marker,
-        want_read IS NOT NULL OR want_star IS NOT NULL,position"""
+        want_read IS NOT NULL OR want_star IS NOT NULL,position,thumbnail"""
     private val from = " FROM articles a JOIN sources s ON a.source=s.feed"
+    fun replaceBody(item: RssEntry): Boolean {
+        val old = article(item.id).entry
+        check(old.feed == item.feed)
+        if (old.title == item.title && old.content == item.content && old.summary == item.summary &&
+            old.link == item.link && old.thumbnail == item.thumbnail && old.truncated == item.truncated) return false
+        if (old.link != item.link) clearText(item.id)
+        run("""UPDATE articles SET title=?,link=?,summary=?,html=?,truncated=?,thumbnail=?
+            WHERE id=? AND source=?""", item.title, item.link, item.summary, item.content.orEmpty(),
+            bit(item.truncated), item.thumbnail, item.id, item.feed)
+        return true
+    }
     private fun Cursor.story(content: Boolean) = Story(
         RssEntry(getString(0), getLong(1), getString(2), getString(3), getLong(4), getString(5),
-            getInt(6) == 0, getInt(7) != 0, if (content) getString(17) else null,
+            getInt(6) == 0, getInt(7) != 0, if (content) getString(18) else null, getString(17),
             truncated = getInt(8) != 0),
         getString(9), getString(10), getLong(11), Kind.parse(getString(12)) ?: Kind.Article,
         Kind.parse(getString(13)), Marker.parse(getString(14)), getInt(15) != 0, getInt(16),
@@ -126,15 +201,20 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
 
     fun shelf(now: Long): ReaderShelf {
         val values = list("SELECT key,value FROM meta") { getString(0) to getString(1) }.toMap()
+        val rules = values.filterKeys { it.startsWith("rule.") }.entries.associate { (key, value) ->
+            val data = JSONObject(value)
+            key.substringAfter('.').toLong() to SourceRule(ReaderPriority.valueOf(data.getString("priority")),
+                data.optBoolean("notify"), data.optBoolean("full"), data.optBoolean("browser"))
+        }
         val rows = list(rowQuery + from + " ORDER BY published DESC,id DESC") { story(false) }
         val assigned = mutableMapOf<Long, Kind>()
         val categories = linkedMapOf<Long, FeedCategory>()
-        val feeds = list("SELECT feed,name,folder,label,kind,assigned FROM sources WHERE subscribed=1 ORDER BY name") {
+        val feeds = list("SELECT feed,name,folder,label,kind,assigned,paused FROM sources WHERE subscribed=1 ORDER BY name") {
             val id = getLong(0)
             val folder = getLong(2)
             categories[folder] = FeedCategory(folder, getString(3))
             Kind.parse(getString(5))?.let { assigned[id] = it }
-            Feed(id, getString(1), "", 0, false, folder, kind = getString(4))
+            Feed(id, getString(1), "", 0, getInt(6) != 0, folder, kind = getString(4))
         }
         val votes = list("SELECT * FROM interests WHERE expires>? ORDER BY created DESC", now.toString()) {
             InterestEvent(account, getString(0), getString(1), getString(2), getInt(3) != 0,
@@ -142,7 +222,8 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         }
         return ReaderShelf(rows, RssSnapshot(categories.values.toList(), feeds,
             values["synced"]?.toLongOrNull() ?: 0L), savedStyle(values["style"]), votes,
-            assigned, values.filterKeys { it.startsWith("page.") })
+            assigned, values.filterKeys { it.startsWith("page.") },
+            ReaderProfile(values["nickname"].orEmpty(), values["bio"].orEmpty(), values["portrait"].orEmpty()), rules)
     }
 
     fun enqueue(changes: List<RssMutation>) {
@@ -170,6 +251,9 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         val sql = "UPDATE articles SET " + base + "=?, " + target + "=NULLIF(" + target +
             ",?) WHERE id=? AND source=?"
         batch.targets.forEach { run(sql, bit(batch.value), bit(batch.value), it.id, it.feed) }
+        if (batch.field == Flag.Read && !batch.value) batch.targets.forEach {
+            run("DELETE FROM read_local WHERE id=? AND source=?", it.id, it.feed)
+        }
     }
 
     fun discard(id: String) = run("UPDATE articles SET want_read=NULL,want_star=NULL WHERE id=?", id)
@@ -178,6 +262,16 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
     fun section(id: String, kind: Kind?) = run("UPDATE articles SET section=? WHERE id=?", kind?.code, id)
     fun mark(id: String, marker: Marker?) = run("UPDATE articles SET marker=? WHERE id=?", marker?.name, id)
     fun style(style: ReadingStyle) = meta("style", style.encode())
+    fun profile(profile: ReaderProfile) {
+        meta("nickname", profile.nickname.trim().take(32))
+        meta("bio", profile.bio.trim().take(160))
+        require(profile.portrait.length <= 96_000)
+        meta("portrait", profile.portrait)
+    }
+    fun clearVotes() = db.execSQL("DELETE FROM interests")
+    fun rule(feed: Long, rule: SourceRule) = meta("rule." + feed, JSONObject()
+        .put("priority", rule.priority.name).put("notify", rule.notify).put("full", rule.fullContent)
+        .put("browser", rule.browser).toString())
     fun forget(id: String) = run("DELETE FROM interests WHERE id=?", id)
     fun vote(event: InterestEvent) {
         require(event.accountId == account)

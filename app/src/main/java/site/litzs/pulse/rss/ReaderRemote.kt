@@ -40,6 +40,8 @@ internal data class FlagBatch(val field: Flag, val value: Boolean, val targets: 
 internal interface ReaderRemote {
     val account: String
     val writable: Boolean
+    val localOnly: Boolean get() = false
+    fun validCursor(cursor: String) = cursor.matches(Regex("[0-9]{1,64}"))
     fun current(): Boolean
     suspend fun directory(): RssSnapshot
     suspend fun fetch(query: RssQuery, directory: RssSnapshot): RssBatch

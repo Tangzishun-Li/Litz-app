@@ -10,6 +10,122 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.*
 
 class ArticleToolsTest {
+    @Test fun readYouOpmlPreservesSelectionsButNeverResolvesCredentialsOrEntities() {
+        val rows = listOf(ReaderSource("山与海 & 树", "https://source.invalid/rss?a=1&b=2", "记录 <图>", true, true),
+            ReaderSource("另一份", "https://source.invalid/other", browser = true))
+        val withRules = ReaderOpml.write(rows + rows.first(), true)
+        val parsed = ReaderOpml.read(withRules)
+        assertEquals(rows, parsed.entries)
+        assertEquals(0, parsed.skipped)
+        assertFalse(rows.first().toString().contains("source.invalid"))
+        val stripped = ReaderOpml.read(ReaderOpml.write(rows, false))
+        assertTrue(stripped.entries.none { it.notify || it.fullContent || it.browser })
+        for (bad in listOf("<!DOCTYPE opml>", "<!ENTITY foo SYSTEM 'file:///blocked'>"))
+            assertTrue(runCatching { ReaderOpml.read(bad + withRules) }.isFailure)
+        val input = """<opml><body><outline text="A" isDefault="true">
+            <outline text="甲" xmlUrl="https://source.invalid/a"/>
+            <outline text="乙" xmlUrl="https://source.invalid/a"/>
+            <outline xmlUrl="https://user@source.invalid/private"/>
+            <outline xmlUrl="file:///tmp/blocked"/>
+            <outline xmlUrl="http://source.invalid/clear"/>
+            </outline></body></opml>"""
+        assertEquals(SourceImport(listOf(ReaderSource("甲", "https://source.invalid/a")), 4), ReaderOpml.read(input))
+        assertTrue(runCatching { ReaderOpml.read("<opml/>") }.isFailure)
+    }
+
+    @Test fun readYouLocalRssAtomAndDiscoveryKeepStableIdsAndIgnoreActiveContent() {
+        val source = ReaderSource("合成", "https://source.invalid/feeds/rss", id = 37)
+        val rss = """<rss version="2.0"><channel><title>窗边</title>
+            <item><title>图文</title><guid>stable</guid><link>/article</link>
+            <pubDate>Sat, 05 Dec 2026 09:05:00 GMT</pubDate>
+            <description>短摘要</description><content:encoded><![CDATA[<p>正文 <b>风</b></p>
+            <script>hidden()</script><img src="/pic.png"><img src="/pixel" width="1">]]></content:encoded></item>
+            <item><title>重复</title><guid>stable</guid></item></channel></rss>"""
+        val entry = FeedDocument.parse(rss, source).rows.single()
+        assertEquals("https://source.invalid/article", entry.link)
+        assertEquals("https://source.invalid/pic.png", entry.thumbnail)
+        assertTrue(entry.published > 0)
+        assertTrue(entry.content.orEmpty().contains("<b>风</b>"))
+        assertFalse(entry.content.orEmpty().contains("hidden"))
+        assertEquals(entry.id, FeedDocument.parse(rss.replace("图文", "新版图文"), source).rows.single().id)
+        assertNotEquals(entry.id, FeedDocument.parse(rss, source.copy(id = 38)).rows.single().id)
+        val atom = """<feed xmlns="http://www.w3.org/2005/Atom"><title>风声</title><entry>
+            <link rel="self" href="self"/><link href="article"/><id>stable</id>
+            <updated>2026-12-05T09:05:00Z</updated><summary>正文</summary></entry></feed>"""
+        val second = FeedDocument.parse(atom, source).rows.single()
+        assertEquals("https://source.invalid/feeds/article", second.link)
+        assertEquals(entry.id, second.id)
+        assertEquals(entry.published, second.published)
+        assertTrue(runCatching { FeedDocument.parse("<!DOCTYPE rss>" + rss, source) }.isFailure)
+        val html = """<html><head><link rel="alternate" type="application/rss+xml" href="/first">
+            <link rel="alternate" type="application/atom+xml" href="http://source.invalid/bad"></head></html>"""
+        assertEquals("https://source.invalid/first", discoverFeeds(html, source.address).single().address)
+    }
+
+    @Test fun readYouFullTextAndDiscoveryEnforceBoundedUnsignedContent() {
+        val body = readerContent("""<nav>菜单</nav><article><h2>合成标题</h2>
+            <span style="display:none">隐藏正文</span><p>内容</p><iframe src="/frame"></iframe>
+            <img src="javascript:bad()"><img src="https://user@source.invalid/x"><img src="picture"></article>
+            <aside>推荐</aside>""", "https://source.invalid/story/", true)
+        assertEquals("合成标题 内容", body.summary)
+        assertEquals(listOf("https://source.invalid/story/picture"), body.images)
+        assertFalse(body.html.contains("隐藏正文"))
+        assertFalse(body.html.contains("iframe"))
+        val linked = readerContent("<a href='/safe'>可读</a><a href='javascript:bad'>不可点</a>",
+            "https://source.invalid/article", true)
+        assertEquals(listOf("https://source.invalid/safe", ""),
+            readerText(linked.html, false).flatMap { it.runs }.map { it.link })
+        val long = readerContent("文".repeat(380_000), "", true)
+        assertTrue(long.truncated)
+        assertEquals(360_000, long.html.length)
+        assertEquals("https://github.com/example/site/releases.atom", githubFeed("example/site", true))
+        assertEquals("https://github.com/example/site/commits.atom", githubFeed("https://github.com/example/site.git", false))
+        assertTrue(runCatching { githubFeed("https://example.invalid/a/b", true) }.isFailure)
+        val id = "UC" + "A".repeat(22)
+        assertEquals(id, youtubeChannelId("<meta itemprop='channelId' content='" + id + "'>"))
+        assertTrue(youtubeFeed(id).endsWith("channel_id=" + id))
+        assertTrue(runCatching { youtubeFeed(id + "&other=1") }.isFailure)
+    }
+
+    @Test fun readYouScoresNeverIncludeAnUnlistedFeedAnotherAccountOrMalformedOpaqueId() {
+        val now = InterestEngine.DAY * 100
+        val prefix = "tag:google.com,2005:reader/item/"
+        val entry = RssEntry(prefix + "000000000000001a", 81, "湿地", "", now / 1000, "", true, false)
+        val rows = listOf(entry, entry.copy(id = "57"), entry.copy(id = "58", feed = 82),
+            entry.copy(id = prefix.replace('.', 'x') + "000000000000001b"), entry.copy(id = "0001"))
+        val events = rows.map { InterestEngine.vote("one", it, "", "湿地", true, 7, now) }
+        assertEquals(setOf("26", "57"), publicScores("one", setOf("feed/81", "82"), rows, events, now).keys)
+        assertTrue(publicScores("two", setOf("feed/81"), rows, events, now).isEmpty())
+        assertTrue(publicScores("one", emptySet(), rows, events, now).isEmpty())
+    }
+
+    @Test fun readYouCardFiltersAndNewArticleNoticesRespectPerSourceConsent() {
+        val story = Story(RssEntry("a", 11L, "示例", "", 123, "", true, false), "来源", "记录", 8, Kind.Image)
+        val feed = Feed(11L, "示例", "", 0, false, 8)
+        val directory = RssSnapshot(emptyList(), listOf(feed), 123)
+        val before = ReaderShelf(listOf(story), directory)
+        val more = listOf(story.copy(entry = story.entry.copy(id = "b")),
+            story.copy(entry = story.entry.copy(id = "c", unread = false, starred = true)))
+        val current = before.copy(rows = before.rows + more, rules = mapOf(11L to SourceRule(notify = true)))
+        assertTrue(ReaderFace().visible(current).isEmpty())
+        assertEquals(2, ReaderFace(enabled = true, folder = 8).visible(current).size)
+        assertEquals("c", ReaderFace(true, ViewMode.Stars, 11L).visible(current).single().entry.id)
+        assertEquals(0, ReaderSchedule.increases(ReaderShelf(), current))
+        assertEquals(1, ReaderSchedule.increases(before, current))
+        assertEquals(0, ReaderSchedule.increases(before, current.copy(rules = emptyMap())))
+        assertEquals(0, ReaderSchedule.increases(before, current.copy(directory =
+            directory.copy(feeds = listOf(feed.copy(disabled = true))))))
+        assertTrue(runCatching { ReaderPlan(minutes = 5) }.isFailure)
+        assertEquals(0, ReaderPlan().minutes)
+        val next = feed.copy(id = 12L)
+        val sorted = current.copy(directory = directory.copy(feeds = listOf(feed, next)))
+        val filter = InboxFilter(source = 11L)
+        assertEquals(12L, site.litzs.pulse.ui.nextReaderFeed(sorted, filter)?.id)
+        assertNull(site.litzs.pulse.ui.nextReaderFeed(sorted, filter.copy(query = "示例")))
+        assertNull(site.litzs.pulse.ui.nextReaderFeed(sorted, filter.copy(mode = ViewMode.Unread)))
+        assertNull(site.litzs.pulse.ui.nextReaderFeed(sorted.copy(assigned = mapOf(12L to Kind.Video)), filter))
+    }
+
     @Test fun readYouArticleTextIsSelectableWithoutActiveContentAndKeepsStructure() {
         val blocks = readerText("<h2>晨间观察</h2><blockquote>岸上</blockquote>" +
             "<ol><li>鹭鸟</li><li><b>芦苇</b>与<i>水草</i></li></ol>" +

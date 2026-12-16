@@ -155,6 +155,8 @@ internal object SourceSchedule {
     }
 
     @Synchronized fun reconcile(c: Context, replace: Boolean = false, resetDates: Boolean = false) {
+        site.litzs.pulse.rss.ReaderSchedule.reconcile(c)
+        site.litzs.pulse.rss.ReaderCards.redraw(c)
         val wm = WorkManager.getInstance(c)
         val active = Part.RSS.enabled(c)
         val time = now()

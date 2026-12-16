@@ -92,7 +92,7 @@ internal object RssRequests {
                     RssIntegration.accountChanged(context)
                 }
             }
-        }
+        }.toString(Charsets.UTF_8)
     }
 
     // Direct FreshRSS calls use the same cancellation group, but never the device signature.
@@ -110,14 +110,27 @@ internal object RssRequests {
                 429 -> "同步过于频繁，请稍后再试"
                 else -> "FreshRSS 返回 HTTP " + response.code
             })
+        }.toString(Charsets.UTF_8)
+    }
+
+    // A separate unsigned request. No cookies, redirects, server credentials or device signature.
+    suspend fun publisher(context: Context, ticket: Long, url: String, image: Boolean = false,
+                          transport: Call.Factory = client): ByteArray = withContext(Dispatchers.IO) {
+        val request = okhttp3.Request.Builder().url(url).build()
+        require(request.url.isHttps && request.url.username.isEmpty() && request.url.password.isEmpty())
+        execute(context, ticket, transport.newCall(request), (if (image) 5L else 2L) * 1024 * 1024, {
+            if (!active(context, ticket)) throw CancellationException("RSS 连接已变化")
+        }, image) { response ->
+            PulseServiceError(if (response.code in 300..399) "地址要求跳转，请改用最终的 HTTPS 地址"
+                else "来源返回 HTTP " + response.code)
         }
     }
 
     private suspend fun execute(
         context: Context, ticket: Long, call: Call, max: Long,
-        checkActive: () -> Unit, failure: (Response) -> PulseServiceError,
-    ): String {
-        val text = suspendCancellableCoroutine<String> { continuation ->
+        checkActive: () -> Unit, image: Boolean = false, failure: (Response) -> PulseServiceError,
+    ): ByteArray {
+        val bytes = suspendCancellableCoroutine<ByteArray> { continuation ->
             synchronized(this@RssRequests) {
                 checkActive()
                 pending.add(call)
@@ -137,9 +150,11 @@ internal object RssRequests {
                     try {
                         val result = response.use {
                             if (!it.isSuccessful) throw failure(it)
-                            val source = it.body?.source() ?: throw PulseServiceError("服务未返回数据")
+                            val body = it.body ?: throw PulseServiceError("服务未返回数据")
+                            if (image && body.contentType()?.type != "image") throw PulseServiceError("来源未提供图片")
+                            val source = body.source()
                             if (source.request(max + 1)) throw PulseServiceError("订阅响应过大，请缩小范围")
-                            source.readUtf8()
+                            source.readByteArray()
                         }
                         checkActive()
                         continuation.resume(result)
@@ -152,6 +167,6 @@ internal object RssRequests {
             })
         }
         checkActive()
-        return text
+        return bytes
     }
 }

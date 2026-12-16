@@ -90,6 +90,47 @@ internal data class ReadingStyle(
     val markOnOpen: Boolean = false,
     val compact: Boolean = false,
     val recommend: Boolean = true,
+    val showSource: Boolean = true,
+    val showTime: Boolean = true,
+    val longSummary: Boolean = false,
+    val readIndicator: Int = 1,
+    val showIcon: Boolean = false,
+    val showImage: Boolean = true,
+    val oldestUnread: Boolean = false,
+    val stickyDate: Boolean = false,
+    val align: Int = 0,
+    val titleAlign: Int = 0,
+    val titleBold: Boolean = true,
+    val titleUppercase: Boolean = false,
+    val subheadAlign: Int = 0,
+    val subheadBold: Boolean = true,
+    val subheadUppercase: Boolean = false,
+    val focusWords: Boolean = false,
+    val hideBars: Boolean = false,
+    val picturePadding: Int = 0,
+    val pictureCorners: Int = 0,
+    val maximize: Boolean = false,
+    val shareLinkOnly: Boolean = false,
+    val margin: Int = 23,
+    val subscriptionsFirst: Boolean = false,
+    val initial: ViewMode = ViewMode.All,
+    val markOnScroll: Boolean = false,
+    val swipeNext: Boolean = true,
+    val nextSource: Int = 1,
+    val preferFull: Boolean = false,
+    val voteDays: Int = 7,
+    val readSpeed: Float = 1f,
+)
+
+internal data class ReaderProfile(val nickname: String = "", val bio: String = "", val portrait: String = "") {
+    override fun toString() = "ReaderProfile(private)"
+}
+
+internal data class SourceRule(
+    val priority: ReaderPriority = ReaderPriority.Normal,
+    val notify: Boolean = false,
+    val fullContent: Boolean = false,
+    val browser: Boolean = false,
 )
 
 internal data class InboxFilter(

@@ -38,7 +38,14 @@ internal fun RssReaderHost(profile: Pairing?, index: FeedIndex?, close: () -> Un
     var accounts by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         try {
-            vault = withContext(Dispatchers.IO) { ReaderAccounts.load(c) }
+            vault = withContext(Dispatchers.IO) {
+                val saved = ReaderAccounts.load(c)
+                synchronized(RssRequests) {
+                    if (saved.selected != null && saved.selected != ReaderSchedule.owner(c) && RssRequests.active(c, ticket))
+                        ReaderSchedule.changed(c, saved.selected)
+                }
+                saved
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -86,6 +93,7 @@ private fun ReaderAccountScreen(
     val c = LocalContext.current.applicationContext
     val jobs = rememberCoroutineScope()
     var editing by remember { mutableStateOf(!gateway && vault.direct.isEmpty() && !locked) }
+    var service by remember { mutableStateOf(ReaderService.Fresh) }
     var address by remember { mutableStateOf("") }
     var user by remember { mutableStateOf("") }
     // Never place credentials in a saved state Bundle.
@@ -146,11 +154,14 @@ private fun ReaderAccountScreen(
                     Column(Modifier.weight(1f).clickable(enabled = enabled) { save { vault.copy(selected = entry.id) } }
                         .padding(vertical = 8.dp)) {
                         Strong(entry.user)
-                        Small(entry.endpoint.removeSuffix("/api/greader.php"))
+                        Small(if (entry.service == ReaderService.Local) "本地订阅" else
+                            entry.service.title + " · " + entry.endpoint.removeSuffix("/api/greader.php"))
                     }
                     if (vault.login == entry) Glyph(Mark.DONE, Tide, 19.dp, "使用中")
-                    IconButton({
-                        address = entry.endpoint.removeSuffix("/api/greader.php")
+                    if (entry.service != ReaderService.Local) IconButton({
+                        service = entry.service
+                        address = if (entry.service == ReaderService.Fresh) entry.endpoint.removeSuffix("/api/greader.php")
+                            else entry.endpoint
                         user = entry.user
                         password = ""
                         editing = true
@@ -164,34 +175,53 @@ private fun ReaderAccountScreen(
         if (!editing && !locked && vault.direct.size < 8) {
             OutlinedButton({
                 address = ""; user = ""; password = ""; editing = true
-            }, Modifier.fillMaxWidth(), enabled = enabled) { Text("添加 FreshRSS 账号") }
+            }, Modifier.fillMaxWidth(), enabled = enabled) { Text("添加阅读账号") }
         }
         if (editing) PanelBox {
-            Strong("直连 FreshRSS", 18)
+            val local = service == ReaderService.Local
+            Strong("添加阅读账号", 18)
+            Spacer(Modifier.height(8.dp))
+            Options(ReaderService.entries.map { it.title }, service.ordinal) { i ->
+                if (enabled && service.ordinal != i) {
+                    service = ReaderService.entries[i]
+                    address = ""
+                    user = ""
+                    password = ""
+                    message = ""
+                }
+            }
             Spacer(Modifier.height(6.dp))
-            Small("使用同一个 FreshRSS 账号，即可接续原阅读器的订阅、已读和星标。两款应用仍可分别使用。", lines = 4)
+            Small(when (service) {
+                ReaderService.Local -> "无需绑定服务器。自行添加或导入订阅，手机直接访问所选来源，阅读状态只保存在本机。"
+                ReaderService.Fresh -> "使用同一个 FreshRSS 账号，即可接续原阅读器的订阅、已读和星标。两款应用仍可分别使用。"
+                ReaderService.Google -> "填写兼容 Google Reader 的 API 根地址，需支持 ClientLogin、文章列表和标签操作。"
+                ReaderService.Fever -> "填写完整的 Fever API 地址。Fever 支持同步文章与标记，订阅管理需在原服务完成。"
+            }, lines = 4)
             Spacer(Modifier.height(12.dp))
-            OutlinedTextField(address, { address = it.take(2048) }, Modifier.fillMaxWidth(),
-                enabled = enabled, label = { Text("HTTPS 站点或 Google Reader API 地址") }, singleLine = true,
+            if (!local) OutlinedTextField(address, { address = it.take(2048) }, Modifier.fillMaxWidth(),
+                enabled = enabled, label = { Text(if (service == ReaderService.Fresh) "HTTPS 站点或 API 地址" else "HTTPS API 地址") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
             OutlinedTextField(user, { user = it.take(256) }, Modifier.fillMaxWidth(),
-                enabled = enabled, label = { Text("用户名") }, singleLine = true)
-            OutlinedTextField(password, { password = it.take(4096) }, Modifier.fillMaxWidth(),
+                enabled = enabled, label = { Text(if (local) "本地账号名" else "用户名") }, singleLine = true)
+            if (!local) OutlinedTextField(password, { password = it.take(4096) }, Modifier.fillMaxWidth(),
                 enabled = enabled, label = { Text("API 密码") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
             Spacer(Modifier.height(12.dp))
-            Small("在 FreshRSS 的个人设置里设置 API 密码并开启 API 访问。验证后仅加密保存登录授权，不保存密码。", lines = 4)
+            Small(when {
+                local -> "同名账号会打开已有的本机资料。"
+                service == ReaderService.Fresh -> "在 FreshRSS 的个人设置里设置 API 密码并开启 API 访问。验证后仅加密保存登录授权，不保存密码。"
+                else -> "验证后仅加密保存 API 授权，不保存明文密码。"
+            }, lines = 4)
             Spacer(Modifier.height(12.dp))
             if (enabled) Button({
                 save {
-                    val login = DirectReader.connect(address, user, password, { RssRequests.active(c, ticket) }) {
-                        RssRequests.direct(c, ticket, it)
-                    }
+                    val login = DirectReader.connect(address, user, password, { RssRequests.active(c, ticket) },
+                        { RssRequests.direct(c, ticket, it) }, service)
                     vault.withLogin(login)
                 }
-            }, Modifier.fillMaxWidth(), enabled = address.isNotBlank() && user.isNotBlank() && password.isNotEmpty()) {
-                Text("验证并使用")
+            }, Modifier.fillMaxWidth(), enabled = user.isNotBlank() && (local || address.isNotBlank() && password.isNotEmpty())) {
+                Text(if (local) "打开本地账号" else "验证并使用")
             }
         }
         if (!enabled) {

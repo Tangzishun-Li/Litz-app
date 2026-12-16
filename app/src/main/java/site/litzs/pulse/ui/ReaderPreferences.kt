@@ -28,6 +28,7 @@ internal fun ReadingStyle.typeface() = when (font) {
     1 -> FontFamily.Serif
     2 -> FontFamily.SansSerif
     3 -> FontFamily.Monospace
+    4 -> FontFamily.Cursive
     7 -> WenKai
     else -> MaterialTheme.typography.bodyLarge.fontFamily
 }
@@ -41,9 +42,9 @@ internal val ReadingStyle.foreground: Color get() = if (paper == 2) Color(0xffe6
 internal val ReadingStyle.muted: Color get() = if (paper == 2) Color(0xffb6c4d7) else Quiet
 internal val ReadingStyle.accent: Color get() = if (paper == 2) Foam else Tide
 
-private fun imported(c: Context, uri: Uri, style: ReadingStyle): ReadingStyle {
+internal fun readReaderFile(c: Context, uri: Uri, maxBytes: Int): String {
     require(uri.scheme == "content")
-    val bytes = ByteArray(65537)
+    val bytes = ByteArray(maxBytes + 1)
     var count = 0
     requireNotNull(c.contentResolver.openInputStream(uri)).use { input ->
         while (count < bytes.size) {
@@ -52,9 +53,8 @@ private fun imported(c: Context, uri: Uri, style: ReadingStyle): ReadingStyle {
             count += read
         }
     }
-    require(count in 1..65536)
-    val json = JSONObject(String(bytes, 0, count, Charsets.UTF_8).removePrefix("\uFEFF"))
-    return style.importDisplay(json)
+    require(count in 1..maxBytes)
+    return String(bytes, 0, count, Charsets.UTF_8).removePrefix("\uFEFF")
 }
 
 @Composable
@@ -63,12 +63,17 @@ internal fun ReaderPreferences(original: ReadingStyle, actions: ReaderActions, c
     val scope = rememberCoroutineScope()
     var style by remember { mutableStateOf(original) }
     var status by remember { mutableStateOf("") }
+    var imported by remember { mutableStateOf<JSONObject?>(null) }
+    var groups by remember { mutableStateOf(ReaderGroup.entries.toSet()) }
     val scroll = rememberScrollState()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             try {
-                style = withContext(Dispatchers.IO) { imported(c, uri, style) }
-                status = "已预览可识别的排版与手势。保存后生效，其他设置保持不变。"
+                imported = withContext(Dispatchers.IO) {
+                    val file = JSONObject(readReaderFile(c, uri, 65536))
+                    portableStyle(file, ReaderGroup.entries.toSet()).also { require(it.length() > 0) }
+                }
+                groups = ReaderGroup.entries.toSet()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -87,8 +92,8 @@ internal fun ReaderPreferences(original: ReadingStyle, actions: ReaderActions, c
                 fontSize = style.size.sp, lineHeight = (style.size * style.height).sp,
                 letterSpacing = style.spacing.sp, fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Normal)
             Options(listOf("白纸", "浅米", "夜间"), style.paper) { style = style.copy(paper = it) }
-            val fontCodes = listOf(8, 7, 0, 1, 2, 3)
-            Options(listOf("随应用", "霞鹜文楷", "系统", "衬线", "无衬线", "等宽"), fontCodes.indexOf(style.font)) {
+            val fontCodes = listOf(8, 7, 0, 1, 2, 3, 4)
+            Options(listOf("随应用", "霞鹜文楷", "系统", "衬线", "无衬线", "等宽", "手写"), fontCodes.indexOf(style.font)) {
                 style = style.copy(font = fontCodes[it])
             }
             ReadingSlider("字号", style.size.toFloat(), 14f..32f, 1f) { style = style.copy(size = it.roundToInt()) }
@@ -96,22 +101,79 @@ internal fun ReaderPreferences(original: ReadingStyle, actions: ReaderActions, c
             ReadingSlider("段距", style.gap.toFloat(), 3f..24f, 1f) { style = style.copy(gap = it.roundToInt()) }
             ReadingSlider("字距", style.spacing, -1f..4f, .1f) { style = style.copy(spacing = it) }
             ReadingSlider("列表缩进", style.indent.toFloat(), 10f..30f, 1f) { style = style.copy(indent = it.roundToInt()) }
+            ReadingSlider("页边距", style.margin.toFloat(), 10f..48f, 1f) { style = style.copy(margin = it.roundToInt()) }
+            ReadingSlider("朗读速度", style.readSpeed, .6f..2f, .1f) { style = style.copy(readSpeed = it) }
+            val alignments = listOf("左对齐", "右对齐", "居中", "两端对齐")
+            Small("正文对齐")
+            Options(alignments, style.align) { style = style.copy(align = it) }
+            Small("标题对齐")
+            Options(alignments, style.titleAlign) { style = style.copy(titleAlign = it) }
+            PreferenceFlag("加粗标题", style.titleBold) { style = style.copy(titleBold = it) }
+            PreferenceFlag("英文标题大写", style.titleUppercase) { style = style.copy(titleUppercase = it) }
+            Small("小标题对齐")
+            Options(alignments, style.subheadAlign) { style = style.copy(subheadAlign = it) }
+            PreferenceFlag("加粗小标题", style.subheadBold) { style = style.copy(subheadBold = it) }
+            PreferenceFlag("英文小标题大写", style.subheadUppercase) { style = style.copy(subheadUppercase = it) }
             PreferenceFlag("加粗正文", style.bold) { style = style.copy(bold = it) }
+            PreferenceFlag("加粗英文单词的前半部分", style.focusWords) { style = style.copy(focusWords = it) }
             PreferenceFlag("识别 Markdown", style.markdown) { style = style.copy(markdown = it) }
-            PreferenceFlag("精简列表，隐藏摘要", style.compact) { style = style.copy(compact = it) }
-            PreferenceFlag("启用本机简报", style.recommend) { style = style.copy(recommend = it) }
+            PreferenceFlag("优先阅读已下载的全文", style.preferFull) { style = style.copy(preferFull = it) }
+            PreferenceFlag("下滑阅读时收起工具栏", style.hideBars) { style = style.copy(hideBars = it) }
+            PreferenceFlag("分享时仅发送链接", style.shareLinkOnly) { style = style.copy(shareLinkOnly = it) }
             HorizontalDivider(color = Line)
-            Strong("列表手势")
+            Strong("图片")
+            PreferenceFlag("图片优先铺满宽度", style.maximize) { style = style.copy(maximize = it) }
+            ReadingSlider("图片边距", style.picturePadding.toFloat(), 0f..48f, 1f) {
+                style = style.copy(picturePadding = it.roundToInt())
+            }
+            ReadingSlider("图片圆角", style.pictureCorners.toFloat(), 0f..48f, 1f) {
+                style = style.copy(pictureCorners = it.roundToInt())
+            }
+            HorizontalDivider(color = Line)
+            Strong("收件箱")
+            Options(listOf("不显示摘要", "短摘要", "长摘要"), if (style.compact) 0 else if (style.longSummary) 2 else 1) {
+                style = style.copy(compact = it == 0, longSummary = it == 2)
+            }
+            PreferenceFlag("显示来源", style.showSource) { style = style.copy(showSource = it) }
+            PreferenceFlag("显示时间", style.showTime) { style = style.copy(showTime = it) }
+            PreferenceFlag("显示来源首字图标", style.showIcon) { style = style.copy(showIcon = it) }
+            PreferenceFlag("显示图片入口", style.showImage) { style = style.copy(showImage = it) }
+            PreferenceFlag("固定当前日期", style.stickyDate) { style = style.copy(stickyDate = it) }
+            PreferenceFlag("未读列表默认最早优先", style.oldestUnread) { style = style.copy(oldestUnread = it) }
+            Small("阅读状态提示")
+            Options(listOf("星标除外", "全部显示", "隐藏"), style.readIndicator) {
+                style = style.copy(readIndicator = it)
+            }
+            PreferenceFlag("启用本机简报", style.recommend) { style = style.copy(recommend = it) }
+            Small("默认喜好期限")
+            Options(InterestEngine.durations.map { it.toString() + " 天" }, InterestEngine.durations.indexOf(style.voteDays)) {
+                style = style.copy(voteDays = InterestEngine.durations[it])
+            }
+            HorizontalDivider(color = Line)
+            Strong("启动与手势")
+            Options(listOf("从首页打开", "从订阅打开"), if (style.subscriptionsFirst) 1 else 0) {
+                style = style.copy(subscriptionsFirst = it == 1)
+            }
+            Options(listOf("全部", "未读", "星标"), style.initial.ordinal) {
+                style = style.copy(initial = ViewMode.entries[it])
+            }
             val gestures = SwipeAction.entries.map { it.label }
             Small("向左滑")
             Options(gestures, style.left.ordinal) { style = style.copy(left = SwipeAction.entries[it]) }
             Small("向右滑")
             Options(gestures, style.right.ordinal) { style = style.copy(right = SwipeAction.entries[it]) }
             PreferenceFlag("打开正文时标为已读", style.markOnOpen) { style = style.copy(markOnOpen = it) }
-            Small("已读与星标会同步到 FreshRSS。长按可打开文章操作，取消滑动不会提交。", lines = 3)
+            PreferenceFlag("滚过整篇卡片时标为已读", style.markOnScroll) { style = style.copy(markOnScroll = it) }
+            PreferenceFlag("读到末尾后上拉切换下一篇", style.swipeNext) { style = style.copy(swipeNext = it) }
+            Small("在来源列表末尾上拉")
+            Options(listOf("无操作", "切换下一源", "先确认已读再切换"), style.nextSource) {
+                style = style.copy(nextSource = it)
+            }
+            Small(if (actions.session.localOnly) "已读与星标只保存在本机。长按可以打开文章操作。"
+                else "已读与星标会同步到当前账号。长按可打开文章操作，取消滑动不会提交。", lines = 3)
             HorizontalDivider(color = Line)
             Strong("沿用 Read You · Litz")
-            Small("在原应用导出「字体与阅读排版」和「启动与手势」设置，选择 JSON 文件查看效果。忽略账号、登录和自动标记设置。", lines = 4)
+            Small("选择原应用导出的 JSON，可分组导入列表、字体排版和手势。忽略登录、自动标记和原应用专属项目。", lines = 4)
             OutlinedButton({ picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
                 Modifier.fillMaxWidth()) { Text("导入 Read You 设置") }
         }
@@ -125,6 +187,25 @@ internal fun ReaderPreferences(original: ReadingStyle, actions: ReaderActions, c
                 close()
             }) { Text("保存偏好") }
         }
+    }
+    imported?.let { data ->
+        AlertDialog({ imported = null }, title = { Text("合并选中的设置") }, text = {
+            Column {
+                Small("仅替换当前账号中所选类别的已识别字段，不改登录、通知和自动标记。", lines = 4)
+                for (group in ReaderGroup.entries) {
+                    val count = group.keys.count { data.has(it) }
+                    if (count > 0) PreferenceFlag(group.title + " · " + count + " 项", group in groups) {
+                        groups = if (it) groups + group else groups - group
+                    }
+                }
+            }
+        }, confirmButton = {
+            TextButton({
+                style = style.importDisplay(portableStyle(data, groups))
+                status = "已合并到预览，保存后生效。"
+                imported = null
+            }, enabled = groups.any { group -> group.keys.any { data.has(it) } }) { Text("预览设置") }
+        }, dismissButton = { TextButton({ imported = null }) { Text("取消") } })
     }
 }
 
@@ -141,7 +222,7 @@ private fun ReadingSlider(title: String, value: Float, range: ClosedFloatingPoin
 }
 
 @Composable
-private fun PreferenceFlag(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+internal fun PreferenceFlag(label: String, checked: Boolean, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clickable { change(!checked) }, verticalAlignment = Alignment.CenterVertically) {
         Strong(label, 15, modifier = Modifier.weight(1f), lines = 2)
         Switch(checked, change)

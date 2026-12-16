@@ -478,6 +478,10 @@ private fun FeedDesk(
     var planFeed by remember { mutableStateOf<Long?>(null) }
     var preview by remember { mutableStateOf<Long?>(null) }
     var reading by remember { mutableStateOf(false) }
+    val activity = androidx.activity.compose.LocalActivity.current
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        if (site.litzs.pulse.rss.ReaderCards.consume(activity?.intent)) reading = true
+    }
     var add by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<FeedAction?>(null) }
     var closed by rememberSaveable { mutableStateOf<List<Long>>(arrayListOf()) }
