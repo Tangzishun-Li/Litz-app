@@ -212,8 +212,10 @@ internal fun ShelfHeader(
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 Strong(category.removePrefix(FOLDER).removePrefix(SERIES),18,Print,Modifier.weight(1f,fill=false))
                 Glyph(Mark.DOWN,Tide,16.dp,"切换书组")
-                if(!large && !keywords && !managing && category !in listOf("文件夹","系列","有声书"))
-                    Small(shown.size.toString()+" 本",Quiet,lines=1)
+                if(!large && !keywords && !managing) {
+                    if(category=="全部" && folders.isNotEmpty())Small(folders.size.toString()+" 个书组",Quiet,lines=1)
+                    else if(category !in listOf("全部","文件夹","系列","有声书"))Small(shown.size.toString()+" 本",Quiet,lines=1)
+                }
             }
             if(!managing) {
                 val sortingBy=shelfSorts.getOrElse(order){shelfSorts.first()}
