@@ -34,6 +34,17 @@ class PublishedVersions(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     releases.check_history()
 
+    def test_preview_exit_requires_the_exact_current_main_build(self):
+        def manifest(version, code):
+            return f"package: name='site.litzs.pulse' versionCode='{code}' versionName='{version}'"
+
+        latest = next(reversed(releases.STABLE))
+        code = releases.STABLE[latest][0]
+        self.assertEqual((latest, code), releases.preview_target(manifest(latest, code)))
+        for row in [("5.3.0", 39), ("5.2.4-music", 38), (latest, code - 1)]:
+            with self.assertRaises(ValueError):
+                releases.preview_target(manifest(*row))
+
     def test_gradle_cannot_mix_two_releases(self):
         source = ('versionName = if (migrationFile == null) "5.3.1" else "4.1"\n'
                   'versionCode = if (migrationFile == null) 40 else 18')

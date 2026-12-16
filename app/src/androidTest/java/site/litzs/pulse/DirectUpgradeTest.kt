@@ -34,7 +34,15 @@ class DirectUpgradeTest {
         val target = checkNotNull(args.getString("targetCode")).toInt()
         check(target > 33)
         val batch = args.getString("previewMatrix") == "1"
-        if (batch) check(Build.VERSION.SDK_INT == 37 && target in 38..39)
+        if (batch) {
+            check(Build.VERSION.SDK_INT == 37)
+            if (args.getString("combined") == "1") {
+                check(target > 38 && phase != "original")
+                val version = checkNotNull(args.getString("installedVersion"))
+                check(Regex("5[.]3[.][0-9]+").matches(version))
+                assertEquals(version, info.versionName)
+            } else check(target == 38)
+        }
         val previous = if (batch) 37 else 33
         assertEquals(if (phase == "original") previous else target, info.versionCode)
     }
@@ -150,7 +158,8 @@ class DirectUpgradeTest {
         val args = InstrumentationRegistry.getArguments()
         if (args.getString("previewMatrix") == "1") {
             assertEquals(args.getString("installedVersion"), info.versionName)
-            if (info.versionName == "5.3.0") {
+            val combined = args.getString("combined") == "1"
+            if (combined) {
                 assertTrue(proof.getBoolean("seededPlans", false))
                 assertTrue(proof.contains("vaultRevision"))
             }
@@ -160,8 +169,7 @@ class DirectUpgradeTest {
             val dock = site.litzs.pulse.ui.ModuleLayout.saved(c).map { it.name }
             assertEquals("RSS", dock.first())
             assertEquals("BOOKS", dock.last())
-            assertEquals(info.versionName in setOf("5.2.4-interests", "5.3.0"), dock[1] == "INTERESTS")
-            val combined = info.versionName == "5.3.0"
+            assertEquals(combined || info.versionName == "5.2.4-interests", dock[1] == "INTERESTS")
             val candidate = if (combined) "5.2.4-music" else args.getString("nextVersion")
             candidate?.let { next ->
                 // Exercise the same package, certificate and version checks as the update page.
@@ -195,7 +203,8 @@ class DirectUpgradeTest {
         guard("restarted")
         assertTrue(proof.getBoolean("verified", false))
         verify()
-        if (info.versionName == "5.3.0" && InstrumentationRegistry.getArguments().getString("previewMatrix") == "1") {
+        val args = InstrumentationRegistry.getArguments()
+        if (args.getString("previewMatrix") == "1" && args.getString("combined") == "1") {
             assertTrue(proof.contains("vaultRevision"))
             assertTrue(proof.getBoolean("seededPlans", false))
             verifyInterestVault()

@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       from_preview:
-        description: Choose a predecessor for v5.3.0 or cycle for v5.2.4-music
+        description: Choose a predecessor for v5.3.x or cycle for v5.2.4-music
         type: choice
         options: [default, music, reader, interests, rss, cycle]
         default: default

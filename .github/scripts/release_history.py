@@ -25,11 +25,24 @@ def version_row(version, code):
     return row
 
 
-def check_apk(first_line):
+def apk_identity(first_line):
     match = re.match(r"package: name='site\.litzs\.pulse' versionCode='(\d+)' versionName='([^']+)'", first_line)
     if not match:
         raise ValueError("Unexpected app identity")
-    return version_row(match[2], match[1])
+    version_row(match[2], match[1])
+    return match[2], int(match[1])
+
+
+def check_apk(first_line):
+    return version_row(*apk_identity(first_line))
+
+
+def preview_target(first_line):
+    version, code = apk_identity(first_line)
+    if (version != next(reversed(STABLE)) or not re.fullmatch(r"5\.3\.\d+", version)
+            or code <= max(row[0] for row in PREVIEWS.values())):
+        raise ValueError("The preview matrix requires the current integrated 5.3.x build")
+    return version, code
 
 
 def check_history():
@@ -51,7 +64,10 @@ if __name__ == "__main__":
     if command == "apk":
         path, = args
         check_apk(Path(path).read_text(encoding="utf-8").splitlines()[0])
+    elif command == "preview-target":
+        path, = args
+        print(*preview_target(Path(path).read_text(encoding="utf-8").splitlines()[0]))
     elif command == "prior":
         print(*version_row(*args)[1:])
     else:
-        raise SystemExit("Expected apk or prior")
+        raise SystemExit("Expected apk, preview-target or prior")

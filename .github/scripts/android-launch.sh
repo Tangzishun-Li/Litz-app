@@ -82,7 +82,8 @@ if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUIT
             done
             ;;
         *)
-            [[ "$SUITE" == signed && "$version:$code" == 5.3.0:39 ]]
+            # The public-release step validates the registered name and versionCode.
+            [[ "$SUITE" == signed && "$version" =~ ^5[.]3[.][0-9]+$ && "$code" -gt 38 ]]
             digest=$(preview_digest "$FROM_PREVIEW")
             predecessor="5.2.4-$FROM_PREVIEW"
             ;;
@@ -131,7 +132,8 @@ else
       if [[ "${INCLUDE_STABLE:-}" == true ]]; then
           folder="out/peers/combined"
           "$tools/aapt" dump badging "$folder/release.apk" > "$work/combined-identity"
-          grep -Fq "package: name='site.litzs.pulse' versionCode='39' versionName='5.3.0'" "$work/combined-identity"
+          target_info=$(python3 -B .github/scripts/release_history.py preview-target "$work/combined-identity")
+          read -r combined_version combined_code <<< "$target_info"
           if grep -q application-debuggable "$work/combined-identity"; then exit 1; fi
           "$tools/zipalign" -P 16 -f 4 "$folder/release.apk" "$work/aligned-combined.apk"
           sign_lab combined "$work/aligned-combined.apk"
@@ -277,14 +279,15 @@ case "$SUITE" in
         if [[ "${INCLUDE_STABLE:-}" == true ]]; then
             adb install -r "$work/combined.apk"
             adb install -r -t "$work/tests-combined.apk"
-            installed_identity 5.3.0 > "$work/installed-after"
+            installed_identity "$combined_version" > "$work/installed-after"
             cmp "$work/installed-before" "$work/installed-after"
             official_start
             adb push "$work/music.apk" /data/local/tmp/litz-next-preview.apk
-            run_tests direct -e hosted 1 -e upgrade direct -e targetCode 39 -e previewMatrix 1 -e installedVersion 5.3.0
+            combined_args=(-e hosted 1 -e previewMatrix 1 -e combined 1 -e targetCode "$combined_code" -e installedVersion "$combined_version")
+            run_tests direct -e upgrade direct "${combined_args[@]}"
             official_start
-            run_tests restarted -e hosted 1 -e upgrade restarted -e targetCode 39 -e previewMatrix 1
-            echo "| 5.3.0 | 跨预览原有资料、兴趣馆解密、账号隔离和拒绝降级 | 已整合 |" >> "$GITHUB_STEP_SUMMARY"
+            run_tests restarted -e upgrade restarted "${combined_args[@]}"
+            echo "| $combined_version | 跨预览原有资料、兴趣馆解密、账号隔离和拒绝降级 | 已整合 |" >> "$GITHUB_STEP_SUMMARY"
             echo "Verified combined upgrade after all 12 directed preview switches."
         fi
         ;;
