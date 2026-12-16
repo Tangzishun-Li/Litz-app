@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -412,21 +413,38 @@ class MusicJourneyTest {
             ui.onNodeWithText("从曲库选择").performClick()
             fun choose(t: Track) {
                 ui.onNodeWithTag("add-song-filter").performTextReplacement(t.name)
-                val row = hasText(t.name) and hasAnyAncestor(hasTestTag("songs-to-add"))
-                ui.waitUntil(8_000) { ui.onAllNodes(row).fetchSemanticsNodes().size == 1 }
-                ui.onNode(row).performClick()
+                val picker = hasAnyAncestor(hasTestTag("songs-to-add"))
+                val row = hasText(t.name) and picker
+                val other = hasText(if (t == a) b.name else a.name) and picker
+                // The first unfiltered lookup may already contain both songs.
+                ui.waitUntil(8_000) {
+                    ui.onAllNodes(row).fetchSemanticsNodes().size == 1 &&
+                        ui.onAllNodes(other).fetchSemanticsNodes().isEmpty()
+                }
+                ui.onNode(row).assertIsDisplayed().performClick()
+            }
+            fun append(count: Int, total: Int) {
+                // The keyboard moves the add button. The editor behind the picker
+                // remains in the semantics tree even while the picker is open.
+                Espresso.closeSoftKeyboard()
+                ui.waitForIdle()
+                ui.onNodeWithText("添加 $count 首").assertIsDisplayed().assertIsEnabled().performClick()
+                ui.waitUntil(8_000) { ui.onAllNodesWithTag("songs-to-add").fetchSemanticsNodes().isEmpty() }
+                waitFor("手机 · $total 项 · 版本 " + seed.version)
             }
             choose(b)
             choose(a)
-            ui.onNodeWithText("添加 2 首").performClick()
+            append(2, 2)
             waitFor("编辑手机歌单")
             ui.onNodeWithText("添加歌曲").performScrollTo().performClick()
             choose(b)
-            ui.onNodeWithText("添加 1 首").performClick()
-            ui.onNodeWithText("保存").performScrollTo().performClick()
+            append(1, 3)
+            ui.onNodeWithText("保存").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
             waitFor("编辑")
             runBlocking {
                 val mix = ListeningLibrary.mixes(c).single { it.id == seed.id }
+                Assert.assertTrue(mix.version > seed.version)
+                Assert.assertEquals(3, mix.size)
                 Assert.assertEquals(listOf(b.key,a.key,b.key), ListeningLibrary.tracks(c, mix).map { it.key })
             }
         } finally {
