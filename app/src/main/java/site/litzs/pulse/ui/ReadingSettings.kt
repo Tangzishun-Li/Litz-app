@@ -278,10 +278,10 @@ private fun PageSettings(r: ReadingSession) {
 }
 
 @Composable
-internal fun ReadingSettings(r: ReadingSession) {
+internal fun ReadingSettings(r:ReadingSession,settingsTab:MutableIntState,settingsScroll:ScrollState) {
     val s = r.style
     val c = r.context
-    var index by rememberSaveable { mutableIntStateOf(0) }
+    var index by settingsTab
     var warning by remember { mutableStateOf("") }
     val pick =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -304,7 +304,7 @@ internal fun ReadingSettings(r: ReadingSession) {
     key(index) {
         Column(
             Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(settingsScroll)
                 .padding(top = 7.dp, bottom = 25.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {

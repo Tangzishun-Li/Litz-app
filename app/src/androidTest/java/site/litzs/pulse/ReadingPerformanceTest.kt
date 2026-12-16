@@ -28,6 +28,7 @@ import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 
 class ReadingPerformanceTest {
+    @get:Rule(order=1) val failureFrame=FailureFrame()
     @get:Rule val ui=createComposeRule()
     private val ctx=InstrumentationRegistry.getInstrumentation().targetContext
     @Before fun hosted() {
@@ -160,7 +161,12 @@ class ReadingPerformanceTest {
             }
             assertEquals(point.cfi,ReaderStore.progress(ctx,v).location)
             assertEquals(ReadingStyle(),ReadingStyle.load(ctx,v.id))
+            ui.waitUntil(5000){ui.onAllNodesWithText("轻点返回试调").fetchSemanticsNodes().isEmpty()}
+            capture("page-preview")
             ui.onNodeWithContentDescription("返回试调").performTouchInput {click(center)}
+            ui.waitUntil(6000){ui.onAllNodesWithText("页面").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("页面").assertIsSelected()
+            ui.onNodeWithText("细分隔线").assertIsDisplayed().assertIsOn()
             ui.onNodeWithText("试调默认页面").performScrollTo().performClick()
             ui.runOnIdle {assertEquals(ReadingStyle(),r.style)}
             ui.onNodeWithContentDescription("增大左右").performScrollTo().performClick()

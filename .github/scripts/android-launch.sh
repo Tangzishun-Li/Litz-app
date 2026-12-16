@@ -245,6 +245,9 @@ run_tests() {
         echo "::endgroup::"
         echo "::error::$group on $SUITE — missing, skipped, timed out or failed instrumentation"
         echo "| $group | 失败 | 见 $group.log |" >> "$GITHUB_STEP_SUMMARY"
+        if [[ "$group" == performance ]]; then
+            timeout 8 adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery" || true
+        fi
         exit 1
     fi
     result=$(grep -Eo 'OK \([1-9][0-9]* tests?\)' "$log" | tail -n 1)
