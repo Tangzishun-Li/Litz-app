@@ -187,7 +187,21 @@ class PlayerJourneyTest {
         ui.onNodeWithText("整理歌曲资料").performScrollTo().performClick()
         waitTag("label-editor")
         ui.onNodeWithTag("label-NAME").performTextReplacement("新夜航")
-        ui.onNodeWithText("预览修改").performClick()
+        ui.onNodeWithTag("label-NAME").assertTextContains("新夜航")
+        // The IME animates the sheet independently of the Compose clock. A click at
+        // the old coordinate can land behind the keyboard. Keep a real, single tap.
+        val preview = ui.onNodeWithText("预览修改")
+        var bounds = preview.fetchSemanticsNode().boundsInRoot
+        var settledAt = SystemClock.elapsedRealtime()
+        ui.waitUntil(6000) {
+            val currentBounds = preview.fetchSemanticsNode().boundsInRoot
+            if (currentBounds != bounds) {
+                bounds = currentBounds
+                settledAt = SystemClock.elapsedRealtime()
+            }
+            bounds.width > 0 && bounds.height > 0 && SystemClock.elapsedRealtime() - settledAt >= 500
+        }
+        preview.assertIsDisplayed().assertIsEnabled().performClick()
         waitTag("apply-labels")
         ui.onNodeWithTag("apply-labels").performClick()
         waitTag("label-editor",false)
