@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    paths-ignore:
+      - 'macos/**'
+      - '.github/workflows/macos.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,6 +24,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Isolate Docker and pull the public gateway base
+        run: python3 -B ../.github/scripts/docker_ci.py python:3.12-slim
       - name: Check local guide links and screenshot metadata
         run: python3 ../.github/scripts/check-docs.py
       - name: Exercise interrupted baseline downloads with offline responses
@@ -63,6 +68,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Isolate Docker and pull the public playback images
+        run: python3 -B .github/scripts/docker_ci.py navidrome/navidrome:0.65.0 caddy:2-alpine
       - name: Stream a synthetic track through both Navidrome routes
         env:
           HOSTED_RUNNER: ${{ runner.environment }}
@@ -94,6 +101,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Isolate Docker and pull the public codec fixture image
+        run: python3 -B .github/scripts/docker_ci.py navidrome/navidrome:0.65.0
       - name: Preflight the release, test plan and sources before starting Gradle
         run: python3 -B .github/scripts/preflight.py
       - name: Install the Android toolchain

@@ -68,7 +68,7 @@ def main():
     name, code = gradle(Path("app/build.gradle.kts").read_text(encoding="utf-8"))
     print(f"Litz {name} ({code}) verified against the signed upgrade history", flush=True)
     check_sources(paths())
-    for script in ("check-docs.py", "test-plan.py", "test_release_history.py"):
+    for script in ("check-docs.py", "test-plan.py", "test_release_history.py", "test_docker_ci.py"):
         subprocess.run([sys.executable, "-B", str(Path(__file__).with_name(script))], check=True)
     print("Preflight done. Android, lint, service and device verification still run on GitHub.")
 
