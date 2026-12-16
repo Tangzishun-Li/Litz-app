@@ -11,8 +11,8 @@
 | 总控 | `docs/parallel-development`、`integration/<topic>` | 需求拆分、共享接口、升级验证、审查和发布协调 | [架构](../architecture.md) · [自动测试](../testing.md) · [待审 PR](https://github.com/Tangzishun-Li/Litz-app/pulls) |
 | 音乐 | `feature/music` | 从收藏集选歌，经播放栏到队列、歌词与续播，保留本机和 NAS 路径 | [现有音乐库](../music.md) · [播放器设计](../exploration/music-player/README.md) · [飞牛](../../selfhost/fnos/README.md) |
 | 阅读 | `feature/reader` | 书架、书源订阅、跨源搜索、阅读、换源和进度同步 | [阅读](../reading.md) · [云端书库](../library.md) · [场景对照](../coverage-52.md) |
-| 兴趣馆 | `feature/interests` | 跨平台收藏、时间线、专题和兴趣变化，现处于设计阶段 | [收藏与时间线](../exploration/interests/README.md) |
-| RSS | `feature/rss` | FreshRSS 维护、健康、视频订阅和文章接口预留 | [刷新计划](../refresh.md) · [文章接入设计](../exploration/reading/reader-integration.md) |
+| 兴趣馆 | `feature/interests` | 公开收藏与分享导入、专题、兴趣回顾和项目跟踪 | [兴趣馆](../interests.md) · [收藏与时间线](../exploration/interests/README.md) |
+| RSS | `feature/rss` | FreshRSS 维护、健康、视频订阅、单源文章预览与后续文章接口 | [刷新计划](../refresh.md) · [文章接入设计](../exploration/reading/reader-integration.md) |
 
 一个分支可以有多次提交。某个 PR 完成后，下一项独立工作可从新主线另开 `feature/<module>-<topic>` 或 `fix/<module>-<topic>`。分支只表达当前任务，聊天可以长期保留。
 
