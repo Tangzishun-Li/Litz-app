@@ -167,7 +167,7 @@ docker compose --profile node up -d node
 
 ### FreshRSS、分类和视频订阅
 
-在自己的 FreshRSS 打开兼容 Google Reader 的 API，并在用户配置中设置 **API 密码**。先在 FreshRSS 中建立分类。Litz 复用这些分类，正文阅读可以继续使用已有的阅读器。
+在自己的 FreshRSS 打开兼容 Google Reader 的 API，并在用户配置中设置 **API 密码**。先在 FreshRSS 中建立分类。Litz 复用这些分类。已有的阅读器仍然可用。如果只想在手机上读文章，也可以在 [RSS 阅读账号](rss-reader.md) 中直连 FreshRSS，跳过本节网关配置。
 
 在服务器项目以外建立仅自己可读的 `rss.json`，使用 UTF-8。将占位内容换成实际值。`base` 填 FreshRSS 的根地址，可以含安装子目录，末尾无需加 `/api/greader.php`。
 
@@ -186,6 +186,8 @@ chmod 600 "$HOME/rss.json"
 docker compose exec -T litz python manage.py import-rss < "$HOME/rss.json"
 ```
 
+- **文章收件箱**使用已绑定手机的签名请求访问当前账号。打开 **RSS 订阅 → 阅读** 后可同步已抓取的文章，并把已读与星标操作写回 FreshRSS。这些操作也影响同一账号的其他客户端。网关升级后先点「重新读取状态」获取能力列表，旧版仍可使用原来的维护功能。
+- **只读预览**在单个订阅的详情中。它仅查看摘要，不会写入已读或星标。
 - **订阅维护**支持读取分类、未读数、接口状态，以及改名、移动和按分类添加视频。YouTube 支持频道 ID，解析公开账号名还需要服务器可访问对应频道页。
 - 哔哩哔哩可以增加 `"bili": "https://rsshub.example.org/bilibili/user/video"`。需要你自己可用的 RSSHub 地址，FreshRSS 将从该地址抓取。
 - 自有的抓取服务可以配置 `refresh` 为固定 HTTPS POST 地址，按需增加 `refreshToken` 作为 Bearer 令牌。请求体为空，不接受手机指定任意目标。未设置时维持 FreshRSS 自己的抓取计划。

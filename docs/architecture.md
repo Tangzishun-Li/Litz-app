@@ -24,7 +24,8 @@ Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内
 | [RefreshPlan.kt](../app/src/main/java/site/litzs/pulse/widget/RefreshPlan.kt) | 各模块的间隔、工作名称、WorkManager 调度与取消 |
 | [widget](../app/src/main/java/site/litzs/pulse/widget) | 卡片绘制、选择器、预览和独立的桌面实例设置 |
 | [ServiceProfile.kt](../app/src/main/java/site/litzs/pulse/data/ServiceProfile.kt) · [PhoneIdentity.kt](../app/src/main/java/site/litzs/pulse/data/PhoneIdentity.kt) | 本机服务地址、设备密钥与已签名请求 |
-| [RssReaderPort.kt](../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) | 订阅维护只用按账号和来源隔离的分页读取接口。已读、收藏、增量同步等能力留给后续文章模块。外部阅读器继续独立使用 |
+| [RssReaderPort.kt](../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) | 维护预览只读。独立的收件箱使用 [ReaderSession](../app/src/main/java/site/litzs/pulse/rss/ReaderSession.kt)，按账号同步文章与标记。外部阅读器继续独立使用 |
+| [RSS 阅读](rss-reader.md) · [ReaderStore](../app/src/main/java/site/litzs/pulse/rss/ReaderStore.kt) · [ReaderSchedule](../app/src/main/java/site/litzs/pulse/rss/ReaderSchedule.kt) | 网关、直连与本地账号各有离线库。阅读任务按当前账号调度，和维护抓取分开。停用模块取消定时读取并隐藏文章卡内容，已下载资料留在手机 |
 | [BlogStudio.kt](../app/src/main/java/site/litzs/pulse/data/BlogStudio.kt) | 本机草稿、兼容 `/api/studio` 的站点会话、文章、版本记录与提交。遇到写入冲突要求重新核对。可选的设备写入方式要求站点另行授权，并为每个请求核对设备签名。通用网关不授予站点权限 |
 | [gateway.py](../selfhost/gateway.py) | 可选 HTTPS 反代后的单用户 WSGI 服务，分开处理手机、采集器、NAS 和备份访问 |
 
