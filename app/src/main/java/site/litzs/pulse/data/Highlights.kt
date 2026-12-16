@@ -82,11 +82,17 @@ internal object Highlights {
 
     fun rss(c: Context, index: FeedIndex) {
         if (!index.belongsTo(c)) return
+        // A background read can finish aggregating after the old account's card was cleared.
+        fun publish(snapshot: Glimpse) {
+            synchronized(RssRequests) {
+                if (!index.belongsTo(c)) return
+                site.litzs.pulse.widget.SourceSchedule.observe(c, index)
+                put(c, Part.RSS, snapshot)
+            }
+        }
         if (index.feedUnavailable) {
             val previous = get(c, Part.RSS)
-            put(
-                c,
-                Part.RSS,
+            publish(
                 previous.copy(
                     ready = index.layers.count { it.running },
                     services = index.layers.size,
@@ -95,7 +101,6 @@ internal object Highlights {
             )
             return
         }
-        site.litzs.pulse.widget.SourceSchedule.observe(c, index)
         val active = index.feeds.filterNot { it.disabled }
         val top = active.maxByOrNull { it.unread ?: 0 }?.takeIf { (it.unread ?: 0) > 0 }
         val unread =
@@ -103,9 +108,7 @@ internal object Highlights {
                 .groupBy { it.categoryId }
                 .mapValues { (_, rows) -> rows.sumOf { it.unread ?: 0 } }
         val groups = index.categories.sortedByDescending { unread[it.id] ?: 0 }
-        put(
-            c,
-            Part.RSS,
+        publish(
             Glimpse(
                 top?.title ?: "",
                 index.pipeline?.let { "译文 " + it.translated + " / " + it.entries } ?: "",

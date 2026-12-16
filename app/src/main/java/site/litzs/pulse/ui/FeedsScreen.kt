@@ -512,6 +512,8 @@ private fun FeedDesk(
     }
     fun send(action: FeedAction) {
         if (!writable || index?.allows(action) != true) return
+        // The active account can change between a click being queued and the next composition.
+        if (index.session != null && !index.belongsTo(ctx)) return
         chosen = null
         confirm = null
         retry = false

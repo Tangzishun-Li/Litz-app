@@ -142,7 +142,7 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
         val current = state.value
         val initial = current.index ?: return
         val actions = initial.commands(feed)
-        if (!Part.RSS.enabled(appContext) || current.sending || current.checking ||
+        if (!initial.belongsTo(appContext) || current.sending || current.checking ||
             current.feedError != null || actions.isEmpty() || !feedsLock.tryLock()) return
         val ticket = RssRequests.generation.value
         state.update { it.copy(sending = true, submitted = feed.label, receipts = emptyList()) }

@@ -192,7 +192,7 @@ private fun rssEditorSession(): String {
     val binding by SourceSchedule.bindingRevision.collectAsState()
     val generation by RssRequests.generation.collectAsState()
     val routes by ServiceProfile.revision.collectAsState()
-    return remember(c, binding, generation, routes) { SourceSchedule.editorSession(c) }
+    return remember(c, binding, generation, routes) { SourceSchedule.sessionKey(c) }
 }
 
 @Composable

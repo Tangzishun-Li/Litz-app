@@ -84,19 +84,21 @@ internal object SourceSchedule {
     private val bindings = MutableStateFlow(0L)
     val bindingRevision = bindings.asStateFlow()
 
-    // Save the identity at the time a sheet opens, including the first legacy-to-account bind.
+    // Capture the identity when a sheet opens or a worker queues, including the first account bind.
     // The generation rejects old callbacks even if the user has switched from A to B and back to A.
-    fun editorSession(c: Context): String {
+    fun sessionKey(c: Context): String {
         val route = scope()
         val owner = prefs(c).getString("owner." + route, null).orEmpty()
         return route + "|" + owner + "|" + RssRequests.generation.value
     }
 
+    private fun isCurrent(c: Context, expected: String) = Part.RSS.enabled(c) && expected == sessionKey(c)
+
     // Hold the same lock as account binding and request invalidation through the actual write.
-    fun edit(c: Context, expected: String, write: () -> Unit): Boolean = synchronized(RssRequests) {
-        if (!Part.RSS.enabled(c) || expected != editorSession(c)) return@synchronized false
-        write()
-        true
+    fun edit(c: Context, expected: String, write: () -> Unit) {
+        synchronized(RssRequests) {
+            if (isCurrent(c, expected)) write()
+        }
     }
 
     // Keep the existing endpoint prefix for the first known account after upgrade.
@@ -212,14 +214,24 @@ internal object SourceSchedule {
         return due.filter { it.grab && !it.clock.manual && it.id in enabled }.map { it.id.toString() }.distinct()
     }
 
-    suspend fun update(c: Context, pair: Pairing, full: Boolean, due: List<SourceRule> = emptyList()) = network.withLock {
+    // Check after acquiring the mutex. A queued worker must never adopt a new account's ticket.
+    suspend fun withNetworkSession(c: Context, origin: String, run: suspend (Long) -> Unit) {
+        network.withLock {
+            val ticket = RssRequests.generation.value
+            if (isCurrent(c, origin)) run(ticket)
+        }
+    }
+
+    suspend fun update(
+        c: Context, pair: Pairing, full: Boolean, due: List<SourceRule> = emptyList(),
+        origin: String = sessionKey(c),
+    ) = withNetworkSession(c, origin) { ticket ->
         val expected = scope()
-        val ticket = RssRequests.generation.value
         val repo = SettingsRepository(c)
         suspend fun connected() = RssRequests.active(c, ticket) && expected == scope() && repo.current().pairing == pair
-        if (!connected()) return@withLock
+        if (!connected()) return@withNetworkSession
         var index = PulseService.feeds(pair, c, ticket)
-        if (!connected()) return@withLock
+        if (!connected()) return@withNetworkSession
         Highlights.rss(c, index)
         deliver(expected, index)
         for (target in targets(index, full, due)) {
@@ -233,7 +245,7 @@ internal object SourceSchedule {
             PulseService.refresh(c, pair, index, FeedAction(target, "计划抓取"), ticket)
             for (i in 1..6) {
                 delay(2400L)
-                if (!connected()) return@withLock
+                if (!connected()) return@withNetworkSession
                 index = PulseService.feeds(pair, c, ticket)
                 if (!index.busy && i >= 2) break
             }
@@ -293,12 +305,13 @@ class SourceClockWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c,p) 
         val c = applicationContext
         if (!Part.RSS.enabled(c)) return Result.success()
         val expected = inputData.getString("scope") ?: return Result.failure()
+        val origin = SourceSchedule.sessionKey(c)
         val due = SourceSchedule.take(c, expected, inputData.getBoolean("saver", false),
             System.currentTimeMillis() / 1000)
         if (due.isEmpty()) return Result.success()
         return try {
             val pair = SettingsRepository(c).networkPairing() ?: return Result.success()
-            if (SourceSchedule.matches(c, expected)) SourceSchedule.update(c, pair, false, due)
+            if (SourceSchedule.matches(c, expected)) SourceSchedule.update(c, pair, false, due, origin)
             Result.success()
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { Result.failure() }

@@ -540,6 +540,82 @@ class RssWorkflowTest {
     private fun pendingClick(node: SemanticsNodeInteraction): () -> Boolean =
         checkNotNull(node.assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
 
+    @Test fun staleFetchConfirmationCannotBeForwardedToANewAccount() {
+        withTwoAccounts { _, first, second ->
+            fun activate(owner: String) {
+                showAccount(owner, "同编号的周报")
+                index.value = index.value.copy(account = owner, session = RssRequests.generation.value,
+                    route = SourceSchedule.scope())
+            }
+            activate(first)
+            open()
+            listItem("抓取全部")
+            tap("抓取全部")
+            val confirm = pendingClick(ui.onNodeWithText("确认抓取"))
+            ui.runOnIdle {
+                activate(second)
+                assertTrue(confirm())
+                assertTrue(actions.isEmpty())
+            }
+            ui.waitForIdle()
+            ui.onNodeWithText("确认抓取").assertDoesNotExist()
+            listItem("抓取全部")
+            tap("抓取全部")
+            tap("确认抓取")
+            assertEquals(listOf("all"), actions.map { it.path })
+        }
+    }
+
+    @Test fun queuedRefreshCannotAdoptANewSessionAfterSwitchingBack() {
+        withTwoAccounts { _, first, second ->
+            showAccount(first, "甲的周报")
+            val origin = SourceSchedule.sessionKey(c)
+            val calls = mutableListOf<Long>()
+            runBlocking {
+                withTimeout(5_000) {
+                    SourceSchedule.withNetworkSession(c, origin) {
+                        val waiting = launch(start = CoroutineStart.UNDISPATCHED) {
+                            SourceSchedule.withNetworkSession(c, origin) { calls.add(it) }
+                        }
+                        assertTrue(waiting.isActive)
+                        showAccount(second, "乙的周报")
+                        showAccount(first, "甲的周报")
+                    }
+                }
+                assertTrue(calls.isEmpty())
+                SourceSchedule.withNetworkSession(c, SourceSchedule.sessionKey(c)) { calls.add(it) }
+                assertEquals(listOf(RssRequests.generation.value), calls)
+            }
+        }
+    }
+
+    @Test fun switchDuringAggregationCannotRepopulateTheCard() {
+        withTwoAccounts { feed, first, second ->
+            showAccount(first, "甲的周报")
+            // Change accounts on the first row read, after the initial ownership check.
+            var switched = false
+            val rows = object : AbstractList<Feed>() {
+                override val size = 1
+                override fun get(index: Int): Feed {
+                    if (!switched) {
+                        switched = true
+                        showAccount(second, "乙的周报")
+                    }
+                    return feed
+                }
+            }
+            val snapshot = index.value.copy(feeds = rows, account = first,
+                session = RssRequests.generation.value, route = SourceSchedule.scope())
+            Highlights.rss(c, snapshot)
+            assertTrue(switched)
+            assertEquals(second, SourceSchedule.account(c))
+            assertTrue(Highlights.get(c, Part.RSS).title.isBlank())
+            Highlights.rss(c, snapshot.copy(account = second, session = RssRequests.generation.value,
+                feeds = listOf(feed.copy(title = "乙的周报"))))
+            assertEquals("乙的周报", Highlights.get(c, Part.RSS).title)
+        }
+    }
+
     @Test fun stalePlanSaveAndBothRemovalButtonsCannotChangeTheSameIdOnAnotherAccount() {
         withTwoAccounts { feed, first, second ->
             showAccount(first, "甲的周报")
