@@ -13,6 +13,9 @@ import org.junit.Test
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.sample
+import site.litzs.pulse.widget.RefreshPlan
+import site.litzs.pulse.widget.Schedule
+import site.litzs.pulse.widget.SourceSchedule
 
 /** This class also loads on the released binary. Keep the seed calls ABI-compatible. */
 class DirectUpgradeTest {
@@ -96,12 +99,41 @@ class DirectUpgradeTest {
         assertFalse(deck.playing)
     }
 
+    /** This is the same source ID with different permissions in two accounts at the same endpoint. */
+    private fun verifyFeedAccounts() {
+        val first = "a".repeat(64)
+        val second = "b".repeat(64)
+        val source = Feed(81, "离线合成订阅", "", 0, false)
+        if (!proof.getBoolean("seededPlans", false)) {
+            check(SourceSchedule.account(c) == null)
+            SourceSchedule.save(c, source, Schedule(95), true, false)
+            SourceSchedule.bind(c, first)
+            SourceSchedule.bind(c, second)
+            assertNull(SourceSchedule.find(c, 81))
+            SourceSchedule.save(c, source, Schedule(60), false, false)
+            check(proof.edit().putBoolean("seededPlans", true).commit())
+        }
+        assertEquals(second, SourceSchedule.account(c))
+        val secondRule = checkNotNull(SourceSchedule.find(c, 81))
+        assertEquals(60, secondRule.clock.minutes)
+        assertFalse(secondRule.grab)
+        assertTrue(SourceSchedule.take(c, SourceSchedule.scope(), false, Long.MAX_VALUE).isEmpty())
+        SourceSchedule.bind(c, first)
+        val firstRule = checkNotNull(SourceSchedule.find(c, 81))
+        assertEquals(95, firstRule.clock.minutes)
+        assertTrue(firstRule.grab)
+        SourceSchedule.bind(c, second)
+        assertFalse(checkNotNull(SourceSchedule.find(c, 81)).grab)
+        assertFalse(RefreshPlan.RSS.rssOption(c, "grab"))
+    }
+
     @Test fun verifyAfterSingleInstall(): Unit = runBlocking {
         guard("direct")
         verify()
         val args = InstrumentationRegistry.getArguments()
         if (args.getString("previewMatrix") == "1") {
             assertEquals(args.getString("installedVersion"), info.versionName)
+            verifyFeedAccounts()
             assertEquals("RSS,INTERESTS,BOOKS", c.getSharedPreferences("sections_v3", 0).getString("dock", null))
             val dock = site.litzs.pulse.ui.ModuleLayout.saved(c).map { it.name }
             assertEquals("RSS", dock.first())
