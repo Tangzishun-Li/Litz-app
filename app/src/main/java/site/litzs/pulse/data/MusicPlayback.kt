@@ -547,8 +547,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         if (controllerInfo.uid==android.os.Process.myUid() || controllerInfo.isTrusted) session else null
 
     override fun onStartCommand(intent:Intent?, flags:Int, startId:Int):Int {
-        super.onStartCommand(intent,flags,startId)
         if (!Part.MUSIC.enabled(this)) { finishPlayback(); return START_NOT_STICKY }
+        super.onStartCommand(intent,flags,startId)
         val desired=LitzPlayer.pending
         if (desired!=null) {
             LitzPlayer.pending=null
@@ -949,6 +949,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
                 throw e
             } catch (_: Exception) {
                 result.setException(IllegalStateException("No resumable entry"))
+                if (forPlayback && !stopping && playlist.isEmpty() && LitzPlayer.pending == null)
+                    stopSelf()
             }
         }
         job.invokeOnCompletion { if (!result.isDone) result.cancel(false) }
@@ -1016,7 +1018,10 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         scope.cancel()
         meter.stop()
         val state=LitzPlayer.state.value
-        LitzPlayer.publish(this,state.copy(playing=false,loading=false,stopAt=0,stopAfter=false),true)
+        // A rejected button (disabled module, no loaded queue) must never
+        // overwrite the last saved queue with the default empty in-memory Deck.
+        if (playlist.isNotEmpty())
+            LitzPlayer.publish(this,state.copy(playing=false,loading=false,stopAt=0,stopAfter=false),true)
         if (LitzPlayer.service===this){ LitzPlayer.service=null;LitzPlayer.route.value=null;LitzPlayer.format.value=null;SongLyrics.embedded.value=null }
         player.stop()
         stopSelf()

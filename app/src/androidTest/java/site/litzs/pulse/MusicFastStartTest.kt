@@ -132,6 +132,28 @@ class MusicFastStartTest {
             }
             assertEquals(original, LitzPlayer.state.value.currentId)
             assertEquals(3, lost.get())
+
+            // A controller may be recreated after Android has removed a paused service.
+            // Use an actual media-button broadcast, never a call to LitzPlayer.toggle.
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+            until("interactive") { power.isInteractive }
+            driver.runOnMainSync { LitzPlayer.stop(c) }
+            val resumeAt = LitzPlayer.state.value.position
+            assertTrue(resumeAt >= stopped)
+            val button = android.content.Intent(android.content.Intent.ACTION_MEDIA_BUTTON)
+                .setClass(c, androidx.media3.session.MediaButtonReceiver::class.java)
+                .putExtra(android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY))
+            driver.waitForIdleSync()
+            c.sendBroadcast(button)
+            until("a new session restores on a media button") {
+                LitzPlayer.service !== service && LitzPlayer.state.value.let {
+                    it.currentId == original && it.playing && it.position > resumeAt + 200L
+                }
+            }
+            assertTrue(LitzPlayer.state.value.position < resumeAt + 9000L)
+            assertEquals(NasRoute.RELAY, LitzPlayer.route.value)
         } finally {
             shell("input keyevent KEYCODE_WAKEUP")
             shell("wm dismiss-keyguard")
@@ -146,6 +168,7 @@ class MusicFastStartTest {
         val checked = java.util.concurrent.atomic.AtomicInteger()
         val code = java.util.concurrent.atomic.AtomicInteger(200)
         val stamp = java.util.concurrent.atomic.AtomicInteger(1)
+        val datesOnly = java.util.concurrent.atomic.AtomicBoolean(false)
         val all = ByteArray(NasReadBuffer.BLOCK * 2) { (it % 73).toByte() }
         val calls = java.util.concurrent.atomic.AtomicInteger()
         val network = OkHttpClient.Builder().addInterceptor { chain ->
@@ -156,7 +179,9 @@ class MusicFastStartTest {
             val start = r.header("Range")?.removePrefix("bytes=")?.substringBefore("-")?.toInt() ?: 0
             val bytes = all.copyOfRange(start, all.size)
             if (start > 0) reply.header("Content-Range", "bytes " + start + "-" + all.lastIndex + "/" + all.size)
-            reply.code(if (start > 0) 206 else 200).header("ETag", "\"v" + stamp.get() + "\"")
+            if (datesOnly.get()) reply.header("Last-Modified", "Wed, 02 Dec 2026 10:30:0" + stamp.get() + " GMT")
+            else reply.header("ETag", "\"v" + stamp.get() + "\"")
+            reply.code(if (start > 0) 206 else 200)
                 .header("Content-Length", bytes.size.toString()).body(bytes.toResponseBody()).build()
         }.build()
         fun source() = NasBufferSource(OkHttpDataSource.Factory(network).createDataSource(), scope) {
@@ -190,6 +215,14 @@ class MusicFastStartTest {
         all[0] = 44
         assertEquals(44, readPrefix(1)[0].toInt())
         assertEquals(5, calls.get())
+        // Many Subsonic relays return a date and length but no ETag.
+        datesOnly.set(true)
+        assertArrayEquals(all.copyOf(NasReadBuffer.BLOCK), readPrefix(NasReadBuffer.BLOCK))
+        assertArrayEquals(all, readPrefix(all.size))
+        assertEquals(2, checked.get())
+        stamp.set(3)
+        all[0] = 23
+        assertEquals(23, readPrefix(1)[0].toInt())
         scope.release()
     }
 
