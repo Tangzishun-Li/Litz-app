@@ -84,6 +84,40 @@ internal enum class Mark {
     TRAFFIC,
     COPY,
     SCAN,
+    RESET,
+}
+
+/** Shared with the home-screen bitmap. Arrowheads meet the curves at the same point. */
+internal fun refreshShape() = Path().apply {
+    moveTo(3.9f, 9.1f)
+    cubicTo(6.2f, 2.5f, 14.5f, 1.6f, 19f, 7.4f)
+    lineTo(20.6f, 9.3f)
+    moveTo(15.3f, 9.3f)
+    lineTo(20.6f, 9.3f)
+    lineTo(20.6f, 4f)
+    moveTo(20.1f, 14.9f)
+    cubicTo(17.8f, 21.5f, 9.5f, 22.4f, 5f, 16.6f)
+    lineTo(3.4f, 14.7f)
+    moveTo(8.7f, 14.7f)
+    lineTo(3.4f, 14.7f)
+    lineTo(3.4f, 20f)
+}
+
+private fun resetShape() = Path().apply {
+    moveTo(3.4f, 4f)
+    lineTo(3.4f, 9.3f)
+    lineTo(8.7f, 9.3f)
+    moveTo(3.4f, 9.3f)
+    lineTo(5f, 7.3f)
+    cubicTo(10f, 0.6f, 20.6f, 4f, 20.6f, 12.3f)
+    cubicTo(20.6f, 21.7f, 7.2f, 24f, 4.2f, 15.1f)
+}
+
+@Composable
+internal fun ResetLabel(label: String = "重置") {
+    Glyph(Mark.RESET, LocalContentColor.current, 18.dp)
+    Spacer(Modifier.width(5.dp))
+    Text(label)
 }
 
 @Composable
@@ -274,18 +308,8 @@ internal fun Glyph(
                     ln(4, 12, 20, 12)
                     ln(12, 4, 12, 20)
                 }
-                Mark.REFRESH -> {
-                    drawArc(
-                        tint,
-                        -30f,
-                        287f,
-                        false,
-                        Offset(3.7f, 3.7f),
-                        Size(16.6f, 16.6f),
-                        style = st,
-                    )
-                    path(15, 8, 20, 8, 20, 3)
-                }
+                Mark.REFRESH -> drawPath(refreshShape(), tint, style = st)
+                Mark.RESET -> drawPath(resetShape(), tint, style = st)
                 Mark.MORE -> listOf(5, 12, 19).forEach { cir(it, 12, 1.6, true) }
                 Mark.CLOCK -> {
                     cir(12, 12, 9)

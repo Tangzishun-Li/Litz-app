@@ -64,6 +64,34 @@ class InteractionRegressionTest {
         tap(label)
     }
 
+    @Test fun launcherShapesStayInsideTheAdaptiveMaskAndThemedEyeStaysClear() {
+        val context = c
+        fun render(id: Int): android.graphics.Bitmap {
+            val pixels = android.graphics.Bitmap.createBitmap(324, 324, android.graphics.Bitmap.Config.ARGB_8888)
+            val icon = requireNotNull(context.getDrawable(id))
+            icon.setBounds(0, 0, pixels.width, pixels.height)
+            icon.draw(android.graphics.Canvas(pixels))
+            return pixels
+        }
+        val art = render(R.drawable.ic_launcher_foreground)
+        val mono = render(R.drawable.ic_launcher_mono)
+        for (bitmap in listOf(art, mono)) {
+            var visible = 0
+            for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+                if (android.graphics.Color.alpha(bitmap.getPixel(x, y)) < 128) continue
+                visible++
+                val dx = x + .5 - 162
+                val dy = y + .5 - 162
+                // The adaptive safe circle has a radius of 33 dp. Allow an antialiased edge pixel.
+                assertTrue(dx * dx + dy * dy <= 100 * 100)
+            }
+            assertTrue(visible > 5000)
+        }
+        assertTrue(android.graphics.Color.alpha(art.getPixel(203, 130)) > 200)
+        assertTrue(android.graphics.Color.alpha(mono.getPixel(203, 130)) < 16)
+        assertTrue(android.graphics.Color.alpha(mono.getPixel(196, 130)) > 200)
+    }
+
     @Test fun providerListSettlesAndAbandonedKeyIsNotRetained() {
         reveal("AI 订阅")
         tap("AI 订阅")

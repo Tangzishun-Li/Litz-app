@@ -94,7 +94,7 @@ internal fun PhoneGate(content: @Composable () -> Unit) {
     }
 }
 
-internal val ColorLitz = androidx.compose.ui.graphics.Color(0xFF053C3F)
+internal val ColorLitz = androidx.compose.ui.graphics.Color(0xFF112940)
 @Composable
 internal fun StartingPanel() {
     // Draw only while local state is opening. No artificial minimum launch duration.
