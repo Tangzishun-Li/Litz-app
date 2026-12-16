@@ -88,8 +88,10 @@ internal class PageLink(
         snapshot = Snapshot(snapshot.revision + 1, data, controls)
     }
 
+    private val listener: Thread
+
     init {
-        thread(name = "Litz reading page", isDaemon = true) {
+        listener = thread(name = "Litz reading page", isDaemon = true) {
             while (live.get()) {
                 val client = try { server.accept() } catch (_: java.io.IOException) { break }
                 clients[client] = clock()
@@ -111,6 +113,15 @@ internal class PageLink(
             }
             close()
         }
+    }
+
+    // Revocation is synchronous. The platform can finish unblocking accept()
+    // on its own thread a little later. Never wait for that thread on the UI.
+    internal fun awaitListenerExit(timeoutMillis: Long): Boolean {
+        require(timeoutMillis > 0)
+        if (live.get()) return false
+        listener.join(timeoutMillis)
+        return !listener.isAlive && server.isClosed
     }
 
     private fun discard(s: Socket) {
