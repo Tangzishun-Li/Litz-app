@@ -67,7 +67,7 @@ private suspend fun LazyListState.follow(slot: Int) {
 }
 
 @Composable
-internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
+internal fun QueueList(deck: Deck, browser: QueueBrowser, compact: Boolean, show: () -> Unit) {
     val c = LocalContext.current
     val directionality = androidx.compose.ui.platform.LocalLayoutDirection.current
     val order = remember(deck.ids, deck.shuffled) { deck.playbackIndices() }
@@ -142,23 +142,37 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, show: () -> Unit) {
             }
             return@Column
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        var more by remember { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(19.dp))
+            .background(Panel).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly) {
             IconButton({ locate = null; browsing = true; browser.searching = true }, enabled = drag == null) {
-                Glyph(Mark.SEARCH, Tide, 19.dp, "搜索队列")
+                Glyph(Mark.SEARCH, Tide, 21.dp, "搜索队列")
             }
-            TextButton({ locate = null; browsing = false; center++ }, Modifier.testTag("queue-current"), enabled = drag == null) {
+            TextButton({ locate = null; browsing = false; center++ }, Modifier.testTag("queue-current"),
+                enabled = drag == null, contentPadding = PaddingValues(horizontal = 8.dp)) {
                 Text(direction + if (browsing) "回到当前" else "当前曲目")
             }
-            TextButton({ LitzPlayer.changeMode(c) }, enabled = drag == null) { Text(deck.mode.label) }
-            TextButton({ LitzPlayer.undo(c) }, enabled = undo && drag == null) { Text("撤销") }
-            TextButton({ save = true }, enabled = drag == null) { Text("存为歌单") }
-            TextButton({ handoff = true }, enabled = drag == null) { Text("续播交接") }
+            if (compact) ModeButton(deck, enabled = drag == null)
+            if (undo) TextButton({ LitzPlayer.undo(c) }, enabled = drag == null,
+                contentPadding = PaddingValues(horizontal = 6.dp)) { Text("撤销") }
+            Box {
+                TextButton({ more = true }, enabled = drag == null,
+                    contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Glyph(Mark.BOOKMARK, Tide, 18.dp, "队列选项")
+                    Spacer(Modifier.width(5.dp))
+                    Text("保存")
+                }
+                DropdownMenu(more, { more = false }) {
+                    DropdownMenuItem({ Text("存为歌单") }, { more = false; save = true })
+                    DropdownMenuItem({ Text("续播交接") }, { more = false; handoff = true })
+                }
+            }
         }
-        Small(when {
+        if (warning.isNotEmpty() || drag != null || browsing) Small(when {
             warning.isNotEmpty() -> warning
             drag != null -> "移至第 " + (drag.target + 1) + " 项  ·  松手确认，返回取消"
-            browsing -> "自由浏览  ·  切歌时保留当前位置"
-            else -> "长按序号拖动  ·  只调整播放队列"
+            else -> "自由浏览  ·  切歌时保留当前位置"
         }, if (warning.isNotEmpty()) Copper else Quiet, Modifier.padding(bottom = 6.dp), lines = 1)
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
             // Own the gesture on the viewport so scrolling the picked row off screen does not end the drag.

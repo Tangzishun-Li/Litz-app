@@ -61,6 +61,47 @@ internal fun GlobalPlayback(window: MusicWindow, root: Boolean) {
     }
 }
 
+private val panelThreshold = 32.dp
+
+/** Distances are in multiples of the commit threshold. A null update releases the preview. */
+@Composable
+internal fun Modifier.pullMusicPanel(
+    entry: Long?, layout: Any? = null, preview: (Float?) -> Unit, open: (Float) -> Unit
+): Modifier {
+    val threshold = with(LocalDensity.current) { panelThreshold.toPx() }
+    val progress by rememberUpdatedState(preview)
+    val expand by rememberUpdatedState(open)
+    return pointerInput(entry, layout, threshold) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var delta = Offset.Zero
+            var held = false
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed || entry != LitzPlayer.state.value.currentId) break
+                    delta += change.positionChange()
+                    if (!held) {
+                        if (!change.pressed) break
+                        if (delta.getDistance() < viewConfiguration.touchSlop) continue
+                        if (-delta.y <= abs(delta.x) * 1.15f) break
+                        held = true
+                    }
+                    change.consume()
+                    val amount = (-delta.y / threshold).coerceAtLeast(0f)
+                    progress(amount)
+                    if (!change.pressed) {
+                        if (amount >= 1f) expand(amount)
+                        break
+                    }
+                }
+            } finally {
+                if (held) progress(null)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
     val c = LocalContext.current
@@ -68,7 +109,8 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     val song = deck.track ?: return
     val directionality = androidx.compose.ui.platform.LocalLayoutDirection.current
-    val threshold = with(LocalDensity.current) { 32.dp.toPx() }
+    val density = LocalDensity.current
+    val threshold = with(density) { panelThreshold.toPx() }
     val travel = threshold * 5
     var widthPx by remember { mutableIntStateOf(0) }
     var pull by remember(deck.currentId) { mutableFloatStateOf(0f) }
@@ -77,47 +119,22 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
         else androidx.compose.animation.core.tween(165), label = "放回播放栏")
     val lift = if (held) pull else settle
     val fraction = lift / travel
-    val expand by rememberUpdatedState(open)
     // The pointer surface never moves. Only its children follow the finger, including on reversal.
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 5.dp)
         .onSizeChanged { widthPx = it.width }.testTag("music-strip")
-        .pointerInput(threshold, deck.currentId, widthPx, directionality) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                var delta = Offset.Zero
-                try {
-                    while (true) {
-                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
-                        if (change.id != down.id || change.isConsumed) break
-                        delta += change.positionChange()
-                        if (!held) {
-                            if (!change.pressed) break
-                            if (delta.getDistance() < viewConfiguration.touchSlop) continue
-                            if (delta.y >= 0 || -delta.y < abs(delta.x) * 1.15f) break
-                            held = true
-                        }
-                        change.consume()
-                        pull = (-delta.y).coerceIn(0f, travel)
-                        if (!change.pressed) {
-                            if (pull >= threshold && LitzPlayer.state.value.currentId == deck.currentId) {
-                                val start = window?.anchor
-                                if (start != null && !start.isEmpty && size.width >= 212.dp.toPx()) {
-                                    val k = pull / travel
-                                    val dx = (size.width / 2f - 31.dp.toPx()) * k
-                                    val radius = start.width * (.5f + k)
-                                    val sign = if (directionality == LayoutDirection.Ltr) 1 else -1
-                                    window?.lifted = Rect(start.center + Offset(sign * dx, -pull), radius)
-                                }
-                                expand()
-                            }
-                            break
-                        }
-                    }
-                } finally {
-                    held = false
-                    pull = 0f
-                }
+        .pullMusicPanel(deck.currentId, widthPx to directionality, preview = { amount ->
+            held = amount != null
+            pull = ((amount ?: 0f) * threshold).coerceAtMost(travel)
+        }) { amount ->
+            val start = window?.anchor
+            if (start != null && !start.isEmpty && widthPx >= with(density) { 212.dp.toPx() }) {
+                val k = (amount / 5f).coerceAtMost(1f)
+                val dx = (widthPx / 2f - with(density) { 31.dp.toPx() }) * k
+                val radius = start.width * (.5f + k)
+                val sign = if (directionality == LayoutDirection.Ltr) 1 else -1
+                window?.lifted = Rect(start.center + Offset(sign * dx, -travel * k), radius)
             }
+            open()
         }) {
         val width = maxWidth
         val shape = RoundedCornerShape(23.dp)
@@ -145,7 +162,8 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                     Small(when {
                         held && pull >= threshold -> "松开展开"
                         held -> "继续上拉"
-                        deck.error.isNotBlank() -> deck.error
+                        deck.failure == PlaybackIssue.POSITION -> "无法恢复位置，点此换源"
+                        deck.error.isNotBlank() -> "播放中断，点此重试或换源"
                         deck.loading -> "正在缓冲"
                         deck.ended -> "播放结束"
                         else -> song.artist.ifBlank { song.provider } +
@@ -153,13 +171,14 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                     }, if (deck.error.isEmpty()) Cloud else Apricot, lines = 1)
                 }
             }
-            val active = deck.playing || deck.loading
-            IconButton({ LitzPlayer.toggle(c) }) {
+            val active = (deck.playing || deck.loading) && deck.error.isBlank()
+            IconButton({ if (deck.error.isNotBlank()) open() else deck.toggleHere(c) }) {
                 Box(Modifier.size(37.dp).background(Foam, CircleShape), contentAlignment = Alignment.Center) {
-                    Glyph(if (active) Mark.PAUSE else Mark.PLAY, Navy, 18.dp, if (active) "暂停" else "继续播放")
+                    if (deck.error.isNotBlank()) Glyph(Mark.ALERT, Navy, 20.dp, "查看播放中断原因")
+                    else Glyph(if (active) Mark.PAUSE else Mark.PLAY, Navy, 18.dp, if (active) "暂停" else "继续播放")
                 }
             }
-            if (width >= 292.dp) SkipButton(1, Color.White, 48.dp) { LitzPlayer.next(c,1) }
+            if (width >= (230 + 62 * density.fontScale).dp) SkipButton(1, Color.White, 48.dp) { LitzPlayer.next(c,1) }
             if (width >= 224.dp) IconButton(queue ?: open) {
                 Canvas(Modifier.size(22.dp).semantics { contentDescription = "打开播放队列" }) {
                     val u = size.width / 24f

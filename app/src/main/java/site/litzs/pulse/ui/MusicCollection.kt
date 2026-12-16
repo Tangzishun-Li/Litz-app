@@ -1,6 +1,5 @@
 package site.litzs.pulse.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
@@ -12,14 +11,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
@@ -38,6 +35,10 @@ internal class MusicDoors(
     val newMix: () -> Unit,
     val importMix: () -> Unit,
     val nas: () -> Unit,
+    val cloud: () -> Unit,
+    val manage: () -> Unit,
+    val library: (MusicView) -> Unit,
+    val player: () -> Unit,
     val connect: () -> Unit,
     val remote: (Boolean) -> Unit,
     val online: Boolean
@@ -45,71 +46,97 @@ internal class MusicDoors(
 
 @Composable
 internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
-    var more by remember { mutableStateOf(false) }
-    var add by remember { mutableStateOf(false) }
-    var edit by remember { mutableStateOf(false) }
-    var organize by remember { mutableStateOf(false) }
-    val titles = listOf("在线发现", "服务器收藏", "入库任务", "已写入")
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp).heightIn(min = 58.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (tab < 4) {
-            IconButton(back) { Glyph(Mark.BACK, Tide, 21.dp, "返回音乐首页") }
-            Strong(titles[tab], 21, modifier = Modifier.weight(1f))
-        } else {
-            listOf("首页", "曲库", "搜索").forEachIndexed { i, title ->
-                val chosen = tab == 4 + i
-                val progress by animateFloatAsState(if (chosen) 1f else 0f, label = "音乐导航")
-                Column(Modifier.clip(RoundedCornerShape(16.dp)).testTag("music-tab-" + i)
-                    .semantics { selected = chosen; role = Role.Tab }
-                    .clickable { doors.choose(4 + i) }.padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(title, fontSize = (16 + 5 * progress).sp, fontWeight = FontWeight.Bold,
-                        color = lerp(Quiet, Print, progress), lineHeight = 30.sp, maxLines = 1)
-                    Spacer(Modifier.height(3.dp).width((21 * progress).dp).background(Tide, CircleShape))
-                }
-            }
-            Spacer(Modifier.weight(1f))
-        }
-        Box {
-            IconButton({ add = true }) { Glyph(Mark.ADD, Tide, 22.dp, "添加音乐") }
-            DropdownMenu(add, { add = false }) {
-                fun run(action: () -> Unit) { add = false; action() }
-                DropdownMenuItem({ Text("打开本地音频") }, { run(doors.files) })
-                DropdownMenuItem({ Text("授权文件夹与管理空间") }, { run(doors.folders) })
-                DropdownMenuItem({ Text("新建手机歌单") }, { run(doors.newMix) })
-                DropdownMenuItem({ Text("导入 M3U 歌单") }, { run(doors.importMix) })
-                DropdownMenuItem({ Text("飞牛播放与连接") }, { run(doors.nas) })
-            }
-        }
-        Box {
-            IconButton({ more = true }) { Glyph(Mark.MORE, Print, 22.dp, "整理与任务") }
-            DropdownMenu(more, { more = false }) {
-                fun run(action: () -> Unit) { more = false; action() }
-                DropdownMenuItem({ Text("曲库整理") }, { run { organize=true } })
-                DropdownMenuItem({ Text("编辑音乐首页") }, { run { edit = true } })
-                DropdownMenuItem({ Text("音乐设置") }, { run(doors.settings) })
-                DropdownMenuItem({ Text("飞牛播放") }, { run(doors.nas) })
-                if (doors.online) {
-                    HorizontalDivider()
-                    titles.forEachIndexed { i, label ->
-                        DropdownMenuItem({ Text(label) }, { run { doors.choose(i) } })
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = LocalDensity.current.fontScale
+        val compact = scale > 1.3f || maxWidth < (185 * scale + 124).dp
+        val brief = scale > 1.3f || maxWidth < (140 * scale + 103).dp
+        val titles = listOf("在线发现", "服务器收藏", "入库任务", "已写入")
+        Row(Modifier.fillMaxWidth().padding(start = if (compact) 8.dp else 16.dp, end = 8.dp)
+            .heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (tab < 4) {
+                IconButton(back) { Glyph(Mark.BACK, Tide, 21.dp, "返回音乐首页") }
+                Strong(titles[tab], 21, modifier = Modifier.weight(1f))
+            } else {
+                listOf("首页", "曲库", if (brief) "搜索" else "搜索音乐").forEachIndexed { i, title ->
+                    val chosen = tab == 4 + i
+                    val progress by animateFloatAsState(if (chosen) 1f else 0f, label = "音乐导航")
+                    Column(Modifier.clip(RoundedCornerShape(16.dp)).testTag("music-tab-" + i)
+                        .semantics { selected = chosen; role = Role.Tab }
+                        .clickable { doors.choose(4 + i) }.widthIn(min = 48.dp)
+                        .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(title, fontSize = (16 + (if (compact) 2 else 5) * progress).sp,
+                            fontWeight = FontWeight.Bold, color = lerp(Quiet, Print, progress),
+                            lineHeight = 30.sp, maxLines = 1)
+                        Spacer(Modifier.height(3.dp).width((21 * progress).dp).background(Tide, CircleShape))
                     }
-                    DropdownMenuItem({ Text("服务器歌单") }, { run { doors.remote(false) } })
-                    DropdownMenuItem({ Text("NAS 文件") }, { run { doors.remote(true) } })
-                    DropdownMenuItem({ Text("连接飞牛接收端") }, { run(doors.connect) })
+                }
+                Spacer(Modifier.weight(1f))
+            }
+            Row(Modifier.clip(CircleShape).clickable(onClick = doors.manage)
+                .semantics { contentDescription = "整理与任务" }
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                Glyph(Mark.GRID, Tide, if (compact) 21.dp else 18.dp)
+                if (!compact) Strong("管理", 15, Tide)
+            }
+        }
+    }
+}
+
+private enum class DeskPanel { MENU, FILES, LAYOUT, LABELS }
+
+@Composable
+internal fun MusicManagement(doors: MusicDoors, close: () -> Unit) {
+    var panel by rememberSaveable { mutableStateOf(DeskPanel.MENU) }
+    when (panel) {
+        DeskPanel.LAYOUT -> { ShelfSettings(close); return }
+        DeskPanel.LABELS -> { LabelStudio(close); return }
+        else -> Unit
+    }
+    val files = panel == DeskPanel.FILES
+    fun back() { if (files) panel = DeskPanel.MENU else close() }
+    LibrarySheet(if (files) "导入与空间" else "音乐管理", ::back) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 20.dp)) {
+            fun open(action: () -> Unit) { close(); action() }
+            if (files) {
+                ListeningLink(Mark.BACK, "返回音乐管理", ::back)
+                ListeningLink(Mark.MUSIC, "打开本地音频") { open(doors.files) }
+                ListeningLink(Mark.FOLDER, "授权文件夹与管理空间") { open(doors.folders) }
+                ListeningLink(Mark.LIBRARY, "导入 M3U 歌单") { open(doors.importMix) }
+                ListeningLink(Mark.DEVICE, "手机文件") { open { doors.library(MusicView.LOCAL) } }
+                ListeningLink(Mark.COPY, "离线副本") { open { doors.library(MusicView.COPIED) } }
+            } else {
+                ListeningLink(Mark.SETTINGS, "音乐设置") { open(doors.settings) }
+                ListeningLink(Mark.GRID, "编辑音乐首页") { panel = DeskPanel.LAYOUT }
+                ListeningLink(Mark.EDIT, "曲库整理") { panel = DeskPanel.LABELS }
+                ListeningLink(Mark.FOLDER, "导入与空间") { panel = DeskPanel.FILES }
+                Section("我的音乐")
+                ListeningLink(Mark.SERVER, "飞牛播放") { open(doors.nas) }
+                ListeningLink(Mark.LIBRARY, "手机歌单") { open(doors.mixes) }
+                ListeningLink(Mark.ADD, "新建手机歌单") { open(doors.newMix) }
+                ListeningLink(Mark.CLOCK, "最近常听") { open { doors.library(MusicView.FREQUENT) } }
+                if (doors.online) {
+                    Section("在线服务")
+                    ListeningLink(Mark.SEARCH, "在线发现") { open { doors.choose(0) } }
+                    ListeningLink(Mark.HEART, "服务器收藏") { open { doors.choose(1) } }
+                    ListeningLink(Mark.NOTE, "服务器歌单") { open { doors.remote(false) } }
+                    ListeningLink(Mark.SEND, "入库任务") { open { doors.choose(2) } }
+                    ListeningLink(Mark.DONE, "已写入") { open { doors.choose(3) } }
+                    ListeningLink(Mark.FOLDER, "NAS 文件") { open { doors.remote(true) } }
+                    ListeningLink(Mark.DEVICE, "连接飞牛接收端") { open(doors.connect) }
                 }
             }
         }
     }
-    if (organize) LabelStudio { organize=false }
-    if (edit) ShelfSettings { edit = false }
 }
 
 @Composable
 private fun ShelfSettings(close: () -> Unit) {
     val c = LocalContext.current
     var plan by remember { mutableStateOf(ShelfPlan.read(c)) }
-    LibrarySheet("编辑音乐首页", close, "我喜欢与置顶歌单固定在前面，隐藏分区会保留收藏") {
+    LibrarySheet("编辑音乐首页", close, "置顶歌单固定在前面，隐藏分区会保留收藏") {
         LazyColumn(Modifier.weight(1f)) {
             itemsIndexed(plan.order, key = { _, v -> v.name }) { i, section ->
                 Row(Modifier.animateItem().fillMaxWidth().heightIn(min = 62.dp),
@@ -133,91 +160,11 @@ private fun ShelfSettings(close: () -> Unit) {
     }
 }
 
-@Composable
-private fun DeskSearch(doors: MusicDoors, findSaved: () -> Unit) {
-    var range by rememberSaveable { mutableStateOf(MusicOrigin.PHONE) }
-    var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().clip(CircleShape).background(Panel),
-        verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).clickable { doors.search(range) }.heightIn(min = 46.dp)
-            .padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph(Mark.SEARCH, Tide, 19.dp)
-            Spacer(Modifier.width(9.dp))
-            Text("搜索音乐", color = Quiet, fontSize = 15.sp)
-        }
-        IconButton(findSaved) { Glyph(Mark.BOOKMARK, Tide, 18.dp, "查找收藏") }
-        Spacer(Modifier.height(18.dp).width(1.dp).background(Line))
-        Box {
-            TextButton({ menu = true }) {
-                Text(range.title, color = Tide)
-                Glyph(Mark.DOWN, Tide, 14.dp, "选择搜索音源", Modifier.padding(horizontal = 6.dp))
-            }
-            DropdownMenu(menu, { menu = false }) {
-                MusicOrigin.entries.filter { it != MusicOrigin.ONLINE || doors.online }.forEach { entry ->
-                    DropdownMenuItem({ Text(entry.title) }, { menu = false; range = entry })
-                }
-            }
-        }
-    }
-}
-
-/** Printed record jacket. No remote cover request is needed for the artwork to render. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun FeaturedRecord(
-    title: String, caption: String, cover: Track?, width: Dp, favorite: Boolean, empty: Boolean,
-    open: () -> Unit, play: () -> Unit, hold: (() -> Unit)? = null
-) {
-    val ink = if (favorite) Color(0xff194b46) else Color(0xff3a415b)
-    val accent = if (favorite) Color(0xffb8debd) else Color(0xfff3cdad)
-    Box(Modifier.width(width).height(144.dp).clip(RoundedCornerShape(25.dp))
-        .background(Brush.linearGradient(listOf(ink, if (favorite) Color(0xff307463) else Color(0xff736178))))
-        .combinedClickable(onClick = open, onLongClick = hold)) {
-        Canvas(Modifier.fillMaxSize()) {
-            val h = size.height
-            val center = Offset(size.width - h * .29f, h * .48f)
-            drawCircle(accent.copy(.13f), h * .79f, center)
-            drawCircle(Color(0xff172427), h * .66f, center)
-            repeat(23) { i ->
-                drawCircle(accent.copy(if (i % 4 == 0) .24f else .10f), h * (.30f + i * .015f),
-                    center, style = Stroke(.75.dp.toPx()))
-            }
-            drawCircle(accent, h * .223f, center)
-            drawCircle(ink, h * .042f, center)
-        }
-        Box(Modifier.align(Alignment.CenterEnd).padding(end = if (width >= 300.dp) 57.dp else 33.dp)
-            .rotate(-9f).shadow(8.dp, RoundedCornerShape(8.dp))) {
-            if (cover == null) AlbumPrint(11, Modifier.size(92.dp).clip(RoundedCornerShape(8.dp)))
-            else Cover(cover, 92.dp)
-        }
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-            0f to ink, .30f to ink.copy(.92f), .66f to Color.Transparent)))
-        Column(Modifier.align(Alignment.CenterStart).padding(start = 16.dp, end = if (width > 280.dp) 154.dp else 113.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Glyph(if (favorite) Mark.HEART else Mark.PIN, accent, 15.dp)
-                Spacer(Modifier.width(6.dp))
-                Small(if (favorite) "我的收藏集" else "置顶歌单", accent, lines = 1)
-            }
-            Spacer(Modifier.height(5.dp))
-            Strong(title, 23, Color.White)
-            Spacer(Modifier.height(7.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(play, modifier = Modifier.size(42.dp).background(Color.White, CircleShape)) {
-                    if (empty) Glyph(Mark.ADD, ink, 20.dp, if (favorite) "从本机打开音频" else "向" + title + "添加歌曲")
-                    else Glyph(Mark.PLAY, ink, 20.dp, "播放" + title)
-                }
-                Spacer(Modifier.width(8.dp))
-                Small(caption, Color.White, lines = 1)
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CoverTile(
     title: String, detail: String, art: Track?, round: Boolean, open: () -> Unit,
-    play: () -> Unit, hold: (() -> Unit)? = null, pinned: Boolean = false
+    play: () -> Unit, hold: (() -> Unit)? = null, pinned: Boolean = false, emptyMix: Boolean = false
 ) {
     Column(Modifier.width(111.dp)) {
         Box(Modifier.size(111.dp).clip(if (round) CircleShape else RoundedCornerShape(17.dp))
@@ -225,9 +172,10 @@ private fun CoverTile(
             if (art == null) AlbumPrint(title.hashCode(), Modifier.fillMaxSize()) else Cover(art, 111.dp)
             if (pinned) Glyph(Mark.PIN, Color.White, 16.dp, "已置顶",
                 Modifier.padding(6.dp).background(Navy.copy(.76f), CircleShape).padding(4.dp))
-            Box(Modifier.align(Alignment.BottomEnd).size(46.dp).clickable(onClick = play),
+            Box(Modifier.align(Alignment.BottomEnd).size(48.dp).clickable(onClick = play),
                 contentAlignment = Alignment.Center) {
-                Glyph(Mark.PLAY, Color.White, 15.dp, "播放" + title,
+                Glyph(if (emptyMix) Mark.ADD else Mark.PLAY, Color.White, 15.dp,
+                    if (emptyMix) "向" + title + "添加歌曲" else "播放" + title,
                     Modifier.background(Navy.copy(.84f), CircleShape).padding(8.dp))
             }
         }
@@ -243,7 +191,7 @@ private data class CollectionAction(
 
 @Composable
 internal fun MusicHome(
-    state: LazyListState, doors: MusicDoors, opened: (MusicView) -> Unit, play: PlaySelection
+    state: LazyListState, doors: MusicDoors, play: PlaySelection
 ) {
     val c = LocalContext.current
     var plan by remember { mutableStateOf(ShelfPlan.read(c)) }
@@ -270,7 +218,10 @@ internal fun MusicHome(
     }
     val featured = remember(snap) { snap.mixes.filter { it.mix.pinned } }
     val mixes = remember(snap) { snap.mixes.filterNot { it.mix.pinned } }
-    val firstUse = snap.added.isEmpty() && snap.recent.isEmpty() && snap.mixes.isEmpty() && snap.liked == 0
+    val profiles by NasAccess.changes.collectAsStateWithLifecycle()
+    val route by produceState<NasRoute?>(null, profiles) {
+        value = withContext(Dispatchers.IO) { runCatching { NasAccess.read(c)?.mode }.getOrNull() }
+    }
     fun work(job: suspend () -> Unit) {
         scope.launch {
             issue = ""
@@ -290,70 +241,34 @@ internal fun MusicHome(
     LazyColumn(Modifier.fillMaxSize().testTag("music-home"), state = state,
         contentPadding = PaddingValues(top = 3.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item("search") { Box(Modifier.padding(horizontal = 18.dp)) { DeskSearch(doors) { findSaved = true } } }
-        item("highlight") {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val width = if (featured.isEmpty()) maxWidth - 36.dp else (maxWidth * .72f).coerceIn(255.dp, 370.dp)
-                LazyRow(contentPadding = PaddingValues(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                    item("likes") {
-                        FeaturedRecord("我喜欢", if (snap.liked == 0) "打开音频" else snap.liked.toString() + " 首",
-                            snap.likesCover, width, true, snap.liked == 0,
-                            { opened(MusicView.FAVORITES) }, {
-                                if (snap.liked == 0) doors.files()
-                                else work {
-                                    val songs = ListeningLibrary.entries(c, MusicView.FAVORITES).map { it.track }
-                                    if (songs.isNotEmpty()) play(songs, null) else opened(MusicView.FAVORITES)
-                                }
-                            })
-                    }
-                    items(featured, key = { it.mix.id }) { it ->
-                        val m = it.mix
-                        FeaturedRecord(m.title, if (m.size == 0) "选歌" else m.size.toString() + " 首",
-                            it.cover, width, false, m.size == 0,
-                            { mix = m }, { listen(m) }, { hold(m) })
-                    }
+        item("listening") {
+            ListeningFront(snap, plan, route, doors, play, find = { findSaved = true }, likes = {
+                work {
+                    val songs = ListeningLibrary.entries(c, MusicView.FAVORITES).map { it.track }
+                    if (songs.isNotEmpty()) play(songs, null) else doors.library(MusicView.FAVORITES)
                 }
-            }
+            })
         }
         if (issue.isNotEmpty()) item("error") { Box(Modifier.padding(horizontal = 18.dp)) { Notice(issue, true) } }
-        item("actions") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 13.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                listOf(Triple(Mark.FOLDER, "手机文件", { opened(MusicView.LOCAL) }),
-                    Triple(Mark.LIBRARY, "手机歌单", doors.mixes),
-                    Triple(Mark.CLOCK, "最近常听", { opened(MusicView.FREQUENT) }),
-                    Triple(Mark.SERVER, "飞牛播放", doors.nas)).forEach { (mark, title, action) ->
-                    Column(Modifier.weight(1f).clip(Corners).clickable { action() }.padding(vertical = 5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally) {
-                        Glyph(mark, Tide, 22.dp)
-                        Spacer(Modifier.height(6.dp))
-                        Strong(title, 13)
-                    }
+        val sections = plan.order.filterNot(plan.hidden::contains)
+        val combine = sections.firstOrNull() == ShelfSection.MIXES
+        if (!combine && featured.isNotEmpty()) item("pinned") {
+            Ribbon("置顶歌单", doors.mixes) {
+                items(featured, key = { it.mix.id }) { tile ->
+                    val m = tile.mix
+                    CoverTile(m.title, m.size.toString() + " 首", tile.cover, false,
+                        { mix = m }, { listen(m) }, { hold(m) }, true, m.size == 0)
                 }
             }
         }
-        if (firstUse) item("welcome") {
-            Column(Modifier.padding(horizontal = 18.dp)) {
-                Section("开始听歌")
-                PanelBox(pad = 15) {
-                    Strong("从自己的音乐开始", 17)
-                    Small("选择音频即可播放。授权一个文件夹，曲库会按专辑、歌手和流派整理。", lines = 3)
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(doors.files) { Text("选音频") }
-                        OutlinedButton(doors.folders) { Text("选文件夹") }
-                    }
-                }
-            }
-        }
-        for (section in plan.order.filterNot(plan.hidden::contains)) {
+        for (section in sections) {
             when (section) {
-                ShelfSection.MIXES -> if (mixes.isNotEmpty()) item(section.name) {
-                    Ribbon(section.title, doors.mixes) {
-                        items(mixes, key = { it.mix.id }) { tile ->
+                ShelfSection.MIXES -> if (mixes.isNotEmpty() || (combine && featured.isNotEmpty())) item(section.name) {
+                    Ribbon(section.title, doors.mixes, modifier = Modifier.testTag("music-home-mixes")) {
+                        items(if (combine) snap.mixes else mixes, key = { it.mix.id }) { tile ->
                             val m = tile.mix
                             CoverTile(m.title, m.size.toString() + " 首", tile.cover, false,
-                                { mix = m }, { listen(m) }, { hold(m) })
+                                { mix = m }, { listen(m) }, { hold(m) }, m.pinned, m.size == 0)
                         }
                     }
                 }
@@ -376,7 +291,7 @@ internal fun MusicHome(
                     val recent = section == ShelfSection.RECENT
                     val songs = if (recent) snap.recent else snap.added
                     if (songs.isNotEmpty()) item(section.name) {
-                        Ribbon(section.title, { opened(if (recent) MusicView.RECENT else MusicView.NEW) }) {
+                        Ribbon(section.title, { doors.library(if (recent) MusicView.RECENT else MusicView.NEW) }) {
                             items(songs, key = { it.key }) { t ->
                                 CoverTile(t.name, t.artist.ifBlank { t.provider }, t, false,
                                     { song = t }, { play(songs, t) }, { song = t })
@@ -386,20 +301,18 @@ internal fun MusicHome(
                 }
             }
         }
-        item("manage") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp).horizontalScroll(rememberScrollState())) {
-                TextButton(doors.folders) { Text("文件夹与空间") }
-                TextButton({ opened(MusicView.COPIED) }) { Text("离线副本") }
-                if (doors.online) {
-                    TextButton({ doors.choose(1) }) { Text("服务器收藏") }
-                    TextButton({ doors.choose(2) }) { Text("入库任务") }
-                }
+        if (snap.mixes.isEmpty() && snap.recent.isEmpty() && snap.added.isEmpty()) item("discover") {
+            Column(Modifier.padding(horizontal = 18.dp)) {
+                Section("我的音乐")
+                if (doors.online) ListeningLink(Mark.LIBRARY, "我的歌单", doors.mixes)
+                ListeningLink(Mark.COPY, "离线副本") { doors.library(MusicView.COPIED) }
+                if (doors.online) ListeningLink(Mark.SEARCH, "在线发现与榜单") { doors.choose(0) }
             }
         }
     }
     if (findSaved) SavedCollection(snap, close = { findSaved = false },
         openMix = { findSaved = false; mix = it }, openGroup = { findSaved = false; record = it },
-        likes = { findSaved = false; opened(MusicView.FAVORITES) })
+        likes = { findSaved = false; doors.library(MusicView.FAVORITES) })
     mix?.let { LocalMixEditor(it, { mix = null }, play) }
     song?.let { t -> TrackSheet(t, { song = null }) { play(listOf(t), t) } }
     record?.let { b ->
@@ -412,7 +325,7 @@ internal fun MusicHome(
     }
     menu?.let { option ->
         AlertDialog(onDismissRequest = { menu = null }, title = { Text(option.title) },
-            text = { Text(if (option.remove == null) "置顶歌单和「我喜欢」并排显示，取消后回到我的歌单。"
+            text = { Text(if (option.remove == null) "置顶歌单优先显示在首页，取消后回到我的歌单。"
                 else "移出收藏只影响当前专辑或歌手的标记，保留歌曲、文件和歌单。") },
             confirmButton = { TextButton({ menu = null; work(option.pin) }) {
                 Text(if (option.pinned) "取消置顶" else "置顶") } },
@@ -426,10 +339,11 @@ internal fun MusicHome(
 }
 
 @Composable
-private fun Ribbon(name: String, open: () -> Unit, label: String = "全部", content: LazyListScope.() -> Unit) {
+private fun Ribbon(name: String, open: () -> Unit, label: String = "全部",
+                   modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
     Column {
         Box(Modifier.padding(horizontal = 18.dp)) { Section(name, label, open) }
-        LazyRow(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 3.dp),
+        LazyRow(modifier, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
