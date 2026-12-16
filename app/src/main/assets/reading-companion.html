@@ -37,9 +37,11 @@ input::placeholder{font-size:16px;letter-spacing:.03em}
 #connect button{height:58px;padding:0 26px;flex:none}
 #message{margin-top:18px;display:block;color:var(--accent)}
 #book{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
-body.reading{display:flex;flex-direction:column;height:100vh;height:100dvh;min-height:0;overflow:hidden}
+/* A WebView may report zero dynamic viewport units during its first layout.
+   Use the same fixed viewport for the header, scroll area and page controls. */
+body.reading{position:fixed;inset:0;display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .reading header{margin:0 auto;flex:none;width:100%}
-#desk{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:clamp(12px,5vh,72px) clamp(20px,5vw,88px) 2rem;outline:0}
+#desk{flex:1 1 0px;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;padding:clamp(12px,5vh,72px) clamp(20px,5vw,88px) 2rem;outline:0}
 #desk:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #sheet{font-size:var(--size);max-width:var(--width);margin:auto}
 #location{color:var(--accent);font-weight:600;font-size:14px;font-variant-numeric:tabular-nums}
@@ -62,7 +64,7 @@ dialog select{border:1px solid var(--line);padding:9px;border-radius:12px;backgr
 dialog .primary{width:100%;margin-top:10px}
 #sync{color:var(--accent);font-size:.9rem;margin-top:16px}
 @media(max-width:700px){header{gap:4px;padding:14px 16px}.brand{font-size:24px}header button{padding:.4em .55em;font-size:14px}#hint,.reading header small,.reading .brand svg{display:none}#book{padding-left:9px;font-size:.9rem}#desk{padding-top:14px}footer button{padding:.7rem .9rem}#connect button{padding:0 17px}}
-@media(max-height:480px){.reading header{padding-block:4px}#desk{padding-block:8px}footer{margin:4px auto max(4px,env(safe-area-inset-bottom));padding:3px}}
+@media(max-height:480px){.reading header{padding-block:4px}h2{margin-block:6px 12px}#desk{padding-block:8px}footer{margin:4px auto max(4px,env(safe-area-inset-bottom));padding:3px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>

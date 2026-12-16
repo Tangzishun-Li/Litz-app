@@ -3,6 +3,7 @@ package site.litzs.pulse
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -65,6 +66,9 @@ class ReadingCastTest {
                     if (link.value.isNotEmpty()) AndroidView(factory = { c ->
                         WebView(c).apply {
                             browser=this
+                            layoutParams=ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             settings.javaScriptEnabled=true
                             settings.allowFileAccess=false
                             settings.allowContentAccess=false
@@ -119,6 +123,35 @@ class ReadingCastTest {
         val frame=checkNotNull(driver.uiAutomation.takeScreenshot())
         try {
             File(directory,"screen.png").outputStream().use { check(frame.compress(Bitmap.CompressFormat.PNG,100,it)) }
+            // A zero-height scroll area can still contain every word in the DOM.
+            // Sample the middle of the synthetic page, away from chrome and system bars.
+            val page = checkNotNull(frame.copy(Bitmap.Config.ARGB_8888, false))
+            try {
+                val layout = js("""
+                    (() => {
+                        const box = el => el.getBoundingClientRect()
+                        const area = box(document.getElementById('desk'))
+                        const text = box(document.querySelector('article'))
+                        const nav = box(document.getElementById('nav'))
+                        const visible = Math.min(text.bottom, area.bottom) - Math.max(text.top, area.top)
+                        return [innerHeight, area.height, visible, nav.top, nav.bottom]
+                    })()
+                """.trimIndent())
+                val bounds = org.json.JSONArray(layout)
+                val viewport = bounds.getDouble(0)
+                assertTrue("Clipped reading viewport $layout", viewport > 320 &&
+                    bounds.getDouble(1) >= viewport * .60 &&
+                    bounds.getDouble(2) >= viewport * .25 &&
+                    bounds.getDouble(3) >= viewport * .65 &&
+                    bounds.getDouble(4) <= viewport + 1)
+                var ink = 0
+                for (y in page.height * 3 / 10 until page.height * 7 / 10 step 5) {
+                    for (x in page.width / 10 until page.width * 9 / 10 step 5) {
+                        if (android.graphics.Color.luminance(page.getPixel(x, y)) < .30f) ink++
+                    }
+                }
+                assertTrue("Blank middle of reading page ($ink pixels, $layout)", ink >= 60)
+            } finally { page.recycle() }
         } finally { frame.recycle() }
         val text=js("document.querySelector('article').textContent")
         js("document.getElementById('desk').scrollTop=10000")

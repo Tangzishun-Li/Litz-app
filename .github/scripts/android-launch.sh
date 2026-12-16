@@ -238,6 +238,8 @@ run_tests() {
         echo "| $group | 失败 | 见 $group.log |" >> "$GITHUB_STEP_SUMMARY"
         if [[ "$group" == performance ]]; then
             timeout 8 adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery" || true
+        elif [[ "$group" == pagination ]]; then
+            timeout 8 adb pull "/sdcard/Android/data/$pkg/files/cast-fixtures/screen.png" "$report/reading-companion.png" || true
         fi
         exit 1
     fi
