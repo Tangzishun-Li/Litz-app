@@ -34,6 +34,11 @@ groups = {
     "recover": "UpgradePathTest#repairWithoutBridge",
     "recovered": "UpgradePathTest#persistedRepair",
 }
+# Exercise the same RSS interactions on the existing API 37 device. Only the synthetic
+# preview journey also needs the gallery run, where the emulator exports its screenshots.
+groups["music17"] += " RssWorkflowTest"
+groups["screens"] += " RssWorkflowTest#sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch"
+
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.
 suites = {
