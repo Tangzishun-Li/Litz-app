@@ -26,6 +26,15 @@ internal fun httpsSource(url: String): String {
     return address.takeIf { it.startsWith("https://") }.orEmpty()
 }
 
+// Jsoup's absUrl can drop user information before our credential check.
+// Resolve the original attribute against the requested page, never an HTML <base>.
+internal fun resolveHttpsSource(base: String, raw: String): String {
+    val value = raw.trim()
+    if (value.length !in 1..2048 || value.any { it == '\\' || it.isWhitespace() || it.isISOControl() }) return ""
+    val url = value.toHttpUrlOrNull() ?: base.toHttpUrlOrNull()?.resolve(value) ?: return ""
+    return httpsSource(url.toString())
+}
+
 internal fun sourceId(account: String, key: String) =
     readerScope("source", account, key).take(13).toLong(16) + 1
 
@@ -116,7 +125,7 @@ internal fun discoverFeeds(page: String, address: String): List<ReaderSource> {
     return html.select("link[rel~=^(?i:alternate)$][href]").mapNotNull { link ->
         if (link.attr("type").lowercase() !in setOf("application/rss+xml", "application/atom+xml",
                 "application/feed+json", "application/xml", "text/xml")) return@mapNotNull null
-        val url = httpsSource(link.absUrl("href"))
+        val url = resolveHttpsSource(address, link.attr("href"))
         if (url.isEmpty()) null else ReaderSource(link.attr("title").ifBlank { html.title() }
             .ifBlank { "订阅源" }.take(256), url)
     }.distinctBy { it.address }.take(16)

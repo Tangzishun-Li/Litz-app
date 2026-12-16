@@ -60,6 +60,12 @@ class ArticleToolsTest {
         val html = """<html><head><link rel="alternate" type="application/rss+xml" href="/first">
             <link rel="alternate" type="application/atom+xml" href="http://source.invalid/bad"></head></html>"""
         assertEquals("https://source.invalid/first", discoverFeeds(html, source.address).single().address)
+        val unsafe = """<base href="https://other.invalid/"><link rel="alternate" type="application/rss+xml"
+            href="//user@source.invalid/rss"><link rel="alternate" type="application/atom+xml" href="atom">"""
+        assertEquals("https://source.invalid/feeds/atom", discoverFeeds(unsafe, source.address).single().address)
+        val media = """<rss><channel><item><guid>item</guid>
+            <media:thumbnail url="https://user@source.invalid/thumbnail"/></item></channel></rss>"""
+        assertNull(FeedDocument.parse(media, source).rows.single().thumbnail)
     }
 
     @Test fun readYouFullTextAndDiscoveryEnforceBoundedUnsignedContent() {
@@ -69,6 +75,13 @@ class ArticleToolsTest {
             <aside>推荐</aside>""", "https://source.invalid/story/", true)
         assertEquals("合成标题 内容", body.summary)
         assertEquals(listOf("https://source.invalid/story/picture"), body.images)
+        val unsafe = readerContent("""<img data-src="//user@source.invalid/image"><img src="">
+            <a href="https://user@source.invalid/story">无链接</a>""", "https://source.invalid/", true)
+        assertTrue(unsafe.images.isEmpty())
+        assertFalse(unsafe.html.contains("href="))
+        assertEquals("https://source.invalid/media", resolveHttpsSource("", "https://source.invalid/media"))
+        assertEquals("", resolveHttpsSource("https://source.invalid/", "data:text/plain,body"))
+        assertEquals("", resolveHttpsSource("https://source.invalid/", "http://source.invalid/image"))
         assertFalse(body.html.contains("隐藏正文"))
         assertFalse(body.html.contains("iframe"))
         val linked = readerContent("<a href='/safe'>可读</a><a href='javascript:bad'>不可点</a>",

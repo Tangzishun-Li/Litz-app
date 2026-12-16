@@ -40,10 +40,10 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
     val images = body.select("img").asSequence().filter {
         (it.attr("width").toIntOrNull() ?: 3) !in 0..2 && (it.attr("height").toIntOrNull() ?: 3) !in 0..2
     }.map {
-        httpsSource(it.absUrl("data-src").ifBlank { it.absUrl("src") })
+        resolveHttpsSource(base, it.attr("data-src").ifBlank { it.attr("src") })
     }.filter { it.isNotEmpty() }.distinct().take(16).toList()
     for (node in body.select("a[href]")) {
-        val url = httpsSource(node.absUrl("href"))
+        val url = resolveHttpsSource(base, node.attr("href"))
         if (url.isEmpty()) node.removeAttr("href") else node.attr("href", url)
     }
     doc.outputSettings().prettyPrint(false)
@@ -114,7 +114,7 @@ internal object FeedDocument {
                 val body = if (node == null) "" else if (node.children().isEmpty()) node.wholeText() else node.html()
                 val thumb = item.part("media:thumbnail", "media:content", "enclosure")
                 val image = thumb?.takeIf { it.tagName() == "media:thumbnail" || it.attr("type").startsWith("image/") }
-                    ?.absUrl("url").orEmpty()
+                    ?.let { resolveHttpsSource(source.address, it.attr("url")) }.orEmpty()
                 entry(source.id, item.part("guid", "id")?.text().orEmpty(), item.part("title")?.text().orEmpty(),
                     url, item.part("published", "pubDate", "dc:date", "updated")?.text().orEmpty(),
                     body, source.address, image)
