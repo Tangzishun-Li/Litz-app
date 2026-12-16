@@ -123,17 +123,23 @@ internal data class SourceChanges(
                     site.id !in selection -> site
                     remove -> null
                     enabled==null && group==null && explore==null -> site
-                    else -> site.modified {
-                        explore?.let { put("enabledExplore",it) }
-                        enabled?.let { put("enabled",it) }
-                        if (group != null) {
-                            val original=sourceGroupNames(site.raw.field("bookSourceGroup"))
-                            val combined = when {
-                                subtract->original.filterNot {it in names}
-                                append->original+names
-                                else->names
-                            }.checkedSourceGroups()
-                            put("bookSourceGroup",combined)
+                    else -> {
+                        val newGroups=when {
+                            group==null -> null
+                            !append && !subtract -> names.checkedSourceGroups().takeUnless {it==site.raw.field("bookSourceGroup")}
+                            else -> {
+                                val original=sourceGroupNames(site.raw.field("bookSourceGroup"))
+                                val next=if(subtract)original.filterNot {it in names} else (original+names).distinct()
+                                if(next==original)null else next.checkedSourceGroups()
+                            }
+                        }
+                        val newExplore=explore?.takeUnless {it==site.raw.optBoolean("enabledExplore",true)}
+                        val newEnabled=enabled?.takeUnless {it==site.enabled}
+                        // Do not create a pulseId or invalidate the subscription signature for an unchanged row.
+                        if(newGroups==null && newExplore==null && newEnabled==null)site else site.modified {
+                            newExplore?.let { put("enabledExplore",it) }
+                            newEnabled?.let { put("enabled",it) }
+                            newGroups?.let { put("bookSourceGroup",it) }
                         }
                     }
                 }
@@ -155,7 +161,7 @@ internal data class SourceChanges(
                 }
                 else->next
             }
-            Sources.change(c,ordered,if (remove) selection else emptySet())
+            if(ordered==now)now else Sources.change(c,ordered,if (remove) selection else emptySet())
         }
         SourceIndex(list,c,snapshot.includeBatches)
     }

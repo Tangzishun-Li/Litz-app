@@ -19,7 +19,7 @@ internal class RulePlan(
     val choices: List<RuleChoice>,
     val missing: Int,
     val knownGroups:List<String> = emptyList(),
-    val automaticRules:Int = 0,
+    val automaticRules:List<SourceGroupRule> = emptyList(),
 ) {
     var conflicts: Set<String> = emptySet()
     var takeOver = false
@@ -55,6 +55,13 @@ internal class RulePlan(
     // Existing entries may have a locally assigned identifier different from the manifest's.
     fun importedIds(selected:Set<String>)=choices.asSequence().filter {it.item.id in selected}
         .map {it.old?.id ?: it.item.id}.toCollection(linkedSetOf())
+
+    suspend fun previewGroups(picked:Set<String>,options:KeepOptions,takeOwnership:Boolean):GroupReport {
+        val importing=choices.asSequence().filter {
+            it.item.site!=null && it.item.id in picked && (takeOwnership || it.old==null || it.old.id !in conflicts)
+        }.map {ReadingSource(it.merged(options))}
+        return SourceGrouping(automaticRules).inspect(importing)
+    }
 }
 
 internal class RuleRows(val rows: List<RuleChoice>) {
@@ -120,7 +127,7 @@ internal object RuleImport {
         val available = choices.mapNotNull { it.old?.id }.toSet()
         val members=sync(root,sub).memberIds()
         val groups=if(books)index.values.flatMap { it.site?.groups.orEmpty() }.distinct() else emptyList()
-        val automatic=if(books)SourceGrouping.load(c).size else 0
+        val automatic=if(books)SourceGrouping.load(c) else emptyList()
         return RulePlan(sub,doc,choices,members.count { it !in available },groups,automatic).apply {
             if (sub!=null && doc.type==RuleSubType.BOOK_SOURCE) {
                 val owned=root.keys().asSequence().filter { it.startsWith("sync-") && it!="sync-"+sub.id }
@@ -144,7 +151,10 @@ internal object RuleImport {
             synchronized(Sources) {
                 check(Part.READER.enabled(c)) { "阅读模块已关闭" }
                 val current = existing(c,root,kind).associateBy(::key)
-                val grouping=if(kind=="books")SourceGrouping(SourceGrouping.load(c)) else null
+                val grouping=if(kind=="books") {
+                    require(SourceGrouping.load(c)==plan.automaticRules) { "自动分组规则已变动，请重新预览" }
+                    SourceGrouping(plan.automaticRules)
+                } else null
                 val localIds=if(kind=="books")Sources.list(c).mapTo(hashSetOf()) { it.id } else emptySet()
                 val fresh = linkedMapOf<String,JSONObject>()
                 val updates = linkedMapOf<String,JSONObject>()

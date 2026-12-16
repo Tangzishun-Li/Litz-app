@@ -51,18 +51,23 @@ internal fun SourceGroupPicker(
         }
         HorizontalDivider(color=Line)
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            Small("已选 "+selected.size+" 组"+if(title=="筛选分组")" · 匹配任一组" else "",modifier=Modifier.weight(1f))
+            val summary=when {
+                title!="筛选分组" -> "已选 "+selected.size+" 组"
+                selected.isEmpty() -> "不限分组"
+                else -> "已选 "+selected.size+" 组 · 匹配任一组"
+            }
+            Small(summary,modifier=Modifier.weight(1f))
             Button({confirm(selected)}) { Text("确定分组") }
         }
     }
 }
 
 @Composable
-internal fun SourceGroupEntry(names:String,known:List<String>,change:(String)->Unit) {
+internal fun SourceGroupEntry(names:String,known:List<String>,optional:Boolean=true,change:(String)->Unit) {
     var choosing by remember { mutableStateOf(false) }
-    val groups=remember(names) { sourceGroupNames(names) }
+    val groups=remember(names) { if(names.length>512)emptyList() else sourceGroupNames(names) }
     OutlinedTextField(names,change,Modifier.fillMaxWidth().testTag("source-group-input"),singleLine=true,
-        label={Text("指定分组（可选）",maxLines=1,overflow=TextOverflow.Ellipsis)},
+        label={Text(if(optional)"指定分组（可选）" else "指定分组",maxLines=1,overflow=TextOverflow.Ellipsis)},
         placeholder={Text("多个分组用逗号分隔")},isError=names.isNotBlank() && groups.isEmpty() || names.length>512,
         trailingIcon={if(known.isNotEmpty())IconButton({choosing=true}) { Glyph(Mark.FOLDER,Tide,21.dp,"选择已有分组") }})
     if(names.length>512)Small("分组上限为 512 字，请缩短名称",Copper)
@@ -74,11 +79,39 @@ internal fun SourceGroupEntry(names:String,known:List<String>,change:(String)->U
 }
 
 @Composable
+internal fun ImportGroupReport(plan:RulePlan,picked:Set<String>,options:KeepOptions,takeOwnership:Boolean) {
+    var show by remember {mutableStateOf(false)}
+    TextButton({show=!show},enabled=picked.isNotEmpty()) {
+        Text(if(show)"收起自动分组预览" else "预览自动分组 · "+plan.automaticRules.size+" 条规则")
+    }
+    if(show)key(plan,picked,options,takeOwnership) {
+        var problem by remember {mutableStateOf("")}
+        val result by produceState<GroupReport?>(null) {
+            delay(150)
+            try {
+                value=withContext(Dispatchers.Default) { plan.previewGroups(picked,options,takeOwnership) }
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) { problem=sourceError(e) }
+        }
+        val ready=result
+        if(problem.isNotBlank())Small(problem,Copper,lines=3)
+        else if(ready==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+        else {
+            Strong("本次命中 "+ready.matches+" 个 · 追加 "+ready.changed+" 个",15,Tide,lines=2)
+            ready.results.forEachIndexed { i,match->
+                Small(plan.automaticRules[i].group+"  ·  "+match.count+" 个",Print)
+                if(match.count>0)Small("示例  "+match.samples.joinToString("、"),lines=2)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun BatchSourceGroups(index:SourceIndex,count:Int,outside:Int,close:()->Unit,save:(SourceChanges)->Unit) {
     var mode by remember { mutableIntStateOf(0) }
     var names by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf(false) }
-    val groups=remember(names){sourceGroupNames(names)}
+    val groups=remember(names){if(names.length>512)emptyList() else sourceGroupNames(names)}
     val choices=listOf("追加","移除","替换")
     val valid=names.length<=512 && (groups.isNotEmpty() || mode==2 && names.isBlank())
     fun submit()=save(SourceChanges(group=names,append=mode==0,subtract=mode==1))
@@ -86,7 +119,7 @@ internal fun BatchSourceGroups(index:SourceIndex,count:Int,outside:Int,close:()-
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             if(outside>0)Small("包含当前列表之外的 "+outside+" 个书源",Copper)
             ChoiceRow(choices,mode){mode=it}
-            SourceGroupEntry(names,index.groups){names=it}
+            SourceGroupEntry(names,index.groups,optional=mode==2){names=it}
             Small(when(mode) {
                 0 -> "可从文件夹里多选，也可以填写新分组。保留已有分组。"
                 1 -> "仅移除指定的分组，书源和其他分组都会保留。"

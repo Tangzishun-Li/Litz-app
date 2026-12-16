@@ -609,12 +609,12 @@ internal fun ColumnScope.RulePreview(
                 BookSwitch("保留启用状态",opt.keepEnabled,"同时保留发现页开关"){opt=opt.copy(keepEnabled=it)}
                 if(books) {
                     SourceGroupEntry(opt.group,plan.knownGroups) { opt=opt.copy(group=it) }
-                    if(plan.automaticRules>0)Small("另有 "+plan.automaticRules+" 条自动分组规则，命中后追加。",Tide)
                     if(plan.conflicts.isNotEmpty() && !takeover)Small("仅关联的书源会保留原有分组。",Copper)
                     Small("导入只保存规则，脚本需要另行授权。",lines=2)
                 } else OutlinedTextField(opt.group,{ opt=opt.copy(group=it.take(90)) },label={Text("指定分组（可选）")},
                     placeholder={Text("多个分组用逗号分隔")},singleLine=true)
                 if (opt.group.isNotBlank()) BookSwitch("追加分组",opt.append,"关闭后使用指定分组替换原分组"){opt=opt.copy(append=it)}
+                if(books && plan.automaticRules.isNotEmpty())ImportGroupReport(plan,picked,opt,takeover)
             }
         },confirmButton={TextButton({
             options=opt

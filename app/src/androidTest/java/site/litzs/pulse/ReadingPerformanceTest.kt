@@ -677,7 +677,10 @@ class ReadingPerformanceTest {
             capture("source-manager")
             ui.onNodeWithContentDescription("搜索书源").performClick()
             ui.onNode(hasSetTextAction()).performTextReplacement("溪谷 455")
-            visible("溪谷 455")
+            val lastRow=hasText("溪谷 455") and hasAnyAncestor(hasTestTag("litz-source-list"))
+            ui.waitUntil(12000){ui.onAllNodes(lastRow).fetchSemanticsNodes().size==1}
+            ui.onNode(lastRow).assertIsDisplayed().assertIsEnabled()
+            visible("当前 1  ·  全部状态")
             ui.onNodeWithText("溪谷 1").assertDoesNotExist()
             ui.onNodeWithContentDescription("收起书源搜索").performClick()
             visible("溪谷 1")
@@ -720,6 +723,58 @@ class ReadingPerformanceTest {
             ui.runOnIdle {open=false}
             SourceGrouping(saved).save(ctx)
             Sources.change(ctx,before,batch.mapTo(hashSetOf()){it.id})
+        }
+    }
+
+    @Test fun pastedSourceCanPickExistingGroupsAndReviewMatchesBeforeImport() {
+        val before=Sources.list(ctx)
+        val saved=SourceGrouping.load(ctx)
+        val local=ReadingSource(fixtureBook("https://pebble.invalid/","青石书屋",1L)
+            .put("pulseId",digest("retained-stone")).put("bookSourceGroup","常用")
+            .put("enabled",false))
+        val other=ReadingSource(fixtureBook("https://river-bank.invalid/","山野小馆").put("bookSourceGroup","河畔"))
+        val item=fixtureBook(local.url,"新版书屋",2L)
+        val json=JSONArray().put(item).put(item).toString()
+        var open by mutableStateOf(true)
+        fun clickText(label:String) {
+            ui.waitUntil(12000){ui.onAllNodes(hasText(label) and isEnabled()).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(label).performClick()
+        }
+        try {
+            SourceGrouping(listOf(SourceGroupRule(SourceField.NAME,"^青石","本地精选"))).save(ctx)
+            Sources.change(ctx,listOf(local,other))
+            ui.setContent {ChajianTheme {if(open)OnlineLibrary(true,{open=false},{fail("Unexpected book")})}}
+            ui.waitUntil(12000){ui.onAllNodesWithContentDescription("导入与更多书源操作").fetchSemanticsNodes().size==1}
+            ui.onNodeWithContentDescription("导入与更多书源操作").performClick()
+            ui.onNodeWithText("导入文件").assertHasClickAction()
+            clickText("新建 / 粘贴")
+            clickText("导入 JSON")
+            ui.onNode(hasSetTextAction()).performTextReplacement(json)
+            ui.onNodeWithText("检查并选择").performScrollTo().performClick()
+            clickText("导入选项")
+            ui.onNodeWithContentDescription("选择已有分组").performScrollTo().performClick()
+            clickText("河畔")
+            clickText("确定分组")
+            ui.onNodeWithText("预览自动分组 · 1 条规则").performScrollTo().performClick()
+            val summary="本次命中 1 个 · 追加 1 个"
+            ui.waitUntil(12000){ui.onAllNodesWithText(summary).fetchSemanticsNodes().size==1}
+            ui.onNodeWithText(summary).performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("示例  青石书屋").performScrollTo().assertIsDisplayed()
+            capture("source-import-options")
+            assertEquals(local.raw.toString(),Sources.list(ctx).first().raw.toString())
+            clickText("确定")
+            clickText("导入所选  1")
+            ui.waitUntil(12000){ui.onAllNodesWithText("已保存 1 个书源").fetchSemanticsNodes().size==1}
+            val imported=Sources.list(ctx).single {it.url==local.url}
+            assertEquals(local.id,imported.id)
+            assertEquals("青石书屋",imported.name)
+            assertFalse(imported.enabled)
+            assertEquals("常用,小说,旅行,河畔,本地精选",imported.group)
+            assertEquals(2L,imported.raw.getLong("lastUpdateTime"))
+        } finally {
+            ui.runOnIdle {open=false}
+            SourceGrouping(saved).save(ctx)
+            Sources.change(ctx,before,setOf(local.id,other.id))
         }
     }
 

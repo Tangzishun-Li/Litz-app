@@ -181,7 +181,9 @@ internal fun ColumnScope.SourceManagement(
             val scope=if (groups.isNotEmpty() || filter!=SiteFilter.ALL || term.isNotEmpty())
                 "当前 "+visible.size+"  ·  "+filter.title else "已启用 "+count+" / "+index.sites.size
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                Small(scope+if(order==SiteOrder.SAVED && !reverse)"" else "  ·  "+order.title+if(reverse)"逆序" else "",
+                val summary=if(input!=window?.input)"正在筛选…" else
+                    scope+if(order==SiteOrder.SAVED && !reverse)"" else "  ·  "+order.title+if(reverse)"逆序" else ""
+                Small(summary,
                     modifier=Modifier.weight(1f))
                 TextButton({automatic=true},enabled=active){Text("自动分组")}
             }

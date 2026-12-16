@@ -10,8 +10,10 @@ import org.json.JSONObject
 import site.litzs.pulse.data.Part
 
 private val separators = Regex("[,，;；\n]")
-internal fun sourceGroupNames(value:String):List<String> =
-    value.split(separators).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+internal fun sourceGroupNames(value:String):List<String> {
+    require(value.length<=512) { "分组超过 512 字，已保留原分组。请先缩短名称" }
+    return value.split(separators).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+}
 
 internal fun Collection<String>.checkedSourceGroups():String =
     distinct().joinToString(",").also { require(it.length<=512) { "分组超过 512 字，请减少要加入的组。未截断原分组。" } }
@@ -32,6 +34,7 @@ internal data class SourceGroupRule(
 )
 
 internal data class GroupMatch(val count:Int,val samples:List<String>)
+internal data class GroupReport(val results:List<GroupMatch>,val matches:Int,val changed:Int)
 
 /** Additive only. A rule cannot read another rule's output, headers or login parameters. */
 internal class SourceGrouping(input:List<SourceGroupRule>) {
@@ -103,10 +106,17 @@ internal class SourceGrouping(input:List<SourceGroupRule>) {
     }
 
     suspend fun preview(sites:List<ReadingSource>):SourceGroupPreview {
+        val changes=linkedMapOf<String,String>()
+        val report=inspect(sites.asSequence()) {id,groups->changes[id]=groups}
+        return SourceGroupPreview(this,sites,report,changes)
+    }
+
+    // Import previews stream the effective rows, without retaining a second copy of the manifest.
+    suspend fun inspect(sites:Sequence<ReadingSource>,change:(String,String)->Unit={_,_->}):GroupReport {
         val counts=IntArray(rules.size)
         val samples=List(rules.size) { mutableListOf<String>() }
-        val changes=linkedMapOf<String,String>()
         var matches=0
+        var changed=0
         for(site in sites) {
             currentCoroutineContext().ensureActive()
             var found=false
@@ -116,9 +126,12 @@ internal class SourceGrouping(input:List<SourceGroupRule>) {
                 found=true
             }
             if(found)matches++
-            if(groups!=null)changes[site.id]=groups
+            if(groups!=null) {
+                changed++
+                change(site.id,groups)
+            }
         }
-        return SourceGroupPreview(this,sites,rules.indices.map { GroupMatch(counts[it],samples[it]) },matches,changes)
+        return GroupReport(rules.indices.map { GroupMatch(counts[it],samples[it]) },matches,changed)
     }
 
     internal fun save(c:Context) {
@@ -134,9 +147,11 @@ internal class SourceGrouping(input:List<SourceGroupRule>) {
 
 internal class SourceGroupPreview(
     private val grouping:SourceGrouping, private val snapshot:List<ReadingSource>,
-    val results:List<GroupMatch>, val matches:Int, private val changes:Map<String,String>,
+    private val report:GroupReport, private val changes:Map<String,String>,
 ) {
-    val changed get()=changes.size
+    val results get()=report.results
+    val matches get()=report.matches
+    val changed get()=report.changed
 
     fun save(c:Context,applyExisting:Boolean)=synchronized(Sources) {
         check(Part.READER.enabled(c)) { "阅读模块已关闭" }
