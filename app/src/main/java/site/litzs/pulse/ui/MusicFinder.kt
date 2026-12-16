@@ -1,48 +1,23 @@
 package site.litzs.pulse.ui
 
-import android.net.Uri
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
-import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.*
-import androidx.compose.ui.text.input.*
-import androidx.compose.ui.text.style.*
-import androidx.compose.ui.unit.*
-import java.time.*
-import kotlin.math.*
-import kotlinx.coroutines.*
-import site.litzs.pulse.data.*
-import site.litzs.pulse.reader.*
-import site.litzs.pulse.ui.theme.WenKai
-
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import org.json.JSONObject
-
-import androidx.compose.foundation.text.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.*
+import site.litzs.pulse.data.*
 
 private class SearchFrame(val page:MusicPage,val state:LazyListState=LazyListState())
 
@@ -50,6 +25,16 @@ private class SearchFrame(val page:MusicPage,val state:LazyListState=LazyListSta
 internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
                          initial:Pair<MusicScope,MusicPage>?=null,cloudPlaylists:Boolean=false,
                          play:(List<Track>,Track?)->Unit) {
+    val profiles by NasAccess.changes.collectAsStateWithLifecycle()
+    key(pairing, profiles) {
+        FinderPage(pairing, close, version, initial, cloudPlaylists, profiles, play)
+    }
+}
+
+@Composable
+private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
+                       initial: Pair<MusicScope, MusicPage>?, cloudPlaylists: Boolean, profiles: Long,
+                       play: PlaySelection) {
     val c=LocalContext.current
     val focus=LocalFocusManager.current
     val scope=rememberCoroutineScope()
@@ -65,6 +50,12 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
     var filter by remember {mutableStateOf<SongKind?>(null)}
     var busy by remember {mutableStateOf(false)}
     var issue by remember {mutableStateOf("")}
+    var providers by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    fun dismiss() {
+        searchJob?.cancel()
+        close()
+    }
     var detail by remember {mutableStateOf<Track?>(null)}
     var candidate by remember {mutableStateOf<Track?>(null)}
     var save by remember {mutableStateOf(false)}
@@ -78,7 +69,7 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
     val groups=page?.groups.orEmpty()
     val categories=remember(groups){groups.groupBy {it.kind}}
     val title=when {
-        version != null -> "选择版本"
+        version != null -> "切换音源"
         cloudPlaylists && zone == MusicScope.ONLINE && type == SongKind.MIX &&
             Track.origins.keys.elementAt(source) == "netease" -> "搜索网易云歌单"
         else -> "搜索音乐"
@@ -88,7 +79,7 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
         if(busy)return
         focus.clearFocus()
         issue="";busy=true
-        scope.launch {
+        searchJob=scope.launch {
             try{run()}
             catch(e:CancellationException){throw e}
             catch(e:Exception){issue=when(e){
@@ -108,34 +99,42 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
         val query=SongQuery(term.trim(),zone,type,Track.origins.keys.elementAt(source))
         task {
             val result=finder.submit(query)
+            currentCoroutineContext().ensureActive()
+            if (NasAccess.changes.value != profiles) return@task
             pages[zone]=listOf(SearchFrame(result))
             filter=if(zone==MusicScope.ONLINE && type==SongKind.ARTIST && result.groups.any {it.kind==type})type else null
         }
     }
     fun up() {
         if(stack.size>1 && !busy) {pages[zone]=stack.dropLast(1);issue="";filter=null}
-        else close()
+        else dismiss()
     }
     fun open(group:MusicGroup) {
         task {
             val result=withContext(Dispatchers.IO){group.open()}
+            if (NasAccess.changes.value != profiles) return@task
             pages[zone]=stack+SearchFrame(result)
             filter=null
         }
     }
-    fun switch(t:Track,keep:Boolean) {
-        candidate=null
-        val now=LitzPlayer.state.value
-        if(now.currentId!=current || now.track?.key!=version?.key) {
-            issue="当前曲目已经改变，请返回播放器重新选择"
-            return
+    fun switch(t: Track, keep: Boolean) {
+        val now = LitzPlayer.state.value
+        candidate = null
+        val option = now.switchOption(current, version, t)
+        when {
+            option == SwitchOption.EXPIRED || profiles != NasAccess.changes.value || !Part.MUSIC.enabled(c) ->
+                issue = "播放项或曲库已改变，请重新选择"
+            keep && option != SwitchOption.CONTINUE ->
+                issue = "当前进度已超出可接续范围，请重新核对版本"
+            else -> {
+                LitzPlayer.replaceTrack(c, t, if (keep) now.position else 0L)
+                dismiss()
+            }
         }
-        LitzPlayer.replaceTrack(c,t,if(keep)now.position else 0)
-        close()
     }
     LaunchedEffect(Unit){if(version!=null)submit()}
     LibrarySheet(if(nested)page?.heading?:title else title,::up,
-        if(version!=null)"当前 · "+version.name+"  "+version.artist
+        if(version!=null)version.name+"  ·  "+version.artist.ifBlank { version.provider }
         else if(nested)zone.label+"  ·  点击返回上一层" else "仅在点搜索后向选定的服务发送关键词") {
         if(nested) {
             TextButton(::up,enabled=!busy){Glyph(Mark.BACK,Tide,18.dp);Text("返回 "+(stack.getOrNull(stack.size-2)?.page?.heading?.take(14)?:"搜索结果"))}
@@ -143,13 +142,44 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
             Options(zones.map {it.label},zone.ordinal){i->
                 if(!busy){zone=zones[i];issue="";filter=null}
             }
-            OutlinedTextField(term,{term=it.take(72)},Modifier.fillMaxWidth().testTag("music-finder-query"),
-                singleLine=true,shape=Corners,placeholder={Text("歌名、歌手、专辑或歌单")},
-                trailingIcon={Tool(Mark.SEARCH,"在"+zone.label+"搜索",Color.White,Navy,::submit)},
+            OutlinedTextField(term,{
+                if (!busy && it != term) {
+                    term=it.take(72)
+                    pages.clear()
+                    filter=null
+                    issue=""
+                }
+            },Modifier.fillMaxWidth().testTag("music-finder-query"),
+                singleLine=true,readOnly=busy,shape=Corners,placeholder={Text("歌名、歌手、专辑或歌单")},
+                trailingIcon={Tool(Mark.SEARCH,if (zone==MusicScope.ONLINE) "在线搜索" else "在"+zone.label+"搜索",Color.White,Navy,::submit)},
                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),keyboardActions=KeyboardActions(onSearch={submit()}))
             if(zone==MusicScope.ONLINE) {
-                if(version==null)Options(SongKind.entries.map {it.label},type.ordinal){if(!busy)type=SongKind.entries[it]}
-                Options(Track.origins.values.toList(),source){if(!busy)source=it}
+                if(version==null)Options(SongKind.entries.map {it.label},type.ordinal){ index ->
+                    if(!busy && type != SongKind.entries[index]) {
+                        type=SongKind.entries[index]
+                        pages.remove(MusicScope.ONLINE)
+                        filter=null
+                    }
+                }
+                Box {
+                    TextButton({providers=true}, enabled=!busy) {
+                        Text("平台  ·  " + Track.origins.values.elementAt(source))
+                        Glyph(Mark.DOWN,Tide,16.dp,"切换在线平台",Modifier.padding(start=8.dp))
+                    }
+                    DropdownMenu(providers, {providers=false}) {
+                        Track.origins.values.forEachIndexed { index, label ->
+                            DropdownMenuItem({Text(label)}, {
+                                providers=false
+                                if (source != index) {
+                                    source=index
+                                    pages.remove(MusicScope.ONLINE)
+                                    filter=null
+                                    issue=""
+                                }
+                            }, trailingIcon={if(source==index)Glyph(Mark.DONE,Tide,18.dp,"已选平台")})
+                        }
+                    }
+                }
                 if(type==SongKind.ARTIST)Small("在线歌手按本次歌曲结果和平台归类。选择平台后请点搜索。",lines=2)
             }else if(zone==MusicScope.NAS) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
@@ -161,7 +191,12 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(issue.isNotBlank())Notice(issue,true)
         if(frame==null || page==null){
-            if(!busy && issue.isBlank())PanelBox(color=SoftSea,pad=17) {
+            if (!busy && issue.isBlank() && version != null) {
+                val destination = if (zone==MusicScope.ONLINE) Track.origins.values.elementAt(source) else zone.label
+                Button(::submit, Modifier.fillMaxWidth().padding(vertical=12.dp),
+                    enabled=term.isNotBlank() || zone==MusicScope.PHONE) { Text("在" + destination + "查找版本") }
+                if (zone!=MusicScope.PHONE) Small("确认搜索后才会向所选来源发送关键词。")
+            } else if(!busy && issue.isBlank())PanelBox(color=SoftSea,pad=17) {
                 Strong(when(zone) {MusicScope.PHONE->"从手机开始";MusicScope.NAS->"搜索自己的曲库";else->"按平台发现音乐"},18,Tide)
                 Small(when(zone) {
                     MusicScope.PHONE->"手机文件、离线副本和本机歌单都能搜。留空可浏览全部。"
@@ -170,9 +205,11 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
                 },lines=4)
             }
         }else{
+            val choices = if (version != null && songs.isNotEmpty() && filter == null) SongKind.TRACK else filter
             if(groups.isNotEmpty()){
-                val types=listOf(null)+SongKind.entries.filter {if(it==SongKind.TRACK)songs.isNotEmpty() else it in categories}
-                Options(types.map {it?.label?:"全部"},types.indexOf(filter).coerceAtLeast(0)){i->
+                val kinds = SongKind.entries.filter { if (it == SongKind.TRACK) songs.isNotEmpty() else it in categories }
+                val types: List<SongKind?> = if (version != null && songs.isNotEmpty()) kinds else listOf(null) + kinds
+                Options(types.map {it?.label?:"全部"},types.indexOf(choices).coerceAtLeast(0)){i->
                     filter=types[i];scope.launch {frame.state.scrollToItem(0)}
                 }
             }
@@ -186,9 +223,21 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
                         }
                     }
                 }
-                if(page.size==0)item {Small(if(version!=null)"这里没有匹配版本，可换一个范围或关键词。" else "没有找到匹配的曲目或歌单。")}
+                if (version!=null && !nested && songs.none { it.key != version.key }) item {
+                    Column(Modifier.fillMaxWidth().clip(Corners).background(SoftSea).padding(13.dp)) {
+                        Strong("这里暂时没有其他版本", 16, Tide)
+                        if (zone==MusicScope.PHONE && term.isNotBlank()) {
+                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                TextButton({zone=MusicScope.NAS;filter=null;submit()}, enabled=!busy) { Text("在飞牛搜索") }
+                                if (pairing!=null) TextButton({zone=MusicScope.ONLINE;filter=null;submit()}, enabled=!busy) {
+                                    Text("在" + Track.origins.values.elementAt(source) + "搜索")
+                                }
+                            }
+                        } else Small("可切换音源或调整关键词。")
+                    }
+                } else if(page.size==0)item { Small("没有找到匹配的曲目或歌单。") }
                 categories.forEach { (category,items)->
-                    if(filter==null || filter==category) {
+                    if(choices==null || choices==category) {
                         item {
                             Section(category.label+"  ·  "+items.size,if(filter==null && items.size>2)"显示全部" else "") {
                                 filter=category;scope.launch {frame.state.scrollToItem(0)}
@@ -208,8 +257,8 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
                         }
                     }
                 }
-                if(filter==null || filter==SongKind.TRACK) {
-                    if(songs.isNotEmpty() && groups.isNotEmpty())item {Strong("歌曲",16,Tide)}
+                if(choices==null || choices==SongKind.TRACK) {
+                    if(version==null && songs.isNotEmpty() && groups.isNotEmpty())item {Strong("歌曲",16,Tide)}
                     itemsIndexed(songs) {_,t->
                         val same=version!=null && version.key==t.key
                         Row(Modifier.fillMaxWidth().clip(Corners).clickable(enabled=!busy && !same){
@@ -224,7 +273,7 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
                             }
                             if(version!=null)Small(when {
                                 same->"当前"
-                                t.sameRecording(version)->"可接续"
+                                t.sameRecording(version)->"同一录音"
                                 else->"核对版本"
                             },if(same || t.sameRecording(version))Tide else Copper)
                             else IconButton({detail=t}){Glyph(Mark.MORE,Tide,19.dp,"歌曲详情")}
@@ -243,17 +292,51 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
     if(setup)MusicPreferences {setup=false}
     if(save)SaveMix(songs,{save=false})
     detail?.let {t->TrackSheet(t,{detail=null}){play(songs,t)}}
-    candidate?.let {t->
-        val matched=version!=null && version.sameRecording(t)
-        AlertDialog(onDismissRequest={candidate=null},title={Text(if(matched)"接续这个版本？" else "请核对歌手和时长")},
-            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                Strong(t.name);Small(t.subtitle,lines=3);Small(t.soundInfo())
-                Small(if(matched)"保留队列和当前进度，也可以从头听。"
-                    else "歌手、标题或时长存在差异，或资料不完整。只替换当前这一项，从头播放。",lines=4)
-            }},confirmButton={TextButton({switch(t,matched)}){Text(if(matched)"继续原进度" else "确认从头听")}},
-            dismissButton={Row{
+    candidate?.let { target ->
+        val live by LitzPlayer.state.collectAsStateWithLifecycle()
+        val option = live.switchOption(current, version, target)
+        val keep = option == SwitchOption.CONTINUE
+        AlertDialog(onDismissRequest={candidate=null},
+            title={Text(if (keep) "保留播放位置？" else "核对录音版本")},
+            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+                version?.let { old -> VersionLine("当前", old) }
+                VersionLine("换为", target)
+                Strong(when {
+                    option==SwitchOption.EXPIRED -> "当前播放项已经改变"
+                    keep -> "接续位置  " + clockText(live.position)
+                    version?.sameRecording(target) != true -> "录音资料不一致或不完整，只能从头开始。"
+                    live.position <= 0L -> "从歌曲开头开始"
+                    else -> "当前进度不在新版时长内，只能从头开始。"
+                }, 15, if (keep) Tide else Copper, lines=3)
+                Small("只替换队列里的当前一项。其他同名歌曲和歌单保持不变。",lines=3)
+            }},
+            confirmButton={TextButton({switch(target,keep)},enabled=option!=SwitchOption.EXPIRED) {
+                Text(if(keep)"保留位置" else "从头替换")
+            }},
+            dismissButton={Row {
                 TextButton({candidate=null}){Text("取消")}
-                if(matched)TextButton({switch(t,false)}){Text("从头听")}
+                if(keep)TextButton({switch(target,false)}) {Text("从头替换")}
             }})
+    }
+}
+
+internal enum class SwitchOption { EXPIRED, START, CONTINUE }
+
+internal fun Deck.switchOption(entry: Long?, source: Track?, target: Track): SwitchOption {
+    val selected = track
+    if (entry == null || entry != currentId || selected == null || selected.key != source?.key ||
+        target.key == selected.key || !target.song) return SwitchOption.EXPIRED
+    if (ended || position <= 0 || position >= target.duration * 1000L || !selected.sameRecording(target))
+        return SwitchOption.START
+    return SwitchOption.CONTINUE
+}
+
+@Composable
+private fun VersionLine(title: String, t: Track) {
+    Column(Modifier.fillMaxWidth()) {
+        Strong(title + "  ·  " + t.provider + "  " + t.length, 15, Tide)
+        Strong(t.name, 17, lines=2)
+        val credit = listOf(t.artist,t.album).filter { it.isNotBlank() }.joinToString(" · ")
+        if (credit.isNotEmpty()) Small(credit,lines=2)
     }
 }

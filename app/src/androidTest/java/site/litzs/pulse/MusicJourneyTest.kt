@@ -63,7 +63,7 @@ class MusicJourneyTest {
         ui.onNodeWithText("网易云歌单").performClick()
         waitFor("搜索网易云歌单")
         ui.onNodeWithTag("music-finder-query").performTextInput("海浪")
-        ui.onNodeWithContentDescription("在在线搜索").assertIsEnabled()
+        ui.onNodeWithContentDescription("在线搜索").assertIsEnabled()
         ui.onNodeWithText("按平台发现音乐").assertExists()
     }
 
