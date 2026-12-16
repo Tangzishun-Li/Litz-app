@@ -105,7 +105,7 @@ class GalleryTest {
         val refreshTaps = java.util.concurrent.atomic.AtomicInteger()
         var target by mutableStateOf(Destination.HOME)
         var start by mutableStateOf(false)
-        var player by mutableStateOf(false)
+        val musicWindow = MusicWindow()
         var narrowMusic by mutableStateOf(false)
         var extra by mutableStateOf(0)
         var demos by mutableStateOf(emptyList<Track>())
@@ -134,7 +134,6 @@ class GalleryTest {
                 else if(extra==3) NasListening({}) {_,_->}
                 else if(extra==4) OfflinePanel(demos){}
                 else if (start) StartingPanel()
-                else if (player) PlayerRoom(null) { player=false }
                 else key(target) {
                     Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -147,7 +146,17 @@ class GalleryTest {
                                 Destination.MUSIC -> BoxWithConstraints(Modifier.fillMaxSize()) {
                                     val metrics = if (narrowMusic) Density(constraints.maxWidth / 320f, 1.45f)
                                         else LocalDensity.current
-                                    CompositionLocalProvider(LocalDensity provides metrics) { MusicDesk(state,active=false) }
+                                    key(narrowMusic) {
+                                        CompositionLocalProvider(LocalDensity provides metrics, LocalMusicWindow provides musicWindow) {
+                                            Column(Modifier.fillMaxSize()) {
+                                                Box(Modifier.weight(1f)) { MusicDesk(state,active=false) }
+                                                GlobalPlayback(musicWindow, root=true)
+                                            }
+                                            if (musicWindow.page >= 0) {
+                                                PlayerRoom(null, musicWindow.page, musicWindow::close)
+                                            }
+                                        }
+                                    }
                                 }
                                 Destination.SETTINGS -> PreferencesDesk(state){}
                                 Destination.TRAFFIC -> TrafficDesk(active=false)
@@ -294,8 +303,12 @@ class GalleryTest {
         ui.waitUntil(10_000) {ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().size>=2}
         capture("music-search")
         ui.onNodeWithTag("music-tab-0").performClick()
-        ui.runOnIdle {player=true}
+        ui.onNodeWithTag("open-player").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("player-cover").fetchSemanticsNodes().isNotEmpty() }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("player-song-details").assertTextContains(track.name).assertIsDisplayed()
+        ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
         capture("player")
         val paused = LitzPlayer.state.value
         // Exercise the bitmap path, not only the turntable shown when no cover exists.
@@ -317,7 +330,8 @@ class GalleryTest {
         } finally { sleeve.recycle() }
         val jacket = track.copy(name="沿着灯塔的海岸线走到日落以后", pressing=Pressing(art=hash))
         ui.runOnIdle { LitzPlayer.publish(c,paused.copy(songs=listOf(jacket)+songs.drop(1))) }
-        ui.onNodeWithText(jacket.name).assertIsDisplayed()
+        ui.onNode(hasTestTag("player-song-details") and hasText(jacket.name)).assertIsDisplayed()
+        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
         capture("music-art")
         ui.runOnIdle {
             LitzPlayer.publish(c, paused.copy(failure=PlaybackIssue.NETWORK, seekable=false, error="网络连接中断，已为你保留进度"))
@@ -327,6 +341,8 @@ class GalleryTest {
         capture("music-interrupted")
         ui.onNodeWithText("找其他版本").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("这里暂时没有其他版本").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("当前版本  ·  1:31").assertIsDisplayed()
+        ui.onNodeWithText("可选版本  1").assertDoesNotExist()
         capture("music-versions")
         ui.onNodeWithContentDescription("关闭面板").performClick()
         ui.runOnIdle {
@@ -335,6 +351,25 @@ class GalleryTest {
         ui.onNodeWithText("从头播放").assertIsDisplayed()
         ui.onNodeWithText("找其他版本").assertIsDisplayed()
         capture("music-position")
+        val interrupted = LitzPlayer.state.value
+        runBlocking {
+            ListeningLibrary.register(c, listOf(
+                track.copy(key="8".repeat(24), source="本机副本", duration=244),
+                track.copy(key="9".repeat(24), artist="海边乐队")
+            ))
+        }
+        ui.onNodeWithText("找其他版本").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("资料匹配").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("可选版本  2").assertIsDisplayed()
+        ui.onNodeWithText("核对版本").assertIsDisplayed()
+        capture("music-candidates")
+        ui.onNodeWithText("资料匹配").performClick()
+        ui.onNodeWithText("接续位置  1:31").assertIsDisplayed()
+        ui.onNodeWithText("保留位置").assertIsEnabled()
+        capture("music-confirm")
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        Assert.assertEquals(interrupted, LitzPlayer.state.value)
         ui.runOnIdle { LitzPlayer.publish(c,paused) }
         ui.onNodeWithText("歌词").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty()}
@@ -352,7 +387,7 @@ class GalleryTest {
         ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
         ui.onNodeWithContentDescription("队列选项").assertIsDisplayed()
         capture("queue")
-        ui.runOnIdle {player=false;extra=2}
+        ui.runOnIdle { musicWindow.close();extra=2 }
         ui.waitUntil(8000){ui.onAllNodesWithText("桌面音乐").fetchSemanticsNodes().isNotEmpty()}
         capture("record-cards")
         ui.runOnIdle {extra=1}
@@ -384,7 +419,7 @@ class GalleryTest {
             ui.onNodeWithContentDescription("收录飞牛曲库").assertIsDisplayed()
             capture("nas-browse")
         } finally {
-            ui.runOnIdle { extra=0; player=false; LitzPlayer.publish(c,Deck()) }
+            ui.runOnIdle { extra=0; musicWindow.close(); LitzPlayer.publish(c,Deck()) }
             PlaybackTransport.fixture=null
             NasAccess.forget(c,NasRoute.HOME)
         }

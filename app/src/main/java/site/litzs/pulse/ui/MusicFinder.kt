@@ -74,7 +74,15 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
             Track.origins.keys.elementAt(source) == "netease" -> "搜索网易云歌单"
         else -> "搜索音乐"
     }
-    val songs=remember(rows,version) {if(version==null)rows else musicVersionOrder(version,rows)}
+    val songs = remember(rows, version) {
+        if (version == null) rows
+        else musicVersionOrder(version, rows).filterNot { it.key == version.key }
+    }
+    val hasNas by produceState<Boolean?>(null, profiles, version != null) {
+        if (version != null) value = withContext(Dispatchers.IO) {
+            runCatching { NasAccess.read(c) != null }.getOrDefault(false)
+        }
+    }
     fun task(run:suspend ()->Unit) {
         if(busy)return
         focus.clearFocus()
@@ -134,7 +142,7 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
     }
     LaunchedEffect(Unit){if(version!=null)submit()}
     LibrarySheet(if(nested)page?.heading?:title else title,::up,
-        if(version!=null)version.name+"  ·  "+version.artist.ifBlank { version.provider }
+        if(version!=null) "只替换当前一项，歌单保持不变"
         else if(nested)zone.label+"  ·  点击返回上一层" else "仅在点搜索后向选定的服务发送关键词") {
         if(nested) {
             TextButton(::up,enabled=!busy){Glyph(Mark.BACK,Tide,18.dp);Text("返回 "+(stack.getOrNull(stack.size-2)?.page?.heading?.take(14)?:"搜索结果"))}
@@ -183,7 +191,7 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
                 if(type==SongKind.ARTIST)Small("在线歌手按本次歌曲结果和平台归类。选择平台后请点搜索。",lines=2)
             }else if(zone==MusicScope.NAS) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Small("使用当前飞牛连接",modifier=Modifier.weight(1f))
+                    Small(if (hasNas == false) "尚未连接飞牛" else "使用当前飞牛连接",modifier=Modifier.weight(1f))
                     TextButton({setup=true},enabled=!busy){Text("连接设置")}
                 }
             }
@@ -193,9 +201,11 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
         if(frame==null || page==null){
             if (!busy && issue.isBlank() && version != null) {
                 val destination = if (zone==MusicScope.ONLINE) Track.origins.values.elementAt(source) else zone.label
-                Button(::submit, Modifier.fillMaxWidth().padding(vertical=12.dp),
-                    enabled=term.isNotBlank() || zone==MusicScope.PHONE) { Text("在" + destination + "查找版本") }
-                if (zone!=MusicScope.PHONE) Small("确认搜索后才会向所选来源发送关键词。")
+                if (zone != MusicScope.NAS || hasNas == true) {
+                    Button(::submit, Modifier.fillMaxWidth().padding(vertical=12.dp),
+                        enabled=term.isNotBlank() || zone==MusicScope.PHONE) { Text("在" + destination + "查找版本") }
+                    if (zone!=MusicScope.PHONE) Small("确认搜索后才会向所选来源发送关键词。")
+                }
             } else if(!busy && issue.isBlank())PanelBox(color=SoftSea,pad=17) {
                 Strong(when(zone) {MusicScope.PHONE->"从手机开始";MusicScope.NAS->"搜索自己的曲库";else->"按平台发现音乐"},18,Tide)
                 Small(when(zone) {
@@ -214,28 +224,38 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
                 }
             }
             LazyColumn(Modifier.weight(1f),state=frame.state,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                item {
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Small((if(nested)zone.label else page.heading.ifBlank {"手机"})+"  ·  "+songs.size+" 首",modifier=Modifier.weight(1f))
-                        if(version==null && songs.isNotEmpty()) {
-                            TextButton({save=true}){Text("存为歌单")}
-                            FilledTonalButton({play(songs,null)}){Text("播放全部")}
+                if (version != null) {
+                    item { CurrentRecording(version) }
+                    if (songs.isEmpty()) item {
+                        Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                            Strong("这里暂时没有其他版本", 17)
+                            if (zone == MusicScope.PHONE && term.isNotBlank() && !nested && !busy) {
+                                if (hasNas == true) ListeningLink(Mark.SERVER, "在飞牛搜索") {
+                                    zone = MusicScope.NAS; filter = null; submit()
+                                } else if (hasNas == false) ListeningLink(Mark.SERVER, "连接飞牛") { setup = true }
+                                if (pairing != null) {
+                                    val platform = Track.origins.values.elementAt(source)
+                                    ListeningLink(Mark.SEARCH, "在" + platform + "搜索") {
+                                        zone = MusicScope.ONLINE; filter = null; submit()
+                                    }
+                                } else Small("配对服务器后还可搜索在线音源。", lines = 2)
+                            } else Small("可切换音源或调整关键词。")
+                        }
+                    } else if (choices == SongKind.TRACK) item {
+                        Strong("可选版本  " + songs.size, 16, Tide, Modifier.padding(top = 8.dp))
+                    }
+                } else {
+                    item {
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            Small((if(nested)zone.label else page.heading.ifBlank {"手机"})+"  ·  "+songs.size+" 首",modifier=Modifier.weight(1f))
+                            if(songs.isNotEmpty()) {
+                                TextButton({save=true}){Text("存为歌单")}
+                                FilledTonalButton({play(songs,null)}){Text("播放全部")}
+                            }
                         }
                     }
+                    if(page.size==0)item { Small("没有找到匹配的曲目或歌单。") }
                 }
-                if (version!=null && !nested && songs.none { it.key != version.key }) item {
-                    Column(Modifier.fillMaxWidth().clip(Corners).background(SoftSea).padding(13.dp)) {
-                        Strong("这里暂时没有其他版本", 16, Tide)
-                        if (zone==MusicScope.PHONE && term.isNotBlank()) {
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                TextButton({zone=MusicScope.NAS;filter=null;submit()}, enabled=!busy) { Text("在飞牛搜索") }
-                                if (pairing!=null) TextButton({zone=MusicScope.ONLINE;filter=null;submit()}, enabled=!busy) {
-                                    Text("在" + Track.origins.values.elementAt(source) + "搜索")
-                                }
-                            }
-                        } else Small("可切换音源或调整关键词。")
-                    }
-                } else if(page.size==0)item { Small("没有找到匹配的曲目或歌单。") }
                 categories.forEach { (category,items)->
                     if(choices==null || choices==category) {
                         item {
@@ -260,23 +280,20 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
                 if(choices==null || choices==SongKind.TRACK) {
                     if(version==null && songs.isNotEmpty() && groups.isNotEmpty())item {Strong("歌曲",16,Tide)}
                     itemsIndexed(songs) {_,t->
-                        val same=version!=null && version.key==t.key
-                        Row(Modifier.fillMaxWidth().clip(Corners).clickable(enabled=!busy && !same){
+                        Row(Modifier.fillMaxWidth().clip(Corners).clickable(enabled=!busy){
                             if(version==null)play(songs,t) else candidate=t
                         }.padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically,
                             horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             Cover(if(zone==MusicScope.PHONE)t.copy(cover="") else t,47.dp)
                             Column(Modifier.weight(1f)) {
-                                Strong(t.name,16,if(same)Tide else Print)
+                                Strong(t.name,16)
                                 Small(t.subtitle,lines=2)
                                 if(t.soundInfo().isNotBlank())Small(t.soundInfo(),Tide,lines=1)
                             }
-                            if(version!=null)Small(when {
-                                same->"当前"
-                                t.compatibleWith(version)->"资料匹配"
-                                else->"核对版本"
-                            },if(same || t.compatibleWith(version))Tide else Copper)
-                            else IconButton({detail=t}){Glyph(Mark.MORE,Tide,19.dp,"歌曲详情")}
+                            if (version != null) {
+                                val match = remember(t, version) { version.compatibleWith(t) }
+                                Small(if (match) "资料匹配" else "核对版本", if (match) Tide else Copper)
+                            } else IconButton({detail=t}){Glyph(Mark.MORE,Tide,19.dp,"歌曲详情")}
                         }
                     }
                     page.more?.let {next->
@@ -339,6 +356,20 @@ internal fun Deck.switchOption(entry: Long?, source: Track?, target: Track): Swi
     if (ended || position <= 0 || position >= target.duration * 1000L || !selected.compatibleWith(target))
         return SwitchOption.START
     return SwitchOption.CONTINUE
+}
+
+@Composable
+private fun CurrentRecording(song: Track) {
+    val deck by LitzPlayer.state.collectAsStateWithLifecycle()
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(Corners).background(SoftSea).padding(13.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Cover(song, 54.dp)
+        Column(Modifier.weight(1f)) {
+            Strong("当前版本  ·  " + clockText(deck.position), 14, Tide)
+            Strong(song.name, 17, lines = 2)
+            Small(song.subtitle, lines = 2)
+        }
+    }
 }
 
 @Composable
