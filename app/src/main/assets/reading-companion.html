@@ -37,7 +37,10 @@ input::placeholder{font-size:16px;letter-spacing:.03em}
 #connect button{height:58px;padding:0 26px;flex:none}
 #message{margin-top:18px;display:block;color:var(--accent)}
 #book{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
-#desk{padding:clamp(12px,5vh,72px) clamp(20px,5vw,88px) 150px;outline:0}
+body.reading{display:flex;flex-direction:column;height:100vh;height:100dvh;min-height:0;overflow:hidden}
+.reading header{margin:0 auto;flex:none;width:100%}
+#desk{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:clamp(12px,5vh,72px) clamp(20px,5vw,88px) 2rem;outline:0}
+#desk:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #sheet{font-size:var(--size);max-width:var(--width);margin:auto}
 #location{color:var(--accent);font-weight:600;font-size:14px;font-variant-numeric:tabular-nums}
 h2{font-size:1.23em;line-height:1.5;margin:12px 0 28px}
@@ -47,7 +50,7 @@ article{font-family:"LXGW WenKai","STSong","Noto Serif CJK SC","Songti SC","SimS
 #sheet.fixed{max-width:none}
 .fixed h2{display:none}
 .fixed #location{text-align:center;margin-bottom:8px}
-footer{position:fixed;bottom:max(22px,env(safe-area-inset-bottom));width:max-content;max-width:95%;left:50%;transform:translateX(-50%);background:var(--surface);border-radius:22px;padding:7px;box-shadow:0 12px 40px #14242b13;border:1px solid var(--line);gap:5px}
+footer{flex:none;margin:12px auto max(18px,env(safe-area-inset-bottom));width:max-content;max-width:95%;background:var(--surface);border-radius:22px;padding:7px;box-shadow:0 12px 40px #14242b13;border:1px solid var(--line);gap:5px}
 footer button{display:flex;gap:9px;align-items:center;font-weight:600;white-space:nowrap}
 #hint{padding:0 15px;color:var(--muted);font-size:14px}
 #progress{height:3px;width:0;background:var(--accent);position:fixed;left:0;top:0;transition:width .22s}
@@ -59,6 +62,7 @@ dialog select{border:1px solid var(--line);padding:9px;border-radius:12px;backgr
 dialog .primary{width:100%;margin-top:10px}
 #sync{color:var(--accent);font-size:.9rem;margin-top:16px}
 @media(max-width:700px){header{gap:4px;padding:14px 16px}.brand{font-size:24px}header button{padding:.4em .55em;font-size:14px}#hint,.reading header small,.reading .brand svg{display:none}#book{padding-left:9px;font-size:.9rem}#desk{padding-top:14px}footer button{padding:.7rem .9rem}#connect button{padding:0 17px}}
+@media(max-height:480px){.reading header{padding-block:4px}#desk{padding-block:8px}footer{margin:4px auto max(4px,env(safe-area-inset-bottom));padding:3px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -82,10 +86,10 @@ dialog .primary{width:100%;margin-top:10px}
 <form class="row" id="form"><input class="grow" id="pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off" aria-label="八位连接码" placeholder="8 位连接码"><button id="join" class="primary">连接</button></form>
 <output id="message" aria-live="polite"></output>
 </main>
-<main id="desk" tabindex="-1" hidden>
+<main id="desk" tabindex="0" aria-label="投屏正文" hidden>
 <section id="sheet"><div id="location"></div><h2 id="chapter"></h2><article></article><div id="pictures"></div><p id="sync" aria-live="polite"></p></section>
 </main>
-<footer hidden id="nav">
+<footer hidden id="nav" role="navigation" aria-label="控制手机翻页">
 <button id="prev"><svg width="18" height="18" viewBox="0 0 18 18"><path d="M12 3 6 9l6 6"/></svg>上一页</button>
 <div id="hint">方向键翻页</div>
 <button id="next" class="primary">下一页<svg width="18" height="18" viewBox="0 0 18 18"><path d="m6 3 6 6-6 6"/></svg></button>
@@ -146,7 +150,12 @@ function paint(data){
  $('chapter').textContent=data.chapter
  $('location').textContent=[data.counter,data.percent+'%'].filter(Boolean).join('   ·   ')
  $('progress').style.width=Math.max(0,Math.min(100,data.percent))+'%'
- words.textContent=data.text.trim()
+ const text=data.text.trim()
+ const first=text.split(/\r?\n/,1)[0]
+ const compact=t=>t.trim().replace(/\s+/g,' ')
+ // Some plain text books start the chapter with the heading itself.
+ words.textContent=first && compact(first)===compact(data.chapter||'') ?
+  text.slice(first.length).trimStart() : text
  $('pictures').replaceChildren()
  for(const file of data.images||[]){
   const img=new Image()
@@ -158,7 +167,7 @@ function paint(data){
  $('sync').textContent=data.note||''
  allowed=!!data.controls
  $('nav').hidden=!allowed
- if(changed) window.scrollTo(0,0)
+ if(changed) $('desk').scrollTop=0
 }
 async function poll(){
  const epoch=phase

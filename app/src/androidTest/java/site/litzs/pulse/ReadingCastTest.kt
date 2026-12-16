@@ -6,6 +6,7 @@ import android.net.Uri
 import android.webkit.WebView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
@@ -69,7 +70,7 @@ class ReadingCastTest {
                             settings.allowContentAccess=false
                             loadUrl(link.value)
                         }
-                    }, modifier=Modifier.fillMaxSize(),onRelease={it.destroy()},update={})
+                    }, modifier=Modifier.fillMaxSize().systemBarsPadding(),onRelease={it.destroy()},update={})
                 }
             }
         }
@@ -100,6 +101,10 @@ class ReadingCastTest {
         assertEquals("\"\"",js("location.hash"))
         assertFalse(js("document.body.textContent").contains("这行不属于当前页"))
         assertEquals("true", js("document.getElementById('next').getBoundingClientRect().width > 20"))
+        assertEquals("true", js("document.getElementById('desk').getBoundingClientRect().bottom <= " +
+            "document.getElementById('nav').getBoundingClientRect().top"))
+        assertEquals("false", js("document.querySelector('article').textContent.trimStart().startsWith(" +
+            "document.getElementById('chapter').textContent.trim()+'\\n')"))
         val directory = File(ctx.getExternalFilesDir(null),"cast-fixtures").apply {mkdirs()}
         // JavaScript can be ahead of Chromium's composited surface by several frames.
         val painted=CountDownLatch(1)
@@ -116,12 +121,16 @@ class ReadingCastTest {
             File(directory,"screen.png").outputStream().use { check(frame.compress(Bitmap.CompressFormat.PNG,100,it)) }
         } finally { frame.recycle() }
         val text=js("document.querySelector('article').textContent")
+        js("document.getElementById('desk').scrollTop=10000")
+        assertEquals("true", js("document.querySelector('article').getBoundingClientRect().bottom <= " +
+            "document.getElementById('nav').getBoundingClientRect().top + 1"))
         js("document.getElementById('next').click()")
         ui.waitUntil(12_000) { !session.position.same(before) }
         ui.waitUntil(12_000) {
             val now=js("document.querySelector('article').textContent")
             now!=text && now.contains("水声")
         }
+        assertEquals("0", js("document.getElementById('desk').scrollTop"))
         js("document.getElementById('style').click();document.getElementById('more').click()")
         assertEquals("\"26px\"",js("document.documentElement.style.getPropertyValue('--size')"))
         js("document.getElementById('done').click()")
