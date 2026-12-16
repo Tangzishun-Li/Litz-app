@@ -296,9 +296,9 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     fun config() =
         packet(
             "init",
-            "section" to position.section,
-            "location" to position.cfi,
-            "offset" to position.offset,
+            "section" to layoutPoint.section,
+            "location" to layoutPoint.cfi,
+            "offset" to layoutPoint.offset,
             "style" to style.json(),
             "notes" to paintNotes(),
             "paint" to JSONArray(Notebook.paint),
@@ -306,19 +306,29 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         )
 
     private var trialStart by mutableStateOf<ReadingStyle?>(null)
+    private var trialPoint:Pointer?=null
+    // Reflow snaps to a page boundary. Always measure from the same original passage in a trial.
+    val layoutPoint get()=trialPoint?:position
+    var inspecting by mutableStateOf(false)
     val previewing get()=trialStart!=null
     var leftReserve=0f
     var rightReserve=0f
     fun reserved(x:Float)=x<leftReserve || x>1f-rightReserve
 
     fun preview(s:ReadingStyle=style){
-        if(trialStart==null)trialStart=style
+        if(trialStart==null) {
+            trialPoint=position
+            trialStart=style
+        }
         val adjusted=s.copy(clean=style.clean,original=s.original && book.kind !in setOf("TXT","连载"))
         set(adjusted)
     }
     fun cancelPreview(){
         val first=trialStart?:return
+        inspecting=false
+        position=layoutPoint
         set(first)
+        trialPoint=null
         trialStart=null
     }
     fun acceptPreview(onlyHere:Boolean) {
@@ -328,6 +338,8 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             clearTurns()
         }
         saveProfile()
+        inspecting=false
+        trialPoint=null
         trialStart=null
     }
     fun set(s: ReadingStyle) {
@@ -406,7 +418,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
 
     fun persist(final: Boolean) {
-        val p = position
+        val p = layoutPoint
         if (book.pages.isEmpty()) return
         ReaderStore.rememberAt(
             context,

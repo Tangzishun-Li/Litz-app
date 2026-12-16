@@ -116,6 +116,70 @@ class ReadingPerformanceTest {
         ui.onNodeWithText("阅读记录").assertIsDisplayed()
     }
 
+    @Test fun previewOnTheRealPageThenResetCancelAndSaveOnlyThisBook() {
+        val file=File(ctx.cacheDir,"溪畔手记.txt")
+        file.writeText("第一章　归途\n"+List(70){"山道转弯，远处传来一声钟响。溪水从石缝间流过，竹影落在桥上。"}.joinToString("\n"))
+        val v=runBlocking {
+            ReaderStore.importBook(ctx,Uri.fromFile(file))
+            ReaderStore.books(ctx).first {it.title=="溪畔手记"}
+        }
+        val shared=ReadingStyle.load(ctx)
+        lateinit var r:ReadingSession
+        try {
+            ReadingStyle().save(ctx,v.id)
+            ui.setContent {
+                ChajianTheme {
+                    val scope=rememberCoroutineScope()
+                    r=remember {ReadingSession(ctx,v,scope)}
+                    ReaderSurface(r){}
+                    ReadingPanels(r)
+                }
+            }
+            ui.waitUntil(12000){!r.busy && r.position.cfi.isNotEmpty()}
+            val first=ui.runOnIdle {r.position}
+            ui.runOnIdle {r.turn(true)}
+            ui.waitUntil(6000){r.position!=first}
+            val point=ui.runOnIdle {r.position}
+            ui.runOnIdle {r.page=ReaderSheet.SETTINGS}
+            ui.onNodeWithText("开始试调").performClick()
+            ui.onNodeWithText("页面").performClick()
+            capture("page-settings")
+            ui.onNodeWithText("对称边距").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("增大右边距").performScrollTo().performClick()
+            ui.onNodeWithText("细分隔线").performScrollTo().performClick()
+            ui.onNodeWithText("时间").performScrollTo().performClick()
+            ui.onNodeWithText("整页预览").performClick()
+            ui.onNodeWithContentDescription("返回试调").assertIsDisplayed()
+            ui.runOnIdle {
+                assertEquals(25,r.style.rightInset)
+                assertTrue(r.style.rules)
+                assertFalse(r.style.showTime)
+                assertEquals(point,r.layoutPoint)
+                r.persist(false)
+            }
+            assertEquals(point.cfi,ReaderStore.progress(ctx,v).location)
+            assertEquals(ReadingStyle(),ReadingStyle.load(ctx,v.id))
+            ui.onNodeWithContentDescription("返回试调").performTouchInput {click(center)}
+            ui.onNodeWithText("试调默认页面").performScrollTo().performClick()
+            ui.runOnIdle {assertEquals(ReadingStyle(),r.style)}
+            ui.onNodeWithContentDescription("增大左右").performScrollTo().performClick()
+            ui.onNodeWithText("放弃").performClick()
+            ui.runOnIdle {assertEquals(ReadingStyle(),r.style);assertFalse(r.previewing)}
+            ui.onNodeWithText("开始试调").performClick()
+            ui.onNodeWithText("间距").performClick()
+            ui.onNodeWithContentDescription("减小字距").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("减小字距").performClick()
+            ui.onNodeWithText("-4%").assertIsDisplayed()
+            ui.onNodeWithText("仅应用本书").performScrollTo().performClick()
+            assertEquals(-1,ReadingStyle.load(ctx,v.id).spacing)
+            assertEquals(shared,ReadingStyle.load(ctx))
+        } finally {
+            ReadingStyle.remove(ctx,v.id)
+            runBlocking {ReaderStore.remove(ctx,v)}
+            file.delete()
+        }
+    }
+
     private fun fixtureWindow(ctx:android.content.Context):android.view.Window {
         var c=ctx
         while(c is android.content.ContextWrapper) {

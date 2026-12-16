@@ -207,7 +207,8 @@ function css(){
         'html,body{font-size:'+s.size+'px!important;'+type+(s.vertical?'writing-mode:vertical-rl!important;':'')+'}'+
         'body :where(p,span,section,article,div,li,td,blockquote,dd,dt){'+type+'font-size:1em!important;color:inherit!important;background-color:transparent!important}'+
         'body p{margin-block:0 '+(s.gap/100)+'em!important;text-indent:'+s.indent+'em!important;text-align:'+(s.align?'justify':'start')+'!important;widows:1;orphans:1}'+
-        'p:has(>img),figure p,td p,li p{text-indent:0!important} h1,h2,h3{'+type+'font-size:1.24em!important;margin-block:.36em 1.25em!important}'+
+        'p:has(>img),figure p,td p,li p{text-indent:0!important} h1,h2,h3{'+type+
+        'font-size:'+((s.titleScale??124)/100)+'em!important;margin-block:.36em '+((s.titleGap??125)/100)+'em!important}'+
         'h1,h2,h3,h4{color:inherit!important} rt{font-size:.5em} '
 }
 
@@ -254,8 +255,11 @@ function typeset(){
     r.setAttribute('max-column-count','1')
     r.setAttribute('max-inline-size','900px')
     r.setAttribute('max-block-size','4000px')
-    r.setAttribute('gap',Math.min(38,100*style.side/Math.max(200,innerWidth))+'%')
-    r.setAttribute('margin',style.margin+'px')
+    // ReadingRoom reserves only the asymmetric part outside the WebView.
+    const horizontal=style.right>=0?Math.min(style.side,style.right):style.side
+    const vertical=style.bottom>=0?Math.min(style.margin,style.bottom):style.margin
+    r.setAttribute('gap',Math.min(38,100*horizontal/Math.max(200,innerWidth))+'%')
+    r.setAttribute('margin',vertical+'px')
     r.setAttribute('turn-ms',style.turnMs||110)
     r.toggleAttribute('animated',style.animate)
     r.setAttribute('flow',style.scrolling?'scrolled':'paginated')

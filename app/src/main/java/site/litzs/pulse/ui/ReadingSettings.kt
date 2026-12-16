@@ -38,7 +38,7 @@ internal fun BookSwitch(
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(15.dp))
-            .clickable { changed(!on) }
+            .toggleable(value=on,role=Role.Switch,onValueChange=changed)
             .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -47,7 +47,7 @@ internal fun BookSwitch(
             Strong(label, 16)
             if (explain.isNotBlank()) Small(explain, lines = 3)
         }
-        Switch(on, changed)
+        Switch(on, null)
     }
 }
 
@@ -58,18 +58,21 @@ internal fun StepSetting(
     range: IntRange,
     unit: String = "",
     step: Int = 1,
+    format: ((Int)->String)? = null,
     change: (Int) -> Unit,
 ) {
     var sliding by remember(value) { mutableFloatStateOf(value.toFloat()) }
     val num = sliding.roundToInt().coerceIn(range)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.widthIn(min = 70.dp)) {
+    val display=format?.invoke(num) ?: (num.toString()+unit)
+    Row(Modifier.fillMaxWidth().heightIn(min=52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.widthIn(min = 76.dp,max=108.dp)) {
             Strong(label, 15)
-            Caption(if (num < 0) "跟随系统" else num.toString() + unit, Tide)
+            Small(display,Tide,lines=1)
         }
         TextButton(
             onClick = { change((value - step).coerceIn(range)) },
-            modifier = Modifier.size(40.dp),
+            enabled=value>range.first,
+            modifier = Modifier.size(44.dp).semantics {contentDescription="减小"+label},
             contentPadding = PaddingValues(0.dp),
         ) {
             Text("−", fontSize = 22.sp)
@@ -77,13 +80,14 @@ internal fun StepSetting(
         Slider(
             value = sliding,
             onValueChange = { sliding = it },
-            onValueChangeFinished = { change(num) },
-            modifier = Modifier.weight(1f),
+            onValueChangeFinished = { change(sliding.roundToInt().coerceIn(range)) },
+            modifier = Modifier.weight(1f).semantics {contentDescription=label;stateDescription=display},
             valueRange = range.first.toFloat()..range.last.toFloat(),
         )
         TextButton(
             onClick = { change((value + step).coerceIn(range)) },
-            modifier = Modifier.size(40.dp),
+            enabled=value<range.last,
+            modifier = Modifier.size(44.dp).semantics {contentDescription="增大"+label},
             contentPadding = PaddingValues(0.dp),
         ) {
             Text("+", fontSize = 21.sp)
@@ -174,13 +178,13 @@ private fun Palette(r: ReadingSession) {
 @Composable
 private fun DisplaySettings(r: ReadingSession) {
     val s = r.style
-    StepSetting("亮度", s.brightness, -1..100, "%", 5) { r.set(s.copy(brightness = it)) }
+    StepSetting("亮度", s.brightness, -1..100, "%", 5,
+        format={if(it<0)"跟随系统" else "$it%"}) { r.set(s.copy(brightness = it)) }
     if (s.brightness >= 0)
         TextButton(onClick = { r.set(s.copy(brightness = -1)) }) { Text("恢复系统亮度") }
     BookSwitch("保持亮屏", s.awake, "只在阅读页生效") { r.set(s.copy(awake = it)) }
     BookSwitch("隐藏状态栏和导航栏", s.hideBars) { r.set(s.copy(hideBars = it)) }
     BookSwitch("锁定竖屏", s.portrait) { r.set(s.copy(portrait = it)) }
-    BookSwitch("显示章节与页脚", s.footer) { r.set(s.copy(footer = it)) }
     if (!r.book.fixed) BookSwitch("阅读尺", s.ruler, "在正文上拖动色带定位当前行") { r.set(s.copy(ruler = it)) }
 }
 
@@ -260,7 +264,7 @@ private fun PageSettings(r: ReadingSession) {
     }
     BookSwitch("音量键翻页", s.volume, "音量减向后翻，音量加向前翻") { r.set(s.copy(volume = it)) }
     StepSetting("自动间隔", s.rate, 5..180, " 秒", 5) { r.set(s.copy(rate = it)) }
-    Button(
+    if(!r.previewing)Button(
         onClick = {
             r.auto = !r.auto
             r.visible = false
@@ -292,9 +296,9 @@ internal fun ReadingSettings(r: ReadingSession) {
                 }
         }
     val fixed = r.book.fixed
-    val groups=if(fixed)listOf("图片","翻页","屏幕","方案") else listOf("字体","间距","纸张","翻页","屏幕","方案")
+    val groups=if(fixed)listOf("图片","页面","翻页","屏幕","方案") else listOf("字体","间距","页面","纸张","翻页","屏幕","方案")
     PreviewToolbar(r)
-    ChoiceRow(groups, index) { index = it }
+    ReadingTabs(groups,index) {index=it}
     key(index) {
         Column(
             Modifier.fillMaxWidth()
@@ -303,40 +307,7 @@ internal fun ReadingSettings(r: ReadingSession) {
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             val tab = groups[index]
-            if (!fixed && index < 3) {
-                Text(
-                    "清风徐来，水波不兴。\n白露横江，水光接天。",
-                    Modifier.fillMaxWidth()
-                        .background(s.stock.background, RoundedCornerShape(19.dp))
-                        .border(1.dp, Line, RoundedCornerShape(19.dp))
-                        .padding(16.dp),
-                    color = s.stock.foreground,
-                    fontSize = s.size.sp,
-                    lineHeight = (s.size * s.line / 100f).sp,
-                    letterSpacing = (s.spacing / 25f).em,
-                    fontFamily =
-                        when (s.family) {
-                            0,
-                            1 -> WenKai
-                            3 -> FontFamily.Serif
-                            5 ->
-                                remember(s.family, warning) {
-                                    runCatching {
-                                            FontFamily(
-                                                android.graphics.Typeface.createFromFile(
-                                                    File(c.filesDir, "reader-font")
-                                                )
-                                            )
-                                        }
-                                        .getOrDefault(FontFamily.Default)
-                                }
-                            else -> FontFamily.SansSerif
-                        },
-                    fontWeight =
-                        if (s.bold) FontWeight.Bold
-                        else if (s.family == 1) FontWeight.Medium else FontWeight.Normal,
-                )
-            }
+            if(!fixed && index<4)PageSample(s,tab,r.context,warning)
             when (tab) {
                 "图片" -> {
                     if (!s.strip) {
@@ -367,7 +338,8 @@ internal fun ReadingSettings(r: ReadingSession) {
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(if (current) SoftSea else Paper)
                                         .clickable {
-                                            if (i == 5 && !self) pick.launch(arrayOf("*/*"))
+                                            if (i == 5 && !self && r.previewing) warning="结束试调后可导入字体"
+                                            else if (i == 5 && !self) pick.launch(arrayOf("*/*"))
                                             else r.set(s.copy(family = i, original = false))
                                         }
                                         .padding(horizontal = 9.dp, vertical = 8.dp),
@@ -404,19 +376,25 @@ internal fun ReadingSettings(r: ReadingSession) {
                     StepSetting("行高", s.line, 110..260, "%", 5) {
                         r.set(s.copy(line = it, original = false))
                     }
-                    StepSetting("段后", s.gap, 0..200, "%", 5) {
+                    StepSetting("段后距", s.gap, 0..200, "%", 5) {
                         r.set(s.copy(gap = it, original = false))
                     }
-                    StepSetting("字距", s.spacing, -4..14) {
+                    StepSetting("字距", s.spacing, -4..14,format={"${it*4}%"}) {
                         r.set(s.copy(spacing = it, original = false))
                     }
-                    StepSetting("首行", s.indent, 0..4, " 字") {
+                    StepSetting("首行缩进", s.indent, 0..4, " 字") {
                         r.set(s.copy(indent = it, original = false))
                     }
-                    StepSetting("左右", s.side, 4..60, " dp", 2) { r.set(s.copy(side = it)) }
-                    StepSetting("上下", s.margin, 0..48, " dp", 2) { r.set(s.copy(margin = it)) }
                     BookSwitch("两端对齐", s.align) { r.set(s.copy(align = it, original = false)) }
+                    Section("章标题","试调默认间距") {
+                        val base=ReadingStyle()
+                        r.preview(s.copy(line=base.line,gap=base.gap,spacing=base.spacing,indent=base.indent,
+                            align=base.align,titleScale=base.titleScale,titleGap=base.titleGap,original=false))
+                    }
+                    StepSetting("标题大小",s.titleScale,100..170,"%",2){r.set(s.copy(titleScale=it,original=false))}
+                    StepSetting("标题后距",s.titleGap,0..220,"%",5){r.set(s.copy(titleGap=it,original=false))}
                 }
+                "页面" -> PageInsets(r)
                 "翻页" -> PageSettings(r)
                 "纸张" -> Palette(r)
                 "屏幕" -> DisplaySettings(r)
