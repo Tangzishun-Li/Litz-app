@@ -18,17 +18,8 @@ for kind in ["debug","release","tests"]:
 PY
 "$bt/aapt" dump badging out/test/release.apk > "$RUNNER_TEMP/release.txt"
 "$bt/aapt" dump badging out/test/debug.apk > "$RUNNER_TEMP/debug.txt"
-# Release names stay on the 5.x line. Check the actual manifest, not only Gradle source.
-if ! grep -Eq "^package: name='site[.]litzs[.]pulse' versionCode='[1-9][0-9]+' versionName='5[.][0-9]+([.][0-9]+(-(music|reader|interests|rss))?)?'" "$RUNNER_TEMP/release.txt"; then
-  echo "::error::Expected site.litzs.pulse with a 5.x or 5.x.y release version"
-  exit 1
-fi
-if grep -Eq "versionName='5[.]2[.]4-" "$RUNNER_TEMP/release.txt"; then
-  grep -Eq "^package: .*versionCode='38' versionName='5[.]2[.]4-(music|reader|interests|rss)'" "$RUNNER_TEMP/release.txt"
-fi
-if grep -Fq "versionName='5.3.0'" "$RUNNER_TEMP/release.txt"; then
-  grep -Eq "^package: .*versionCode='39' versionName='5[.]3[.]0'" "$RUNNER_TEMP/release.txt"
-fi
+# Check the built manifest as well as the Gradle source checked in preflight.
+python3 -B .github/scripts/release_history.py apk "$RUNNER_TEMP/release.txt"
 grep -Eq "^package: name='site[.]litzs[.]pulse' versionCode='1'" "$RUNNER_TEMP/debug.txt"
 if grep -q application-debuggable "$RUNNER_TEMP/release.txt"; then exit 1; fi
 if "$bt/apksigner" verify out/test/release.apk >/dev/null 2>&1; then

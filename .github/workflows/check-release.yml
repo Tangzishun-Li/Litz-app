@@ -46,6 +46,7 @@ jobs:
           echo "::error::Missing GitHub release metadata or final APK digest."
           exit 1
       - name: Download release files anonymously and simulate APK cache resumption
+        id: assets
         run: |
           set -euo pipefail
           bt="$ANDROID_HOME/build-tools/36.0.0"
@@ -54,7 +55,7 @@ jobs:
           fi
           python3 -B .github/scripts/check-published.py
       - name: Install the two unmodified public APKs on a clean offline device
-        if: env.PUBLIC_TAG == 'v5.2' || env.PUBLIC_TAG == 'v5.2.1' || env.PUBLIC_TAG == 'v5.2.2' || env.PUBLIC_TAG == 'v5.2.3' || env.PUBLIC_TAG == 'v5.3.0' || startsWith(env.PUBLIC_TAG, 'v5.2.4-')
+        if: steps.assets.outputs.install == 'true'
         env:
           HOSTED_RUNNER: ${{ runner.environment }}
           SUITE: signed

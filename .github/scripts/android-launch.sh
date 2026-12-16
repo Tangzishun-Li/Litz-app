@@ -55,24 +55,13 @@ code=$(sed -n "1s/.*versionCode='\([^']*\)'.*/\1/p" "$work/info")
 version=$(sed -n "1s/.*versionName='\([^']*\)'.*/\1/p" "$work/info")
 [[ $code =~ ^[1-9][0-9]+$ && $version =~ ^[0-9]+[.][0-9]+([.][0-9]+(-(music|reader|interests|rss))?)?$ ]]
 if [[ "$SUITE" == upgrade || "$SUITE" == music17 || "$SUITE" == signed || "$SUITE" == previews ]]; then
-    predecessor=5.1.10
-    digest=8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914
-    if [[ "$SUITE" == music17 || ( "$SUITE" == signed && "$version" == 5.2.1 ) ]]; then
-        predecessor=5.2
-        digest=e555393e7df0278bb5d9e6501e08650a68c2f1fa6ecb9c98bddbd6e7d62b354b
-    fi
-    if [[ "$SUITE" == signed && "$version" == 5.2.2 ]]; then
-        predecessor=5.2.1
-        digest=b173ea9272cf61d9ffa78319b6fdfa7bfc43849d76843e9f47de96f65f33ec7c
-    fi
-    if [[ "$SUITE" == signed && "$version" == 5.2.3 ]]; then
-        predecessor=5.2.2
-        digest=196fdc2e227fb71a8d351c828010abf0db99b6e2e17ff3a86716012913040710
-    fi
-    if [[ "$SUITE" == previews || ( "$SUITE" == signed && ( "$version" == 5.2.4-* || "$version" == 5.3.0 ) ) ]]; then
-        predecessor=5.2.3
-        digest=c9303326eddea685dccd5b0d8050e2792605aae02d4f46a80fa43f649ca628e1
-    fi
+    case "$SUITE" in
+        signed)    base_info=$(python3 -B .github/scripts/release_history.py prior "$version" "$code") ;;
+        previews)  base_info=$(python3 -B .github/scripts/release_history.py prior 5.2.4-music 38) ;;
+        music17)   base_info=$(python3 -B .github/scripts/release_history.py prior 5.2.1 35) ;;
+        upgrade)   base_info=$(python3 -B .github/scripts/release_history.py prior 5.2 34) ;;
+    esac
+    read -r predecessor digest <<< "$base_info"
     # Public predecessors are fixed APKs, never caller-provided URLs or hashes.
     preview_digest() {
         case "$1" in

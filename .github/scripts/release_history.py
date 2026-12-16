@@ -1,0 +1,57 @@
+"""Checked Android version codes and pinned *public* predecessor APKs."""
+from pathlib import Path
+import re
+import sys
+
+# version -> (versionCode, upgrade from, SHA-256 of that earlier signed APK)
+# Add a stable line only once, before opening the release PR. Private signing
+# material and any phone state are deliberately outside this checkout.
+STABLE = {
+    "5.2":   (34, "5.1.10", "8a12cb1992ed9e40866e8f3b5e89e31649554e39db9263bf4ff58e62f6b8d914"),
+    "5.2.1": (35, "5.2",    "e555393e7df0278bb5d9e6501e08650a68c2f1fa6ecb9c98bddbd6e7d62b354b"),
+    "5.2.2": (36, "5.2.1",  "b173ea9272cf61d9ffa78319b6fdfa7bfc43849d76843e9f47de96f65f33ec7c"),
+    "5.2.3": (37, "5.2.2",  "196fdc2e227fb71a8d351c828010abf0db99b6e2e17ff3a86716012913040710"),
+    "5.3.0": (39, "5.2.3",  "c9303326eddea685dccd5b0d8050e2792605aae02d4f46a80fa43f649ca628e1"),
+    "5.3.1": (40, "5.3.0",  "bd52285fb2282eb335ee4efc74db381e10890cb8f7c35ab2734f42cc75027da3"),
+}
+PREVIEWS = {f"5.2.4-{module}": (38, *STABLE["5.3.0"][1:])
+            for module in ("music", "reader", "interests", "rss")}
+
+
+def version_row(version, code):
+    row = STABLE.get(version) or PREVIEWS.get(version)
+    if not row or str(row[0]) != str(code):
+        raise ValueError("Unexpected release name or versionCode. Check release_history.py")
+    return row
+
+
+def check_apk(first_line):
+    match = re.match(r"package: name='site\.litzs\.pulse' versionCode='(\d+)' versionName='([^']+)'", first_line)
+    if not match:
+        raise ValueError("Unexpected app identity")
+    return version_row(match[2], match[1])
+
+
+def check_history():
+    last = None
+    for version, (code, predecessor, digest) in STABLE.items():
+        if not re.fullmatch(r"5\.\d+(?:\.\d+)?", version) or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("Invalid stable version or digest")
+        if last and (last != predecessor or code <= STABLE[last][0] or
+                     tuple(map(int, version.split("."))) <= tuple(map(int, last.split(".")))):
+            raise ValueError("Broken stable upgrade chain")
+        last = version
+    if set(STABLE) & set(PREVIEWS) or {r[0] for r in STABLE.values()} & {r[0] for r in PREVIEWS.values()}:
+        raise ValueError("Preview conflicts with stable channel")
+
+
+if __name__ == "__main__":
+    check_history()
+    command, *args = sys.argv[1:]
+    if command == "apk":
+        path, = args
+        check_apk(Path(path).read_text(encoding="utf-8").splitlines()[0])
+    elif command == "prior":
+        print(*version_row(*args)[1:])
+    else:
+        raise SystemExit("Expected apk or prior")
