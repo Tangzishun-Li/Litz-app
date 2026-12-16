@@ -57,7 +57,10 @@ def exercise():
         raise SystemExit("Only run on a disposable GitHub-hosted runner.")
     if MUSIC not in (ROOT / "compose.yaml").read_text():
         raise SystemExit("Review the pinned web protocol before changing images.")
-    image = docker("build", "--quiet", str(ROOT), timeout=360).splitlines()[-1]
+    image = docker("compose", "-f", str(ROOT / "compose.yaml"), "images", "--quiet", "litz")
+    if not re.fullmatch(r"(?:sha256:)?[0-9a-f]{12,64}", image):
+        raise SystemExit("Expected the single running Verify Litz gateway image.")
+    print("Pulling the pinned go-music-dl image", flush=True)
     docker("pull", MUSIC, timeout=300)
     name = "litz-session-" + secrets.token_hex(10)
     volumes = []
@@ -75,6 +78,7 @@ def exercise():
                            "-e", "MUSIC_DL_COOKIE_FILE=/account/unused.json", "--entrypoint=./music-dl",
                            MUSIC, "web", "--port", "8080", "--no-browser")
         for phase in ("init", "delete", "check"):
+            print("Offline session check starting:", phase, flush=True)
             token = b""
             if phase == "init":
                 ready = queue.Queue()
