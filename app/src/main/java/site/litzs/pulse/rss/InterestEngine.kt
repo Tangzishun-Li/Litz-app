@@ -26,7 +26,9 @@ internal object InterestEngine {
     const val DAY = 86_400_000L
     val durations = listOf(1, 7, 14, 30, 90)
     private val token = Regex("""\p{IsHan}+|[a-z][a-z0-9.+#_-]{1,36}""")
-    private val filler = Regex("[的是了在与和对把就去我你他她它及或而吧啊呢吗也有这那着过到让给从要被于都为不还将并中吗地得很能做一]")
+    // 地 and 中 also occur in short topic names (湿地、地理、中医). Splitting on
+    // them would discard both one-character halves before any scoring happens.
+    private val filler = Regex("[的是了在与和对把就去我你他她它及或而吧啊呢吗也有这那着过到让给从要被于都为不还将并得很能做一]")
     private val ignored = setOf("the","and","for","from","with","this","these","about","into","how","read","http","https","www",
         "that","but","are","not","was","you","your","can","has","com","org","html","文章","阅读","今天","内容","喜欢",
         "更多","作者","全文","什么","一个","最近","可以","相关","方面","比较","部分","感兴趣","这里","原文","关注",

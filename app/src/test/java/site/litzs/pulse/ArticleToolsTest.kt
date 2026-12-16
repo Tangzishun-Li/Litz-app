@@ -70,6 +70,21 @@ class ArticleToolsTest {
         assertTrue(InterestEngine.brief("a",pool,listOf(vote.copy(positive=false)),now).isEmpty())
     }
 
+    @Test fun readYouShortChineseTopicsSurviveTokenizationWhileRepeatedFootersDoNot() {
+        val now = InterestEngine.DAY * 40
+        val footer = "加入读者交流群领取资料"
+        val rows = listOf("地理地图", "中医药典", "阅读小记", "读者交流群").mapIndexed { i, title ->
+            RssEntry(i.toString(), 5, title, "", now / 1000, footer, true, false)
+        }
+        val seed = rows[0].copy(id = "vote")
+        for ((topic, index) in listOf("地理" to 0, "中医" to 1, "读者交流群" to 3)) {
+            val vote = InterestEngine.vote("a", seed, "", topic, true, 7, now)
+            val scores = InterestEngine.score("a", rows, listOf(vote), now)
+            assertEquals(listOf(rows[index].id), scores.filter { it.score > 0 }.map { it.item.id })
+            assertTrue(InterestEngine.score("a", rows, listOf(vote), now - 1).isEmpty())
+        }
+    }
+
     @Test fun readYouSectionsKeepSingleArticleOverridesSeparateFromSources() {
         val entry = RssEntry("001",3,"河岸观察","",123,"候鸟",true,false)
         val row = Story(entry,"摄影笔记","纪实",9,Kind.Image,Kind.Article,Marker.Jade)
