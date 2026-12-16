@@ -4,7 +4,7 @@
 
 ## 第一次试用
 
-5.2.3 及更早版本只查询正式版。需要试用时，在 [GitHub Releases](https://github.com/Tangzishun-Li/Litz-app/releases) 找到带有 **Pre-release** 标记的目标版本，下载与标签对应的 Litz APK，保留原应用并覆盖安装。也可以直接等待整合后的正式版。已安装较高版本时，请勿卸载应用尝试降级。
+5.2.3 及更早版本只查询正式版。需要试用时，在 [GitHub Releases](https://github.com/Tangzishun-Li/Litz-app/releases) 找到带有 **Pre-release** 标记的目标版本，下载与标签对应的 Litz APK，保留原应用并覆盖安装。四项功能已包含在 5.3.0 正式版中。想一起使用时，直接在原应用里检查正式更新即可。已安装较高版本时，请勿卸载应用尝试降级。
 
 | 版本标记 | 试用内容 |
 | --- | --- |
@@ -36,7 +36,13 @@
 
 [Android 17 切换记录](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49687636417)使用上述四次构建的原始产物和同一个临时测试签名。模拟器从 5.2.3 出发，中途不清除数据，连续安装各个预览包，覆盖每个模块到其余三个模块的全部 12 种方向。对每次安装核对身份、书架、批注、进度、规则订阅、播放队列和底栏。还检验了同一条订阅在两个账号下的不同抓取权限，并且每次回到兴趣馆时都能解密之前写入的收藏与备注。
 
-四份安装包都包含账号隔离和阅读存档修复，模块入口各有区别。发布时另用原签名包检查 5.2.3 到每个预览的实际安装。模拟器只使用合成资料，无法确认特定厂商安装器或用户设备上的所有行为。
+四份安装包都包含账号隔离和阅读存档修复，模块入口各有区别。发布后分别检查了从 5.2.3 直接到[音乐](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49689270097)、[阅读](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49690764280)、[兴趣馆](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49690764367)或 [RSS](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49689275419)。
+
+[原始签名 APK 连续切换记录](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49693956855)从公开下载的 5.2.3 出发，在同一台 Android 17 模拟器上先装音乐预览，再完成 12 种方向的切换。14 次安装身份检查和 15 次冷启动通过。这里使用 Android 包管理器安装，没有更改签名或注入测试资料，厂商安装器的交互仍需真机确认。
+
+## 升级到 5.3.0
+
+从 5.2.3 或任一 5.2.4 预览都能直接覆盖到 5.3.0。原有书籍、分组、批注和播放队列继续在本机使用。曾在兴趣馆里保存的档案即使在别的预览里暂时看不到，更新后也会重新显示。原设备绑定不变。旧版单源计划会沿用升级后首次识别的 FreshRSS 账号，如需切换，请先用原账号同步一次。切换账号会关闭全局抓取授权，详情见[账号和计划](exploration/reading/reader-integration.md)。模拟器测试分为[原签名安装和合成资料迁移](testing.md#从四个预览回到-530)。
 
 ## 更新前后的资料
 
