@@ -38,7 +38,7 @@ internal class MusicDoors(
     val cloud: () -> Unit,
     val manage: () -> Unit,
     val library: (MusicView) -> Unit,
-    val player: () -> Unit,
+    val cloudLikes: () -> Unit,
     val connect: () -> Unit,
     val remote: (Boolean) -> Unit,
     val online: Boolean
@@ -242,10 +242,14 @@ internal fun MusicHome(
         contentPadding = PaddingValues(top = 3.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item("listening") {
-            ListeningFront(snap, plan, route, doors, play, find = { findSaved = true }, likes = {
+            ListeningFront(snap.liked, route, doors, find = { findSaved = true }, likes = {
                 work {
                     val songs = ListeningLibrary.entries(c, MusicView.FAVORITES).map { it.track }
-                    if (songs.isNotEmpty()) play(songs, null) else doors.library(MusicView.FAVORITES)
+                    if (songs.isEmpty()) doors.library(MusicView.FAVORITES)
+                    else {
+                        val copies = if (songs.any { it.source == "netease" }) CloudCopies.read(c) else null
+                        play(cloudPlayback(songs, copies), null)
+                    }
                 }
             })
         }
@@ -304,7 +308,7 @@ internal fun MusicHome(
         if (snap.mixes.isEmpty() && snap.recent.isEmpty() && snap.added.isEmpty()) item("discover") {
             Column(Modifier.padding(horizontal = 18.dp)) {
                 Section("我的音乐")
-                if (doors.online) ListeningLink(Mark.LIBRARY, "我的歌单", doors.mixes)
+                ListeningLink(Mark.LIBRARY, "我的歌单", doors.mixes)
                 ListeningLink(Mark.COPY, "离线副本") { doors.library(MusicView.COPIED) }
                 if (doors.online) ListeningLink(Mark.SEARCH, "在线发现与榜单") { doors.choose(0) }
             }

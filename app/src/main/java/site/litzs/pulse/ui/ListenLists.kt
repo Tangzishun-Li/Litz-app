@@ -449,6 +449,11 @@ internal fun ListeningShelf(initial:MusicView,close:()->Unit,play:(List<Track>,T
         value=ListeningLibrary.entries(c,view,term)
     }
     val tracks=remember(songs){songs.map {it.track}}
+    val copies = rememberCloudCopies(view == MusicView.FAVORITES && tracks.any { it.source == "netease" })
+    fun listen(first: Track? = null) {
+        val queue = cloudPlayback(tracks, copies)
+        play(queue, queue.getOrNull(tracks.indexOfFirst { it === first }))
+    }
     val state=rememberLazyListState()
     LaunchedEffect(view,term){state.scrollToItem(0)}
     LibrarySheet("我的音乐",close,"手机资料库 · "+songs.size+" 首") {
@@ -460,7 +465,7 @@ internal fun ListeningShelf(initial:MusicView,close:()->Unit,play:(List<Track>,T
         OutlinedTextField(term,{term=it.take(100)},Modifier.fillMaxWidth(),singleLine=true,
             placeholder={Text("查歌名、专辑或歌手")},shape=RoundedCornerShape(18.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
-            Button({play(tracks,null)},enabled=tracks.isNotEmpty()){Text("播放全部")}
+            Button({listen()},enabled=tracks.isNotEmpty()){Text("播放全部")}
             TextButton({mix=true},enabled=tracks.isNotEmpty()){Text("存为歌单")}
             TextButton({folders=true}){Text("文件夹与空间")}
         }
@@ -474,13 +479,13 @@ internal fun ListeningShelf(initial:MusicView,close:()->Unit,play:(List<Track>,T
         LazyColumn(Modifier.weight(1f),state=state) {
             items(songs,key={it.track.key}) {item->
                 val t=item.track
-                Row(Modifier.fillMaxWidth().clickable {play(tracks,t)}.padding(vertical=8.dp),
+                Row(Modifier.fillMaxWidth().clickable {listen(t)}.padding(vertical=8.dp),
                     horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
                     Cover(t,46.dp)
                     Column(Modifier.weight(1f)) {
                         Strong(t.name,16)
                         Small(listOfNotNull(t.artist.ifBlank {t.provider},
-                            if(item.offline)"已离线" else if(t.onNas)"飞牛" else if(t.phoneAudio)"文件" else "在线",
+                            if(item.offline)"已离线" else if(t.onNas || copies?.match(t) != null)"飞牛" else if(t.phoneAudio)"文件" else "在线",
                             if(view==MusicView.FREQUENT)heardText(item.millis) else t.length).joinToString(" · "),lines=1)
                     }
                     IconButton({selected=t}){Glyph(Mark.MORE,Tide,19.dp,"详情 "+t.name)}

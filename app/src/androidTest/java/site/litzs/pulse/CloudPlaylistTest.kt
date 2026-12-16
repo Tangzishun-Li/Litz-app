@@ -146,4 +146,153 @@ class CloudPlaylistTest {
         ui.waitUntil(5000) { writes.size == 2 }
         assertEquals("queue" to listOf(tracks.getJSONObject(1).getString("key")), writes.last())
     }
+
+    @Test fun cookieParsingIsBoundedAndOnlyRetainsLoginFieldsUntilConsumed() {
+        val clip = "Cookie: MUSIC_U=demo+abc==; __csrf=s%2F1; ignored=do-not-forward; NMTID=t"
+        val token = checkNotNull(NeteaseInput.parse(clip))
+        assertEquals(3, token.fields)
+        assertFalse(token.toString().contains("demo"))
+        assertEquals("MUSIC_U=demo+abc==; __csrf=s%2F1; NMTID=t", token.consume())
+        assertTrue(runCatching { token.consume() }.isFailure)
+        val lines = "Set-Cookie: MUSIC_U=fixture; HttpOnly; Secure; Domain=.music.163.com\r\n__csrf=abc; Path=/"
+        assertEquals("MUSIC_U=fixture; __csrf=abc", NeteaseInput.parse(lines)?.consume())
+        val array = JSONArray().put(JSONObject().put("name", "MUSIC_U").put("value", "sample")
+            .put("domain", ".music.163.com"))
+        assertEquals("MUSIC_U=sample", NeteaseInput.parse(array.toString())?.consume())
+        array.getJSONObject(0).put("domain", "music.163.com.invalid")
+        listOf(null, "", "__csrf=only", "MUSIC_U=", "MUSIC_U=x; MUSIC_U=y",
+            "MUSIC_U=x\r\nAuthorization: extra", "MUSIC_U=x\nHost: outside", "MUSIC_U=has spaces",
+            array.toString(), "MUSIC_U=" + "x".repeat(3501)).forEach { assertNull(NeteaseInput.parse(it)) }
+        assertEquals(NeteaseLink.UPGRADE, NeteaseLink.failure(404, ""))
+        assertFalse(NeteaseLink.failure(500, "private").contains("private"))
+    }
+
+    @Test fun authorizationIsManualMaskedAndConfirmedForEachChange() {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val writes = CopyOnWriteArrayList<String>()
+        val captured = AtomicReference<ByteArray>()
+        val linked = androidx.compose.runtime.mutableStateOf(false)
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        val link = NeteaseLink("https://fixture.invalid/pulse-edge") { raw ->
+            val request = JSONObject(raw.toString(Charsets.UTF_8))
+            val reply = JSONObject().put("version", 1)
+            if (request.getString("op") == "status") {
+                check(request.length() == 1)
+                reply.put("enabled", true).put("linked", linked.value).put("stamp", 71)
+                    .put("ticket", "a".repeat(64))
+            } else {
+                check(request.getBoolean("confirm") && request.getLong("stamp") == 71L)
+                check(request.getString("ticket") == "a".repeat(64))
+                val bind = request.getString("op") == "bind"
+                if (bind) check(request.getString("cookie") == "MUSIC_U=sample; __csrf=test")
+                else check(!request.has("cookie"))
+                captured.set(raw)
+                writes.add(request.getString("op"))
+                reply.put("linked", bind)
+            }
+        }
+        ui.setContent {
+            ChajianTheme {
+                if (open.value) NeteaseAuthorization(link, close = { open.value = false },
+                    changed = { linked.value = it; open.value = false }, paste = {
+                        reads.incrementAndGet()
+                        "cookie: MUSIC_U=sample; __csrf=test; other=private"
+                    })
+            }
+        }
+        fun tap(text: String) {
+            ui.waitUntil(5000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(text).performClick()
+            ui.waitForIdle()
+        }
+        ui.waitForIdle()
+        assertEquals(0, reads.get())
+        tap("粘贴 Cookie")
+        ui.onNodeWithText("sample", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("private", substring = true).assertDoesNotExist()
+        ui.onNodeWithText(link.destination).assertExists()
+        assertEquals(1, reads.get())
+        tap("取消")
+        assertTrue(writes.isEmpty())
+        ui.runOnIdle { open.value = true }
+        tap("粘贴 Cookie")
+        tap("确认绑定到此服务")
+        assertEquals(listOf("bind"), writes.toList())
+        assertTrue(captured.get().all { it == 0.toByte() })
+        ui.runOnIdle { open.value = true }
+        tap("解除授权")
+        assertEquals(1, writes.size)
+        tap("确认解除")
+        assertEquals(listOf("bind", "unbind"), writes.toList())
+        assertEquals(2, reads.get())
+        assertTrue(captured.get().all { it == 0.toByte() })
+    }
+
+    @Test fun oldOrDisabledServerNeverAsksForClipboardContents() {
+        val old = NeteaseLink("https://fixture.invalid/pulse-edge") { JSONObject() }
+        ui.setContent { ChajianTheme {
+            NeteaseAuthorization(old, {}, { error("no writes") }, { error("no paste") })
+        } }
+        ui.waitUntil(5000) { ui.onAllNodesWithText(NeteaseLink.UPGRADE).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("粘贴 Cookie").assertDoesNotExist()
+        ui.onNodeWithText("确认绑定到此服务").assertDoesNotExist()
+    }
+
+    @Test fun onlyUnambiguousCopiesInTheActiveLibraryCanReplaceAnOccurrence() {
+        val song = Track.parse(JSONObject().put("items", JSONArray().put(item(111, "灯塔")))).single()
+        val copy = song.copy(key = "copy", source = "飞牛", document = "litz-nas:home:01")
+        val alternate = copy.copy(key = "alternate", document = "litz-nas:home:02")
+        fun index(vararg tracks: Track, choices: Map<String, String> = emptyMap()) = CloudCopies(
+            tracks.map { CollectionEntry(it, false, 0L, 0L, 0L) }, listOf("home"), choices)
+        val known = index(copy)
+        val other = song.copy(key = "222", name = "风铃")
+        val playback = cloudPlayback(listOf(song, other, song), known)
+        assertEquals(listOf(copy, other, copy), playback)
+        assertNotSame(playback.first(), playback.last())
+        assertNull(index(copy, alternate).match(song))
+        assertNull(index(copy.copy(document = "litz-nas:other:01")).match(song))
+        assertNull(index(copy.copy(album = "另一版")).match(song))
+        assertNull(index(copy.copy(duration = 70)).match(song))
+        assertNull(index(copy, choices = mapOf(song.key to "")).match(song))
+        assertEquals(alternate, index(copy, alternate, choices = mapOf(song.key to alternate.key)).match(song))
+        val rows = listOf(song, song, other, other, other.copy(key = "waiting", state = "waiting"),
+            other.copy(key = "working", state = "working"), other.copy(key = "done", state = "done"),
+            other.copy(key = "failed", state = "failed"), other.copy(key = "sent"))
+        assertEquals(listOf(other), cloudQueue(rows, setOf("sent"), known))
+        assertEquals(2, cloudQueue(rows, setOf("sent"), index()).size)
+    }
+
+    @Test fun homeLikesShortcutKeepsBothCopiesAndQueuesOnlyOnce() {
+        val lists = JSONArray().put(item(800, "自建", "playlist")).put(item(801, "合成喜欢的音乐", "playlist"))
+        val track = item(911, "银色电台")
+        val tracks = JSONArray().put(track).put(item(912, "树梢")).put(track)
+        val writes = CopyOnWriteArrayList<List<String>>()
+        val client = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> JSONObject().put("state", "ready").put("items", lists)
+                "open" -> {
+                    check(request.getString("key") == lists.getJSONObject(1).getString("key"))
+                    JSONObject().put("items", tracks).put("total", 3).put("offset", 0)
+                }
+                else -> error("unexpected operation")
+            }
+        }, { op, keys -> check(op == "queue"); writes.add(keys); keys.size })
+        val paired = SettingsState(pairing = Pairing("https://fixture.invalid", "", ""))
+        ui.setContent { ChajianTheme { MusicDesk(paired, false, account = client) } }
+        ui.onNodeWithText("我喜欢的音乐").performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("银色电台").fetchSemanticsNodes().size == 2 }
+        ui.onNodeWithContentDescription("多选歌曲").performClick()
+        ui.onNodeWithText("全选结果").performClick()
+        ui.onNodeWithText("交给飞牛").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("将 2 首", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(writes.isEmpty())
+        ui.onNodeWithText("加入队列").performClick()
+        ui.waitUntil(5000) { writes.size == 1 }
+        assertEquals(listOf(track.getString("key"), tracks.getJSONObject(1).getString("key")), writes.single())
+        ui.onNodeWithText("交给飞牛").performClick()
+        ui.onNodeWithText("没有需要新增的任务", substring = true).assertExists()
+        ui.onNodeWithText("加入队列").assertDoesNotExist()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(1, writes.size)
+    }
 }

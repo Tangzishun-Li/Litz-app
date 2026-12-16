@@ -17,6 +17,23 @@ internal object DownloadReview {
     private val gate=Mutex()
     private fun store(c:Context)=c.getSharedPreferences("verified-receipts",0)
     private fun prefix(profile:NasProfile)=digest(PhoneIdentity.EDGE+"|"+profile.identity)+"-"
+    // A manually detached receipt is a negative choice, even if a local title matches.
+    internal fun cloudPointers(c: Context, profiles: List<NasProfile>): Map<String, String> {
+        if (profiles.isEmpty()) return emptyMap()
+        val saved = store(c).all
+        return buildMap {
+            for (profile in profiles) {
+                val key = prefix(profile)
+                for ((name, value) in saved) when {
+                    name.startsWith("skip:" + key) && value == true -> put(name.removePrefix("skip:" + key), "")
+                    name.startsWith(key) && value is String -> {
+                        val song = name.removePrefix(key)
+                        if (song !in this) put(song, value)
+                    }
+                }
+            }
+        }
+    }
     fun candidates(t:Track,page:NasPage):IndexChoices {
         val related=page.tracks.filter {it.onNas}.distinctBy {it.document}
         val exact=related.filter {s->
