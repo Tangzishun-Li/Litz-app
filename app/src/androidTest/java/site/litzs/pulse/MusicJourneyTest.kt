@@ -49,7 +49,14 @@ class MusicJourneyTest {
         ui.onNodeWithText("选文件夹").assertDoesNotExist()
         ui.onNodeWithText("飞牛音乐").performClick()
         waitFor("Navidrome 根地址")
-        ui.onNodeWithContentDescription("关闭面板").performClick()
+        // The NAS browser opens at full height. It has a back arrow and no
+        // drawer close button, even with an empty profile.
+        ui.onNodeWithContentDescription("关闭面板").assertDoesNotExist()
+        ui.onNodeWithContentDescription("返回上一级").assertIsDisplayed().performClick()
+        ui.waitUntil(12_000) {
+            ui.onAllNodesWithText("Navidrome 根地址").fetchSemanticsNodes().isEmpty()
+        }
+        ui.onNodeWithText("飞牛音乐").assertIsDisplayed()
         ui.onNodeWithText("网易云歌单").performClick()
         waitFor("查看我喜欢")
         ui.onNodeWithText("返回").performClick()
