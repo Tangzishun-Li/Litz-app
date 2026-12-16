@@ -1,5 +1,6 @@
-"""FreshRSS Google Reader adapter. Only an explicit preview reads entries, never the origin."""
+"""FreshRSS Google Reader adapter. Preview and inbox read stored entries, never the origin."""
 from hashlib import sha256
+from html import escape
 from html.parser import HTMLParser
 from http.client import HTTPException
 import json
@@ -112,10 +113,79 @@ def plain(value, limit):
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
-def preview(api, request, rows, account):
+class ArticleBody(Excerpt):
+    """Preserve document structure, never attributes, scripts or embedded resources."""
+    allowed = {"p", "div", "li", "br", "hr", "blockquote", "ol", "ul", "h1", "h2", "h3", "h4",
+               "h5", "h6", "strong", "b", "em", "i", "s", "del", "pre", "code", "table", "tr", "td", "th"}
+
+    def handle_starttag(self, tag, attrs):
+        before = len(self.text)
+        super().handle_starttag(tag, attrs)
+        del self.text[before:]
+        if not self.hidden and tag in self.allowed:
+            self.text.append("<" + tag + ">")
+
+    def handle_endtag(self, tag):
+        if self.hidden:
+            super().handle_endtag(tag)
+        elif tag in self.allowed and tag not in self.void:
+            self.text.append("</" + tag + ">")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.text.append(escape(data, quote=False))
+
+
+def article_link(entry):
+    for item in entry.get("alternate") or []:
+        address = item.get("href") if isinstance(item, dict) else None
+        if not isinstance(address, str) or len(address) > 2048 or re.search(r"[\s\\\x00-\x1f]", address):
+            continue
+        try:
+            u = urlsplit(address)
+            if u.scheme in ("http", "https") and u.hostname and "@" not in u.netloc:
+                return address
+        except ValueError:
+            continue
+    return ""
+
+
+def reader_flags(api, request, rows, account):
+    # Explicit target states are safe to replay after an interrupted acknowledgement.
+    # Never use mark-all-as-read, or accept a URL, tag or stream from the phone.
+    field, value, changes = request.get("field"), request.get("value"), request.get("items")
+    check(field in ("read", "starred") and type(value) is bool)
+    check(isinstance(changes, list) and 1 <= len(changes) <= 12)
+    feeds = {row["id"] for row in rows}
+    expected = {}
+    for item in changes:
+        check(isinstance(item, dict))
+        key, feed = item.get("id"), item.get("feed")
+        check(isinstance(key, str) and 0 < len(key) <= 1024 and key.isprintable()
+              and key == key.strip() and key not in expected)
+        check(type(feed) is int and feed in feeds, 404, "feed_missing")
+        expected[key] = "feed/" + str(feed)
+    ids = [("i", key) for key in expected]
+    actual = json.loads(api("stream/items/contents?output=json", ids))["items"]
+    check(len(actual) == len(expected), 404, "article_missing")
+    verified = set()
+    for entry in actual:
+        key = entry.get("id")
+        check(key in expected and key not in verified and
+              entry.get("origin", {}).get("streamId") == expected[key], 404, "article_missing")
+        verified.add(key)
+    token = api("token").strip()
+    form = ids + [("a" if value else "r", "user/-/state/com.google/" + field), ("T", token)]
+    check(token and api("edit-tag", form).strip() == "OK", 502)
+    return {"account": account, "accepted": list(expected)}
+
+
+def preview(api, request, rows, account, *, inbox=False):
     # Only a subscribed numeric feed ID can select a stream. No caller-supplied URL or API path.
     feed = request.get("feed")
-    check(type(feed) is int and any(row["id"] == feed for row in rows), 404, "feed_missing")
+    allowed = {"feed/" + str(row["id"]): row["id"] for row in rows}
+    check((inbox and feed is None) or (type(feed) is int and "feed/" + str(feed) in allowed),
+          404, "feed_missing")
     limit = request.get("limit", 12)
     cursor = request.get("cursor", "")
     view = request.get("view", "recent")
@@ -128,14 +198,16 @@ def preview(api, request, rows, account):
         query["xt"] = "user/-/state/com.google/read"
     elif view == "starred":
         query["it"] = "user/-/state/com.google/starred"
-    stream = "feed/" + str(feed)
+    stream = "feed/" + str(feed) if feed is not None else "user/-/state/com.google/reading-list"
     data = json.loads(api("stream/contents/" + stream + "?" + urlencode(query)))
     items, seen = [], set()
     for entry in data["items"][:limit]:
-        if entry.get("origin", {}).get("streamId") != stream:
+        source = entry.get("origin", {}).get("streamId")
+        if source not in allowed or (feed is not None and source != stream):
             continue
         key = entry.get("id")
-        if not isinstance(key, str) or not key.strip() or len(key) > 1024 or key in seen:
+        if (not isinstance(key, str) or not key or len(key) > 1024 or key in seen or
+                not key.isprintable() or key != key.strip()):
             continue
         seen.add(key)
         states = entry.get("categories", [])
@@ -145,9 +217,19 @@ def preview(api, request, rows, account):
             continue
         content = entry.get("summary") or entry.get("content") or {}
         published = entry.get("published")
-        items.append(dict(id=key, feed=feed, title=plain(entry.get("title"), 240) or "无标题",
-                          published=published if type(published) is int and 0 < published < 253402300800 else 0,
-                          unread=unread, starred=starred, summary=plain(content.get("content"), 4000)))
+        raw = content.get("content")
+        row = dict(id=key, feed=allowed[source], title=plain(entry.get("title"), 240) or "无标题",
+                   published=published if type(published) is int and 0 < published < 253402300800 else 0,
+                   unread=unread, starred=starred, summary=plain(raw, 480 if inbox else 4000))
+        if inbox:
+            parser = ArticleBody()
+            body = str(raw or "")
+            parser.feed(body[:96000])
+            parser.close()
+            safe = "".join(parser.text)
+            row.update(content=safe[:48000], link=article_link(entry),
+                       truncated=len(body) > 96000 or len(safe) > 48000)
+        items.append(row)
     after = data.get("continuation")
     if not isinstance(after, str) or not re.fullmatch(r"[0-9]{1,64}", after) or after == cursor:
         after = None
@@ -211,7 +293,7 @@ class Feeds:
         try:
             cfg, account = self.settings()
             response = self.handle(cfg, path, body, fetching, account)
-            if fetching or path == "/rss/preview":
+            if fetching or path in ("/rss/preview", "/rss/inbox", "/rss/flags"):
                 # A config import while waiting for FreshRSS must not return a previous owner's data.
                 check(self.settings()[1] == account, 409, "rss_account")
             return response
@@ -227,7 +309,8 @@ class Feeds:
         check(fetching or body is not None, 405)
         base = secure(cfg["base"]) + "/api/greader.php"
         request = decode(body) if not fetching else {}
-        if "account" in request or path == "/rss/preview" or path.startswith("/rss/rename-category/"):
+        if ("account" in request or path in ("/rss/preview", "/rss/inbox", "/rss/flags")
+                or path.startswith("/rss/rename-category/")):
             check(request.get("account") == account, 409, "rss_account")
         if path == "/rss/channel":
             return 200, {"id": youtube(request.get("handle"))}
@@ -238,10 +321,16 @@ class Feeds:
         def api(action, form=None):
             if form is not None:
                 check(self.settings()[1] == account, 409, "rss_account")
+            # Full HTML is larger than a feed directory. Keep a hard page limit
+            # before parsing, then return only each article's bounded safe body.
+            if action.startswith("stream/") and path in ("/rss/inbox", "/rss/flags"):
+                return read(base + API + action, form, "GoogleLogin auth=" + auth, limit=8 * 1024 * 1024)
             return read(base + API + action, form, "GoogleLogin auth=" + auth)
         items = json.loads(api("subscription/list?output=json"))["subscriptions"]
-        if path == "/rss/preview":
-            return 200, preview(api, request, collect(items, None)[0], account)
+        if path in ("/rss/preview", "/rss/inbox"):
+            return 200, preview(api, request, collect(items, None)[0], account, inbox=path == "/rss/inbox")
+        if path == "/rss/flags":
+            return 200, reader_flags(api, request, collect(items, None)[0], account)
         counts, tags, problems = None, [], []
         try:
             tags = json.loads(api("tag/list?output=json")).get("tags", [])
@@ -262,7 +351,7 @@ class Feeds:
         rows, groups = collect(items, counts, tags)
         if fetching and counts is not None and any("unread" not in row for row in rows):
             problems.append("counts")
-        caps = ["youtube", "rename", "move", "preview"]
+        caps = ["youtube", "rename", "move", "preview", "inbox", "articleFlags"]
         # A legacy tag with no explicit type could be an article label. Never rename it.
         folders = {t["id"].split("/", 3)[-1] for t in tags if t.get("type") == "folder"
                    and re.fullmatch(r"user/[^/]+/label/.+", t.get("id", ""))}

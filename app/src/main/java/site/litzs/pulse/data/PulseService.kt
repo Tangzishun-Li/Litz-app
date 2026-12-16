@@ -277,7 +277,8 @@ data class FeedIndex(
 
     // Never infer new write or article permissions from an older server.
     fun supports(feature: String) = when (feature) {
-        "preview", "renameCategory" -> account != null && capabilities?.contains(feature) == true
+        "preview", "renameCategory", "inbox", "articleFlags" ->
+            account != null && capabilities?.contains(feature) == true
         else -> capabilities?.contains(feature) ?: (feature in setOf(
             "refresh", "single", "group", "retry", "rename", "move", "pause", "youtube", "bili"))
     }
