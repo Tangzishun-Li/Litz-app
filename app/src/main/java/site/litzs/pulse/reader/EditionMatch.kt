@@ -75,11 +75,12 @@ internal data class OriginalWork(
     val undoable:Boolean,
 ) {
     fun matches(option:SearchEdition)=title.searchText()==option.name && author.isNotBlank() &&
-        author.searchText()==option.author
+        author.searchAuthor()==option.author && option.author.isNotBlank()
 }
 
 internal data class EditionPreview(
     val old:OriginalWork,val edition:SearchEdition,val toc:List<WebChapter>,val suggested:Int?,
+    val fromSearch:Boolean=false,
 ) {
     val exact get()=suggested!=null && old.matches(edition)
 }
@@ -155,14 +156,42 @@ internal object Editions {
         }
     }
 
+    private fun align(old:OriginalWork,edition:SearchEdition,toc:List<WebChapter>,fromSearch:Boolean=false):EditionPreview {
+        require(toc.size in 1..30000){"目录为空或章节超过 3 万"}
+        val match=TocAlignment(old.names,toc.map {it.name}).target(old.chapter)
+        return EditionPreview(old,edition,toc,match,fromSearch)
+    }
+
     suspend fun preview(c:Context,old:OriginalWork,edition:SearchEdition):EditionPreview =
         withContext(Dispatchers.IO) {
             verify(c,edition.site)
-            val toc=WebRules.chapters(c,edition.site,edition.hit.url)
-            require(toc.size in 1..30000){"目录为空或章节超过 3 万"}
-            val match=TocAlignment(old.names,toc.map {it.name}).target(old.chapter)
-            EditionPreview(old,edition,toc,match)
+            align(old,edition,WebRules.chapters(c,edition.site,edition.hit.url))
         }
+
+    /** Reuse the directory the user is looking at. Do not start another cross-source search. */
+    suspend fun compare(c:Context,id:String,edition:SearchEdition,toc:List<WebChapter>):EditionPreview =
+        withContext(Dispatchers.IO) {
+            val v=ReaderStore.load(c,id)
+            check(!v.archived && !v.secret && !v.quiet && v.online) {"请重新选择书架中的书"}
+            val old=details(c,v)
+            verify(c,edition.site)
+            require(edition.site.mode=="legado" && v.comic==edition.site.comic &&
+                !edition.hit.sub && edition.hit.file.isBlank() && old.matches(edition)) {"书名、作者或类型不一致，请从书籍详情手动换源"}
+            require(old.site!=edition.site.id || old.url!=edition.hit.url) {"已是这个版本"}
+            ReadingStep.TOC.requireReady(c,edition.site)
+            ReadingStep.BODY.requireReady(c,edition.site)
+            align(old,edition,toc,fromSearch=true)
+        }
+
+    private fun checkPosition(c:Context,plan:EditionPreview,current:Volume) {
+        if(!plan.fromSearch)return
+        val expected=plan.old.book
+        check(Part.READER.enabled(c) && !current.secret && !current.quiet && !current.archived &&
+            current.page==expected.page && current.offset==expected.offset && current.location==expected.location &&
+            current.percent==expected.percent && current.finished==expected.finished) {"书架或进度已变化，请重新核对换源"}
+        val id=EditionJournal.resolve(c,Serials.id(plan.edition.site,plan.edition.hit))
+        require(id==current.id || !ReaderStore.meta(c,id).isFile) {"此版本已在书架，请从书架打开"}
+    }
 
     suspend fun sample(c:Context,preview:EditionPreview,i:Int):Segment =
         withContext(Dispatchers.IO) {
@@ -178,6 +207,7 @@ internal object Editions {
         val site=edition.site
         val hit=edition.hit
         require(site.comic==v.comic)
+        if(plan.fromSearch)checkPosition(c,plan,ReaderStore.load(c,v.id))
         val active=Sources.list(c).firstOrNull {it.id==site.id && it.enabled}
         require(active!=null && active.ruleVersion==site.ruleVersion){"书源已变动，请重新搜索"}
         val segment=sample(c,plan,to)
@@ -192,6 +222,8 @@ internal object Editions {
         Serials.exclusive(v.id) {
             val before=verified(c,old)
             val existing=ReaderStore.load(c,v.id)
+            checkPosition(c,plan,existing)
+            verify(c,site)
             val dir=ReaderStore.folder(c,v.id)
             if(v.comic) {
                 val image=segment.images.first()
@@ -209,6 +241,7 @@ internal object Editions {
                     plan.toc.forEachIndexed {i,item->put(if(i==to)now else chapter(item))}
                 })
             currentCoroutineContext().ensureActive()
+            checkPosition(c,plan,ReaderStore.progress(c,existing))
             EditionJournal.install(c,existing,before,after,old.page,if(onlyChapter)old.chapter else to,
                 preserveSections=onlyChapter,undoFile=if(onlyChapter)null else undo(c,v.id))
         }

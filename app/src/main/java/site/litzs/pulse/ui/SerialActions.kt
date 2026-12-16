@@ -39,7 +39,7 @@ internal fun sourceError(e: Exception) =
 @Composable
 internal fun SerialReader(r: ReadingSession) {
     val index = r.pendingSection
-    if(r.changeAt in r.book.pages.indices)EditionPicker(r.book,r.changeAt,{r.changeAt=-1},r::applyEdition)
+    if(r.changeAt in r.book.pages.indices)EditionPicker(r.book,r.changeAt,{r.changeAt=-1},done=r::applyEdition)
     var fail by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
     var sourceMenu by remember(index) {mutableStateOf(false)}

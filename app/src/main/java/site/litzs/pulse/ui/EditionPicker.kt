@@ -42,10 +42,10 @@ import org.json.JSONObject
 
 
 @Composable
-internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,done:(Volume)->Unit) {
+internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,initial:EditionPreview?=null,done:(Volume)->Unit) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
-    var old by remember(v.id,at){mutableStateOf<OriginalWork?>(null)}
+    var old by remember(v.id,at){mutableStateOf(initial?.old)}
     var sites by remember {mutableStateOf(emptyList<ReadingSource>())}
     var keyword by remember {mutableStateOf("")}
     var filter by remember {mutableStateOf("")}
@@ -56,17 +56,18 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,done:(Volume)->Unit) {
     var searched by remember {mutableStateOf("")}
     var menu by remember {mutableStateOf<SearchEdition?>(null)}
     var started by remember {mutableStateOf(emptyList<ReadingSource>())}
-    var current by remember {mutableStateOf<EditionPreview?>(null)}
-    var loading by remember {mutableStateOf("读取原版目录")}
+    var current by remember {mutableStateOf(initial)}
+    var loading by remember {mutableStateOf(if(initial==null)"读取原版目录" else "")}
     var note by remember {mutableStateOf("")}
     var job by remember {mutableStateOf<Job?>(null)}
     var confirm by remember {mutableStateOf("")}
-    var selected by remember {mutableIntStateOf(-1)}
+    var selected by remember {mutableIntStateOf(initial?.suggested ?: -1)}
     var sample by remember {mutableStateOf("")}
     var total by remember {mutableIntStateOf(0)}
     val failed=pages.values.count {it.problem.isNotEmpty()}
     var doneCount by remember {mutableIntStateOf(0)}
     LaunchedEffect(v.id,at) {
+        if(initial!=null)return@LaunchedEffect
         try {
             val info=withContext(Dispatchers.IO){ Editions.details(c,v,at) }
             old=info
@@ -91,7 +92,7 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,done:(Volume)->Unit) {
     }
     fun back() {
         if(job!=null) {job?.cancel();return}
-        if(current!=null) {current=null;sample="";note="";selected=-1}
+        if(current!=null && initial==null) {current=null;sample="";note="";selected=-1}
         else close()
     }
     val original=old
@@ -106,7 +107,7 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,done:(Volume)->Unit) {
         value=withContext(Dispatchers.Default) {
             snapshot.filter {item->
                 (groupName.isBlank() || groupName in item.site.groups) &&
-                (!exact || original==null || original.author.isBlank() || item.author==original.author.searchText()) &&
+                (!exact || original==null || original.author.isBlank() || item.author==original.author.searchAuthor()) &&
                 (item.hit.title.contains(query,true) || item.hit.author.contains(query,true) || item.site.name.contains(query,true))
             }.sortedWith(compareBy<SearchEdition> {if(original?.matches(it)==true)0 else 1}
                 .thenBy {priorities[it.site.id]?:Int.MAX_VALUE})
@@ -198,9 +199,9 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,done:(Volume)->Unit) {
             }
         } else {
             var term by remember {mutableStateOf("")}
-            val toc=remember(preview,term) {preview.toc.indices.filter {it+1==term.toIntOrNull() || preview.toc[it].name.contains(term,true)}}
+            val toc by chapterMatches(preview.toc,term)
             val state=rememberLazyListState()
-            LaunchedEffect(preview,term) {
+            LaunchedEffect(preview,term,toc) {
                 if(toc.isNotEmpty())state.scrollToItem(
                     if(term.isNotEmpty())0 else ((preview.suggested?:original.chapter)-1).coerceIn(toc.indices))
             }
@@ -233,7 +234,8 @@ internal fun EditionPicker(v:Volume,at:Int,close:()->Unit,done:(Volume)->Unit) {
             if(selected<0)Small("没有唯一匹配，请点选继续阅读的位置",Copper)
             else Small("将从「"+preview.toc[selected].name+"」继续",Tide,lines=2)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                listOf("只换这一章","整本换源","另存为新书").forEach {action->
+                val actions=if(initial==null)listOf("只换这一章","整本换源","另存为新书") else listOf("只换这一章","整本换源")
+                actions.forEach {action->
                     FilledTonalButton({confirm=action},enabled=selected>=0 && loading.isBlank()){Text(action)}
                 }
             }

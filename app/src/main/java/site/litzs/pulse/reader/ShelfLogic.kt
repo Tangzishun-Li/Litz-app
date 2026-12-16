@@ -12,6 +12,31 @@ internal val shelfSorts=listOf("最近阅读","书名","作者","阅读进度","
 internal const val FOLDER="架 · "
 internal const val SERIES="系列 · "
 
+/** Temporary, local refinements. They never create a group or change its manual order. */
+internal data class ShelfFilter(
+    val state:String="", val kind:String="", val flag:String="", val tag:String="", val source:String="",
+) {
+    val choices get()=listOf(state,kind,flag,tag,source).filter { it.isNotEmpty() }
+    val active get()=state.isNotEmpty() || kind.isNotEmpty() || flag.isNotEmpty() ||
+        tag.isNotEmpty() || source.isNotEmpty()
+
+    fun matches(v:Volume):Boolean =
+        (state.isEmpty() || ShelfLogic.matches(v,state)) &&
+            (kind.isEmpty() || ShelfLogic.matches(v,kind)) &&
+            (flag.isEmpty() || ShelfLogic.matches(v,flag)) &&
+            (source.isEmpty() || source==v.sourceName) &&
+            (tag.isEmpty() || tag in tags(v))
+
+    companion object {
+        val states=listOf("未读","在读","读完")
+        val kinds=listOf("连载","本地","漫画","文档")
+        val flags=listOf("收藏","置顶","追更","更新失败","暂停查更","未归档")
+        private val separators=Regex("[,，、;；\\s]+")
+        fun tags(v:Volume)=if(v.tags.isBlank())emptyList() else
+            v.tags.split(separators).filter(String::isNotBlank).distinct()
+    }
+}
+
 internal object ShelfLogic {
     val updating=MutableStateFlow<Set<String>>(emptySet())
     val builtin=listOf("全部","在读","收藏","追更","更新失败","未读","读完","连载","本地","漫画","文档","未归档","本地未分组","网络未分组")
@@ -19,6 +44,8 @@ internal object ShelfLogic {
         "全部" -> true
         "在读" -> !v.finished && (v.opened>0 || v.progress>0)
         "收藏" -> v.favorite
+        "置顶" -> v.pinned
+        "暂停查更" -> v.online && !v.watch
         "追更" -> v.online && v.newChapters>0
         "更新失败" -> v.online && v.failed
         "未读" -> v.opened==0L && v.progress==0 && !v.finished
@@ -70,9 +97,20 @@ internal object ShelfLogic {
         return if(order==8 || category.startsWith(SERIES) || sorted.none {it.pinned})sorted
             else sorted.sortedByDescending {it.pinned}
     }
-    fun search(books:List<Volume>,q:String)=if(q.isBlank())books else books.filter { v ->
-        v.title.contains(q,true) || v.author.contains(q,true) || v.groups.any {it.contains(q,true)} ||
-            v.kind.contains(q,true) || v.tags.contains(q,true) || v.series.contains(q,true) || v.sourceName.contains(q,true)
+    fun search(books:List<Volume>,q:String,filter:ShelfFilter=ShelfFilter()):List<Volume> {
+        val anyText=q.isBlank()
+        if(anyText && !filter.active)return books
+        return books.filter { v ->
+            filter.matches(v) && (anyText || v.title.contains(q,true) || v.author.contains(q,true) ||
+                v.groups.any {it.contains(q,true)} || v.kind.contains(q,true) || v.tags.contains(q,true) ||
+                v.series.contains(q,true) || v.sourceName.contains(q,true))
+        }
+    }
+    /** Keep earlier picks in selection order, including those outside the current search. */
+    fun selectVisible(selected:List<String>,visible:List<String>,invert:Boolean=false):List<String> {
+        val result=selected.toCollection(linkedSetOf())
+        for(id in visible)if(!result.add(id) && invert)result.remove(id)
+        return result.toList()
     }
     fun range(ids:List<String>,a:Int,b:Int):Set<String> {
         if(a !in ids.indices || b !in ids.indices)return emptySet()

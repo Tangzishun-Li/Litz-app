@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import io.legado.app.data.entities.RuleSub
 import java.io.File
 import org.junit.*
 import site.litzs.pulse.data.*
@@ -254,6 +255,7 @@ class FeatureJourneyTest {
             waitText("确定加入")
             ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("春季")
             tap("确定加入")
+            waitText("已整理 1 本书")
             ui.waitUntil(10000){ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()}
             Assert.assertTrue("春季" in ReaderStore.progress(c,sample).groups)
             ui.onNodeWithContentDescription("切换列表").performClick()
@@ -277,6 +279,53 @@ class FeatureJourneyTest {
             edition.edit().remove("rows").remove("shelf_display_v2").apply()
             p.edit().remove(sample.id+"shelf").remove(sample.id+"groups").apply()
             kotlinx.coroutines.runBlocking {ReaderStore.remove(c,sample)}
+        }
+    }
+
+    @Test fun selectAcrossShelfFiltersReviewAndAssignTwoGroups() {
+        val names=ShelfFolders.names(c)
+        val titles=listOf("山径拾遗","山径归途","椰林踏浪")
+        val books=titles.map { title ->
+            Volume(digest("shelf-selection-"+title),title,"海岛笔记","TXT",1L,listOf(Leaf("小序","one")))
+        }
+        val prefs=ReaderStore.prefs(c)
+        try {
+            books.forEach { v->
+                ReaderStore.folder(c,v.id).mkdirs()
+                ReaderStore.write(c,v)
+                prefs.edit().putString(v.id+"shelf","原书架").putInt(v.id+"percent",43).apply()
+            }
+            ShelfFolders.save(c,names+listOf("原书架","假日","散文"))
+            ui.onAllNodesWithText("阅读").onLast().performClick()
+            waitText("书房")
+            ui.onNodeWithContentDescription("管理书架").performClick()
+            ui.onNodeWithContentDescription("筛选选书").performClick()
+            ui.onNodeWithTag("shelf-query").performTextReplacement("山径")
+            waitText("当前 2 本")
+            tap("全选")
+            waitText("已选 2")
+            ui.onNodeWithTag("shelf-query").performTextReplacement("椰林")
+            waitText("当前 1 本")
+            waitText("含筛选外 2 本")
+            tap("反选")
+            waitText("已选 3")
+            tap("查看已选")
+            ui.onNodeWithTag("shelf-volume-"+books.last().id).performClick()
+            waitText("已选 2")
+            tap("分组")
+            waitText("确定加入")
+            for(name in listOf("散文","假日"))ui.onNode(hasText(name) and hasAnyAncestor(isDialog())).performClick()
+            waitText("已勾选 2 组")
+            tap("确定加入")
+            waitText("已整理 2 本书")
+            for(v in books.take(2)) {
+                Assert.assertEquals(listOf("原书架","散文","假日"),ShelfFolders.groups(prefs,v.id))
+                Assert.assertEquals(43,ReaderStore.progress(c,v).progress)
+            }
+            Assert.assertEquals(listOf("原书架"),ShelfFolders.groups(prefs,books.last().id))
+        } finally {
+            kotlinx.coroutines.runBlocking {books.forEach {if(ReaderStore.meta(c,it.id).isFile)ReaderStore.remove(c,it)}}
+            ShelfFolders.save(c,names)
         }
     }
 
@@ -313,10 +362,92 @@ class FeatureJourneyTest {
         }
     }
 
+    @Test fun combineSubscriptionsAndCheckAnotherEditionWithoutMovingProgress() {
+        val store=RuleStore(c)
+        val before=Sources.list(c)
+        val memory=SearchMemory(c)
+        val pin=memory.pinned
+        val recent=memory.recent
+        ShelfFixture().use { local->
+            val a=RuleSub(51321L,"晨读",local.origin+"/morning")
+            val b=RuleSub(51322L,"夜读",local.origin+"/evening")
+            val rows=(1..3).map {n->fixtureBook(local.origin+"/s"+n+"/","山间书屋 "+n).put("enabled",n!=3)}
+            val sites=rows.map {ReadingSource(it)}
+            val hit=ShelfHit("远山来信","阿青",local.origin+"/title")
+            val directory=listOf(WebChapter("第一章 初夏",local.origin+"/one"),WebChapter("第二章 山风",local.origin+"/two"))
+            val id=Serials.id(sites[0],hit)
+            try {
+                store.insert(a,b)
+                kotlinx.coroutines.runBlocking {
+                    for((sub,items) in listOf(a to rows.take(2),b to rows.drop(1))) {
+                        val doc=RuleLinks.read(c,org.json.JSONArray(items).toString())
+                        val plan=RuleImport.preview(c,sub,doc)
+                        RuleImport.apply(c,plan,plan.visible.ids,KeepOptions())
+                    }
+                    Serials.add(c,sites[0],hit,directory,1,startReading=false)
+                    ReaderStore.prefs(c).edit().putInt(id+"page",1).putInt(id+"offset",3).putInt(id+"percent",71).apply()
+                }
+                memory.pinned=SearchScope.single(sites[2])
+                ui.onAllNodesWithText("阅读").onLast().performClick()
+                tap("订阅")
+                ui.waitUntil(10000){ui.onAllNodesWithContentDescription("搜索订阅 晨读").fetchSemanticsNodes().isNotEmpty()}
+                ui.onNodeWithTag("rule-sub-"+a.id).performTouchInput {longClick()}
+                waitText("已选 1 项")
+                ui.onNodeWithTag("rule-sub-"+b.id).performClick()
+                waitText("已选 2 项")
+                tap("合并搜书")
+                waitText("2 / 3 可搜",true)
+                waitText("合并 2 份订阅  ·  已去重 1 条关联")
+                tap("明细")
+                waitText("订阅 · ",true)
+                waitText("已停用  ·  ",true)
+                tap("返回")
+                Assert.assertTrue(local.requests.isEmpty())
+                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("远山")
+                tap("搜索")
+                waitText("2 个版本",true)
+                Assert.assertEquals(2,local.requests.count {it=="/find"})
+                // The title is also on the resume card and cover behind the search sheet.
+                val result=hasAnyAncestor(hasTestTag("search-results"))
+                val work=result and hasTestTag("result-work") and hasText(hit.title) and hasText("2 个版本",substring=true)
+                val resume=result and hasTestTag("result-on-shelf") and hasText("在架")
+                ui.onNode(resume).assertIsDisplayed().assertHasClickAction()
+                ui.onNode(work).assertIsDisplayed().performTouchInput {click(center)}
+                val edition=result and hasTestTag("result-edition-"+sites[1].id)
+                ui.waitUntil(8000) {ui.onAllNodes(edition).fetchSemanticsNodes().size==1}
+                Assert.assertFalse(local.requests.contains("/title"))
+                Assert.assertEquals(71,ReaderStore.load(c,id).percent)
+                ui.onNode(edition).assertIsDisplayed().performClick()
+                waitText("目录 · 2 章")
+                tap("核对换源")
+                waitText("核对新目录")
+                waitText("将从「第二章 山风」继续")
+                tap("整本换源")
+                tap("取消")
+                Assert.assertEquals(1,local.requests.count {it=="/title"})
+                Assert.assertFalse(local.requests.contains("/two"))
+                Assert.assertEquals(SearchScope.single(sites[2]),memory.pinned)
+                val saved=ReaderStore.load(c,id)
+                Assert.assertEquals(3,saved.offset)
+                Assert.assertEquals(71,saved.percent)
+                Assert.assertEquals(sites[0].name,saved.sourceName)
+            } finally {
+                if(ReaderStore.meta(c,id).exists())kotlinx.coroutines.runBlocking {ReaderStore.remove(c,ReaderStore.load(c,id))}
+                store.delete(a,b)
+                Sources.change(c,before,sites.mapTo(hashSetOf()){it.id})
+                memory.pinned=pin
+                memory.recent=recent
+            }
+        }
+    }
+
     @Test fun addPreviewSearchAndBatchEdit(){
         val store=RuleStore(c)
         val before=Sources.list(c)
+        val groups=ShelfFolders.names(c)
         ShelfFixture().use { local ->
+            val source=ReadingSource(fixtureBook(local.origin+"/second/","云上书房"))
+            val id=Serials.id(source,ShelfHit("远山来信","阿青",local.origin+"/title"))
             try {
                 ui.onAllNodesWithText("阅读").onLast().performClick()
                 tap("订阅")
@@ -333,10 +464,15 @@ class FeatureJourneyTest {
                 waitText("已选 2 / 3  ·  66.7%")
                 waitText("原始 4  ·  重复 1",true)
                 shot("rule-preview")
-                ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("云上")
+                tap("旅行 3")
+                tap("只看已选")
+                waitText("当前显示 2")
+                ui.onNodeWithTag("rule-preview-filter").performTextReplacement("云上")
                 waitText("云上书房")
                 ui.waitUntil(4000) { ui.onAllNodesWithText("林间书屋").fetchSemanticsNodes().isEmpty() }
+                waitText("筛选外 1",true)
                 tap("清空")
+                waitText("当前显示 1")
                 tap("全选")
                 tap("导入所选  1")
                 waitText("已导入 1 条书源",true)
@@ -356,7 +492,8 @@ class FeatureJourneyTest {
         tap("已选书源")
         waitText("远山来信")
         Assert.assertEquals(searched,local.requests.count {it=="/find"})
-        tap("远山来信")
+        ui.onNode(hasTestTag("result-work") and hasText("远山来信") and
+            hasAnyAncestor(hasTestTag("search-results"))).assertIsDisplayed().performClick()
         waitText("目录 · 2 章")
         val beforeTrial=kotlinx.coroutines.runBlocking { site.litzs.pulse.data.ReaderStore.books(c).map {it.id} }
         tap("试读")
@@ -366,6 +503,19 @@ class FeatureJourneyTest {
         tap("返回目录")
         waitText("试读")
         Assert.assertEquals(beforeTrial,kotlinx.coroutines.runBlocking { site.litzs.pulse.data.ReaderStore.books(c).map {it.id} })
+        tap("加入分组")
+        waitText("选择或新建分组")
+        for(group in listOf("沿途","来信")) {
+            ui.onNodeWithTag("shelf-folder-name").performTextReplacement(group)
+            tap("新建并勾选")
+        }
+        waitText("已勾选 2 组")
+        tap("加入")
+        waitText("已加入书架 · 沿途、来信")
+        waitText("继续阅读")
+        Assert.assertEquals(listOf("沿途","来信"),ReaderStore.load(c,id).groups)
+        Assert.assertEquals(1,local.requests.count {it=="/one"})
+        Assert.assertEquals(1,local.requests.count {it=="/two"})
         ui.onNodeWithContentDescription("关闭面板").performClick()
         waitText("远山来信")
         tap("修改搜索")
@@ -410,7 +560,10 @@ class FeatureJourneyTest {
                 tap("停用")
                 waitText("已更新 1 个书源")
                 Assert.assertFalse(Sources.list(c).single { it.name=="云上书房" }.enabled)
+                Assert.assertEquals(listOf("沿途","来信"),ReaderStore.load(c,id).groups)
             } finally {
+                if(ReaderStore.meta(c,id).exists())kotlinx.coroutines.runBlocking {ReaderStore.remove(c,ReaderStore.load(c,id))}
+                ShelfFolders.save(c,groups)
                 store.findByUrl(local.subscription)?.let { store.delete(it) }
                 val added=Sources.list(c).filter { it.url.startsWith(local.origin+"/") }.map { it.id }.toSet()
                 Sources.change(c,before,added)

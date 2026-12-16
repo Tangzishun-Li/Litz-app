@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // RuleSubScreen.kt, HapeLee/legado-with-MD3 @ c42f954830ab2c36ca411dc75d88ccf590ab8ce1.
 // 2026-12-14: Litz sheet, local previews and optional guarded updates. Keep the upstream intents.
+// 2026-12-16: Add local group filters and explicit search scopes for imports and linked subscriptions.
 package site.litzs.pulse.ui
 
 import android.content.Intent
@@ -55,6 +56,7 @@ internal fun RuleSubscriptions(
     val state by model.uiState.collectAsState()
     val failure by model.readFailure.collectAsState()
     val revision by RuleStore.revision.collectAsState()
+    val sourcesRevision by Sources.revision.collectAsState()
     val scope=rememberCoroutineScope()
     var page by remember { mutableStateOf(RulePage.LIST) }
     var plan by remember { mutableStateOf<RulePlan?>(null) }
@@ -68,9 +70,10 @@ internal fun RuleSubscriptions(
     var failureNo by remember { mutableIntStateOf(0) }
     var delete by remember { mutableStateOf<RuleSubIntent?>(null) }
     var saveAndOpen by remember { mutableStateOf(false) }
-    var batch by remember { mutableStateOf<RuleSub?>(null) }
+    var batch by remember { mutableStateOf<SearchScope?>(null) }
     var undo by remember { mutableStateOf<RuleSub?>(null) }
     var last by remember { mutableStateOf<RuleSub?>(null) }
+    var imported by remember {mutableStateOf(emptySet<String>())}
     val listScroll=rememberLazyListState()
     fun dispatch(intent: RuleSubIntent) = model.onIntent(intent)
     fun task(label: String, block: suspend () -> Unit) {
@@ -111,15 +114,18 @@ internal fun RuleSubscriptions(
             else -> close()
         }
     }
-    LaunchedEffect(revision,state.items) {
+    // Filtering subscription titles must not repeatedly decrypt the store or inspect all sources.
+    LaunchedEffect(revision,sourcesRevision,batch==null) {
+        if(batch!=null)return@LaunchedEffect
         runCatching {
             withContext(Dispatchers.IO) {
                 val root=store.snapshot()
                 val local=RuleImport.local(root,"rss")+RuleImport.local(root,"replace")
                 local.forEach { it.problem }
-                RuleImport.history(c,state.items) to local
+                RuleImport.history(c,snapshot=root) to local
             }
         }.onSuccess { (log,items) -> history=log; extras=items }
+            .onFailure {if(it is CancellationException)throw it else {history=emptyMap();extras=emptyList()}}
     }
     LaunchedEffect(seed,addImmediately) {
         if (addImmediately && seed == null) dispatch(RuleSubIntent.Add)
@@ -162,8 +168,8 @@ internal fun RuleSubscriptions(
         page==RulePage.LIST && state.selectedIds.isNotEmpty() -> "已选 " + state.selectedIds.size + " 项"
         else -> page.title
     }
-    batch?.let { sub ->
-        OnlineLibrary(false,{batch=null},openBook,initial=SearchScope.from(sub))
+    batch?.let { range ->
+        OnlineLibrary(false,{batch=null},openBook,initial=range)
         return
     }
     undo?.let { sub ->
@@ -187,10 +193,22 @@ internal fun RuleSubscriptions(
             Small(busy,modifier=Modifier.weight(1f).padding(horizontal=12.dp))
             TextButton({job?.cancel()}) { Text("停止") }
         }
-        if (note.isNotBlank()) Row(verticalAlignment=Alignment.CenterVertically) {
-            Small(note,Print,Modifier.weight(1f),lines=4)
-            last?.let { sub -> TextButton({batch=sub}) { Text("搜这批书源") } }
-            IconButton({note="";last=null}) { Glyph(Mark.CLOSE,Quiet,17.dp,"关闭提示") }
+        if (note.isNotBlank()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
+            .background(SoftSea).padding(start=12.dp,end=4.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Small(note,Print,Modifier.weight(1f),lines=4)
+                IconButton({note="";last=null}) { Glyph(Mark.CLOSE,Quiet,17.dp,"关闭提示") }
+            }
+            last?.let { sub ->
+                val linked=history[sub.id]?.linked ?: 0
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    if(linked>imported.size)TextButton({batch=SearchScope(sites=imported)}) {
+                        Text("只搜本次 "+imported.size+" 个")
+                    }
+                    TextButton({batch=SearchScope.from(sub)}) { Text("搜这批书源") }
+                    if(linked>imported.size)Small("含历次导入共 "+linked+" 个",Tide,Modifier.align(Alignment.CenterVertically))
+                }
+            }
         }
         when (page) {
             RulePage.LIST -> SubscriptionList(state,history,extras.size,busy.isEmpty() && !failure,
@@ -208,6 +226,7 @@ internal fun RuleSubscriptions(
                     page=RulePage.LIST
                     plan=null
                     last=pending.owner?.takeIf { pending.document.type==RuleSubType.BOOK_SOURCE }
+                    imported=if(last==null)emptySet() else pending.importedIds(selected)
                     listScroll.requestScrollToItem(0)
                     note="已导入 " + count + " 条" + ruleTypes[pending.document.type] +
                         if (pending.document.type==RuleSubType.BOOK_SOURCE) "，搜索范围仅限这次订阅" else ""
@@ -258,7 +277,7 @@ internal fun RuleSubscriptions(
 @Composable
 private fun ColumnScope.SubscriptionList(
     state: RuleSubUiState, history: Map<Long,RuleLog>, extras: Int, active: Boolean,
-    scroll: LazyListState, onSearch: (RuleSub)->Unit, onUndo: (RuleSub)->Unit,
+    scroll: LazyListState, onSearch: (SearchScope)->Unit, onUndo: (RuleSub)->Unit,
     onExtras: () -> Unit, onIntent: (RuleSubIntent) -> Unit,
 ) {
     val multi=state.selectedIds.isNotEmpty()
@@ -273,12 +292,20 @@ private fun ColumnScope.SubscriptionList(
         LaunchedEffect(focus){focus.requestFocus()}
     }
     if (multi) {
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
+        val range=remember(state.selectedIds,history){ SearchScope.linked(state.selectedIds,history) }
+        val omitted=state.selectedIds.size-range.batches.size
+        Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
+            Button({onSearch(range)},enabled=active && !range.empty) {Text("合并搜书")}
             TextButton({onIntent(RuleSubIntent.SelectAll)}) { Text("全选") }
             TextButton({onIntent(RuleSubIntent.InvertSelection)}) { Text("反选") }
             TextButton({onIntent(RuleSubIntent.DeleteSelected)},enabled=active) { Text("移除",color=Copper) }
             TextButton({onIntent(RuleSubIntent.ClearSelection)}) { Text("取消") }
         }
+        Small(when {
+            range.empty -> "选中的订阅还没有关联书源，请先预览并导入。"
+            omitted>0 -> "将合并 "+range.batches.size+" 份订阅，跳过 "+omitted+" 份未关联书源的订阅。"
+            else -> "只搜已导入的关联书源，重合来源只查一次。"
+        },Tide,lines=2)
     } else Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
         Button({onIntent(RuleSubIntent.Add)},enabled=active) { Text("添加订阅") }
         Spacer(Modifier.weight(1f))
@@ -328,7 +355,7 @@ private fun ColumnScope.SubscriptionList(
             var menu by remember { mutableStateOf(false) }
             val select={ onIntent(RuleSubIntent.ToggleSelection(row)) }
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(if (selected) SoftSea else Paper)
-                .combinedClickable(enabled=active,onClick={
+                .testTag("rule-sub-"+row.id).combinedClickable(enabled=active,onClick={
                     if (multi) select() else onIntent(RuleSubIntent.Open(row))
                 },onLongClick=select).padding(start=14.dp,end=6.dp,top=12.dp,bottom=12.dp),
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)) {
@@ -347,7 +374,7 @@ private fun ColumnScope.SubscriptionList(
                 }
                 if (!multi && log!=null && log.linked>0) {
                     Column(Modifier.clip(RoundedCornerShape(16.dp)).background(SoftSea)
-                        .clickable(enabled=active){onSearch(row)}
+                        .clickable(enabled=active){onSearch(SearchScope.from(row))}
                         .sizeIn(minWidth=50.dp,minHeight=54.dp).padding(horizontal=5.dp,vertical=6.dp),
                         verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally) {
                         Glyph(Mark.SEARCH,Tide,18.dp,"搜索订阅 "+row.name)
@@ -358,7 +385,7 @@ private fun ColumnScope.SubscriptionList(
                     IconButton({menu=true},enabled=active){Glyph(Mark.MORE,desc="管理 "+row.name)}
                     DropdownMenu(menu,{menu=false}) {
                         fun send(intent: RuleSubIntent) { menu=false;onIntent(intent) }
-                        if(log!=null && log.linked>0) DropdownMenuItem(text={Text("搜这批书源")},onClick={menu=false;onSearch(row)})
+                        if(log!=null && log.linked>0) DropdownMenuItem(text={Text("搜这批书源")},onClick={menu=false;onSearch(SearchScope.from(row))})
                     if(log?.undo==true) DropdownMenuItem(text={Text("撤销最近一批")},onClick={menu=false;onUndo(row)})
                     DropdownMenuItem(text={Text("更新预览")},onClick={send(RuleSubIntent.Open(row))})
                         DropdownMenuItem(text={Text("编辑")},onClick={send(RuleSubIntent.Edit(row))})
@@ -436,7 +463,7 @@ private fun RuleEditor(sub: RuleSub, external: String, failureNo: Int, close: ()
 }
 
 @Composable
-private fun ColumnScope.RulePreview(
+internal fun ColumnScope.RulePreview(
     plan: RulePlan, active: Boolean, back: () -> Unit, apply: (Set<String>,KeepOptions) -> Unit,
 ) {
     val c=LocalContext.current
@@ -446,84 +473,119 @@ private fun ColumnScope.RulePreview(
     var picked by remember(plan){mutableStateOf(plan.selected)}
     var term by remember(plan){mutableStateOf("")}
     var status by remember(plan){mutableStateOf<RuleStatus?>(null)}
+    var group by remember(plan){mutableStateOf<String?>(null)}
+    var onlyPicked by remember(plan){mutableStateOf(false)}
     var settings by remember { mutableStateOf(false) }
     var takeover by remember(plan){mutableStateOf(false)}
     val counts=plan.counts
     val filter=term.trim()
     val byStatus=status
-    val results by produceState(plan.visible,plan,filter,byStatus) {
-        if (filter.isBlank() && byStatus==null) value=plan.visible
-        else {
+    val byGroup=group
+    val subset=if(onlyPicked)picked else null
+    val unfiltered=filter.isBlank() && byStatus==null && byGroup==null
+    // Do not let Select All apply a previous filter's rows during a long-list debounce.
+    val results by key(plan,filter,byStatus,byGroup) {
+        produceState<RuleRows?>(if(unfiltered)plan.visible else null) {
+            if(unfiltered)return@produceState
             if (filter.isNotEmpty() && plan.choices.size>120) delay(115)
-            value=withContext(Dispatchers.Default) {
-                RuleRows(plan.choices.filter { row ->
-                    val item=row.item
-                    (byStatus==null || byStatus==row.status) && (filter.isBlank() ||
-                        item.name.contains(filter,true) || item.group.contains(filter,true) ||
-                        item.site?.url?.contains(filter,true)==true)
-                })
-            }
+            value=withContext(Dispatchers.Default) {plan.filter(filter,byStatus,byGroup,null)}
         }
     }
-    val visible=results.rows
-    val indices=results.ids
+    // Removing one checked row must not empty the list and lose the review scroll position.
+    val rows=remember(results,subset) {
+        if(subset==null)results else results?.let {found-> RuleRows(found.rows.filter {it.item.id in subset})}
+    }
+    val visible=rows?.rows.orEmpty()
+    val indices=rows?.ids.orEmpty()
+    val outside=remember(picked,indices,unfiltered){if(unfiltered)0 else picked.count {it !in indices}}
+    val canPick=active && indices.isNotEmpty()
+    val scrolling=rememberLazyListState()
+    LaunchedEffect(filter,byStatus,byGroup,onlyPicked) {scrolling.requestScrollToItem(0)}
     Row(verticalAlignment=Alignment.CenterVertically) {
-        OutlinedTextField(term,{term=it},Modifier.weight(1f),placeholder={Text("名称、分组或域名")},singleLine=true,shape=RoundedCornerShape(16.dp))
+        OutlinedTextField(term,{term=it.take(120)},Modifier.weight(1f).testTag("rule-preview-filter"),
+            placeholder={Text("名称、分组或域名",maxLines=1)},singleLine=true,shape=RoundedCornerShape(16.dp),
+            trailingIcon={if(term.isNotEmpty())IconButton({term=""}){Glyph(Mark.CLOSE,Quiet,17.dp,"清除预览关键词")}})
         TextButton({settings=true}) { Text("导入选项") }
     }
-    ImportMeter(plan.document, visible.size, picked.size)
-    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-        FilterChip(status==null,{status=null},label={Text("全部 "+plan.choices.size)})
-        RuleStatus.entries.forEach { filter ->
-            if (counts.containsKey(filter)) FilterChip(status==filter,{ status=if(status==filter)null else filter },
-                label={Text(filter.label+" "+counts[filter])})
-        }
-    }
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
-        TextButton({picked=picked+indices}) { Text("全选") }
-        TextButton({picked=(picked-indices)+(indices-picked)}) { Text("反选") }
-        TextButton({picked=results.compatible}){Text("仅兼容项")}
-        TextButton({picked=emptySet()}) { Text("清空") }
-    }
-    LazyColumn(Modifier.weight(1f)) {
-        if (plan.conflicts.isNotEmpty()) item {
-            BookSwitch("改由本订阅更新",takeover,"与其他订阅重合 "+plan.conflicts.size+" 条。默认只关联，不覆盖原规则和更新来源。") {
-                takeover=it
-                plan.takeOver=it
-            }
-        }
-        if (plan.missing>0) item { Small("原订阅减少了 "+plan.missing+" 条，本机保留已有内容。",Copper,lines=3) }
-        if (visible.isEmpty()) item { Notice("没有匹配的规则") }
-        items(visible,key={it.item.id}) { row ->
-            val item=row.item
-            val selected=item.id in picked
-            val toggle={picked=if(selected)picked-item.id else picked+item.id}
-            Row(Modifier.fillMaxWidth().clickable(onClick=toggle).padding(vertical=8.dp),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                Checkbox(selected,{toggle()})
-                Column(Modifier.weight(1f)) {
-                    Strong(item.name)
-                    val detail=listOfNotNull(item.site?.kind,item.site?.host,item.group,if(!item.enabled)"停用" else null)
-                        .filter { it.isNotBlank() }.joinToString(" · ")
-                    if(detail.isNotBlank())Small(detail)
-                    if(row.old!=null && row.old.name!=item.name)Small("原名  "+row.old.name,Plum)
-                    if(row.old!=null && row.old.id in plan.conflicts) Small(if(takeover)"改由本订阅更新" else "仅关联，沿用原规则",Plum)
-                    if(item.problem.isNotBlank())Small(item.problem,Copper,lines=3)
+    val filters:@Composable ()->Unit = {
+        ImportMeter(plan.document, visible.size, picked.size)
+        LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+            item {FilterChip(onlyPicked,{onlyPicked=!onlyPicked},label={Text("只看已选")})}
+            item {FilterChip(status==null,{status=null},label={Text("全部 "+plan.choices.size)})}
+            RuleStatus.entries.forEach { filter ->
+                if (counts.containsKey(filter)) item {
+                    FilterChip(status==filter,{ status=if(status==filter)null else filter },
+                        label={Text(filter.label+" "+counts[filter])})
                 }
-                Small(row.status.label,when(row.status){
-                    RuleStatus.NEW -> Tide
-                    RuleStatus.UPDATE -> Plum
-                    RuleStatus.EDITED -> Copper
-                    else -> Quiet
-                })
             }
-            HorizontalDivider(color=Line)
+        }
+        val groupNames=remember(plan){plan.groups.keys.toList()}
+        if(groupNames.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+            item {FilterChip(group==null,{group=null},label={Text("全部分组")})}
+            if(plan.ungrouped>0)item {
+                FilterChip(group=="",{group=if(group=="")null else ""},label={Text("未分组 "+plan.ungrouped)})
+            }
+            items(groupNames,key={it}) { name->
+                FilterChip(group==name,{group=if(group==name)null else name},label={Text(name+" "+plan.groups[name],maxLines=1)})
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({picked=picked+indices},enabled=canPick) { Text("全选") }
+            TextButton({picked=(picked-indices)+(indices-picked)},enabled=canPick) { Text("反选") }
+            TextButton({picked=rows?.compatible.orEmpty()},enabled=canPick){Text("仅兼容项")}
+            TextButton({picked=emptySet();onlyPicked=false},enabled=active) { Text("清空") }
+            if(!unfiltered)TextButton({picked=indices},enabled=canPick){Text("只选当前")}
+        }
+    }
+    // On short screens let the filters scroll away. Keep the query and import action reachable.
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val compact=maxHeight<350.dp
+        Column(Modifier.fillMaxSize()) {
+            if(!compact)filters()
+            if(rows==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.weight(1f).testTag("rule-preview-rows"),state=scrolling) {
+                if(compact)item { Column { filters() } }
+                if (plan.conflicts.isNotEmpty()) item {
+                    BookSwitch("改由本订阅更新",takeover,"与其他订阅重合 "+plan.conflicts.size+" 条。默认只关联，不覆盖原规则和更新来源。") {
+                        takeover=it
+                        plan.takeOver=it
+                    }
+                }
+                if (plan.missing>0) item { Small("原订阅减少了 "+plan.missing+" 条，本机保留已有内容。",Copper,lines=3) }
+                if (rows!=null && visible.isEmpty()) item { Notice("没有匹配的规则") }
+                items(visible,key={it.item.id}) { row ->
+                    val item=row.item
+                    val selected=item.id in picked
+                    val toggle={picked=if(selected)picked-item.id else picked+item.id}
+                    Row(Modifier.fillMaxWidth().clickable(enabled=active,onClick=toggle).padding(vertical=8.dp),
+                        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                        Checkbox(selected,{toggle()},enabled=active)
+                        Column(Modifier.weight(1f)) {
+                            Strong(item.name)
+                            val detail=listOfNotNull(item.site?.kind,item.site?.host,item.group,if(!item.enabled)"停用" else null)
+                                .filter { it.isNotBlank() }.joinToString(" · ")
+                            if(detail.isNotBlank())Small(detail)
+                            if(row.old!=null && row.old.name!=item.name)Small("原名  "+row.old.name,Plum)
+                            if(row.old!=null && row.old.id in plan.conflicts) Small(if(takeover)"改由本订阅更新" else "仅关联，沿用原规则",Plum)
+                            if(item.problem.isNotBlank())Small(item.problem,Copper,lines=3)
+                        }
+                        Small(row.status.label,when(row.status){
+                            RuleStatus.NEW -> Tide
+                            RuleStatus.UPDATE -> Plum
+                            RuleStatus.EDITED -> Copper
+                            else -> Quiet
+                        })
+                    }
+                    HorizontalDivider(color=Line)
+                }
+            }
         }
     }
     Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
         TextButton(back) { Text("返回") }
-        Spacer(Modifier.weight(1f))
-        Button({apply(picked,options)},enabled=active && picked.isNotEmpty()) { Text("导入所选  "+picked.size) }
+        if(rows!=null && outside>0) Small("含筛选外 "+outside+" 条",Copper,Modifier.weight(1f),lines=2)
+        else Spacer(Modifier.weight(1f))
+        Button({apply(picked,options)},enabled=active && rows!=null && picked.isNotEmpty()) { Text("导入所选  "+picked.size) }
     }
     if (settings) {
         var opt by remember { mutableStateOf(options) }
