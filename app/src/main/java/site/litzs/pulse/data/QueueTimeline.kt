@@ -35,6 +35,8 @@ internal data class Deck(
     val ids:List<Long>,val stopAfter:Boolean=false,val seekable:Boolean=true,val failure:PlaybackIssue=PlaybackIssue.NONE,
     val bookMix:BookMix?=null,
     val shuffled:List<Long> = emptyList(),
+    // Closing the player keeps a resumable queue. Collapsing just the strip is window-local.
+    val dismissed:Boolean=false,
 ) {
     // Preserve the 5.1 constructor as well as the old queue file format on direct updates.
     constructor(songs: List<Track> = emptyList(), index: Int = 0, position: Long = 0,
