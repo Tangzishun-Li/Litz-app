@@ -134,7 +134,7 @@ private fun ShelfSettings(close: () -> Unit) {
 }
 
 @Composable
-private fun DeskSearch(doors: MusicDoors) {
+private fun DeskSearch(doors: MusicDoors, findSaved: () -> Unit) {
     var range by rememberSaveable { mutableStateOf(MusicOrigin.PHONE) }
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clip(CircleShape).background(Panel),
@@ -145,6 +145,7 @@ private fun DeskSearch(doors: MusicDoors) {
             Spacer(Modifier.width(9.dp))
             Text("搜索音乐", color = Quiet, fontSize = 15.sp)
         }
+        IconButton(findSaved) { Glyph(Mark.BOOKMARK, Tide, 18.dp, "查找收藏") }
         Spacer(Modifier.height(18.dp).width(1.dp).background(Line))
         Box {
             TextButton({ menu = true }) {
@@ -261,6 +262,7 @@ internal fun MusicHome(
     var song by remember { mutableStateOf<Track?>(null) }
     var mix by remember { mutableStateOf<Mix?>(null) }
     var menu by remember { mutableStateOf<CollectionAction?>(null) }
+    var findSaved by rememberSaveable { mutableStateOf(false) }
     val snap by produceState(MusicHomeSnapshot(), revision) {
         try { value = ListeningLibrary.home(c) }
         catch (e: CancellationException) { throw e }
@@ -288,7 +290,7 @@ internal fun MusicHome(
     LazyColumn(Modifier.fillMaxSize().testTag("music-home"), state = state,
         contentPadding = PaddingValues(top = 3.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item("search") { Box(Modifier.padding(horizontal = 18.dp)) { DeskSearch(doors) } }
+        item("search") { Box(Modifier.padding(horizontal = 18.dp)) { DeskSearch(doors) { findSaved = true } } }
         item("highlight") {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val width = if (featured.isEmpty()) maxWidth - 36.dp else (maxWidth * .72f).coerceIn(255.dp, 370.dp)
@@ -395,6 +397,9 @@ internal fun MusicHome(
             }
         }
     }
+    if (findSaved) SavedCollection(snap, close = { findSaved = false },
+        openMix = { findSaved = false; mix = it }, openGroup = { findSaved = false; record = it },
+        likes = { findSaved = false; opened(MusicView.FAVORITES) })
     mix?.let { LocalMixEditor(it, { mix = null }, play) }
     song?.let { t -> TrackSheet(t, { song = null }) { play(listOf(t), t) } }
     record?.let { b ->
@@ -426,5 +431,62 @@ private fun Ribbon(name: String, open: () -> Unit, label: String = "全部", con
         Box(Modifier.padding(horizontal = 18.dp)) { Section(name, label, open) }
         LazyRow(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), content = content)
+    }
+}
+
+@Composable
+private fun SavedCollection(snap: MusicHomeSnapshot, close: () -> Unit, openMix: (Mix) -> Unit,
+    openGroup: (MusicBookmark) -> Unit, likes: () -> Unit) {
+    var term by rememberSaveable { mutableStateOf("") }
+    val query = term.trim()
+    val mixes = remember(snap, query) { snap.mixes.filter { it.mix.title.contains(query, true) } }
+    val saved = remember(snap, query) {
+        snap.saved.filter { it.title.contains(query, true) || it.cover.artist.contains(query, true) }
+    }
+    val liked = "我喜欢".contains(query, true)
+    LibrarySheet("查找收藏", close, "在本机查找，包括已隐藏的分区") {
+        OutlinedTextField(term, { term = it.take(80) }, Modifier.fillMaxWidth().testTag("saved-filter"),
+            placeholder = { Text("歌单、收藏专辑或关注歌手") }, shape = Corners, singleLine = true)
+        LazyColumn(Modifier.weight(1f).testTag("saved-results"), contentPadding = PaddingValues(vertical = 10.dp)) {
+            if (liked) item {
+                SavedRow("我喜欢", snap.liked.toString() + " 首", snap.likesCover, false, likes)
+            }
+            if (mixes.isNotEmpty()) {
+                item { Caption("手机歌单  ·  " + mixes.size, Tide, Modifier.padding(vertical = 8.dp)) }
+                items(mixes, key = { it.mix.id }) { tile ->
+                    SavedRow(tile.mix.title, tile.mix.size.toString() + " 首", tile.cover, tile.mix.pinned) {
+                        openMix(tile.mix)
+                    }
+                }
+            }
+            for (facet in listOf(LibraryFacet.ALBUM, LibraryFacet.ARTIST)) {
+                val matches = saved.filter { it.id.facet == facet }
+                if (matches.isNotEmpty()) {
+                    item { Caption((if (facet == LibraryFacet.ALBUM) "收藏专辑" else "关注歌手") + "  ·  " + matches.size,
+                        Tide, Modifier.padding(vertical = 8.dp)) }
+                    items(matches) { item ->
+                        SavedRow(item.title, if (facet == LibraryFacet.ALBUM) item.cover.artist else "已关注",
+                            item.cover, item.pinned) { openGroup(item) }
+                    }
+                }
+            }
+            if (!liked && mixes.isEmpty() && saved.isEmpty()) item { Small("没有匹配的收藏，试试其他名称") }
+        }
+    }
+}
+
+@Composable
+private fun SavedRow(name: String, hint: String, art: Track?, pinned: Boolean, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(Corners).clickable(onClick = open).padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (art != null) Cover(art, 46.dp)
+        else Box(Modifier.size(46.dp).background(SoftSea, Corners), contentAlignment = Alignment.Center) {
+            Glyph(Mark.MUSIC, Tide, 20.dp)
+        }
+        Column(Modifier.weight(1f)) {
+            Strong(name)
+            Small(hint, lines = 1)
+        }
+        if (pinned) Glyph(Mark.PIN, Tide, 16.dp, "已置顶")
     }
 }

@@ -153,7 +153,7 @@ internal object LitzPlayer {
         loaded=true
         val time=SystemClock.elapsedRealtime()
         if(force || old.ended!=deck.ended || old.loading!=deck.loading && deck.bookMix!=null ||
-            old.index!=deck.index || old.songs!==deck.songs ||
+            old.index!=deck.index || old.songs!==deck.songs || old.shuffled != deck.shuffled ||
             old.playing!=deck.playing || old.mode!=deck.mode || time-lastSave>=15_000) {
             lastSave=time
             if(deck.bookMix!=null)AudioBooks.capture(c,deck)
@@ -670,7 +670,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             player.playbackState==Player.STATE_READY && !player.isCurrentMediaItemSeekable)return
         meter.stop()
         player.seekTo(ms.coerceAtLeast(0))
-        update()
+        // A paused session has no periodic sampler. Persist this explicit seek before restart.
+        update(forceSave = true)
     }
 
     fun jump(index:Int) {
@@ -806,7 +807,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onEvents(player:Player,events:Player.Events) { update() }
 
-    private fun update() {
+    private fun update(forceSave: Boolean = false) {
         if (stopping || rebuilding || playlist.isEmpty()) return
         val now=SystemClock.elapsedRealtime()
         if (end>0 && now>=end) {
@@ -840,7 +841,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             player.bufferedPosition.coerceAtLeast(0),player.isPlaying,loading,mode,end,notice,
             player.playbackState==Player.STATE_ENDED,occurrences,after,
             failure==PlaybackIssue.NONE && pendingPosition==null &&
-                (player.isCurrentMediaItemSeekable || player.playbackState==Player.STATE_IDLE && duration>0),failure,bookMix,path.shuffled))
+                (player.isCurrentMediaItemSeekable || player.playbackState==Player.STATE_IDLE && duration>0),failure,bookMix,path.shuffled), forceSave)
         val ticking=player.isPlaying || loading || end>0
         if (ticking && sampler?.isActive!=true) sampler=scope.launch {
             while (isActive) {

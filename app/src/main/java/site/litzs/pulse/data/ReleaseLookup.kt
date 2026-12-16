@@ -155,6 +155,8 @@ internal object ReleaseLookup {
         return rows.mapNotNull { row ->
             val choice=byTitle[row.track.name.musicKey()].orEmpty().singleOrNull { it.matches(row.track) }
                 ?:return@mapNotNull null
+            if (row.track.duration <= 0 || choice.seconds <= 0 ||
+                row.track.pressing.releaseId.let { it.isNotBlank() && it != choice.release }) return@mapNotNull null
             row.change(choice.fields() + (LabelField.ART to art),fill=true,origin="MusicBrainz · 整张专辑",
                 release=choice.release,recording=choice.recording)
         }

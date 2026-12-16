@@ -33,7 +33,7 @@ import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 
 @Composable
-internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand: () -> Unit) {
+internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, preview: Long? = null, expand: () -> Unit) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     val prefs=remember { SongLyrics.prefs(c) }
@@ -170,7 +170,10 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
             else -> key(t.key,choice) {
                 TimedLyrics(primary.raw,deck.position.coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),deck.seekable,
                     large=true,adjust=offset,parsed=lines,playing=deck.playing,focus=focus,sing=sing,
-                    secondary=companion,paired=paired) { LitzPlayer.seek(c,it.toLong()) }
+                    secondary=companion,paired=paired,preview=preview) {
+                    val live = LitzPlayer.state.value
+                    if (live.currentId == deck.currentId && live.seekable) LitzPlayer.seek(c,it.toLong())
+                }
             }
         }
     }
@@ -179,7 +182,7 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, expand
 @Composable
 internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boolean = false, adjust: Int = 0,
     parsed: List<LyricLine>? = null, playing:Boolean=false, focus:Boolean=false, sing:Boolean=false,
-    secondary:Int=-2, paired:Map<Int,String> = emptyMap(), seek: (Int) -> Unit) {
+    secondary:Int=-2, paired:Map<Int,String> = emptyMap(), preview:Long? = null, seek: (Int) -> Unit) {
     val lines=parsed ?: remember(raw) { LyricTimeline.parse(raw.orEmpty()) }
     val time=(position.toLong()+adjust).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt()
     val active=LyricTimeline.index(lines,time)
@@ -225,7 +228,24 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
                 }
             }
         }
-        if (manual && lines.isNotEmpty()) FilledTonalButton({manual=false},Modifier.align(Alignment.BottomEnd)) {
+        // Show the proposed line separately. Do not move the user's reading anchor until commit.
+        if (preview != null && lines.isNotEmpty()) {
+            val moment = (preview + adjust).coerceIn(-1, Int.MAX_VALUE.toLong()).toInt()
+            val target = lines.getOrNull(LyricTimeline.index(lines, moment))
+            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().testTag("lyric-preview"),
+                color = Navy, shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(horizontal = 15.dp, vertical = 9.dp)) {
+                    Small("定位预览  ·  " + clockText(preview), Apricot, lines = 1)
+                    Strong(target?.text?.substringBefore('\n') ?: "前奏", 16, Color.White, lines = 2)
+                    val sub = when (secondary) {
+                        -2 -> target?.translation
+                        -3 -> target?.phonetic
+                        else -> target?.let { paired[it.at] }
+                    }
+                    if (!sub.isNullOrBlank()) Small(sub, Cloud, lines = 1)
+                }
+            }
+        } else if (manual && lines.isNotEmpty()) FilledTonalButton({manual=false},Modifier.align(Alignment.BottomEnd)) {
             Text("回到当前")
         }
     }

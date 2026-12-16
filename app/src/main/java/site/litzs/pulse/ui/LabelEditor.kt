@@ -49,7 +49,6 @@ private fun DetailsForm(row:LabelRow,close:()->Unit) {
     var preview by remember {mutableStateOf<List<LabelChange>?>(null)}
     var selecting by remember {mutableStateOf<List<ReleaseCandidate>?>(null)}
     var decision by remember {mutableStateOf<ReleaseCandidate?>(null)}
-    var overwrite by remember {mutableStateOf(false)}
     val list=rememberLazyListState()
     fun run(block:suspend ()->Unit) {
         if(matching || saving)return
@@ -67,9 +66,14 @@ private fun DetailsForm(row:LabelRow,close:()->Unit) {
     fun update(field:LabelField,value:String) {
         if(field !in locked)fields=fields+(field to value.take(field.limit))
     }
-    fun accept(item:ReleaseCandidate,fill:Boolean) {
-        item.fields().forEach { (key,value) -> if (!fill || fields[key].isNullOrBlank()) update(key,value) }
-        release=item.release;recording=item.recording;proposed=true
+    fun accept(item: ReleaseCandidate, selected: Set<LabelField>) {
+        item.fields().forEach { (key, value) -> if (key in selected) update(key, value) }
+        // Borrowing text from a different edition must not silently relink future album lookups.
+        if (item.matches(t) && (release.isBlank() || release == item.release)) {
+            release = item.release
+            recording = item.recording
+        }
+        proposed=true
         decision=null;selecting=null
         scope.launch {list.animateScrollToItem(0)}
     }
@@ -164,7 +168,7 @@ private fun DetailsForm(row:LabelRow,close:()->Unit) {
             LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 items(choices) { result ->
                     val mismatch=result.differentVersion(t)
-                    PanelBox(color=if(result.matches(t))SoftSea else Paper,pad=14,click={decision=result;overwrite=false}) {
+                    PanelBox(color=if(result.matches(t))SoftSea else Paper,pad=14,click={decision=result}) {
                         Strong(result.title,17,lines=2)
                         Small(listOf(result.artist,result.album,result.year).filter { it.isNotBlank() }.joinToString("  ·  "),lines=3)
                         if(result.remark.isNotBlank())Small(result.remark,lines=3)
@@ -177,22 +181,15 @@ private fun DetailsForm(row:LabelRow,close:()->Unit) {
         }
     }
     decision?.let { result ->
-        AlertDialog(onDismissRequest={decision=null},title={Text(result.title)},text={
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Small(result.artist+"  ·  "+result.album,Print,lines=4)
-                if(result.differentVersion(t))Small("候选和原录音的时长或版本不同。请核对，音频本身不会变动。",Copper,lines=4)
-                BookSwitch("也替换已有的文字",overwrite,"仍然保留锁定字段"){overwrite=it}
-            }
-        },confirmButton={TextButton({accept(result,!overwrite)}){Text(if(overwrite)"填入草稿" else "只补空缺")}},
-            dismissButton={TextButton({decision=null}){Text("返回")}})
+        CandidateReview(t, result, fields, locked, { decision = null }) { accept(result, it) }
     }
     preview?.let {changes ->
-        LabelPreview(changes,{preview=null}) {
+        LabelPreview(changes,{preview=null}) { approved ->
             preview=null
             run {
                 saving=true
-                ListeningLibrary.applyLabels(c,changes)
-                LitzPlayer.refreshLabels(c,changes.map {it.after})
+                ListeningLibrary.applyLabels(c,approved)
+                LitzPlayer.refreshLabels(c,approved.map {it.after})
                 close()
             }
         }
@@ -204,5 +201,60 @@ private fun LockLabel(field:LabelField,locked:Set<LabelField>,set:(Set<LabelFiel
     val on=field in locked
     TextButton({set(if(on)locked-field else locked+field)},Modifier.testTag("lock-"+field.name)) {
         Text(if(on)"已锁" else "锁定",color=if(on)Tide else Quiet)
+    }
+}
+
+@Composable
+internal fun CandidateReview(track: Track, candidate: ReleaseCandidate, draft: Map<LabelField, String>,
+    locked: Set<LabelField>, close: () -> Unit, accept: (Set<LabelField>) -> Unit) {
+    val changes = candidate.fields().filter { (key, value) -> value != draft[key].orEmpty().trim() }
+    val available = changes.keys - locked
+    val empty = available.filterTo(mutableSetOf()) { draft[it].isNullOrBlank() }
+    val uncertain = !candidate.matches(track)
+    var selection by remember(candidate, draft, locked) {
+        mutableStateOf<Set<LabelField>>(if (uncertain) emptySet() else empty)
+    }
+    LibrarySheet("核对录音资料", close, "MusicBrainz  ·  仅勾选的字段会填入草稿") {
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                PanelBox(color = if (uncertain) SoftOrange else SoftSea, pad = 14) {
+                    Strong(candidate.title, 18, lines = 2)
+                    Small(listOf(candidate.artist, candidate.album, candidate.remark)
+                        .filter(String::isNotBlank).joinToString("  ·  "), lines = 3)
+                    fun duration(seconds: Int) = if (seconds > 0) clockText(seconds * 1000L) else "未知"
+                    Small("原录音 " + duration(track.duration) + "  /  候选 " + duration(candidate.seconds), Print)
+                    Small(when {
+                        candidate.differentVersion(track) -> "版本、时长或录音编号不同。只借用文字，保留原录音关联。"
+                        uncertain -> "歌手、专辑或时长尚未核实。请逐项选择，不更改录音关联。"
+                        else -> "录音匹配。默认仅补空缺，已锁字段会保留。"
+                    }, if (uncertain) Copper else Tide, lines = 4)
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    if (!uncertain) {
+                        TextButton({ selection = empty }) { Text("只补空缺") }
+                        TextButton({ selection = available }) { Text("选择全部差异") }
+                    }
+                    TextButton({ selection = emptySet() }) { Text("清空选择") }
+                }
+                if (available.isEmpty()) Small("没有可修改的差异，请检查锁定字段或返回选择其他版本。", lines = 3)
+            }
+            items(changes.keys.toList(), key = { it.name }) { field ->
+                val enabled = field in available
+                val checked = field in selection
+                fun toggle() { selection = if (checked) selection - field else selection + field }
+                Row(Modifier.fillMaxWidth().testTag("candidate-" + field.name).clickable(enabled = enabled) { toggle() }
+                    .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Caption(field.title + if (!enabled) "  ·  已锁定" else "")
+                        Small(draft[field].orEmpty().ifBlank { "未填" }, lines = 4)
+                        Strong(changes.getValue(field), 16, if (checked) Tide else Print, lines = 4)
+                    }
+                    Checkbox(checked, onCheckedChange = null, enabled = enabled)
+                }
+                HorizontalDivider(color = Line)
+            }
+        }
+        Button({ accept(selection.intersect(available)) }, Modifier.fillMaxWidth().testTag("candidate-apply"),
+            enabled = selection.isNotEmpty()) { Text("填入草稿  ·  " + selection.size + " 项") }
     }
 }

@@ -22,7 +22,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
@@ -37,9 +40,11 @@ internal class MusicWindow(initial: Int = -1) {
     var page by mutableIntStateOf(initial)
         private set
     var anchor by mutableStateOf(Rect.Zero)
+    var lifted: Rect? = null
+    var coverAlpha by mutableFloatStateOf(1f)
     fun expand() { page = 0 }
     fun queue() { page = 2 }
-    fun close() { page = -1 }
+    fun close() { page = -1; lifted = null; coverAlpha = 1f }
     companion object {
         val saver = Saver<MusicWindow, Int>(save = { it.page }, restore = { MusicWindow(it) })
     }
@@ -62,34 +67,84 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
     val window = LocalMusicWindow.current
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     val song = deck.track ?: return
-    val threshold = with(LocalDensity.current) { 16.dp.toPx() }
-    var pull by remember { mutableFloatStateOf(0f) }
-    val lift by animateFloatAsState(pull, label = "抬起播放栏")
+    val directionality = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val threshold = with(LocalDensity.current) { 32.dp.toPx() }
+    val travel = threshold * 5
+    var widthPx by remember { mutableIntStateOf(0) }
+    var pull by remember(deck.currentId) { mutableFloatStateOf(0f) }
+    var held by remember(deck.currentId) { mutableStateOf(false) }
+    val settle by animateFloatAsState(pull, animationSpec = if (held) androidx.compose.animation.core.snap()
+        else androidx.compose.animation.core.tween(165), label = "放回播放栏")
+    val lift = if (held) pull else settle
+    val fraction = lift / travel
     val expand by rememberUpdatedState(open)
+    // The pointer surface never moves. Only its children follow the finger, including on reversal.
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 5.dp)
-        .graphicsLayer { translationY = -lift * 0.36f }
-        .testTag("music-strip").shadow(5.dp, RoundedCornerShape(23.dp))
-        .clip(RoundedCornerShape(23.dp))
-        .background(Brush.horizontalGradient(listOf(Navy, Color(0xff20433f))))
-        .pointerInput(threshold) {
-            detectVerticalDragGestures(
-                onDragStart = { pull = 0f },
-                onDragCancel = { pull = 0f },
-                onDragEnd = { val launch = pull >= threshold; pull = 0f; if (launch) expand() }
-            ) { change, dy -> change.consume(); pull = (pull - dy).coerceIn(0f, threshold * 3) }
+        .onSizeChanged { widthPx = it.width }.testTag("music-strip")
+        .pointerInput(threshold, deck.currentId, widthPx, directionality) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var delta = Offset.Zero
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                        if (change.id != down.id || change.isConsumed) break
+                        delta += change.positionChange()
+                        if (!held) {
+                            if (!change.pressed) break
+                            if (delta.getDistance() < viewConfiguration.touchSlop) continue
+                            if (delta.y >= 0 || -delta.y < abs(delta.x) * 1.15f) break
+                            held = true
+                        }
+                        change.consume()
+                        pull = (-delta.y).coerceIn(0f, travel)
+                        if (!change.pressed) {
+                            if (pull >= threshold && LitzPlayer.state.value.currentId == deck.currentId) {
+                                val start = window?.anchor
+                                if (start != null && !start.isEmpty && size.width >= 212.dp.toPx()) {
+                                    val k = pull / travel
+                                    val dx = (size.width / 2f - 31.dp.toPx()) * k
+                                    val radius = start.width * (.5f + k)
+                                    val sign = if (directionality == LayoutDirection.Ltr) 1 else -1
+                                    window?.lifted = Rect(start.center + Offset(sign * dx, -pull), radius)
+                                }
+                                expand()
+                            }
+                            break
+                        }
+                    }
+                } finally {
+                    held = false
+                    pull = 0f
+                }
+            }
         }) {
         val width = maxWidth
+        val shape = RoundedCornerShape(23.dp)
+        Box(Modifier.matchParentSize().graphicsLayer {
+            transformOrigin = TransformOrigin(.5f, 1f)
+            scaleY = 1f + lift / size.height.coerceAtLeast(1f) * 1.4f
+        }.shadow(5.dp, shape).background(Brush.horizontalGradient(listOf(Navy, Color(0xff20433f))), shape))
         Row(Modifier.fillMaxWidth().padding(start = 9.dp, end = 5.dp, top = 7.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).clip(RoundedCornerShape(13.dp)).clickable(onClickLabel = "展开播放器", onClick = open)
+            Row(Modifier.weight(1f).zIndex(1f).clickable(onClickLabel = "展开播放器", onClick = open)
                 .testTag("open-player").heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (width >= 212.dp) Box(Modifier.onGloballyPositioned { window?.anchor = it.boundsInWindow() }) {
-                    key(song.key) { Cover(song, 44.dp) }
+                if (width >= 212.dp) Box(Modifier.zIndex(1f).onGloballyPositioned { window?.anchor = it.boundsInWindow() }) {
+                    Box(Modifier.graphicsLayer {
+                        val sign = if (directionality == LayoutDirection.Ltr) 1 else -1
+                        translationX = sign * (widthPx / 2f - 31.dp.toPx()) * fraction
+                        translationY = -lift
+                        scaleX = 1f + 2f * fraction
+                        scaleY = scaleX
+                        alpha = window?.coverAlpha ?: 1f
+                    }) { key(song.key) { Cover(song, 44.dp) } }
                 }
                 Column(Modifier.weight(1f)) {
                     Strong(song.name, 15, Color.White)
                     Small(when {
+                        held && pull >= threshold -> "松开展开"
+                        held -> "继续上拉"
                         deck.error.isNotBlank() -> deck.error
                         deck.loading -> "正在缓冲"
                         deck.ended -> "播放结束"
@@ -117,7 +172,7 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().align(Alignment.BottomCenter).height(2.dp).background(Color.White.copy(.14f))) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 15.dp).align(Alignment.BottomCenter).height(2.dp).background(Color.White.copy(.14f))) {
             val position = if (deck.duration > 0) deck.position.toFloat() / deck.duration else 0f
             Box(Modifier.fillMaxHeight().fillMaxWidth(position.coerceIn(0f,1f)).background(Foam))
         }
