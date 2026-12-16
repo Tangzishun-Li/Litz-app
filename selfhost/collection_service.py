@@ -19,6 +19,7 @@ from urllib.request import Request
 from sampler import http
 import music_shelf
 from music_account import AccountPlaylists
+from netease_session import NeteaseSession
 from music_shelf import Problem, check
 from process_stats import Snapshots
 
@@ -176,6 +177,7 @@ class Library:
         self.db = str(db)
         self.engine = MusicEngine(helper)
         self.personal = AccountPlaylists()
+        self.netease = NeteaseSession()
         self.costs = Snapshots()
         with self.connect() as conn:
             conn.executescript("""
@@ -465,6 +467,8 @@ class Library:
             if path == "/music/status":
                 return self.status()
             raise Problem(404)
+        if path == "/music/netease":
+            return self.netease.request(self, ORIGIN, body)
         data = decode(body)
         if path == "/links/pair":
             return self.pair(data)

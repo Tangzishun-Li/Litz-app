@@ -92,7 +92,9 @@ class MusicJourneyTest {
             }
             ui.onNodeWithContentDescription("整理与任务").assertIsDisplayed().assertHasClickAction()
             val home = ui.onNodeWithTag("music-home")
-            listOf("飞牛音乐", "网易云歌单", "我喜欢", "在线收藏").forEach { title ->
+            ui.onNodeWithText("继续收听").assertDoesNotExist()
+            ui.onNodeWithTag("listening-jacket").assertDoesNotExist()
+            listOf("我喜欢的音乐", "飞牛音乐", "网易云歌单", "我喜欢", "在线收藏").forEach { title ->
                 home.performScrollToNode(hasText(title))
                 ui.onNodeWithText(title).assertIsDisplayed().assertHasClickAction()
                 val metrics = mutableListOf<TextLayoutResult>()
@@ -104,6 +106,7 @@ class MusicJourneyTest {
                 Assert.assertFalse("$title height deviation, bounds=" + result.size + " text=" +
                     result.multiParagraph.height, result.didOverflowHeight)
                 Assert.assertFalse(title, result.hasVisualOverflow)
+                Assert.assertEquals(title, 1, result.lineCount)
             }
             Assert.assertEquals(12_000L, LitzPlayer.state.value.position)
             Assert.assertFalse(LitzPlayer.state.value.playing)

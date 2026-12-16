@@ -17,6 +17,23 @@ internal object DownloadReview {
     private val gate=Mutex()
     private fun store(c:Context)=c.getSharedPreferences("verified-receipts",0)
     private fun prefix(profile:NasProfile)=digest(PhoneIdentity.EDGE+"|"+profile.identity)+"-"
+    // A manually detached receipt is a negative choice, even if a local title matches.
+    internal fun cloudPointers(c: Context, profiles: List<NasProfile>): Map<String, String> {
+        if (profiles.isEmpty()) return emptyMap()
+        val saved = store(c).all
+        return buildMap {
+            for (profile in profiles) {
+                val key = prefix(profile)
+                for ((name, value) in saved) when {
+                    name.startsWith("skip:" + key) && value == true -> put(name.removePrefix("skip:" + key), "")
+                    name.startsWith(key) && value is String -> {
+                        val song = name.removePrefix(key)
+                        if (song !in this) put(song, value)
+                    }
+                }
+            }
+        }
+    }
     fun candidates(t:Track,page:NasPage):IndexChoices {
         val related=page.tracks.filter {it.onNas}.distinctBy {it.document}
         val exact=related.filter {s->
@@ -40,11 +57,20 @@ internal object DownloadReview {
         }
     }
     suspend fun verify(c:Context,api:NasMusic,song:Track,value:Track) = gate.withLock {
+        require(song.state == "done")
         confirm(c,api,song,value,false)
     }
 
+    /** Explicitly link an existing recording without creating a receipt or an import job. */
+    suspend fun linkExisting(c: Context, api: NasMusic, song: Track, value: Track) = gate.withLock {
+        require(song.song && song.source == "netease" && song.document.isEmpty() &&
+            song.key.matches(Regex("[0-9a-f]{24}")))
+        confirm(c, api, song, value, false)
+    }
+
     private suspend fun confirm(c:Context,api:NasMusic,song:Track,value:Track,auto:Boolean) = withContext(Dispatchers.IO) {
-        require(Part.MUSIC.enabled(c) && song.state=="done" && value.onNas)
+        require(Part.MUSIC.enabled(c) && value.onNas && value.song)
+        if (auto) require(song.state == "done")
         MusicRoutes.ensureNetwork(c)
         val binding=prefix(api.profile)
         if(auto) check(InboxMonitor.enabled(c))
