@@ -66,6 +66,18 @@ docker compose exec litz python manage.py pair
 
 设备上报凭证、手机签名和备份令牌各有独立作用。停用手机后，已发给主机或 NAS 的凭证仍然有效，需要时请在设备管理中单独解除。不要向别人发送令牌或终端截图。
 
+### Mac 只读监控
+
+Mac 可以与已绑定的手机同时使用。请在带有 `selfhost/desktop.py` 的新版网关上操作。较早版本没有这个入口，升级时请保留原来的数据卷。Mac 访问默认关闭，无需运行手机换机命令。
+
+1. 确认域名仅通过 HTTPS 提供服务。后端端口只允许本机或受控的 Docker 网络访问。自建反代应覆盖 `X-Forwarded-Proto` 为实际协议，并保留 `Authorization`。随附的 [Caddy 会设置这些转发头](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults)。请勿公开后端端口或记录请求头。
+2. 在服务器的 `selfhost` 目录运行 `docker compose exec litz python manage.py desktop-token`。把终端显示的 43 位令牌粘贴到 Mac 的连接设置中，地址填服务网关的 HTTPS 地址，例如 `https://litz.example.org`。请勿把令牌拼在网址里。网关只存摘要，不能找回原文。
+3. 需要换机或令牌遗失时，再运行一次 `desktop-token` 即可使旧令牌失效。要关闭 Mac 入口，运行 `docker compose exec litz python manage.py desktop-revoke`。这两个命令不改变手机绑定、NAS、设备上报及备份权限。只停用手机也不会撤销 Mac 令牌。卸载或转让 Mac 前请另行清理本地数据。
+
+Mac 凭据只允许读取 `GET /pulse-edge/desktop` 的状态摘要。未授权返回空的 401。摘要包括网关和已配对主机的显示名、最近一次 CPU 与内存读数、采样时间、有效的 Codex 剩余额度，以及可用时的 FreshRSS 未读总数。请不要用地址、账号或密钥给主机起名。超过 35 秒未上报会标为离线，缺失的读数会留空。时间为 Unix 秒，百分比取值 0 到 100。
+
+未读数来自已配置的 [FreshRSS 全部未读计数](https://github.com/FreshRSS/FreshRSS/blob/edge/p/api/greader.php#L494-L550)，不抓取正文，也不标记已读。每次读取最多等候 2.5 秒，同一进程合并并发查询，成功结果最多复用 60 秒，失败后 15 秒内不重复请求。计数缺失表示暂时不可用，只有明确返回 0 才表示没有未读。仅在手机上直连 FreshRSS 时，网关没有这项数据。
+
 ### 已绑定设备的配置恢复
 
 已经在同一手机上绑定过、且手机仍保有原监控地址和私钥时，可以从原网关恢复缺失的服务地址。新装应用或已清除手机数据时请走正常配对。不要为一次普通更新使用 `pair --replace`。

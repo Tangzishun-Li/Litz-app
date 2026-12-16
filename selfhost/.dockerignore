@@ -1,6 +1,7 @@
 **
 !requirements.txt
 !gateway.py
+!desktop.py
 !device_access.py
 !device_profile.py
 !update_cache.py
