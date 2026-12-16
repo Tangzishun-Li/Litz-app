@@ -311,7 +311,13 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                 Strong(r.book.title, 17, text)
                 Small(r.position.title, faint, lines = 1)
             }
-            if(r.book.online)TextButton({r.swap()}){Text("换源",color=text)}
+            if(r.book.online)TextButton({r.swap()}) {
+                Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                    Text("换源",color=text)
+                    if(r.editions.running)Small("搜索中",accent,lines=1)
+                    else if(r.editions.choices.isNotEmpty())Small("${r.editions.choices.size} 个版本",accent,lines=1)
+                }
+            }
             if (!r.book.comic)
                 IconButton(onClick = { r.page = ReaderSheet.LOOKUP }) {
                     Glyph(Mark.SEARCH, text, 22.dp, "书内搜索")

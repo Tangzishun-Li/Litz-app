@@ -74,8 +74,13 @@ internal data class OriginalWork(
     val names:List<String>,val chapter:Int,val page:Int,val stamp:String,val overrideName:String,
     val undoable:Boolean,
 ) {
-    fun matches(option:SearchEdition)=title.searchText()==option.name && author.isNotBlank() &&
-        author.searchAuthor()==option.author && option.author.isNotBlank()
+    private val normalizedTitle=title.searchText()
+    private val normalizedAuthor=author.searchAuthor()
+    fun compatible(option:SearchEdition)=option.name.isNotBlank() && option.name==normalizedTitle &&
+        (normalizedAuthor.isBlank() || option.author.isBlank() || option.author==normalizedAuthor) &&
+        option.site.mode=="legado" && option.site.comic==book.comic && !option.hit.sub &&
+        option.hit.file.isBlank() && option.hit.url.isNotBlank() && (option.site.id!=site || option.hit.url!=url)
+    fun matches(option:SearchEdition)=compatible(option) && normalizedAuthor.isNotBlank() && option.author.isNotBlank()
 }
 
 internal data class EditionPreview(
@@ -92,6 +97,7 @@ internal object Editions {
         ReaderStore.prefs(c).edit().putInt("edition-spacing-ms",millis).apply()
     }
     suspend fun verify(c:Context,site:ReadingSource)=withContext(Dispatchers.IO){
+        check(Part.READER.enabled(c)){"阅读已停用"}
         val active=Sources.list(c).firstOrNull {it.id==site.id && it.enabled}
         require(active!=null && active.ruleVersion==site.ruleVersion){"书源已变动，请重新搜索"}
     }
@@ -116,6 +122,7 @@ internal object Editions {
 
     suspend fun candidates(c:Context,old:OriginalWork,sites:List<ReadingSource>,keyword:String=old.title,
                            previous:Map<String,SearchPage> = emptyMap(),
+                           matchingOnly:Boolean=false,
                            each:(List<SearchEdition>,SearchPage)->Unit) = coroutineScope {
         val next=AtomicInteger()
         val delivery=Mutex()
@@ -126,9 +133,10 @@ internal object Editions {
         repeat(min(3,sites.size)) {
             launch {
                 while(isActive) {
+                    if(!Part.READER.enabled(c) || (old.book.secret && !PrivateShelf.unlocked.value))break
                     val source=sites.getOrNull(next.getAndIncrement())?:break
                     if(gap>0)pace.withLock {
-                        val wait=gap-(android.os.SystemClock.elapsedRealtime()-last)
+                        val wait=if(last==0L)0L else gap-(android.os.SystemClock.elapsedRealtime()-last)
                         if(wait>0)delay(wait)
                         last=android.os.SystemClock.elapsedRealtime()
                     }
@@ -139,16 +147,25 @@ internal object Editions {
                         withTimeoutOrNull(22000) {
                             withContext(Dispatchers.IO) {
                                 verify(c,source)
+                                ReadingStep.SEARCH.requireReady(c,source)
                                 val found=Catalog.find(c,source,keyword,num=prior.number+1)
+                                ensureActive()
+                                verify(c,source)
+                                ReadingStep.SEARCH.requireReady(c,source)
                                 val urls=prior.listing?.items.orEmpty().mapTo(hashSetOf()){it.url}
                                 val items=found.items.asSequence()
                                     .filter { it.url.isNotBlank() && !it.sub && (source.id!=old.site || it.url!=old.url) && urls.add(it.url) }
-                                    .map {SearchEdition(source,it)}.sortedBy {it.rank(query)}.toList()
-                                items to prior.append(found,elapsed())
+                                    .map {SearchEdition(source,it)}.filter {!matchingOnly || old.compatible(it)}
+                                    .sortedBy {it.rank(query)}.toList()
+                                val page=prior.append(found,elapsed())
+                                // Only matching titles need to survive dismissal of the reader sheet.
+                                items to if(!matchingOnly)page else page.copy(listing=page.listing?.copy(
+                                    items=prior.listing?.items.orEmpty()+items.map {it.hit}))
                             }
                         }?: (emptyList<SearchEdition>() to prior.copy(problem="连接超时",millis=elapsed()))
                     } catch(e:CancellationException){throw e}
-                      catch(e:Exception){emptyList<SearchEdition>() to prior.copy(problem=Outcome.from(e).display,millis=elapsed())}
+                      catch(e:Exception){emptyList<SearchEdition>() to prior.copy(problem=Outcome.from(e).display,
+                          millis=elapsed(),origin=(e as? ExtraOrigin)?.origin.orEmpty())}
                     ensureActive()
                     delivery.withLock {each(result.first,result.second)}
                 }
@@ -158,14 +175,18 @@ internal object Editions {
 
     private fun align(old:OriginalWork,edition:SearchEdition,toc:List<WebChapter>,fromSearch:Boolean=false):EditionPreview {
         require(toc.size in 1..30000){"目录为空或章节超过 3 万"}
-        val match=TocAlignment(old.names,toc.map {it.name}).target(old.chapter)
+        require(old.compatible(edition)){"书名、作者或类型不一致，不能替换原书"}
+        val match=if(old.matches(edition))TocAlignment(old.names,toc.map {it.name}).target(old.chapter) else null
         return EditionPreview(old,edition,toc,match,fromSearch)
     }
 
     suspend fun preview(c:Context,old:OriginalWork,edition:SearchEdition):EditionPreview =
         withContext(Dispatchers.IO) {
+            require(old.compatible(edition)){"书名、作者或类型不一致，不能替换原书"}
             verify(c,edition.site)
-            align(old,edition,WebRules.chapters(c,edition.site,edition.hit.url))
+            val toc=WebRules.chapters(c,edition.site,edition.hit.url)
+            verify(c,edition.site)
+            align(old,edition,toc)
         }
 
     /** Reuse the directory the user is looking at. Do not start another cross-source search. */
@@ -184,9 +205,10 @@ internal object Editions {
         }
 
     private fun checkPosition(c:Context,plan:EditionPreview,current:Volume) {
-        if(!plan.fromSearch)return
         val expected=plan.old.book
-        check(Part.READER.enabled(c) && !current.secret && !current.quiet && !current.archived &&
+        check(Part.READER.enabled(c) && !current.archived && current.id==expected.id &&
+            current.secret==expected.secret && (!current.secret || PrivateShelf.unlocked.value) &&
+            (!plan.fromSearch || (!current.secret && !current.quiet)) &&
             current.page==expected.page && current.offset==expected.offset && current.location==expected.location &&
             current.percent==expected.percent && current.finished==expected.finished) {"书架或进度已变化，请重新核对换源"}
         val id=EditionJournal.resolve(c,Serials.id(plan.edition.site,plan.edition.hit))
@@ -206,8 +228,8 @@ internal object Editions {
         val edition=plan.edition
         val site=edition.site
         val hit=edition.hit
-        require(site.comic==v.comic)
-        if(plan.fromSearch)checkPosition(c,plan,ReaderStore.load(c,v.id))
+        require(old.compatible(edition) && (!plan.fromSearch || old.matches(edition))){"书名、作者或类型不一致，不能替换原书"}
+        checkPosition(c,plan,ReaderStore.load(c,v.id))
         val active=Sources.list(c).firstOrNull {it.id==site.id && it.enabled}
         require(active!=null && active.ruleVersion==site.ruleVersion){"书源已变动，请重新搜索"}
         val segment=sample(c,plan,to)
@@ -240,15 +262,22 @@ internal object Editions {
                 .put("chapters",org.json.JSONArray().apply {
                     plan.toc.forEachIndexed {i,item->put(if(i==to)now else chapter(item))}
                 })
-            currentCoroutineContext().ensureActive()
+            val operation=currentCoroutineContext()
+            operation.ensureActive()
+            verify(c,site)
+            ReadingStep.TOC.requireReady(c,site)
+            ReadingStep.BODY.requireReady(c,site)
             checkPosition(c,plan,ReaderStore.progress(c,existing))
             EditionJournal.install(c,existing,before,after,old.page,if(onlyChapter)old.chapter else to,
-                preserveSections=onlyChapter,undoFile=if(onlyChapter)null else undo(c,v.id))
+                preserveSections=onlyChapter,undoFile=if(onlyChapter)null else undo(c,v.id)) {
+                operation.ensureActive()
+                checkPosition(c,plan,ReaderStore.progress(c,existing))
+            }
         }
     }
     private fun verified(c:Context,old:OriginalWork):JSONObject {
         val v=ReaderStore.load(c,old.book.id)
-        require(!v.archived && (!v.secret || PrivateShelf.unlocked.value)){"请先打开书架并解锁"}
+        require(Part.READER.enabled(c) && !v.archived && (!v.secret || PrivateShelf.unlocked.value)){"请先打开书架并解锁"}
         val info=Serials.exportIndex(c,v)
         check(digest(info.toString())==old.stamp && v.pages==old.book.pages){"目录已有变化，请刷新后重试"}
         return info

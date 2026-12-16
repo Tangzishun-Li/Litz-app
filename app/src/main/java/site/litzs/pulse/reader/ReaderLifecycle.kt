@@ -71,6 +71,7 @@ internal fun ReaderLifecycle(r: ReadingSession) {
         owner.lifecycle.addObserver(obs)
         onDispose {
             owner.lifecycle.removeObserver(obs)
+            r.editions.clear()
             ctx.unregisterReceiver(screen)
             observe(true)
             pager.cancel()

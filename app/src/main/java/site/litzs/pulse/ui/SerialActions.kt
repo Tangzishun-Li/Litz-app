@@ -39,7 +39,7 @@ internal fun sourceError(e: Exception) =
 @Composable
 internal fun SerialReader(r: ReadingSession) {
     val index = r.pendingSection
-    if(r.changeAt in r.book.pages.indices)EditionPicker(r.book,r.changeAt,{r.changeAt=-1},done=r::applyEdition)
+    if(r.changeAt in r.book.pages.indices)EditionPicker(r.book,r.changeAt,{r.changeAt=-1},reader=r,done=r::applyEdition)
     var fail by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
     var sourceMenu by remember(index) {mutableStateOf(false)}
@@ -255,6 +255,13 @@ internal fun SerialTools(r:ReadingSession,inDirectory:Boolean) {
             CatalogAction(Mark.NOTE,"目录日志",compact=inDirectory){journal=true}
         }
         if(job!=null)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(!inDirectory && r.editions.status.isNotBlank()) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Small(r.editions.status,Tide,Modifier.weight(1f),lines=2)
+                if(r.editions.running)TextButton({r.editions.stop()}){Text("停止搜索")}
+                TextButton({r.swap()},enabled=job==null){Text("查看版本")}
+            }
+        }
         if(note.isNotBlank())Small(note,if(issue)Copper else Tide,lines=2)
     }
 }

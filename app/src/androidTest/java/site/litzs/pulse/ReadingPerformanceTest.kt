@@ -333,6 +333,92 @@ class ReadingPerformanceTest {
         }
     }
 
+    @Test fun keepReadingDuringEditionDiscoveryThenAlignTheNewCurrentChapter() {
+        val previous=Sources.list(ctx)
+        val spacing=Editions.spacing(ctx)
+        val stored=ReaderStore.prefs(ctx).contains("edition-spacing-ms")
+        ShelfFixture().use {fixture->
+            val first=ReadingSource(fixtureBook(fixture.origin+"/","山间书屋"))
+            val other=ReadingSource(fixtureBook(fixture.origin+"/second/","湖畔书屋")
+                .put("searchUrl","/alternates?q={{key}}"))
+            Sources.change(ctx,listOf(other,first))
+            val v=runBlocking {
+                val hit=Catalog.find(ctx,first,"远山").items.single()
+                val book=Serials.add(ctx,first,hit,WebRules.chapters(ctx,first,hit.url),0)
+                Serials.page(ctx,book,1)
+            }
+            lateinit var session:ReadingSession
+            var lookup:EditionLookup?=null
+            fun visible(label:String) {
+                ui.waitUntil(12000){ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()}
+                ui.onNodeWithText(label).assertIsDisplayed()
+            }
+            try {
+                ReadingStyle().save(ctx,v.id)
+                // The first source answers immediately. Hold the second in the real rate limiter.
+                Editions.setSpacing(ctx,30000)
+                ui.setContent {
+                    val scope=rememberCoroutineScope()
+                    session=remember {ReadingSession(ctx,v,scope)}
+                    ChajianTheme {
+                        ReaderSurface(session){}
+                        SerialReader(session)
+                        ReadingPanels(session)
+                    }
+                }
+                ui.waitUntil(12000){!session.busy && session.position.cfi.isNotEmpty()}
+                lookup=session.editions
+                val firstPage=ui.onNodeWithContentDescription("初夏的风",substring=true)
+                firstPage.performTouchInput {click(center)}
+                ui.onNodeWithText("换源").performClick()
+                visible("找版本")
+                ui.onNodeWithText("找版本").performClick()
+                ui.waitUntil(12000){session.editions.running && session.editions.choices.size==1}
+                ui.onNodeWithText("另一作者",substring=true).assertDoesNotExist()
+                ui.onNodeWithText("另一本书").assertDoesNotExist()
+                capture("edition-search")
+                ui.onNodeWithText("继续阅读").performClick()
+                firstPage.performTouchInput {click(Offset(width*.82f,center.y))}
+                ui.waitUntil(8000){session.position.section==1}
+                ui.runOnIdle {assertTrue(session.editions.running);assertEquals(-1,session.changeAt)}
+                ui.onNodeWithContentDescription("树梢藏着",substring=true).performTouchInput {click(center)}
+                visible("搜索中")
+                ui.onNodeWithText("换源").performClick()
+                visible("停止")
+                ui.onNodeWithText("停止").performClick()
+                ui.runOnIdle {assertFalse(session.editions.running)}
+                visible("阿青 · 湖畔书屋")
+                ui.onNodeWithText("阿青 · 湖畔书屋").performClick()
+                visible("已匹配「第四章 山风」")
+                assertEquals(1,fixture.requests.count {it=="/alternates"})
+                assertFalse(fixture.requests.contains("/alt"))
+                capture("edition-aligned")
+                ui.onNodeWithText("整本换源").performClick()
+                ui.onNodeWithText("确认").performClick()
+                ui.waitUntil(12000){session.changeAt<0 && session.position.section==3 && !session.busy}
+                ui.runOnIdle {
+                    assertEquals(v.id,session.book.id)
+                    assertTrue(session.editions.choices.isEmpty())
+                }
+                val changed=ReaderStore.load(ctx,v.id)
+                assertEquals(3,changed.page)
+                assertEquals("湖畔书屋",changed.sourceName)
+                assertEquals(1,fixture.requests.count {it=="/alt"})
+                assertFalse(fixture.requests.contains("/wrong"))
+                assertFalse(fixture.requests.contains("/unrelated"))
+                Sources.change(ctx,previous,setOf(first.id,other.id))
+                assertTrue(runBlocking {ReaderStore.content(ctx,changed,3)}.contains("新版本"))
+            } finally {
+                ui.runOnIdle {lookup?.clear()}
+                ReadingStyle.remove(ctx,v.id)
+                runBlocking {ReaderStore.remove(ctx,v)}
+                Sources.change(ctx,previous,setOf(first.id,other.id))
+                if(stored)Editions.setSpacing(ctx,spacing)
+                else ReaderStore.prefs(ctx).edit().remove("edition-spacing-ms").apply()
+            }
+        }
+    }
+
     private fun fixtureWindow(ctx:android.content.Context):android.view.Window {
         var c=ctx
         while(c is android.content.ContextWrapper) {

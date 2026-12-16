@@ -199,15 +199,20 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     var viewingPicture by mutableStateOf(false)
     var pendingSection by mutableIntStateOf(-1)
     var changeAt by mutableIntStateOf(-1)
+    val editions=EditionLookup(context.applicationContext,scope,initial.id)
+    var savingEdition=false
     fun swap(at:Int=position.section) {
-        if(!book.online || at !in book.pages.indices)return
+        if(savingEdition || !book.online || at !in book.pages.indices)return
         auto=false
+        visible=false
         page=null
         pendingSection=-1
         persist(false)
         changeAt=at
     }
     fun applyEdition(changed:Volume) {
+        require(changed.id==book.id)
+        editions.clear()
         finishResults()
         results.clear()
         searchStatus=""
@@ -260,6 +265,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         val changed=fresh.pages!=book.pages
         book=fresh
         if(!changed)return
+        editions.clear()
         finishResults()
         results.clear()
         searchStatus=""
@@ -418,6 +424,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
 
     fun persist(final: Boolean) {
+        if(savingEdition)return
         val p = layoutPoint
         if (book.pages.isEmpty()) return
         ReaderStore.rememberAt(
