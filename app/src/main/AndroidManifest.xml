@@ -17,6 +17,9 @@
 
     <queries>
         <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />
         </intent>
@@ -141,6 +144,12 @@
         <receiver android:name=".widget.TrafficCard" android:label="节点流量" android:exported="false">
           <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
           <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_traffic"/>
+        </receiver>
+        <receiver android:name=".rss.ReaderCardProvider" android:label="文章收件箱" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_rss_articles" />
         </receiver>
         <receiver android:name=".widget.RssCard" android:label="订阅动态" android:exported="false">
           <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>

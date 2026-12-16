@@ -2,7 +2,14 @@
 
 [探索提案](../README.md) · [项目首页](../../../README.md)
 
-当前可在**订阅维护 → 订阅源或视频订阅 → 单源详情 → 预览文章**查看该源已由 FreshRSS 收录的内容。网关必须明确支持预览。用户点开后才读取文章。原有阅读器、数据库、账号与定时任务保持独立。未导入 Read You 源码，也没有启用翻译、摘要或第三方 AI 请求。
+现有两条阅读路径。**订阅维护 → 阅读** 提供 [Read You · Litz 阅读与迁移](../../rss-reader.md)。**订阅维护 → 订阅源或视频订阅 → 单源详情 → 预览文章** 继续提供单源只读预览。两者都保留原应用的安装和数据。
+
+## 独立收件箱
+
+- [ReaderSession](../../../app/src/main/java/site/litzs/pulse/rss/ReaderSession.kt) 实现 v1 阅读接口。网关、直连和本地账号分别创建会话，切换或停用会取消进行中的请求。文章、偏好、有效喜好与待写回意图由 [ReaderStore](../../../app/src/main/java/site/litzs/pulse/rss/ReaderStore.kt) 在独立事务中维护。新安装或直接升级时按需建库，旧草稿库逐步增加封面、全文和本地已读索引。无需启动中间版本。
+- 网关在 `GET /rss` 明确声明 `inbox` 和 `articleFlags`。签名 `POST /rss/inbox` 沿用预览参数，允许省略 `feed` 表示所有现有订阅。返回当前账号、请求源或空值、文章和后续游标。上游每页限 8 MiB，单篇正文最多 48,000 字符并标明截断。
+- 签名 `POST /rss/flags` 接受 `account`、`field`（read 或 starred）、布尔 `value` 和一至十二条含 `feed`、`id` 的 `items`。网关重新核对订阅和每篇的来源。客户端核验返回的账号及 `accepted` 完整字符串 ID 集合。任一批次中断时保留未确认项，迟到的结果不能覆盖反向操作。
+- 原版阅读助手单独使用直连 FreshRSS 的同站接口。服务器简报按次确认，手机不自动上传阅读轨迹，本机简报可离线运行。公开网关无需配置助手。移植版本、声明及改动见[组件清单](../../open-source.md)。
 
 ## 已实现的只读路径
 
@@ -22,7 +29,7 @@
 - 从未返回过账号标识的旧网关仍可使用原有功能。同一连接取得过账号标识后，若回退到不提供标识的网关，客户端将暂停维护和计划抓取，直到能再次核对账号。无需改安装包名、签名、数据库或备份版本。旧客户端不认识多账号计划，降级前先关闭自动抓取并核对当前账号。回退客户端不会撤销服务器已接受的分类改名、移动和视频订阅。
 - 参考 FreshRSS 的 [Google Reader 接口](https://freshrss.github.io/FreshRSS/en/developers/06_GoogleReader_API.html) 和[接口实现](https://github.com/FreshRSS/FreshRSS/blob/edge/p/api/greader.php)核对协议。没有引入上游实现或新依赖。验证入口为 [网关测试](../../../selfhost/test_gateway.py)、[JVM 合约测试](../../../app/src/test/java/site/litzs/pulse/ArticleToolsTest.kt)和[设备场景](../../../app/src/androidTest/java/site/litzs/pulse/RssWorkflowTest.kt)。
 
-以下为后续完整阅读模块的设计。独立收件箱、离线文章库、读写同步、AI 和文章桌面卡尚未启用。
+以下保留最初的设计对照。实际版本复用 RSS 入口和独立阅读设置，文章卡需显式启用。公共导航、工作台头条和单篇 AI 翻译等设想未随本次改动启用。
 
 ## 模块放在哪里
 
@@ -51,7 +58,7 @@
 | [Settings](https://github.com/Tangzishun-Li/ReadYou/blob/d2b979ccad9a3e54b9499929a9dc2824578b0fd9/app/src/main/java/me/ash/reader/infrastructure/preference/Settings.kt) | 外观继承 Litz，账号参数和阅读偏好分开保存 | 字体、底栏、通知、网络限制共享。行距、图文密度、加载全文、滚动标已读、归档期限、仅充电同步和排除列表按账号保留 |
 | [WidgetRepository](https://github.com/Tangzishun-Li/ReadYou/blob/d2b979ccad9a3e54b9499929a9dc2824578b0fd9/app/src/main/java/me/ash/reader/ui/widget/WidgetRepository.kt) | `ArticleSnapshot` → `ArticleGlance` | 单张桌面卡绑定一个账号，可选分类、来源或星标。先读同账户缓存，不在绘制函数联网 |
 
-代码见 [RssReaderPort.kt](../../../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) 和 [ArticleTools.kt](../../../app/src/main/java/site/litzs/pulse/data/ArticleTools.kt)。原读写接口版本保持为 1，新增接口可选。后续引入 Read You 实现前需核对所选版本的[上游许可](https://github.com/Tangzishun-Li/ReadYou/blob/d2b979ccad9a3e54b9499929a9dc2824578b0fd9/LICENSE)、第三方依赖和归属说明。
+代码见 [RssReaderPort.kt](../../../app/src/main/java/site/litzs/pulse/data/RssReaderPort.kt) 和 [ArticleTools.kt](../../../app/src/main/java/site/litzs/pulse/data/ArticleTools.kt)。原读写接口版本保持为 1，新增接口可选。表中的早期调研修订与实际[移植修订](../../open-source.md)分别记录。
 
 ## AI 与桌面卡
 
