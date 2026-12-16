@@ -95,7 +95,11 @@ class GalleryTest {
         val status=PulseUi(fresh=true,index=PulseService.cachedFeeds(c))
         val images=linkedMapOf("home" to Destination.HOME,"devices" to Destination.DEVICES,
             "library" to Destination.LIBRARY,"widgets" to Destination.WIDGETS,"settings" to Destination.SETTINGS,
-            "feeds" to Destination.RSS,"books" to Destination.BOOKS,"traffic" to Destination.TRAFFIC)
+            "feeds" to Destination.RSS,"books" to Destination.BOOKS,"traffic" to Destination.TRAFFIC,
+            "previews" to Destination.UPDATES)
+        val previewRows = PreviewStatus(PreviewChannel.entries.mapIndexed { i, channel ->
+            Release("5.2.4-" + channel.suffix, "https://example.invalid", "0".repeat(64), 41100000L + i * 123410L)
+        }, queried = true)
         val refreshTaps = java.util.concurrent.atomic.AtomicInteger()
         var target by mutableStateOf(Destination.HOME)
         var start by mutableStateOf(false)
@@ -140,6 +144,7 @@ class GalleryTest {
                                 Destination.MUSIC -> MusicDesk(state,active=false)
                                 Destination.SETTINGS -> PreferencesDesk(state){}
                                 Destination.TRAFFIC -> TrafficDesk(active=false)
+                                Destination.UPDATES -> UpdatesPage("5.2.4-music", previewRows)
                                 else -> Unit
                             }
                         }

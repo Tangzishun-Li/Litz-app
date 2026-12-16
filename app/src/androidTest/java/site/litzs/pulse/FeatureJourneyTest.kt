@@ -96,6 +96,12 @@ class FeatureJourneyTest {
         Assert.assertFalse(AppUpdate.state.value.fetching)
         tap("检查更新")
         waitText("暂时无法获取",true)
+        ui.onNodeWithTag("litz-updates").performScrollToNode(hasText("查看预览版"))
+        tap("查看预览版")
+        waitText("暂时无法获取预览版",true)
+        Assert.assertTrue(AppUpdate.previews.value.unavailable)
+        Assert.assertFalse(AppUpdate.previews.value.loading)
+        Assert.assertFalse(AppUpdate.state.value.fetching)
         up()
         enter("关于 Litz","开发者　",true)
     }

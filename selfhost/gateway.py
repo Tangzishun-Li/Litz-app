@@ -223,6 +223,8 @@ class Gateway:
         if path=="/updates/latest" and method=="GET":
             data=update_cache.latest(self.root)
             return result(start,200 if data else 404,data)
+        if path=="/updates/previews" and method=="GET":
+            return result(start,200,update_cache.previews(self.root))
         if path.startswith("/updates/apk/") and method=="GET":
             try:
                 package=update_cache.package(self.root,path,handler.headers.get("Range"))

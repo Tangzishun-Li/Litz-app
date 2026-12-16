@@ -4,7 +4,7 @@
 installed_identity() {
     local expected=$1 uid first
     adb shell dumpsys package "$pkg" | tr -d '\r' > "$work/installed"
-    grep -Fq "versionName=$expected" "$work/installed"
+    grep -Fxq "versionName=$expected" < <(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "$work/installed")
     first=$(sed -n 's/^[[:space:]]*firstInstallTime=//p' "$work/installed" | head -n 1)
     uid=$(adb shell pm list packages -U "$pkg" | tr -d '\r' | sed -n 's/^package:site[.]litzs[.]pulse uid:\([[:digit:]]*\).*$/\1/p')
     [[ -n "$first" && "$uid" =~ ^[0-9]+$ ]]
@@ -25,7 +25,8 @@ official_start() {
 
 official_upgrade() {
     local cert='6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724'
-    [[ "$version:$code" == 5.2:34 || "$version:$code" == 5.2.1:35 || "$version:$code" == 5.2.2:36 || "$version:$code" == 5.2.3:37 ]]
+    [[ "$version:$code" == 5.2:34 || "$version:$code" == 5.2.1:35 || "$version:$code" == 5.2.2:36 || "$version:$code" == 5.2.3:37 ||
+       "$version:$code" == 5.3.0:39 || "$version:$code" =~ ^5[.]2[.]4-(music|reader|interests|rss):38$ ]]
     for app in "$work/previous.apk" "$release"; do
         "$tools/apksigner" verify --print-certs "$app" > "$work/public-certificate"
         [[ "$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$work/public-certificate")" == "$cert" ]]
