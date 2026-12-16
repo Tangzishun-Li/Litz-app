@@ -317,7 +317,8 @@ case "$SUITE" in
         ;;
     workspace)
         seed
-        run_tests navigation
+        run_tests navigation -e dockGallery 1
+        adb pull "/sdcard/Android/data/$pkg/files/custom-dock.png" "$report/custom-dock.png"
         run_tests tools
         adb shell appwidget grantbind --package "$pkg" --user 0
         run_tests data

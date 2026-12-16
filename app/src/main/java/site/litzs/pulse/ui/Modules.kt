@@ -44,11 +44,10 @@ internal val Destination.dockName: String get()=when(this){
     Destination.INTERESTS->"兴趣"
     else->title
 }
-internal val Destination.dockMark: Mark? get()=when(this){
+internal val Destination.dockMark: Mark get()=when(this){
     Destination.HOME->Mark.GRID
     Destination.LIBRARY->Mark.LIBRARY
     Destination.WIDGETS->Mark.WIDGET
-    Destination.AI->null
     else->part?.mark?:Mark.SETTINGS
 }
 
@@ -117,7 +116,7 @@ internal fun DockSettings() {
             saved.forEachIndexed { i,dest->
                 Column(Modifier.weight(1f).background(if(dest in current) SoftSea else Paper,RoundedCornerShape(18.dp))
                     .clickable{slot=i}.padding(vertical=14.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                    dest.dockMark?.let { Glyph(it, if(dest in current)Tide else Quiet,23.dp) }
+                    Glyph(dest.dockMark, if(dest in current)Tide else Quiet,23.dp)
                     Strong(dest.dockName,14)
                     Small(if(dest in current)"更换" else "已停用")
                 }
@@ -126,14 +125,14 @@ internal fun DockSettings() {
         Spacer(Modifier.height(10.dp))
         if (remember(revision, saved) { ModuleLayout.temporarilyReplaced(ctx) }) {
             Small("这个预览包暂时用其他入口代替兴趣馆。切回后会恢复原排列，编辑底栏会保存新排列。", Tide, lines = 4)
-        } else Small("点选位置更换或交换顺序。设备和小组件默认在设置中，其他未固定的功能在收藏馆。停用会保留位置。",lines=4)
+        } else Small("点选位置更换或交换顺序。移走收藏馆后，可从工作台顶部打开。关闭模块会保留它的位置。",lines=4)
     }
     if(slot>=0)ModalBottomSheet(onDismissRequest={slot=-1},containerColor=Paper) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             item{Strong("固定在第 "+(slot+2)+" 个位置",22)}
             items(ModuleLayout.choices.filter { active.accessible(it) }){ dest->
                 val occupied=saved.indexOf(dest)
-                Shortcut(dest.dockMark,dest.part?.title?:dest.title,
+                Shortcut(dest.dockMark,dest.part?.menuName?:dest.title,
                     when(occupied){ -1->"固定到底部"; slot->"当前位置"; else->"与第 "+(occupied+2)+" 个位置交换"},
                     if(occupied==slot)Tide else Lime, if(occupied==slot)SoftSea else SoftBlue
                 ){ ModuleLayout.store(ctx,ModuleLayout.change(saved,slot,dest));slot=-1 }

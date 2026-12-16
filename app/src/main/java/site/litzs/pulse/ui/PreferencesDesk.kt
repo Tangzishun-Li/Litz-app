@@ -16,11 +16,13 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.theme.FontOption
 import site.litzs.pulse.widget.*
 
-internal val Part.mark
+internal val Part.menuName get() = if (this == Part.RSS) "RSS 订阅" else title
+
+internal val Part.mark: Mark
     get() =
         when (this) {
             Part.DEVICES -> Mark.DEVICE
-            Part.AI -> null
+            Part.AI -> Mark.QUOTA
             Part.MUSIC -> Mark.MUSIC
             Part.READER -> Mark.READ
             Part.RSS -> Mark.RSS
@@ -35,6 +37,7 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
     val active=LocalParts.current
     var library by remember { mutableStateOf(false) }
     if (library && Part.READER in active) CloudLibrary { library=false }
+    val showLibrary = Destination.LIBRARY !in LocalDock.current
     val updated by AppUpdate.state.collectAsState()
     val version=site.litzs.pulse.BuildConfig.VERSION_NAME
     LazyColumn(Modifier.fillMaxSize().testTag("litz-settings-list"),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -82,6 +85,11 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
             }
         }
         item { Section("管理") }
+        if (showLibrary) item {
+            Shortcut(Mark.LIBRARY, "收藏馆", "浏览未固定到底部的功能", Tide, SoftSea) {
+                open(Destination.LIBRARY)
+            }
+        }
         item {
             PanelBox(pad=7) {
                 if(Part.DEVICES in active) {
@@ -124,7 +132,7 @@ internal fun ModulePreferences(open:(Destination)->Unit) {
     val owner = LocalLifecycleOwner.current
     val active = LocalParts.current
     LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item { Heading("模块与底部导航","点名称进入，开关控制模块是否运行") }
+        item { Heading("模块与底部导航","点名称进入，右侧开关控制模块是否运行") }
         item { DockSettings() }
         item { Section("功能模块") }
         item {
@@ -137,12 +145,20 @@ internal fun ModulePreferences(open:(Destination)->Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(11.dp),
                     ) {
-                        p.mark?.let { Badge(it, if (on) Lime else Quiet, if (on) SoftBlue else Paper, 37.dp) }
-                        Column(Modifier.weight(1f).clickable(enabled=on){open(p.landing)}) {
-                            Strong(p.title)
-                            Small(p.explanation, lines = 3)
+                        Row(Modifier.weight(1f).testTag("module-open-" + p.name)
+                            .clickable(enabled = on, onClickLabel = "进入" + p.menuName) { open(p.landing) }
+                            .heightIn(min = 56.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                            Badge(p.mark, if (on) Lime else Quiet, if (on) SoftBlue else Paper, 37.dp)
+                            Column(Modifier.weight(1f)) {
+                                Strong(p.menuName, color = if (on) Print else Quiet)
+                                Small(p.explanation, lines = 3)
+                            }
+                            if (on) Glyph(Mark.NEXT, Quiet, 16.dp)
                         }
                         Switch(
+                            modifier = Modifier.testTag("module-switch-" + p.name),
                             checked = on,
                             onCheckedChange = { enable ->
                                 owner.lifecycleScope.launch { p.change(c, enable) }
@@ -181,7 +197,7 @@ internal fun Sleeping(dest: Destination, open: (Destination) -> Unit) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        dest.dockMark?.let { Badge(it, size = 65.dp) }
+        Badge(dest.dockMark, size = 65.dp)
         Spacer(Modifier.height(18.dp))
         Strong((dest.part?.title ?: dest.title) + "已关闭", 21)
         Spacer(Modifier.height(14.dp))
