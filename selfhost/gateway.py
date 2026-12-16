@@ -161,6 +161,21 @@ class Gateway:
         check(desktop.authorized(self.root, auth), 401)
         return result(start, 200, data)
 
+    def desktop_pair(self, env, start):
+        # The only unsigned desktop POST. No phone activation, bearer fallback or query parameters.
+        length = env.get("CONTENT_LENGTH", "")
+        check(secure_entry(env) and env["REQUEST_METHOD"] == "POST"
+              and not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING")
+              and not env.get("HTTP_AUTHORIZATION") and isinstance(length, str) and re.fullmatch("[1-9][0-9]{0,2}", length)
+              and int(length) <= desktop.PAIR_BYTES, 401)
+        try:
+            body = env["wsgi.input"].read(int(length))
+        except (OSError, HTTPException, ValueError):
+            return result(start, 401)
+        check(isinstance(body, bytes) and len(body) == int(length), 401)
+        status, reply = desktop.pair(self.root, body)
+        return result(start, status, reply)
+
     def backup(self,env,start):
         path=self.root/"Litz-backup.zip"
         secret=self.root/"backup.sha256"
@@ -218,6 +233,8 @@ class Gateway:
         uri=env["PATH_INFO"]
         if uri == "/pulse-edge/desktop":
             return self.desktop_view(env, start)
+        if uri == "/pulse-edge/desktop/pair":
+            return self.desktop_pair(env, start)
         check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING"),400)
         if uri=="/healthz" and method=="GET":
             return result(start,204)
@@ -250,6 +267,10 @@ class Gateway:
                 handler.rfile.read(size),handler.headers.get("Authorization",""))
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
         check(self.phone[audience].verify(handler),401)
+        if audience == "seoul" and path == "/desktop/link":
+            check(secure_entry(env) and method == "POST", 401)
+            status, reply = desktop.link(self.root, handler.verified_body)
+            return result(start, status, reply)
         if audience=="seoul" and path.startswith("/library/"):
             code,data=library_store.route(self.root,path,method,handler.verified_body)
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")

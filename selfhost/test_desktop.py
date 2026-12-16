@@ -1,10 +1,11 @@
 """Synthetic offline desktop requests. No real account, socket or credential is needed."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 import io
 import json
+import multiprocessing
 import os
 import tempfile
 import threading
@@ -21,8 +22,18 @@ from test_gateway import SAMPLE
 
 
 PATH = "/pulse-edge/desktop"
+LINK = PATH + "/link"
+PAIR = PATH + "/pair"
 RSS = dict(base="https://rss.example.org/home/", user="reader", password="fixture-only")
 TOTAL = "user/-/state/com.google/reading-list"
+
+
+def start_together(gate):
+    gate.wait(timeout=20)
+
+
+def field(**values):
+    return json.dumps(values, separators=(",", ":")).encode()
 
 
 class DesktopAPI(unittest.TestCase):
@@ -32,9 +43,10 @@ class DesktopAPI(unittest.TestCase):
         self.root = Path(tmp.name)
         self.app = gateway.Gateway(self.root, monitor=False)
 
-    def send(self, auth="", path=PATH, method="GET", scheme="https", **extra):
+    def send(self, auth="", path=PATH, method="GET", scheme="https", body=b"", **extra):
         env = {"wsgi.url_scheme": scheme, "PATH_INFO": path, "REQUEST_METHOD": method,
-               "wsgi.input": io.BytesIO(), "HTTP_AUTHORIZATION": auth, **extra}
+               "wsgi.input": io.BytesIO(body), "CONTENT_LENGTH": str(len(body)),
+               "HTTP_AUTHORIZATION": auth, **extra}
         response = []
         data = b"".join(self.app(env, lambda status, headers: response.extend([status, dict(headers)])))
         self.assertEqual("no-store", response[1]["Cache-Control"])
@@ -45,6 +57,153 @@ class DesktopAPI(unittest.TestCase):
         status, raw = self.send(auth)
         self.assertEqual(200, status)
         return json.loads(raw)
+
+    def activate(self):
+        self.phone = ec.generate_private_key(ec.SECP256R1())
+        request = signed(self.phone, "/device/activate", manage.pair(self.root).encode())
+        self.assertTrue(self.app.phone["hub"].verify(request))
+
+    def sign(self, body, key=None, audience="seoul"):
+        headers = signed(key or self.phone, "/desktop/link", body, audience=audience).headers
+        return {"HTTP_" + k.upper().replace("-", "_"): v for k, v in headers.items() if k.startswith("X-")}
+
+    def link(self, action):
+        body = field(action=action)
+        status, raw = self.send(path=LINK, method="POST", body=body, **self.sign(body))
+        self.assertEqual(200, status)
+        return json.loads(raw)
+
+    def redeem(self, code):
+        return self.send(path=PAIR, method="POST", body=field(code=code))
+
+    def test_signed_phone_can_replace_one_mac_without_interrupting_it_early(self):
+        self.activate()
+        self.assertEqual(dict(enabled=False, expiresAt=0), self.link("status"))
+        first = self.link("issue")
+        self.assertFalse(first["enabled"])
+        self.assertRegex(first["code"], "^[A-Z2-7]{20}$")
+        self.assertEqual(dict(enabled=False, expiresAt=first["expiresAt"]), self.link("status"))
+        self.app = gateway.Gateway(self.root, monitor=False)
+        status, raw = self.redeem(first["code"])
+        self.assertEqual(200, status)
+        self.assertEqual({"token"}, set(json.loads(raw)))
+        token = json.loads(raw)["token"]
+        self.assertRegex(token, "^[a-zA-Z0-9_-]{43}$")
+        auth = "Bearer " + token
+        self.assertEqual((401, b""), self.redeem(first["code"]))
+        self.assertEqual(dict(enabled=True, expiresAt=0), self.link("status"))
+        second = self.link("issue")
+        self.assertTrue(second["enabled"])
+        disk = (self.root / desktop.SECRET).read_text()
+        self.assertNotIn(token, disk)
+        self.assertNotIn(second["code"], disk)
+        third = self.link("issue")
+        self.assertEqual((401, b""), self.redeem(second["code"]))
+        self.assertEqual(200, self.send(auth)[0])
+        self.assertEqual(dict(enabled=True, expiresAt=0), self.link("cancel"))
+        self.assertEqual((401, b""), self.redeem(third["code"]))
+        self.assertEqual(200, self.send(auth)[0])
+        replacement = self.link("issue")
+        new_auth = "Bearer " + json.loads(self.redeem(replacement["code"])[1])["token"]
+        self.assertEqual((401, b""), self.send(auth))
+        self.assertEqual(200, self.send(new_auth)[0])
+        pending = self.link("issue")
+        self.assertEqual(dict(enabled=False, expiresAt=0), self.link("revoke"))
+        self.assertEqual((401, b""), self.send(new_auth))
+        self.assertEqual((401, b""), self.redeem(pending["code"]))
+        self.assertTrue(self.app.phone["hub"].verify(signed(self.phone)))
+
+    def test_only_bound_signed_phone_can_manage_no_replay_or_wrong_audience(self):
+        self.activate()
+        issue = field(action="issue")
+        auth = "Bearer " + desktop.issue(self.root)
+        for hdr in ({}, self.sign(issue, audience="hub"),
+                    self.sign(issue, ec.generate_private_key(ec.SECP256R1())),
+                    self.sign(field(action="status"))):
+            self.assertEqual((401, b""), self.send(auth, LINK, "POST", body=issue, **hdr))
+        self.assertEqual((401, b""), self.send(path=LINK, method="POST", scheme="http", body=issue, **self.sign(issue)))
+        self.assertEqual(404, self.send(
+            path="/pulse/desktop/link", method="POST", body=issue, **self.sign(issue, audience="hub"))[0])
+        for bad in (b'{"action":"issue","action":"status"}', field(action="issue", id="x"),
+                    field(action="reset"), field(action=1), issue + b" " * 128):
+            self.assertEqual((400, b""), self.send(path=LINK, method="POST", body=bad, **self.sign(bad)))
+        self.assertEqual(dict(enabled=True, expiresAt=0), self.link("status"))
+        hdr = self.sign(issue)
+        self.assertEqual(200, self.send(path=LINK, method="POST", body=issue, **hdr)[0])
+        self.assertEqual((401, b""), self.send(path=LINK, method="POST", body=issue, **hdr))
+        self.assertEqual(200, self.send(auth)[0])
+
+    def test_pair_endpoint_is_strict_and_never_consumes_on_malformed_input(self):
+        before = set(self.root.iterdir())
+        self.assertEqual((401, b""), self.redeem("A"*20))
+        self.assertEqual(before, set(self.root.iterdir()))
+        self.activate()
+        code = self.link("issue")["code"]
+        body = field(code=code)
+        wrong = ("B" if code[0] == "A" else "A") + code[1:]
+        for malformed in (field(code=wrong), field(code=code.lower()), field(code=code+"-"), field(code=code[:-1]+"0"),
+                          field(code=code+"MORE"), field(code=code, extra="x"), body + b" " * 128,
+                          body[:-1] + b',' + body[1:], b"not JSON", b"[]", b"\xff", field(code=[code])):
+            self.assertEqual((401, b""), self.send(path=PAIR, method="POST", body=malformed))
+        interrupted = Mock()
+        interrupted.read.side_effect = ConnectionResetError()
+        for bad in ({"QUERY_STRING":"code=x"}, {"HTTP_TRANSFER_ENCODING":"chunked"}, {"wsgi.input":interrupted},
+                    {"CONTENT_LENGTH":"-1"}, {"CONTENT_LENGTH":"80"}, {"CONTENT_LENGTH":"129"},
+                    {"scheme":"http"}, {"auth":"Bearer invalid"}):
+            self.assertEqual((401, b""), self.send(path=PAIR, method="POST", body=body, **bad))
+        self.assertEqual((401, b""), self.send(path=PAIR, body=body))
+        self.assertEqual(200, self.redeem(code)[0])
+
+    def test_expiry_failed_exchange_and_cli_invalidation(self):
+        auth = "Bearer " + desktop.issue(self.root)
+        issue = field(action="issue")
+        with patch("desktop.time.time", return_value=1700000000) as clock:
+            _, offer = desktop.link(self.root, issue)
+            self.assertEqual(1700000900, offer["expiresAt"])
+            clock.return_value = offer["expiresAt"]
+            self.assertEqual((401, b""), self.redeem(offer["code"]))
+            self.assertEqual((200, dict(enabled=True, expiresAt=0)), desktop.link(self.root, field(action="status")))
+        self.assertEqual(200, self.send(auth)[0])
+        _, offer = desktop.link(self.root, issue)
+        with patch("desktop.os.replace", side_effect=OSError("interrupted")):
+            self.assertEqual((401, b""), self.redeem(offer["code"]))
+        self.assertEqual(200, self.send(auth)[0])
+        self.assertEqual(200, self.redeem(offer["code"])[0])
+        _, offer = desktop.link(self.root, issue)
+        updated = "Bearer " + desktop.issue(self.root)
+        self.assertEqual((401, b""), self.redeem(offer["code"]))
+        self.assertEqual(200, self.send(updated)[0])
+        _, offer = desktop.link(self.root, issue)
+        desktop.revoke(self.root)
+        self.assertEqual((401, b""), self.redeem(offer["code"]))
+        self.assertEqual((401, b""), self.send(updated))
+
+    def test_only_one_process_can_redeem_a_code(self):
+        self.activate()
+        body = field(code=self.link("issue")["code"])
+        ctx = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=3, mp_context=ctx, initializer=start_together,
+                                 initargs=(ctx.Barrier(3),)) as pool:
+            responses = list(pool.map(desktop.pair, [self.root]*3, [body]*3))
+        self.assertEqual(2, responses.count((401, None)))
+        self.assertEqual(1, sum(status == 200 for status, reply in responses))
+        winner = next(reply for status, reply in responses if status == 200)
+        self.assertEqual(200, self.send("Bearer " + winner["token"])[0])
+
+    @unittest.skipUnless(os.name == "posix", "Linux state directory and lock permissions")
+    def test_insecure_directory_and_lock_fail_closed(self):
+        auth = "Bearer " + desktop.issue(self.root)
+        _, offer = desktop.link(self.root, field(action="issue"))
+        self.root.chmod(0o777)
+        self.assertEqual((401, b""), self.send(auth))
+        self.assertEqual((401, b""), self.redeem(offer["code"]))
+        self.assertEqual((503, None), desktop.link(self.root, field(action="issue")))
+        self.root.chmod(0o700)
+        lock = self.root / "desktop.lock"
+        lock.chmod(0o666)
+        self.assertEqual((401, b""), self.redeem(offer["code"]))
+        lock.chmod(0o600)
+        self.assertEqual(200, self.redeem(offer["code"])[0])
 
     def test_default_denial_and_exact_read_only_scope(self):
         self.assertEqual((401, b""), self.send("Bearer " + "X" * 43))

@@ -1,8 +1,10 @@
 """Narrow read-only snapshots for Litz on macOS. No phone or service keys leave the gateway."""
+from contextlib import contextmanager
 from hashlib import sha256
 from http.client import HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
+import base64
 import hmac
 import json
 import os
@@ -15,45 +17,163 @@ import time
 
 
 SECRET = "desktop.sha256"
+PAIR_BYTES = 128
 LABELS = {"seoul": "服务器", "linux": "Linux", "windows": "Windows", "pc": "主电脑"}
 
 
-def issue(root):
-    """Issue one desktop credential. Only the new digest is made visible on disk."""
-    token = secrets.token_urlsafe(32)
+def _digest(text):
+    return sha256(text.encode("ascii")).hexdigest()
+
+
+def _private(info, mask):
+    return os.name != "posix" or (info.st_uid == os.geteuid() and not info.st_mode & mask)
+
+
+@contextmanager
+def _file(root, name, *, lock=False):
+    # Do not follow a state directory or file supplied by another user.
+    directory = root.lstat()
+    if not stat.S_ISDIR(directory.st_mode) or not _private(directory, 0o022):
+        raise PermissionError()
+    path = root / name
+    if path.is_symlink():
+        raise PermissionError()
+    flags = (os.O_RDWR | os.O_CREAT) if lock else os.O_RDONLY
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not _private(info, 0o077):
+            raise PermissionError()
+        if lock:
+            # Lock a stable inode, never the file replaced by the transaction.
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _state(root):
+    # Compatibility with the CLI's single hex digest. Only while a code is
+    # pending, append its digest and expiry to the SAME atomic record.
+    try:
+        with _file(root, SECRET) as fd:
+            raw = os.read(fd, 200).decode("ascii")
+    except FileNotFoundError:
+        return "", "", 0
+    if re.fullmatch("[0-9a-f]{64}", raw):
+        return raw, "", 0
+    match = re.fullmatch(r"([0-9a-f]{64}|)\n([0-9a-f]{64})\n([0-9]{1,12})", raw)
+    if not match:
+        raise ValueError("Invalid desktop state")
+    return match[1], match[2], int(match[3])
+
+
+def _replace(root, active, pending="", until=0):
+    if not active and not pending:
+        (root / SECRET).unlink(missing_ok=True)
+        return
+    record = active + (f"\n{pending}\n{until}" if pending else "")
     out = tempfile.NamedTemporaryFile(dir=root, delete=False)
     temp = Path(out.name)
     try:
         with out:
-            out.write(sha256(token.encode("ascii")).hexdigest().encode("ascii"))
+            out.write(record.encode("ascii"))
             out.flush()
             os.fsync(out.fileno())
         os.replace(temp, root / SECRET)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _rotate(root):
+    token = secrets.token_urlsafe(32)
+    _replace(root, _digest(token))
     return token
 
 
+def issue(root):
+    """CLI-only immediate rotation. Invalidate pending codes too."""
+    with _file(root, "desktop.lock", lock=True):
+        return _rotate(root)
+
+
 def revoke(root):
-    (root / SECRET).unlink(missing_ok=True)
+    with _file(root, "desktop.lock", lock=True):
+        _replace(root, "")
 
 
 def authorized(root, authorization):
     if not isinstance(authorization, str) or not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", authorization):
         return False
     try:
-        # Reopen on every check. Never accept a symlink, shared file or a cached credential.
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(os.open(root / SECRET, flags), "rb") as source:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                return False
-            if os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o077):
-                return False
-            expected = source.read(65)
-    except OSError:
+        active, _, _ = _state(root)
+    except (OSError, ValueError):
         return False
-    return hmac.compare_digest(expected, sha256(authorization[7:].encode("ascii")).hexdigest().encode("ascii"))
+    return hmac.compare_digest(active, _digest(authorization[7:]))
+
+
+def _field(body, key):
+    if not isinstance(body, bytes) or not 0 < len(body) <= PAIR_BYTES:
+        return None
+    try:
+        # A dict alone silently accepts duplicate field names.
+        obj = json.loads(body.decode("utf-8"), object_pairs_hook=lambda pairs: dict(pairs) if len(pairs) == 1 else None)
+    except ValueError:
+        return None
+    if isinstance(obj, dict) and isinstance(obj.get(key), str):
+        return obj[key]
+    return None
+
+
+def link(root, body):
+    """Call only with the verified body from the signed phone /desktop/link operation."""
+    action = _field(body, "action")
+    if action not in ("status", "issue", "cancel", "revoke"):
+        return 400, None
+    try:
+        with _file(root, "desktop.lock", lock=True):
+            if action == "revoke":
+                _replace(root, "")
+                return 200, dict(enabled=False, expiresAt=0)
+            active, pending, until = _state(root)
+            now = int(time.time())
+            if action == "issue":
+                code = base64.b32encode(secrets.token_bytes(12)).decode("ascii").rstrip("=")
+                until = now + 900
+                _replace(root, active, _digest(code), until)
+                return 200, dict(enabled=bool(active), expiresAt=until, code=code)
+            if action == "cancel" or (pending and not now < until <= now + 900):
+                if pending:
+                    _replace(root, active)
+                until = 0
+            return 200, dict(enabled=bool(active), expiresAt=until)
+    except (OSError, ValueError):
+        return 503, None
+
+
+def pair(root, body):
+    """Redeem once, returning the new credential only to the requesting Mac."""
+    code = _field(body, "code")
+    if not code or not re.fullmatch("[A-Z2-7]{20}", code):
+        return 401, None
+    try:
+        # Anonymous requests cannot create state in an unconfigured gateway.
+        if not (root / SECRET).is_file():
+            return 401, None
+        with _file(root, "desktop.lock", lock=True):
+            _, pending, until = _state(root)
+            now = int(time.time())
+            if now < until <= now + 900 and hmac.compare_digest(pending, _digest(code)):
+                return 200, dict(token=_rotate(root))
+    except (OSError, ValueError):
+        return 401, None
+    return 401, None
 
 
 def _percent(value):

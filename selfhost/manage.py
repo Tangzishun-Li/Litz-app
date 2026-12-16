@@ -127,11 +127,11 @@ def main():
         print(backup_token(root))
     elif args.action == "desktop-token":
         token = desktop.issue(root)
-        print("仅供 Mac 读取状态。旧的 Mac 令牌已失效。请勿分享或截图。")
+        print("仅供 Mac 读取状态。旧的 Mac 令牌及待用配对码已失效。请勿分享或截图。")
         print(token)
     elif args.action == "desktop-revoke":
         desktop.revoke(root)
-        print("已撤销 Mac 访问，手机绑定不受影响。")
+        print("已撤销 Mac 访问及待用配对码，手机绑定不受影响。")
     elif args.action == "library-token":
         key=secrets.token_hex(32)
         atomic(root/"library-copy.sha256",digest(key).encode("ascii"))
