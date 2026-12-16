@@ -408,7 +408,12 @@ class GalleryTest {
                     .put("songCount",6+i))
             }
             val data=org.json.JSONObject().put("subsonic-response",org.json.JSONObject().put("status","ok")
-                .put("albumList2",org.json.JSONObject().put("album",albums)))
+                .put("albumList2",org.json.JSONObject().put("album",albums))
+                .put("searchResult3",org.json.JSONObject().put("song",org.json.JSONArray().apply {
+                    songs.forEachIndexed { i, song -> put(org.json.JSONObject().put("id","song" + i)
+                        .put("title", song.name).put("artist",song.artist).put("album",song.album)
+                        .put("duration", 176 + i * 13)) }
+                })))
             okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
                 .code(200).message("fixture").body(data.toString().toResponseBody()).build()
         }.build()

@@ -69,9 +69,11 @@ internal fun LibrarySheet(
     title: String,
     close: () -> Unit,
     sub: String = "",
+    initiallyFull: Boolean = false,
+    headerActions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initiallyFull) }
     val windowHeight = LocalWindowInfo.current.containerSize.height
     val full = expanded || windowHeight in 1 until with(LocalDensity.current) { 560.dp.roundToPx() }
     val threshold = with(LocalDensity.current) { 30.dp.toPx() }
@@ -130,6 +132,7 @@ internal fun LibrarySheet(
                                 Strong(title, if (full) 21 else 22, lines = 1)
                                 if (sub.isNotBlank()) Small(sub, lines = 1)
                             }
+                            headerActions()
                             if (!full) {
                                 TextButton({ expanded = true }) {
                                     Glyph(Mark.DOWN, Tide, 16.dp, modifier = Modifier.rotate(180f))

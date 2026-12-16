@@ -177,10 +177,18 @@ class MusicJourneyTest {
             Assert.assertEquals(ShelfSection.ALBUMS, ShelfPlan.read(c).order.first())
             tab(1)
             ui.onNodeWithText("专辑").performClick()
-            waitFor("桥与月")
+            // A previous mix can contain songs from other albums. The lazy library
+            // must find the fixture even when it sorts past the first viewport.
+            fun findAlbum() {
+                ui.waitUntil(12_000) { ui.onAllNodesWithTag("music-results").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithTag("music-results").performScrollToNode(hasText("桥与月"))
+                ui.onNodeWithText("桥与月").assertIsDisplayed()
+            }
+            findAlbum()
             ui.onNodeWithContentDescription("改用列表").performClick()
-            ui.onNodeWithText("桥与月").assertIsDisplayed()
+            findAlbum()
             ui.onNodeWithContentDescription("改用封面墙").performClick()
+            findAlbum()
             ui.onNodeWithText("桥与月").performClick()
             waitFor("收藏专辑")
             ui.waitUntil(6000) { ui.onAllNodes(hasText("收藏专辑") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }

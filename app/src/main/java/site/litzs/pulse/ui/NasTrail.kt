@@ -13,7 +13,7 @@ import site.litzs.pulse.reader.digest
 /** The navigation state lives with the music tab. No credentials, artwork, streams or media
  * lists are placed in saved instance state. Do not replay a search against another account. */
 internal data class NasRoutePage(
-    val section:NasList=NasList.RECENT,val group:NasGroup?=null,val artist:NasGroup?=null,
+    val section:NasList=NasList.TRACKS,val group:NasGroup?=null,val artist:NasGroup?=null,
     val page:Int=0,val parent:Int=0,val term:String=""
 ) {
     fun key()=digest(listOf(section.name,group?.id.orEmpty(),group?.album,group?.performer,page,
@@ -39,7 +39,8 @@ internal class NasTrail {
         if(identity!=account)return
         val key=address.key()
         pages.remove(key)
-        if(rows==null || rows.groups.size+rows.tracks.size>160)return
+        val limit = if (address.section == NasList.TRACKS && address.group == null) 1200 else 160
+        if(rows==null || rows.groups.size+rows.tracks.size>limit)return
         pages[key]=Preview(version,now+90000L,rows)
         if(pages.size>10)pages.remove(pages.keys.first())
     }
