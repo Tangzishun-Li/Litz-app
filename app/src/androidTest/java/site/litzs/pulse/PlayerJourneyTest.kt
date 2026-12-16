@@ -142,6 +142,60 @@ class PlayerJourneyTest {
         assertEquals(78_000L, LitzPlayer.state.value.position)
     }
 
+    @Test fun switchingFilesWhilePlayingThenPausedKeepsTheServiceAndOnlyChangesOneOccurrence() {
+        val copy = File(file.parentFile!!, "journey-second-source.wav")
+        try {
+            file.copyTo(copy, overwrite = true)
+            val first = songs[0].copy(key = "27".repeat(12), name = "湖畔换源")
+            val second = first.copy(key = "28".repeat(12), source = "本机副本", document = uri(copy))
+            runBlocking { ListeningLibrary.register(c, listOf(first, second)) }
+            val deck = Deck(listOf(first, songs[1], first), 2, 31_000L, 120_000L)
+            ui.runOnIdle { LitzPlayer.adopt(c, deck) }
+            ui.onNodeWithContentDescription("继续播放").performClick()
+            until("play before replacing a source") {
+                val live = LitzPlayer.state.value
+                live.currentId == deck.currentId && live.playing && live.position >= 31_000L
+            }
+            val service = requireNotNull(LitzPlayer.service)
+            ui.onNodeWithTag("open-player").performClick()
+            waitTag("player-cover")
+            fun switchTo(target: Track, playing: Boolean) {
+                ui.onNodeWithText("换源").performClick()
+                ui.waitUntil(10_000) { ui.onAllNodesWithText("资料匹配").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText("可选版本  1").assertIsDisplayed()
+                ui.onNodeWithText("资料匹配").performClick()
+                val before = LitzPlayer.state.value
+                ui.onNodeWithText("保留位置").assertIsEnabled().performClick()
+                until("replacement reaches the decoder with the original play intent") {
+                    val live = LitzPlayer.state.value
+                    live.track?.key == target.key && live.playing == playing &&
+                        live.seekable && !live.loading && LitzPlayer.format.value?.key == target.key
+                }
+                val after = LitzPlayer.state.value
+                assertSame(service, LitzPlayer.service)
+                ui.runOnIdle { assertEquals(1, service.sessions.size) }
+                assertEquals(deck.ids.take(2), after.ids.take(2))
+                assertNotEquals(before.currentId, after.currentId)
+                assertEquals(2, after.index)
+                assertEquals(target.document, after.track?.document)
+                assertEquals(first.document, after.songs[0].document)
+                assertEquals(playing, after.playing)
+                val tolerance = if (playing) 12_000L else 100L
+                assertTrue(after.position in (before.position - 100L)..(before.position + tolerance))
+            }
+            switchTo(second, playing = true)
+            ui.onNodeWithContentDescription("暂停播放").performClick()
+            until("pause on the alternate recording") { !LitzPlayer.state.value.playing }
+            ui.runOnIdle { LitzPlayer.seek(c, 67_000L) }
+            until("seek on the paused recording") { LitzPlayer.state.value.position in 66_900L..67_100L }
+            switchTo(first, playing = false)
+            assertTrue(LitzPlayer.state.value.position in 66_900L..67_100L)
+        } finally {
+            driver.runOnMainSync { LitzPlayer.stop(c, true) }
+            copy.delete()
+        }
+    }
+
     @Test fun queuePreviewFollowsTheActualOrderEvenWithDuplicateSongs() {
         val d = Deck(listOf(songs[0], songs[1], songs[0]), 2)
         assertNull(d.upcomingIndex())

@@ -38,7 +38,7 @@
 
 - 网络中断时显示时间点和可执行的重试动作。重试使用原会话的当前播放项，实际能否恢复由播放服务和文件能力决定。缓冲或失败期间不把暂时不能拖动解释为文件不支持定位。
 - 收到明确的定位失败后，显示“从头播放”和“找其他版本”。不自动从头出声。授权或仅 Wi-Fi 限制仍可就地进入设置。
-- 换源先查本机曲库和已离线的曲目。发送关键词到飞牛或在线平台需要点击相应搜索动作。搜索结果和候选随连接变更失效。
+- 换源先查本机曲库和已离线的曲目。当前录音单列并显示实时进度，不计入可选版本数。发送关键词到飞牛或在线平台需要点击相应搜索动作。搜索结果和候选随连接变更失效。
 - 确认框展示两版曲名、歌手、专辑、来源和时长。保留位置需通过原有录音资料匹配，双方都有录音编号时还要一致。目标录音时长须覆盖当前进度。此处只核对元数据，不声称已验证音频内容或可定位性。
 - 确认时重新读当前队列项和实时进度。队列项变更、连接变更或停用模块都会阻止旧操作。若进度已超出目标时长，原来的保留操作会停用，必须另点“从头替换”。
 - 使用现有的 `LitzPlayer.replaceTrack` 替换当前一项。该项获得新的队列标识，在随机序列中的位置不变，其他重复项和歌单保留。没有活跃服务的暂停队列不会因替换而启动服务。原有撤销可恢复上一次编辑。
@@ -56,8 +56,8 @@
 | 入口 | 重点 |
 | --- | --- |
 | [MusicJourneyTest](../app/src/androidTest/java/site/litzs/pulse/MusicJourneyTest.kt) | 未配对直达飞牛、管理入口、网易云歌单搜索、320 dp 宽与 1.45 倍字号、收藏与分区 |
-| [PlayerJourneyTest](../app/src/androidTest/java/site/litzs/pulse/PlayerJourneyTest.kt) | Android 17 合成音频，重复项、暂停、断线后的重试动作、换源确认、随机顺序、手势取消、歌词浏览、定时与重启 |
-| [GalleryTest](../app/src/androidTest/java/site/litzs/pulse/GalleryTest.kt) | Android 15 合成画面，覆盖空库、管理、收藏首页、放大字号、封面与缺图、失败恢复、歌词和队列 |
+| [PlayerJourneyTest](../app/src/androidTest/java/site/litzs/pulse/PlayerJourneyTest.kt) | Android 17 合成音频，重复项、播放中换到另一文件、暂停后换回、断线后的重试动作、换源确认、随机顺序、手势取消、歌词浏览、定时与重启 |
+| [GalleryTest](../app/src/androidTest/java/site/litzs/pulse/GalleryTest.kt) | Android 15 合成画面，覆盖空库、管理、收藏首页、放大字号、封面与缺图、失败恢复、换源候选与取消、歌词和队列 |
 | [MusicUpgradeTest](../app/src/androidTest/java/site/litzs/pulse/MusicUpgradeTest.kt) | 原有安装的音乐资料与续播状态跨版本恢复 |
 
 合成中断通过注入播放状态触发，随后用本地测试音频验证重试。这个场景不能证明真实网络故障后的恢复性能。截图只供私下核对，结果以对应提交的 Verify Litz 为准。
