@@ -6,6 +6,7 @@
 <p align="center">一个 Android 工作台，随手翻书、听家里的歌，也能照看自己的服务器。</p>
 <p align="center">
   <a href="https://github.com/Tangzishun-Li/Litz-app/releases/latest">下载 Android 安装包</a> ·
+  <a href="docs/mac-preview.md">Mac 预览版</a> ·
   <a href="docs/server.md">部署自己的服务器</a> ·
   <a href="docs/architecture.md">架构与存档</a> ·
   <a href="docs/privacy.md">隐私与备份</a> ·
@@ -185,7 +186,13 @@
 
 ## 在 Mac 上看设备状态
 
-Mac 预览版面向运行 macOS 14 或更新系统的 Apple 芯片 Mac。无需连接手机，就能用菜单栏和桌面卡看本机负载，也可以播放本地音乐。Mac 客户端单独构建，手机安装包和飞牛模板都不含 Mac 应用。预览构建尚未经过 Apple 公证。
+**Apple 芯片 Mac，macOS 14 或更新版本。** 下载 [Litz-5.3.3-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.3/Litz-5.3.3-macOS-arm64.zip)，无需登录 GitHub。按[图册和安装说明](docs/mac-preview.md)核对摘要、解压并安装。Mac 预览版使用临时签名，尚未经过 Apple 公证。无需连接手机，就能在菜单栏和桌面卡查看本机负载，也可以播放本地音乐。
+
+| 深色工作台 | 独立桌面卡 |
+| :---: | :---: |
+| [![本机负载、网速和远端只读摘要](docs/screens/mac-home-dark.png)](docs/screens/mac-home-dark.png) | [![应用绘制的四张桌面卡](docs/screens/mac-desktop.png)](docs/screens/mac-desktop.png) |
+
+[浅色工作台与完整图册](docs/mac-preview.md) · [自定义菜单栏](docs/screens/mac-menu.png) · [打开菜单栏](docs/screens/mac-menu-popover.png) · [手机配对界面](docs/screens/mac-connection.png)
 
 1. 使用支持[桌面配对的自建网关](docs/server.md)时，在已绑定的手机打开 **设置 → 连接设置 → 连接 Mac → 生成配对码**。一次性配对码 15 分钟内有效，请勿公开分享。
 2. 在 Mac 端打开 **服务器连接 → 手机配对**，输入 HTTPS 地址与配对码，核对地址后确认。Mac 使用独立的只读权限，能查看设备 CPU、内存、可用的 Codex 剩余额度和 RSS 未读总数。
@@ -208,7 +215,7 @@ Mac 预览版面向运行 macOS 14 或更新系统的 Apple 芯片 Mac。无需�
 | :---: | :---: | :---: |
 | ![FreshRSS 模拟订阅](docs/screens/feeds.png) | ![服务商流量与提醒](docs/screens/traffic.png) | ![EPUB 正文](docs/screens/reader.png) |
 
-界面截图来自隔离的 Android 模拟器和浏览器，均使用示例资料。桌面卡由应用的绘制代码生成。[启动画面](docs/screens/sunrise.png)也来自同一组演示数据。
+界面截图来自隔离的 Android 模拟器、浏览器和 Mac 原生视图，均使用示例资料。桌面卡由应用的绘制代码生成。[启动画面](docs/screens/sunrise.png)也来自同一组演示数据。
 
 [探索提案](docs/exploration/README.md)收录[播放器体验与组件清单](docs/exploration/music-player/README.md)、[兴趣馆](docs/exploration/interests/README.md)、[文章阅读与 AI](docs/exploration/reading/reader-integration.md)和[OPPO 流体云](docs/exploration/system/live-activities.md)。已上线功能见各模块的使用指南。
 
