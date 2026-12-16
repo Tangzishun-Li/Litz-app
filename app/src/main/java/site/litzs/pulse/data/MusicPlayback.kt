@@ -817,7 +817,9 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val last = actual?.let { attempts[it.key] }
         val next = failedPosition
         if (next != null && actual != null && failure == PlaybackIssue.NETWORK &&
-            !offlinePlaying.contains(actual.key) && next.autoplay &&
+            !offlinePlaying.contains(actual.key) &&
+            (next.autoplay || last != null && overrideRoute?.first != actual.key &&
+                MusicRoutes.preference(this) == RoutePreference.AUTO) &&
             (end <= 0L || end > SystemClock.elapsedRealtime())) {
             val backoff = recovery.next(next.entry, SystemClock.elapsedRealtime())
             if (backoff != null) reconnect(next, actual, last, backoff)
@@ -841,7 +843,16 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
                 }
             // Return from onPlayerError before rebuilding. The player's IDLE
             // transition happens after that callback, even for a quick failover.
-            if (useOther) delay(100) else withTimeoutOrNull(delayMs) { ready.await() }
+            delay(100)
+            if (!useOther && !point.autoplay) {
+                if (recovering === point) {
+                    failure = PlaybackIssue.NETWORK
+                    notice = "网络连接中断，已为你保留进度"
+                    pauseRecovery()
+                }
+                return@launch
+            }
+            if (!useOther) withTimeoutOrNull(delayMs - 100) { ready.await() }
             if (stopping || !Part.MUSIC.enabled(c) || recovering !== point ||
                 player.currentMediaItem?.mediaId != point.entry) return@launch
             if (track.onNas && NasAccess.changes.value != revision ||

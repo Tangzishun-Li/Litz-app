@@ -141,6 +141,58 @@ class MusicFastStartTest {
         }
     }
 
+    @Test fun signedPagesUseCachedBytesOnlyAfterSuccessfulMatchingAuthorization() {
+        val scope = NasReadBuffer()
+        val checked = java.util.concurrent.atomic.AtomicInteger()
+        val code = java.util.concurrent.atomic.AtomicInteger(200)
+        val stamp = java.util.concurrent.atomic.AtomicInteger(1)
+        val all = ByteArray(NasReadBuffer.BLOCK * 2) { (it % 73).toByte() }
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val network = OkHttpClient.Builder().addInterceptor { chain ->
+            val r = chain.request()
+            calls.incrementAndGet()
+            val reply = Response.Builder().protocol(Protocol.HTTP_1_1).request(r).message("NAS fixture")
+            if (code.get() != 200) return@addInterceptor reply.code(code.get()).body("".toResponseBody()).build()
+            val start = r.header("Range")?.removePrefix("bytes=")?.substringBefore("-")?.toInt() ?: 0
+            val bytes = all.copyOfRange(start, all.size)
+            if (start > 0) reply.header("Content-Range", "bytes " + start + "-" + all.lastIndex + "/" + all.size)
+            reply.code(if (start > 0) 206 else 200).header("ETag", "\"v" + stamp.get() + "\"")
+                .header("Content-Length", bytes.size.toString()).body(bytes.toResponseBody()).build()
+        }.build()
+        fun source() = NasBufferSource(OkHttpDataSource.Factory(network).createDataSource(), scope) {
+            checked.incrementAndGet()
+        }
+        val spec = request().buildUpon().setKey("nas-window/test").build()
+        fun readPrefix(count: Int): ByteArray {
+            val src = source()
+            try {
+                assertEquals(all.size.toLong(), src.open(spec))
+                val bytes = ByteArray(count)
+                var cursor = 0
+                while (cursor < count) {
+                    val n = src.read(bytes, cursor, count - cursor)
+                    check(n > 0)
+                    cursor += n
+                }
+                return bytes
+            } finally { src.close() }
+        }
+        assertArrayEquals(all.copyOf(NasReadBuffer.BLOCK), readPrefix(NasReadBuffer.BLOCK))
+        assertEquals(1, calls.get())
+        code.set(403)
+        assertTrue(runCatching { readPrefix(64) }.isFailure)
+        assertEquals(2, calls.get())
+        code.set(200)
+        assertArrayEquals(all, readPrefix(all.size))
+        assertEquals(1, checked.get())
+        assertEquals(4, calls.get())
+        stamp.set(2)
+        all[0] = 44
+        assertEquals(44, readPrefix(1)[0].toInt())
+        assertEquals(5, calls.get())
+        scope.release()
+    }
+
     @Test fun networkBudgetAndWindowAreBoundedAndCannotBridgeMissingRanges() {
         val budget = PlaybackRecovery()
         assertEquals(listOf(850L, 2500L, 6000L, null), List(4) { budget.next("one", it * 30L) })
