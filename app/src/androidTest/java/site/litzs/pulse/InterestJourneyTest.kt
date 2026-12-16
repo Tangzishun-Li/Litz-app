@@ -36,7 +36,11 @@ class InterestJourneyTest {
 
     private fun waitFor(matcher: SemanticsMatcher) {
         try {
-            ui.waitUntil(16_000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            // Android can briefly remove all Compose roots when delivering ACTION_SEND.
+            // Wait through that gap, still requiring the destination and its exact payload.
+            ui.waitUntil(16_000) {
+                ui.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
             ui.waitForIdle()
         } catch (error: Throwable) { throw AssertionError("Missing $matcher", error) }
     }

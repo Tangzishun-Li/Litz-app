@@ -107,10 +107,13 @@ class FeatureJourneyTest {
         enter("关于 Litz","开发者　",true)
     }
     @Test fun activityCardAndCollection() {
-        tap("近七天")
-        waitText("查看今天")
-        tap("查看今天")
-        waitText("今日时光")
+        ui.onNodeWithText("查看统计").assertIsDisplayed()
+        ui.onNodeWithText("近七天").assertDoesNotExist()
+        ui.onNodeWithTag("activity-period").performClick()
+        ui.onNodeWithTag("activity-week").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("activity-period").assertTextContains("近七天").performClick()
+        ui.onNodeWithTag("activity-today").assertIsDisplayed().performClick()
+        ui.onNodeWithTag("activity-period").assertTextContains("今日时光")
         ui.onNode(hasContentDescription("阅读近七天",substring=true)).performClick()
         waitText("书房")
         leave()
@@ -131,7 +134,7 @@ class FeatureJourneyTest {
         waitText("博客",true)
     }
     @Test fun timeDetailsCanMoveAcrossPeriodsAndScrubWithoutChangingTheTab() {
-        tap("时光统计")
+        tap("查看统计")
         waitText("每小时")
         tap("全屏")
         ui.onNodeWithContentDescription("时长分布图，左右划动选择时段").performTouchInput { swipeLeft() }
