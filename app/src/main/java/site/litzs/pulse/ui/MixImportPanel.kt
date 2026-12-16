@@ -115,7 +115,7 @@ internal fun AddFromCatalog(room: Int, close: () -> Unit, add: (List<Track>) -> 
         when {
             issue.isNotEmpty() -> Small(issue, Copper)
             songs == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            songs.isEmpty() -> Small(if (term.isBlank()) "曲库为空，请先在音乐首页打开音频或选择文件夹。" else "没有匹配的歌曲")
+            songs.isEmpty() -> Small(if (term.isBlank()) "曲库为空。听过的歌曲会自动收录，也可在音乐管理中导入。" else "没有匹配的歌曲")
         }
         LazyColumn(Modifier.weight(1f).testTag("songs-to-add")) {
             items(songs.orEmpty(), key = { it.key }) { t ->

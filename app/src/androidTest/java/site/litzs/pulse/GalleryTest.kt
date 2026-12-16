@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -103,7 +105,8 @@ class GalleryTest {
         val refreshTaps = java.util.concurrent.atomic.AtomicInteger()
         var target by mutableStateOf(Destination.HOME)
         var start by mutableStateOf(false)
-        var player by mutableStateOf(false)
+        val musicWindow = MusicWindow()
+        var narrowMusic by mutableStateOf(false)
         var extra by mutableStateOf(0)
         var demos by mutableStateOf(emptyList<Track>())
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle=SystemBarStyle.light(0,0)) }
@@ -131,7 +134,6 @@ class GalleryTest {
                 else if(extra==3) NasListening({}) {_,_->}
                 else if(extra==4) OfflinePanel(demos){}
                 else if (start) StartingPanel()
-                else if (player) PlayerRoom(null) { player=false }
                 else key(target) {
                     Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars)) {
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -141,7 +143,21 @@ class GalleryTest {
                                 Destination.RSS -> FeedsScreen(state.pairing,status,0,{},{},{},{})
                                 Destination.WIDGETS -> WidgetLibrary(state,{},{_,_,_->},0,{})
                                 Destination.BOOKS -> Bookshelf{}
-                                Destination.MUSIC -> MusicDesk(state,active=false)
+                                Destination.MUSIC -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                                    val metrics = if (narrowMusic) Density(constraints.maxWidth / 320f, 1.45f)
+                                        else LocalDensity.current
+                                    key(narrowMusic) {
+                                        CompositionLocalProvider(LocalDensity provides metrics, LocalMusicWindow provides musicWindow) {
+                                            Column(Modifier.fillMaxSize()) {
+                                                Box(Modifier.weight(1f)) { MusicDesk(state,active=false) }
+                                                GlobalPlayback(musicWindow, root=true)
+                                            }
+                                            if (musicWindow.page >= 0) {
+                                                PlayerRoom(null, musicWindow.page, musicWindow::close)
+                                            }
+                                        }
+                                    }
+                                }
                                 Destination.SETTINGS -> PreferencesDesk(state){}
                                 Destination.TRAFFIC -> TrafficDesk(active=false)
                                 Destination.UPDATES -> UpdatesPage("5.2.4-music", previewRows)
@@ -212,6 +228,14 @@ class GalleryTest {
         }
         ui.runOnIdle { start = true }
         capture("sunrise")
+        ui.runOnIdle { start=false; target=Destination.MUSIC }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("飞牛音乐").fetchSemanticsNodes().isNotEmpty() }
+        capture("music-welcome")
+        ui.onNodeWithContentDescription("整理与任务").performClick()
+        ui.onNodeWithText("导入与空间").assertIsDisplayed()
+        capture("music-manage")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        ui.runOnIdle { start=true }
         val lyrics=File(c.cacheDir,"install/gallery.lrc").apply {
             parentFile!!.mkdirs()
             writeText(listOf("潮水写下一行字","搁浅在灯塔的影子里","我沿着弯曲的堤岸","听昨夜的风慢慢停","有一只小小的白船",
@@ -255,8 +279,17 @@ class GalleryTest {
             target=Destination.MUSIC
             LitzPlayer.publish(c, Deck(songs=songs,position=91_000L, duration=245_000L, buffered=179_000L))
         }
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("music-home-mixes").fetchSemanticsNodes().isNotEmpty() }
+        val homePlaylists = ui.onNodeWithTag("music-home-mixes")
+        homePlaylists.performScrollToNode(hasText("潮间带"))
         ui.waitUntil(10_000) {ui.onAllNodesWithText("潮间带").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("潮间带").assertIsDisplayed()
+        homePlaylists.performScrollToIndex(0)
+        ui.onNodeWithText("夜航电台").assertIsDisplayed()
         capture("music")
+        ui.runOnIdle { narrowMusic=true }
+        capture("music-narrow")
+        ui.runOnIdle { narrowMusic=false }
         ui.onNodeWithTag("music-tab-1").performClick()
         ui.onNodeWithText("单曲").assertExists()
         ui.waitUntil(10_000) {ui.onAllNodesWithTag("music-results").fetchSemanticsNodes().isNotEmpty()}
@@ -270,9 +303,74 @@ class GalleryTest {
         ui.waitUntil(10_000) {ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().size>=2}
         capture("music-search")
         ui.onNodeWithTag("music-tab-0").performClick()
-        ui.runOnIdle {player=true}
+        ui.onNodeWithTag("open-player").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("player-cover").fetchSemanticsNodes().isNotEmpty() }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("player-song-details").assertTextContains(track.name).assertIsDisplayed()
+        ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
         capture("player")
+        val paused = LitzPlayer.state.value
+        // Exercise the bitmap path, not only the turntable shown when no cover exists.
+        val sleeve = Bitmap.createBitmap(600,600,Bitmap.Config.ARGB_8888)
+        val hash = try {
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            with(android.graphics.Canvas(sleeve)) {
+                drawColor(0xff25445c.toInt())
+                paint.color = 0xfff7b879.toInt()
+                drawCircle(395f,230f,164f,paint)
+                repeat(15) { i ->
+                    paint.color = if (i%2==0) 0xffefdfbf.toInt() else 0xff418d8c.toInt()
+                    drawCircle(140f+3f*i,760f,430f-19f*i,paint)
+                }
+            }
+            val out = java.io.ByteArrayOutputStream()
+            check(sleeve.compress(Bitmap.CompressFormat.PNG,100,out))
+            ReleaseLookup.store(c,out.toByteArray())
+        } finally { sleeve.recycle() }
+        val jacket = track.copy(name="沿着灯塔的海岸线走到日落以后", pressing=Pressing(art=hash))
+        ui.runOnIdle { LitzPlayer.publish(c,paused.copy(songs=listOf(jacket)+songs.drop(1))) }
+        ui.onNode(hasTestTag("player-song-details") and hasText(jacket.name)).assertIsDisplayed()
+        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
+        capture("music-art")
+        ui.runOnIdle {
+            LitzPlayer.publish(c, paused.copy(failure=PlaybackIssue.NETWORK, seekable=false, error="网络连接中断，已为你保留进度"))
+        }
+        ui.onNodeWithText("从 1:31 重试").assertIsDisplayed()
+        ui.onNodeWithText("当前音频不支持定位").assertDoesNotExist()
+        capture("music-interrupted")
+        ui.onNodeWithText("找其他版本").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("这里暂时没有其他版本").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("当前版本  ·  1:31").assertIsDisplayed()
+        ui.onNodeWithText("可选版本  1").assertDoesNotExist()
+        capture("music-versions")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        ui.runOnIdle {
+            LitzPlayer.publish(c, paused.copy(failure=PlaybackIssue.POSITION, seekable=false, error="无法恢复原位置"))
+        }
+        ui.onNodeWithText("从头播放").assertIsDisplayed()
+        ui.onNodeWithText("找其他版本").assertIsDisplayed()
+        capture("music-position")
+        val interrupted = LitzPlayer.state.value
+        runBlocking {
+            ListeningLibrary.register(c, listOf(
+                track.copy(key="8".repeat(24), source="本机副本", duration=244),
+                track.copy(key="9".repeat(24), artist="海边乐队")
+            ))
+        }
+        ui.onNodeWithText("找其他版本").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("资料匹配").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("可选版本  2").assertIsDisplayed()
+        ui.onNodeWithText("核对版本").assertIsDisplayed()
+        capture("music-candidates")
+        ui.onNodeWithText("资料匹配").performClick()
+        ui.onNodeWithText("接续位置  1:31").assertIsDisplayed()
+        ui.onNodeWithText("保留位置").assertIsEnabled()
+        capture("music-confirm")
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        Assert.assertEquals(interrupted, LitzPlayer.state.value)
+        ui.runOnIdle { LitzPlayer.publish(c,paused) }
         ui.onNodeWithText("歌词").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty()}
         capture("lyrics")
@@ -284,8 +382,12 @@ class GalleryTest {
         ui.onNodeWithText("退出全屏").performClick()
         ui.onNodeWithText("队列 6").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithText("小城夜航").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithTag("queue-list").assertIsDisplayed()
+        ui.onNodeWithText("回到歌词").assertIsDisplayed()
+        ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
+        ui.onNodeWithContentDescription("队列选项").assertIsDisplayed()
         capture("queue")
-        ui.runOnIdle {player=false;extra=2}
+        ui.runOnIdle { musicWindow.close();extra=2 }
         ui.waitUntil(8000){ui.onAllNodesWithText("桌面音乐").fetchSemanticsNodes().isNotEmpty()}
         capture("record-cards")
         ui.runOnIdle {extra=1}
@@ -306,7 +408,12 @@ class GalleryTest {
                     .put("songCount",6+i))
             }
             val data=org.json.JSONObject().put("subsonic-response",org.json.JSONObject().put("status","ok")
-                .put("albumList2",org.json.JSONObject().put("album",albums)))
+                .put("albumList2",org.json.JSONObject().put("album",albums))
+                .put("searchResult3",org.json.JSONObject().put("song",org.json.JSONArray().apply {
+                    songs.forEachIndexed { i, song -> put(org.json.JSONObject().put("id","song" + i)
+                        .put("title", song.name).put("artist",song.artist).put("album",song.album)
+                        .put("duration", 176 + i * 13)) }
+                })))
             okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
                 .code(200).message("fixture").body(data.toString().toResponseBody()).build()
         }.build()
@@ -317,13 +424,13 @@ class GalleryTest {
             ui.onNodeWithContentDescription("收录飞牛曲库").assertIsDisplayed()
             capture("nas-browse")
         } finally {
-            ui.runOnIdle { extra=0; player=false; LitzPlayer.publish(c,Deck()) }
+            ui.runOnIdle { extra=0; musicWindow.close(); LitzPlayer.publish(c,Deck()) }
             PlaybackTransport.fixture=null
             NasAccess.forget(c,NasRoute.HOME)
         }
         ui.runOnIdle { target = Destination.HOME }
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("时光统计").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("时光统计").performScrollTo().performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("查看统计").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("查看统计").performScrollTo().performClick()
         ui.waitForIdle()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("每小时").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("1 小时 27 分").assertExists()
@@ -337,7 +444,7 @@ class GalleryTest {
         val original = checkNotNull(prefs.getString(bucket, null))
         try {
             check(prefs.edit().putInt(bucket, 1).commit())
-            ui.onNodeWithText("时光统计").performClick()
+            ui.onNodeWithText("查看统计").performClick()
             ui.waitUntil(10_000) { ui.onAllNodesWithText("重试读取").fetchSemanticsNodes().isNotEmpty() }
         } finally {
             check(prefs.edit().putString(bucket, original).commit())

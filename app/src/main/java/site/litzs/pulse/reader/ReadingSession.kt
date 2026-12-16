@@ -30,6 +30,7 @@ internal enum class ReaderSheet {
 }
 
 internal class ReadingSession(val context: Context, initial: Volume, val scope: CoroutineScope) {
+    val cast = site.litzs.pulse.reader.cast.ReadingCast()
     var book by mutableStateOf(initial)
     // Session-scoped and byte-bounded. Never keep a previous book in a process-wide cache.
     private val images = object : android.util.LruCache<String, android.graphics.Bitmap>(
@@ -199,15 +200,20 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     var viewingPicture by mutableStateOf(false)
     var pendingSection by mutableIntStateOf(-1)
     var changeAt by mutableIntStateOf(-1)
+    val editions=EditionLookup(context.applicationContext,scope,initial.id)
+    var savingEdition=false
     fun swap(at:Int=position.section) {
-        if(!book.online || at !in book.pages.indices)return
+        if(savingEdition || !book.online || at !in book.pages.indices)return
         auto=false
+        visible=false
         page=null
         pendingSection=-1
         persist(false)
         changeAt=at
     }
     fun applyEdition(changed:Volume) {
+        require(changed.id==book.id)
+        editions.clear()
         finishResults()
         results.clear()
         searchStatus=""
@@ -260,6 +266,7 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         val changed=fresh.pages!=book.pages
         book=fresh
         if(!changed)return
+        editions.clear()
         finishResults()
         results.clear()
         searchStatus=""
@@ -296,9 +303,9 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     fun config() =
         packet(
             "init",
-            "section" to position.section,
-            "location" to position.cfi,
-            "offset" to position.offset,
+            "section" to layoutPoint.section,
+            "location" to layoutPoint.cfi,
+            "offset" to layoutPoint.offset,
             "style" to style.json(),
             "notes" to paintNotes(),
             "paint" to JSONArray(Notebook.paint),
@@ -306,19 +313,29 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         )
 
     private var trialStart by mutableStateOf<ReadingStyle?>(null)
+    private var trialPoint:Pointer?=null
+    // Reflow snaps to a page boundary. Always measure from the same original passage in a trial.
+    val layoutPoint get()=trialPoint?:position
+    var inspecting by mutableStateOf(false)
     val previewing get()=trialStart!=null
     var leftReserve=0f
     var rightReserve=0f
     fun reserved(x:Float)=x<leftReserve || x>1f-rightReserve
 
     fun preview(s:ReadingStyle=style){
-        if(trialStart==null)trialStart=style
+        if(trialStart==null) {
+            trialPoint=position
+            trialStart=style
+        }
         val adjusted=s.copy(clean=style.clean,original=s.original && book.kind !in setOf("TXT","连载"))
         set(adjusted)
     }
     fun cancelPreview(){
         val first=trialStart?:return
+        inspecting=false
+        position=layoutPoint
         set(first)
+        trialPoint=null
         trialStart=null
     }
     fun acceptPreview(onlyHere:Boolean) {
@@ -328,6 +345,8 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             clearTurns()
         }
         saveProfile()
+        inspecting=false
+        trialPoint=null
         trialStart=null
     }
     fun set(s: ReadingStyle) {
@@ -406,7 +425,8 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
 
     fun persist(final: Boolean) {
-        val p = position
+        if(savingEdition)return
+        val p = layoutPoint
         if (book.pages.isEmpty()) return
         ReaderStore.rememberAt(
             context,
@@ -657,6 +677,17 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
                 s("counter"),
             )
         when (s("type")) {
+            "cast-page" -> {
+                if (cast.active && j.optLong("sequence", -1) == cast.request &&
+                    j.optInt("section") == position.section && s("cfi") == position.cfi) {
+                    val photos = j.optJSONArray("images")
+                    val images = List((photos?.length() ?: 0).coerceAtMost(2)) { i ->
+                        photos?.optString(i).orEmpty()
+                    }.filter { it.length in 1..1_300_000 }
+                    cast.web = site.litzs.pulse.reader.cast.ReadingCast.WebPage(
+                        position.section, position.cfi, s("body").take(48_000), images)
+                }
+            }
             "toc" -> {
                 if(restricted)return // Never replace the real table of contents with a partial one.
                 val arr = j.optJSONArray("items") ?: return

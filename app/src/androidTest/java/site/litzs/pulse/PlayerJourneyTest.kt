@@ -21,6 +21,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
 import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.upcomingIndex
+import site.litzs.pulse.ui.switchOption
+import site.litzs.pulse.ui.SwitchOption
 
 /** Only runs on the isolated API 37 job. No remote requests, real headphones or private music. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -85,6 +88,156 @@ class PlayerJourneyTest {
         lyrics.delete()
     }
 
+    @Test fun switchingRecordingsRechecksTheLiveOffsetAndOnlyReplacesTheSelectedCopy() {
+        val original = songs[1].copy(key = "4".repeat(24), name = "南桥试音")
+        val other = original.copy(key = "5".repeat(24), source = "手机", duration = 119)
+        val different = original.copy(key = "6".repeat(24), artist = "另一位歌手")
+        runBlocking { ListeningLibrary.register(c, listOf(other, different)) }
+        val d = Deck(listOf(original, songs[0], original), 2, 5_200L, 120_000L)
+            .copy(mode=QueueMode.RANDOM).prepared()
+        assertEquals(SwitchOption.EXPIRED, d.switchOption(d.ids[0], original, other))
+        assertEquals(SwitchOption.START, d.copy(position=119_500L).switchOption(d.currentId, original, other))
+        assertEquals(SwitchOption.START, d.switchOption(d.currentId, original, different))
+        assertEquals(SwitchOption.CONTINUE, d.switchOption(d.currentId, original, other))
+        val known = original.copy(pressing=Pressing(recordingId="fixture-a"))
+        val conflict = other.copy(pressing=Pressing(recordingId="fixture-b"))
+        assertEquals(SwitchOption.START, Deck(listOf(known), position=900L).let {
+            it.switchOption(it.currentId, known, conflict)
+        })
+        ui.runOnIdle { LitzPlayer.adopt(c, d) }
+        ui.onNodeWithTag("open-player").performClick()
+        waitTag("player-cover")
+        fun select(label: String) {
+            ui.onNodeWithText("换源").performClick()
+            ui.waitUntil(10_000) { ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(label).performClick()
+        }
+        select("资料匹配")
+        ui.onNodeWithText("保留位置").assertIsDisplayed()
+        ui.runOnIdle { LitzPlayer.seek(c, 119_500L) }
+        ui.onNodeWithText("保留位置").assertIsNotEnabled()
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+        ui.runOnIdle { LitzPlayer.seek(c, 78_000L) }
+        ui.onNodeWithText("接续位置  1:18").assertExists()
+        ui.onNodeWithText("保留位置").performClick()
+        val live = LitzPlayer.state.value
+        assertEquals(listOf(original.key, songs[0].key, other.key), live.songs.map { it.key })
+        assertEquals(d.ids.take(2), live.ids.take(2))
+        assertNotEquals(d.currentId, live.currentId)
+        assertEquals(d.shuffled.map { if (it == d.currentId) live.currentId else it }, live.shuffled)
+        assertEquals(78_000L, live.position)
+        assertFalse(live.playing)
+        assertNull(LitzPlayer.service)
+        val restored = LitzPlayer.readQueue(LitzPlayer.savedQueue(live))
+        assertEquals(live.currentId, restored.currentId)
+        assertEquals(live.position, restored.position)
+        assertEquals(live.shuffled, restored.shuffled)
+        select("核对版本")
+        ui.onNodeWithText("保留位置").assertDoesNotExist()
+        ui.onNodeWithText("从头替换").performClick()
+        assertEquals(0L, LitzPlayer.state.value.position)
+        assertEquals(different.key, LitzPlayer.state.value.track?.key)
+        ui.runOnIdle { LitzPlayer.undo(c) }
+        assertEquals(live.ids, LitzPlayer.state.value.ids)
+        assertEquals(78_000L, LitzPlayer.state.value.position)
+    }
+
+    @Test fun switchingFilesWhilePlayingThenPausedKeepsTheServiceAndOnlyChangesOneOccurrence() {
+        val copy = File(file.parentFile!!, "journey-second-source.wav")
+        try {
+            file.copyTo(copy, overwrite = true)
+            val first = songs[0].copy(key = "27".repeat(12), name = "湖畔换源")
+            val second = first.copy(key = "28".repeat(12), source = "本机副本", document = uri(copy))
+            runBlocking { ListeningLibrary.register(c, listOf(first, second)) }
+            val deck = Deck(listOf(first, songs[1], first), 2, 31_000L, 120_000L)
+            ui.runOnIdle { LitzPlayer.adopt(c, deck) }
+            ui.onNodeWithContentDescription("继续播放").performClick()
+            until("play before replacing a source") {
+                val live = LitzPlayer.state.value
+                live.currentId == deck.currentId && live.playing && live.position >= 31_000L
+            }
+            val service = requireNotNull(LitzPlayer.service)
+            ui.onNodeWithTag("open-player").performClick()
+            waitTag("player-cover")
+            fun switchTo(target: Track, playing: Boolean) {
+                ui.onNodeWithText("换源").performClick()
+                ui.waitUntil(10_000) { ui.onAllNodesWithText("资料匹配").fetchSemanticsNodes().isNotEmpty() }
+                ui.onNodeWithText("可选版本  1").assertIsDisplayed()
+                ui.onNodeWithText("资料匹配").performClick()
+                val before = LitzPlayer.state.value
+                ui.onNodeWithText("保留位置").assertIsEnabled().performClick()
+                until("replacement reaches the decoder with the original play intent") {
+                    val live = LitzPlayer.state.value
+                    live.track?.key == target.key && live.playing == playing &&
+                        live.seekable && !live.loading && LitzPlayer.format.value?.key == target.key
+                }
+                val after = LitzPlayer.state.value
+                assertSame(service, LitzPlayer.service)
+                ui.runOnIdle { assertEquals(1, service.sessions.size) }
+                assertEquals(deck.ids.take(2), after.ids.take(2))
+                assertNotEquals(before.currentId, after.currentId)
+                assertEquals(2, after.index)
+                assertEquals(target.document, after.track?.document)
+                assertEquals(first.document, after.songs[0].document)
+                assertEquals(playing, after.playing)
+                val tolerance = if (playing) 12_000L else 100L
+                assertTrue(after.position in (before.position - 100L)..(before.position + tolerance))
+            }
+            switchTo(second, playing = true)
+            ui.onNodeWithContentDescription("暂停播放").performClick()
+            until("pause on the alternate recording") { !LitzPlayer.state.value.playing }
+            ui.runOnIdle { LitzPlayer.seek(c, 67_000L) }
+            until("seek on the paused recording") { LitzPlayer.state.value.position in 66_900L..67_100L }
+            switchTo(first, playing = false)
+            assertTrue(LitzPlayer.state.value.position in 66_900L..67_100L)
+        } finally {
+            driver.runOnMainSync { LitzPlayer.stop(c, true) }
+            copy.delete()
+        }
+    }
+
+    @Test fun queuePreviewFollowsTheActualOrderEvenWithDuplicateSongs() {
+        val d = Deck(listOf(songs[0], songs[1], songs[0]), 2)
+        assertNull(d.upcomingIndex())
+        assertEquals(0, d.copy(mode=QueueMode.ALL).upcomingIndex())
+        assertEquals(2, d.copy(mode=QueueMode.ONE).upcomingIndex())
+        val random = d.copy(mode=QueueMode.RANDOM, shuffled=listOf(d.ids[2],d.ids[1],d.ids[0]))
+        assertEquals(1, random.upcomingIndex())
+        assertEquals(2, random.copy(index=0).upcomingIndex())
+        assertNull(random.copy(stopAfter=true).upcomingIndex())
+        assertNull(Deck().upcomingIndex())
+    }
+
+    @Test fun interruptedPlaybackRetriesTheSameOccurrenceAndPositionWithoutReplacingTheQueue() {
+        val d = Deck(listOf(songs[1], songs[0], songs[1]), 2, 31_000L, 120_000L)
+            .copy(failure=PlaybackIssue.NETWORK, error="网络连接中断，已为你保留进度", seekable=false)
+        ui.runOnIdle { LitzPlayer.adopt(c, d) }
+        ui.onNodeWithContentDescription("查看播放中断原因").performClick()
+        waitTag("player-cover")
+        ui.onNodeWithText("当前音频不支持定位").assertDoesNotExist()
+        ui.onNodeWithText("找其他版本").assertIsDisplayed()
+        ui.onNodeWithText("从 0:31 重试").performClick()
+        until("resume the interrupted occurrence") {
+            val now = LitzPlayer.state.value
+            now.playing && now.position >= 31_000L && now.position < 48_000L
+        }
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+        assertEquals(d.currentId, LitzPlayer.state.value.currentId)
+        ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
+        ui.onNodeWithContentDescription("播放选项").performClick()
+        ui.onNodeWithText("定时停止").performClick()
+        ui.onNodeWithText("播完这首暂停").performClick()
+        until("sleep at the end of the item") { LitzPlayer.state.value.stopAfter }
+        ui.onNodeWithContentDescription("播放选项").performClick()
+        ui.onNodeWithText("定时停止").performClick()
+        ui.onNodeWithText("取消定时").performClick()
+        until("clear the timer") { !LitzPlayer.state.value.stopAfter }
+        ui.onNodeWithContentDescription("播放选项").performClick()
+        ui.onNodeWithText("停止并清空队列").performScrollTo().performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+    }
+
     @Test fun reversingTheDockAndCancellingCoverGesturesKeepThePausedOccurrence() {
         val before = LitzPlayer.state.value
         val strip = ui.onNodeWithTag("music-strip")
@@ -110,8 +263,42 @@ class PlayerJourneyTest {
             moveBy(Offset(0f, height * .35f))
             cancel()
         }
+        ui.onNodeWithTag("player-cover").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -height * .55f))
+        }
+        ui.onNodeWithText("松开查看歌词").assertIsDisplayed()
+        ui.onNodeWithTag("player-cover").performTouchInput { cancel() }
+        ui.onNodeWithText("松开查看歌词").assertDoesNotExist()
         ui.onNodeWithTag("player-cover").assertIsDisplayed()
         assertEquals(before, LitzPlayer.state.value)
+        assertNull(LitzPlayer.service)
+    }
+
+    @Test fun pullingTheQueueFromLyricsPreservesManualBrowsingWhenCancelledAndOnReturn() {
+        val saved = LitzPlayer.state.value
+        ui.onNodeWithTag("open-player").performClick()
+        waitTag("player-cover")
+        ui.onNodeWithText("歌词").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("player-lyrics").performTouchInput { swipeUp() }
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("回到当前").fetchSemanticsNodes().isNotEmpty() }
+        val peek = ui.onNodeWithTag("queue-peek")
+        peek.performTouchInput { down(center); moveBy(Offset(0f, -height.toFloat())); cancel() }
+        ui.onNodeWithTag("queue-list").assertDoesNotExist()
+        peek.performTouchInput { down(center); moveBy(Offset(0f, -height.toFloat())); moveTo(center); up() }
+        ui.onNodeWithText("回到当前").assertIsDisplayed()
+        peek.performTouchInput { swipeUp() }
+        waitTag("queue-list")
+        ui.onNodeWithContentDescription("返回歌词").assertIsDisplayed()
+        driver.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        waitTag("queue-list", false)
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("回到当前").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("回到当前").assertIsDisplayed().performClick()
+        ui.onNodeWithText("回到当前").assertDoesNotExist()
+        assertEquals(saved.currentId, LitzPlayer.state.value.currentId)
+        assertEquals(saved.position, LitzPlayer.state.value.position)
+        assertFalse(LitzPlayer.state.value.playing)
         assertNull(LitzPlayer.service)
     }
 
@@ -299,7 +486,8 @@ class PlayerJourneyTest {
         assertNull(LitzPlayer.service)
         ui.onNodeWithContentDescription("喜欢").performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("player-cover").performTouchInput { swipeLeft() }
+        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
+        ui.onNodeWithTag("player-cover").assertIsDisplayed().performTouchInput { swipeLeft() }
         until("left plays the next track") {
             LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
         }

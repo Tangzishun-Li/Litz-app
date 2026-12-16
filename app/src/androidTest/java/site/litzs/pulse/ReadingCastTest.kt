@@ -1,0 +1,137 @@
+package site.litzs.pulse
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.webkit.WebView
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.*
+import org.junit.Assert.*
+import site.litzs.pulse.data.ReaderStore
+import site.litzs.pulse.reader.*
+import site.litzs.pulse.reader.cast.*
+import site.litzs.pulse.ui.*
+import site.litzs.pulse.ui.theme.ChajianTheme
+
+class ReadingCastTest {
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
+    @get:Rule val ui = createComposeRule()
+    private val driver = InstrumentationRegistry.getInstrumentation()
+    private val ctx = driver.targetContext
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Test fun screenJoinsWithOneUseCodeTurnsTheRealBookAndStopsOnNetworkChange() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(android.os.Build.HARDWARE in setOf("goldfish","ranchu"))
+        val file = File(ctx.cacheDir, "窗前.txt").apply {
+            writeText("第一章 窗前\n" + (1..360).joinToString("\n") {
+                "第$it 段。月亮从檐角升起，山谷里的水声越过窗台，远处是小镇静谧的灯火。"
+            } + "\n这行不属于当前页")
+        }
+        val book = runBlocking {
+            ReaderStore.importBook(ctx, Uri.fromFile(file), file.name, true)
+            checkNotNull(ReaderStore.current(ctx))
+        }
+        val home = ReadingAddress(InetAddress.getByName("127.0.0.1") as Inet4Address,32)
+        val links = MutableStateFlow<ReadingAddress?>(home)
+        lateinit var session: ReadingSession
+        lateinit var browser: WebView
+        val link = mutableStateOf("")
+        ui.setContent {
+            ChajianTheme {
+                val scope = rememberCoroutineScope()
+                val reader = remember { ReadingSession(ctx, book, scope) }
+                session = reader
+                LaunchedEffect(reader) { reader.page = ReaderSheet.TOOLS }
+                Box(Modifier.fillMaxSize()) {
+                    NativePaper(reader)
+                    ReadingPanels(reader)
+                    ReadingCompanion(reader, links)
+                    if (link.value.isNotEmpty()) AndroidView(factory = { c ->
+                        WebView(c).apply {
+                            browser=this
+                            settings.javaScriptEnabled=true
+                            settings.allowFileAccess=false
+                            settings.allowContentAccess=false
+                            loadUrl(link.value)
+                        }
+                    }, modifier=Modifier.fillMaxSize(),onRelease={it.destroy()},update={})
+                }
+            }
+        }
+        ui.waitUntil(15000) { !session.busy && session.page == ReaderSheet.TOOLS }
+        ui.onNodeWithText("网页投屏").performScrollTo().performClick()
+        ui.waitUntil(15000) { !session.busy && session.cast.nativePage != null }
+        ui.runOnIdle {
+            assertTrue(session.cast.showing)
+            assertFalse(session.acceptsPageKeys)
+            assertNull(session.page)
+        }
+        ui.onNodeWithText("开启网页投屏").performScrollTo().assertIsEnabled().performClick()
+        ui.waitUntil(12_000) { session.cast.server != null }
+        val server = checkNotNull(session.cast.server)
+        val before = session.position
+        val pin = checkNotNull(server.pairingCode())
+        ui.onNodeWithTag("reading-code").assertTextEquals(pin.chunked(4).joinToString(" "))
+        ui.runOnIdle { link.value=server.url+"#"+pin }
+        ui.waitUntil(18_000) { session.cast.active }
+        fun js(code:String):String {
+            val latch=CountDownLatch(1)
+            var result=""
+            ui.runOnUiThread { browser.evaluateJavascript(code) {result=it; latch.countDown()} }
+            check(latch.await(3,TimeUnit.SECONDS))
+            return result
+        }
+        ui.waitUntil(16_000) { js("document.querySelector('article').textContent").contains("水声") }
+        assertEquals("\"\"",js("location.hash"))
+        assertFalse(js("document.body.textContent").contains("这行不属于当前页"))
+        assertEquals("true", js("document.getElementById('next').getBoundingClientRect().width > 20"))
+        val directory = File(ctx.getExternalFilesDir(null),"cast-fixtures").apply {mkdirs()}
+        // JavaScript can be ahead of Chromium's composited surface by several frames.
+        val painted=CountDownLatch(1)
+        ui.runOnUiThread {
+            browser.postVisualStateCallback(17L, object: WebView.VisualStateCallback() {
+                override fun onComplete(requestId:Long) { browser.postOnAnimation { painted.countDown() } }
+            })
+        }
+        assertTrue(painted.await(6,TimeUnit.SECONDS))
+        driver.waitForIdleSync()
+        android.os.SystemClock.sleep(380)
+        val frame=checkNotNull(driver.uiAutomation.takeScreenshot())
+        try {
+            File(directory,"screen.png").outputStream().use { check(frame.compress(Bitmap.CompressFormat.PNG,100,it)) }
+        } finally { frame.recycle() }
+        val text=js("document.querySelector('article').textContent")
+        js("document.getElementById('next').click()")
+        ui.waitUntil(12_000) { !session.position.same(before) }
+        ui.waitUntil(12_000) {
+            val now=js("document.querySelector('article').textContent")
+            now!=text && now.contains("水声")
+        }
+        js("document.getElementById('style').click();document.getElementById('more').click()")
+        assertEquals("\"26px\"",js("document.documentElement.style.getPropertyValue('--size')"))
+        js("document.getElementById('done').click()")
+        ui.runOnIdle { session.cast.controls=false }
+        ui.waitUntil(12_000) { js("document.getElementById('nav').hidden") == "true" }
+        val changed = session.position
+        js("document.getElementById('next').click()")
+        links.value = null
+        ui.waitUntil(7000) { server.state() == PageLink.State.CLOSED }
+        assertTrue(session.position.same(changed))
+        assertNull(session.cast.server)
+    }
+}

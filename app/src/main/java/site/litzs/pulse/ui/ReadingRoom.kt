@@ -108,9 +108,19 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
             r.notice = ""
         }
     }
-    Box(Modifier.fillMaxSize().background(r.background).systemBarsPadding()) {
+    ReaderSurface(r,back)
+    if (v.online) SerialReader(r)
+    ReadingPanels(r)
+    ReadingCompanion(r)
+    r.filterSeed?.let { FilterDesk(r,it){ r.filterSeed=null } }
+}
+
+@Composable
+internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
+    val v=r.book
+    Box(Modifier.fillMaxSize().background(r.background).systemBarsPadding().readingKeys(r)) {
         Column(Modifier.fillMaxSize()) {
-            if (r.style.footer && !v.fixed) RunningHead(r, false)
+            if (r.style.heading!=0 && !v.fixed) RunningHead(r, false)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 BookmarkPull(r) {
                 if(v.fixed) PicturePages(r)
@@ -119,7 +129,11 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
                     key(r.version) {
                         val config = remember { r.config() }
                         val viewBook=remember {r.displayCopy()}
-                        PaperView(viewBook, config, r.port, Modifier.fillMaxSize(), r::event)
+                        val dx=r.style.side-r.style.rightInset
+                        val dy=r.style.margin-r.style.bottomInset
+                        PaperView(viewBook, config, r.port, Modifier.fillMaxSize().absolutePadding(
+                            left=max(dx,0).dp,top=max(dy,0).dp,right=max(-dx,0).dp,bottom=max(-dy,0).dp
+                        ), r::event)
                     }
                 }
                 if (r.style.ruler && !v.fixed && !r.visible && !r.viewingPicture) FocusBar(r)
@@ -156,7 +170,7 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
                         TextButton(onClick = back) { Text("返回", color = r.foreground) }
                     }
             }
-            if (r.style.footer) RunningHead(r, true)
+            if (r.style.showFooter) ReadingMusic(r)
         }
         if (!r.visible && !r.viewingPicture && r.currentMark != null) {
             Canvas(Modifier.align(Alignment.TopEnd).padding(end = 19.dp).size(14.dp, 26.dp)) {
@@ -172,7 +186,7 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
                 drawPath(path, Color(0xffbc6041))
             }
         }
-        if (r.visible) Controls(r, back)
+        if (r.visible && !r.inspecting) Controls(r, back)
         if(r.browsingResults && !r.visible && r.selection==null && r.page==null && r.error.isBlank() && !r.viewingPicture)
             SearchNavigator(r,Modifier.align(Alignment.BottomCenter))
         if (r.selection != null && !r.visible)
@@ -190,65 +204,69 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
                 textAlign = TextAlign.Center,
             )
         }
+        if(r.inspecting) {
+            BackHandler {r.inspecting=false}
+            Box(Modifier.fillMaxSize().semantics {contentDescription="返回试调"}.clickable {r.inspecting=false},
+                contentAlignment=Alignment.TopCenter) {
+                var hint by remember {mutableStateOf(true)}
+                LaunchedEffect(Unit){delay(1800);hint=false}
+                if(hint)Text("轻点返回试调",Modifier.padding(top=8.dp)
+                    .background(Navy.copy(alpha=.88f),CircleShape).padding(horizontal=13.dp,vertical=7.dp),
+                    color=Color.White,fontSize=14.sp)
+            }
+        }
     }
-    if (v.online) SerialReader(r)
-    ReadingPanels(r)
-    r.filterSeed?.let { FilterDesk(r,it){ r.filterSeed=null } }
 }
 
 @Composable
-private fun RunningHead(r: ReadingSession, bottom: Boolean) {
-    val color = r.foreground.copy(alpha = .64f)
-    val p = r.position
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = r.style.side.coerceAtLeast(16).dp)
-            .height(if (bottom) 31.dp else 33.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (!bottom) {
-            Text(
-                p.title,
-                Modifier.weight(1f),
-                color,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+internal fun RunningHead(r: ReadingSession, bottom: Boolean, end:@Composable RowScope.()->Unit={}) {
+    val s=r.style
+    val p=r.position
+    var now by remember {mutableStateOf("")}
+    if(bottom && s.showTime)LaunchedEffect(Unit) {
+        val format=DateTimeFormatter.ofPattern("HH:mm")
+        while(isActive) {
+            val clock=LocalTime.now()
+            now=clock.format(format)
+            delay((60-clock.second)*1000L)
+        }
+    }
+    PageFolio(s,bottom,r.foreground,s.headingText(r.book.title,p.title),
+        if(r.book.fixed)p.counter else "本节  "+p.counter,p.percent,now,r.auto) {
+        if(!bottom) {
             if(r.pace.comments && !r.book.fixed) {
                 val n=remember(r.notes,p.section){r.chapterComments().size}
                 Text("段评 "+n,Modifier.clickable {r.auto=false;r.page=ReaderSheet.COMMENTS}.padding(horizontal=6.dp),
-                    color=r.foreground,fontSize=12.sp)
+                    color=r.foreground,fontSize=s.folioSize.sp,maxLines=1)
             }
-            if (r.fallback) Text("兼容文字", color = color, fontSize = 11.sp)
-        } else {
-            var now by remember { mutableStateOf("") }
-            LaunchedEffect(Unit) {
-                while (isActive) {
-                    now = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
-                    delay(15000)
-                }
-            }
-            Text(
-                (if (r.auto) "自动  " else "") + now,
-                color = color,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.SansSerif,
-            )
-            Text(
-                if (r.book.fixed) p.counter else "本节  " + p.counter,
-                Modifier.weight(1f),
-                color,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                p.percent.toString() + "%",
-                color = color,
-                fontSize = 12.sp,
-                fontFamily = FontFamily.SansSerif,
-            )
+            if(r.fallback)Text("兼容文字",color=r.foreground.copy(alpha=.64f),fontSize=11.sp,maxLines=1)
         }
+        end()
+    }
+}
+
+@Composable
+internal fun PageFolio(s:ReadingStyle,bottom:Boolean,ink:Color,title:String,counter:String,percent:Int,
+    time:String,auto:Boolean=false,end:@Composable RowScope.()->Unit={}) {
+    val color=ink.copy(alpha=.64f)
+    Column(Modifier.fillMaxWidth().absolutePadding(left=s.side.coerceAtLeast(16).dp,right=s.rightInset.coerceAtLeast(16).dp)) {
+        if(s.rules && bottom)HorizontalDivider(color=ink.copy(alpha=.18f))
+        Row(Modifier.fillMaxWidth().heightIn(min=if(bottom)31.dp else 33.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            if(!bottom) {
+                Text(title,Modifier.weight(1f),color,fontSize=s.folioSize.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            } else {
+                if(s.showTime || auto)Text((if(auto)"自动  " else "")+if(s.showTime)time else "",
+                    color=color,fontSize=(s.folioSize-1).sp,fontFamily=FontFamily.SansSerif,maxLines=1)
+                if(s.showPage)Text(counter,Modifier.weight(1f),color,fontSize=s.folioSize.sp,
+                    textAlign=TextAlign.Center,maxLines=1,overflow=TextOverflow.Ellipsis)
+                else Spacer(Modifier.weight(1f))
+                if(s.showProgress)Text("$percent%",color=color,fontSize=s.folioSize.sp,
+                    fontFamily=FontFamily.SansSerif,maxLines=1)
+            }
+            end()
+        }
+        if(s.rules && !bottom)HorizontalDivider(color=ink.copy(alpha=.18f))
     }
 }
 
@@ -294,7 +312,14 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                 Strong(r.book.title, 17, text)
                 Small(r.position.title, faint, lines = 1)
             }
-            if(r.book.online)TextButton({r.swap()}){Text("换源",color=text)}
+            if (r.cast.active) IconButton({r.offerCast()}) { Glyph(Mark.PC, accent, 22.dp, "正在投屏") }
+            if(r.book.online)TextButton({r.swap()}) {
+                Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                    Text("换源",color=text)
+                    if(r.editions.running)Small("搜索中",accent,lines=1)
+                    else if(r.editions.choices.isNotEmpty())Small("${r.editions.choices.size} 个版本",accent,lines=1)
+                }
+            }
             if (!r.book.comic)
                 IconButton(onClick = { r.page = ReaderSheet.LOOKUP }) {
                     Glyph(Mark.SEARCH, text, 22.dp, "书内搜索")
@@ -317,6 +342,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
         shadowElevation = 7.dp,
     ) {
         Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 13.dp)) {
+            ReadingMusic(r,inControls=true)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if(r.browsingResults)TextButton({r.finishResults(true)}){Text("回到查找前",color=accent)}
                 else if (r.history && !fixed)

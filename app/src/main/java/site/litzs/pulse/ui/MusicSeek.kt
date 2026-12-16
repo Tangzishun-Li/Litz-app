@@ -53,7 +53,7 @@ internal fun MusicSeek(deck: Deck, route: NasRoute?, peaks: FloatArray?, preview
     val c = LocalContext.current
     val duration = deck.duration
     val id = deck.currentId
-    val canSeek = duration > 0 && deck.seekable && deck.failure != PlaybackIssue.POSITION
+    val canSeek = duration > 0 && deck.seekable && deck.failure == PlaybackIssue.NONE && deck.error.isBlank()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val phase by lifecycle.currentStateAsState()
     var exact by remember(id, route, canSeek) { mutableStateOf(false) }
@@ -61,7 +61,7 @@ internal fun MusicSeek(deck: Deck, route: NasRoute?, peaks: FloatArray?, preview
     fun commit(target: Long): Boolean {
         val live = LitzPlayer.state.value
         if (live.currentId != id || live.duration != duration || !live.seekable ||
-            live.failure == PlaybackIssue.POSITION || LitzPlayer.route.value != route ||
+            live.failure != PlaybackIssue.NONE || live.error.isNotBlank() || LitzPlayer.route.value != route ||
             !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
         LitzPlayer.seek(c, target.coerceIn(0, duration))
         return true
@@ -142,16 +142,33 @@ internal fun MusicSeek(deck: Deck, route: NasRoute?, peaks: FloatArray?, preview
                     Color.White, Modifier.padding(horizontal = 13.dp, vertical = 5.dp), lines = 1)
             }
         }
-    } else if (!deck.loading) {
-        Small(if (duration <= 0) "时长未知" else "当前音频不支持定位", Quiet)
+    } else {
+        Spacer(Modifier.height(12.dp))
+        if (deck.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Tide)
+        else if (duration > 0) LinearProgressIndicator(progress = { position.toFloat() / duration },
+            modifier = Modifier.fillMaxWidth(), color = Quiet)
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Small(clockText(position), Tide)
-        Spacer(Modifier.weight(1f))
-        if (canSeek) Small("精确定位", Tide, Modifier.testTag("seek-exact")
-            .clickable { exact = true }.padding(horizontal = 12.dp, vertical = 3.dp), lines = 1)
-        Spacer(Modifier.weight(1f))
-        Small(if (duration > 0) clockText(duration) else "--:--")
+        Box(Modifier.weight(1f)) {
+            if (canSeek) Row(Modifier.testTag("seek-exact").clickable(onClickLabel = "精确定位") { exact = true }
+                .heightIn(min = 42.dp).padding(end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Strong(clockText(position), 14, Tide)
+                Glyph(Mark.EDIT, Tide, 14.dp, "精确定位")
+            } else Strong(clockText(position), 14, Quiet)
+        }
+        val state = when {
+            deck.loading -> "正在缓冲"
+            deck.ended -> "已播完"
+            deck.playing -> "正在播放"
+            position > 0 -> "已暂停"
+            else -> "准备播放"
+        }
+        Strong(state, 14, if (deck.playing) Tide else Quiet,
+            Modifier.heightIn(min = 20.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Strong(if (duration > 0) clockText(duration) else "--:--", 14, Quiet)
+        }
     }
     if (exact && canSeek) {
         var input by remember { mutableStateOf(clockText(position)) }

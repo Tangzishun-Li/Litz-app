@@ -47,7 +47,7 @@ internal fun Cover(t: Track, size: Dp) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MusicDesk(settings: SettingsState, active: Boolean) {
+internal fun MusicDesk(settings: SettingsState, active: Boolean, account: AccountLibrary? = null) {
     val c = LocalContext.current
     val p = settings.pairing
     val owner = LocalLifecycleOwner.current
@@ -103,6 +103,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     var code by remember { mutableStateOf<LinkCode?>(null) }
     var filter by rememberSaveable { mutableStateOf("") }
     var finder by remember {mutableStateOf(false)}
+    var cloudPlaylists by rememberSaveable { mutableStateOf(false) }
+    var managing by rememberSaveable { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
     if(controls)MusicPreferences {controls=false}
     var mine by remember {mutableStateOf<MusicView?>(null)}
@@ -327,6 +329,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
         newMix={newList=true},
         importMix={openList.launch(arrayOf("*/*"))},
         nas={shelf="stream"},
+        cloud={cloudPlaylists=true},
+        manage={managing=true},
+        library={mine=it},
+        player=window::expand,
         connect={nasOpen=true},
         remote={adding=emptyList();shelf=if(it)"nas" else "lists"},
         online=p!=null,
@@ -343,7 +349,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 musicPages.SaveableStateProvider(tab) {
                     when(tab) {
-                        4 -> MusicHome(state,doors,{mine=it},::play)
+                        4 -> MusicHome(state,doors,::play)
                         5 -> MusicLibrary(doors,facet,{facet=it},::play,active,libraryReselected)
                         6 -> MusicSearch(p,session,doors,::play,{expanded=it},{finder=true})
                     }
@@ -657,6 +663,10 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
                 }
             }
         if (parentWindow==null && selection.isEmpty()) PlayerStrip(window::queue,window::expand)
+    }
+    if(managing) MusicManagement(doors) { managing=false }
+    if(cloudPlaylists) key(p) {
+        CloudPlaylistEntry(p, { cloudPlaylists=false }, ::play, account)
     }
     if (shelf == "stream")
         NasListening(close = { shelf="" },trail=trail, play = ::play)

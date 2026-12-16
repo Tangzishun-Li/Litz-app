@@ -39,7 +39,7 @@ internal fun sourceError(e: Exception) =
 @Composable
 internal fun SerialReader(r: ReadingSession) {
     val index = r.pendingSection
-    if(r.changeAt in r.book.pages.indices)EditionPicker(r.book,r.changeAt,{r.changeAt=-1},done=r::applyEdition)
+    if(r.changeAt in r.book.pages.indices)EditionPicker(r.book,r.changeAt,{r.changeAt=-1},reader=r,done=r::applyEdition)
     var fail by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
     var sourceMenu by remember(index) {mutableStateOf(false)}
@@ -183,6 +183,20 @@ internal fun SerialActions(v: Volume) {
     }
 }
 
+@Composable
+private fun RowScope.CatalogAction(mark:Mark,label:String,enabled:Boolean=true,primary:Boolean=false,
+    compact:Boolean=false,click:()->Unit) {
+    val tint=when { !enabled->Quiet;primary->Tide;else->Print }
+    Row(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+        .background(if(primary)SoftSea else Paper).clickable(enabled=enabled,role=Role.Button,onClick=click)
+        .heightIn(min=48.dp).padding(horizontal=4.dp,vertical=5.dp),
+        verticalAlignment=Alignment.CenterVertically,
+        horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.CenterHorizontally)) {
+        if(!compact)Glyph(mark,if(enabled)Tide else Quiet,19.dp)
+        Strong(label,if(compact)14 else 16,tint,lines=2)
+    }
+}
+
 /** Expose source actions at the point of use. No fetch on opening this menu. */
 @Composable
 internal fun SerialTools(r:ReadingSession,inDirectory:Boolean) {
@@ -228,15 +242,26 @@ internal fun SerialTools(r:ReadingSession,inDirectory:Boolean) {
             if(approved || (host.isEmpty() && RuleAccess.granted(r.context,site)))check()
         }
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),verticalAlignment=Alignment.CenterVertically) {
-        TextButton({r.auto=false;origin=true},enabled=job==null){Text("当前书源")}
-        if(!inDirectory)TextButton({r.swap()},enabled=job==null){Text("换源")}
-        if(job==null)TextButton(::check){Text("更新目录")}
-        else {
-            CircularProgressIndicator(Modifier.size(16.dp),strokeWidth=2.dp)
-            TextButton({job?.cancel()}){Text("停止")}
+    Column(Modifier.fillMaxWidth().padding(top=if(inDirectory)6.dp else 0.dp),
+        verticalArrangement=Arrangement.spacedBy(7.dp)) {
+        if(!inDirectory)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            CatalogAction(Mark.LIBRARY,"当前书源",job==null){r.auto=false;origin=true}
+            CatalogAction(Mark.SEARCH,"换源",job==null,primary=true){r.swap()}
         }
-        TextButton({journal=true}){Text("目录日志")}
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            if(inDirectory)CatalogAction(Mark.LIBRARY,"当前书源",job==null,compact=true){r.auto=false;origin=true}
+            if(job==null)CatalogAction(Mark.REFRESH,"更新目录",compact=inDirectory,click=::check)
+            else CatalogAction(Mark.CLOSE,"停止",primary=true,compact=inDirectory){job?.cancel()}
+            CatalogAction(Mark.NOTE,"目录日志",compact=inDirectory){journal=true}
+        }
+        if(job!=null)LinearProgressIndicator(Modifier.fillMaxWidth())
+        if(!inDirectory && r.editions.status.isNotBlank()) {
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                Small(r.editions.status,Tide,Modifier.weight(1f),lines=2)
+                if(r.editions.running)TextButton({r.editions.stop()}){Text("停止搜索")}
+                TextButton({r.swap()},enabled=job==null){Text("查看版本")}
+            }
+        }
+        if(note.isNotBlank())Small(note,if(issue)Copper else Tide,lines=2)
     }
-    if(note.isNotBlank())Small(note,if(issue)Copper else Tide,lines=2)
 }

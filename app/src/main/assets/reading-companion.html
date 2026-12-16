@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>随页 · Litz</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--paper:#fbf8f1;--surface:#f1ede3;--ink:#192d34;--muted:#64716c;--accent:#176655;--line:#d9d9cd;--tag:#e4ede3;--contrast:#fff;--size:24px;--leading:1.95;--width:34em}
+:root[data-theme="ink"]{--paper:#191f25;--surface:#222a31;--ink:#e4e2d7;--muted:#a2afa9;--accent:#95d6bf;--line:#3a484d;--tag:#263f3a;--contrast:#112824}
+:root[data-theme="snow"]{--paper:#fff;--surface:#f3f5f8;--ink:#1b304a;--muted:#5c6879;--accent:#3c588e;--line:#e1e5ee;--tag:#e5ecfa}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif;min-height:100svh}
+[hidden]{display:none!important}
+h1,h2,p{margin:0}
+button,input,select{font:inherit;color:inherit}
+button{background:none;border:none;min-height:44px;padding:.55rem .9rem;border-radius:15px;cursor:pointer}
+button:hover,button:focus-visible{background:var(--tag)}
+button:disabled{opacity:.38;cursor:default}
+.primary{background:var(--accent);color:var(--contrast);font-weight:650}
+.primary:hover,.primary:focus-visible{background:var(--accent);filter:brightness(1.13)}
+header,footer,.row{display:flex;align-items:center;gap:12px}
+header{max-width:1540px;margin:auto;padding:20px clamp(18px,4vw,68px)}
+.brand{display:flex;align-items:center;gap:10px;font-family:Georgia,serif;font-size:29px;font-weight:700;letter-spacing:-.05em;line-height:1;color:var(--accent)}
+svg{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7;vertical-align:middle}
+header small{color:var(--muted);font-size:15px;margin-left:4px;padding-left:14px;border-left:1px solid var(--line)}
+.grow{flex:1;min-width:0}
+#connect{max-width:490px;width:calc(100% - 36px);margin:clamp(15px,10vh,120px) auto}
+.cover{width:100%;height:auto;display:block;margin:auto auto 34px;border-radius:24px}
+h1,h2{font-family:Georgia,"LXGW WenKai","Songti SC","SimSun",serif;letter-spacing:.02em}
+h1{font-size:clamp(25px,4vw,34px)}
+p,small{color:var(--muted)}
+#connect p{margin:10px 0 24px}
+input{border-radius:15px;background:transparent;outline-offset:3px;outline-color:var(--accent);min-width:0;font:23px ui-monospace,monospace;padding:14px 12px;letter-spacing:.18em;border:1px solid var(--line);width:100%}
+input::placeholder{font-size:16px;letter-spacing:.03em}
+#connect button{height:58px;padding:0 26px;flex:none}
+#message{margin-top:18px;display:block;color:var(--accent)}
+#book{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted)}
+#desk{padding:clamp(12px,5vh,72px) clamp(20px,5vw,88px) 150px;outline:0}
+#sheet{font-size:var(--size);max-width:var(--width);margin:auto}
+#location{color:var(--accent);font-weight:600;font-size:14px;font-variant-numeric:tabular-nums}
+h2{font-size:1.23em;line-height:1.5;margin:12px 0 28px}
+article{font-family:"LXGW WenKai","STSong","Noto Serif CJK SC","Songti SC","SimSun",serif;white-space:pre-wrap;letter-spacing:.026em;line-height:var(--leading);overflow-wrap:anywhere;text-align:justify}
+#pictures{display:flex;justify-content:center;align-items:center;gap:8px}
+#pictures img{max-width:100%;min-width:0;max-height:78vh;object-fit:contain;border-radius:6px}
+#sheet.fixed{max-width:none}
+.fixed h2{display:none}
+.fixed #location{text-align:center;margin-bottom:8px}
+footer{position:fixed;bottom:max(22px,env(safe-area-inset-bottom));width:max-content;max-width:95%;left:50%;transform:translateX(-50%);background:var(--surface);border-radius:22px;padding:7px;box-shadow:0 12px 40px #14242b13;border:1px solid var(--line);gap:5px}
+footer button{display:flex;gap:9px;align-items:center;font-weight:600;white-space:nowrap}
+#hint{padding:0 15px;color:var(--muted);font-size:14px}
+#progress{height:3px;width:0;background:var(--accent);position:fixed;left:0;top:0;transition:width .22s}
+dialog{background:var(--paper);color:var(--ink);border:1px solid var(--line);width:min(330px,90vw);border-radius:24px;padding:24px}
+dialog::backdrop{background:#0b232e35}
+dialog .row{margin-bottom:16px;justify-content:space-between}
+dialog button{background:var(--tag);color:var(--accent)}
+dialog select{border:1px solid var(--line);padding:9px;border-radius:12px;background:var(--paper)}
+dialog .primary{width:100%;margin-top:10px}
+#sync{color:var(--accent);font-size:.9rem;margin-top:16px}
+@media(max-width:700px){header{gap:4px;padding:14px 16px}.brand{font-size:24px}header button{padding:.4em .55em;font-size:14px}#hint,.reading header small,.reading .brand svg{display:none}#book{padding-left:9px;font-size:.9rem}#desk{padding-top:14px}footer button{padding:.7rem .9rem}#connect button{padding:0 17px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="progress"></div>
+<header>
+<div class="brand"><svg width="33" height="32" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 27c-3-4-8-5-13-5V5c6 0 10 1 13 5 3-4 7-5 13-5v17c-6 0-10 1-13 5ZM16 10v17M7 10l4 1m-4 4 4 1m10-5 4-1"/></svg>Litz</div>
+<small>随页</small><div class="grow" id="book"></div>
+<button id="style" hidden>排版</button><button id="full" hidden>全屏</button><button id="quit" hidden>断开</button>
+</header>
+<main id="connect">
+<svg class="cover" viewBox="0 0 480 155" role="img" aria-label="一册打开的书，远处有山与月">
+<rect width="480" height="155" fill="#174940" stroke="none"/><circle cx="361" cy="63" r="35" fill="#e9bc79" stroke="none"/>
+<path d="M0 111 Q84 45 175 108 T340 95 Q413 49 480 79 V160 H0" fill="#35816e" stroke="none"/>
+<path d="M0 90 Q76 114 137 99 T276 111 Q390 158 480 73 V160H0" fill="#102e32" stroke="none"/>
+<path d="M70 52Q125 39 171 81Q223 33 283 47L249 127Q215 114 166 142Q121 112 41 125Z" stroke="#f4dfb0" fill="#f4dfb0"/>
+<path d="M171 81 166 142M84 68q34-5 68 21m-73-6q34-5 68 19m48-12q26-22 63-24m-67 38q31-21 59-21" stroke="#ad845c"/>
+<path d="M301 45q8-3 11 4 3-7 11-8m-65-16q6-4 10 2 2-7 9-7" stroke="#eddcae"/></svg>
+<h1>把手中这一页，翻到大屏。</h1>
+<p>手机和这台设备连接相同的可信局域网。在 Litz 阅读工具里打开「网页投屏」，输入手机上的一次性连接码。</p>
+<form class="row" id="form"><input class="grow" id="pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required autocomplete="off" aria-label="八位连接码" placeholder="8 位连接码"><button id="join" class="primary">连接</button></form>
+<output id="message" aria-live="polite"></output>
+</main>
+<main id="desk" tabindex="-1" hidden>
+<section id="sheet"><div id="location"></div><h2 id="chapter"></h2><article></article><div id="pictures"></div><p id="sync" aria-live="polite"></p></section>
+</main>
+<footer hidden id="nav">
+<button id="prev"><svg width="18" height="18" viewBox="0 0 18 18"><path d="M12 3 6 9l6 6"/></svg>上一页</button>
+<div id="hint">方向键翻页</div>
+<button id="next" class="primary">下一页<svg width="18" height="18" viewBox="0 0 18 18"><path d="m6 3 6 6-6 6"/></svg></button>
+</footer>
+<dialog id="panel" aria-label="网页排版">
+<div class="row"><strong>网页排版</strong><button id="done">完成</button></div>
+<label class="row">纸张<select id="theme"><option value="paper">米白</option><option value="ink">墨夜</option><option value="snow">晴雪</option></select></label>
+<div class="row"><span>字号</span><button id="less" aria-label="减小字号">A−</button><output id="px">24</output><button id="more" aria-label="增大字号">A+</button></div>
+<label class="row">行距<select id="leading"><option value="1.95">舒展</option><option value="1.65">紧凑</option><option value="2.25">宽松</option></select></label>
+<label class="row">行宽<select id="width"><option value="34em">适中</option><option value="25em">窄</option><option value="47em">宽</option></select></label>
+<small>仅在这个页面生效。连接结束后，请回到手机重新开启。</small>
+</dialog>
+<script nonce="{{NONCE}}">
+'use strict'
+const $ = id => document.getElementById(id)
+const words = document.querySelector('article')
+const root = document.documentElement
+const code = location.hash.slice(1)
+history.replaceState(null,'','/')
+let auth='', tag='', timer, phase=0, allowed=false, sending=false, size=24, fails=0
+function show(showing){
+ document.body.classList.toggle('reading', showing)
+ $('connect').hidden=showing
+ for(const id of ['style','quit','desk']) $(id).hidden=!showing
+ $('full').hidden=!showing||!document.fullscreenEnabled
+ $('nav').hidden=!showing || !allowed
+}
+function reset(note){
+ clearTimeout(timer)
+ ++phase; auth=''; tag=''; allowed=false; fails=0; sending=false
+ if($('panel').open) $('panel').close()
+ for(const id of ['chapter','location','book','pictures','sync']) $(id).replaceChildren()
+ words.replaceChildren()
+ $('progress').style.width='0'
+ $('message').textContent=note
+ show(false)
+}
+async function request(path,method,headers={}){
+ const ctrl=new AbortController()
+ const limit=setTimeout(()=>ctrl.abort(),4500)
+ try{
+  if(auth) headers.Authorization='Bearer '+auth
+  const r=await fetch('/'+path,{method,headers,cache:'no-store',credentials:'omit',mode:'same-origin',
+   redirect:'error',signal:ctrl.signal,referrerPolicy:'no-referrer'})
+  return {status:r.status,body:await r.text(),tag:r.headers.get('ETag')}
+ } finally { clearTimeout(limit) }
+}
+function paint(data){
+ if(data.loading){
+  words.replaceChildren(); $('pictures').replaceChildren()
+  allowed=false; $('nav').hidden=true
+  $('sync').textContent='等待手机排版完成…';return
+ }
+ const seq=String(data.id)
+ const changed=words.dataset.seq!==seq
+ words.dataset.seq=seq
+ $('book').textContent=data.book
+ $('chapter').textContent=data.chapter
+ $('location').textContent=[data.counter,data.percent+'%'].filter(Boolean).join('   ·   ')
+ $('progress').style.width=Math.max(0,Math.min(100,data.percent))+'%'
+ words.textContent=data.text.trim()
+ $('pictures').replaceChildren()
+ for(const file of data.images||[]){
+  const img=new Image()
+  img.src='data:image/jpeg;base64,'+file
+  img.alt='当前书页'
+  $('pictures').appendChild(img)
+ }
+ $('sheet').classList.toggle('fixed', !!data.images?.length)
+ $('sync').textContent=data.note||''
+ allowed=!!data.controls
+ $('nav').hidden=!allowed
+ if(changed) window.scrollTo(0,0)
+}
+async function poll(){
+ const epoch=phase
+ try{
+  const res=await request('page','GET',tag?{'If-None-Match':tag}:{})
+  if(epoch!==phase || !auth) return
+  if(res.status===403){ reset('连接已结束，请在手机上重新打开投屏。');return }
+  if(res.status===200){ paint(JSON.parse(res.body));tag=res.tag }
+  else if(res.status!==304)throw Error()
+  fails=0
+ } catch{
+  if(epoch!==phase)return
+  if(++fails>=3){reset('连接已断开，请检查手机仍在阅读页面并重新连接。');return}
+  $('sync').textContent='正在重新连接…'
+  tag=''
+ }
+ if(auth&&epoch===phase) timer=setTimeout(poll, document.hidden?4500:780)
+}
+$('form').onsubmit=async e=>{
+ e.preventDefault()
+ if($('join').disabled)return
+ const key=$('pin').value.trim()
+ if(!/^[0-9]{8}$/.test(key))return
+ $('message').textContent='正在连接…';$('join').disabled=true
+ $('pin').value=''
+ const epoch=++phase
+ try{
+  const res=await request('link','POST',{'X-Reading-Code':key})
+  if(epoch!==phase)return
+  if(res.status!==200 || !/^[a-zA-Z0-9_-]{43}$/.test(res.body)){
+   $('message').textContent='连接码无效、已过期或已有设备连接。请检查手机。';return
+  }
+  auth=res.body
+  show(true)
+  $('desk').focus()
+  poll()
+ }catch{ $('message').textContent='手机未响应，请确认仍在同一网络并已开启投屏。' }
+ finally{ $('join').disabled=false }
+}
+async function step(forward){
+ if(sending || !auth || !tag || !allowed)return
+ const epoch=phase
+ sending=true
+ try{
+  const res=await request(forward?'next':'previous','POST',{'If-Match':tag})
+  if(epoch!==phase)return
+  if(res.status===403)reset('连接已结束。')
+  else if(res.status===409)$('sync').textContent='请等待手机完成翻页。'
+  else if(res.status===204){
+   const old=tag
+   setTimeout(()=>{if(epoch===phase && tag===old)$('sync').textContent='手机仍在当前页，请查看是否到达首尾页。'},2400)
+  }
+ }catch{if(epoch===phase)$('sync').textContent='正在检查手机连接…'}
+ finally{ if(epoch===phase)sending=false }
+}
+$('prev').onclick=()=>step(false); $('next').onclick=()=>step(true)
+$('quit').onclick=()=>{request('leave','POST').catch(()=>{});reset('已断开，网页上的书页已清空。')}
+window.addEventListener('pagehide',()=>{reset('请在手机上重新开启投屏。')})
+window.addEventListener('keydown',e=>{
+ if(!auth || $('panel').open || e.metaKey || e.ctrlKey || e.altKey || e.repeat)return
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();step(e.key==='ArrowRight')}
+})
+function resize(n){size=Math.max(16,Math.min(48,size+n));root.style.setProperty('--size',size+'px');$('px').value=size}
+$('less').onclick=()=>resize(-2);$('more').onclick=()=>resize(2)
+$('theme').onchange=e=>root.dataset.theme=e.target.value
+for(const key of ['width','leading']) $(key).onchange=e=>root.style.setProperty('--'+key,e.target.value)
+$('style').onclick=()=>$('panel').showModal()
+$('done').onclick=()=>$('panel').close()
+$('full').onclick=()=>{(document.fullscreenElement?document.exitFullscreen():root.requestFullscreen()).catch(()=>{})}
+document.onfullscreenchange=()=>{$('full').textContent=document.fullscreenElement?'退出全屏':'全屏'}
+if(/^[0-9]{8}$/.test(code)){$('pin').value=code; $('form').requestSubmit()}
+</script>
+</body>
+</html>

@@ -12,6 +12,10 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint ffmpeg \
     -f lavfi -i 'sine=frequency=508:sample_rate=44100:duration=12' \
     -c:a libmp3lame /out/River.mp3 -c:a aac /out/Glass.m4a -c:a flac /out/Cedar.flac \
     -c:a libopus /out/Amber.opus -c:a libvorbis /out/Moon.ogg -c:a pcm_s16le /out/Canyon.wav
+# Long enough to drop and re-open a real FLAC at 3:16 with the display off.
+docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint ffmpeg \
+    -v "$fixtures:/out" navidrome/navidrome:0.65.0 -loglevel error -y \
+    -f lavfi -i 'sine=frequency=290:sample_rate=16000:duration=391' -c:a flac /out/Basin.flac
 for attempt in 1 2 3; do
     log="$RUNNER_TEMP/compile-$attempt.txt"
     if ./gradlew --no-daemon --max-workers=2 --stacktrace \

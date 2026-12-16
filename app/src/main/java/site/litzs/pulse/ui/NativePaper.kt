@@ -81,11 +81,14 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
     val s=r.style
     val scale=LocalDensity.current.density
     val book=r.book
-    val type=s.copy(animate=false,turnMs=110,rate=30,tap=0,tapZones="",volume=false,awake=false,brightness=-1,pullMark=false)
+    // Footer labels, playback or keyboard preferences do not invalidate cached pages.
+    val type=s.copy(animate=false,turnMs=110,rate=30,tap=0,tapZones="",volume=false,awake=false,brightness=-1,
+        pullMark=false,heading=0,footer=false,showTime=false,showPage=false,showProgress=false,folioSize=12,rules=false)
     val layout=remember(bounds,scale,type,book){
         if(bounds.width<100||bounds.height<100)null else NativeLayout(r.context,book,type,bounds.width,bounds.height,scale)
     }
     var shown by remember {mutableStateOf<NativePage?>(null)}
+    DisposableEffect(r) { onDispose { r.cast.nativePage = null } }
     var hit by remember {mutableStateOf<IntRange?>(null)}
     var drag by remember {mutableFloatStateOf(0f)}
     val shift by animateFloatAsState(drag,tween(if(drag==0f)125 else 15),label="跟随翻页")
@@ -119,12 +122,14 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
             r.endSelection()
             r.position=page.pointer(book.pages.size)
             shown=page
+            r.cast.nativePage=page
             r.busy=false
         }
         try {
             coroutineScope {
                 var currentJob:Job?=launch(start=CoroutineStart.UNDISPATCHED) {
-                    place(r.position.section,point=r.position)
+                    val anchor=r.layoutPoint
+                    place(anchor.section,point=anchor)
                 }
                 for(move in r.moves) {
                     when(move) {
