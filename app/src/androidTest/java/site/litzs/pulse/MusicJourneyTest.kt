@@ -86,7 +86,12 @@ class MusicJourneyTest {
                 val metrics = mutableListOf<TextLayoutResult>()
                 ui.onNodeWithText(title, useUnmergedTree=true)
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(metrics) }
-                Assert.assertFalse(title, metrics.single().hasVisualOverflow)
+                val result = metrics.single()
+                Assert.assertFalse("$title width deviation, bounds=" + result.size + " text=" +
+                    result.multiParagraph.width, result.didOverflowWidth)
+                Assert.assertFalse("$title height deviation, bounds=" + result.size + " text=" +
+                    result.multiParagraph.height, result.didOverflowHeight)
+                Assert.assertFalse(title, result.hasVisualOverflow)
             }
             Assert.assertEquals(12_000L, LitzPlayer.state.value.position)
             Assert.assertFalse(LitzPlayer.state.value.playing)

@@ -48,8 +48,8 @@ internal class MusicDoors(
 internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scale = LocalDensity.current.fontScale
-        val compact = maxWidth < (185 * scale + 112).dp
-        val brief = maxWidth < (140 * scale + 103).dp
+        val compact = scale > 1.3f || maxWidth < (185 * scale + 124).dp
+        val brief = scale > 1.3f || maxWidth < (140 * scale + 103).dp
         val titles = listOf("在线发现", "服务器收藏", "入库任务", "已写入")
         Row(Modifier.fillMaxWidth().padding(start = if (compact) 8.dp else 16.dp, end = 8.dp)
             .heightIn(min = 58.dp), verticalAlignment = Alignment.CenterVertically) {

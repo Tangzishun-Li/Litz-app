@@ -178,7 +178,7 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                     else Glyph(if (active) Mark.PAUSE else Mark.PLAY, Navy, 18.dp, if (active) "暂停" else "继续播放")
                 }
             }
-            if (width >= 292.dp) SkipButton(1, Color.White, 48.dp) { LitzPlayer.next(c,1) }
+            if (width >= (230 + 62 * density.fontScale).dp) SkipButton(1, Color.White, 48.dp) { LitzPlayer.next(c,1) }
             if (width >= 224.dp) IconButton(queue ?: open) {
                 Canvas(Modifier.size(22.dp).semantics { contentDescription = "打开播放队列" }) {
                     val u = size.width / 24f

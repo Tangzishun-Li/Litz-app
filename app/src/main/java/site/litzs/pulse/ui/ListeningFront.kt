@@ -92,7 +92,7 @@ private fun FavoriteLinks(count: Int, doors: MusicDoors, showOnline: Boolean, fi
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     Glyph(Mark.HEART, Copper, 22.dp)
-                    Strong("我喜欢", 16, lines = 2)
+                    Strong("我喜欢", 16, modifier = Modifier.widthIn(min = (51 * scale).dp), lines = 2)
                     if (count > 0) Small(count.toString(), lines = 1)
                 }
                 if (count > 0) IconButton(play) {
@@ -181,7 +181,7 @@ private fun SourcePair(showNas: Boolean, route: NasRoute?, doors: MusicDoors) {
                     Glyph(mark, Color.White, 21.dp)
                 }
                 Column(Modifier.weight(1f)) {
-                    Strong(title, 16, ink, lines = 2)
+                    Strong(title, 16, ink, Modifier.fillMaxWidth(), lines = 2)
                     Small(hint, ink, lines = 2)
                 }
                 if (stacked) Glyph(Mark.DOWN, ink, 17.dp, modifier = Modifier.rotate(-90f))
@@ -198,7 +198,7 @@ private fun SourcePair(showNas: Boolean, route: NasRoute?, doors: MusicDoors) {
             }
         }
         @Composable fun cloud(modifier: Modifier) {
-            source(modifier, Mark.CLOUD, "网易云歌单", if (doors.online) "在线搜索" else "配对后搜索",
+            source(modifier, Mark.CLOUD, "网易云歌单", if (doors.online) "在线音乐" else "连接服务",
                 Color(0xff9e3c38), Color(0xfffae5df), doors.cloud)
         }
         if (stacked) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

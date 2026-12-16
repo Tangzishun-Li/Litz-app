@@ -432,7 +432,8 @@ class PlayerJourneyTest {
         assertNull(LitzPlayer.service)
         ui.onNodeWithContentDescription("喜欢").performClick()
         ui.waitUntil(8_000) { ui.onAllNodesWithContentDescription("取消喜欢").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithTag("player-cover").performTouchInput { swipeLeft() }
+        ui.onNodeWithContentDescription("取消喜欢").assertIsDisplayed()
+        ui.onNodeWithTag("player-cover").assertIsDisplayed().performTouchInput { swipeLeft() }
         until("left plays the next track") {
             LitzPlayer.state.value.let { it.playing && it.currentId == original.ids[2] }
         }

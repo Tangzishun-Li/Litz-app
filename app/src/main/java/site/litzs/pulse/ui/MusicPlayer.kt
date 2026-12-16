@@ -172,6 +172,24 @@ internal fun SkipButton(by: Int, ink: Color = Navy, edge: Dp = 52.dp, action: ()
 }
 
 @Composable
+private fun FavoriteGlyph(liked: Boolean) {
+    if (!liked) {
+        Glyph(Mark.HEART, Quiet, 25.dp, "喜欢")
+        return
+    }
+    Canvas(Modifier.size(26.dp).semantics { contentDescription = "取消喜欢" }) {
+        val u = size.minDimension / 24f
+        val heart = Path().apply {
+            moveTo(12*u, 21*u)
+            cubicTo(-5*u, 11*u, 4*u, -2*u, 12*u, 7*u)
+            cubicTo(20*u, -2*u, 29*u, 11*u, 12*u, 21*u)
+            this.close()
+        }
+        drawPath(heart, Copper)
+    }
+}
+
+@Composable
 internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val c=LocalContext.current
     val deck by LitzPlayer.state.collectAsStateWithLifecycle()
@@ -327,16 +345,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                 } finally { savingLike = false }
                             }
                         }, Modifier.size(48.dp), enabled = !savingLike) {
-                            if (liked == true) Canvas(Modifier.size(26.dp).semantics { contentDescription = "取消喜欢" }) {
-                                val u = size.minDimension / 24f
-                                val heart = Path().apply {
-                                    moveTo(12*u, 21*u)
-                                    cubicTo(-5*u, 11*u, 4*u, -2*u, 12*u, 7*u)
-                                    cubicTo(20*u, -2*u, 29*u, 11*u, 12*u, 21*u)
-                                    close()
-                                }
-                                drawPath(heart, Copper)
-                            } else Glyph(Mark.HEART, Quiet, 25.dp, "喜欢")
+                            FavoriteGlyph(liked == true)
                         }
                     }
                     if (deck.error.isNotBlank()) {
