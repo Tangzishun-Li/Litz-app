@@ -86,48 +86,179 @@ internal fun ReaderVoice(
     val c = LocalContext.current
     val jobs = rememberCoroutineScope()
     var reading by remember { mutableStateOf<Job?>(null) }
+    var paragraph by remember { mutableIntStateOf(-1) }
     var confirm by remember { mutableStateOf(false) }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { reading?.cancel() }
-    DisposableEffect(lines, style.readSpeed) {
-        onDispose { reading?.cancel() }
+    var controls by remember { mutableStateOf(false) }
+    val readable = remember(lines) {
+        lines.orEmpty().indices.filter { i -> lines?.get(i)?.runs?.any { it.text.isNotBlank() } == true }
     }
-    IconButton({
-        if (reading == null) confirm = true else reading?.cancel()
-    }, enabled = !lines.isNullOrEmpty()) {
-        Glyph(if (reading != null) Mark.PAUSE else Mark.HEADSET, style.foreground, 21.dp,
-            if (reading != null) "停止朗读" else "朗读正文")
+    fun stop() {
+        reading?.cancel()
+        reading = null
+        paragraph = -1
+        progress(null)
+        controls = false
     }
-    if (confirm && !lines.isNullOrEmpty()) AlertDialog({ confirm = false },
-        title = { Text("从当前段落朗读？") },
-        text = { Text("正文会交给系统语音引擎。只选已安装的离线声音，切换文章或离开应用就停止。") },
-        confirmButton = {
-            TextButton({
-                confirm = false
-                notice("")
-                val start = first().coerceIn(0, lines.lastIndex)
-                reading = jobs.launch {
-                    try {
-                        speak(c, lines, style.readSpeed, start, progress)
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { notice("无法朗读，请检查系统语音引擎及离线语音包。") }
-                    finally { progress(null); reading = null }
+    fun play(from: Int) {
+        val text = lines ?: return
+        if (readable.isEmpty()) return
+        val start = readable.firstOrNull { it >= from } ?: readable.last()
+        reading?.cancel()
+        paragraph = start
+        notice("")
+        controls = false
+        val job = jobs.launch(start = CoroutineStart.LAZY) {
+            try {
+                speak(c, text, style.readSpeed, start) {
+                    paragraph = it
+                    progress(it)
                 }
-            }) { Text("开始朗读") }
-        }, dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                notice("无法朗读，请检查系统语音引擎及离线语音包。")
+            } finally {
+                if (reading === coroutineContext.job) stop()
+            }
+        }
+        reading = job
+        job.start()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stop(); confirm = false }
+    DisposableEffect(lines, style.readSpeed) { onDispose { stop() } }
+    Box {
+        IconButton({
+            if (paragraph < 0) confirm = true else controls = true
+        }, enabled = readable.isNotEmpty()) {
+            Glyph(if (reading != null) Mark.PAUSE else Mark.HEADSET, style.foreground, 21.dp,
+                if (paragraph >= 0) "朗读控制" else "朗读正文")
+        }
+        if (paragraph >= 0) DropdownMenu(controls, { controls = false }) {
+            val n = readable.indexOf(paragraph)
+            Small("朗读 · 第 " + (n + 1) + " / " + readable.size + " 段", Tide, Modifier.padding(16.dp))
+            DropdownMenuItem(text = { Text(if (reading != null) "暂停朗读" else "从本段继续") }, onClick = {
+                if (reading == null) play(paragraph)
+                else {
+                    val paused = reading
+                    reading = null
+                    paused?.cancel()
+                    controls = false
+                }
+            })
+            DropdownMenuItem(text = { Text("上一段") }, enabled = n > 0, onClick = { play(readable[n - 1]) })
+            DropdownMenuItem(text = { Text("下一段") }, enabled = n in 0 until readable.lastIndex,
+                onClick = { play(readable[n + 1]) })
+            DropdownMenuItem(text = { Text("停止朗读") }, onClick = ::stop)
+        }
+    }
+    if (confirm && readable.isNotEmpty()) AlertDialog({ confirm = false },
+        title = { Text("从当前段落朗读？") },
+        text = { Text("只用已安装的离线声音。可暂停或跳到相邻段落，切换文章或离开应用就停止。") },
+        confirmButton = { TextButton({ confirm = false; play(first()) }) { Text("开始朗读") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+}
+
+// A small in-memory album is scoped to the displayed story. No background prefetch or disk cache.
+internal class ReaderAlbum(val urls: List<String>) {
+    var index by mutableIntStateOf(-1)
+    var loaded by mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
+        private set
+
+    suspend fun load(url: String, session: ReaderSession) {
+        require(url in urls && readerFigure("image", url, "") != null)
+        val data = session.image(url)
+        val picture = withContext(Dispatchers.Default) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, options)
+            require(options.outWidth in 1..50000 && options.outHeight in 1..50000)
+            options.inJustDecodeBounds = false
+            options.inSampleSize = 1
+            while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 2048) {
+                options.inSampleSize *= 2
+            }
+            requireNotNull(BitmapFactory.decodeByteArray(data, 0, data.size, options)).asImageBitmap()
+        }
+        currentCoroutineContext().ensureActive()
+        loaded = (loaded - url).entries.lastOrNull()?.let { mapOf(it.key to it.value, url to picture) }
+            ?: mapOf(url to picture)
+    }
+}
+
+@Composable
+internal fun ReaderInlineFigure(
+    ref: ReaderFigure, album: ReaderAlbum, session: ReaderSession, style: ReadingStyle,
+) {
+    val c = LocalContext.current
+    val jobs = rememberCoroutineScope()
+    var request by remember(ref) { mutableStateOf<Job?>(null) }
+    var error by remember(ref) { mutableStateOf("") }
+    var confirm by remember(ref) { mutableStateOf(false) }
+    val host = ref.url.toHttpUrlOrNull()?.host ?: return
+    val image = ref.type == "image"
+    val kind = when (ref.type) { "audio" -> "音频"; "video" -> "视频"; else -> "图片" }
+    val picture = album.loaded[ref.url]
+    val label = ref.label.ifEmpty { kind }
+    Column(Modifier.fillMaxWidth().padding(horizontal = style.picturePadding.dp)
+        .padding(bottom = style.gap.dp).clip(RoundedCornerShape(style.pictureCorners.dp))
+        .background(style.accent.copy(alpha = .07f)),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        if (image && picture != null) {
+            Image(picture, label, Modifier.fillMaxWidth().heightIn(max = 600.dp)
+                .clickable(onClickLabel = "放大图片") { album.index = album.urls.indexOf(ref.url) },
+                contentScale = if (style.maximize) ContentScale.FillWidth else ContentScale.Fit)
+        } else {
+            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Glyph(if (image) Mark.EYE else Mark.PLAY, style.accent, 22.dp)
+                Column(Modifier.weight(1f)) {
+                    Strong(label, 15, style.foreground, lines = 2)
+                    Small(if (image) "点按后从 " + host + " 载入" else host, style.muted, lines = 2)
+                }
+                if (request != null) TextButton({ request?.cancel() }) { Text("取消", color = style.accent) }
+                else TextButton({
+                    if (!image) confirm = true
+                    else request = jobs.launch {
+                        error = ""
+                        try {
+                            album.load(ref.url, session)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = rssMessage(e)
+                        } finally { request = null }
+                    }
+                }) { Text(if (image) if (error.isEmpty()) "载入图片" else "重试" else "打开" + kind, color = style.accent) }
+            }
+            if (request != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (error.isNotBlank()) Small(error, style.accent, Modifier.padding(12.dp), lines = 3)
+        }
+    }
+    if (confirm) AlertDialog({ confirm = false }, title = { Text("在外部应用打开" + kind + "？") },
+        text = { Text("媒体来自 " + host + "，将交给系统选择的应用播放。") },
+        confirmButton = { TextButton({ confirm = false; visit(c, ref.url) }) { Text("打开") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }
 
 @Composable
 internal fun ReaderPictures(urls: List<String>, session: ReaderSession, style: ReadingStyle) {
-    var index by remember(urls) { mutableIntStateOf(-1) }
+    val album = remember(urls) { ReaderAlbum(urls.filter { readerFigure("image", it, "") != null }) }
+    if (album.urls.isEmpty()) return
+    TextButton({ album.index = 0 }) { Text("图片 · " + album.urls.size, color = style.accent) }
+    ReaderGallery(album, session, style)
+}
+
+@Composable
+internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: ReadingStyle) {
+    val urls = album.urls
+    val index = album.index
     val url = urls.getOrNull(index)
-    TextButton({ index = 0 }) { Text("图片 · " + urls.size, color = style.accent) }
     if (url == null) return
-    Dialog({ index = -1 }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog({ album.index = -1 }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         key(url) {
             val c = LocalContext.current
             val scope = rememberCoroutineScope()
             var request by remember { mutableIntStateOf(0) }
-            var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+            val bitmap = album.loaded[url]
             var error by remember { mutableStateOf("") }
             var saved by remember { mutableStateOf("") }
             val output = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
@@ -149,18 +280,7 @@ internal fun ReaderPictures(urls: List<String>, session: ReaderSession, style: R
                 if (request == 0) return@LaunchedEffect
                 try {
                     error = ""
-                    val data = session.image(url)
-                    bitmap = withContext(Dispatchers.Default) {
-                        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(data, 0, data.size, options)
-                        require(options.outWidth in 1..50000 && options.outHeight in 1..50000)
-                        options.inJustDecodeBounds = false
-                        options.inSampleSize = 1
-                        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 2048) {
-                            options.inSampleSize *= 2
-                        }
-                        requireNotNull(BitmapFactory.decodeByteArray(data, 0, data.size, options)).asImageBitmap()
-                    }
+                    album.load(url, session)
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { error = rssMessage(e) }
             }
@@ -168,7 +288,7 @@ internal fun ReaderPictures(urls: List<String>, session: ReaderSession, style: R
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                     Small((index + 1).toString() + " / " + urls.size, Color.White, Modifier.weight(1f))
                     if (bitmap != null) TextButton({ output.launch("Litz-image.png") }) { Text("保存图片", color = Foam) }
-                    IconButton({ index = -1 }) { Glyph(Mark.CLOSE, Color.White, 20.dp, "关闭图片") }
+                    IconButton({ album.index = -1 }) { Glyph(Mark.CLOSE, Color.White, 20.dp, "关闭图片") }
                 }
                 if (saved.isNotBlank()) Small(saved, Cloud, Modifier.padding(horizontal = 18.dp))
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -198,10 +318,10 @@ internal fun ReaderPictures(urls: List<String>, session: ReaderSession, style: R
                     } else CircularProgressIndicator(color = Color.White)
                 }
                 Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    IconButton({ index-- }, enabled = index > 0) {
+                    IconButton({ album.index-- }, enabled = index > 0) {
                         Glyph(Mark.BACK, if (index > 0) Color.White else Quiet, 18.dp, "上一张")
                     }
-                    IconButton({ index++ }, enabled = index < urls.lastIndex) {
+                    IconButton({ album.index++ }, enabled = index < urls.lastIndex) {
                         Glyph(Mark.NEXT, if (index < urls.lastIndex) Color.White else Quiet, 18.dp, "下一张")
                     }
                 }

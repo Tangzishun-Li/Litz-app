@@ -153,7 +153,7 @@ internal fun ReaderCardSettings(actions: ReaderActions, shelf: ReaderShelf, clos
                 PreferenceFlag("允许桌面显示文章标题", face.titles) { face = face.copy(titles = it) }
                 if (face.titles) Notice("最多五个标题会出现在系统桌面及小组件预览中，请留意隐私。")
             }
-            Small("所有文章卡共用此设置。同步或标记文章后会更新。账号切换时隐藏旧内容，停用 RSS 时显示停用状态。", lines = 5)
+            Small("所有文章卡共用此设置。同步或标记文章后会更新。账号切换时隐藏旧内容，停用 RSS 阅读时显示停用状态。", lines = 5)
             if (message.isNotBlank()) Notice(message)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

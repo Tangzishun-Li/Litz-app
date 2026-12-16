@@ -24,7 +24,7 @@ internal fun rssMessage(error: Exception): String = when (error) {
     else -> connectionMessage(error)
 }
 
-/** Only RSS calls belong to this cancellation group. A stopped generation cannot write on re-enable. */
+/** The two parts share a transport and lock, never a cancellation ticket. */
 internal object RssRequests {
     private val client = OkHttpClient.Builder()
         .followRedirects(false)
@@ -33,17 +33,25 @@ internal object RssRequests {
         .callTimeout(25, TimeUnit.SECONDS)
         .readTimeout(24, TimeUnit.SECONDS)
         .build()
-    private val pending = mutableSetOf<Call>()
-    private val revision = MutableStateFlow(0L)
-    val generation = revision.asStateFlow()
+    class Group(private val part: Part) {
+        val pending = mutableSetOf<Call>()
+        private val revision = MutableStateFlow(0L)
+        val generation = revision.asStateFlow()
 
-    @Synchronized fun stop() {
-        revision.value++
-        pending.toList().forEach(Call::cancel)
-        pending.clear()
+        fun active(c: Context, ticket: Long) = ticket == generation.value && part.enabled(c)
+
+        fun stop() = synchronized(RssRequests) {
+            revision.value++
+            pending.toList().forEach(Call::cancel)
+            pending.clear()
+        }
     }
 
-    fun active(c: Context, ticket: Long) = ticket == generation.value && Part.RSS.enabled(c)
+    val reading = Group(Part.READ_YOU)
+    private val maintenance = Group(Part.RSS)
+    val generation = maintenance.generation
+    fun active(c: Context, ticket: Long) = maintenance.active(c, ticket)
+    fun stop() = maintenance.stop()
 
     private fun error(response: Response, changed: () -> Unit): PulseServiceError {
         val code = runCatching { JSONObject(response.peekBody(1024).string()).optString("code") }.getOrNull()
@@ -75,17 +83,21 @@ internal object RssRequests {
     suspend fun call(
         context: Context, profile: Pairing, path: String, body: JSONObject? = null,
         ticket: Long = generation.value, emptyPost: Boolean = false, transport: Call.Factory = client,
+        reader: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
+        val article = path == "/rss/inbox" || path == "/rss/flags"
+        require(if (reader) article || (path == "/rss" && body == null && !emptyPost) else !article)
+        val group = if (reader) reading else maintenance
         val service = ServiceProfile.routes
         fun checkActive() {
-            if (!active(context, ticket) || service != ServiceProfile.routes)
+            if (!group.active(context, ticket) || service != ServiceProfile.routes)
                 throw CancellationException("RSS 已停用或连接已切换")
         }
         checkActive()
         if (!service.ready || profile.url.trimEnd('/') != service.hub) throw PulseServiceError("请先验证手机")
         val bytes = body?.toString()?.toByteArray() ?: if (emptyPost) byteArrayOf() else null
         val call = transport.newCall(PhoneIdentity.request(service.edge, path, bytes))
-        execute(context, ticket, call, if (path == "/rss/inbox") 3L * 1024 * 1024 else 524288L, ::checkActive) {
+        execute(group, context, ticket, call, if (path == "/rss/inbox") 3L * 1024 * 1024 else 524288L, ::checkActive) {
             error(it) {
                 synchronized(this@RssRequests) {
                     checkActive()
@@ -95,13 +107,13 @@ internal object RssRequests {
         }.toString(Charsets.UTF_8)
     }
 
-    // Direct FreshRSS calls use the same cancellation group, but never the device signature.
+    // Direct FreshRSS calls never use the device signature.
     suspend fun direct(context: Context, ticket: Long, request: okhttp3.Request,
                        transport: Call.Factory = client): String = withContext(Dispatchers.IO) {
         require(request.url.isHttps)
         val limit = if ("/stream/" in request.url.encodedPath) 8L * 1024 * 1024 else 2L * 1024 * 1024
-        execute(context, ticket, transport.newCall(request), limit, {
-            if (!active(context, ticket)) throw CancellationException("RSS 连接已变化")
+        execute(reading, context, ticket, transport.newCall(request), limit, {
+            if (!reading.active(context, ticket)) throw CancellationException("RSS 连接已变化")
         }) { response ->
             PulseServiceError(when (response.code) {
                 401, 403 -> "FreshRSS 凭据已失效，请用 API 密码重新登录"
@@ -118,8 +130,8 @@ internal object RssRequests {
                           transport: Call.Factory = client): ByteArray = withContext(Dispatchers.IO) {
         val request = okhttp3.Request.Builder().url(url).build()
         require(request.url.isHttps && request.url.username.isEmpty() && request.url.password.isEmpty())
-        execute(context, ticket, transport.newCall(request), (if (image) 5L else 2L) * 1024 * 1024, {
-            if (!active(context, ticket)) throw CancellationException("RSS 连接已变化")
+        execute(reading, context, ticket, transport.newCall(request), (if (image) 5L else 2L) * 1024 * 1024, {
+            if (!reading.active(context, ticket)) throw CancellationException("RSS 连接已变化")
         }, image) { response ->
             PulseServiceError(if (response.code in 300..399) "地址要求跳转，请改用最终的 HTTPS 地址"
                 else "来源返回 HTTP " + response.code)
@@ -127,15 +139,15 @@ internal object RssRequests {
     }
 
     private suspend fun execute(
-        context: Context, ticket: Long, call: Call, max: Long,
+        group: Group, context: Context, ticket: Long, call: Call, max: Long,
         checkActive: () -> Unit, image: Boolean = false, failure: (Response) -> PulseServiceError,
     ): ByteArray {
         val bytes = suspendCancellableCoroutine<ByteArray> { continuation ->
             synchronized(this@RssRequests) {
                 checkActive()
-                pending.add(call)
+                group.pending.add(call)
             }
-            fun finish() = synchronized(this@RssRequests) { pending.remove(call) }
+            fun finish() = synchronized(this@RssRequests) { group.pending.remove(call) }
             continuation.invokeOnCancellation {
                 call.cancel()
                 finish()
@@ -143,7 +155,7 @@ internal object RssRequests {
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     finish()
-                    continuation.resumeWithException(if (!active(context, ticket)) CancellationException("RSS 已取消") else e)
+                    continuation.resumeWithException(if (!group.active(context, ticket)) CancellationException("RSS 已取消") else e)
                 }
 
                 override fun onResponse(call: Call, response: Response) {

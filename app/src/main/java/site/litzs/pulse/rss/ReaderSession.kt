@@ -30,7 +30,7 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
     var warning: String? = null
         private set
     private val c = context.applicationContext
-    private val ticket = RssRequests.generation.value
+    private val ticket = RssRequests.reading.generation.value
     private val epoch = ReaderSchedule.epoch
     private val file = readerDatabase(c, account)
     private val lifetime = Job()
@@ -42,7 +42,7 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
 
     private fun checkSession(owner: String) {
         require(owner == account)
-        if (!lifetime.isActive || epoch != ReaderSchedule.epoch || !RssRequests.active(c, ticket) || !remote.current())
+        if (!lifetime.isActive || epoch != ReaderSchedule.epoch || !RssRequests.reading.active(c, ticket) || !remote.current())
             throw CancellationException("阅读账号已变化")
     }
 
@@ -87,6 +87,7 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
 
     suspend fun open() = local(true) { Unit }
     suspend fun article(id: String) = local { this.article(id) }
+    suspend fun openArticle(id: String) = local { this.openArticle(id) }
     suspend fun position(id: String, offset: Int) = local { this.position(id, offset) }
     suspend fun style(value: ReadingStyle) = local(true) { this.style(value) }
     suspend fun mark(id: String, marker: Marker?) = local(true) { this.mark(id, marker) }

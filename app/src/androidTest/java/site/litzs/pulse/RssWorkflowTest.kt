@@ -138,6 +138,7 @@ class RssWorkflowTest {
 
     @Test fun readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit() {
         val source = fixture()
+        val standalone = mutableStateOf(false)
         val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
         index.value = index.value.copy(account = "a".repeat(64))
         val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
@@ -150,7 +151,8 @@ class RssWorkflowTest {
             ChajianTheme {
                 CompositionLocalProvider(LocalRssReader provides factory) {
                     Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
-                        FeedsScreen(phone, PulseUi(index = index.value), tab.intValue, { tab.intValue = it },
+                        if (standalone.value) RssReaderHost(phone, null, embedded = true) { standalone.value = false }
+                        else FeedsScreen(phone, PulseUi(index = index.value), tab.intValue, { tab.intValue = it },
                             {}, { error("Unexpected maintenance request") }, { actions.add(it) })
                     }
                 }
@@ -168,6 +170,15 @@ class RssWorkflowTest {
         waitFor("沿河走一公里")
         assertTrue(source.writes.isEmpty())
         gallery("rss-reader")
+        ui.onNodeWithContentDescription("目录与查找").performClick()
+        ui.onNodeWithTag("rss-article-find").performTextInput("木椅")
+        val hit = hasText("旧码头的木椅，是今天最好的观察点。") and hasAnyAncestor(hasTestTag("rss-guide-list"))
+        ui.waitUntil(12_000) {
+            ui.onAllNodes(hit).fetchSemanticsNodes().isNotEmpty()
+        }
+        gallery("rss-find")
+        ui.onNode(hit).performClick()
+        ui.waitForIdle()
         tap("加星标")
         waitFor("取消星标")
         ui.waitUntil(10_000) { source.writes.size == 1 }
@@ -219,6 +230,147 @@ class RssWorkflowTest {
         assertNull(RssIntegration.installed(c))
         assertEquals(1, source.writes.size)
         assertTrue(actions.isEmpty())
+        ui.runOnIdle { standalone.value = true }
+        waitFor(source.story.title)
+        ui.onNodeWithTag("rss-tab-0").assertIsDisplayed()
+        gallery("rss-independent")
+        ui.onNodeWithContentDescription("返回上页").performClick()
+        ui.waitForIdle()
+        assertNull(RssIntegration.installed(c))
+    }
+
+    @Test fun independentHomeLibraryResumeAndSettingsAreUsableWithoutMaintenance() {
+        val source = fixture()
+        runBlocking {
+            val seed = ReaderSession(c, source)
+            seed.sync(source.account, null)
+            seed.openArticle("002")
+            seed.stop()
+        }
+        val page = mutableStateOf(Destination.HOME)
+        val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+        val go: (Destination) -> Unit = { page.value = it }
+        fun awaitText(title: String) {
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+        }
+        fun setting(title: String) {
+            ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText(title))
+            ui.onNodeWithText(title).performScrollTo().performClick()
+        }
+        fun dismissSheet() {
+            ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+            ui.waitForIdle()
+        }
+        val wasEnabled = Part.RSS.enabled(c)
+        try {
+            runBlocking { Part.RSS.change(c, false) }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory, LocalParts provides setOf(Part.READ_YOU)) {
+                        when (page.value) {
+                            Destination.HOME, Destination.LIBRARY ->
+                                Workspace(SettingsState(), PulseUi(), go, page.value == Destination.LIBRARY)
+                            Destination.SETTINGS -> PreferencesDesk(open = go)
+                            Destination.READ_YOU, Destination.RSS_RESUME ->
+                                RssReaderHost(null, null, embedded = true,
+                                    start = if (page.value == Destination.RSS_RESUME) ReaderStart.Resume else ReaderStart.Inbox
+                                ) { go(Destination.HOME) }
+                            else -> error("Unexpected navigation")
+                        }
+                    }
+                }
+            }
+            ui.onNodeWithTag("home-open-READ_YOU").performClick()
+            awaitText(source.story.title)
+            ui.onNodeWithTag("rss-tab-1").performClick()
+            awaitText("我的订阅")
+            ui.onNodeWithContentDescription("返回上页").performClick()
+            ui.runOnIdle { go(Destination.LIBRARY) }
+            ui.onNodeWithTag("library-resume-READ_YOU").performClick()
+            awaitText("沿河走一公里")
+            ui.onNode(hasText(source.rows[1].title) and hasAnyAncestor(isDialog())).assertExists()
+            ui.onNodeWithContentDescription("返回收件箱").performClick()
+            ui.onNodeWithContentDescription("返回上页").performClick()
+            ui.runOnIdle { go(Destination.SETTINGS) }
+            setting("显示与排版")
+            awaitText("霞鹜文楷")
+            tap("取消")
+            setting("手势与操作")
+            awaitText("向左滑")
+            tap("取消")
+            setting("同步与提醒")
+            awaitText("保存同步设置")
+            dismissSheet()
+            setting("文章小组件")
+            awaitText("文章桌面卡")
+            dismissSheet()
+            setting("阅读账号")
+            awaitText("使用网关订阅")
+            ui.onNodeWithContentDescription("返回订阅").performClick()
+            ui.waitForIdle()
+            assertTrue(source.writes.isEmpty())
+            assertFalse(Part.RSS.enabled(c))
+            assertNull(RssIntegration.installed(c))
+        } finally {
+            if (wasEnabled) runBlocking { Part.RSS.change(c, true) }
+        }
+    }
+
+    @Test fun pairedPhoneWithoutCachedCapabilitiesStartsAtTheInbox() {
+        val active = mutableStateOf(true)
+        val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
+        val noIndex: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> null }
+        ui.setContent {
+            ChajianTheme {
+                CompositionLocalProvider(LocalRssReader provides noIndex) {
+                    if (active.value) RssReaderHost(phone, null, embedded = true) { active.value = false }
+                }
+            }
+        }
+        ui.waitUntil(12_000) { ui.onAllNodesWithText("同步最近文章").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("收件箱").assertIsDisplayed()
+        ui.onNodeWithText("订阅维护").assertDoesNotExist()
+        ui.onNodeWithText("同步最近文章").assertIsEnabled()
+        ui.onNodeWithContentDescription("阅读账号").performClick()
+        ui.onNodeWithText("读取网关订阅").assertIsEnabled()
+        ui.onNodeWithContentDescription("返回订阅").performClick()
+        ui.onNodeWithText("收件箱").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回上页").performClick()
+        ui.onNodeWithText("收件箱").assertDoesNotExist()
+    }
+
+    @Test fun splitKeepsLegacyOptOutAndOnlyTheArticleWidgetMovesToTheInbox(): Unit = runBlocking {
+        val parts = c.getSharedPreferences("sections_v3", 0)
+        val rss = Part.RSS.enabled(c)
+        val reading = Part.READ_YOU.enabled(c)
+        try {
+            parts.edit().putBoolean("RSS", false).remove("READ_YOU").apply()
+            assertFalse(Part.READ_YOU.enabled(c))
+            Part.RSS.change(c, true)
+            assertFalse(Part.READ_YOU.enabled(c))
+            Part.READ_YOU.change(c, true)
+            Part.RSS.change(c, false)
+            assertTrue(Part.READ_YOU.enabled(c))
+            val old = android.content.Intent(Destination.RSS.action).putExtra("site.litzs.pulse.RSS_INBOX", true)
+            assertTrue(ReaderCards.consume(old))
+            assertFalse(ReaderCards.consume(old))
+            assertEquals(Destination.RSS, Destination.fromAction(old.action))
+            assertEquals(Destination.READ_YOU, Destination.fromAction(Destination.READ_YOU.action))
+            assertFalse(setOf(Part.RSS).accessible(Destination.READ_YOU))
+            assertFalse(setOf(Part.READ_YOU).accessible(Destination.HEALTH))
+            val pair = Pairing("https://test.invalid/pulse", "device-signature", "")
+            val call = runCatching {
+                RssRequests.call(c, pair, "/rss/refresh", JSONObject(), RssRequests.reading.generation.value,
+                    transport = object : okhttp3.Call.Factory {
+                        override fun newCall(request: okhttp3.Request): okhttp3.Call = error("Must reject before transport")
+                    }, reader = true)
+            }
+            assertTrue(call.exceptionOrNull() is IllegalArgumentException)
+        } finally {
+            Part.RSS.change(c, rss)
+            Part.READ_YOU.change(c, reading)
+        }
     }
 
     @Test fun readYouOfflineEditsSurviveReopenAndNeverLeakIntoAnotherAccount(): Unit = runBlocking {
@@ -238,6 +390,7 @@ class RssWorkflowTest {
         first.assign(81, Kind.Social)
         first.section("001", Kind.Video)
         first.mark("001", Marker.Iris)
+        first.openArticle("001")
         first.position("001", 506)
         first.vote("001", "湿地", true, 7)
         first.style(ReadingStyle(size = 23, font = 7, compact = true, paper = 2))
@@ -248,6 +401,7 @@ class RssWorkflowTest {
         assertTrue(other.entry.unread)
         assertFalse(other.entry.starred || other.pending)
         assertNull(other.marker)
+        assertNull(second.shelf.value.lastOpened)
         assertTrue(second.shelf.value.votes.isEmpty())
         assertEquals(ReadingStyle(), second.shelf.value.style)
         assertTrue(runCatching { second.update(a.account, listOf(RssMutation("001", read = true))) }.isFailure)
@@ -257,6 +411,7 @@ class RssWorkflowTest {
         second.stop()
         val restored = ReaderSession(c, a)
         restored.open()
+        assertEquals("001", restored.shelf.value.lastOpened)
         val row = restored.article("001")
         assertTrue(row.pending && row.entry.starred && !row.entry.unread)
         assertEquals(a.story.content, row.entry.content)
@@ -336,9 +491,17 @@ class RssWorkflowTest {
         val request = async { first.sync(remote.account, null) }
         try {
             withTimeout(10_000) { started.await() }
+            val readerTicket = RssRequests.reading.generation.value
             Part.RSS.change(c, false)
-            assertNull(RssIntegration.installed(c))
+            assertTrue(RssRequests.reading.active(c, readerTicket))
+            assertSame(first, RssIntegration.installed(c))
             Part.RSS.change(c, true)
+            val maintenanceTicket = RssRequests.generation.value
+            Part.READ_YOU.change(c, false)
+            assertNull(RssIntegration.installed(c))
+            assertTrue(RssRequests.active(c, maintenanceTicket))
+            Part.READ_YOU.change(c, true)
+            assertFalse(RssRequests.reading.active(c, readerTicket))
             release.complete(Unit)
             assertTrue(runCatching { request.await() }.exceptionOrNull() is CancellationException)
             val reopened = ReaderSession(c, remote)
@@ -353,6 +516,7 @@ class RssWorkflowTest {
             release.complete(Unit)
             request.cancelAndJoin()
             RssIntegration.stop()
+            if (!Part.READ_YOU.enabled(c)) Part.READ_YOU.change(c, true)
             if (!Part.RSS.enabled(c)) Part.RSS.change(c, true)
         }
     }
@@ -374,6 +538,20 @@ class RssWorkflowTest {
         json.put("feed", 81L).put("items", org.json.JSONArray().put(item))
         val query = RssQuery(feed = 81L, limit = 12)
         assertEquals("", decodeInbox(json, owner, query).items.single().link)
+        assertNull(decodeInbox(json, owner, query).items.single().thumbnail)
+        item.put("content", "<p>起点</p><figure></figure><p>途经</p><figure></figure><p>终点</p>")
+        item.put("images", org.json.JSONArray()
+            .put(JSONObject().put("src", "https://user@media.invalid/hidden"))
+            .put(JSONObject().put("src", "https://media.invalid/river").put("alt", "河岸 <script>"))
+            .put(JSONObject().put("src", "https://media.invalid/unmatched")))
+        val illustrated = decodeInbox(json, owner, query).items.single()
+        assertEquals("https://media.invalid/river", illustrated.thumbnail)
+        val blocks = readerText(illustrated.content.orEmpty(), true)
+        assertEquals(listOf("body", "body", "figure", "body"), blocks.map { it.role })
+        assertEquals("河岸 <script>", blocks[2].figure?.label)
+        assertEquals(illustrated.thumbnail, blocks[2].figure?.url)
+        assertFalse(illustrated.content.orEmpty().contains("hidden"))
+        assertFalse(illustrated.content.orEmpty().contains("unmatched"))
         assertTrue(runCatching { decodeInbox(json, owner, query.copy(feed = null)) }.isFailure)
         assertTrue(runCatching { decodeInbox(json, "other", query) }.isFailure)
         item.put("feed", 82L)
@@ -670,7 +848,7 @@ class RssWorkflowTest {
             okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
                 .code(200).message("fixture").body("article".toResponseBody()).build()
         }.build()
-        val generation = RssRequests.generation.value
+        val generation = RssRequests.reading.generation.value
         val url = "https://source.invalid/story"
         val result = RssRequests.publisher(c, generation, url, transport = client)
         assertEquals("article", result.decodeToString())
@@ -687,7 +865,7 @@ class RssWorkflowTest {
         val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
         val wm = WorkManager.getInstance(c)
         fun jobs() = wm.getWorkInfosForUniqueWork("rss-reader-periodic").get(10, TimeUnit.SECONDS)
-            .count { !it.state.isFinished && "part-RSS" in it.tags }
+            .count { !it.state.isFinished && "part-READ_YOU" in it.tags && "part-RSS" !in it.tags }
         try {
             ReaderSchedule.changed(c, source.account)
             val session = ReaderSession(c, source)
@@ -702,10 +880,18 @@ class RssWorkflowTest {
             ui.waitUntil(10_000) { jobs() == 1 }
             val retired = c.getSharedPreferences("rss-reader-clock", 0).getString("revision", null)!!
             Part.RSS.change(c, false)
+            assertEquals(1, jobs())
+            assertEquals(source.story.title, ReaderCards.content(c, 150).second)
+            Part.READ_YOU.change(c, false)
             ui.waitUntil(10_000) { jobs() == 0 }
             assertEquals("RSS 已停用", ReaderCards.content(c, 150).first)
             Part.RSS.change(c, true)
+            assertEquals(0, jobs())
+            Part.READ_YOU.change(c, true)
             ui.waitUntil(10_000) { jobs() == 1 }
+            assertNotEquals(retired, c.getSharedPreferences("rss-reader-clock", 0).getString("revision", null))
+            ReaderSchedule.run(c, retired)
+            assertTrue(ReaderSchedule.report(c, source.account).isEmpty())
             ReaderSchedule.changed(c, other.account)
             ui.waitUntil(10_000) { jobs() == 0 }
             assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
@@ -719,6 +905,7 @@ class RssWorkflowTest {
             session.stop()
         } finally {
             if (!Part.RSS.enabled(c)) Part.RSS.change(c, true)
+            if (!Part.READ_YOU.enabled(c)) Part.READ_YOU.change(c, true)
             ReaderSchedule.changed(c, source.account)
             ReaderSchedule.save(c, source.account, ReaderPlan())
             ReaderSchedule.changed(c, previous)
@@ -727,7 +914,7 @@ class RssWorkflowTest {
 
     @Test fun readYouDownloadedFullTextStaysSeparateAndIsInvalidatedByAChangedLink() {
         val source = fixture()
-        val entry = source.story.copy(link = "https://source.invalid/a")
+        val entry = source.story.copy(link = "https://source.invalid/a", author = "合成编辑")
         val directory = runBlocking { source.directory() }
         val db = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, source.account), null)
         db.use {
@@ -736,6 +923,8 @@ class RssWorkflowTest {
             store.accept(RssQuery(), RssBatch(listOf(entry), null), System.currentTimeMillis())
             val full = readerContent("<article>提取到的内容<img src='/photo'></article>", entry.link, true)
             store.cacheText(entry.id, entry.link, full)
+            assertEquals("合成编辑", store.openArticle(entry.id).entry.author)
+            assertEquals(entry.id, store.shelf(System.currentTimeMillis()).lastOpened)
             assertEquals(listOf("https://source.invalid/photo"), store.fullText(entry.id)!!.images)
             assertEquals(entry.content, store.article(entry.id).entry.content)
             store.replaceBody(entry.copy(link = "https://source.invalid/b"))
@@ -747,6 +936,9 @@ class RssWorkflowTest {
             store.acknowledge(change)
             store.clearRead(true)
             assertTrue(store.query(RssQuery()).items.isEmpty())
+            assertNull(store.shelf(System.currentTimeMillis()).lastOpened)
+            assertEquals(0L, android.database.DatabaseUtils.longForQuery(it,
+                "SELECT count(*) FROM meta WHERE key GLOB 'byline.*' OR key='last-opened'", null))
             store.accept(RssQuery(), RssBatch(listOf(entry), null), System.currentTimeMillis(), keepFlags = true)
             assertFalse(store.article(entry.id).entry.unread)
             store.acknowledge(change.copy(value = false))
@@ -1136,6 +1328,7 @@ class RssWorkflowTest {
         val highlights = c.getSharedPreferences("highlights", 0)
         val oldRss = highlights.getString(Part.RSS.name, null)
         val oldFeeds = highlights.getString("feed_state", null)
+        val oldGateway = highlights.getString("reader_gateway", null)
         check(SourceSchedule.account(c) == null && SourceSchedule.all(c).isEmpty())
         try {
             test(feed, first, second)
@@ -1145,8 +1338,35 @@ class RssWorkflowTest {
             SourceSchedule.bind(c, first)
             SourceSchedule.save(c, feed, null, false, false)
             prefs.edit().remove("initial." + base).remove("owner." + base).apply()
-            highlights.edit().putString(Part.RSS.name, oldRss).putString("feed_state", oldFeeds).apply()
+            highlights.edit().putString(Part.RSS.name, oldRss).putString("feed_state", oldFeeds)
+                .putString("reader_gateway", oldGateway).apply()
             plan.save(c, oldClock, oldBg, oldGrab)
+        }
+    }
+
+    @Test fun gatewayReaderCanUseAnUpgradedCacheWhileMaintenanceSleepsButNeverAfterAnAccountChange() {
+        withTwoAccounts { _, first, second ->
+            val highlights = c.getSharedPreferences("highlights", 0)
+            SourceSchedule.bind(c, first)
+            val old = JSONObject().put("account", first).put("_route", SourceSchedule.scope())
+                .put("feeds", org.json.JSONArray()).put("capabilities", org.json.JSONArray().put("inbox"))
+            highlights.edit().remove("reader_gateway").putString("feed_state", old.toString()).apply()
+            try {
+                runBlocking { Part.RSS.change(c, false) }
+                assertNull(PulseService.cachedFeeds(c))
+                val snapshot = checkNotNull(PulseService.readerIndex(c))
+                assertTrue(snapshot.readableBy(c))
+                assertFalse(snapshot.belongsTo(c))
+                val reader = GatewayReader(c, Pairing("https://test.invalid/pulse", "device-signature", ""), snapshot)
+                assertTrue(reader.current())
+                assertFalse(reader.writable)
+                SourceSchedule.bind(c, second)
+                assertFalse(reader.current())
+                assertNull(PulseService.readerIndex(c))
+                assertFalse(Part.RSS.enabled(c))
+            } finally {
+                runBlocking { Part.RSS.change(c, true) }
+            }
         }
     }
 

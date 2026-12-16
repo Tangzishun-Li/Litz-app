@@ -93,7 +93,7 @@ internal class FeverReader(
             val body = readerContent(row.optString("html"), url)
             rows.add(RssEntry(id.toString(), feed, row.optString("title").take(240).ifBlank { "无标题" }, url,
                 row.optLong("created_on_time").coerceIn(0, 253402300799L), body.summary, unread, starred,
-                body.html, body.images.firstOrNull(), body.truncated))
+                body.html, body.images.firstOrNull(), body.truncated, articleAuthor(row.opt("author") as? String)))
             if (rows.size == query.limit) break
         }
         return RssBatch(rows, if (selected != null && selected.size <= query.limit) null else cursor)

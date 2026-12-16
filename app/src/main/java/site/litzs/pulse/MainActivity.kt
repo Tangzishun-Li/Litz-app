@@ -109,6 +109,8 @@ class MainActivity : ComponentActivity() {
                 )
         )
         site.litzs.pulse.widget.RefreshPlan.entries.forEach { it.schedule(this) }
+        site.litzs.pulse.rss.ReaderSchedule.reconcile(this)
+        site.litzs.pulse.rss.ReaderCards.redraw(this)
         if (savedInstanceState == null) accept(intent)
         if (intent.isTextShare()) setIntent(intent.cloneFilter())
         setContent { ChajianTheme { PhoneGate { RemoteControlApp(launchTarget = launchTarget) } } }
@@ -150,6 +152,7 @@ class MainActivity : ComponentActivity() {
         val target = when {
             source != null || ruleLink != null -> Destination.BOOKS
             shared != null -> Destination.INTERESTS
+            site.litzs.pulse.rss.ReaderCards.consume(intent) -> Destination.READ_YOU
             else -> Destination.fromAction(intent.action)
         }
         if (target != Destination.HOME)
@@ -308,7 +311,7 @@ private fun RemoteControlApp(
     var awaitingProfile by remember(profile?.url) { mutableStateOf(profile != null && !settings.servicesReady) }
     LaunchedEffect(owner, profile, activeParts, settings.servicesReady) {
         if (profile == null || settings.servicesReady || activeParts.none { it in
-            setOf(Part.DEVICES, Part.AI, Part.RSS, Part.MUSIC, Part.TOOLS, Part.BLOG) }) return@LaunchedEffect
+            setOf(Part.DEVICES, Part.AI, Part.RSS, Part.READ_YOU, Part.MUSIC, Part.TOOLS, Part.BLOG) }) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val repo = SettingsRepository(context)
             var retry = 60_000L
@@ -321,6 +324,8 @@ private fun RemoteControlApp(
     LaunchedEffect(profile, settings.servicesReady) {
         SourceSchedule.reconcile(context)
         if (awaitingProfile && settings.servicesReady) {
+            site.litzs.pulse.rss.ReaderSchedule.reconcile(context)
+            site.litzs.pulse.rss.ReaderCards.redraw(context)
             awaitingProfile = false
             if (Part.AI in activeParts && tab != Destination.AI &&
                 RefreshPlan.QUOTA.clock(context).let { it.periodSeconds > 0 && it.canPoll(context) }) {
@@ -444,7 +449,8 @@ private fun RemoteControlApp(
                             )
                             .imePadding()
                     ) {
-                        if (tab !in roots && !(rootActive && rootTab==Destination.RSS && !behind) && tab != Destination.READING) {
+                        if (tab !in roots && !(rootActive && rootTab==Destination.RSS && !behind) &&
+                            tab != Destination.READING && !(tab.part == Part.READ_YOU && activeParts.accessible(tab))) {
                             Row(
                                 Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -545,6 +551,11 @@ private fun RemoteControlApp(
                                                 Face.valueOf(template),
                                                 back,
                                             )
+                                        Destination.READ_YOU, Destination.RSS_RESUME ->
+                                            if (behind) Heading("RSS 阅读", "文章收件箱")
+                                            else RssReaderHost(profile, status.index, embedded = true,
+                                                start = if (tab == Destination.RSS_RESUME) ReaderStart.Resume
+                                                    else ReaderStart.Inbox, close = back)
                                         Destination.RSS,
                                         Destination.HEALTH,
                                         Destination.VIDEOS ->

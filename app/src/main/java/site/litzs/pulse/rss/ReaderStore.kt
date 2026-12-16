@@ -17,6 +17,7 @@ internal data class ReaderShelf(
     val pages: Map<String, String> = emptyMap(),
     val profile: ReaderProfile = ReaderProfile(),
     val rules: Map<Long, SourceRule> = emptyMap(),
+    val lastOpened: String? = null,
 ) {
     override fun toString() = "ReaderShelf(private)"
 }
@@ -71,6 +72,12 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         db.rawQuery(sql, args).use { c -> buildList { while (c.moveToNext()) add(c.read()) } }
     private fun meta(key: String, value: String) =
         run("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", key, value)
+
+    // Optional metadata is compatible with older installations and is pruned with the article.
+    private fun byline(item: RssEntry) {
+        if (item.author.isEmpty()) run("DELETE FROM meta WHERE key=?", "byline." + item.id)
+        else meta("byline." + item.id, item.author)
+    }
     private fun bit(flag: Boolean) = if (flag) 1 else 0
 
     fun saveSources(directory: RssSnapshot) {
@@ -94,6 +101,7 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
                 item.id, item.feed, bit(!item.unread), bit(item.starred))
             // A different source cannot inherit another article's flags, position or notes.
             check(list("SELECT source FROM articles WHERE id=?", item.id) { getLong(0) }.single() == item.feed)
+            byline(item)
             run("DELETE FROM fulltext WHERE id=? AND link<>?", item.id, item.link)
             run("""UPDATE articles SET title=?,link=?,published=?,summary=?,html=?,truncated=?,
                 touched=?,thumbnail=? WHERE id=? AND source=?""",
@@ -120,6 +128,8 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
             " AND seen=1 AND touched<" + before else " ORDER BY touched DESC, published DESC, rowid DESC LIMIT -1 OFFSET 1200"
         if (local) db.execSQL("INSERT OR REPLACE INTO read_local SELECT id,source FROM articles WHERE seen=1 AND id IN (" + targets + ")")
         db.execSQL("DELETE FROM articles WHERE id IN (" + targets + ")")
+        db.execSQL("DELETE FROM meta WHERE key GLOB 'byline.*' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,8))")
+        db.execSQL("DELETE FROM meta WHERE key='last-opened' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=value)")
     }
 
     fun retention(days: Int) {
@@ -154,12 +164,15 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         COALESCE(want_read,seen),COALESCE(want_star,star),truncated,
         name,label,folder,COALESCE(assigned,kind),section,marker,
         want_read IS NOT NULL OR want_star IS NOT NULL,position,thumbnail"""
+    private val bodyColumns = ",a.html,(SELECT value FROM meta WHERE key='byline.'||a.id)"
     private val from = " FROM articles a JOIN sources s ON a.source=s.feed"
     fun replaceBody(item: RssEntry): Boolean {
         val old = article(item.id).entry
         check(old.feed == item.feed)
         if (old.title == item.title && old.content == item.content && old.summary == item.summary &&
-            old.link == item.link && old.thumbnail == item.thumbnail && old.truncated == item.truncated) return false
+            old.link == item.link && old.thumbnail == item.thumbnail && old.truncated == item.truncated &&
+            old.author == item.author) return false
+        byline(item)
         if (old.link != item.link) clearText(item.id)
         run("""UPDATE articles SET title=?,link=?,summary=?,html=?,truncated=?,thumbnail=?
             WHERE id=? AND source=?""", item.title, item.link, item.summary, item.content.orEmpty(),
@@ -169,20 +182,22 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
     private fun Cursor.story(content: Boolean) = Story(
         RssEntry(getString(0), getLong(1), getString(2), getString(3), getLong(4), getString(5),
             getInt(6) == 0, getInt(7) != 0, if (content) getString(18) else null, getString(17),
-            truncated = getInt(8) != 0),
+            truncated = getInt(8) != 0, author = if (content) getString(19).orEmpty() else ""),
         getString(9), getString(10), getLong(11), Kind.parse(getString(12)) ?: Kind.Article,
         Kind.parse(getString(13)), Marker.parse(getString(14)), getInt(15) != 0, getInt(16),
     )
 
-    fun article(id: String): Story = list(rowQuery + ",html" + from + " WHERE id=?", id) {
+    fun article(id: String): Story = list(rowQuery + bodyColumns + from + " WHERE id=?", id) {
         story(true)
     }.single()
+
+    fun openArticle(id: String) = article(id).also { meta("last-opened", id) }
 
     fun query(q: RssQuery): RssBatch {
         val offset = q.cursor?.let { it.toInt().also { n -> require(n >= 0) } } ?: 0
         val args = mutableListOf<String>()
         val sql = buildString {
-            append(rowQuery).append(",html").append(from).append(" WHERE 1=1")
+            append(rowQuery).append(bodyColumns).append(from).append(" WHERE 1=1")
             q.feed?.let { append(" AND source=?"); args.add(it.toString()) }
             q.category?.let { append(" AND folder=?"); args.add(it.toString()) }
             if (q.unreadOnly) append(" AND COALESCE(want_read,seen)=0")
@@ -200,7 +215,9 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
     }
 
     fun shelf(now: Long): ReaderShelf {
-        val values = list("SELECT key,value FROM meta") { getString(0) to getString(1) }.toMap()
+        val values = list("SELECT key,value FROM meta WHERE key NOT GLOB 'byline.*'") {
+            getString(0) to getString(1)
+        }.toMap()
         val rules = values.filterKeys { it.startsWith("rule.") }.entries.associate { (key, value) ->
             val data = JSONObject(value)
             key.substringAfter('.').toLong() to SourceRule(ReaderPriority.valueOf(data.getString("priority")),
@@ -223,7 +240,8 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         return ReaderShelf(rows, RssSnapshot(categories.values.toList(), feeds,
             values["synced"]?.toLongOrNull() ?: 0L), savedStyle(values["style"]), votes,
             assigned, values.filterKeys { it.startsWith("page.") },
-            ReaderProfile(values["nickname"].orEmpty(), values["bio"].orEmpty(), values["portrait"].orEmpty()), rules)
+            ReaderProfile(values["nickname"].orEmpty(), values["bio"].orEmpty(), values["portrait"].orEmpty()), rules,
+            values["last-opened"]?.takeIf { id -> rows.any { it.entry.id == id } })
     }
 
     fun enqueue(changes: List<RssMutation>) {

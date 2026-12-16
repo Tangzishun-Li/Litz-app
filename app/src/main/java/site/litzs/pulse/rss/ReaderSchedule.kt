@@ -47,7 +47,7 @@ internal object ReaderSchedule {
     }
 
     fun onStart(c: Context, who: String): Int {
-        if (who != owner(c) || !Part.RSS.enabled(c)) return 0
+        if (who != owner(c) || !Part.READ_YOU.enabled(c)) return 0
         val settings = plan(c, who)
         if (!settings.onStart) return 0
         val network = c.getSystemService(android.net.ConnectivityManager::class.java)
@@ -59,7 +59,7 @@ internal object ReaderSchedule {
     fun report(c: Context, who: String) = prefs(c).getString("report." + who, "").orEmpty()
 
     fun save(c: Context, who: String, value: ReaderPlan) = synchronized(RssRequests) {
-        check(Part.RSS.enabled(c) && owner(c) == who)
+        check(Part.READ_YOU.enabled(c) && owner(c) == who)
         prefs(c).edit().putInt("minutes." + who, value.minutes).putInt("pages." + who, value.pages)
             .putBoolean("open." + who, value.onStart).putInt("days." + who, value.archive)
             .putBoolean("wifi." + who, value.wifi).putBoolean("charging." + who, value.charging)
@@ -81,7 +81,10 @@ internal object ReaderSchedule {
     }
 
     fun gatewayChanged(c: Context) {
-        if (prefs(c).getString("selected", null) == null) changed(c, null)
+        if (prefs(c).getString("selected", null) == null) {
+            RssIntegration.stopReading()
+            changed(c, null)
+        }
     }
 
     fun interrupt() = synchronized(RssRequests) {
@@ -89,25 +92,32 @@ internal object ReaderSchedule {
         running = null
     }
 
-    fun reconcile(c: Context, replace: Boolean = false) {
+    fun reconcile(c: Context, replace: Boolean = false): Unit = synchronized(RssRequests) {
         val store = prefs(c)
-        val revision = store.getString("revision", null) ?: return
         val manager = WorkManager.getInstance(c)
-        val settings = if (Part.RSS.enabled(c)) owner(c)?.let { plan(c, it) } else null
-        if (settings == null || settings.minutes == 0) {
+        val settings = if (Part.READ_YOU.enabled(c)) owner(c)?.let { plan(c, it) } else null
+        val previous = store.getString("revision", null)
+        if (settings == null || settings.minutes == 0 || previous == null) {
+            if (previous != null && settings == null)
+                store.edit().putString("revision", UUID.randomUUID().toString()).apply()
             manager.cancelUniqueWork(NAME)
             c.getSystemService(NotificationManager::class.java).cancel(NOTICE)
-            return
+            return@synchronized
         }
+        // Replace the legacy part-RSS work once, without creating a plan or changing constraints.
+        val migrate = !store.getBoolean("independent", false)
+        val revision = if (migrate) UUID.randomUUID().toString() else previous
+        if (migrate) store.edit().putString("revision", revision).apply()
         val network = if (settings.wifi) NetworkType.UNMETERED else NetworkType.CONNECTED
         val constraints = Constraints.Builder().setRequiredNetworkType(network)
             .setRequiresCharging(settings.charging).build()
         val work = PeriodicWorkRequestBuilder<ReaderWorker>(settings.minutes.toLong(), TimeUnit.MINUTES)
-            .addTag("part-RSS").setConstraints(constraints)
+            .addTag("part-" + Part.READ_YOU.name).setConstraints(constraints)
             .setInitialDelay(settings.minutes.toLong(), TimeUnit.MINUTES)
             .setInputData(workDataOf("revision" to revision)).build()
         manager.enqueueUniquePeriodicWork(NAME,
-            if (replace) ExistingPeriodicWorkPolicy.REPLACE else ExistingPeriodicWorkPolicy.KEEP, work)
+            if (replace || migrate) ExistingPeriodicWorkPolicy.REPLACE else ExistingPeriodicWorkPolicy.KEEP, work)
+        if (migrate) store.edit().putBoolean("independent", true).apply()
     }
 
     fun increases(before: ReaderShelf, after: ReaderShelf): Int = changes(before, after).size
@@ -145,9 +155,9 @@ internal object ReaderSchedule {
 
     suspend fun run(c: Context, revision: String) {
         val who = owner(c) ?: return
-        val ticket = RssRequests.generation.value
+        val ticket = RssRequests.reading.generation.value
         val settings = plan(c, who)
-        fun current() = RssRequests.active(c, ticket) && settings.minutes > 0 &&
+        fun current() = RssRequests.reading.active(c, ticket) && settings.minutes > 0 &&
             prefs(c).getString("revision", null) == revision && who == owner(c) && RssIntegration.installed(c) == null
         if (!current()) return
         var session: ReaderSession? = null
@@ -156,7 +166,7 @@ internal object ReaderSchedule {
             val login = ReaderAccounts.load(c).login
             val remote = if (login != null) DirectReader.open(c, login, ticket) else {
                 val pair = SettingsRepository(c).networkPairing() ?: throw PulseServiceError("请检查设备绑定")
-                val index = PulseService.cachedFeeds(c)?.takeIf { it.supports("inbox") && it.belongsTo(c) }
+                val index = PulseService.readerIndex(c)
                     ?: throw PulseServiceError("请先重新读取订阅状态")
                 GatewayReader(c, pair, index)
             }
