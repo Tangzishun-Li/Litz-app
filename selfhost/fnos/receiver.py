@@ -1,5 +1,7 @@
 """Outbound-only Pulse client. No HTTP listener, command execution or arbitrary URLs."""
 from pathlib import Path
+import hashlib
+from http.client import HTTPException
 import json
 import os
 import re
@@ -23,6 +25,8 @@ STATE = Path("/state")
 LIBRARY = Path("/library")
 PAIR = Path("/config/pair.txt")
 MAX = 384 * 1024 * 1024
+ACCOUNT_LIMIT = 24 << 20
+ACCOUNT_MIME = "application/vnd.litz.audio.v1"
 SOURCES = ("netease", "qq", "kuwo", "kugou", "migu", "bilibili", "qishui", "apple", "spotify")
 EXTRA = ("album_audio_id album_id audio_id bvid cid content_id copyright_id file_hash format_type hash hq_hash "
          "is_vip level netease_level ogg_128_hash ogg_320_hash only_vip_download privilege quality res_hash "
@@ -91,13 +95,93 @@ def sanitize(name):
     return safe.encode("utf8")[:75].decode("utf8", "ignore").rstrip(" .") or "未命名"
 
 
-def receive(item, library=LIBRARY):
+def _account_request(claim, token):
+    data = {"job": claim.get("job"), "lease": claim.get("lease")}
+    if (claim.get("audio") != "v1" or claim["track"].get("source") != "netease"
+            or not re.fullmatch("[0-9a-f]{24}", str(data["job"]))
+            or not re.fullmatch("[0-9a-f]{32}", str(data["lease"]))):
+        raise ValueError("invalid delivery")
+    req = Request(EDGE + "audio", data=json.dumps(data).encode("ascii"),
+                  headers={"Content-Type": "application/json", "Accept": ACCOUNT_MIME})
+    req.add_unredirected_header("Authorization", "Bearer " + token)
+    return req
+
+
+def _audio_chunks(response, account):
+    # A signed-off stream has a trailing digest even when the server or a
+    # reverse proxy does not send a Content-Length. Never persist the trailer.
+    pending = b""
+    checksum = hashlib.sha256()
+    while block := response.read(65536):
+        if not account:
+            yield block
+            continue
+        data = pending + block
+        pending = data[-32:]
+        if len(data) > 32:
+            checksum.update(data[:-32])
+            yield data[:-32]
+    if account and not secrets.compare_digest(checksum.digest(), pending):
+        raise ValueError("incomplete delivery")
+
+
+def _full_mp3(path, seconds):
+    """Count actual MPEG-1 Layer III frames, not the advertised time in ID3."""
+    if type(seconds) is not int or not 1 <= seconds <= 900:
+        return False
+    length = path.stat().st_size
+    if not 1024 <= length <= ACCOUNT_LIMIT:
+        return False
+    with path.open("rb") as song:
+        head = song.read(10)
+        offset = 0
+        if head.startswith(b"ID3"):
+            if len(head) != 10 or head[3] not in (2, 3, 4) or any(v >= 128 for v in head[6:]):
+                return False
+            offset = 10 + sum(b << shift for b, shift in zip(head[6:], (21, 14, 7, 0)))
+            if head[3] == 4 and head[5] & 16:
+                offset += 10
+        song.seek(-128, os.SEEK_END)
+        if song.read(3) == b"TAG":
+            length -= 128
+        elapsed = 0
+        while offset < length:
+            song.seek(offset)
+            frame = song.read(4)
+            if len(frame) != 4 or frame[0] != 255 or frame[1] & 254 != 250:
+                return False
+            rate = (44100, 48000, 32000, 0)[(frame[2] >> 2) & 3]
+            kbps = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)[frame[2] >> 4]
+            if not rate or not kbps:
+                return False
+            offset += (144000 * kbps // rate) + ((frame[2] >> 1) & 1)
+            elapsed += 1152 / rate
+        return offset == length and abs(elapsed - seconds) <= min(1.5, seconds * 0.1)
+
+
+def _existing(path, account, duration):
+    try:
+        if path.is_symlink():
+            return "storage", 0
+        if path.is_file() and path.stat().st_size > 0:
+            if account and path.suffix == ".mp3" and not _full_mp3(path, duration):
+                return "invalid", 0
+            return "exists", path.stat().st_size
+    except OSError:
+        return "storage", 0
+
+
+def receive(item, library=LIBRARY, *, delivery=None):
     if (not isinstance(item, dict) or item.get("source") not in SOURCES
             or not re.fullmatch("[A-Za-z0-9_=.:\\-]{1,128}", str(item.get("id", "")))
             or not re.fullmatch("[a-f0-9]{24}", str(item.get("key", "")))):
         return "invalid", 0
     params = {k: str(item.get(k, ""))[:100] for k in ("name", "artist", "album", "source", "id")}
     params["id"] = str(item["id"])
+    cover = item.get("cover")
+    if (item["source"] == "netease" and isinstance(cover, str) and
+            re.fullmatch(r"https://[a-z0-9-]+\.music\.126\.net/[a-zA-Z0-9_/.,%~=-]{1,310}", cover)):
+        params["cover"] = cover
     extra = item.get("extra", {})
     if not isinstance(extra, dict):
         return "invalid", 0
@@ -105,34 +189,39 @@ def receive(item, library=LIBRARY):
                                   if k in EXTRA and re.fullmatch("[A-Za-z0-9_=.:\\-]{1,128}", str(v))})
     # Fixed route. Filenames, redirects and remote filesystem paths from upstream are ignored.
     stem = sanitize(params["artist"]) + " - " + sanitize(params["name"]) + " [" + item["key"][:12] + "]"
+    account = delivery is not None
     for ext in (".mp3", ".flac", ".m4a", ".wav", ".ogg", ".aac", ".webm"):
-        path = library / (stem + ext)
-        if path.is_symlink():
-            return "storage", 0
-        if path.is_file() and path.stat().st_size > 0:
-            return "exists", path.stat().st_size
+        found = _existing(library / (stem + ext), account, item.get("duration"))
+        if found:
+            return found
     tmp = library / (".pulse-" + secrets.token_hex(12) + ".part")
     size = 0
     try:
-        if shutil.disk_usage(library).free < MAX + 64*1024*1024:
+        cap = ACCOUNT_LIMIT if account else MAX
+        if shutil.disk_usage(library).free < cap + 64*1024*1024:
             return "storage", 0
         try:
-            with client.open(ENGINE + "download?" + urlencode(dict(params, embed="1")), timeout=140) as r:
+            request = delivery if account else ENGINE + "download?" + urlencode(dict(params, embed="1"))
+            with client.open(request, timeout=140) as r:
                 length = int(r.headers.get("Content-Length", 0))
-                if length > MAX:
+                if account:
+                    if (r.status != 200 or r.headers.get("Content-Type") != ACCOUNT_MIME
+                            or r.headers.get("Content-Range") or r.headers.get("Content-Encoding")
+                            or (length and length < 1056)):
+                        return "invalid", 0
+                    if length:
+                        length -= 32
+                if length > cap:
                     return "invalid", 0
                 start = time.monotonic()
                 with tmp.open("xb") as out:
-                    while True:
-                        chunk = r.read(65536)
-                        if not chunk:
-                            break
+                    for chunk in _audio_chunks(r, account):
                         if not size:
                             ext = suffix(chunk) if len(chunk) >= 16 else ""
                             if not ext:
                                 return "invalid", 0
                         size += len(chunk)
-                        if size > MAX:
+                        if size > cap:
                             return "invalid", 0
                         if time.monotonic()-start > 300:
                             return "timeout", 0
@@ -141,10 +230,14 @@ def receive(item, library=LIBRARY):
                     os.fsync(out.fileno())
                 if size < 1024 or (length and length != size):
                     return "invalid", 0
+                if account and (ext != ".mp3" or not _full_mp3(tmp, item.get("duration"))):
+                    return "invalid", 0
         except HTTPError:
             return "unavailable", 0
         except TimeoutError:
             return "timeout", 0
+        except (ValueError, HTTPException):
+            return "invalid", 0
         except (ConnectionError, URLError):
             return "engine", 0
         # Same-volume hard link is atomic and never overwrites an existing file.
@@ -155,9 +248,7 @@ def receive(item, library=LIBRARY):
         except FileExistsError:
             # A second lease may finish at exactly the same instant. Use only
             # the winning complete file. Never replace it or follow a symlink.
-            if not target.is_symlink() and target.is_file() and target.stat().st_size > 0:
-                return "exists", target.stat().st_size
-            return "storage", 0
+            return _existing(target, account, item.get("duration")) or ("storage", 0)
         return "saved", size
     except (ValueError, OSError):
         return "storage", 0
@@ -176,7 +267,7 @@ def cycle(token, state=STATE):
         pending.unlink()
     # The phone must explicitly request each scan. There is no automatic scan at startup.
     consent = os.environ.get("PULSE_ALLOW_MANUAL_INDEX", "1") == "1"
-    claim = call("claim", {"catalog": consent}, token)
+    claim = call("claim", {"catalog": consent, "audio": "v1"}, token)
     if "scan" in claim and consent:
         if __package__:
             from . import inventory
@@ -189,7 +280,17 @@ def cycle(token, state=STATE):
         return 1
     if "track" not in claim:
         return max(10, min(300, int(claim.get("wait", 30))))
-    detail, size = receive(claim["track"])
+    if "audio" in claim:
+        # A refusal, expiry or failed transfer can never switch to a different
+        # identity or trigger a second anonymous download.
+        try:
+            req = _account_request(claim, token)
+        except ValueError:
+            detail, size = "unavailable", 0
+        else:
+            detail, size = receive(claim["track"], delivery=req)
+    else:
+        detail, size = receive(claim["track"])
     receipt = {"job": claim["job"], "lease": claim["lease"], "bytes": size, "detail": detail}
     write_atomic(pending, json.dumps(receipt))
     print("任务结果", detail, flush=True)

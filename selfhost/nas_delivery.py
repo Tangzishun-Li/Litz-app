@@ -1,0 +1,278 @@
+"""Optional NetEase downloads for a paired NAS. No song requests or URLs on the wire."""
+from contextlib import ExitStack
+import hashlib
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+from urllib.parse import urlencode, urlsplit
+
+from music_shelf import Problem, check
+
+LIMIT = 24 << 20
+MEDIA = "application/vnd.litz.audio.v1"
+_GATE = threading.BoundedSemaphore(1)
+_NO_AUDIO = "account_audio_unavailable"
+
+
+def ensure(c):
+    """Bind a new job once, across manual queues, playlist sync and retries.
+
+    No migration guesses for old jobs. Cancelling deletes the binding through
+    the same foreign-key cascade used by job_receipts.
+    """
+    c.executescript("""
+        CREATE TABLE IF NOT EXISTS nas_job_origin(
+            job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, scope TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS capture_nas_job_origin AFTER INSERT ON jobs
+        WHEN EXISTS (SELECT 1 FROM options WHERE k='netease_bound' AND value='1')
+            AND NOT EXISTS (SELECT 1 FROM options WHERE k='netease_changing')
+        BEGIN
+            INSERT INTO nas_job_origin(job,scope)
+            SELECT NEW.id,value FROM options WHERE k='netease_scope' AND value!='';
+        END;
+    """)
+
+
+def _enabled():
+    return os.getenv("LITZ_NAS_ACCOUNT_AUDIO") == "1"
+
+
+def _scope(c):
+    flags = dict(c.execute("SELECT k,value FROM options WHERE k IN "
+                           "('netease_changing', 'netease_bound', 'netease_scope')"))
+    if 'netease_changing' in flags:
+        return None
+    if flags.get('netease_bound', '0') == '0':
+        return ""
+    if flags.get('netease_bound') == '1':
+        return flags.get('netease_scope') or None
+    return None
+
+
+def _proof(token_hash, job, lease, key, scope):
+    fields = json.dumps([token_hash, job, lease, key, scope])
+    return hashlib.sha256(fields.encode()).hexdigest()
+
+
+def offer(c, token_hash, capabilities, claim):
+    """Called with the claim write lock. No account lock or network while holding SQLite."""
+    if (not _enabled() or capabilities.get("audio") != "v1"
+            or claim["track"]["source"] != "netease"):
+        return claim
+    scope = _scope(c)
+    if scope is None:
+        return dict(claim, audio="unavailable")
+    origin = c.execute("SELECT scope FROM nas_job_origin WHERE job=?", (claim["job"],)).fetchone()
+    if scope == "" and not origin:  # Legacy, no authorization linked from the phone.
+        return claim
+    if not origin or origin[0] != scope:
+        return dict(claim, audio="unavailable")
+    # Only one active NAS job is allowed. Pin this offer to the lease and the
+    # current authorization, including across a restart. Never send the scope.
+    key = claim["track"]["key"]
+    value = _proof(token_hash, claim["job"], claim["lease"], key, scope)
+    c.execute("INSERT OR REPLACE INTO options VALUES('nas_audio_offer',?)", (value,))
+    return dict(claim, audio="v1")
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(pairs) != len(obj):
+        raise ValueError()
+    return obj
+
+
+def _fields(body):
+    try:
+        check(0 < len(body) <= 4096)
+        data = json.loads(body, object_pairs_hook=_unique)
+        check(isinstance(data, dict) and set(data) == {"job", "lease"})
+        for key, n in (("job", 24), ("lease", 32)):
+            value = data[key]
+            check(isinstance(value, str) and len(value) == n and re.fullmatch("[0-9a-f]+", value))
+        return data["job"], data["lease"]
+    except (ValueError, RecursionError):
+        raise Problem(400) from None
+
+
+def _quality(song_id, duration):
+    # The pinned /inspect endpoint does NOT distinguish NetEase previews.
+    # Ask the provider only for public, free download rights. No Cookie from the
+    # phone, music backend, or NAS; no user-supplied host and no redirects.
+    conn = HTTPSConnection("music.163.com", timeout=4)
+    try:
+        query = urlencode({"ids": "[" + song_id + "]"})
+        conn.request("GET", "/api/song/enhance/privilege?" + query,
+                     headers={"Accept": "application/json", "Referer": "https://music.163.com/"})
+        with conn.getresponse() as reply:
+            check(reply.status == 200, 502, _NO_AUDIO)
+            raw = reply.read(32769)
+            check(len(raw) <= 32768, 502, _NO_AUDIO)
+            payload = json.loads(raw, object_pairs_hook=_unique)
+    except (ValueError, RecursionError, OSError, HTTPException):
+        raise Problem(502, _NO_AUDIO) from None
+    finally:
+        conn.close()
+    check(isinstance(payload, dict) and type(payload.get("code")) is int
+          and payload["code"] in (0, 200), 502, _NO_AUDIO)
+    rows = payload.get("data")
+    check(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict), 502, _NO_AUDIO)
+    row = rows[0]
+    check(all(type(row.get(k)) is int for k in ("id", "fee", "st", "pl", "dl"))
+          and str(row["id"]) == song_id and row["fee"] == row["st"] == 0
+          and not row.get("freeTrialInfo") and not row.get("preview_only"), 403)
+    bitrate = min(row["dl"], row["pl"])
+    check(bitrate >= 128000, 403)
+    # The upstream tag writer buffers the song. Bound its work before requesting it.
+    return "high" if bitrate >= 320000 and duration <= 360 else "standard"
+
+
+def _origin(origin):
+    check(isinstance(origin, str) and re.fullmatch(
+        r"http://(?:music-dl:8080|(?:127\.0\.0\.1|\[::1\]|localhost):[0-9]{1,5})/music/",
+        origin), 503, _NO_AUDIO)
+    url = urlsplit(origin)
+    check(url.port, 503, _NO_AUDIO)
+    return url.hostname, url.port
+
+
+def _metadata(item):
+    check(item["kind"] == "song" and item["source"] == "netease" and
+          re.fullmatch("[1-9][0-9]{0,18}", item["id"]) and
+          item["key"] == hashlib.sha256(("song|netease|" + item["id"]).encode()).hexdigest()[:24] and
+          type(item["duration"]) is int and 1 <= item["duration"] <= 900, 409, _NO_AUDIO)
+    fields = {k: item[k] for k in ("id", "source", "name", "artist", "album")}
+    # Only a catalog cover on the provider CDN, never a client URL or extra fields.
+    cover = item.get("cover") or ""
+    if re.fullmatch(r"https://[a-z0-9-]+\.music\.126\.net/[a-zA-Z0-9_/.,%~=-]{1,310}", cover):
+        fields["cover"] = cover
+    fields["embed"] = "1"
+    return fields
+
+
+class Delivery:
+    """One-shot HTTP body: MP3 bytes then a binary 32-byte SHA-256 completion marker."""
+
+    def __init__(self, owner, origin, auth, body):
+        self.stack = ExitStack()
+        self.owner = owner
+        try:
+            check(re.fullmatch("Bearer [0-9a-f]{64}", auth), 401)
+            self.user = hashlib.sha256(auth[7:].encode()).hexdigest()
+            self.job, self.lease = _fields(body)
+            host, port = _origin(origin)
+            # One active delivery per gateway process. No open write transaction
+            # or account lock during a download.
+            check(_GATE.acquire(False), 429, "busy")
+            self.stack.callback(_GATE.release)
+            self._prepare(host, port)
+        except BaseException:
+            self.close()
+            raise
+
+    def _lease(self, consume=False):
+        with self.owner.connect() as c:
+            if consume:
+                c.execute("BEGIN IMMEDIATE")
+            check(c.execute("SELECT 1 FROM clients WHERE kind='nas' AND token=?", (self.user,)).fetchone(), 401)
+            row = c.execute(
+                "SELECT j.track,t.item,n.scope FROM jobs j JOIN tracks t ON j.track=t.id "
+                "JOIN nas_job_origin n ON n.job=j.id WHERE j.id=? "
+                "AND j.state='working' AND j.lease=? AND j.changed BETWEEN ? AND ?",
+                (self.job, self.lease, int(time.time()) - 599, int(time.time()))).fetchone()
+            scope = _scope(c)
+            check(_enabled() and row and scope and row["scope"] == scope
+                  and not self.owner.paused(c), 409, _NO_AUDIO)
+            if consume:
+                value = _proof(self.user, self.job, self.lease, row["track"], scope)
+                check(c.execute("DELETE FROM options WHERE k='nas_audio_offer' AND value=?",
+                                (value,)).rowcount == 1, 409, _NO_AUDIO)
+                self.scope = scope
+                item = json.loads(row["item"])
+                check(item["key"] == row["track"], 409, _NO_AUDIO)
+                return item
+            check(scope == self.scope, 409, _NO_AUDIO)
+
+    def _prepare(self, host, port):
+        end = time.monotonic() + 27
+        try:
+            item = self._lease(consume=True)
+            fields = _metadata(item)
+            account = self.owner.personal
+            check(hasattr(account, "session_lock") and hasattr(account, "cards")
+                  and hasattr(account, "account_scope"), 503, _NO_AUDIO)
+            fields["quality"] = _quality(item["id"], item["duration"])
+            # Check the actual login via the existing read-only playlist route.
+            # This worker never logs into the management UI or handles its cookies.
+            check(account.cards(self.owner), 403)
+            check(self.owner.engine.limit.acquire(False), 429, "busy")
+            self.stack.callback(self.owner.engine.limit.release)
+            remaining = end - time.monotonic()
+            check(remaining > 1, 504, _NO_AUDIO)
+            conn = HTTPConnection(host, port, timeout=remaining)
+            self.stack.callback(conn.close)
+            # Connect before the account lock. Block account changes only while
+            # dispatching the request, never while the backend tags the file.
+            conn.connect()
+            check(account.session_lock.acquire(False), 429, "busy")
+            try:
+                check(account.account_scope(self.owner) == self.scope, 409, _NO_AUDIO)
+                self._lease()
+                conn.request("GET", "/music/download?" + urlencode(fields))
+            finally:
+                account.session_lock.release()
+            response = self.stack.enter_context(conn.getresponse())
+            self.feed = response
+            check(response.status == 200 and response.headers.get_content_type() in
+                  ("audio/mpeg", "audio/mp3") and response.headers.get_content_disposition() == "attachment"
+                  and not response.headers.get("Content-Range") and not response.headers.get("Content-Encoding"),
+                  502, _NO_AUDIO)
+            self.headers = [("Content-Type", MEDIA)]
+            self.size = None
+            length = response.headers.get_all("Content-Length", [])
+            if length:
+                check(len(length) == 1 and length[0].isdigit() and
+                      not response.headers.get("Transfer-Encoding"), 502, _NO_AUDIO)
+                self.size = int(length[0])
+                check(1024 <= self.size <= LIMIT, 413, _NO_AUDIO)
+                self.headers.append(("Content-Length", str(self.size + 32)))
+            else:
+                # Large Gin c.Data responses normally use chunked transfer.
+                check(response.chunked, 502, _NO_AUDIO)
+            self._lease()
+        except (KeyError, TypeError, ValueError, RecursionError, OSError, HTTPException):
+            raise Problem(502, _NO_AUDIO) from None
+
+    def __iter__(self):
+        checksum = hashlib.sha256()
+        sent = 0
+        next_check = 0
+        end = time.monotonic() + 180
+        try:
+            while True:
+                block = self.feed.read(65536)
+                if not block:
+                    break
+                if sent >= next_check:
+                    self._lease()
+                    next_check = sent + (1 << 20)
+                sent += len(block)
+                if sent > LIMIT or time.monotonic() > end:
+                    return
+                checksum.update(block)
+                yield block
+            if sent >= 1024 and self.size in (None, sent):
+                self._lease()
+                yield checksum.digest()
+        except (OSError, HTTPException, sqlite3.Error, Problem):
+            # Dropping the completion marker makes the receiver discard its .part.
+            return
+        finally:
+            self.close()
+
+    def close(self):
+        self.stack.close()
