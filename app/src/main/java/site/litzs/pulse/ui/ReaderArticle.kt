@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -15,6 +16,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
@@ -42,28 +46,52 @@ internal fun ReaderArticle(
     val jobs = rememberCoroutineScope()
     var request by remember { mutableStateOf<Job?>(null) }
     var full by remember { mutableStateOf<ReaderContent?>(null) }
+    var author by remember { mutableStateOf("") }
     var showFull by remember { mutableStateOf(preferFull) }
     var confirm by remember { mutableStateOf(false) }
     var speaking by remember { mutableStateOf<Int?>(null) }
     var hidden by remember(style.hideBars) { mutableStateOf(false) }
     val useFull = showFull && full != null
-    val media = if (useFull) full?.images.orEmpty() else listOfNotNull(item.thumbnail)
+    var guideProgress by remember { mutableStateOf<Int?>(null) }
+    val album = remember(blocks, useFull, item.thumbnail, style.showImage) {
+        val inline = blocks.orEmpty().mapNotNull { it.figure?.takeIf { ref -> ref.type == "image" }?.url }
+        val legacy = if (useFull) full?.images.orEmpty() else listOfNotNull(item.thumbnail)
+        ReaderAlbum(if (!style.showImage) emptyList() else (inline + legacy).distinct()
+            .filter { readerFigure("image", it, "") != null }.take(16))
+    }
     val list = rememberLazyListState(row.position ushr 16, row.position and 65535)
+    val progress by remember(list) {
+        derivedStateOf {
+            val info = list.layoutInfo
+            when {
+                info.totalItemsCount == 0 -> 0f
+                !list.canScrollForward -> 1f
+                else -> {
+                    val height = info.visibleItemsInfo.firstOrNull()?.size?.coerceAtLeast(1) ?: 1
+                    ((list.firstVisibleItemIndex + list.firstVisibleItemScrollOffset.toFloat() / height)
+                        / info.totalItemsCount).coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
     val threshold = with(LocalDensity.current) { 88.dp.toPx() }
     val advance by rememberUpdatedState(next)
+    val retreat by rememberUpdatedState(previous)
     var pull by remember { mutableFloatStateOf(0f) }
     val gesture = remember(list, threshold, style.swipeNext, style.hideBars) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (style.hideBars && source == NestedScrollSource.UserInput && consumed.y != 0f)
                     hidden = consumed.y < 0f && list.canScrollForward
-                if (source == NestedScrollSource.UserInput && style.swipeNext && advance != null) {
-                    pull = if (!list.canScrollForward && available.y < 0) pull - available.y else 0f
+                if (source == NestedScrollSource.UserInput && style.swipeNext) {
+                    pull = articlePull(pull, available.y,
+                        retreat != null && !list.canScrollBackward, advance != null && !list.canScrollForward)
                 }
                 return Offset.Zero
             }
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (style.swipeNext && pull >= threshold && !list.canScrollForward) advance?.invoke()
+                if (style.swipeNext && pull <= -threshold && !list.canScrollForward) advance?.invoke()
+                if (style.swipeNext && pull >= threshold && !list.canScrollBackward) retreat?.invoke()
                 pull = 0f
                 return Velocity.Zero
             }
@@ -72,7 +100,8 @@ internal fun ReaderArticle(
     LaunchedEffect(item.id, style.markdown, retry, showFull) {
         try {
             status = ""
-            val story = actions.session.article(item.id)
+            val story = actions.session.openArticle(item.id)
+            author = story.entry.author
             full = actions.session.fullText(item.id)
             val saved = full?.takeIf { showFull }
             blocks = withContext(Dispatchers.Default) {
@@ -112,10 +141,17 @@ internal fun ReaderArticle(
         PanelSystemBars(lightTop = style.paper != 2)
         Column(Modifier.fillMaxSize().background(style.page).safeDrawingPadding(),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+            if (!hidden || speaking != null) Row(Modifier.widthIn(max = 740.dp).fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(close) { Glyph(Mark.BACK, style.accent, desc = "返回收件箱") }
-                Strong(row.source, 15, style.accent, Modifier.weight(1f))
+                Column(Modifier.weight(1f).heightIn(min = 48.dp)
+                    .semantics { contentDescription = "目录与查找" }
+                    .clickable(enabled = blocks != null) { guideProgress = (progress * 100).toInt() },
+                    verticalArrangement = Arrangement.Center) {
+                    Strong(row.source, 15, style.accent)
+                    Small("目录 · 查找", style.muted, lines = 1)
+                }
                 ReaderVoice(blocks, style, { list.firstVisibleItemIndex - 1 }, { status = it }) { index ->
                     speaking = index
                     if (index != null) jobs.launch { list.animateScrollToItem(index + 1) }
@@ -124,7 +160,10 @@ internal fun ReaderArticle(
                 IconButton({ launch(true) }) { Icon(Icons.Filled.Share, "分享文章", Modifier.size(21.dp), style.foreground) }
                 IconButton(menu) { Glyph(Mark.MORE, style.foreground, 21.dp, "更多文章操作") }
             }
-            HorizontalDivider(color = style.muted.copy(alpha = .22f))
+            LinearProgressIndicator(progress = { progress }, color = style.accent,
+                trackColor = style.muted.copy(alpha = .14f), modifier = Modifier.fillMaxWidth().height(2.dp))
+            if (pull > 0f && previous != null)
+                Small(if (pull >= threshold) "松开进入上一篇" else "下拉进入上一篇", style.accent)
             if (status.isNotBlank()) {
                 Notice(status, true)
                 if (blocks == null) TextButton({ retry++ }) { Text("重新读取正文") }
@@ -161,6 +200,7 @@ internal fun ReaderArticle(
                                 fontWeight = if (style.titleBold) FontWeight.Bold else FontWeight.Normal,
                                 lineHeight = (style.size + 16).sp)
                             Spacer(Modifier.height(11.dp))
+                            if (author.isNotBlank()) Small(author, style.muted, lines = 2)
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                                 Small(row.kind.label, style.accent)
@@ -179,11 +219,23 @@ internal fun ReaderArticle(
                                 } else if (httpsSource(item.link).isNotBlank()) TextButton({ confirm = true }) {
                                     Text(if (full != null) "更新全文" else "加载全文", color = style.accent)
                                 }
-                                if (media.isNotEmpty()) ReaderPictures(media, actions.session, style)
+                                if (album.urls.isNotEmpty()) TextButton({ album.index = 0 }) {
+                                    Text("图片 · " + album.urls.size, color = style.accent)
+                                }
+                                if (item.link.isNotBlank()) TextButton({ launch(false) }) {
+                                    Text("查看原文", color = style.accent)
+                                }
+                                TextButton(menu) { Text("喜好与标记", color = style.accent) }
                             }
                             Spacer(Modifier.height(12.dp))
                         }
-                        itemsIndexed(text) { index, block -> ArticleParagraph(block, style, speaking == index) }
+                        itemsIndexed(text) { index, block ->
+                            val figure = block.figure
+                            if (figure == null) ArticleParagraph(block, style, speaking == index)
+                            else if (figure.type != "image" || figure.url in album.urls) DisableSelection {
+                                ReaderInlineFigure(figure, album, actions.session, style)
+                            }
+                        }
                         item {
                             Spacer(Modifier.height(12.dp))
                             HorizontalDivider(color = style.muted.copy(alpha = .22f))
@@ -193,7 +245,7 @@ internal fun ReaderArticle(
                                     "已显示可缓存的部分内容，完整内容请查看原文。"
                                 useFull -> "已读到提取正文的末尾，原文排版可能有所不同。"
                                 item.link.isBlank() -> "已读到订阅内容末尾，来源未提供原文链接。"
-                                else -> "已读到订阅内容末尾。图片和视频可在原文查看。"
+                                else -> "已读到订阅内容末尾。"
                             }, style.muted, lines = 4)
                             if (item.link.isNotBlank()) TextButton({ launch(false) }) {
                                 Text("在浏览器打开原文", color = style.accent)
@@ -212,7 +264,7 @@ internal fun ReaderArticle(
                                 }
                             }) { Text("清除本篇下载的全文", color = style.accent) }
                             if (style.swipeNext && next != null)
-                                Small(if (pull >= threshold) "松开进入下一篇" else "上拉进入下一篇", style.muted)
+                                Small(if (pull <= -threshold) "松开进入下一篇" else "上拉进入下一篇", style.muted)
                         }
                     }
                 }
@@ -243,6 +295,13 @@ internal fun ReaderArticle(
             }
         }
     }
+    ReaderGallery(album, actions.session, style)
+    guideProgress?.let { percent ->
+        ReaderGuide(blocks.orEmpty(), percent, style, { index ->
+            guideProgress = null
+            jobs.launch { list.scrollToItem(index); hidden = false }
+        }, { actions.work { this.style(style.copy(focusWords = !style.focusWords)) } }) { guideProgress = null }
+    }
     if (confirm) AlertDialog({ confirm = false }, title = { Text("从原站提取全文？") },
         text = { Text("将直接访问 " + item.link.toHttpUrlOrNull()?.host +
             " 并在本机保存提取的正文，图片仍按需载入。原订阅内容会保留。") },
@@ -264,6 +323,38 @@ internal fun ReaderArticle(
         }, dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }
 
+@Composable
+private fun ReaderGuide(
+    blocks: List<ReaderBlock>, percent: Int, style: ReadingStyle, jump: (Int) -> Unit,
+    toggleFocus: () -> Unit, close: () -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val matches by produceState<List<Pair<Int, String>>>(emptyList(), blocks, query) {
+        value = withContext(Dispatchers.Default) { readerMatches(blocks, query) }
+    }
+    LibrarySheet("目录与查找", close, "当前进度 " + percent + "% · 仅在本篇查找") {
+        OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().testTag("rss-article-find"), singleLine = true,
+            placeholder = { Text("查找正文") }, leadingIcon = { Glyph(Mark.SEARCH, Tide, 20.dp) },
+            shape = RoundedCornerShape(19.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton({ jump(0) }) { Text("回到开头") }
+            TextButton(toggleFocus) { Text(if (style.focusWords) "关闭单词加粗" else "加粗单词前半段") }
+        }
+        if (matches.isEmpty()) Notice(if (query.isBlank()) "本篇没有小标题，可以输入文字定位段落。" else "本篇没有匹配的段落。")
+        else LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("rss-guide-list")) {
+            items(matches) { (index, line) ->
+                Row(Modifier.fillMaxWidth().clickable { jump(index + 1) }.padding(vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Small((index + 1).toString(), Tide)
+                    Strong(line, 16, Print, Modifier.weight(1f), lines = 3)
+                    Glyph(Mark.NEXT, Quiet, 16.dp)
+                }
+                HorizontalDivider(color = Line)
+            }
+        }
+    }
+}
+
 private fun articleAlignment(value: Int) = when (value) {
     1 -> TextAlign.End
     2 -> TextAlign.Center
@@ -275,10 +366,11 @@ private fun articleAlignment(value: Int) = when (value) {
 private fun ArticleParagraph(block: ReaderBlock, style: ReadingStyle, speaking: Boolean) {
     val code = block.role == "pre" || block.role == "table"
     val quote = block.role == "quote"
+    val caption = block.role == "caption"
     val heading = block.role.startsWith("h")
     val decorated = code || quote
     val size = style.size + when {
-        code -> -2
+        code || caption -> -2
         heading -> if (block.role == "h1") 5 else 3
         else -> 0
     }
@@ -317,8 +409,9 @@ private fun ArticleParagraph(block: ReaderBlock, style: ReadingStyle, speaking: 
         RoundedCornerShape(12.dp)).padding(14.dp) else Modifier
     Text(content, modifier = Modifier.fillMaxWidth()
         .padding(start = (block.depth * style.indent).dp, bottom = style.gap.dp).then(extra),
-        color = if (quote) style.accent else style.foreground,
-        textAlign = if (code) TextAlign.Start else articleAlignment(if (heading) style.subheadAlign else style.align),
+        color = if (caption) style.muted else if (quote) style.accent else style.foreground,
+        textAlign = if (caption) TextAlign.Center else if (code) TextAlign.Start else
+            articleAlignment(if (heading) style.subheadAlign else style.align),
         fontSize = size.sp, lineHeight = (size * style.height).sp, letterSpacing = style.spacing.sp,
         fontFamily = if (code) FontFamily.Monospace else style.typeface(),
         fontWeight = if ((heading && style.subheadBold) || (!heading && style.bold)) FontWeight.Bold else FontWeight.Normal)

@@ -68,11 +68,7 @@ private fun Sleeve(t:Track,playing:Boolean,bounds:SleeveBounds,setTone:(Color)->
     val app=LocalContext.current.applicationContext
     val artScope=rememberCoroutineScope()
     var angleAtPause by remember(t.key) { mutableFloatStateOf(0f) }
-    val poster by key(t.key,t.pressing.art) {
-        produceState<java.io.File?>(PhoneAudio.cached(t),t.key) {
-            value=if(t.phoneAudio || t.onNas || t.pressing.art.isNotEmpty())PhoneAudio.playingArt(app,t) else null
-        }
-    }
+    val poster=trackArtwork(t,playing=true)
     val spinning=playing && poster==null && t.cover.isBlank()
     val spin=if(spinning) {
         val start=remember(t.key){angleAtPause}
@@ -142,7 +138,7 @@ private fun Sleeve(t:Track,playing:Boolean,bounds:SleeveBounds,setTone:(Color)->
                 drawCircle(Navy,4*u,pin)
             }
         }
-        val art:Any?=poster?:t.cover.takeIf {it.startsWith("https://")}
+        val art:Any?=poster?:t.cover.takeIf {!t.onNas && it.startsWith("https://")}
         if(art!=null) {
             val request=remember(art) {coil.request.ImageRequest.Builder(app)
                 .data(art).allowHardware(false).build()}
@@ -263,7 +259,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     val motion=remember(scope){ ReturnMotion(scope) }
     val bounds=remember { SleeveBounds() }
     val edition=t.album.ifBlank {t.name}.hashCode()
-    val tint=remember(t.key, t.cover, t.pressing.art, edition){ mutableStateOf(sleeveTone(edition)) }
+    val tint=remember(t.key, t.cover, t.pressing.art, t.nasCover, edition){ mutableStateOf(sleeveTone(edition)) }
     val ordinal=remember(deck.shuffled,deck.index){if(deck.shuffled.isEmpty())deck.index else deck.shuffled.indexOf(deck.ids[deck.index])}
     val browser = remember { QueueBrowser() }
     fun leaveQueue() {
@@ -525,6 +521,7 @@ internal fun MusicPreferences(close:()->Unit) {
             Shortcut(Mark.SERVER,"飞牛播放连接","选择家庭直连或服务器中转，管理曲库权限"){nas=true}
             BookSwitch("读取飞牛列表封面",sleeves,"浏览时从已连接的曲库读取当前可见的封面。关闭后列表只用本机图片。"){
                 sleeves=it;prefs.edit().putBoolean("showNasArt",it).apply()
+                PhoneAudio.retryListArt()
             }
             BookSwitch("自动核对飞牛入库",follow,"后台仅跟进本机提交的任务，最长一天。打开已写入页时也会核对当前页。只关联唯一且可读的录音，关闭后仍可手动核对。"){
                 follow=it; InboxMonitor.toggle(c,it)

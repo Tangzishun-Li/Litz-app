@@ -58,7 +58,7 @@ internal data class ReaderAccounts(val direct: List<ReaderLogin> = emptyList(), 
             .put("user", entry.user).put("auth", entry.auth).put("service", entry.service.name))
         val value = JSONObject().put("selected", selected).put("accounts", rows).toString()
         synchronized(RssRequests) {
-            if (!RssRequests.active(c, ticket)) throw CancellationException("RSS 连接已变化")
+            if (!RssRequests.reading.active(c, ticket)) throw CancellationException("RSS 连接已变化")
             LocalSecret(c, VAULT).save(value.takeIf { direct.isNotEmpty() })
             ReaderSchedule.changed(c, selected)
         }
@@ -236,7 +236,7 @@ internal class DirectReader(
 
     companion object {
         fun open(c: Context, login: ReaderLogin, ticket: Long): ReaderRemote {
-            val active = { RssRequests.active(c, ticket) }
+            val active = { RssRequests.reading.active(c, ticket) }
             val send: suspend (Request) -> String = { RssRequests.direct(c, ticket, it) }
             return when (login.service) {
                 ReaderService.Local -> DeviceReader(c, login, active) {
@@ -281,7 +281,7 @@ internal class DirectReader(
             return RssEntry(id, feed, title.ifBlank { "无标题" }, articleUrl(link),
                 row.optLong("published").takeIf { it in 1..253402300799L } ?: 0,
                 body.summary, !tagged("read"), tagged("starred"),
-                body.html, body.images.firstOrNull(), body.truncated)
+                body.html, body.images.firstOrNull(), body.truncated, articleAuthor(row.opt("author") as? String))
         }
     }
 }

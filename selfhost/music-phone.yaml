@@ -1,0 +1,13 @@
+# Additional opt-in for a single-owner installation. Never publish music-dl.
+# Use with compose.yaml and music-account.yaml. See docs/music-account.md.
+services:
+  litz:
+    environment:
+      LITZ_NETEASE_ADMIN_FILE: /run/litz/netease-admin.json
+    volumes:
+      - type: bind
+        source: ./private/netease-admin.json
+        target: /run/litz/netease-admin.json
+        read_only: true
+        bind:
+          create_host_path: false

@@ -4,19 +4,30 @@ import json
 import os
 from pathlib import Path
 import secrets
+import struct
 import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import build_opener, ProxyHandler, Request
 import wave
+import zlib
 
 assert os.environ.get("GITHUB_ACTIONS")=="true"
 root=Path.cwd()
 assert root.parent==Path(os.environ["RUNNER_TEMP"])
 if sys.argv[1]=="fixture":
-    for name in ("library","existing","player-data"):
+    for name in ("library","existing","player-data","sleeves"):
         (root/name).mkdir()
+    # Keep source images outside the watched library. The second song will
+    # have no accessible sidecar, so its picture must come from the MP3 tag.
+    def chunk(kind, data):
+        return struct.pack(">I",len(data))+kind+data+struct.pack(">I",zlib.crc32(kind+data))
+    for title, rgb in (("Lagoon",b"\x10\x30\xec"), ("Orchard",b"\xee\x20\x08")):
+        pixels=(b"\0"+rgb*256)*256
+        png=(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",256,256,8,2,0,0,0))+
+             chunk(b"IDAT",zlib.compress(pixels))+chunk(b"IEND",b""))
+        (root/"sleeves"/(title+".png")).write_bytes(png)
     with wave.open(str(root/"library"/"Lake.wav"),"w") as wav:
         wav.setparams((1,2,16000,32000,"NONE","not compressed"))
         wav.writeframes(b"\0\0"*32000)
@@ -53,6 +64,11 @@ def api(name, relay=True, fields=None, offset=None, expected=None):
     if offset is not None:
         attrs["Range"]=f"bytes={offset}-"
     status,headers,data=call("/rest/"+name+".view",urlencode(args).encode(),relay,attrs)
+    if name=="getCoverArt":
+        if "no-store" in headers.get("Cache-Control","") or not headers.get_content_type().startswith("image/"):
+            return None
+        assert status==200 and 0<len(data)<1024*1024
+        return data
     if offset is not None:
         original = (expected or (root/"library"/"Lake.wav")).read_bytes()
         assert status==206 and data==original[offset:]
@@ -190,3 +206,41 @@ def inventory(use_relay):
 
 assert inventory(False)==inventory(True)
 print("All eight recordings imported in three read-only pages, direct and via relay")
+
+# Only now add the art fixtures, preserving all eight-song paging assertions above.
+for title in ("Lagoon","Orchard"):
+    directory=root/"existing"/title
+    directory.mkdir()
+    if title=="Lagoon":
+        os.link(root/"sleeves"/"Lagoon.png", directory/"folder.png")
+    os.link(root/"sleeves"/(title+".mp3"),directory/(title+".mp3"))
+
+def artwork_ready(title):
+    rows=api("search3",False,dict(query='""',artistCount=0,albumCount=0,songCount=120))["searchResult3"]["song"]
+    song=next((s for s in rows if s["title"]==title),None)
+    if not song or not song.get("albumId"):
+        return None
+    albums=api("getAlbumList2",True,dict(type="newest",size=41))["albumList2"]["album"]
+    album=next((a for a in albums if a["id"]==song["albumId"]),None)
+    if not album or not album.get("coverArt"):
+        return None
+    group=api("getAlbum",True,dict(id=album["id"]))["album"]
+    assert song["id"] in [s["id"] for s in group["song"]]
+    # The two routes can see different phases of the initial artwork scan.
+    # Wait for real image bodies, including the raw album-ID fallback.
+    refs=(song.get("coverArt") or song["albumId"],album["coverArt"],song["albumId"])
+    result=[]
+    for ref,size in zip(refs,(164,560,164)):
+        fields=dict(id=ref,size=size)
+        direct=api("getCoverArt",False,fields)
+        relayed=api("getCoverArt",True,fields)
+        if not direct or not relayed:
+            return None
+        assert direct==relayed
+        result.append(direct)
+    return result
+
+for title in ("Lagoon","Orchard"):
+    for i,data in enumerate(ready(lambda:artwork_ready(title))):
+        (root/"sleeves"/(title+str(i)+".response")).write_bytes(data)
+print("Verified song and album artwork bytes for both routes")

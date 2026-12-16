@@ -73,6 +73,7 @@ internal fun ShelfHeader(
     reviewing:Boolean=false,review:()->Unit={},
 ) {
     var menu by remember {mutableStateOf(false)}
+    val web by site.litzs.pulse.reader.cast.WebLibrary.status.collectAsState()
     var range by remember {mutableStateOf(false)}
     var choose by rememberSaveable {mutableStateOf(false)}
     val viewport=LocalConfiguration.current
@@ -158,6 +159,8 @@ internal fun ShelfHeader(
                     IconButton({menu=true},Modifier.size(40.dp)){Glyph(Mark.MORE,desc="书架菜单")}
                     DropdownMenu(menu,{menu=false}) {
                         fun action(next:ShelfPanel){menu=false;show(next)}
+                        DropdownMenuItem(text={Text("网页书架")},onClick={action(ShelfPanel.WEB_LIBRARY)},
+                            leadingIcon={Glyph(Mark.PC, Tide, 21.dp)})
                         if(!cloud)DropdownMenuItem(text={Text("云端书库")},onClick={action(ShelfPanel.SYNC)})
                         DropdownMenuItem(text={Text("切换书组")},onClick={menu=false;choose=true})
                         DropdownMenuItem(text={Text("管理文件夹")},onClick={action(ShelfPanel.FOLDERS)})
@@ -171,6 +174,17 @@ internal fun ShelfHeader(
                         DropdownMenuItem(text={Text("私密书架")},onClick={menu=false;unlock()})
                         if(unlocked)DropdownMenuItem(text={Text("立即锁定")},onClick={menu=false;PrivateShelf.lock()})
                     }
+                }
+            }
+            if (web.running) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SoftSea)
+                    .clickable(role = Role.Button) { show(ShelfPanel.WEB_LIBRARY) }
+                    .heightIn(min = 46.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(Mark.PC, Tide, 19.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Text(if (web.paired) "网页书架已连接" else "等待浏览器连接",
+                        Modifier.weight(1f), color = Tide)
+                    Text("管理", color = Tide)
                 }
             }
             if(keywords) {

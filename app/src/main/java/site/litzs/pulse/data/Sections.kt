@@ -18,9 +18,13 @@ enum class Part(val title: String, val explanation: String) {
     TOOLS("电脑工具", "电脑采样、远程桌面与可选中转"),
     TRAFFIC("节点管理", "订阅流量、快速复制与到期提醒"),
     BLOG("博客工作室", "文章、草稿与发布记录"),
-    INTERESTS("兴趣馆", "跨平台收藏、项目动态与兴趣时间线");
+    INTERESTS("兴趣馆", "跨平台收藏、项目动态与兴趣时间线"),
+    READ_YOU("RSS 阅读", "文章收件箱、离线阅读、星标与发现");
 
-    fun enabled(ctx: Context) = ctx.getSharedPreferences("sections_v3", 0).getBoolean(name, true)
+    fun enabled(ctx: Context): Boolean {
+        val parts = ctx.getSharedPreferences("sections_v3", 0)
+        return parts.getBoolean(name, this != READ_YOU || parts.getBoolean(RSS.name, true))
+    }
 
     companion object {
         val revision = MutableStateFlow(0)
@@ -32,7 +36,15 @@ enum class Part(val title: String, val explanation: String) {
         val app = ctx.applicationContext
         val repo = SettingsRepository(app)
         val wm = WorkManager.getInstance(app)
-        app.getSharedPreferences("sections_v3", 0).edit().putBoolean(name, enabled).apply()
+        val parts = app.getSharedPreferences("sections_v3", 0)
+        synchronized(RssRequests) {
+            // Preserve a legacy opt-out even if the first action after upgrade is enabling maintenance.
+            val edit = parts.edit()
+            if (this == RSS && !parts.contains(READ_YOU.name)) edit.putBoolean(READ_YOU.name, RSS.enabled(app))
+            edit.putBoolean(name, enabled).apply()
+            if (!enabled && this == RSS) RssRequests.stop()
+            if (!enabled && this == READ_YOU) RssIntegration.stopReading()
+        }
         revision.update { it + 1 }
         if (!enabled) {
             if (this == TRAFFIC) {
@@ -47,7 +59,6 @@ enum class Part(val title: String, val explanation: String) {
                 LitzPlayer.stop(app)
             }
             if (this == RSS) {
-                RssIntegration.stop()
                 dismissChannel(app, SourceSchedule.CHANNEL)
             }
             if (this == READER) {
@@ -84,6 +95,10 @@ enum class Part(val title: String, val explanation: String) {
         RefreshPlan.entries.filter { it.part == this }.forEach { it.schedule(app) }
         if(this==MUSIC)site.litzs.pulse.widget.PlaybackCard.redraw(app)
         when (this) {
+            READ_YOU -> {
+                site.litzs.pulse.rss.ReaderSchedule.reconcile(app)
+                site.litzs.pulse.rss.ReaderCards.redraw(app)
+            }
             AI -> QuotaWidgetProvider.update(app)
             DEVICES,
             TOOLS -> RemoteWidget().updateAll(app)

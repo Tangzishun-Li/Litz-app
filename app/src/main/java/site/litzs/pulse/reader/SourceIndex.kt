@@ -6,6 +6,7 @@ import java.text.Collator
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import site.litzs.pulse.data.Part
 
 internal enum class SiteFilter(val title: String) {
     ALL("全部状态"), AVAILABLE("已启用且规则就绪"), OFF("已停用"), ISSUE("待检查"), COMIC("漫画"), OPDS("OPDS"), LOGIN("已登录"), SEARCH("可搜索"), ASK("搜索待授权"), DISCOVERY("已开启发现"), HIDDEN_DISCOVERY("已关闭发现"), ON("已启用"),
@@ -41,7 +42,8 @@ internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Cont
         for(site in sites)for(group in site.groups)getOrPut(group){linkedSetOf()}.add(site.id)
     }
     val groups = groupIds.keys.toList()
-    val ungrouped = sites.any { it.groups.isEmpty() }
+    val ungroupedCount = sites.count { it.groups.isEmpty() }
+    val ungrouped = ungroupedCount > 0
     private val repeats by lazy {
         val names=sites.groupingBy {it.name.trim().lowercase()}.eachCount()
         val domains=sites.groupingBy {it.host.lowercase()}.eachCount()
@@ -49,11 +51,14 @@ internal class SourceIndex(val sites: List<ReadingSource> = emptyList(), c: Cont
             (it.host.isNotEmpty() && (domains[it.host.lowercase()]?:0)>1) }.mapTo(hashSetOf()){it.id}
     }
 
-    fun filter(query: String, kind: SiteFilter, group: String?, sort: SiteOrder): List<ReadingSource> {
+    fun filter(query: String, kind: SiteFilter, group: String?, sort: SiteOrder) =
+        filter(query,kind,if(group==null) emptySet() else setOf(group),sort)
+
+    fun filter(query: String, kind: SiteFilter, groups: Set<String>, sort: SiteOrder): List<ReadingSource> {
         val hits = when {
-            kind == SiteFilter.ALL && group == null && query.isBlank() -> sites
+            kind == SiteFilter.ALL && groups.isEmpty() && query.isBlank() -> sites
             else -> sites.filter { site ->
-                (group == null || (if (group.isEmpty()) site.groups.isEmpty() else group in site.groups)) &&
+                (groups.isEmpty() || (if (site.groups.isEmpty()) "" in groups else site.groups.any { it in groups })) &&
                     site.matchesQuery(query) && when(kind) {
                         SiteFilter.ALL -> true
                         SiteFilter.AVAILABLE -> site.enabled && canRun(site)
@@ -102,8 +107,10 @@ internal data class SourceChanges(
 ) {
     suspend fun apply(c: Context, snapshot: SourceIndex, selection: Set<String>) = withContext(Dispatchers.IO) {
         val originals=snapshot.sites.filter { it.id in selection }.associateBy { it.id }
-        val names=group?.split(Regex("[,，;；\\n]"))?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val names=group?.let(::sourceGroupNames).orEmpty()
+        require(group==null || names.isNotEmpty() || group.isBlank() && !append && !subtract) { "请填写分组名称" }
         val list=synchronized(Sources) {
+            check(Part.READER.enabled(c)) { "阅读模块已关闭" }
             require(selection.isNotEmpty() && originals.size == selection.size) { "请重新选择书源" }
             val now=Sources.list(c)
             val current=now.associateBy { it.id }
@@ -116,17 +123,23 @@ internal data class SourceChanges(
                     site.id !in selection -> site
                     remove -> null
                     enabled==null && group==null && explore==null -> site
-                    else -> site.modified {
-                        explore?.let { put("enabledExplore",it) }
-                        enabled?.let { put("enabled",it) }
-                        if (group != null) {
-                            val combined = when {
-                                subtract->site.groups.filterNot {it in names}
-                                append->site.groups+names
-                                else->names
-                            }.distinct().joinToString(",")
-                            require(combined.length<=512) { "分组内容过长" }
-                            put("bookSourceGroup",combined)
+                    else -> {
+                        val newGroups=when {
+                            group==null -> null
+                            !append && !subtract -> names.checkedSourceGroups().takeUnless {it==site.raw.field("bookSourceGroup")}
+                            else -> {
+                                val original=sourceGroupNames(site.raw.field("bookSourceGroup"))
+                                val next=if(subtract)original.filterNot {it in names} else (original+names).distinct()
+                                if(next==original)null else next.checkedSourceGroups()
+                            }
+                        }
+                        val newExplore=explore?.takeUnless {it==site.raw.optBoolean("enabledExplore",true)}
+                        val newEnabled=enabled?.takeUnless {it==site.enabled}
+                        // Do not create a pulseId or invalidate the subscription signature for an unchanged row.
+                        if(newGroups==null && newExplore==null && newEnabled==null)site else site.modified {
+                            newExplore?.let { put("enabledExplore",it) }
+                            newEnabled?.let { put("enabled",it) }
+                            newGroups?.let { put("bookSourceGroup",it) }
                         }
                     }
                 }
@@ -148,9 +161,9 @@ internal data class SourceChanges(
                 }
                 else->next
             }
-            Sources.change(c,ordered,if (remove) selection else emptySet())
+            if(ordered==now)now else Sources.change(c,ordered,if (remove) selection else emptySet())
         }
-        SourceIndex(list,c)
+        SourceIndex(list,c,snapshot.includeBatches)
     }
 }
 

@@ -260,7 +260,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         initiallyFull = true,
         headerActions = {
             if (ready && !editing && p != null) {
-                IconButton({ version++ }, enabled = !busy) { Glyph(Mark.REFRESH, Tide, 21.dp, "刷新当前列表") }
+                IconButton({ PhoneAudio.retryListArt();version++ }, enabled = !busy) { Glyph(Mark.REFRESH, Tide, 21.dp, "刷新当前列表") }
                 IconButton({ scanning = true }) { Glyph(Mark.LIBRARY,Tide,22.dp,"收录飞牛曲库") }
                 IconButton({ editing = true }) { Glyph(Mark.SETTINGS,Tide,22.dp,"切换飞牛播放连接") }
             }
@@ -349,7 +349,12 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
                                 if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,t)
                             }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
                                 horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                                Small((i+1).toString().padStart(2,'0'),Quiet,Modifier.width(32.dp))
+                                Box(contentAlignment=Alignment.BottomEnd) {
+                                    Cover(t,42.dp)
+                                    Small((i+1).toString().padStart(2,'0'),Paper,Modifier
+                                        .background(Navy.copy(alpha=.78f),RoundedCornerShape(5.dp))
+                                        .padding(horizontal=3.dp))
+                                }
                                 Column(Modifier.weight(1f)) { Strong(t.name,16);Small(t.subtitle,lines=1) }
                                 Small(t.length)
                             IconButton({menu=t}){Glyph(Mark.MORE,Quiet,18.dp,"曲目操作 "+t.name)}
@@ -374,7 +379,10 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
 @Composable
 private fun NasArtwork(profile:NasProfile,group:NasGroup) {
     val app=LocalContext.current.applicationContext
-    key(profile.identity,group.id,group.cover) {
+    val session by NasAccess.changes.collectAsState()
+    val cache by PhoneAudio.cacheVersion.collectAsState()
+    val refresh by PhoneAudio.listVersion.collectAsState()
+    key(profile.identity,group.id,group.cover,session,cache,refresh) {
         val cover by produceState<java.io.File?>(null) {
             try {value=PhoneAudio.groupArt(app,profile,group)}
             catch(e:CancellationException){throw e}
@@ -382,7 +390,7 @@ private fun NasArtwork(profile:NasProfile,group:NasGroup) {
         }
         Box(Modifier.size(50.dp).clip(RoundedCornerShape(if(group.performer)26.dp else 12.dp))) {
             AlbumPrint((group.id+group.title).hashCode(),Modifier.fillMaxSize())
-            cover?.let {AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+            cover?.let {AsyncImage(it,null,Modifier.fillMaxSize().testTag("nas-group-art"),contentScale=ContentScale.Crop)}
         }
     }
 }

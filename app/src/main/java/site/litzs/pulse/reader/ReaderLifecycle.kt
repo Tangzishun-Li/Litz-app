@@ -14,6 +14,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.data.*
+import site.litzs.pulse.reader.cast.BrowserProgress
 
 @OptIn(FlowPreview::class)
 @Composable
@@ -26,6 +27,14 @@ internal fun ReaderLifecycle(r: ReadingSession) {
     }
     LaunchedEffect(r) {
         snapshotFlow { r.position }.drop(1).debounce(550).collect { r.persist(false) }
+    }
+    val follow = resumed && !r.busy && !r.visible && r.page == null && r.draft == null &&
+        r.selection == null && !r.cast.showing && r.changeAt < 0 && !r.previewing
+    LaunchedEffect(r, follow) {
+        if (follow) {
+            r.rememberFollowedPage()
+            BrowserProgress.changes.collect { r.receiveBrowserPosition() }
+        }
     }
     DisposableEffect(r, owner) {
         val ctx=r.context

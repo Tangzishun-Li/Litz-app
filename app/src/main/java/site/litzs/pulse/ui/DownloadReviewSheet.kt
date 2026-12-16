@@ -45,6 +45,7 @@ import org.json.JSONObject
 internal fun DownloadReviewSheet(song:Track,known:Track?,close:()->Unit,update:(Track?)->Unit,play:(Track)->Unit) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
+    val receipt = song.state == "done"
     var query by remember {mutableStateOf(song.name.take(72))}
     var busy by remember {mutableStateOf(false)}
     var error by remember {mutableStateOf("")}
@@ -62,13 +63,15 @@ internal fun DownloadReviewSheet(song:Track,known:Track?,close:()->Unit,update:(
             catch(e:Exception){error=when(e){
                 is NasError->e.hint
                 is StreamRestricted->"仅允许 Wi-Fi 或有线播放，请切回 Wi-Fi 后核对"
-                else->"无法核对飞牛曲库，已保留写入记录。请检查直连或中转配置。"
+                else->if (receipt) "无法核对飞牛曲库，已保留写入记录。请检查直连或中转配置。"
+                    else "无法核对飞牛曲库，请检查直连或中转配置。"
             }}
             finally{busy=false}
         }
     }
     suspend fun check(api:NasMusic,t:Track) {
-        DownloadReview.verify(c,api,song,t)
+        if (receipt) DownloadReview.verify(c,api,song,t)
+        else DownloadReview.linkExisting(c,api,song,t)
         matched=t;update(t)
     }
     fun search() {
@@ -77,22 +80,28 @@ internal fun DownloadReviewSheet(song:Track,known:Track?,close:()->Unit,update:(
         launch {
             choices=null
             val client=withContext(Dispatchers.IO){NasAccess.browse(c)?.let { NasMusic(it) }}
-                ?:throw NasError("文件已写入。还需连接飞牛播放服务，才能检查曲库索引。")
+                ?:throw NasError(if (receipt) "文件已写入。还需连接飞牛播放服务，才能检查曲库索引。"
+                    else "先连接飞牛音乐，再查找曲库里的版本。")
             val (served,page)=NasAccess.page(c,client,NasList.SEARCH,0,keyword)
             api=served
             val result=DownloadReview.candidates(song,page)
             choices=result
-            if(result.match!=null && matched==null)check(served,result.match)
+            if(receipt && result.match!=null && matched==null)check(served,result.match)
         }
     }
     LaunchedEffect(Unit){if(known==null)search()}
-    LibrarySheet("核对飞牛曲库",close,"按需读取，不会重新派发下载") {
+    LibrarySheet(if (receipt) "核对飞牛曲库" else "查找飞牛副本", close,
+        if (receipt) "按需读取，不会重新派发下载" else "选择已有版本，不会新建入库任务") {
         val verified=matched
         val page=choices
         PanelBox(color=if(verified==null)SoftOrange else SoftSea,pad=14) {
             Strong(song.name,18)
-            Small(song.subtitle+"  ·  "+song.length+"  ·  "+audioBytes(song.bytes))
+            Small(listOf(song.subtitle, song.length, if (song.bytes > 0) audioBytes(song.bytes) else "")
+                .filter { it.isNotBlank() }.joinToString("  ·  "))
             Small(when {
+                !receipt && verified != null -> "已关联飞牛副本，音频已核对"
+                !receipt && busy -> "正在核对飞牛曲库"
+                !receipt -> "选择同一录音后核对并关联"
                 verified!=null->"已写入  /  已匹配  /  音频已核对"
                 busy->"已写入  /  正在核对索引和音频"
                 error.isNotBlank()->"已写入  /  尚未核对"
@@ -116,7 +125,8 @@ internal fun DownloadReviewSheet(song:Track,known:Track?,close:()->Unit,update:(
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(page!=null && page.related.isEmpty() && error.isBlank())Small(
-            "接收端已写入，Navidrome 还未找到同名歌曲。等它扫描后点搜索重查，也可以修改关键词。",lines=4)
+            if (receipt) "接收端已写入，Navidrome 还未找到同名歌曲。等它扫描后点搜索重查，也可以修改关键词。"
+            else "没有找到同名歌曲。可以修改关键词，或返回歌单选择「交给飞牛」。",lines=4)
         if(page?.more==true)Small("匹配较多，显示前 80 首。可输入更准确的名称。",Copper)
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             items(page?.related.orEmpty(),key={it.key}){t->

@@ -477,11 +477,8 @@ private fun FeedDesk(
     var chosen by remember { mutableStateOf<Long?>(null) }
     var planFeed by remember { mutableStateOf<Long?>(null) }
     var preview by remember { mutableStateOf<Long?>(null) }
-    var reading by remember { mutableStateOf(false) }
-    val activity = androidx.activity.compose.LocalActivity.current
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-        if (site.litzs.pulse.rss.ReaderCards.consume(activity?.intent)) reading = true
-    }
+    val readerEnabled = Part.READ_YOU in LocalParts.current && Part.READ_YOU.enabled(ctx)
+    var reading by remember(readerEnabled) { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<FeedAction?>(null) }
     var closed by rememberSaveable { mutableStateOf<List<Long>>(arrayListOf()) }
@@ -547,7 +544,7 @@ private fun FeedDesk(
                 else -> categories.size.toString() + " 个分类  ·  " + feeds.size + " 个源"
             }
             Heading("订阅维护", meta) {
-                Row(Modifier.clip(CircleShape).background(SoftSea)
+                if (readerEnabled) Row(Modifier.clip(CircleShape).background(SoftSea)
                     .clickable(onClickLabel = "打开订阅阅读") { reading = true }
                     .heightIn(min = 44.dp).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -710,7 +707,7 @@ private fun FeedDesk(
             }
         }
     }
-    if (reading) RssReaderHost(profile, index) { reading = false }
+    if (readerEnabled && reading) RssReaderHost(profile, index) { reading = false }
     if (index == null || profile == null) return
     if (add && index.supports("youtube")) NewVideo(profile, groups, writable, index.supports("bili"), index.account, draft,
         { add = false }, ::send)

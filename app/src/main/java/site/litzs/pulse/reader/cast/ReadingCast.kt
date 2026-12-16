@@ -58,7 +58,7 @@ internal fun readingLinks(context: Context): Flow<ReadingAddress?> = callbackFlo
                 ip is Inet4Address && ip.isSiteLocalAddress && it.prefixLength in 8..32
             }
             if (link == null) networks.remove(network)
-            else networks[network] = ReadingAddress(link.address as Inet4Address, link.prefixLength)
+            else networks[network] = ReadingAddress(link.address as Inet4Address, link.prefixLength, network.networkHandle)
             trySend(networks.values.firstOrNull())
         }
         override fun onLost(network: Network) {

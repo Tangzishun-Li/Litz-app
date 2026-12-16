@@ -79,11 +79,23 @@ internal fun decodeInbox(json: JSONObject, owner: String, query: RssQuery): RssB
         val feed = row.getLong("feed")
         check(feed > 0 && (query.feed == null || feed == query.feed))
         check(row.get("unread") is Boolean && row.get("starred") is Boolean)
-        val html = row.opt("content") as? String ?: ""
+        val raw = row.opt("content") as? String ?: ""
+        val images = row.optJSONArray("images")
+        var thumbnail: String? = null
+        var ordinal = 0
+        // Match by ordinal before validating. A rejected address cannot shift later pictures.
+        val html = if (images == null) raw.take(96000) else Regex("<figure></figure>").replace(raw.take(96000)) {
+            val index = ordinal++
+            val image = images.optJSONObject(index)?.takeIf { index < 16 } ?: return@replace ""
+            val ref = readerFigure("image", image.optString("src"), image.optString("alt")) ?: return@replace ""
+            if (thumbnail == null) thumbnail = ref.url
+            ref.element().outerHtml()
+        }
         RssEntry(id, feed, row.getString("title").take(500), articleUrl(row.optString("link")),
             row.optLong("published").takeIf { it in 1..253402300799L } ?: 0,
             row.optString("summary").take(1000), row.getBoolean("unread"), row.getBoolean("starred"),
-            html.take(96000), truncated = row.optBoolean("truncated") || html.length > 96000)
+            html.take(96000), thumbnail, row.optBoolean("truncated") || raw.length > 96000 || html.length > 96000,
+            articleAuthor(row.opt("author") as? String))
     }
     return RssBatch(rows, json.opt("next") as? String)
 }
@@ -92,18 +104,18 @@ internal fun decodeInbox(json: JSONObject, owner: String, query: RssQuery): RssB
 internal class GatewayReader(
     private val context: Context, private val profile: Pairing, private val bound: FeedIndex,
 ) : ReaderRemote {
-    private val ticket = RssRequests.generation.value
+    private val ticket = RssRequests.reading.generation.value
     private val route = SourceSchedule.scope()
     private val owner = checkNotNull(bound.account)
     override val account = readerScope("gateway", route, owner)
     override val writable = bound.supports("articleFlags")
-    override fun current() = RssRequests.active(context, ticket) &&
-        route == SourceSchedule.scope() && bound.belongsTo(context)
+    override fun current() = RssRequests.reading.active(context, ticket) &&
+        route == SourceSchedule.scope() && bound.readableBy(context)
 
     override suspend fun directory(): RssSnapshot {
         check(current())
-        val index = PulseService.feeds(profile, context, ticket)
-        check(current() && index.account == owner && index.belongsTo(context))
+        val index = PulseService.readerFeeds(profile, context, ticket)
+        check(current() && index.account == owner)
         if (index.feedUnavailable) throw PulseServiceError("订阅服务暂不可用，已保留本机文章")
         if (!index.supports("inbox")) throw PulseServiceError("当前网关尚未开放订阅阅读")
         return RssSnapshot(index.categories, index.feeds, index.syncedAt)
@@ -113,7 +125,8 @@ internal class GatewayReader(
         check(current() && bound.supports("inbox"))
         val request = JSONObject().put("account", owner).put("feed", query.feed)
             .put("view", query.streamName).put("cursor", query.cursor).put("limit", query.limit)
-        val result = RssRequests.call(context, profile, "/rss/inbox", request, ticket)
+            .put("inlineImages", true).put("includeAuthor", true)
+        val result = RssRequests.call(context, profile, "/rss/inbox", request, ticket, reader = true)
         return decodeInbox(JSONObject(result), owner, query)
     }
 
@@ -123,7 +136,7 @@ internal class GatewayReader(
         for (target in batch.targets) rows.put(JSONObject().put("feed", target.feed).put("id", target.id))
         val request = JSONObject().put("account", owner).put("field", batch.field.wire)
             .put("value", batch.value).put("items", rows)
-        val result = RssRequests.call(context, profile, "/rss/flags", request, ticket)
+        val result = RssRequests.call(context, profile, "/rss/flags", request, ticket, reader = true)
         return acceptedFlags(JSONObject(result), owner, batch)
     }
 }

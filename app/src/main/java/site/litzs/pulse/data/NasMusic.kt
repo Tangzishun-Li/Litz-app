@@ -225,6 +225,12 @@ internal object NasAccess {
 }
 
 internal val Track.onNas get() = document.startsWith("litz-nas:")
+// A Subsonic image ID is an opaque form field, never an image URL or a file path.
+internal fun String.artToken() = trim().takeIf {
+    it.length in 1..240 && !it.equals("null",true) && it.none(Char::isISOControl) &&
+        "://" !in it && !it.startsWith('/') && !it.startsWith("data:",true)
+}.orEmpty()
+internal class MissingNasArt : IOException("曲库暂无封面")
 internal data class NasGroup(val id:String,val title:String,val by:String,val count:Int,val album:Boolean,val performer:Boolean=false,val cover:String="")
 internal data class NasPage(val groups:List<NasGroup> = emptyList(), val tracks:List<Track> = emptyList(),
     val more:Boolean = false, val total:Int = tracks.size, val songPage: Int = 0)
@@ -234,18 +240,21 @@ internal enum class NasList(val title: String) {
 
 internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = PlaybackTransport.use(http),private val original:String=profile.identity) {
     private fun id(s: String) = s.also { require(it.isNotBlank() && it.length<=240 && it.none(Char::isISOControl)) }
-    private fun song(row: JSONObject): Track {
+    private fun song(row: JSONObject, parentArt:String = ""): Track {
         val uuid = id(row.getString("id"))
         val item = "litz-nas:"+profile.identity+":"+uuid
+        val albumArt = parentArt.ifEmpty { row.optString("albumId").artToken() }
+        val art = row.optString("coverArt").artToken().ifEmpty { albumArt }
         return Track("nas-"+digest(item),row.optString("title").ifBlank { "无标题" }.take(200),
             row.optString("artist").take(160),row.optString("album").take(160),"飞牛",
             row.optInt("duration").coerceAtLeast(0),"song","","",row.optLong("size"),
-            "",item,row.optString("coverArt").take(240),Pressing(
+            "",item,art,Pressing(
                 year=row.optString("year").takeIf { (it.toIntOrNull() ?: 0) in 1..9999 }.orEmpty(),
                 credit=row.optString("albumArtist").take(180), number=row.optInt("track").takeIf { it>0 }?.toString().orEmpty(),
                 disc=row.optInt("discNumber").takeIf { it>0 }?.toString().orEmpty(),
                 releaseId=row.optString("musicBrainzAlbumId").take(36),recordingId=row.optString("musicBrainzId").take(36),
-                sourceCodec=MusicProbe.catalog(row.optString("suffix"),row.optString("contentType"))))
+                sourceCodec=MusicProbe.catalog(row.optString("suffix"),row.optString("contentType")),
+                nasAlbumArt=albumArt.takeUnless { it==art }.orEmpty()))
     }
     private fun identifier(t: Track): String {
         val prefix = "litz-nas:"+original+":"
@@ -318,10 +327,10 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
     private suspend fun bytes(req:Request):ByteArray = withContext(Dispatchers.IO) {
         client.newCall(req).execute().use { bounded(it,6 shl 20) }
     }
-    private suspend fun artwork(req: Request) = cancellableRead(req, 2 shl 20)
+    private suspend fun artwork(req: Request) = cancellableRead(req, 2 shl 20, cover = true)
     // Scrolling away or cancelling a whole-library read must release the HTTP slot.
     // Do not change the separate write path or replay playlist changes.
-    private suspend fun cancellableRead(req: Request, cap: Int): ByteArray = suspendCancellableCoroutine { wait ->
+    private suspend fun cancellableRead(req: Request, cap: Int, cover:Boolean = false): ByteArray = suspendCancellableCoroutine { wait ->
         val job=client.newCall(req)
         wait.invokeOnCancellation { job.cancel() }
         job.enqueue(object:Callback {
@@ -329,7 +338,13 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 wait.resumeWith(Result.failure(e))
             }
             override fun onResponse(call:Call,response:Response) {
-                val value=try { Result.success(response.use { bounded(it,cap) }) }
+                val value=try { Result.success(response.use {
+                    // Navidrome may send a successful image response for a provisional
+                    // placeholder. It must never become the permanent album artwork.
+                    if (cover && (it.code == 404 || it.isSuccessful && it.cacheControl.noStore &&
+                        it.header("ETag")==null && it.header("Last-Modified")==null)) throw MissingNasArt()
+                    bounded(it,cap)
+                }) }
                     catch(e:Exception) { Result.failure(e) }
                 wait.resumeWith(value)
             }
@@ -391,11 +406,13 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
             require(page in 0..999)
             fun groups(obj: JSONObject?, key: String, album: Boolean) = obj?.optJSONArray(key)?.objects()
                 .orEmpty().map { row ->
-                    NasGroup(id(row.getString("id")),row.optString("name").take(200),
-                        row.optString(if (album) "artist" else "owner").take(150),row.optInt("songCount"),album,cover=row.optString("coverArt").take(240))
+                    val groupId=id(row.getString("id"))
+                    NasGroup(groupId,row.optString("name").take(200),
+                        row.optString(if (album) "artist" else "owner").take(150),row.optInt("songCount"),album,
+                        cover=row.optString("coverArt").artToken().ifEmpty { if(album)groupId.artToken() else "" })
                 }
-            fun songs(obj: JSONObject?, key: String) = obj?.optJSONArray(key)?.objects().orEmpty()
-                .filter { !it.optBoolean("isDir") && !it.optBoolean("isVideo") }.map { song(it) }
+            fun songs(obj: JSONObject?, key: String, albumArt:String="") = obj?.optJSONArray(key)?.objects().orEmpty()
+                .filter { !it.optBoolean("isDir") && !it.optBoolean("isVideo") }.map { song(it,albumArt) }
             fun tracks(list: List<Track>): NasPage {
                 // Navidrome returns the full playlist. Keep its order and duplicate occurrences.
             // The player limits the active media-source window independently from the LazyColumn.
@@ -409,7 +426,10 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
             group != null -> {
                     val record = if(group.album) query("getAlbum","id" to id(group.id)).optJSONObject("album")
                         else query("getPlaylist","id" to id(group.id)).optJSONObject("playlist")
-                    tracks(songs(record,if(group.album)"song" else "entry"))
+                    // A playlist cover is not an album cover, even for a one-song playlist.
+                    val art=if(group.album)record?.optString("coverArt").orEmpty().artToken()
+                        .ifEmpty { group.cover.artToken() }.ifEmpty { group.id.artToken() } else ""
+                    tracks(songs(record,if(group.album)"song" else "entry",art))
                 }
                 kind == NasList.TRACKS -> {
                     val count = 120
@@ -420,7 +440,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                         .optJSONObject("searchResult3") ?: throw NasError("当前服务未返回歌曲列表，可切换到专辑或歌单")
                     val raw = root.optJSONArray("song")?.objects().orEmpty()
                     if (raw.size > count + 1) throw NasError("当前服务不支持歌曲分页，可切换到专辑或歌单")
-                    val batch = raw.take(count).filterNot { it.optBoolean("isVideo") || it.optBoolean("isDir") }.map(::song)
+                    val batch = raw.take(count).filterNot { it.optBoolean("isVideo") || it.optBoolean("isDir") }.map { song(it) }
                     NasPage(tracks = batch.distinctBy { it.key }, more = raw.size > count, songPage = page)
                 }
                 kind==NasList.PLAYLISTS -> NasPage(groups=groups(query("getPlaylists")
@@ -446,33 +466,37 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
             }
         }
 
-    suspend fun coverBytes(t: Track) = withContext(Dispatchers.IO) {
-        identifier(t)
-        image(t.nasCover,560)
-    }
-    // Keep the same thumbnail key on both routes and reuse the server's existing cache.
     suspend fun thumbnail(group:NasGroup) = withContext(Dispatchers.IO) { image(group.cover,164) }
-    private suspend fun image(art:String,edge:Int):ByteArray {
-        val data=artwork(profile.request("getCoverArt",mapOf("id" to id(art),"size" to edge.toString())))
+    suspend fun image(art:String,edge:Int):ByteArray {
+        require(edge==164 || edge==560)
+        val data=artwork(profile.request("getCoverArt",mapOf("id" to id(art.artToken()),"size" to edge.toString())))
         currentCoroutineContext().ensureActive()
+        // Some Subsonic servers return a JSON error with HTTP 200 instead of image bytes.
+        if (data.first()==123.toByte() && data.size<=8192) {
+            val code=JSONObject(data.decodeToString()).optJSONObject("subsonic-response")
+                ?.optJSONObject("error")?.optInt("code")
+            if(code==70)throw MissingNasArt()
+            throw NasError("音乐服务未返回封面")
+        }
         val opt=BitmapFactory.Options().apply { inJustDecodeBounds=true }
         BitmapFactory.decodeByteArray(data,0,data.size,opt)
         val w=opt.outWidth
         val h=opt.outHeight
-        check(w>0 && h>0)
-        if(maxOf(w,h)<=1536)return data
+        if(w<=0 || h<=0)throw MissingNasArt()
         // Some servers return the embedded original when their thumbnailer
         // cannot resize a large JPEG. Bound the compressed input and pixels,
         // sample at decode time, and cache only the requested size.
-        check(opt.outMimeType=="image/jpeg" && maxOf(w,h)<=12288 && w.toLong()*h<=100_000_000L)
+        check(opt.outMimeType in setOf("image/jpeg","image/png","image/webp") &&
+            maxOf(w,h)<=12288 && w.toLong()*h<=100_000_000L)
         var sample=1
         while(maxOf(w,h)/sample>=2*edge)sample*=2
-        val sampled=checkNotNull(BitmapFactory.decodeByteArray(data,0,data.size,BitmapFactory.Options().apply {
+        val sampled=BitmapFactory.decodeByteArray(data,0,data.size,BitmapFactory.Options().apply {
             inSampleSize=sample
             inPreferredConfig=Bitmap.Config.RGB_565
-        }))
+        }) ?: throw MissingNasArt()
         try {
             currentCoroutineContext().ensureActive()
+            if(maxOf(w,h)<=edge)return data
             val longEdge=maxOf(sampled.width,sampled.height)
             val result=Bitmap.createScaledBitmap(sampled,
                 (sampled.width*edge/longEdge).coerceAtLeast(1),

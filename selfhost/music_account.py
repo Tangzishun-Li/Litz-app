@@ -1,14 +1,11 @@
-"""Read-only account collections from the owner's local go-music-dl service.
-
-Only the authenticated phone can enter through Library.find. No remote URLs, login
-material, caller-controlled method names, write access, or provider HTML on the wire.
-"""
+"""Read-only playlist snapshots. Credential changes use a separate signed path."""
 import re
 import secrets
 import threading
 import time
 from collections import OrderedDict
 
+import playlist_follow
 from music_shelf import check
 
 
@@ -21,7 +18,44 @@ class AccountPlaylists:
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.lock = threading.Lock()
+        self.session_lock = threading.RLock()
+        self.follow_epoch = secrets.token_hex(16)
         self.recent = OrderedDict()
+
+    def account_scope(self, owner):
+        """Opaque local generation. Never derived from a credential or platform ID."""
+        with self.session_lock, owner.connect() as conn:
+            if conn.execute("SELECT 1 FROM options WHERE k='netease_changing'").fetchone():
+                return ""
+            record = conn.execute("SELECT value FROM options WHERE k='netease_scope'").fetchone()
+            if record is not None:
+                return record[0]
+            # Existing private installations can have an account before this upgrade.
+            conn.execute("INSERT OR IGNORE INTO options VALUES('netease_scope',?)", (secrets.token_hex(16),))
+            return conn.execute("SELECT value FROM options WHERE k='netease_scope'").fetchone()[0]
+
+    def begin_change(self, owner):
+        # Fence the old generation before touching the external service. A crash
+        # leaves sync suspended. No database write lock is held across network I/O.
+        with self.session_lock:
+            self.follow_epoch = secrets.token_hex(16)
+            with owner.connect() as conn:
+                return conn.execute("INSERT OR IGNORE INTO options VALUES('netease_changing','1')").rowcount
+
+    def cancel_change(self, owner):
+        with owner.connect() as conn:
+            conn.execute("DELETE FROM options WHERE k='netease_changing'")
+
+    def finish_change(self, owner, linked):
+        with self.session_lock, owner.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT OR REPLACE INTO options VALUES('netease_scope',?)",
+                         (secrets.token_hex(16) if linked else "",))
+            conn.execute("INSERT OR REPLACE INTO options VALUES('netease_bound',?)", ('1' if linked else '0',))
+            conn.execute("DELETE FROM options WHERE k='netease_changing'")
+            playlist_follow.invalidate(conn)
+            with self.lock:
+                self.recent.clear()
 
     @staticmethod
     def safe(item):
@@ -37,19 +71,41 @@ class AccountPlaylists:
         batch = items[offset:offset + self.PAGE]
         owner.remember_tracks(batch)
         finish = offset + len(batch)
-        return {"items": [self.safe(i) for i in batch],
+        result = [self.safe(i) for i in batch]
+        if result:
+            # Attach only job state and file size, never a path or receiver identity.
+            with owner.connect() as conn:
+                keys = [i["key"] for i in result]
+                rows = conn.execute("SELECT track,state,bytes FROM jobs WHERE track IN (" +
+                                    ",".join("?" for _ in keys) + ")", keys)
+                jobs = {k: (state, size) for k, state, size in rows}
+            for song in result:
+                if song["key"] in jobs:
+                    song["state"], song["size"] = jobs[song["key"]]
+        return {"items": result,
                 "total": len(items), "offset": offset,
                 "cursor": token if finish < len(items) else ""}
 
+    @classmethod
+    def cards(cls, owner):
+        rows = owner.engine.query("user_playlists", {"sources": ["netease"]})
+        return [i for i in rows if i["kind"] == "playlist" and i["source"] == "netease"
+                and re.fullmatch(r"[0-9]{1,20}", i["id"])][:cls.LISTS]
+
     def request(self, owner, data):
+        with self.session_lock:
+            with owner.connect() as conn:
+                check(not conn.execute("SELECT 1 FROM options WHERE k='netease_changing'").fetchone(),
+                      503, "netease_review")
+            return self._request(owner, data)
+
+    def _request(self, owner, data):
         op = data.get("op")
         check(isinstance(op, str) and data.get("source") == "netease")
         fields = {"kind", "source", "op"}
         if op == "lists":
             check(set(data) == fields)
-            rows = owner.engine.query("user_playlists", {"sources": ["netease"]})
-            items = [i for i in rows if i["kind"] == "playlist" and i["source"] == "netease"
-                     and re.fullmatch(r"[0-9]{1,20}", i["id"])][:self.LISTS]
+            items = self.cards(owner)
             owner.remember_tracks(items)
             # An empty upstream page does not prove the owner has no playlists.
             # No attempt to inspect administrative cookies or to infer an identity.

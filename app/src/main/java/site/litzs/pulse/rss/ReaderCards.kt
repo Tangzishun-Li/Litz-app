@@ -30,9 +30,10 @@ internal object ReaderCards {
 
     fun open(c: Context): PendingIntent = PendingIntent.getActivity(c, 7801,
         Intent(c, MainActivity::class.java).setAction(
-            if (Part.RSS.enabled(c)) Destination.RSS.action else Destination.SETTINGS.action).putExtra(READING, true),
+            if (Part.READ_YOU.enabled(c)) Destination.READ_YOU.action else Destination.SETTINGS.action),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
+    // PendingIntents created before the split used the maintenance action with a private extra.
     fun consume(intent: Intent?): Boolean {
         if (intent == null || intent.action != Destination.RSS.action || !intent.getBooleanExtra(READING, false)) return false
         intent.removeExtra(READING)
@@ -49,7 +50,7 @@ internal object ReaderCards {
 
     fun save(c: Context, session: ReaderSession, face: ReaderFace) = synchronized(RssRequests) {
         val who = session.account
-        check(Part.RSS.enabled(c) && who == ReaderSchedule.owner(c))
+        check(Part.READ_YOU.enabled(c) && who == ReaderSchedule.owner(c))
         prefs(c).edit().remove("account").putBoolean("enabled." + who, face.enabled)
             .putString("mode." + who, face.mode.name).putLong("feed." + who, face.source ?: 0)
             .putLong("folder." + who, face.folder ?: -1)
@@ -64,7 +65,7 @@ internal object ReaderCards {
 
     fun publish(c: Context, who: String, shelf: ReaderShelf) {
         val p = prefs(c)
-        if (!p.getBoolean("enabled." + who, false) || !Part.RSS.enabled(c) || who != ReaderSchedule.owner(c)) return
+        if (!p.getBoolean("enabled." + who, false) || !Part.READ_YOU.enabled(c) || who != ReaderSchedule.owner(c)) return
         val choice = face(c, who)
         val items = choice.visible(shelf)
         val lines = JSONArray()
@@ -78,7 +79,7 @@ internal object ReaderCards {
     }
 
     fun content(c: Context, height: Int): Pair<String, String> {
-        if (!Part.RSS.enabled(c)) return "RSS 已停用" to "资料已保留"
+        if (!Part.READ_YOU.enabled(c)) return "RSS 已停用" to "资料已保留"
         val p = prefs(c)
         val who = ReaderSchedule.owner(c)
         if (who == null || who != p.getString("account", null) || !face(c, who).enabled)
@@ -109,7 +110,7 @@ internal object ReaderCards {
 
     fun pin(c: Context): Boolean {
         val manager = AppWidgetManager.getInstance(c)
-        if (!Part.RSS.enabled(c) || !manager.isRequestPinAppWidgetSupported) return false
+        if (!Part.READ_YOU.enabled(c) || !manager.isRequestPinAppWidgetSupported) return false
         return manager.requestPinAppWidget(component(c),
             Bundle().apply { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, views(c, 130)) }, null)
     }

@@ -3,6 +3,7 @@ package site.litzs.pulse.ui
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -10,22 +11,14 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 import site.litzs.pulse.reader.*
 
-@Composable
-internal fun matchingSources(list: List<ReadingSource>, query: String): List<ReadingSource> {
-    val term=query.trim()
-    val matches by produceState(list,list,term) {
-        if (term.isBlank()) value=list
-        else {
-            if (list.size>120) delay(100)
-            value=withContext(Dispatchers.Default) { list.filter { it.matchesQuery(term) } }
-        }
-    }
-    return matches
-}
+
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -38,6 +31,7 @@ internal fun ColumnScope.SourceManagement(
     active: Boolean,
     screen:SourceView,
     subscriptions: ()->Unit,
+    notify: (String)->Unit,
     edit: (ReadingSource?)->Unit,
     pick: ()->Unit,
     scan: (String)->Unit,
@@ -51,7 +45,10 @@ internal fun ColumnScope.SourceManagement(
 ) {
     val c=LocalContext.current
     var watch by remember { mutableStateOf(Serials.monitoring(c)) }
-    var group by screen.group
+    var groups by screen.groups
+    var choosing by remember { mutableStateOf(false) }
+    var automatic by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
     var kind by screen.filter
     var sort by screen.sort
     var reverse by screen.reverse
@@ -66,7 +63,7 @@ internal fun ColumnScope.SourceManagement(
     val term=query.trim()
     val filter=kind
     val order=sort
-    val groupFilter=group
+    val groupFilter=groups
     val input=SiteProjection(index,term,filter,groupFilter,order,reverse)
     val window by produceState(screen.last,input) {
         if(value?.input!=input){
@@ -74,6 +71,7 @@ internal fun ColumnScope.SourceManagement(
             val listed=withContext(Dispatchers.Default) {
                 index.filter(term,filter,groupFilter,order).let {if(input.reverse)it.asReversed() else it}
             }
+            if(screen.last?.input?.copy(index=index)!=input)listState.requestScrollToItem(0)
             value=SiteWindow(input,listed)
             screen.last=value
         }
@@ -82,43 +80,59 @@ internal fun ColumnScope.SourceManagement(
     val ready=active && input==window?.input
     val multi=selection!=null
     val picked=selection.orEmpty()
+    val outside=remember(picked,visible) { if(picked.isEmpty())0 else picked.size-visible.count { it.id in picked } }
     val batch=ready && picked.isNotEmpty()
     fun toggle(id:String) {
         select(if (id in picked) picked-id else picked+id)
     }
-    Row(verticalAlignment=Alignment.CenterVertically) {
-        OutlinedTextField(query,{onQuery(it.take(128))},Modifier.weight(1f),singleLine=true,
-            shape=RoundedCornerShape(16.dp),placeholder={Text("名称、域名或分组")},
-            trailingIcon={
-                if(query.isNotBlank()) IconButton({onQuery("")}) { Glyph(Mark.CLOSE,Quiet,16.dp,"清除筛选") }
-            })
-        IconButton({options=true}) {
-            Glyph(Mark.SORT,if(group!=null || filter!=SiteFilter.ALL || order!=SiteOrder.SAVED || reverse)Tide else Print,21.dp,"筛选与排序")
+    if(screen.searching.value)OutlinedTextField(query,{onQuery(it.take(128))},Modifier.fillMaxWidth(),singleLine=true,
+        shape=RoundedCornerShape(16.dp),placeholder={Text("名称、域名或分组")},
+        trailingIcon={
+            if(query.isNotBlank()) IconButton({onQuery("")}) { Glyph(Mark.CLOSE,Quiet,16.dp,"清除筛选") }
+        })
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        val groupLabel=when(groups.size) {
+            0 -> "全部分组"
+            1 -> groups.first().ifEmpty { "未分组" }
+            else -> "已选 "+groups.size+" 组"
         }
-    }
-    if (index.groups.isNotEmpty()) LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-        item { FilterChip(group==null,{group=null},label={Text("全部分组")}) }
-        if (index.ungrouped) item { FilterChip(group=="",{group=""},label={Text("未分组")}) }
-        items(index.groups) { name ->
-            FilterChip(group==name,{group=if(group==name)null else name},label={Text(name,maxLines=1)})
+        Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+            .background(if(groups.isEmpty())Paper else SoftSea)
+            .selectable(groups.isNotEmpty(),enabled=active,role=Role.Button){choosing=true}
+            .heightIn(min=44.dp).padding(horizontal=6.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            Text(groupLabel,Modifier.weight(1f),color=if(groups.isEmpty())Print else Tide,
+                fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Glyph(Mark.DOWN,Tide,15.dp,"筛选分组")
+        }
+        IconButton({options=true},enabled=active) {
+            Glyph(Mark.SORT,if(filter!=SiteFilter.ALL || order!=SiteOrder.SAVED || reverse)Tide else Print,21.dp,"筛选与排序")
+        }
+        if(multi) {
+            Column(Modifier.widthIn(max=108.dp)) {
+                Strong("已选 "+picked.size,15,Tide)
+                if(outside>0)Small("含筛选外 "+outside+" 个",Copper)
+            }
+            TextButton({select(null)},enabled=active){Text("完成")}
+        } else {
+            TextButton(subscriptions,enabled=active,contentPadding=PaddingValues(horizontal=3.dp)) { Text("书源订阅") }
+            TextButton({select(emptySet())},enabled=active && index.sites.isNotEmpty(),modifier=Modifier.width(48.dp),
+                contentPadding=PaddingValues(horizontal=3.dp)){Text("批量")}
+            IconButton({more=true},enabled=active){Glyph(Mark.MORE,Print,22.dp,"导入与更多书源操作")}
         }
     }
     if (multi) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Strong("已选 "+picked.size,16,Tide,Modifier.weight(1f))
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
             TextButton({select(picked+visible.map { it.id })},enabled=ready){Text("全选当前")}
             TextButton({
                 val ids=visible.map { it.id }.toSet()
                 select((picked-ids)+(ids-picked))
             },enabled=ready){Text("反选")}
-            TextButton({select(null)},enabled=active){Text("完成")}
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({grouping=true},enabled=batch){Text("分组")}
+            TextButton({interval=true},enabled=ready && visible.isNotEmpty()){Text("选择区间")}
             TextButton({change(SourceChanges(enabled=true),picked)},enabled=batch){Text("启用")}
             TextButton({change(SourceChanges(enabled=false),picked)},enabled=batch){Text("停用")}
-            TextButton({grouping=true},enabled=batch){Text("分组")}
             TextButton({export(picked)},enabled=batch){Text("导出所选")}
-            TextButton({interval=true},enabled=ready && visible.isNotEmpty()){Text("选择区间")}
             TextButton({offline=index.sites.filter {it.id in picked}},enabled=batch){Text("检查所选")}
             TextButton({change(SourceChanges(position=0),picked)},enabled=batch){Text("移到顶部")}
             TextButton({change(SourceChanges(position=Int.MAX_VALUE),picked)},enabled=batch){Text("移到底部")}
@@ -129,16 +143,33 @@ internal fun ColumnScope.SourceManagement(
             }
             TextButton({removal=picked},enabled=batch){Text("移除",color=Copper)}
         }
-    } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-        TextButton(subscriptions,enabled=active) { Text("书源订阅") }
-        TextButton({edit(null)},enabled=active){Text("新建 / 粘贴")}
-        TextButton(pick,enabled=active){Text("导入文件")}
-        TextButton({select(emptySet())},enabled=active && index.sites.isNotEmpty()){Text("批量")}
-        TextButton({arranging=true},enabled=ready && visible.size>1){Text("手动排列")}
-        BookCodeButton(active,scan)
-        TextButton({export(null)},enabled=active && index.sites.isNotEmpty()){Text("导出全部")}
-        TextButton({help=true}){Text("使用说明")}
     }
+    if(more)LibrarySheet("书源操作",{more=false}) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Strong("添加书源")
+            DropdownMenuItem(text={Text("新建 / 粘贴")},leadingIcon={Glyph(Mark.ADD,Tide)},onClick={more=false;edit(null)})
+            DropdownMenuItem(text={Text("导入文件")},leadingIcon={Glyph(Mark.FOLDER,Tide)},onClick={more=false;pick()})
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Glyph(Mark.SCAN,Tide,modifier=Modifier.padding(start=12.dp))
+                BookCodeButton(active,{more=false;scan(it)})
+            }
+            HorizontalDivider(color=Line)
+            DropdownMenuItem(text={Text("自动分组")},onClick={more=false;automatic=true})
+            DropdownMenuItem(text={Text("手动排列")},enabled=ready && visible.size>1,onClick={more=false;arranging=true})
+            DropdownMenuItem(text={Text("导出全部")},enabled=index.sites.isNotEmpty(),onClick={more=false;export(null)})
+            DropdownMenuItem(text={Text("使用说明")},onClick={more=false;help=true})
+        }
+    }
+    if(choosing) {
+        val counts=remember(index) {
+            buildMap {
+                if(index.ungrouped)put("",index.ungroupedCount)
+                index.groupIds.forEach { (name,ids)-> put(name,ids.size) }
+            }
+        }
+        SourceGroupPicker("筛选分组",counts,groups,{choosing=false}){groups=it;choosing=false}
+    }
+    if(automatic)AutomaticSourceGroups(index,{automatic=false}) { automatic=false;notify(it) }
     if(input!=window?.input)LinearProgressIndicator(Modifier.fillMaxWidth())
     LaunchedEffect(window?.input) {
         if(window!=null && listState.firstVisibleItemIndex>=visible.size) listState.scrollToItem(0)
@@ -146,15 +177,22 @@ internal fun ColumnScope.SourceManagement(
     LazyColumn(Modifier.weight(1f).testTag("litz-source-list"),state=listState,verticalArrangement=Arrangement.spacedBy(5.dp),
         contentPadding=PaddingValues(bottom=18.dp)) {
         if (!multi) item {
-            val scope=if (group!=null || filter!=SiteFilter.ALL || term.isNotEmpty())
-                "当前 "+visible.size+"  ·  "+filter.title else "已启用 "+index.sites.count { it.enabled }+" / "+index.sites.size
-            Section(scope,if (order==SiteOrder.SAVED) "筛选与排序" else order.title){options=true}
+            val count=remember(index){index.sites.count { it.enabled }}
+            val scope=if (groups.isNotEmpty() || filter!=SiteFilter.ALL || term.isNotEmpty())
+                "当前 "+visible.size+"  ·  "+filter.title else "已启用 "+count+" / "+index.sites.size
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                val summary=if(input!=window?.input)"正在筛选…" else
+                    scope+if(order==SiteOrder.SAVED && !reverse)"" else "  ·  "+order.title+if(reverse)"逆序" else ""
+                Small(summary,
+                    modifier=Modifier.weight(1f))
+                TextButton({automatic=true},enabled=active){Text("自动分组")}
+            }
         }
         if (index.sites.isEmpty()) item {
             Notice("从订阅、文件或网址导入阅读书源，也可接入自己的 OPDS 书库。私人书库可在保存后设置账号。导入不会自动授权脚本。")
         } else if (visible.isEmpty()) item {
             Notice("没有符合条件的书源")
-            TextButton({group=null;kind=SiteFilter.ALL;onQuery("")}) { Text("清除筛选") }
+            TextButton({groups=emptySet();kind=SiteFilter.ALL;onQuery("")}) { Text("清除筛选") }
         }
         itemsIndexed(visible,key={_,s->s.id}) { posInList,site ->
             val on=site.id in picked
@@ -251,7 +289,7 @@ internal fun ColumnScope.SourceManagement(
                 }
             }
         },confirmButton={TextButton({options=false}){Text("完成")}},
-            dismissButton={TextButton({kind=SiteFilter.ALL;group=null;sort=SiteOrder.SAVED;reverse=false;onQuery("");options=false}){Text("重置")}})
+            dismissButton={TextButton({kind=SiteFilter.ALL;groups=emptySet();sort=SiteOrder.SAVED;reverse=false;onQuery("");options=false}){Text("重置")}})
     }
     if(ready && interval && visible.isNotEmpty()) SourceRange(visible,listState.firstVisibleItemIndex,{interval=false}){
         interval=false;select(picked+it)
@@ -260,28 +298,14 @@ internal fun ColumnScope.SourceManagement(
         arranging=false
         change(SourceChanges(orderKeys=ids),ids.toSet())
     }
-    if (grouping) {
-        var names by remember { mutableStateOf("") }
-        var append by remember { mutableStateOf(true) }
-        var subtract by remember { mutableStateOf(false) }
-        AlertDialog(onDismissRequest={grouping=false},title={Text("调整 "+picked.size+" 个书源的分组")},
-            text={
-                Column {
-                    OutlinedTextField(names,{names=it.take(180)},label={Text("分组名称")},placeholder={Text("多个分组以逗号分隔")})
-                    BookSwitch("从现有分组移除",subtract,"仅取消指定的分组，保留书源和其他分组。"){subtract=it}
-                    if(!subtract)BookSwitch("追加分组",append,"关闭后替换已有分组。留空可清除分组。"){append=it}
-                }
-            },confirmButton={TextButton({
-                grouping=false
-                group=null
-                change(SourceChanges(group=names,append=append,subtract=subtract),picked)
-            },enabled=batch && ((!subtract && !append) || names.isNotBlank())){Text(if(!append && names.isBlank())"清除分组" else "保存")}},
-            dismissButton={TextButton({grouping=false}){Text("取消")}})
+    if (grouping) BatchSourceGroups(index,picked.size,outside,{grouping=false}) { changes->
+        grouping=false
+        if(batch)change(changes,picked)
     }
     removal?.let { ids ->
         AlertDialog(onDismissRequest={removal=null},title={Text("移除 "+ids.size+" 个书源？")},
             text={Text("书架、已缓存的章节、进度和笔记都会保留。新章节需要重新接入书源。")},
-            confirmButton={TextButton({removal=null;group=null;change(SourceChanges(remove=true),ids)}){Text("移除",color=Copper)}},
+            confirmButton={TextButton({removal=null;change(SourceChanges(remove=true),ids)}){Text("移除",color=Copper)}},
             dismissButton={TextButton({removal=null}){Text("取消")}})
     }
 }

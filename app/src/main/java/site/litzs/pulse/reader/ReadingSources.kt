@@ -52,13 +52,17 @@ internal class ReadingSource(val raw: JSONObject) {
     val url = raw.field("bookSourceUrl")
     private val address = url.toHttpUrlOrNull()
     val host = address?.host.orEmpty()
+    val groupingAddress by lazy {
+        if (address==null || address.username.isNotEmpty() || address.password.isNotEmpty()) ""
+        else url.substringBefore('?').substringBefore('#').take(2048)
+    }
     val mode = raw.field("pulseType").ifBlank { "legado" }
     val id = raw.field("pulseId").takeIf { it.matches(idPattern) } ?: digest(mode + url)
     val enabled = raw.optBoolean("enabled", true)
     val comic = raw.optInt("bookSourceType") == 2
     val search = raw.field("searchUrl")
     val group = raw.field("bookSourceGroup").take(512)
-    val groups by lazy { group.split(groupPattern).map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
+    val groups by lazy { sourceGroupNames(group) }
     val ruleSearch = raw.obj("ruleSearch")
     val ruleToc = raw.obj("ruleToc")
     val ruleInfo = raw.obj("ruleBookInfo")
@@ -96,7 +100,6 @@ internal class ReadingSource(val raw: JSONObject) {
 
     companion object {
         private val idPattern = Regex("[0-9a-f]{32}")
-        private val groupPattern = Regex("[,，;；\n]")
         fun opds(name: String, url: String, search: String = "") =
             ReadingSource(
                 JSONObject()

@@ -17,7 +17,8 @@ import time
 import zipfile
 from pathlib import Path
 
-from collection_service import Library, Problem, check
+from collection_service import Library, ORIGIN, Problem, check
+from nas_delivery import Delivery
 from device_access import DeviceAccess
 from device_profile import profile
 import update_cache
@@ -189,11 +190,19 @@ class Gateway:
         audience="hub" if prefix=="pulse" else "seoul"
         path="/"+suffix
         handler=SimpleNamespace(headers=headers(env),command=method,path=path,rfile=env["wsgi.input"])
-        if audience=="seoul" and path in WORKER and method=="POST":
+        if audience=="seoul" and (path in WORKER or path == "/agent/audio") and method=="POST":
             size=int(env.get("CONTENT_LENGTH") or 0)
             check(0<size<=4096,413)
             body=handler.rfile.read(size)
             check(len(body)==size)
+            if path == "/agent/audio":
+                stream = Delivery(self.db, ORIGIN, handler.headers.get("Authorization", ""), body)
+                try:
+                    start("200 OK", NO_CACHE + stream.headers)
+                    return stream
+                except BaseException:
+                    stream.close()
+                    raise
             return result(start,200,self.db.worker(path,handler.headers.get("Authorization",""),body))
         if audience=="seoul" and path.startswith("/library/copy/"):
             size=int(env.get("CONTENT_LENGTH") or 0)

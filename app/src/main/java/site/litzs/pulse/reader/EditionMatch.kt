@@ -72,7 +72,7 @@ internal class TocAlignment(private val before:List<String>,private val after:Li
 internal data class OriginalWork(
     val book:Volume,val title:String,val author:String,val site:String,val url:String,
     val names:List<String>,val chapter:Int,val page:Int,val stamp:String,val overrideName:String,
-    val undoable:Boolean,
+    val undoable:Boolean, val chapterSite:String=site,
 ) {
     private val normalizedTitle=title.searchText()
     private val normalizedAuthor=author.searchAuthor()
@@ -110,10 +110,12 @@ internal object Editions {
         val i=Serials.indexOf(info,v.pages[index].src)
         require(i>=0){"目录已变化，请重新打开"}
         val p=ReaderStore.prefs(c)
+        val replacement=entry(info,i).obj("using")
         return OriginalWork(v,p.getString(v.id+"searchName",null).orEmpty().ifBlank {v.title},
             p.getString(v.id+"searchAuthor",null).orEmpty().ifBlank {v.author},
             info.field("site"),info.field("book"),info.getJSONArray("chapters").objects().map {it.field("title")},
-            i,index,digest(info.toString()),entry(info,i).obj("using").field("name"),undo(c,v.id).isFile)
+            i,index,digest(info.toString()),replacement.field("name"),undo(c,v.id).isFile,
+            replacement.field("site").ifBlank { info.field("site") })
     }
     fun available(c:Context,old:OriginalWork):List<ReadingSource> = Sources.list(c).filter { s ->
         s.mode=="legado" && s.comic==old.book.comic && s.participation(c)==Participation.READY &&

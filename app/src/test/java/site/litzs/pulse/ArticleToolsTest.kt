@@ -37,12 +37,15 @@ class ArticleToolsTest {
         val source = ReaderSource("合成", "https://source.invalid/feeds/rss", id = 37)
         val rss = """<rss version="2.0"><channel><title>窗边</title>
             <item><title>图文</title><guid>stable</guid><link>/article</link>
+            <author>合成作者</author>
             <pubDate>Sat, 05 Dec 2026 09:05:00 GMT</pubDate>
             <description>短摘要</description><content:encoded><![CDATA[<p>正文 <b>风</b></p>
             <script>hidden()</script><img src="/pic.png"><img src="/pixel" width="1">]]></content:encoded></item>
             <item><title>重复</title><guid>stable</guid></item></channel></rss>"""
         val entry = FeedDocument.parse(rss, source).rows.single()
         assertEquals("https://source.invalid/article", entry.link)
+        assertEquals("合成作者", entry.author)
+        assertEquals("", articleAuthor("editor@example.invalid"))
         assertEquals("https://source.invalid/pic.png", entry.thumbnail)
         assertTrue(entry.published > 0)
         assertTrue(entry.content.orEmpty().contains("<b>风</b>"))
@@ -155,6 +158,42 @@ class ArticleToolsTest {
         assertEquals(long, chunks.flatMap { it.runs }.joinToString("") { it.text })
         assertFalse(chunks.any { it.runs.last().text.last().isHighSurrogate() })
         assertEquals("h1", readerText("# 观鸟\n\n**今日**", true).first().role)
+    }
+
+    @Test fun readYouMediaIsInDocumentOrderAndCanNeverBecomeAnActiveEmbed() {
+        val body = readerContent("""<article><p>第一段</p><base href="https://other.invalid/">
+            <figure><img src="../lake.jpg" alt="薄雾" onload="private"><figcaption>日出</figcaption></figure>
+            <img style="display: none" src="private"><img width="1px" src="private">
+            <video autoplay><source src="/film.mp4"></video><audio src="/track.ogg"></audio>
+            <iframe src="private"></iframe><img src="https://localhost/private">
+            <img src="javascript:private"><p>末段</p></article>""", "https://news.invalid/a/b", true)
+        assertFalse(body.html.contains("private"))
+        assertFalse(body.html.contains("autoplay"))
+        assertFalse(body.html.contains("<img"))
+        assertEquals(listOf("https://news.invalid/lake.jpg"), body.images)
+        val rows = readerText(body.html, true)
+        assertEquals(listOf("body", "figure", "caption", "figure", "figure", "body"), rows.map { it.role })
+        assertEquals(listOf("image", "video", "audio"), rows.mapNotNull { it.figure?.type })
+        assertEquals("薄雾", rows[1].figure?.label)
+        assertEquals("日出", rows[2].runs.single().text)
+        assertEquals("https://news.invalid/film.mp4", rows[3].figure?.url)
+        val many = readerContent("<img src='/x'>".repeat(25), "https://news.invalid/")
+        assertEquals(16, readerText(many.html, false).count { it.figure != null })
+        for (url in listOf("http://news.invalid/p", "https://u@news.invalid/a", "https://[::1]/",
+            "https://127.0.0.1/", "https://x.local/", "data:image/png,xxx", "file:///invalid"))
+            assertNull(readerFigure("image", url, ""))
+    }
+
+    @Test fun readYouGuideFindsSplitRunsAndEdgePullOnlySwitchesWhereAllowed() {
+        val blocks = readerText("<h2>河边</h2><p>沿着<b>河岸</b>走</p><h3>渡口</h3>", true)
+        assertEquals(listOf(0, 2), readerMatches(blocks, "").map { it.first })
+        assertEquals(listOf(1 to "沿着河岸走"), readerMatches(blocks, "着河岸"))
+        assertTrue(readerMatches(blocks, "山顶").isEmpty())
+        assertEquals(0f, articlePull(50f, 30f, false, true), 0f)
+        assertEquals(80f, articlePull(50f, 30f, true, false), 0f)
+        assertEquals(-20f, articlePull(50f, -20f, true, true), 0f)
+        assertEquals(-100f, articlePull(-80f, -20f, false, true), 0f)
+        assertEquals(0f, articlePull(-80f, 0f, true, true), 0f)
     }
 
     @Test fun readYouDirectConnectionsNeverDowngradeOrReuseTheGatewayNamespace() {

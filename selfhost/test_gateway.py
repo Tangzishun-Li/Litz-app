@@ -90,6 +90,26 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(502,ask("bytes=2-6")[0])
             self.assertEqual(6,len(released))
 
+    def test_music_session_requires_the_signed_edge_post_and_explicit_opt_in(self):
+        path = "/music/netease"
+        body = b'{"op":"status"}'
+        self.assertEqual(401, self.send("/pulse-edge" + path, "POST", body)[0])
+        self.activate()
+        with patch.dict("os.environ", {"LITZ_NETEASE_ADMIN_FILE": ""}):
+            self.assertEqual(404, self.api(path, body, hub=True)[0])
+            self.assertEqual(404, self.api(path)[0])
+            self.assertEqual(401, self.api(path, b"x" * 4097)[0])
+            signed_request = signed(self.key, path, body, audience="seoul")
+            reply = self.send("/pulse-edge" + path, "POST", body, signed_request.headers)
+            self.assertEqual((200, {"version": 1, "enabled": False}), (reply[0], json.loads(reply[1])))
+            self.assertEqual(401, self.send("/pulse-edge" + path, "POST", body, signed_request.headers)[0])
+            self.assertEqual(400, self.api(path, b'{"op":"bind","op":"status"}')[0])
+            self.assertEqual(400, self.api(path, {"op":"status","source":"other"})[0])
+            self.assertEqual(400, self.api(path, {"op":"setup"})[0])
+            self.assertEqual(404, self.api("/music/cookies", {})[0])
+            self.assertEqual(404, self.api("/music/login", {})[0])
+            self.assertEqual(401, self.api(path, body, key=ec.generate_private_key(ec.SECP256R1()))[0])
+
     def test_library_requires_phone_and_seals_only_complete_revisions(self):
         import hashlib
         import secrets
@@ -527,6 +547,17 @@ class ServerTest(unittest.TestCase):
             self.assertIn("/stream/contents/", url)
             streams.append(url)
             self.assertEqual(8 * 1024 * 1024, limit)
+            if "c=018" in url:
+                body = ('<base href="https://wrong.invalid/"><p>晨光</p><figure></figure>'
+                        '<img src="lake.jpg" alt="  湖 面 " onerror="private">'
+                        '<img src="https://private@image.invalid/a"><img src="http://image.invalid/b">'
+                        '<img src="data:image/gif,private"><img hidden src="private">'
+                        '<img style="opacity: 0" src="private"><img width="1" src="private">'
+                        '<img src="https://127.0.0.1/private"><img src="https://[::1]/private">'
+                        '<div hidden><img src="private"></div><img src="https://bad.invalid:99999/a">'
+                        '<p>日暮</p><img data-src="//images.invalid/c" src="private">')
+                return json.dumps({"items": [dict(id="p", author="<b>合成编辑</b>", origin={"streamId": "feed/41"},
+                    alternate=[{"href": "https://article.invalid/walk/start"}], summary={"content": body})]})
             if "c=009" in url:
                 long = dict(id="long", origin={"streamId": "feed/41"}, categories=[],
                             summary={"content": "<h1>标题</h1><p>" + "正文" * 50000 + "</p>"})
@@ -562,6 +593,23 @@ class ServerTest(unittest.TestCase):
             self.assertEqual("https://example.org/post", page["items"][0]["link"])
             self.assertEqual("", page["items"][1]["link"])
             self.assertEqual("<h2>湿地</h2><p>鹭鸟与<b>落日</b></p><pre>1\n2</pre>", page["items"][0]["content"])
+            self.assertNotIn("images", page["items"][0])
+            plain = json.loads(self.api("/rss/inbox", dict(body, cursor="018", inlineImages="true"))[1])
+            self.assertEqual("<p>晨光</p><p>日暮</p>", plain["items"][0]["content"])
+            self.assertNotIn("images", plain["items"][0])
+            self.assertNotIn("author", plain["items"][0])
+            pictures = json.loads(self.api("/rss/inbox", dict(body, cursor="018", inlineImages=True, includeAuthor=True))[1])
+            picture = pictures["items"][0]
+            self.assertEqual("合成编辑", picture["author"])
+            self.assertEqual("<p>晨光</p><figure></figure><p>日暮</p><figure></figure>", picture["content"])
+            self.assertEqual([{"src": "https://article.invalid/walk/lake.jpg", "alt": "湖 面"},
+                              {"src": "https://images.invalid/c", "alt": ""}], picture["images"])
+            self.assertNotIn("private", str(pictures))
+            parser = feeds.ArticleBody("https://example.invalid/")
+            parser.feed('<img src="pic">' * 20)
+            parser.close()
+            self.assertEqual(16, len(parser.images))
+            self.assertEqual(16, parser.text.count(parser.marker))
             single = json.loads(self.api("/rss/inbox", dict(body, feed=42, cursor="003"))[1])
             self.assertEqual([42], [x["feed"] for x in single["items"]])
             self.assertIsNone(single["next"])

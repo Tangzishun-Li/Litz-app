@@ -262,6 +262,10 @@ data class FeedIndex(
     val session: Long? = null,
     val route: String? = null,
 ) {
+    internal fun readableBy(c: android.content.Context): Boolean =
+        Part.READ_YOU.enabled(c) && supports("inbox") && !feedUnavailable &&
+            route == SourceSchedule.scope() && !route.isNullOrEmpty() && account == SourceSchedule.account(c)
+
     internal fun belongsTo(c: android.content.Context): Boolean =
         Part.RSS.enabled(c) && (session == null || session == RssRequests.generation.value) &&
             (route == null || route == SourceSchedule.scope()) &&
@@ -403,21 +407,62 @@ object PulseService {
         result.toString()
     }
 
+    // Both parts can verify the gateway's identity. A reader lookup never updates a maintenance
+    // report, requests a refresh, or borrows a previous account's capabilities.
+    private fun rememberReader(c: android.content.Context, index: FeedIndex) {
+        c.getSharedPreferences("highlights", 0).edit().putString("reader_gateway", JSONObject()
+            .put("route", index.route).put("account", index.account)
+            .put("inbox", index.supports("inbox")).put("flags", index.supports("articleFlags")).toString()).apply()
+    }
+
+    internal fun readerIndex(c: android.content.Context): FeedIndex? {
+        if (!Part.READ_YOU.enabled(c)) return null
+        val prefs = c.getSharedPreferences("highlights", 0)
+        val raw = prefs.getString("reader_gateway", null)
+        return runCatching {
+            val saved = if (raw == null) {
+                // An upgraded client can read offline before its first connection.
+                val old = JSONObject(prefs.getString("feed_state", null) ?: return null)
+                parseFeeds(old).copy(route = old.optString("_route"))
+            } else {
+                val info = JSONObject(raw)
+                val features = buildSet {
+                    if (info.optBoolean("inbox")) add("inbox")
+                    if (info.optBoolean("flags")) add("articleFlags")
+                }
+                FeedIndex(emptyList(), emptyList(), false, null, capabilities = features,
+                    account = info.optString("account"), route = info.optString("route"))
+            }
+            saved.takeIf { it.readableBy(c) }
+        }.getOrNull()
+    }
+
+    internal suspend fun readerFeeds(profile: Pairing, ctx: android.content.Context, ticket: Long): FeedIndex =
+        readDirectory(profile, ctx, ticket, true)
+
     suspend fun feeds(
         profile: Pairing, ctx: android.content.Context, ticket: Long = RssRequests.generation.value,
+    ): FeedIndex = readDirectory(profile, ctx, ticket, false)
+
+    private suspend fun readDirectory(
+        profile: Pairing, ctx: android.content.Context, ticket: Long, reader: Boolean,
     ): FeedIndex {
         val route = SourceSchedule.scope()
-        val data = JSONObject(RssRequests.call(ctx, profile, "/rss", ticket = ticket))
+        val data = JSONObject(RssRequests.call(ctx, profile, "/rss", ticket = ticket, reader = reader))
         val parsed = parseFeeds(data)
         currentCoroutineContext().ensureActive()
         return synchronized(RssRequests) {
-            if (!RssRequests.active(ctx, ticket) || route != SourceSchedule.scope())
+            val active = if (reader) RssRequests.reading.active(ctx, ticket) else RssRequests.active(ctx, ticket)
+            if (!active || route != SourceSchedule.scope())
                 throw CancellationException("RSS 连接已变更")
             val index = parsed.forKnownAccount(SourceSchedule.account(ctx))
-            if ("account" in index.problems && index.feedUnavailable && cachedFeeds(ctx) != null)
+            if ("account" in index.problems && index.feedUnavailable &&
+                (cachedFeeds(ctx) != null || readerIndex(ctx) != null))
                 RssIntegration.accountChanged(ctx)
             if (index.account != null) SourceSchedule.bind(ctx, index.account)
             val current = index.copy(session = RssRequests.generation.value, route = route)
+            if (!index.feedUnavailable) rememberReader(ctx, current)
+            if (reader) return@synchronized current.copy(syncedAt = System.currentTimeMillis() / 1000)
             if (index.feedUnavailable) {
                 val saved = cachedFeeds(ctx)?.takeIf { it.account == index.account }
                 current.copy(feeds = saved?.feeds.orEmpty(), categories = saved?.categories.orEmpty(),

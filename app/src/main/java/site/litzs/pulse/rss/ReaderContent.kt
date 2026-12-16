@@ -24,7 +24,26 @@ internal data class ReaderContent(
 private val allowedText = Safelist.none().addTags(
     "p","div","br","hr","h1","h2","h3","h4","h5","h6","ol","ul","li","blockquote",
     "pre","code","b","strong","em","i","s","del","table","tr","th","td","tbody","thead","a",
+    "figure","figcaption",
 ).addAttributes("a", "href").addProtocols("a", "href", "https")
+    .addAttributes("figure", "data-media", "data-url", "data-label")
+
+/** A reference is inert even when stored offline. It is never a URL for the signed transport. */
+internal data class ReaderFigure(val type: String, val url: String, val label: String) {
+    fun element(): Element = Element("figure").attr("data-media", type)
+        .attr("data-url", url).attr("data-label", label)
+    override fun toString() = "ReaderFigure(private)"
+}
+
+internal fun readerFigure(type: String, raw: String, alt: String): ReaderFigure? {
+    if (type !in setOf("image", "video", "audio")) return null
+    val url = httpsSource(raw)
+    val host = url.toHttpUrlOrNull()?.host?.trimEnd('.') ?: return null
+    if (host.isBlank() || host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+        host.contains(':') || host.all { it.isDigit() || it == '.' } || host.startsWith("0x")) return null
+    val label = alt.take(160).filterNot { it.isISOControl() || it in '\u202a'..'\u202e' }.trim()
+    return ReaderFigure(type, url, label)
+}
 
 internal fun readerContent(original: String, base: String, fullPage: Boolean = false): ReaderContent {
     val cap = if (fullPage) 360_000 else 48_000
@@ -32,23 +51,43 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
     doc.select("script,style,noscript,template,iframe,object,form,svg,canvas,[hidden],[aria-hidden=true]").remove()
     doc.select("[style]").asSequence().filter { node ->
         val style = node.attr("style").lowercase(Locale.ROOT).filterNot(Char::isWhitespace)
-        "display:none" in style || "visibility:hidden" in style || "opacity:0;" in style
+        "display:none" in style || "visibility:hidden" in style || "opacity:0;" in style || style.endsWith("opacity:0")
     }.forEach { it.remove() }
     if (fullPage) doc.select("header,footer,nav,aside,button,[role=banner],[role=navigation],[role=dialog]").remove()
     val body = if (fullPage) doc.select("article,[itemprop=articleBody],main,[role=main]")
         .maxByOrNull { it.text().length } ?: doc.body() else doc.body()
-    val images = body.select("img").asSequence().filter {
-        (it.attr("width").toIntOrNull() ?: 3) !in 0..2 && (it.attr("height").toIntOrNull() ?: 3) !in 0..2
-    }.map {
-        resolveHttpsSource(base, it.attr("data-src").ifBlank { it.attr("src") })
-    }.filter { it.isNotEmpty() }.distinct().take(16).toList()
+    // Only our own inert placeholders survive. Keep surrounding captions and paragraph order.
+    body.select("figure").forEach { it.unwrap() }
+    val images = linkedSetOf<String>()
+    var references = 0
+    for (node in body.select("img,video,audio")) {
+        if (references >= 16) break
+        val image = node.tagName() == "img"
+        if (image && listOf("width", "height").any {
+                (node.attr(it).trim().removeSuffix("px").toIntOrNull() ?: 3) in 0..2
+            }) continue
+        val raw = node.attr("data-src").ifBlank { node.attr("src") }.ifBlank {
+            node.selectFirst("source[src]")?.attr("src").orEmpty()
+        }
+        val ref = readerFigure(if (image) "image" else node.tagName(), resolveHttpsSource(base, raw),
+            node.attr("alt").ifBlank { node.attr("title") }) ?: continue
+        node.replaceWith(ref.element())
+        if (image) images.add(ref.url)
+        references++
+    }
     for (node in body.select("a[href]")) {
         val url = resolveHttpsSource(base, node.attr("href"))
         if (url.isEmpty()) node.removeAttr("href") else node.attr("href", url)
     }
     doc.outputSettings().prettyPrint(false)
     val safe = Jsoup.clean(body.html(), "", allowedText, Document.OutputSettings().prettyPrint(false))
-    return ReaderContent(safe.take(cap), body.text().take(480), images, original.length > cap * 2 || safe.length > cap)
+    return ReaderContent(safe.take(cap), body.text().take(480), images.toList(), original.length > cap * 2 || safe.length > cap)
+}
+
+internal fun articleAuthor(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return Jsoup.parseBodyFragment(raw.take(512)).text().take(120)
+        .takeUnless { '@' in it || "://" in it }.orEmpty()
 }
 
 internal data class ParsedFeed(val name: String, val rows: List<RssEntry>)
@@ -64,7 +103,7 @@ internal object FeedDocument {
 
     private fun entry(
         source: Long, rawId: String, title: String, link: String, date: String, body: String,
-        base: String, image: String,
+        base: String, image: String, author: String?,
     ): RssEntry {
         val url = articleUrl(link)
         val text = readerContent(body, url.ifBlank { base })
@@ -73,7 +112,8 @@ internal object FeedDocument {
             .ifBlank { text.summary }.ifBlank { "untitled" }
         return RssEntry(readerScope("local-item", source.toString(), id), source, cleanTitle.ifBlank { "无标题" },
             url, timestamp(date).coerceIn(0, 253402300799L), text.summary, true, false, text.html,
-            httpsSource(image).ifBlank { text.images.firstOrNull().orEmpty() }.ifBlank { null }, text.truncated)
+            httpsSource(image).ifBlank { text.images.firstOrNull().orEmpty() }.ifBlank { null }, text.truncated,
+            articleAuthor(author))
     }
 
     private fun Element.part(vararg names: String): Element? =
@@ -91,7 +131,8 @@ internal object FeedDocument {
                 entry(source.id, item.optString("id"), item.optString("title"), item.optString("url"),
                     item.optString("date_published"), item.optString("content_html")
                         .ifBlank { item.optString("content_text") }.ifBlank { item.optString("summary") },
-                    source.address, item.optString("image"))
+                    source.address, item.optString("image"),
+                    (item.optJSONArray("authors")?.optJSONObject(0) ?: item.optJSONObject("author"))?.optString("name"))
             }
             return ParsedFeed(feed.optString("title").take(256), entries.distinctBy { it.id })
         }
@@ -117,7 +158,8 @@ internal object FeedDocument {
                     ?.let { resolveHttpsSource(source.address, it.attr("url")) }.orEmpty()
                 entry(source.id, item.part("guid", "id")?.text().orEmpty(), item.part("title")?.text().orEmpty(),
                     url, item.part("published", "pubDate", "dc:date", "updated")?.text().orEmpty(),
-                    body, source.address, image)
+                    body, source.address, image,
+                    item.part("dc:creator", "author")?.let { it.part("name")?.text() ?: it.text() })
             }.distinctBy { it.id }.toList()
         return ParsedFeed(channel.part("title")?.text().orEmpty().take(256), rows)
     }

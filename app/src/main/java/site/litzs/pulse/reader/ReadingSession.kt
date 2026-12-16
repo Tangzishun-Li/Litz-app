@@ -1,5 +1,7 @@
 package site.litzs.pulse.reader
 
+import site.litzs.pulse.reader.cast.BrowserProgress
+
 import android.content.Context
 import androidx.compose.runtime.*
 import kotlin.math.*
@@ -30,6 +32,29 @@ internal enum class ReaderSheet {
 }
 
 internal class ReadingSession(val context: Context, initial: Volume, val scope: CoroutineScope) {
+    private var browserRevision = BrowserProgress.revision(initial.id)
+    private var preserveAnchor = false
+    private var followedPage: Pointer? = null
+
+    // A stale onPause/onDispose (and the 550 ms layout debounce) must not rewind
+    // another reader. Consume the new position only with an unobstructed reader.
+    fun receiveBrowserPosition() = synchronized(BrowserProgress) {
+        val current = BrowserProgress.revision(book.id)
+        if (current != browserRevision && !savingEdition) {
+            val target = ReadingLocation.of(ReaderStore.progress(context, book))
+            acceptProgress(target)
+            browserRevision = current
+            preserveAnchor = true
+            followedPage = null
+            rememberFollowedPage()
+            message("已接续网页阅读进度")
+        }
+    }
+
+    fun rememberFollowedPage() {
+        if (preserveAnchor && !busy && followedPage == null) followedPage = layoutPoint
+    }
+
     val cast = site.litzs.pulse.reader.cast.ReadingCast()
     var book by mutableStateOf(initial)
     // Session-scoped and byte-bounded. Never keep a previous book in a process-wide cache.
@@ -424,10 +449,14 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
         notice = text
     }
 
-    fun persist(final: Boolean) {
-        if(savingEdition)return
+    fun persist(final: Boolean): Unit = synchronized(BrowserProgress) {
+        if(savingEdition || BrowserProgress.revision(book.id) != browserRevision) return@synchronized
         val p = layoutPoint
-        if (book.pages.isEmpty()) return
+        if (book.pages.isEmpty()) return@synchronized
+        if (preserveAnchor) {
+            if (busy || followedPage == null || followedPage?.same(p) == true) return@synchronized
+            preserveAnchor = false
+        }
         ReaderStore.rememberAt(
             context,
             book,

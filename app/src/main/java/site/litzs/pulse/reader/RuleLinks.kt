@@ -206,7 +206,14 @@ internal class RuleChoice(val item: RuleItem, val old: RuleItem?, val status: Ru
             if (book && (previous.raw.has("pulseId") || previous.id != item.id))
                 result.put("pulseId",previous.id)
         }
-        if (option.group.isNotBlank()) {
+        if (book && option.group.isNotBlank()) {
+            val specified=sourceGroupNames(option.group)
+            require(specified.isNotEmpty()) { "请填写要加入的分组" }
+            val groups=if(option.append)
+                sourceGroupNames(result.field(group))+sourceGroupNames(item.raw.field(group))+specified
+            else specified
+            result.put(group,groups.checkedSourceGroups())
+        } else if (option.group.isNotBlank()) {
             val set = linkedSetOf<String>()
             if (option.append) set.addAll(result.field(group).split(Regex("[,，;；\\n]")))
             set.addAll(option.group.split(Regex("[,，;；\\n]")))

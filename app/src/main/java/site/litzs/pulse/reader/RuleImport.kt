@@ -18,24 +18,35 @@ internal class RulePlan(
     val document: RuleDocument,
     val choices: List<RuleChoice>,
     val missing: Int,
+    val knownGroups:List<String> = emptyList(),
+    val automaticRules:List<SourceGroupRule> = emptyList(),
 ) {
     var conflicts: Set<String> = emptySet()
     var takeOver = false
     // Prepared in the same IO job as the preview, even for very large subscription lists.
-    val selected = choices.filter { it.selected }.map { it.item.id }.toSet()
+    val selected = choices.filter { row ->
+        val site=row.item.site
+        if(owner==null && site!=null)row.selected && when(site.participation(null)) {
+            Participation.READY, Participation.DISCOVER -> true
+            else -> false
+        } else row.selected
+    }.map { it.item.id }.toSet()
     val counts = choices.groupingBy { it.status }.eachCount()
     val visible = RuleRows(choices)
     val groups=choices.asSequence().flatMap {it.item.site?.groups.orEmpty().asSequence()}.groupingBy {it}.eachCount()
     val ungrouped=choices.count {it.item.site?.groups?.isEmpty()==true}
 
-    fun filter(term:String,status:RuleStatus?,group:String?,picked:Set<String>?):RuleRows {
+    fun filter(term:String,status:RuleStatus?,group:String?,picked:Set<String>?) =
+        filter(term,status,if(group==null)emptySet() else setOf(group),picked)
+
+    fun filter(term:String,status:RuleStatus?,groups:Set<String>,picked:Set<String>?):RuleRows {
         val word=term.trim()
-        if(word.isBlank() && status==null && group==null && picked==null)return visible
+        if(word.isBlank() && status==null && groups.isEmpty() && picked==null)return visible
         return RuleRows(choices.filter { row->
             val item=row.item
             val names=item.site?.groups.orEmpty()
             (status==null || status==row.status) && (picked==null || item.id in picked) &&
-                (group==null || if(group.isEmpty())names.isEmpty() else group in names) &&
+                (groups.isEmpty() || if(names.isEmpty())"" in groups else names.any { it in groups }) &&
                 (word.isBlank() || item.name.contains(word,true) || item.group.contains(word,true) ||
                     item.site?.host?.contains(word,true)==true)
         })
@@ -44,6 +55,13 @@ internal class RulePlan(
     // Existing entries may have a locally assigned identifier different from the manifest's.
     fun importedIds(selected:Set<String>)=choices.asSequence().filter {it.item.id in selected}
         .map {it.old?.id ?: it.item.id}.toCollection(linkedSetOf())
+
+    suspend fun previewGroups(picked:Set<String>,options:KeepOptions,takeOwnership:Boolean):GroupReport {
+        val importing=choices.asSequence().filter {
+            it.item.site!=null && it.item.id in picked && (takeOwnership || it.old==null || it.old.id !in conflicts)
+        }.map {ReadingSource(it.merged(options))}
+        return SourceGrouping(automaticRules).inspect(importing)
+    }
 }
 
 internal class RuleRows(val rows: List<RuleChoice>) {
@@ -64,7 +82,7 @@ internal object RuleImport {
 
     private fun sync(root: JSONObject, sub: RuleSub?) = root.obj("sync-"+sub?.id)
     private fun signature(obj: JSONObject) = digest(obj.toString())
-    private fun key(item: RuleItem) = item.site?.url ?: item.id
+    private fun key(item: RuleItem) = item.site?.let { it.mode+"\n"+it.url } ?: item.id
 
     fun history(c:Context,subscriptions:List<RuleSub>?=null,snapshot:JSONObject=RuleStore(c).snapshot()):Map<Long,RuleLog> {
         val sites=Sources.list(c).associateBy { it.id }
@@ -83,11 +101,13 @@ internal object RuleImport {
         root.optJSONArray(kind)?.objects().orEmpty().map { RuleItem.from(it,kind) }
 
     private fun existing(c: Context, root: JSONObject, kind: String): List<RuleItem> =
-        if (kind=="books") Sources.list(c).filter { it.mode=="legado" }.map { RuleItem.from(it.raw,kind,it) }
+        if (kind=="books") Sources.list(c).map { RuleItem.from(it.raw,kind,it) }
         else local(root,kind)
 
     fun preview(c: Context, sub: RuleSub?, doc: RuleDocument): RulePlan {
-        val root = RuleStore(c).snapshot()
+        // Local files and pasted book sources must work without opening the subscription vault.
+        val books=doc.type==RuleSubType.BOOK_SOURCE
+        val root = if(sub==null && books) JSONObject() else RuleStore(c).snapshot()
         checkOwner(root,sub)
         val index = existing(c,root,ruleKey(doc.type)).associateBy(::key)
         val saved = sync(root,sub).obj("applied")
@@ -106,7 +126,9 @@ internal object RuleImport {
         }
         val available = choices.mapNotNull { it.old?.id }.toSet()
         val members=sync(root,sub).memberIds()
-        return RulePlan(sub,doc,choices,members.count { it !in available }).apply {
+        val groups=if(books)index.values.flatMap { it.site?.groups.orEmpty() }.distinct() else emptyList()
+        val automatic=if(books)SourceGrouping.load(c) else emptyList()
+        return RulePlan(sub,doc,choices,members.count { it !in available },groups,automatic).apply {
             if (sub!=null && doc.type==RuleSubType.BOOK_SOURCE) {
                 val owned=root.keys().asSequence().filter { it.startsWith("sync-") && it!="sync-"+sub.id }
                     .flatMap { root.obj(it).obj("applied").keys().asSequence() }.toSet()
@@ -121,7 +143,7 @@ internal object RuleImport {
         val sub = plan.owner
         var count = 0
         val store = RuleStore(c)
-        store.edit { root ->
+        fun write(root:JSONObject) {
             checkOwner(root,sub,scheduled)
             val record = sync(root,sub)
             val saved = record.obj("applied")
@@ -129,6 +151,11 @@ internal object RuleImport {
             synchronized(Sources) {
                 check(Part.READER.enabled(c)) { "阅读模块已关闭" }
                 val current = existing(c,root,kind).associateBy(::key)
+                val grouping=if(kind=="books") {
+                    require(SourceGrouping.load(c)==plan.automaticRules) { "自动分组规则已变动，请重新预览" }
+                    SourceGrouping(plan.automaticRules)
+                } else null
+                val localIds=if(kind=="books")Sources.list(c).mapTo(hashSetOf()) { it.id } else emptySet()
                 val fresh = linkedMapOf<String,JSONObject>()
                 val updates = linkedMapOf<String,JSONObject>()
                 val keyName = "sync-"+sub?.id
@@ -157,11 +184,12 @@ internal object RuleImport {
                     } else if (item.id !in selected) return@forEach
                     require(old?.raw?.toString() == row.old?.raw?.toString()) { "本机书源刚刚有变动，请重新预览" }
                     val id=old?.id ?: item.id
+                    require(old!=null || id !in localIds) { "旧书源已更改地址，请先检查本机书源" }
                     val previousOwner=owners[id]
                     val shared=previousOwner!=null && previousOwner!=keyName
                     // Connecting a second subscription must not overwrite the first one's rule.
                     val linkOnly=shared && old!=null && !plan.takeOver
-                    val next = if (linkOnly) requireNotNull(old).raw else row.merged(keep)
+                    val next = if (linkOnly) requireNotNull(old).raw else row.merged(keep).also { grouping?.assign(it) }
                     val applied = RuleItem.from(next,kind)
                     if (old != null) updates[old.id] = next else fresh[applied.id] = next
                     if (sub != null && kind=="books") {
@@ -196,6 +224,7 @@ internal object RuleImport {
                     .put("applied",saved).put("changed",count).put("failed",false).put("review",review))
             }
         }
+        if(sub==null && kind=="books")write(JSONObject()) else store.edit(::write)
         return count
     }
 
