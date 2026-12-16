@@ -18,6 +18,7 @@ from urllib.request import Request
 
 from sampler import http
 import music_shelf
+import nas_delivery
 import playlist_follow
 from music_account import AccountPlaylists
 from netease_session import NeteaseSession
@@ -201,6 +202,7 @@ class Library:
                 CREATE INDEX IF NOT EXISTS updated ON jobs(changed);
             """)
             music_shelf.install(conn)
+            nas_delivery.ensure(conn)
             playlist_follow.install(conn)
 
     @contextmanager
@@ -351,7 +353,8 @@ class Library:
             lease = secrets.token_hex(16)
             c.execute("UPDATE jobs SET state='working', lease=?, changed=?,tries=tries+1 WHERE id=?",
                       (lease, now, r["id"]))
-            return {"job": r["id"], "lease": lease, "track": json.loads(r["item"])}
+            claim = {"job": r["id"], "lease": lease, "track": json.loads(r["item"])}
+            return nas_delivery.offer(c, token, data, claim)
 
     @staticmethod
     def paused(c):
