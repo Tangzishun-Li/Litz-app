@@ -1110,6 +1110,18 @@ class RuleSubscriptionTest {
                 assertEquals(setOf(a.id),search.pages.keys.toSet())
                 assertTrue(search.choices.isEmpty())
                 assertFalse(local.requests.contains("/wrong"))
+                // Changing the source list must interrupt the 30-second interval immediately,
+                // before the queued source receives the original title.
+                search.find(old,listOf(b,a),old.title,true)
+                withTimeout(7000){while(search.completed==0)delay(20)}
+                assertTrue(search.running)
+                assertEquals(1,search.choices.size)
+                val sent=local.requests.size
+                Sources.change(c,listOf(b,a))
+                withTimeout(3000){while(search.running)delay(20)}
+                assertEquals(sent,local.requests.size)
+                assertTrue(search.pages.isEmpty() && search.choices.isEmpty())
+                assertTrue(search.notice.contains("重新打开换源"))
                 val plan=Editions.preview(c,old,candidate)
                 assertEquals(3,plan.suggested)
                 val reads=local.requests.size

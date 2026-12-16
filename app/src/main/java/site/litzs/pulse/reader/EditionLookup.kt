@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import site.litzs.pulse.data.Part
 
 /** Short-lived failures are specific to one rule revision. Never change the user's source order. */
@@ -130,16 +132,27 @@ internal class EditionLookup(private val context:Context,private val scope:Corou
             return
         }
         val ticket=generation
+        val version=revision
         val previous=pages.toMap()
         val query=searched
+        fun invalid()=version!=Sources.revision.value || !Part.READER.enabled(context) ||
+            (old.book.secret && !PrivateShelf.unlocked.value)
+        fun discard() {
+            if(ticket!=generation)return
+            clear()
+            notice="书源或阅读状态已变，请重新打开换源"
+        }
         val task=scope.launch(start=CoroutineStart.LAZY) {
+            // Wake a rate-limited search even if no worker has another result to deliver.
+            val changes=launch {
+                combine(Sources.revision,Part.revision,PrivateShelf.unlocked) {_,_,_->invalid()}.first {it}
+                discard()
+            }
             try {
                 Editions.candidates(context,old,queue,query,previous,matchingOnly=true) {items,page->
                     if(ticket!=generation)return@candidates
-                    if(!Part.READER.enabled(context) || (old.book.secret && !PrivateShelf.unlocked.value) ||
-                        revision!=Sources.revision.value) {
-                        clear()
-                        notice="书源或阅读状态已变，请重新打开换源"
+                    if(invalid()) {
+                        discard()
                         return@candidates
                     }
                     health.report(page)
@@ -147,10 +160,14 @@ internal class EditionLookup(private val context:Context,private val scope:Corou
                     if(items.isNotEmpty())choices.addAll(items)
                     completed++
                 }
-                if(ticket==generation && choices.isEmpty())notice="未找到同名版本，可换组或调整关键词后再试"
+                if(invalid())discard()
+                else if(ticket==generation && choices.isEmpty())notice="未找到同名版本，可换组或调整关键词后再试"
             } catch(e:CancellationException) {throw e}
             catch(_:Exception) {if(ticket==generation)notice="未完成搜索，可继续剩余来源"}
-            finally {if(ticket==generation)job=null}
+            finally {
+                changes.cancel()
+                if(ticket==generation)job=null
+            }
         }
         job=task
         task.start()

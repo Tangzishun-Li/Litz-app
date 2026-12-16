@@ -129,17 +129,22 @@ internal object Editions {
         val pace=Mutex()
         val gap=spacing(c)
         val query=keyword.searchText()
+        val version=Sources.revision.value
+        fun allowed()=Part.READER.enabled(c) && (!old.book.secret || PrivateShelf.unlocked.value) &&
+            (!matchingOnly || version==Sources.revision.value)
         var last=0L
         repeat(min(3,sites.size)) {
             launch {
                 while(isActive) {
-                    if(!Part.READER.enabled(c) || (old.book.secret && !PrivateShelf.unlocked.value))break
+                    if(!allowed())break
                     val source=sites.getOrNull(next.getAndIncrement())?:break
                     if(gap>0)pace.withLock {
                         val wait=if(last==0L)0L else gap-(android.os.SystemClock.elapsedRealtime()-last)
                         if(wait>0)delay(wait)
                         last=android.os.SystemClock.elapsedRealtime()
                     }
+                    ensureActive()
+                    if(!allowed())break
                     val prior=previous[source.id]?:SearchPage(source)
                     val start=android.os.SystemClock.elapsedRealtime()
                     fun elapsed()=android.os.SystemClock.elapsedRealtime()-start
