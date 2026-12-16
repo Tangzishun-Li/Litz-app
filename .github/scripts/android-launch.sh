@@ -400,6 +400,9 @@ case "$SUITE" in
         (run_tests music17) || save_music_failure library
         seed
         (run_tests transport17 -e hosted 1) || save_music_failure transport
+        if adb shell test -d "/sdcard/Android/data/$pkg/files/reader-gallery"; then
+            adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery"
+        fi
         adb uninstall "$pkg"
         adb install "$work/baseline.apk"
         adb install -r -t "$work/tests.apk"

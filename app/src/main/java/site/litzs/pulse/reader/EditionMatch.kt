@@ -264,6 +264,7 @@ internal object Editions {
                 })
             val operation=currentCoroutineContext()
             operation.ensureActive()
+            val revision=Sources.revision.value
             verify(c,site)
             ReadingStep.TOC.requireReady(c,site)
             ReadingStep.BODY.requireReady(c,site)
@@ -271,6 +272,10 @@ internal object Editions {
             EditionJournal.install(c,existing,before,after,old.page,if(onlyChapter)old.chapter else to,
                 preserveSections=onlyChapter,undoFile=if(onlyChapter)null else undo(c,v.id)) {
                 operation.ensureActive()
+                check(revision==Sources.revision.value){"书源已变动，请重新搜索"}
+                ReadingStep.INFO.requireReady(c,site)
+                ReadingStep.TOC.requireReady(c,site)
+                ReadingStep.BODY.requireReady(c,site)
                 checkPosition(c,plan,ReaderStore.progress(c,existing))
             }
         }
