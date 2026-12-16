@@ -18,6 +18,7 @@ from urllib.request import Request
 
 from sampler import http
 import music_shelf
+from music_account import AccountPlaylists
 from music_shelf import Problem, check
 from process_stats import Snapshots
 
@@ -70,15 +71,18 @@ def valid_id(value):
 
 class Catalog(HTMLParser):
     """go-music-dl renders cards as HTML. Consume attributes only, never execute JS."""
-    def __init__(self):
+    def __init__(self, limit=300, ordered=False):
         super().__init__()
         self.items = {}
+        self.limit = limit
+        self.sequence = [] if ordered else None
 
     def handle_starttag(self, tag, attrs):
-        if len(self.items) >= 300:
+        if len(self.sequence if self.sequence is not None else self.items) >= self.limit:
             return
         a = dict(attrs)
-        cls = a.get("class")
+        classes = (a.get("class") or "").split()
+        cls = next((v for v in ("song-card", "playlist-card", "toplist-card") if v in classes), "")
         try:
             if tag == "li" and cls == "song-card":
                 meta = {k[5:]: v for k, v in attrs if k.startswith("data-")}
@@ -117,6 +121,8 @@ class Catalog(HTMLParser):
                                    album=clean(meta.get("album"), 80), artist=clean(meta.get("artist"), 80),
                                    duration=max(0, min(864000, int(meta.get("duration") or 0))),
                                    cover=safe_cover(meta.get("cover")), extra=extra)
+            if self.sequence is not None:
+                self.sequence.append(self.items[key])
         except (KeyError, ValueError, AttributeError, TypeError):
             return
 
@@ -153,10 +159,14 @@ class MusicEngine:
             self.start()
             url = ORIGIN + path + "?" + urlencode(params, doseq=True)
             with http.open(url, timeout=14) as r:
-                raw = r.read(12 * 1024 * 1024)
-            catalog = Catalog()
+                maximum = 16 * 1024 * 1024 if path == "playlist" else 12 * 1024 * 1024
+                raw = r.read(maximum + 1)
+                check(len(raw) <= maximum, 413, "playlist_size")
+            full = path == "playlist" and params.get("source") == "netease"
+            catalog = Catalog(3001, ordered=True) if full else Catalog()
             catalog.feed(raw.decode("utf-8", "replace"))
-            return list(catalog.items.values())
+            catalog.close()
+            return catalog.sequence if full else list(catalog.items.values())
         finally:
             self.limit.release()
 
@@ -165,6 +175,7 @@ class Library:
     def __init__(self, db, helper=None):
         self.db = str(db)
         self.engine = MusicEngine(helper)
+        self.personal = AccountPlaylists()
         self.costs = Snapshots()
         with self.connect() as conn:
             conn.executescript("""
@@ -343,6 +354,8 @@ class Library:
             return json.loads(r[0])
 
     def find(self, data):
+        if data.get("kind") == "account_playlists":
+            return self.personal.request(self, data)
         detail = data.get("key")
         if detail:
             item = self.track(detail)
@@ -363,7 +376,13 @@ class Library:
                   and "://" not in q and (src in SOURCES or src == "mix"))
             path = "search"
             params = dict(q=q, type=kind, sources=["netease", "kuwo", "qq"] if src == "mix" else [src])
-        items = self.engine.query(path, params)
+        # Legacy search has a single, bounded response. The new playlist path
+        # uses signed continuation requests without changing old phone clients.
+        items = self.engine.query(path, params)[:300]
+        self.remember_tracks(items)
+        return {"items": [public_track(i) for i in items]}
+
+    def remember_tracks(self, items):
         now = int(time.time())
         with self.connect() as c:
             c.executemany("INSERT INTO tracks(id,item,accessed) VALUES(?,?,?) ON CONFLICT(id) "
@@ -372,7 +391,6 @@ class Library:
             c.execute("DELETE FROM tracks WHERE id IN (SELECT id FROM tracks WHERE saved=0 AND "
                       "id NOT IN (SELECT track FROM jobs) AND id NOT IN (SELECT track FROM song_list_items) "
                       "ORDER BY accessed DESC,rowid DESC LIMIT -1 OFFSET 3000)")
-        return {"items": [public_track(i) for i in items]}
 
     def control(self, data):
         now = int(time.time())

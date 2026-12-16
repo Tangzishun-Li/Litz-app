@@ -36,7 +36,7 @@ groups = {
 }
 # Exercise the same RSS interactions on the existing API 37 device. Only the synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
-groups["music17"] += " RssWorkflowTest"
+groups["music17"] += " RssWorkflowTest CloudPlaylistTest"
 groups["screens"] += " RssWorkflowTest#sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch"
 
 # Check the job log set as well as each method. Removing a whole invocation

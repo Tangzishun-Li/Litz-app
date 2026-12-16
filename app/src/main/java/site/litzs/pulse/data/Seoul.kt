@@ -30,6 +30,28 @@ internal object Seoul {
             .callTimeout(32, TimeUnit.SECONDS)
             .build()
 
+    // Signed playlist reads can share a TLS connection. Retrying a failed action
+    // is a separate user choice. Leaving this page cancels its active HTTP call.
+    private val account = http.newBuilder().retryOnConnectionFailure(false)
+        .callTimeout(28, TimeUnit.SECONDS).readTimeout(24, TimeUnit.SECONDS).build()
+
+    suspend fun playlists(p: Pairing?, json: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        require(supports(p)) { "请先验证手机" }
+        val request = PhoneIdentity.request(PhoneIdentity.EDGE, "/music/search", json.toByteArray())
+        kotlinx.coroutines.suspendCancellableCoroutine { wait ->
+            val call = account.newCall(request)
+            wait.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    wait.resumeWith(Result.failure(e))
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    wait.resumeWith(runCatching { answer("/music/search", response) })
+                }
+            })
+        }
+    }
+
     fun read(p: Pairing?, path: String, body: String? = null): String {
         require(p != null && supports(p)) { "请先验证手机" }
         val request = PhoneIdentity.request(PhoneIdentity.EDGE, path, body?.toByteArray())
@@ -47,7 +69,11 @@ internal object Seoul {
                     "/codex" -> codex
                     else -> http
                 }
-        return client.newCall(request).execute().use {
+        return answer(path, client.newCall(request).execute())
+    }
+
+    private fun answer(path: String, response: okhttp3.Response): String {
+        return response.use {
             if (!it.isSuccessful) {
                 val code =
                     runCatching {
@@ -56,6 +82,8 @@ internal object Seoul {
                         .getOrNull()
                 val reason =
                     when (code) {
+                        "playlist_expired" -> "歌单已过期，请重新打开"
+                        "playlist_size" -> "这张歌单超过服务的单次读取上限，请先拆分歌单"
                         "receiver_needed" -> "请启动支持曲库扫描的飞牛接收端"
                         "scan_active" -> "已有扫描任务，请更新进度"
                         "list_limit" -> "最多 80 张歌单，每张最多 1000 首"

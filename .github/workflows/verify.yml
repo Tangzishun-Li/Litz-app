@@ -30,6 +30,7 @@ jobs:
       - name: Check Compose profiles
         run: |
           docker compose --profile '*' config --quiet
+          docker compose -f compose.yaml -f music-account.yaml --profile music config --quiet
           LITZ_SERVER=https://server.invalid docker compose -f fnos/compose.yaml config --quiet
           sh -n start-node.sh
       - name: Build the locked-down runtime image and run the service tests
