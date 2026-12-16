@@ -29,18 +29,34 @@ import org.json.JSONObject
 import site.litzs.pulse.data.*
 
 @Composable
+internal fun trackArtwork(t:Track, playing:Boolean):java.io.File? {
+    if(!t.phoneAudio && !t.onNas && t.pressing.art.isEmpty())return null
+    val app=LocalContext.current.applicationContext
+    val session=if(t.onNas)NasAccess.changes.collectAsState().value else 0L
+    val version=PhoneAudio.cacheVersion.collectAsState().value
+    val browse=if(t.onNas && !playing)PhoneAudio.listVersion.collectAsState().value else 0L
+    val route=if(t.onNas && playing)LitzPlayer.route.collectAsState().value else null
+    // Reset the value as well as cancelling the old producer. An item in a
+    // lazy list can keep its song key while the server replaces its artwork.
+    return key(t,playing,session,version,browse,route) {
+        val art by produceState(PhoneAudio.cached(t),t) {
+            value=if(playing)PhoneAudio.playingArt(app,t) else PhoneAudio.listArt(app,t)
+        }
+        art
+    }
+}
+
+@Composable
 internal fun Cover(t: Track, size: Dp) {
     Box(
         Modifier.size(size).clip(RoundedCornerShape(size * .2f)).background(SoftOrange),
         contentAlignment = Alignment.Center,
     ) {
         AlbumPrint(t.album.ifBlank {t.name}.hashCode(),Modifier.matchParentSize())
-        if(t.phoneAudio || t.onNas || t.pressing.art.isNotEmpty()) key(t.key,t.pressing.art) {
-            val c=LocalContext.current
-            val art by produceState(PhoneAudio.cached(t),t.key){value=PhoneAudio.artwork(c,t,small=true)}
-            art?.let {AsyncImage(it,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)}
+        trackArtwork(t,playing=false)?.let {
+            AsyncImage(it,null,Modifier.fillMaxSize().testTag("track-art"),contentScale=ContentScale.Crop)
         }
-        if (t.cover.isNotBlank() && t.pressing.art.isEmpty())
+        if (!t.onNas && t.cover.isNotBlank() && t.pressing.art.isEmpty())
             AsyncImage(t.cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }

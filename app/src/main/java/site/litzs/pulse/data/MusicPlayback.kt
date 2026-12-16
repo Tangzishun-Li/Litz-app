@@ -32,6 +32,8 @@ import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONArray
 import org.json.JSONObject
 import site.litzs.pulse.MainActivity
@@ -436,6 +438,49 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private var sampledFormat:androidx.media3.common.Format?=null
     private var sampledId:String?=null
     private var lyricsJob:Job?=null
+    private var artJob:Job?=null
+    private var artEntry:Pair<String,Track>?=null
+
+    // Media3 can replace metadata on the same media item without reopening the
+    // stream. Only the active occurrence carries bytes, never the whole queue.
+    private fun sessionArt(t:Track,entry:String?) {
+        val next=if(t.onNas && entry!=null)entry to t else null
+        if(next==artEntry)return
+        artJob?.cancel()
+        val previous=artEntry?.first
+        artEntry=next
+        if(previous!=null) {
+            val slot=frame.indexOfFirst { occurrences[it].toString()==previous }
+            if(slot in 0 until player.mediaItemCount && player.getMediaItemAt(slot).mediaId==previous &&
+                player.getMediaItemAt(slot).mediaMetadata.artworkData!=null) {
+                rebuild {player.replaceMediaItem(slot,media(frame[slot]))}
+            }
+        }
+        if(next==null)return
+        artJob=scope.launch {
+            combine(NasAccess.changes,PhoneAudio.cacheVersion,LitzPlayer.route) { revision,cache,route ->
+                Triple(revision,cache,route)
+            }.collectLatest { (revision,cache,route) ->
+                val c=this@LitzPlaybackService
+                fun current()= !stopping && next==artEntry && player.currentMediaItem?.mediaId==next.first &&
+                    revision==NasAccess.changes.value && cache==PhoneAudio.cacheVersion.value &&
+                    route==LitzPlayer.route.value && Part.MUSIC.enabled(c)
+                if(!current())return@collectLatest
+                val slot=player.currentMediaItemIndex
+                if(player.currentMediaItem?.mediaMetadata?.artworkData!=null)
+                    rebuild {player.replaceMediaItem(slot,media(frame[slot]))}
+                val bytes=try {PhoneAudio.notificationArt(c,t)}
+                    catch(e:CancellationException){throw e} catch(_:Exception){null}
+                ensureActive()
+                if(bytes==null || !current())return@collectLatest
+                val item=player.currentMediaItem ?: return@collectLatest
+                val metadata=item.mediaMetadata.buildUpon()
+                    .setArtworkData(bytes,MediaMetadata.PICTURE_TYPE_FRONT_COVER).build()
+                rebuild {player.replaceMediaItem(player.currentMediaItemIndex,
+                    item.buildUpon().setMediaMetadata(metadata).build())}
+            }
+        }
+    }
     private fun inspect(t:Track,entry:String?) {
         val format=MusicProbe.selected(player.currentTracks)
         if (sampledId!=entry || sampledFormat!==format) {
@@ -644,6 +689,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     fun load(d:Deck,autoplay:Boolean=true) {
         if(stopping || d.track==null)return
         meter.stop()
+        artJob?.cancel()
+        artEntry=null
         rebuild {
             transportJob?.cancel();cancelReconnect();overrideRoute=null;attempts.clear()
             recovery.reset()
@@ -669,12 +716,15 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     }
     fun relabel(d:Deck) {
         if (d.ids!=occurrences || stopping)return
+        artJob?.cancel()
+        artEntry=null
         rebuild {
             playlist=d.songs
             for ((slot,i) in frame.withIndex()) {
                 if (slot<player.mediaItemCount)player.replaceMediaItem(slot,media(i))
             }
         }
+        d.track?.let {sessionArt(it,player.currentMediaItem?.mediaId)}
     }
     fun replace(d:Deck) {
         val current=player.currentMediaItem?.mediaId
@@ -1032,6 +1082,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         if(heardSong?.key!=track.key){meter.stop();heardSong=track}
         if(path.shouldExtend(frame,player.currentMediaItemIndex))rebuild {replaceFrame(index,true)}
         LitzPlayer.route.value=if(track.onNas)attempts[track.key] else null
+        sessionArt(track,currentEntry)
         if(player.isPlaying && !track.phoneAudio && !offlinePlaying.contains(track.key) && now-lastNetworkCheck>=2000L){
             lastNetworkCheck=now
             if(MusicRoutes.onlyWifi(this) && !MusicRoutes.wifi(this)) {
