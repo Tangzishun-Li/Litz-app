@@ -6,7 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -49,17 +52,34 @@ internal fun ActivityTimeCard(open: (Destination)->Unit) {
     val data=remember(parts,tick,today) { parts.associateWith { ActivityTime.seven(c,it,today) } }
     if (expanded) TimeLedger(parts.toSet(), tick, today) { expanded = false }
     val scale=data.values.maxOf { it.maxOrNull() ?: 0L }.coerceAtLeast(60)
+    var choosingPeriod by remember { mutableStateOf(false) }
+    val weekStart = today.minusDays(6)
     PanelBox(pad=16) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Strong(if (weekly) "近七天" else "今日时光",18,modifier=Modifier.weight(1f))
-            TextButton({ expanded = true }, Modifier.height(38.dp)) {
-                Glyph(Mark.CHART, Tide, 16.dp)
-                Spacer(Modifier.width(4.dp))
-                Strong("时光统计", 13, Tide)
+            Box(Modifier.weight(1f)) {
+                Row(Modifier.clip(RoundedCornerShape(12.dp)).testTag("activity-period")
+                    .clickable(role=Role.Button, onClickLabel="切换时段") { choosingPeriod = true }
+                    .heightIn(min=48.dp).padding(end=8.dp),
+                    verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Strong(if (weekly) "近七天" else "今日时光", 18, modifier=Modifier.weight(1f, fill=false), lines=2)
+                    Glyph(Mark.DOWN, Quiet, 17.dp)
+                }
+                DropdownMenu(expanded=choosingPeriod, onDismissRequest={ choosingPeriod=false }) {
+                    listOf(false, true).forEach { option ->
+                        DropdownMenuItem(text={
+                            Strong(if(option) "近七天" else "今天",16,if(weekly==option) Tide else Print)
+                        }, trailingIcon={ if(weekly==option) Glyph(Mark.DONE,Tide,20.dp,"已选择") },
+                            modifier=Modifier.testTag(if(option) "activity-week" else "activity-today"),
+                            onClick={ weekly=option; choosingPeriod=false })
+                    }
+                }
             }
-            TextButton({weekly=!weekly},modifier=Modifier.height(38.dp)) {
-                Small(if (weekly)"查看今天" else "近七天",Tide)
-                Glyph(Mark.NEXT,Tide,14.dp)
+            Row(Modifier.clip(RoundedCornerShape(16.dp)).heightIn(min=48.dp)
+                .clickable(role=Role.Button) { expanded = true }.padding(start=10.dp),
+                verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+                Strong("查看统计", 15, Tide)
+                Glyph(Mark.NEXT, Tide, 17.dp)
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -98,11 +118,13 @@ internal fun ActivityTimeCard(open: (Destination)->Unit) {
                                     RoundedCornerShape(5.dp)))
                         }
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.SpaceBetween) {
+                        Small("${weekStart.monthValue}/${weekStart.dayOfMonth}",tint)
+                        Small("今天",tint)
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Small(if (Part.MUSIC in parts) "右侧为今天。点时光统计查看每小时、每周和自选日期。"
-            else "每根柱代表一天，最右为今天。点时光统计查看详情。",lines=2)
     }
 }

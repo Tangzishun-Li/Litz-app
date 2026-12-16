@@ -322,8 +322,8 @@ class GalleryTest {
             NasAccess.forget(c,NasRoute.HOME)
         }
         ui.runOnIdle { target = Destination.HOME }
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("时光统计").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("时光统计").performScrollTo().performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("查看统计").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("查看统计").performScrollTo().performClick()
         ui.waitForIdle()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("每小时").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("1 小时 27 分").assertExists()
@@ -337,7 +337,7 @@ class GalleryTest {
         val original = checkNotNull(prefs.getString(bucket, null))
         try {
             check(prefs.edit().putInt(bucket, 1).commit())
-            ui.onNodeWithText("时光统计").performClick()
+            ui.onNodeWithText("查看统计").performClick()
             ui.waitUntil(10_000) { ui.onAllNodesWithText("重试读取").fetchSemanticsNodes().isNotEmpty() }
         } finally {
             check(prefs.edit().putString(bucket, original).commit())
