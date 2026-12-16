@@ -80,10 +80,17 @@ internal fun ListeningFront(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Glyph(Mark.HEART, Copper, 22.dp)
                 Strong("我喜欢", 16, lines = 2)
-                if (snap.liked > 0) Small(snap.liked.toString(), lines = 1)
+                if (snap.liked > 0) {
+                    Small(snap.liked.toString(), lines = 1)
+                    IconButton(likes) {
+                        Glyph(Mark.PLAY, Tide, 16.dp, "播放我喜欢",
+                            Modifier.background(SoftSea, CircleShape).padding(8.dp))
+                    }
+                }
             }
-            if (snap.liked > 0) IconButton(likes) { Glyph(Mark.PLAY, Tide, 19.dp, "播放我喜欢") }
-            if (doors.online && song != null) TextButton({ doors.choose(1) }) { Text("在线收藏") }
+            if (doors.online && song != null) TextButton({ doors.choose(1) }) {
+                Strong("在线收藏", 15, Tide)
+            }
             IconButton(find) { Glyph(Mark.SEARCH, Print, 21.dp, "查找收藏") }
         }
     }

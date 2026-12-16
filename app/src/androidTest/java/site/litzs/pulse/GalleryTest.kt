@@ -263,7 +263,13 @@ class GalleryTest {
             target=Destination.MUSIC
             LitzPlayer.publish(c, Deck(songs=songs,position=91_000L, duration=245_000L, buffered=179_000L))
         }
+        ui.waitUntil(10_000) { ui.onAllNodesWithTag("music-home-mixes").fetchSemanticsNodes().isNotEmpty() }
+        val homePlaylists = ui.onNodeWithTag("music-home-mixes")
+        homePlaylists.performScrollToNode(hasText("潮间带"))
         ui.waitUntil(10_000) {ui.onAllNodesWithText("潮间带").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("潮间带").assertIsDisplayed()
+        homePlaylists.performScrollToIndex(0)
+        ui.onNodeWithText("夜航电台").assertIsDisplayed()
         capture("music")
         ui.onNodeWithTag("music-tab-1").performClick()
         ui.onNodeWithText("单曲").assertExists()
@@ -288,6 +294,10 @@ class GalleryTest {
         ui.onNodeWithText("从 1:31 重试").assertIsDisplayed()
         ui.onNodeWithText("当前音频不支持定位").assertDoesNotExist()
         capture("music-interrupted")
+        ui.onNodeWithText("找其他版本").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("这里暂时没有其他版本").fetchSemanticsNodes().isNotEmpty() }
+        capture("music-versions")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
         ui.runOnIdle {
             LitzPlayer.publish(c, paused.copy(failure=PlaybackIssue.POSITION, seekable=false, error="无法恢复原位置"))
         }

@@ -52,7 +52,7 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
             IconButton(back) { Glyph(Mark.BACK, Tide, 21.dp, "返回音乐首页") }
             Strong(titles[tab], 21, modifier = Modifier.weight(1f))
         } else {
-            listOf("首页", "曲库", "搜索").forEachIndexed { i, title ->
+            listOf("首页", "曲库", "搜索音乐").forEachIndexed { i, title ->
                 val chosen = tab == 4 + i
                 val progress by animateFloatAsState(if (chosen) 1f else 0f, label = "音乐导航")
                 Column(Modifier.clip(RoundedCornerShape(16.dp)).testTag("music-tab-" + i)
@@ -254,7 +254,7 @@ internal fun MusicHome(
         for (section in sections) {
             when (section) {
                 ShelfSection.MIXES -> if (mixes.isNotEmpty() || (combine && featured.isNotEmpty())) item(section.name) {
-                    Ribbon(section.title, doors.mixes) {
+                    Ribbon(section.title, doors.mixes, modifier = Modifier.testTag("music-home-mixes")) {
                         items(if (combine) snap.mixes else mixes, key = { it.mix.id }) { tile ->
                             val m = tile.mix
                             CoverTile(m.title, m.size.toString() + " 首", tile.cover, false,
@@ -329,10 +329,11 @@ internal fun MusicHome(
 }
 
 @Composable
-private fun Ribbon(name: String, open: () -> Unit, label: String = "全部", content: LazyListScope.() -> Unit) {
+private fun Ribbon(name: String, open: () -> Unit, label: String = "全部",
+                   modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
     Column {
         Box(Modifier.padding(horizontal = 18.dp)) { Section(name, label, open) }
-        LazyRow(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 3.dp),
+        LazyRow(modifier, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), content = content)
     }
 }
