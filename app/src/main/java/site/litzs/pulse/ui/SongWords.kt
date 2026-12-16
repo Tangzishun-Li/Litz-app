@@ -272,7 +272,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
                         HighlightedLine(line,main,time,playing,ink,size,focus)
                     } else Text(main,color=ink,fontSize=size.sp,fontWeight=if(current || sing)FontWeight.Bold else FontWeight.Medium,
                         lineHeight=(size+if(focus)12 else 8).sp)
-                    if(sub.isNotBlank() && sub!=main) Text(sub,Modifier.padding(top=5.dp),
+                    if(sub.isNotBlank() && sub!=main) Text(sub,Modifier.fillMaxWidth().padding(top=5.dp),
                         color=if(current)Tide else Quiet.copy(.9f),
                         fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal,
                         fontSize=if(focus)18.sp else if(large)16.sp else 14.sp,

@@ -211,8 +211,14 @@ class MusicJourneyTest {
             val subtitle = mutableListOf<TextLayoutResult>()
             ui.onNodeWithText(translation[3], useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(subtitle) }
-            Assert.assertEquals(1.45f, subtitle.single().layoutInput.density.fontScale, .01f)
-            Assert.assertFalse(subtitle.single().hasVisualOverflow)
+            val layout = subtitle.single()
+            Assert.assertEquals(1.45f, layout.layoutInput.density.fontScale, .01f)
+            val bounds = "subtitle box=" + layout.size + " paragraph=" + layout.multiParagraph.width +
+                " x " + layout.multiParagraph.height + " lines=" + layout.lineCount
+            Assert.assertFalse("width overflow $bounds", layout.didOverflowWidth)
+            Assert.assertFalse("height overflow $bounds", layout.didOverflowHeight)
+            Assert.assertFalse(bounds, layout.hasVisualOverflow)
+            Assert.assertEquals(bounds, translation[3].length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
             ui.onNodeWithContentDescription("换源").assertIsDisplayed().assertHasClickAction()
             ui.onNodeWithContentDescription("歌词选项").assertIsDisplayed().assertHasClickAction()
             ui.onNodeWithContentDescription("展开播放队列").assertIsDisplayed().assertHasClickAction()
