@@ -4,10 +4,12 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
@@ -117,7 +119,7 @@ internal fun PageInsets(r:ReadingSession) {
     BookSwitch("显示页脚",s.footer) {r.set(s.copy(footer=it))}
     if(s.footer) {
         val flags=listOf(s.showTime,s.showPage,s.showProgress)
-        Row(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
             listOf("时间","页码","进度").forEachIndexed {i,label->
                 FilterChip(selected=flags[i],enabled=!flags[i] || flags.count {it}>1,onClick={
                     r.set(when(i) {

@@ -42,6 +42,7 @@ groups["transport17"] += " ReadingPerformanceTest#physicalPageKeysRespectFocusDi
 groups["transport17"] += " ReadingPerformanceTest#realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled"
 groups["transport17"] += " ReadingPerformanceTest#previewOnTheRealPageThenResetCancelAndSaveOnlyThisBook"
 groups["transport17"] += " ReadingPerformanceTest#keepReadingDuringEditionDiscoveryThenAlignTheNewCurrentChapter"
+groups["transport17"] += " ReadingPerformanceTest#compactEditionPickerKeepsMatchAndActionsAtReducedHeight"
 
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.

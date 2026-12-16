@@ -339,6 +339,40 @@ class ReadingPerformanceTest {
         }
     }
 
+    @Test fun compactEditionPickerKeepsMatchAndActionsAtReducedHeight() {
+        val source=ReadingSource(fixtureBook("https://lake.invalid/","湖畔书屋"))
+        val hit=ShelfHit(volume.title,volume.author,"https://lake.invalid/book")
+        val old=OriginalWork(volume,volume.title,volume.author,"first","",volume.pages.map {it.title},1,1,"","",false)
+        val chapters=List(90){WebChapter("山行 "+(it+1),hit.url+"/"+it)}
+        val preview=EditionPreview(old,SearchEdition(source,hit),chapters,17)
+        var chosen by mutableIntStateOf(17)
+        var trial=-1
+        var confirmed=""
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
+                    val scale=LocalDensity.current.density*390f/640f
+                    CompositionLocalProvider(LocalDensity provides Density(scale,1.15f)) {
+                        // Available content after the landscape sheet and keyboard take their insets.
+                        Column(Modifier.size(640.dp,224.dp).background(Panel)) {
+                            EditionChapterPicker(preview,chosen,enabled=true,saveAs=true,
+                                choose={chosen=it},confirm={confirmed=it},read={trial=chosen})
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5000){ui.onAllNodesWithText("18   山行 18").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("18   山行 18").assertIsDisplayed()
+        ui.onNodeWithText("试读").assertIsDisplayed().performTouchInput {click(center)}
+        ui.runOnIdle {assertEquals(17,trial)}
+        ui.onNode(hasSetTextAction()).performTextReplacement("29")
+        ui.waitUntil(5000){ui.onAllNodesWithText("29   山行 29").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("29   山行 29").assertIsDisplayed().performTouchInput {click(center)}
+        ui.onNodeWithText("整本换源").assertIsDisplayed().performTouchInput {click(center)}
+        ui.runOnIdle {assertEquals(28,chosen);assertEquals("整本换源",confirmed)}
+    }
+
     @Test fun keepReadingDuringEditionDiscoveryThenAlignTheNewCurrentChapter() {
         val previous=Sources.list(ctx)
         val spacing=Editions.spacing(ctx)
@@ -399,6 +433,16 @@ class ReadingPerformanceTest {
                 assertEquals(1,fixture.requests.count {it=="/alternates"})
                 assertFalse(fixture.requests.contains("/alt"))
                 capture("edition-aligned")
+                ui.onNodeWithText("5   第五章 海面").assertIsDisplayed().performClick()
+                ui.onNodeWithText("试读").performClick()
+                visible("收起试读")
+                ui.onNodeWithText("海面上的灯塔",substring=true).assertIsDisplayed()
+                capture("edition-trial")
+                ui.onNodeWithText("收起试读").performClick()
+                assertEquals(1,ReaderStore.load(ctx,v.id).page)
+                assertFalse(fixture.requests.contains("/alt"))
+                ui.onNodeWithText("4   第四章 山风").performClick()
+                visible("将从「第四章 山风」继续")
                 ui.onNodeWithText("整本换源").performClick()
                 ui.onNodeWithText("确认").performClick()
                 ui.waitUntil(12000){session.changeAt<0 && session.position.section==3 && !session.busy}
