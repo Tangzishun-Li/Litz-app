@@ -142,10 +142,19 @@ class MusicFastStartTest {
             val resumeAt = LitzPlayer.state.value.position
             assertTrue(resumeAt >= stopped)
             val button = android.content.Intent(android.content.Intent.ACTION_MEDIA_BUTTON)
-                .setClass(c, androidx.media3.session.MediaButtonReceiver::class.java)
+                .setClass(c, ResumeButton::class.java)
                 .putExtra(android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent(
                     android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY))
             driver.waitForIdleSync()
+            val sections = c.getSharedPreferences("sections_v3", 0)
+            val enabled = Part.MUSIC.enabled(c)
+            try {
+                sections.edit().putBoolean(Part.MUSIC.name, false).apply()
+                driver.runOnMainSync { ResumeButton().onReceive(c, button) }
+                driver.waitForIdleSync()
+                assertNull(LitzPlayer.service)
+                assertEquals(original, LitzPlayer.state.value.currentId)
+            } finally { sections.edit().putBoolean(Part.MUSIC.name, enabled).apply() }
             c.sendBroadcast(button)
             until("a new session restores on a media button") {
                 LitzPlayer.service !== service && LitzPlayer.state.value.let {

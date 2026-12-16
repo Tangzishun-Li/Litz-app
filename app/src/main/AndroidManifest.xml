@@ -36,7 +36,7 @@
         android:usesCleartextTraffic="true"
         tools:targetApi="26">
         <!-- Only the system and this app can deliver a resume button. -->
-        <receiver android:name="androidx.media3.session.MediaButtonReceiver" android:exported="false">
+        <receiver android:name=".data.ResumeButton" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>

@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.ListenableFuture
@@ -54,6 +55,8 @@ internal object LitzPlayer {
         }
     }
     private var loaded = false
+    internal fun hasQueue(c: Context): Boolean =
+        updates.value.track != null || (!loaded && queue(c).baseFile.isFile)
     private var prior:Deck?=null
     private val reversible=MutableStateFlow(false)
     val canUndo=reversible.asStateFlow()
@@ -319,6 +322,13 @@ internal object LitzPlayer {
     }
 }
 
+/** Restrict cold starts to real Play presses with something to resume. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class ResumeButton : androidx.media3.session.MediaButtonReceiver() {
+    override fun shouldStartForegroundService(context: Context, intent: Intent): Boolean =
+        Part.MUSIC.enabled(context) && LitzPlayer.hasQueue(context)
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     private lateinit var player: ExoPlayer
@@ -543,12 +553,51 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
             .withRequestHeaders(request.headers.toMap())
     }
 
+    // A non-exported service receives the fallback media-button caller with
+    // UNKNOWN_UID. Accept it only inside Media3's synchronous intent dispatch.
+    private var dispatchingButton = false
     override fun onGetSession(controllerInfo:MediaSession.ControllerInfo):MediaSession? =
-        if (controllerInfo.uid==android.os.Process.myUid() || controllerInfo.isTrusted) session else null
+        if (Part.MUSIC.enabled(this) && !stopping && (controllerInfo.uid == android.os.Process.myUid() ||
+                controllerInfo.isTrusted || (dispatchingButton && controllerInfo.uid < 0 &&
+                    controllerInfo.packageName == packageName))) session else null
+
+    private fun announceRestore() {
+        // The system's foreground deadline starts at the key press. Don't wait
+        // for a slow NAS seek to complete. Media3 takes over this exact ID.
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(
+            android.app.NotificationChannel(channel,
+                getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID),
+                android.app.NotificationManager.IMPORTANCE_LOW)
+        )
+        val restoring = android.app.Notification.Builder(this, channel)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setCategory(android.app.Notification.CATEGORY_TRANSPORT)
+            .setContentTitle("正在恢复播放")
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .build()
+        androidx.core.app.ServiceCompat.startForeground(this,
+            DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, restoring,
+            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+    }
 
     override fun onStartCommand(intent:Intent?, flags:Int, startId:Int):Int {
-        if (!Part.MUSIC.enabled(this)) { finishPlayback(); return START_NOT_STICKY }
-        super.onStartCommand(intent,flags,startId)
+        val button = intent?.action == Intent.ACTION_MEDIA_BUTTON
+        if (button && !stopping && playlist.isEmpty() && Part.MUSIC.enabled(this)) {
+            try {
+                announceRestore()
+            } catch (_: IllegalStateException) {
+                finishPlayback()
+                return START_NOT_STICKY
+            }
+        }
+        // Media3 must also drain stale foreground requests from a previous
+        // instance after the module is switched off (stopSelfSafely).
+        dispatchingButton = button
+        try { super.onStartCommand(intent, flags, startId) }
+        finally { dispatchingButton = false }
+        if (stopping || !Part.MUSIC.enabled(this)) { finishPlayback(); return START_NOT_STICKY }
         val desired=LitzPlayer.pending
         if (desired!=null) {
             LitzPlayer.pending=null
