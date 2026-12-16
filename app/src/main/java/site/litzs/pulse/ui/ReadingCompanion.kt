@@ -12,7 +12,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -199,12 +198,22 @@ private fun ShareCurrentPage(r: ReadingSession, server: PageLink) {
 @Composable
 private fun CastDialog(r:ReadingSession, server: PageLink?, online:Boolean) {
     val desk = r.cast
+    var browse by remember { mutableStateOf(WebLibrary.status.value.running) }
+    if (browse && server == null) {
+        WebLibrarySheet { if (WebLibrary.status.value.running) desk.stop() else browse = false }
+        return
+    }
     val code = if (desk.active) null else server?.pairingCode()
     val leave = { if (desk.active) desk.showing = false else desk.stop() }
     LibrarySheet("网页投屏", leave, if (desk.active) "正在分享当前页" else "仅限同一局域网") {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
             .padding(bottom=24.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
             if (server == null) {
+                OutlinedButton({ browse = true }, Modifier.fillMaxWidth().heightIn(min=50.dp)) {
+                    Glyph(Mark.LIBRARY, Tide, 20.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Text("在浏览器里打开整座书架")
+                }
                 Column(Modifier.fillMaxWidth().background(SoftSea,RoundedCornerShape(23.dp)).padding(20.dp),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     Glyph(Mark.PC,Tide,32.dp)
@@ -218,7 +227,7 @@ private fun CastDialog(r:ReadingSession, server: PageLink?, online:Boolean) {
                 SelectionContainer {
                     Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
                         Text("在电脑浏览器输入",color=Quiet)
-                        Text(server.url,color=Tide,fontSize=19.sp,textAlign=TextAlign.Center)
+                        WebAddress(server.url)
                         Text(code.chunked(4).joinToString(" "),Modifier.testTag("reading-code")
                             .padding(vertical=6.dp),fontSize=31.sp,letterSpacing=2.sp,color=Navy)
                     }

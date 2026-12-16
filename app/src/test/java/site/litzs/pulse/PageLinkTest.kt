@@ -5,10 +5,18 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.InetAddress
 import java.net.Socket
+import java.net.BindException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.jsoup.Jsoup
 import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.reader.cast.PageLink
 import site.litzs.pulse.reader.cast.ReadingAddress
+import site.litzs.pulse.reader.cast.ShelfEndpoint
+import site.litzs.pulse.reader.cast.ShelfReply
+import site.litzs.pulse.reader.cast.WebPassage
 
 class PageLinkTest {
     private fun ip(value: String) = InetAddress.getByName(value) as Inet4Address
@@ -98,5 +106,83 @@ class PageLinkTest {
             now+=180_000
             page.assertStopped()
         }
+    }
+
+    @Test fun shelfAuthorizationCanBeHandedOffButOldBrowserCannotWriteOrStopIt() {
+        var now = 0L
+        val writes = mutableListOf<String>()
+        val began = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val shelf = ShelfEndpoint { request, commit ->
+            if (request.route == "POST /position") {
+                if (request.offset == "1") {
+                    began.countDown()
+                    check(resume.await(2, TimeUnit.SECONDS))
+                }
+                commit { writes.add(request.offset) }
+            }
+            ShelfReply(200)
+        }
+        PageLink(loop, "landing", { now }, library = shelf) { false }.use { page ->
+            fun pair(code: String) = page.req("POST /link", "X-Reading-Code: $code")
+            val pin = checkNotNull(page.pairingCode())
+            assertEquals(403, page.req("GET /shelf").code())
+            val auth = "Authorization: Bearer " + pair(pin).body()
+            assertEquals(200, page.req("GET /shelf", auth).code())
+            assertEquals(404, page.req("GET /page", auth).code())
+            assertEquals(403, page.req("POST /position", auth, "https://other.invalid").code())
+            val abandoned = page.req("POST /handoff", auth).body()
+            assertEquals(204, page.req("POST /cancel", auth).code())
+            assertEquals(403, pair(abandoned).code())
+            val expired = page.req("POST /handoff", auth).body()
+            now += 180_001
+            assertNull(page.pairingCode())
+            assertEquals(403, pair(expired).code())
+            val fresh = page.req("POST /handoff", auth).body()
+            assertEquals(8, fresh.length)
+            val late = CompletableFuture.supplyAsync { page.req("POST /position", "$auth\r\nX-Offset: 1") }
+            try {
+                assertTrue(began.await(2, TimeUnit.SECONDS))
+                val newAuth = "Authorization: Bearer " + pair(fresh).body()
+                resume.countDown()
+                assertEquals(403, late.get(3, TimeUnit.SECONDS).code())
+                assertEquals(403, pair(fresh).code())
+                assertEquals(403, page.req("POST /leave", auth).code())
+                assertEquals(403, page.req("GET /chapter", auth).code())
+                assertEquals(200, page.req("POST /position", "$newAuth\r\nX-Offset: 72").code())
+                assertEquals(listOf("72"), writes)
+                now += 1_800_001
+                page.assertStopped()
+            } finally { resume.countDown() }
+        }
+    }
+
+    @Test fun aBusyPortIsNotReusedByASecondServerAndCanReopenAfterStop() {
+        val port = PageLink(loop, "first") { false }.use { link ->
+            val address = link.boundPort
+            assertEquals("first", link.req("GET /").body())
+            assertThrows(BindException::class.java) {
+                PageLink(loop, "second", port = address) { false }.close()
+            }
+            address
+        }
+        PageLink(loop, "again", port = port) { false }.use { link ->
+            assertEquals(port, link.boundPort)
+            assertEquals("again", link.req("GET /").body())
+        }
+    }
+
+    @Test fun epubPositionsRoundTripAcrossMarkupWithoutSendingSourceHtmlOrScripts() {
+        val body = Jsoup.parse("""<body><h1>江岸</h1><p>  海面<b>微光</b>正好。</p>
+            <div hidden>忽略</div><script>throw 1</script><p>末尾</p></body>""").body()
+        val passage = WebPassage.markup(body, 1)
+        assertEquals("江岸\n海面微光正好。\n末尾", passage.text)
+        assertEquals("江岸" to 0, passage.headings.first())
+        for (at in passage.text.indices.filter { passage.text[it] != '\n' }) {
+            assertEquals(at, passage.start(passage.anchor(at)))
+        }
+        assertEquals(passage.text.indexOf("面"), passage.start("epubcfi(/6/4[ch]!/4/4/1:3)"))
+        assertEquals(passage.text.indexOf("光"), passage.start("epubcfi(/6/4!/4/4/2,/1:1,/1:2)"))
+        assertEquals(0, passage.start("unknown"))
     }
 }

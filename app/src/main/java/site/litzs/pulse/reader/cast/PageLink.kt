@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
-internal data class ReadingAddress(val ip: Inet4Address, val prefix: Int) {
+internal data class ReadingAddress(val ip: Inet4Address, val prefix: Int, val networkHandle: Long = 0) {
     init {
         require(prefix in 8..32)
         require(ip.isSiteLocalAddress || ip.isLoopbackAddress)
@@ -34,21 +34,48 @@ internal data class ReadingAddress(val ip: Inet4Address, val prefix: Int) {
     }
 }
 
-/** One in-memory viewer on one interface. No file lookup or generic URL forwarding. */
+/** All input is numeric or a session-scoped opaque handle. No paths, URLs or request bodies. */
+internal data class ShelfRequest(
+    val route: String, val book: String, val chapter: String, val page: String,
+    val ticket: String, val offset: String
+)
+
+internal data class ShelfReply(val status: Int, val json: String = "{}")
+
+internal fun interface ShelfEndpoint {
+    // Commit progress or issue a ticket only if the same browser still owns the session.
+    fun handle(request: ShelfRequest, commit: (() -> Unit) -> Boolean): ShelfReply
+}
+
+/** One in-memory viewer on one interface. Only a shelf session can hand its place to another browser. */
 internal class PageLink(
     val address: ReadingAddress,
     html: String,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
+    port: Int = 0,
+    private val library: ShelfEndpoint? = null,
     private val turn: (Boolean) -> Boolean,
 ) : Closeable {
     private val rng = SecureRandom()
-    private val code = rng.nextInt(100_000_000).toString().padStart(8, '0')
+    private fun newCode() = rng.nextInt(100_000_000).toString().padStart(8, '0')
+    private var code = newCode()
+    private var offeredUntil = 0L
     private fun secret(size: Int) = Base64.getUrlEncoder().withoutPadding().encodeToString(
         ByteArray(size).also { rng.nextBytes(it) })
     private val nonce = secret(18)
     private val index = html.replace("{{NONCE}}", nonce).toByteArray()
     private val live = AtomicBoolean(true)
-    private val server = ServerSocket(0, 4, address.ip)
+    private val server = ServerSocket().apply {
+        try {
+            require(port == 0 || port in 1024..65535)
+            reuseAddress = true
+            bind(InetSocketAddress(address.ip, port), 4)
+        } catch (error: Exception) {
+            close()
+            throw error
+        }
+    }
+    val boundPort get() = server.localPort
     private val host = address.ip.hostAddress + ":" + server.localPort
     val url = "http://$host/"
     private val clients = ConcurrentHashMap<Socket, Long>()
@@ -70,15 +97,29 @@ internal class PageLink(
         val now = clock()
         // Read timeouts do not cover slow or abandoned response bodies.
         clients.entries.forEach { if (now - it.value > 12_000L) discard(it.key) }
+        val idleLimit = if (library != null) 1_800_000L else 90_000L
         if (failures >= 5 || (bearer.isEmpty() && now - born >= 180_000) ||
-            now - touched >= 90_000 && bearer.isNotEmpty() || now - born >= 14_400_000) {
+            now - touched >= idleLimit && bearer.isNotEmpty() || now - born >= 14_400_000) {
             close()
             return State.CLOSED
         }
         return if (bearer.isEmpty()) State.WAITING else State.VIEWING
     }
 
-    @Synchronized fun pairingCode() = code.takeIf { state() == State.WAITING }
+    @Synchronized fun pairingCode(): String? = when (state()) {
+        State.WAITING -> code
+        State.VIEWING -> code.takeIf { library != null && clock() < offeredUntil }
+        State.CLOSED -> null
+    }
+
+    @Synchronized fun offerHandoff(): String? {
+        if (library == null || state() != State.VIEWING) return null
+        code = newCode()
+        offeredUntil = clock() + 180_000
+        return code
+    }
+
+    @Synchronized fun cancelHandoff() { offeredUntil = 0 }
 
     @Synchronized fun publish(json: String, controls: Boolean) {
         if (!live.get()) return
@@ -183,7 +224,47 @@ internal class PageLink(
             val key = pair(source, fields["x-reading-code"].orEmpty()) ?: return respond(403)
             return respond(200, key.toByteArray())
         }
-        if (!known(source, fields["authorization"].orEmpty())) return respond(403)
+        val auth = fields["authorization"].orEmpty()
+        if (!known(source, auth)) return respond(403)
+        if (library != null) {
+            when (path) {
+                "POST /leave" -> {
+                    // Do not let an old browser stop a successor in flight.
+                    synchronized(this) {
+                        if (!known(source, auth)) return respond(403)
+                        try { respond(204) } finally { close() }
+                    }
+                    return
+                }
+                "POST /handoff" -> {
+                    val pin = synchronized(this) { if (known(source, auth)) offerHandoff() else null }
+                    return if (pin == null) respond(403) else respond(200, pin.toByteArray())
+                }
+                "POST /cancel" -> {
+                    synchronized(this) {
+                        if (!known(source, auth)) return respond(403)
+                        cancelHandoff()
+                    }
+                    return respond(204)
+                }
+                "GET /ping" -> return respond(204)
+                "GET /shelf", "GET /cover", "GET /contents", "GET /chapter", "POST /position" -> Unit
+                else -> return respond(404)
+            }
+            val request = ShelfRequest(path, fields["x-book"].orEmpty(), fields["x-chapter"].orEmpty(),
+                fields["x-page"].orEmpty(), fields["x-ticket"].orEmpty(), fields["x-offset"].orEmpty())
+            val reply = try {
+                library.handle(request) { save ->
+                    synchronized(this) {
+                        if (!known(source, auth)) false else { save(); true }
+                    }
+                }
+            } catch (_: Exception) { return respond(422) }
+            if (!known(source, auth)) return respond(403)
+            val bytes = reply.json.toByteArray()
+            if (bytes.size > 4 * 1024 * 1024) return respond(413)
+            return respond(reply.status, bytes, "application/json")
+        }
         when (path) {
             "GET /page" -> {
                 val current = synchronized(this) { snapshot }
@@ -202,11 +283,14 @@ internal class PageLink(
     }
 
     @Synchronized private fun pair(source: String, value: String): String? {
-        if (state() != State.WAITING) return null
-        if (!MessageDigest.isEqual(code.toByteArray(), value.toByteArray())) {
+        val expected = pairingCode() ?: return null
+        if (!MessageDigest.isEqual(expected.toByteArray(), value.toByteArray())) {
             failures++
             return null
         }
+        offeredUntil = 0L
+        failures = 0
+        code = ""
         bearer = secret(32)
         peer = source
         touched = clock()
