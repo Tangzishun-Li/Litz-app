@@ -657,7 +657,7 @@ function openBook(item) {
   $('reading').hidden = false;
   $('reading').classList.remove('picture');
   $('hint').textContent = '正在打开…';
-  $('hint').hidden = true;
+  $('hint').hidden = false;
   updateTurnBar();
   loadChapter(null, false);
 }

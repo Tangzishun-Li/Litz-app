@@ -7,10 +7,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.edit
 import java.net.BindException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,7 +64,7 @@ internal object WebLibrary {
         if (owner != request) { link.close(); return }
         server = link
         if (owner.port != 0 && owner.port == link.boundPort)
-            c.getSharedPreferences(PREFS, 0).edit().putInt(PORT, owner.port).apply()
+            c.getSharedPreferences(PREFS, 0).edit { putInt(PORT, owner.port) }
         update(link)
     }
 
@@ -163,7 +165,8 @@ class WebLibraryService : Service() {
             .setSmallIcon(R.drawable.ic_notice).setOngoing(true).setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE).setContentIntent(back)
             .addAction(R.drawable.ic_notice, "关闭书架", stop).build()
-        ServiceCompat.startForeground(this, id, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        ServiceCompat.startForeground(this, id, note, type)
     }
 
     private suspend fun serve(owner: WebLibrary.Request) {

@@ -104,6 +104,8 @@ internal class WebShelf(private val context: Context) : ShelfEndpoint {
                 handles[key] = it.id
                 key
             }
+            // Leaving the public shelf also retires the previous chapter save ticket.
+            lease = lease?.takeIf { it.id in handles.values }
         }
         val start = page * 128
         if (start > directory.size) return ShelfReply(400)
@@ -168,7 +170,7 @@ internal class WebShelf(private val context: Context) : ShelfEndpoint {
         val mark = lease?.takeIf { request.ticket == it.token } ?: return ShelfReply(409)
         val offset = request.offset.toIntOrNull()?.takeIf { it in 0..mark.passage.text.length }
             ?: return ShelfReply(400)
-        val book = load(mark.id) ?: return ShelfReply(404)
+        val book = load(mark.id) ?: run { lease = null; return ShelfReply(404) }
         if (book.pages.size != mark.count || mark.chapter !in 0 until limit(book) ||
             book.pages[mark.chapter].src != mark.source || !WebPassage.cached(context, book, mark.chapter))
             return ShelfReply(409)

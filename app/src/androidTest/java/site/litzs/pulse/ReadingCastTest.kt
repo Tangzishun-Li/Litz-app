@@ -47,9 +47,14 @@ class ReadingCastTest {
         val shelf = call("GET /shelf").json
         assertFalse(shelf.contains(book.id))
         assertFalse(shelf.contains("spring.xhtml"))
-        val rows = JSONObject(shelf).getJSONArray("books")
-        val handle = (0 until rows.length()).map { rows.getJSONObject(it) }
-            .first { it.getString("title") == book.title }.getString("id")
+        fun rows(json: String = call("GET /shelf").json): List<JSONObject> {
+            val books = JSONObject(json).getJSONArray("books")
+            return (0 until books.length()).map { books.getJSONObject(it) }
+        }
+        fun current(books: List<JSONObject>) = books.single { it.getBoolean("current") }.also {
+            assertEquals(book.title, it.getString("title"))
+        }.getString("id")
+        val handle = current(rows(shelf))
         assertEquals(404, call("GET /chapter", book.id).status)
         val toc = JSONObject(call("GET /contents", handle).json)
         assertEquals(2, toc.getInt("count"))
@@ -67,12 +72,28 @@ class ReadingCastTest {
         assertEquals(1, ReaderStore.progress(ctx, book).page)
         val prefs = ReaderStore.prefs(ctx)
         for (suffix in listOf("private", "archived", "quiet")) {
+            // TypesetterTest may have imported another EPUB with the same title.
+            // Public editions must stay visible, and a restored book gets a fresh handle.
+            val before = rows()
+            val selected = current(before)
+            assertEquals(200, call("GET /contents", selected).status)
+            val revoked = JSONObject(call("GET /chapter", selected).json).getString("ticket")
             val field = book.id + suffix
             try {
                 prefs.edit().putBoolean(field, true).apply()
-                assertEquals(404, call("GET /chapter", handle).status)
-                assertFalse(call("GET /shelf").json.contains(book.title))
+                assertEquals(404, call("GET /chapter", selected).status)
+                assertEquals(404, call("GET /contents", selected).status)
+                val remaining = rows()
+                assertFalse(remaining.any { it.getString("id") == selected })
+                assertEquals(before.size - 1, remaining.size)
+                assertEquals(before.count { it.getString("title") == book.title } - 1,
+                    remaining.count { it.getString("title") == book.title })
             } finally { prefs.edit().remove(field).apply() }
+            val restored = current(rows())
+            assertNotEquals(selected, restored)
+            assertEquals(404, call("GET /chapter", selected).status)
+            assertEquals(200, call("GET /contents", restored).status)
+            assertEquals(409, call("POST /position", ticket = revoked, offset = "0").status)
         }
     }
 
@@ -80,6 +101,10 @@ class ReadingCastTest {
     @Test fun webShelfSearchTurnsPagesAndTransfersTextPositionBetweenBrowsers() {
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(android.os.Build.HARDWARE in setOf("goldfish", "ranchu"))
+        assertEquals(8787, WebLibrary.DEFAULT_PORT)
+        assertTrue(WebLibrary.validPort(WebLibrary.DEFAULT_PORT))
+        assertTrue(WebLibrary.validPort(9090))
+        for (bad in listOf(0, 80, 6000, 6667, 65536)) assertFalse(WebLibrary.validPort(bad))
         val file = File(ctx.cacheDir, "江上航标.txt").apply {
             writeText("第一章 渡江\n" + (1..180).joinToString("\n") {
                 "第$it 段。过了芦苇丛，船头对准江心的航标，沿岸的灯火已经亮了。"
