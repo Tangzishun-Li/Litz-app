@@ -145,7 +145,8 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                     Small(when {
                         held && pull >= threshold -> "松开展开"
                         held -> "继续上拉"
-                        deck.error.isNotBlank() -> deck.error
+                        deck.failure == PlaybackIssue.POSITION -> "无法恢复位置，点此换源"
+                        deck.error.isNotBlank() -> "播放中断，点此重试或换源"
                         deck.loading -> "正在缓冲"
                         deck.ended -> "播放结束"
                         else -> song.artist.ifBlank { song.provider } +
@@ -153,10 +154,11 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                     }, if (deck.error.isEmpty()) Cloud else Apricot, lines = 1)
                 }
             }
-            val active = deck.playing || deck.loading
-            IconButton({ LitzPlayer.toggle(c) }) {
+            val active = (deck.playing || deck.loading) && deck.error.isBlank()
+            IconButton({ if (deck.error.isNotBlank()) open() else deck.toggleHere(c) }) {
                 Box(Modifier.size(37.dp).background(Foam, CircleShape), contentAlignment = Alignment.Center) {
-                    Glyph(if (active) Mark.PAUSE else Mark.PLAY, Navy, 18.dp, if (active) "暂停" else "继续播放")
+                    if (deck.error.isNotBlank()) Glyph(Mark.ALERT, Navy, 20.dp, "查看播放中断原因")
+                    else Glyph(if (active) Mark.PAUSE else Mark.PLAY, Navy, 18.dp, if (active) "暂停" else "继续播放")
                 }
             }
             if (width >= 292.dp) SkipButton(1, Color.White, 48.dp) { LitzPlayer.next(c,1) }

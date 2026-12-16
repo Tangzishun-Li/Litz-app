@@ -21,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
 import site.litzs.pulse.data.*
+import site.litzs.pulse.ui.upcomingIndex
 
 /** Only runs on the isolated API 37 job. No remote requests, real headphones or private music. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -83,6 +84,40 @@ class PlayerJourneyTest {
         driver.runOnMainSync { LitzPlayer.stop(c, true) }
         file.delete()
         lyrics.delete()
+    }
+
+    @Test fun queuePreviewFollowsTheActualOrderEvenWithDuplicateSongs() {
+        val d = Deck(listOf(songs[0], songs[1], songs[0]), 2)
+        assertNull(d.upcomingIndex())
+        assertEquals(0, d.copy(mode=QueueMode.ALL).upcomingIndex())
+        assertEquals(2, d.copy(mode=QueueMode.ONE).upcomingIndex())
+        val random = d.copy(mode=QueueMode.RANDOM, shuffled=listOf(d.ids[2],d.ids[1],d.ids[0]))
+        assertEquals(1, random.upcomingIndex())
+        assertEquals(2, random.copy(index=0).upcomingIndex())
+        assertNull(random.copy(stopAfter=true).upcomingIndex())
+        assertNull(Deck().upcomingIndex())
+    }
+
+    @Test fun interruptedPlaybackRetriesTheSameOccurrenceAndPositionWithoutReplacingTheQueue() {
+        val d = Deck(listOf(songs[1], songs[0], songs[1]), 2, 31_000L, 120_000L)
+            .copy(failure=PlaybackIssue.NETWORK, error="网络连接中断，已为你保留进度", seekable=false)
+        ui.runOnIdle { LitzPlayer.adopt(c, d) }
+        ui.onNodeWithContentDescription("查看播放中断原因").performClick()
+        waitTag("player-cover")
+        ui.onNodeWithText("当前音频不支持定位").assertDoesNotExist()
+        ui.onNodeWithText("找其他版本").assertIsDisplayed()
+        ui.onNodeWithText("从 0:31 重试").performClick()
+        until("resume the interrupted occurrence") {
+            val now = LitzPlayer.state.value
+            now.playing && now.position >= 31_000L && now.position < 48_000L
+        }
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+        assertEquals(d.currentId, LitzPlayer.state.value.currentId)
+        ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
+        ui.onNodeWithContentDescription("播放选项").performClick()
+        ui.onNodeWithText("停止并清空队列").performScrollTo().performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
     }
 
     @Test fun reversingTheDockAndCancellingCoverGesturesKeepThePausedOccurrence() {

@@ -212,6 +212,14 @@ class GalleryTest {
         }
         ui.runOnIdle { start = true }
         capture("sunrise")
+        ui.runOnIdle { start=false; target=Destination.MUSIC }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("飞牛音乐").fetchSemanticsNodes().isNotEmpty() }
+        capture("music-welcome")
+        ui.onNodeWithContentDescription("整理与任务").performClick()
+        ui.onNodeWithText("导入与空间").assertIsDisplayed()
+        capture("music-manage")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        ui.runOnIdle { start=true }
         val lyrics=File(c.cacheDir,"install/gallery.lrc").apply {
             parentFile!!.mkdirs()
             writeText(listOf("潮水写下一行字","搁浅在灯塔的影子里","我沿着弯曲的堤岸","听昨夜的风慢慢停","有一只小小的白船",
@@ -273,6 +281,20 @@ class GalleryTest {
         ui.runOnIdle {player=true}
         ui.waitUntil(10_000) { ui.onAllNodesWithText("潮汐信笺").fetchSemanticsNodes().isNotEmpty() }
         capture("player")
+        val paused = LitzPlayer.state.value
+        ui.runOnIdle {
+            LitzPlayer.publish(c, paused.copy(failure=PlaybackIssue.NETWORK, seekable=false, error="网络连接中断，已为你保留进度"))
+        }
+        ui.onNodeWithText("从 1:31 重试").assertIsDisplayed()
+        ui.onNodeWithText("当前音频不支持定位").assertDoesNotExist()
+        capture("music-interrupted")
+        ui.runOnIdle {
+            LitzPlayer.publish(c, paused.copy(failure=PlaybackIssue.POSITION, seekable=false, error="无法恢复原位置"))
+        }
+        ui.onNodeWithText("从头播放").assertIsDisplayed()
+        ui.onNodeWithText("找其他版本").assertIsDisplayed()
+        capture("music-position")
+        ui.runOnIdle { LitzPlayer.publish(c,paused) }
         ui.onNodeWithText("歌词").performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty()}
         capture("lyrics")

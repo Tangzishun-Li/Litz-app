@@ -168,11 +168,11 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, previe
                 }
             }
             else -> key(t.key,choice) {
-                TimedLyrics(primary.raw,deck.position.coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),deck.seekable,
+                TimedLyrics(primary.raw,deck.position.coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),deck.seekable && deck.error.isBlank(),
                     large=true,adjust=offset,parsed=lines,playing=deck.playing,focus=focus,sing=sing,
                     secondary=companion,paired=paired,preview=preview) {
                     val live = LitzPlayer.state.value
-                    if (live.currentId == deck.currentId && live.seekable) LitzPlayer.seek(c,it.toLong())
+                    if (live.currentId == deck.currentId && live.seekable && live.error.isBlank()) LitzPlayer.seek(c,it.toLong())
                 }
             }
         }
