@@ -2,6 +2,8 @@ package site.litzs.pulse.ui
 
 import android.content.Context
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -15,6 +17,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.*
 import kotlin.math.*
 import kotlinx.coroutines.*
@@ -55,6 +58,7 @@ internal val Destination.dockMark: Mark get()=when(this){
 
 internal object ModuleLayout {
     val defaults = listOf(Destination.BOOKS,Destination.LIBRARY,Destination.MUSIC)
+    val readingAndMusic = listOf(Destination.BOOKS, Destination.READ_YOU, Destination.MUSIC)
     val choices = listOf(Destination.LIBRARY, Destination.WIDGETS) + Part.entries.map { it.landing }
     // Sibling APKs share preferences. A temporarily absent module must not reset the
     // two unrelated slots or overwrite the original layout during settings recovery.
@@ -125,14 +129,30 @@ internal fun DockSettings() {
             }
         }
         Spacer(Modifier.height(10.dp))
+        val preset = ModuleLayout.readingAndMusic
+        val missing = preset.filterNot { active.accessible(it) }
+        OutlinedButton(
+            onClick = { ModuleLayout.store(ctx, preset) },
+            modifier = Modifier.fillMaxWidth().testTag("dock-reader-preset"),
+            enabled = missing.isEmpty() && saved != preset,
+        ) {
+            Glyph(if (saved == preset) Mark.DONE else Mark.NOTE, if (missing.isEmpty()) Tide else Quiet, 19.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(preset.joinToString(" · ") { it.dockName }, fontSize = 15.sp)
+        }
+        if (missing.isNotEmpty()) {
+            Small("启用" + missing.joinToString("、") { it.dockName } + "后可使用这个组合。", lines = 2)
+        }
+        Spacer(Modifier.height(8.dp))
         if (remember(revision, saved) { ModuleLayout.temporarilyReplaced(ctx) }) {
             Small("这个预览包暂时用其他入口代替兴趣馆。切回后会恢复原排列，编辑底栏会保存新排列。", Tide, lines = 4)
-        } else Small("点选位置更换或交换顺序。移走收藏馆后，可从工作台顶部打开。关闭模块会保留它的位置。",lines=4)
+        } else Small("点位置更换或交换顺序，点组合一次更换三项。收藏馆也可从工作台顶部打开。停用模块会保留位置。",lines=4)
     }
     if(slot>=0)ModalBottomSheet(onDismissRequest={slot=-1},containerColor=Paper) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(),contentPadding=PaddingValues(20.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             item{Strong("固定在第 "+(slot+2)+" 个位置",22)}
-            items(ModuleLayout.choices.filter { active.accessible(it) }){ dest->
+            val ordered = (ModuleLayout.readingAndMusic + ModuleLayout.choices).distinct()
+            items(ordered.filter { active.accessible(it) }){ dest->
                 val occupied=saved.indexOf(dest)
                 Shortcut(dest.dockMark,dest.part?.menuName?:dest.title,
                     when(occupied){ -1->"固定到底部"; slot->"当前位置"; else->"与第 "+(occupied+2)+" 个位置交换"},
@@ -159,59 +179,90 @@ internal fun DockSettings() {
         preview=target
         distance=value.coerceIn(0f,1f)
     }
-    fun finish(commit:Boolean,open:(Destination)->Unit){
-        val next=preview?:return
-        if(moving)return
-        motion=scope.launch {
-            try{
-                val to=if(commit)1f else 0f
-                animate(distance,to,animationSpec=tween((90+190*abs(distance-to)).roundToInt())){v,_->distance=v}
-                if(commit)open(next)
-            } finally{preview=null;distance=0f}
+    private var generation = 0L
+    fun finish(commit: Boolean, open: (Destination) -> Unit, velocityDp: Float = 0f) {
+        val next = preview ?: return
+        if (moving) return
+        val ticket = ++generation
+        motion = scope.launch {
+            try {
+                val to = if (commit) 1f else 0f
+                val start = distance
+                val remaining = abs(start - to)
+                if (remaining > 0f) {
+                    val flick = if (commit) velocityDp else -velocityDp
+                    val duration = (92 + 125 * remaining - (flick / 30f).coerceIn(0f, 50f)).roundToInt()
+                    val easing = if (start == 0f) FastOutSlowInEasing else LinearOutSlowInEasing
+                    animate(start, to, animationSpec = tween(duration, easing = easing)) { value, _ ->
+                        if (ticket == generation) distance = value
+                    }
+                }
+                if (ticket == generation && commit) open(next)
+            } finally {
+                if (ticket == generation) { preview = null; distance = 0f }
+            }
         }
     }
-    fun reset(){motion?.cancel();motion=null;preview=null;distance=0f}
+    fun reset() {
+        generation++
+        motion?.cancel()
+        motion = null
+        preview = null
+        distance = 0f
+    }
 }
 
-internal fun Modifier.tabMotion(current: Destination,tabs:List<Destination>,slide:TabMotion,
-    open:(Destination)->Unit):Modifier = pointerInput(current,tabs,slide){
-    val home=tabs.indexOf(current)
-    if(home<0)return@pointerInput
-    awaitEachGesture {
-        val down=awaitFirstDown(requireUnconsumed=false)
-        val edge=28.dp.toPx()
-        if(slide.moving||down.position.x<edge||down.position.x>size.width-edge)return@awaitEachGesture
-        val velocity=VelocityTracker()
-        velocity.addPosition(down.uptimeMillis,down.position)
-        var owned=false
-        var sign=0
-        val w=size.width.coerceAtLeast(1).toFloat()
-        while(true) {
-            val event=awaitPointerEvent(PointerEventPass.Main)
-            val change=event.changes.firstOrNull{it.id==down.id}
-            if(change==null||event.changes.size>1||change.isConsumed){
-                if(owned)slide.finish(false,open)
-                break
-            }
-            velocity.addPosition(change.uptimeMillis,change.position)
-            if(!change.pressed){
-                if(owned){
-                    val v=velocity.calculateVelocity().x*sign
-                    slide.finish(v > 780.dp.toPx() || slide.distance>.24f && v> -650.dp.toPx(),open)
+@Composable
+internal fun Modifier.tabMotion(
+    current: Destination, tabs: List<Destination>, slide: TabMotion, open: (Destination) -> Unit,
+): Modifier {
+    val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val system = WindowInsets.systemGestures
+    val changeTab by rememberUpdatedState(open)
+    return pointerInput(current, tabs, slide, direction) {
+        val home = tabs.indexOf(current)
+        if (home < 0) return@pointerInput
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val edge = 28.dp.toPx()
+            if (slide.preview != null || down.position.x < maxOf(edge, system.getLeft(this, direction).toFloat()) ||
+                down.position.x > size.width - maxOf(edge, system.getRight(this, direction).toFloat())) return@awaitEachGesture
+            val velocity = VelocityTracker()
+            velocity.addPosition(down.uptimeMillis, down.position)
+            var sign = 0
+            var target: Destination? = null
+            val width = size.width.coerceAtLeast(1).toFloat()
+            try {
+                while (true) {
+                    // Main pass bubbles from child to parent. A pager, seek bar or carousel gets first refusal.
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    val change = event.changes.singleOrNull() ?: break
+                    if (change.id != down.id || change.isConsumed) break
+                    velocity.addPosition(change.uptimeMillis, change.position)
+                    if (!change.pressed) {
+                        if (target != null) {
+                            val speed = velocity.calculateVelocity().x * sign / density
+                            slide.finish(commitTab(slide.distance, speed), changeTab, speed)
+                            change.consume()
+                        }
+                        break
+                    }
+                    val diff = change.position - down.position
+                    if (target == null) {
+                        val slop = viewConfiguration.touchSlop
+                        if (abs(diff.y) > slop && abs(diff.y) >= abs(diff.x) * .7f) break
+                        if (abs(diff.x) < slop || abs(diff.x) < abs(diff.y) * 1.35f) continue
+                        if (slide.preview != null) break
+                        sign = if (diff.x < 0) -1 else 1
+                        val index = adjacentTab(home, sign, direction == LayoutDirection.Rtl)
+                        target = tabs.getOrNull(index) ?: break
+                    }
                     change.consume()
+                    slide.drag(target, sign, sign * diff.x / width)
                 }
-                break
+            } finally {
+                if (target != null && slide.preview == target && !slide.moving) slide.finish(false, changeTab)
             }
-            val diff=change.position-down.position
-            if(!owned){
-                if(abs(diff.y)>viewConfiguration.touchSlop && abs(diff.y)>=abs(diff.x)*.7f)break
-                if(abs(diff.x)<viewConfiguration.touchSlop || abs(diff.x)<abs(diff.y)*1.35f)continue
-                sign=if(diff.x<0) -1 else 1
-                if(home-sign !in tabs.indices)break
-                owned=true
-            }
-            change.consume()
-            slide.drag(tabs[home-sign],sign,sign*diff.x/w)
         }
     }
 }

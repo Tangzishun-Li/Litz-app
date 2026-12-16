@@ -366,6 +366,12 @@ class ReadingPerformanceTest {
         ui.onNodeWithText("18   山行 18").assertIsDisplayed()
         ui.onNodeWithText("试读").assertIsDisplayed().performTouchInput {click(center)}
         ui.runOnIdle {assertEquals(17,trial)}
+        ui.onNode(hasSetTextAction()).performTextReplacement("无匹配章节")
+        ui.waitUntil(5000){ui.onAllNodesWithText("18   山行 18").fetchSemanticsNodes().isEmpty()}
+        ui.onNodeWithText("将从「山行 18」继续").assertIsDisplayed()
+        ui.onNode(hasSetTextAction()).performTextReplacement("")
+        ui.waitUntil(5000){ui.onAllNodesWithText("18   山行 18").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("18   山行 18").assertIsDisplayed()
         ui.onNode(hasSetTextAction()).performTextReplacement("29")
         ui.waitUntil(5000){ui.onAllNodesWithText("29   山行 29").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("29   山行 29").assertIsDisplayed().performTouchInput {click(center)}

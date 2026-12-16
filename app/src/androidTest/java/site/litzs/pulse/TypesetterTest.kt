@@ -180,6 +180,33 @@ class TypesetterTest {
         assertNull(last("error"))
     }
 
+    @Test
+    fun chapterJumpsPreserveTheLayoutRequestedBeforeEachJump() {
+        launch(runBlocking { site.litzs.pulse.ui.sample(ctx) })
+        val start = events.size
+        // No waits between these commands. A slow relayout must not swallow a jump,
+        // and the second style must not cancel the first across a chapter boundary.
+        ui.runOnUiThread {
+            port.send("style", "style" to ReadingStyle(size = 25, scrolling = true).json())
+            port.send("go", "section" to 1)
+            port.send("style", "style" to ReadingStyle(size = 21, scrolling = false).json())
+            port.send("go", "section" to 2)
+        }
+        await("position", start) {
+            it.optInt("section") == 2 && it.optString("excerpt").isNotBlank() && it.optString("counter").contains(" / ")
+        }
+        val positions = events.drop(start).filter { it.optString("type") == "position" }
+        val chapters = positions.map { it.getInt("section") }.distinctUntilChanged()
+        assertEquals(listOf(1, 2), chapters.dropWhile { it == 0 })
+        val beforeFirstJump = positions.takeWhile { it.getInt("section") == 0 }
+        assertTrue(beforeFirstJump.any { it.optString("counter").endsWith("%") })
+        val secondChapter = positions.filter { it.getInt("section") == 1 }
+        assertTrue(secondChapter.first().optString("counter").endsWith("%"))
+        assertTrue(secondChapter.any { it.optString("counter").endsWith("%") && it.optString("excerpt").isNotBlank() })
+        assertTrue(secondChapter.last().optString("counter").contains(" / "))
+        assertNull(last("error"))
+    }
+
     private fun List<Int>.distinctUntilChanged() = filterIndexed { i,value -> i==0 || this[i-1]!=value }
 
     @Test

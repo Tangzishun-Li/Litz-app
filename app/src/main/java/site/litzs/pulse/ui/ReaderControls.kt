@@ -55,7 +55,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                     }
                 }
             }
-            PreferenceFlag("打开收件箱时同步一次", draft.onStart) { draft = draft.copy(onStart = it) }
+            PreferenceFlag("打开最新文章时同步一次", draft.onStart) { draft = draft.copy(onStart = it) }
             if (draft.minutes > 0 || draft.onStart) {
                 Small("系统会根据省电与休眠状态调整实际执行时间。阅读器在前台时请手动同步。", lines = 4)
                 if (!session.localOnly) {
@@ -120,19 +120,19 @@ internal fun ReaderCardSettings(actions: ReaderActions, shelf: ReaderShelf, clos
             return
         }
         ReaderCards.save(c, actions.session, face)
-        if (pin && !ReaderCards.pin(c)) message = "已保存。请长按桌面，在小组件中添加文章收件箱。"
+        if (pin && !ReaderCards.pin(c)) message = "已保存。请长按桌面，在小组件中添加最新文章。"
         else close()
     }
-    LibrarySheet("文章桌面卡", close, "只影响文章收件箱，原订阅维护卡保持不变") {
+    LibrarySheet("文章桌面卡", close, "只影响最新文章，原订阅维护卡保持不变") {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PanelBox(color = Navy) {
-                Strong(if (face.enabled) face.mode.label + "   " + items.size else "文章收件箱", 19, Foam)
+                Strong(if (face.enabled) face.mode.label + "   " + items.size else "最新文章", 19, Foam)
                 Spacer(Modifier.height(8.dp))
                 when {
                     !face.enabled -> Small("在阅读设置中选择展示内容", Cloud)
                     items.isEmpty() -> Small("暂时没有匹配的文章", Cloud)
-                    !face.titles -> Small("打开阅读收件箱", Cloud)
+                    !face.titles -> Small("打开最新文章", Cloud)
                     else -> for (story in items.take(3)) {
                         Small(story.entry.title, Panel, lines = 1)
                         Spacer(Modifier.height(5.dp))

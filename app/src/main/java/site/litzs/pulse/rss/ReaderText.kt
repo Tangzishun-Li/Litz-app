@@ -5,6 +5,7 @@ import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import org.jsoup.select.NodeTraversor
 import org.jsoup.select.NodeVisitor
+import site.litzs.pulse.data.RssEntry
 
 internal data class ReaderRun(val text: String, val bold: Boolean, val italic: Boolean,
                               val code: Boolean, val strike: Boolean, val link: String = "")
@@ -32,10 +33,27 @@ internal fun readerMatches(blocks: List<ReaderBlock>, query: String): List<Pair<
     }.take(200).toList()
 }
 
-/** Convert sanitized HTML or Markdown into native, selectable text. No WebView,
- * image loader, script or remote stylesheet runs when opening a story offline.
- */
-internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
+/** Older articles and image enclosures may have a cover without inline figure placeholders. */
+internal fun articleBlocks(
+    entry: RssEntry, saved: ReaderContent?, markdown: Boolean, gateway: Boolean = false,
+): List<ReaderBlock> {
+    val text = readerText(saved?.html ?: entry.content.orEmpty(), markdown, gateway && saved == null)
+    val pictures = if (text.any { it.figure?.type == "image" }) emptyList() else {
+        val candidates = saved?.images.orEmpty().ifEmpty { listOfNotNull(entry.thumbnail) }
+        candidates.distinct().take(16).mapNotNull { url ->
+            readerFigure("image", url, "", gateway && url == entry.thumbnail)?.let {
+                ReaderBlock("figure", 0, emptyList(), it)
+            }
+        }
+    }
+    if (text.isNotEmpty()) return pictures + text
+    if (pictures.isNotEmpty() && entry.summary.isBlank()) return pictures
+    val summary = entry.summary.ifBlank { "来源未提供正文，可在更多操作中查看原文。" }
+    return pictures + ReaderBlock("body", 0, listOf(ReaderRun(summary, false, false, false, false)))
+}
+
+/** Convert sanitized HTML or Markdown into native, selectable text. No WebView, scripts or remote styles. */
+internal fun readerText(content: String, markdown: Boolean, gateway: Boolean = false): List<ReaderBlock> {
     val html = ArticleMarkdown.render(content, markdown)
     val root = Jsoup.parseBodyFragment(html).body()
     root.select("script,style,noscript,template,iframe,object,form,svg,canvas,[hidden],[aria-hidden=true]").remove()
@@ -93,7 +111,7 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
             if (tag in separate) finish()
             if (figures < 16 && (tag == "figure" || tag == "img" && html != content)) {
                 val figure = if (tag == "img") readerFigure("image", node.attr("src"), node.attr("alt")) else
-                    readerFigure(node.attr("data-media"), node.attr("data-url"), node.attr("data-label"))
+                    readerFigure(node.attr("data-media"), node.attr("data-url"), node.attr("data-label"), gateway)
                 if (figure != null) {
                     finish()
                     blocks.add(ReaderBlock("figure", 0, emptyList(), figure))
@@ -111,7 +129,7 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
             }
             stack.add(tag)
             when {
-                node is TextNode -> append(node.wholeText)
+                node is TextNode -> append(GatewayImages.visible(node.wholeText))
                 tag == "br" -> append("\n")
                 (tag == "td" || tag == "th") && spans.isNotEmpty() -> append("  |  ")
             }

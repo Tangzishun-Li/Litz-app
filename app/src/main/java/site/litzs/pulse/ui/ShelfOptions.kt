@@ -128,7 +128,7 @@ internal fun ShelfOptionsSheet(value:ShelfOptions,category:String,style:FolderSt
             }
         }
         Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(vertical=7.dp)) {
-            TextButton({o=ShelfOptions();local=local.copy(sort=-1,reverse=false);groupOnly=false}){Text("恢复默认")}
+            TextButton({o=ShelfOptions();local=local.copy(sort=-1,reverse=false);groupOnly=false}){ResetLabel("恢复默认")}
             Spacer(Modifier.weight(1f))
             TextButton(close){Text("取消")}
             Button({save(o,local)}) {Text("应用")}

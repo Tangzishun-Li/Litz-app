@@ -16,7 +16,7 @@ internal data class Mix(val id:String,val title:String,val version:Long,val size
 internal data class CollectionEntry(val track:Track,val liked:Boolean,val added:Long,val played:Long,
                                     val millis:Long,val offline:Boolean=false)
 internal enum class MusicView(val title:String) {
-    RECENT("最近听过"),FAVORITES("我喜欢"),LOCAL("手机文件"),COPIED("离线副本"),
+    RECENT("最近听过"),FAVORITES("本机收藏"),LOCAL("手机文件"),COPIED("离线副本"),
     NEW("最近添加"),FREQUENT("最近常听"),ALL("已收录")
 }
 internal class MixConflict:IllegalStateException("歌单已被修改，可另存副本或重新打开")

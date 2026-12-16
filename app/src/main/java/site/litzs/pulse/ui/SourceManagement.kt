@@ -289,7 +289,7 @@ internal fun ColumnScope.SourceManagement(
                 }
             }
         },confirmButton={TextButton({options=false}){Text("完成")}},
-            dismissButton={TextButton({kind=SiteFilter.ALL;groups=emptySet();sort=SiteOrder.SAVED;reverse=false;onQuery("");options=false}){Text("重置")}})
+            dismissButton={TextButton({kind=SiteFilter.ALL;groups=emptySet();sort=SiteOrder.SAVED;reverse=false;onQuery("");options=false}){ResetLabel()}})
     }
     if(ready && interval && visible.isNotEmpty()) SourceRange(visible,listState.firstVisibleItemIndex,{interval=false}){
         interval=false;select(picked+it)

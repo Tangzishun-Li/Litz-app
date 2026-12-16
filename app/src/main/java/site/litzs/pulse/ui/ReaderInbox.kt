@@ -9,10 +9,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 import java.time.Instant
 import java.time.LocalDate
@@ -168,7 +168,7 @@ internal fun ReaderInbox(
         1 -> "我的订阅"
         2 -> "发现"
         3 -> "阅读设置"
-        else -> if (brief) "本机简报" else "收件箱"
+        else -> if (brief) "本机简报" else "最新文章"
     }
     val filterTitle = shelf.directory.feeds.find { it.id == filter.source }?.title
         ?: shelf.directory.categories.find { it.id == filter.folder }?.title
@@ -196,7 +196,7 @@ internal fun ReaderInbox(
         if (resume && actions.ready) {
             readingOrder = loaded.rows.map { it.entry.id }
             selected = loaded.lastOpened ?: readingOrder.firstOrNull()
-            if (selected == null) actions.message = "还没有离线文章。请先同步收件箱。"
+            if (selected == null) actions.message = "还没有离线文章。请先同步文章。"
         } else if (pref.subscriptionsFirst) section = 1
         val pages = if (syncFirst) {
             consumed()
@@ -362,7 +362,7 @@ internal fun ReaderInbox(
                             else -> "筛选只作用于已下载的文章。可继续加载或切换订阅范围。"
                         }, lines = 5)
                         if (brief) TextButton({ if (shelf.style.recommend) reset() else settings = true }) {
-                            Text(if (shelf.style.recommend) "去收件箱" else "阅读偏好")
+                            Text(if (shelf.style.recommend) "查看最新文章" else "阅读偏好")
                         } else if (shelf.rows.isEmpty()) {
                             Spacer(Modifier.height(18.dp))
                             if (session.localOnly && shelf.directory.feeds.isEmpty()) {
@@ -440,9 +440,9 @@ internal fun ReaderInbox(
     if (history) ReaderVotes(shelf.votes, actions) { history = false }
     selected?.let { id ->
         val current = byId[id]
-        if (current != null) key(id) {
+        if (current != null) key(id, current.entry.link) {
             val pos = readingOrder.indexOf(id)
-            ReaderArticle(current, shelf.style, shelf.rules[current.entry.feed]?.fullContent ?: shelf.style.preferFull,
+            ReaderArticle(current, shelf.style, shelf.rules[current.entry.feed]?.fullContent == true || shelf.style.preferFull,
                 actions, { selected = null }, { settings = true }, { target = id },
                 readingOrder.getOrNull(pos - 1)?.takeIf { it in byId }?.let { previous -> { go(previous) } },
                 readingOrder.getOrNull(pos + 1)?.takeIf { it in byId }?.let { nextId -> { go(nextId) } })
@@ -479,12 +479,15 @@ private fun ReaderResult(actions: ReaderActions, count: Int, pending: () -> Unit
 
 @Composable
 private fun ReaderModes(current: Int, select: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
-        .background(Panel, CircleShape).padding(3.dp)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)) {
         (ViewMode.entries.map { it.label } + "简报").forEachIndexed { index, name ->
-            Box(Modifier.weight(1f).clip(CircleShape).background(if (index == current) Navy else Panel)
-                .clickable { select(index) }.heightIn(min = 41.dp), contentAlignment = Alignment.Center) {
-                Strong(name, 14, if (current == index) Panel else Quiet)
+            val on = index == current
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).semantics { selected = on }
+                .clickable { select(index) }.heightIn(min = 44.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center) {
+                Strong(name, 15, if (on) Tide else Quiet)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.size(22.dp, 3.dp).background(if (on) Tide else Paper, CircleShape))
             }
         }
     }
@@ -512,46 +515,5 @@ private fun storyDay(row: Story): String {
         today -> "今天"
         today.minusDays(1) -> "昨天"
         else -> day.format(DateTimeFormatter.ofPattern(if (day.year == today.year) "M 月 d 日" else "yyyy 年 M 月 d 日"))
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun StoryRow(row: Story, style: ReadingStyle, session: ReaderSession, pick: Related?, open: () -> Unit, more: () -> Unit) {
-    val article = row.entry
-    val compact = style.compact
-    Column(Modifier.fillMaxWidth().background(Panel)
-        .combinedClickable(onClick = open, onLongClick = more, onLongClickLabel = "文章操作")
-        .padding(start = 16.dp, end = 12.dp, bottom = if (compact) 10.dp else 15.dp, top = 3.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (article.unread && style.readIndicator != 2 && (style.readIndicator != 0 || !article.starred)) Dot(Tide)
-            if (style.showIcon) Box(Modifier.size(24.dp).background(SoftSea, CircleShape),
-                contentAlignment = Alignment.Center) { Small(row.source.take(1), Tide) }
-            if (style.showSource) Small(row.source, if (article.unread) Tide else Quiet, Modifier.weight(1f), lines = 1)
-            else Spacer(Modifier.weight(1f))
-            if (article.starred) Glyph(Mark.BOOKMARK, Copper, 16.dp, "已加星标")
-            if (row.pending) Glyph(Mark.CLOCK, Copper, 16.dp, "尚未同步")
-            if (style.showTime && article.published > 0L) Small(Instant.ofEpochSecond(article.published)
-                .atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm")))
-            IconButton(more, Modifier.size(40.dp)) { Glyph(Mark.MORE, Quiet, 19.dp, "文章操作") }
-        }
-        Text(article.title, color = if (article.unread) Navy else Quiet, fontSize = if (compact) 16.sp else 18.sp,
-            lineHeight = if (compact) 22.sp else 25.sp, maxLines = 2,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            fontWeight = if (article.unread) FontWeight.Bold else FontWeight.Medium)
-        if (!compact && article.summary.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(remember(article.summary) { article.summary.replace(Regex("\\s+"), " ") },
-                color = Quiet, fontSize = 14.sp, lineHeight = 21.sp, maxLines = if (style.longSummary) 4 else 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        }
-        Row(Modifier.padding(top = 9.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            row.marker?.let { Small(it.label, Color(it.light)) }
-            val show = style.readIndicator != 2 && (style.readIndicator != 0 || !article.starred)
-            Small(row.kind.label + when { !show -> ""; article.unread -> " · 未读"; else -> " · 已读" }, Quiet)
-            if (style.showImage && article.thumbnail != null) ReaderPictures(listOf(article.thumbnail), session, style)
-            if (pick != null) Small(if (pick.explore) "换个话题" else pick.reason, Tide, lines = 1)
-        }
     }
 }

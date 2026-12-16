@@ -439,6 +439,7 @@ fun SettingsScreen(
     ) {
         Heading("连接设置", "手机授权与可选电脑通道")
         ConnectionEditor(settings, pulse)
+        MacPairingEntry(settings)
         if (site.litzs.pulse.data.Part.TOOLS in site.litzs.pulse.data.LocalParts.current) RustDeskOptions(settings)
         if (site.litzs.pulse.data.Part.TOOLS in site.litzs.pulse.data.LocalParts.current) {
             Card(

@@ -6,6 +6,8 @@ if __name__ == "__main__":
     if sys.argv[1:] != ["http://127.0.0.1:17841"]:
         sys.exit("Usage: python smoke.py http://127.0.0.1:17841")
     for path, expected in (("/healthz",204),("/pulse/nodes",401),("/pulse-edge/rss",401),
+                           ("/pulse-edge/desktop",401),("/pulse-edge/desktop/link",401),
+                           ("/pulse-edge/desktop/pair",401),
                            ("/backup/Litz-backup.zip",401),("/other",404)):
         conn = HTTPConnection("127.0.0.1", 17841, timeout=5)
         try:

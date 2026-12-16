@@ -87,6 +87,7 @@ internal object LitzPlayer {
         return JSONObject().put("items",tracks).put("mode",deck.mode.name)
             .put("index",deck.index).put("position",if (deck.ended) 0L else deck.position)
             .put("durationMs", deck.duration)
+            .also { if (deck.dismissed) it.put("playerClosed", true) }
             .also { if(deck.shuffled.isNotEmpty()) it.put("shuffleIds",JSONArray(deck.shuffled)) }
             .also { obj->deck.bookMix?.let {obj.put("spokenId",it.id).put("spokenVersion",it.version)} }
     }
@@ -109,7 +110,7 @@ internal object LitzPlayer {
             java.util.UUID.fromString(it).toString()==it
         }.getOrDefault(false)}?.let { BookMix(it,version) }
         return Deck(songs,selected,position,duration,mode=QueueMode.valueOf(j.getString("mode")))
-            .copy(ids=ids,bookMix=book,shuffled=j.optJSONArray("shuffleIds")
+            .copy(ids=ids,bookMix=book,dismissed=j.optBoolean("playerClosed", false),shuffled=j.optJSONArray("shuffleIds")
                 ?.takeIf {it.length()==ids.size}?.let {array->ids.indices.map {array.optLong(it)}}.orEmpty())
             .prepared()
     }
@@ -196,7 +197,7 @@ internal object LitzPlayer {
     private fun activate(c:Context,d:Deck):QueueChange {
         if(!Part.MUSIC.enabled(c))return QueueChange.DISABLED
         if(d.track==null)return QueueChange.EMPTY
-        val deck=d.prepared().copy(error="",failure=PlaybackIssue.NONE,loading=true,playing=false,ended=false)
+        val deck=d.prepared().copy(error="",failure=PlaybackIssue.NONE,loading=true,playing=false,ended=false,dismissed=false)
         val active=service
         if(active!=null) {active.load(deck);return QueueChange.PLAY}
         pending=deck
@@ -315,6 +316,25 @@ internal object LitzPlayer {
     }
     fun sleep(minutes:Int) { service?.sleep(minutes) }
     fun routeChanged() { service?.reloadConnection() }
+
+    /** An explicit stop cancels even a pending cold start, but never clears the queue. */
+    fun closePlayer(c: Context, expected: Long?) {
+        val before = state.value
+        if (expected == null || before.currentId != expected || before.dismissed) return
+        val position = service?.positionForClose(before) ?: before.position
+        stop(c)
+        val saved = state.value
+        if (saved.currentId == expected) {
+            publish(c, saved.copy(playing = false, loading = false, position = position,
+                stopAt = 0L, stopAfter = false, dismissed = true), force = true)
+        }
+    }
+
+    fun showPlayer(c: Context) {
+        val deck = state.value
+        if (deck.track != null && deck.dismissed && Part.MUSIC.enabled(c))
+            publish(c, deck.copy(dismissed = false), force = true)
+    }
 
     fun stop(c:Context,forget:Boolean=false) {
         pending=null
@@ -1107,6 +1127,18 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
                 if (Part.MUSIC.enabled(this@LitzPlaybackService)) update() else finishPlayback()
             }
         } else if (!ticking) { sampler?.cancel(); sampler=null }
+    }
+
+    // Capture the player's actual position before teardown. A pending network seek can
+    // still report zero in ExoPlayer, so keep its target until the seek is acknowledged.
+    fun positionForClose(deck: Deck): Long {
+        val id = deck.currentId?.toString() ?: return deck.position
+        if (stopping || rebuilding || playlist.isEmpty() || player.currentMediaItem?.mediaId != id)
+            return deck.position
+        return pendingPosition?.takeIf { it.entry == id }?.position
+            ?: failedPosition?.takeIf { it.entry == id }?.position
+            ?: if (deck.error.isNotEmpty() || player.playbackState == Player.STATE_IDLE) deck.position
+            else player.currentPosition.coerceAtLeast(0L)
     }
 
     fun finishPlayback() {

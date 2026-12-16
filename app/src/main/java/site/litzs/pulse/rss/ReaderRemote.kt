@@ -18,7 +18,7 @@ internal fun readerScope(provider: String, server: String, owner: String): Strin
 internal fun articleUrl(value: String): String {
     if (value.length !in 1..2048 || value.any { it == '\\' || it.isWhitespace() || it.isISOControl() }) return ""
     val url = value.toHttpUrlOrNull() ?: return ""
-    return if (url.username.isEmpty() && url.password.isEmpty()) url.toString() else ""
+    return if (url.username.isEmpty() && url.password.isEmpty() && !GatewayImages.embeddedIn(url)) url.toString() else ""
 }
 
 internal fun String.validId() = length in 1..1024 && trim() == this && none(Char::isISOControl)
@@ -79,23 +79,29 @@ internal fun decodeInbox(json: JSONObject, owner: String, query: RssQuery): RssB
         val feed = row.getLong("feed")
         check(feed > 0 && (query.feed == null || feed == query.feed))
         check(row.get("unread") is Boolean && row.get("starred") is Boolean)
-        val raw = row.opt("content") as? String ?: ""
+        // A control reference is only accepted in the three negotiated fields. It must not come
+        // from a forged figure, a Markdown image, a link, or text from a third-party page.
+        val incoming = row.opt("content") as? String ?: ""
+        val raw = GatewayImages.visible(incoming.take(96000)).replace(Regex("(?i)<figure\\b(?!></figure>)[^<>]*>"), "")
         val images = row.optJSONArray("images")
         var thumbnail: String? = null
         var ordinal = 0
         // Match by ordinal before validating. A rejected address cannot shift later pictures.
-        val html = if (images == null) raw.take(96000) else Regex("<figure></figure>").replace(raw.take(96000)) {
+        val html = if (images == null) raw else Regex("<figure></figure>").replace(raw) {
             val index = ordinal++
             val image = images.optJSONObject(index)?.takeIf { index < 16 } ?: return@replace ""
-            val ref = readerFigure("image", image.optString("src"), image.optString("alt")) ?: return@replace ""
+            val ref = readerFigure("image", image.optString("src"), image.optString("alt"), gateway = true)
+                ?: return@replace ""
             if (thumbnail == null) thumbnail = ref.url
             ref.element().outerHtml()
         }
-        RssEntry(id, feed, row.getString("title").take(500), articleUrl(row.optString("link")),
+        RssEntry(id, feed, GatewayImages.visible(row.getString("title")).take(500), articleUrl(row.optString("link")),
             row.optLong("published").takeIf { it in 1..253402300799L } ?: 0,
-            row.optString("summary").take(1000), row.getBoolean("unread"), row.getBoolean("starred"),
-            html.take(96000), thumbnail, row.optBoolean("truncated") || raw.length > 96000 || html.length > 96000,
-            articleAuthor(row.opt("author") as? String))
+            GatewayImages.visible(row.optString("summary")).take(1000), row.getBoolean("unread"), row.getBoolean("starred"),
+            html.take(96000), thumbnail ?: GatewayImages.image(row.opt("thumbnail") as? String, gateway = true),
+            row.optBoolean("truncated") || incoming.length > 96000 || html.length > 96000,
+            GatewayImages.visible(articleAuthor(row.opt("author") as? String)),
+            GatewayImages.image(row.opt("sourceIcon") as? String, gateway = true))
     }
     return RssBatch(rows, json.opt("next") as? String)
 }
@@ -103,6 +109,7 @@ internal fun decodeInbox(json: JSONObject, owner: String, query: RssQuery): RssB
 /** The mobile signature is only sent to the configured Litz gateway. Never to a feed or direct account. */
 internal class GatewayReader(
     private val context: Context, private val profile: Pairing, private val bound: FeedIndex,
+    private val transport: okhttp3.Call.Factory? = null,
 ) : ReaderRemote {
     private val ticket = RssRequests.reading.generation.value
     private val route = SourceSchedule.scope()
@@ -125,9 +132,18 @@ internal class GatewayReader(
         check(current() && bound.supports("inbox"))
         val request = JSONObject().put("account", owner).put("feed", query.feed)
             .put("view", query.streamName).put("cursor", query.cursor).put("limit", query.limit)
-            .put("inlineImages", true).put("includeAuthor", true)
-        val result = RssRequests.call(context, profile, "/rss/inbox", request, ticket, reader = true)
+            .put("inlineImages", true).put("includeAuthor", true).put("includeMedia", true)
+            .put("includePrivateImages", true)
+        val result = RssRequests.call(context, profile, "/rss/inbox", request, ticket, reader = true, transport = transport)
         return decodeInbox(JSONObject(result), owner, query)
+    }
+
+    suspend fun image(reference: String, checkImage: () -> Unit): ByteArray {
+        val id = requireNotNull(GatewayImages.id(reference))
+        return RssRequests.gatewayImage(context, profile, ticket, owner, id, transport) {
+            checkImage()
+            if (!current()) throw kotlinx.coroutines.CancellationException("阅读账号已变化")
+        }
     }
 
     override suspend fun submit(batch: FlagBatch): Set<String> {

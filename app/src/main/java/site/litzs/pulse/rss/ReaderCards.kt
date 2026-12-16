@@ -83,7 +83,7 @@ internal object ReaderCards {
         val p = prefs(c)
         val who = ReaderSchedule.owner(c)
         if (who == null || who != p.getString("account", null) || !face(c, who).enabled)
-            return "文章收件箱" to "在阅读设置中选择展示内容"
+            return "最新文章" to "在阅读设置中选择展示内容"
         val choice = face(c, who)
         val count = p.getInt("count", 0)
         val title = listOfNotNull(choice.kind?.label, if (choice.source != null) "单源" else null,
@@ -92,7 +92,7 @@ internal object ReaderCards {
         val lines = JSONArray(p.getString("display", "[]") ?: "[]")
         val text = when {
             count == 0 -> "暂时没有匹配的文章"
-            !choice.titles || lines.length() == 0 -> "打开阅读收件箱"
+            !choice.titles || lines.length() == 0 -> "打开最新文章"
             else -> List(minOf(lines.length(), ((height - 45) / 22).coerceIn(1, 5))) { lines.getString(it) }.joinToString("\n")
         }
         return title to text

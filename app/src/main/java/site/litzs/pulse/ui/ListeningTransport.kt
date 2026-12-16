@@ -117,23 +117,44 @@ internal fun ModeButton(deck: Deck, enabled: Boolean = true) {
 }
 
 @Composable
-internal fun Transport(deck: Deck, compact: Boolean, allowModeChange: Boolean = true) {
+internal fun Transport(
+    deck: Deck, compact: Boolean, allowModeChange: Boolean = true, openQueue: (() -> Unit)? = null,
+) {
     val c = LocalContext.current
     val active = (deck.playing || deck.loading) && deck.error.isBlank()
-    Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 3.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        ModeButton(deck, enabled = allowModeChange)
-        SkipButton(-1) { LitzPlayer.next(c, -1) }
-        Box(Modifier.size(if (compact) 58.dp else 76.dp).shadow(if (compact) 2.dp else 6.dp, CircleShape)
-            .background(Navy, CircleShape).clip(CircleShape)
-            .clickable(role = Role.Button) { deck.toggleHere(c) }, contentAlignment = Alignment.Center) {
-            Glyph(if (active) Mark.PAUSE else Mark.PLAY, Foam, if (compact) 26.dp else 32.dp, deck.transportLabel)
+    var hint by remember(deck.currentId) { mutableStateOf<String?>(null) }
+    Box(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 3.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            ModeButton(deck, enabled = allowModeChange)
+            SkipButton(-1) { LitzPlayer.next(c, -1) }
+            Box(Modifier.size(if (compact) 58.dp else 76.dp).shadow(if (compact) 2.dp else 6.dp, CircleShape)
+                .background(Navy, CircleShape).clip(CircleShape)
+                .clickable(role = Role.Button) { deck.toggleHere(c) }, contentAlignment = Alignment.Center) {
+                Glyph(if (active) Mark.PAUSE else Mark.PLAY, Foam, if (compact) 26.dp else 32.dp, deck.transportLabel)
+            }
+            SkipButton(1) { LitzPlayer.next(c, 1) }
+            if (openQueue != null) QueueButton(deck, openQueue) { hint = it } else OutputButton()
         }
-        SkipButton(1) { LitzPlayer.next(c, 1) }
-        IconButton({
-            if (!chooseSoundOutput(c)) Toast.makeText(c, "请在系统声音设置中选择输出设备", Toast.LENGTH_SHORT).show()
-        }) { Glyph(Mark.HEADSET, Navy, 25.dp, "选择音频输出") }
+        hint?.let { message ->
+            Box(Modifier.matchParentSize().offset(y = if (compact) (-54).dp else (-72).dp),
+                contentAlignment = Alignment.BottomEnd) {
+                Surface(color = Navy, shape = RoundedCornerShape(16.dp)) {
+                    Strong(message, 14, Color.White, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+            }
+        }
     }
+}
+
+internal fun selectMusicOutput(c: Context) {
+    if (!chooseSoundOutput(c)) Toast.makeText(c, "请在系统声音设置中选择输出设备", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+internal fun OutputButton() {
+    val c = LocalContext.current
+    IconButton({ selectMusicOutput(c) }, Modifier.size(48.dp)) { Glyph(Mark.HEADSET, Navy, 23.dp, "选择音频输出") }
 }
 
 /** Follow actual playback order, not the storage index or a second random permutation. */
@@ -148,71 +169,90 @@ internal fun Deck.upcomingIndex(): Int? {
 }
 
 @Composable
-internal fun QueuePeek(deck: Deck, compact: Boolean, open: () -> Unit) {
+private fun QueueButton(deck: Deck, open: () -> Unit, hint: (String?) -> Unit) {
     val next = remember(deck.ids, deck.shuffled, deck.index, deck.mode, deck.stopAfter) { deck.upcomingIndex() }
     val song = next?.let { deck.songs.getOrNull(it) }
     var pull by remember(deck.currentId) { mutableFloatStateOf(0f) }
-    val lift by animateFloatAsState(pull, animationSpec = if (pull > 0f) snap() else tween(170), label = "展开待播")
+    val lift by animateFloatAsState(pull, if (pull > 0f) snap() else tween(170), label = "展开待播")
     val caption = when {
-        pull >= 1f -> "松开展开队列"
-        pull > 0f -> "上拉查看队列"
         deck.stopAfter -> "播完这首暂停"
-        next == null -> if (deck.ended) "队列已播完" else "已是最后一首"
+        song == null -> if (deck.ended) "队列已播完" else "已是最后一首"
         deck.mode == QueueMode.ONE -> "单曲循环"
-        else -> "接下来"
+        else -> "下一首 " + song.name
     }
-    Row(Modifier.fillMaxWidth().padding(top = if (compact) 3.dp else 8.dp, bottom = if (compact) 4.dp else 14.dp)
-        .testTag("queue-peek")
-        .pullMusicPanel(deck.currentId, preview = { pull = (it ?: 0f).coerceAtMost(1.5f) }) { open() }
-        .graphicsLayer { translationY = -lift * 14.dp.toPx() }
-        .clip(RoundedCornerShape(22.dp)).background(Color.White.copy(.86f))
-        .clickable(role = Role.Button, onClickLabel = "展开待播队列", onClick = open)
-        .heightIn(min = if (compact) 50.dp else 72.dp)
-        .padding(horizontal = 13.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (!compact && song != null) key(next, song.key) { Cover(song, 46.dp) }
-        else Glyph(Mark.LIBRARY, Tide, 21.dp)
-        Column(Modifier.weight(1f)) {
-            if (!compact || song == null || pull > 0f) Strong(caption, if (song == null) 16 else 14, Tide)
-            if (song != null && (!compact || pull == 0f)) Strong(song.name, 16)
+    // Keep the touch surface still throughout a pull, including if the user reverses direction.
+    Box(Modifier.size(48.dp).testTag("queue-button")
+        .pullMusicPanel(deck.currentId, preview = {
+            pull = (it ?: 0f).coerceAtMost(1.5f)
+            hint(when {
+                pull >= 1f -> "松开展开队列"
+                pull > 0f -> caption
+                else -> null
+            })
+        }) { open() }
+        .semantics {
+            contentDescription = "展开播放队列"
+            stateDescription = deck.songs.size.toString() + " 首，" + caption
         }
-        Strong("队列 " + deck.songs.size, 15, Navy, lines = 2)
-        Glyph(Mark.DOWN, Navy, 16.dp, modifier = Modifier.rotate(-90f - 90f * lift.coerceAtMost(1f)))
+        .clip(CircleShape).clickable(role = Role.Button, onClick = open),
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(25.dp).graphicsLayer { translationY = -lift * 6.dp.toPx() }) {
+            val u = size.width / 24f
+            val ink = if (pull >= 1f) Tide else Navy
+            // The dotted list follows the mini-player, distinct from the ordered mode arrow.
+            repeat(3) { row ->
+                val y = (5 + row * 7) * u
+                drawCircle(ink, 1.55f * u, Offset(3 * u, y))
+                val end = if (row == 2) 16 else 21
+                drawLine(ink, Offset(8 * u, y), Offset(end * u, y), 2 * u, StrokeCap.Round)
+            }
+        }
     }
 }
 
+internal enum class LyricsAction(val label: String) {
+    OPEN("查看歌词"), EXPAND("全屏歌词"), COLLAPSE("退出全屏歌词")
+}
+
 @Composable
-internal fun PlayerTabs(page: Int, select: (Int) -> Unit) {
-    Row(Modifier.clip(CircleShape).background(Color.White.copy(.68f)).padding(3.dp)) {
-        listOf("封面", "歌词").forEachIndexed { i, label ->
-            val chosen = page == i
-            val background by androidx.compose.animation.animateColorAsState(
-                if (chosen) Navy else Color.Transparent, label = "播放页签")
-            Box(Modifier.clip(CircleShape).background(background)
-                .semantics { selected = chosen }.clickable(role = Role.Tab) { select(i) }
-                .widthIn(min = 74.dp).heightIn(min = 42.dp).padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center) {
-                Strong(label, 16, if (chosen) Color.White else Print)
+internal fun WordsButton(action: LyricsAction, open: () -> Unit) {
+    IconButton(open, Modifier.size(48.dp).semantics { contentDescription = action.label }) {
+        Canvas(Modifier.size(24.dp)) {
+            val u = size.minDimension / 24f
+            fun line(x: Int, y: Int, endX: Int, endY: Int) =
+                drawLine(Navy, Offset(x*u, y*u), Offset(endX*u, endY*u), 1.9f*u, StrokeCap.Round)
+            if (action == LyricsAction.OPEN) {
+                drawRoundRect(Navy, Offset(2*u, 3*u), androidx.compose.ui.geometry.Size(20*u, 17*u),
+                    androidx.compose.ui.geometry.CornerRadius(4*u), style = androidx.compose.ui.graphics.drawscope.Stroke(1.9f*u))
+                line(6, 9, 18, 9)
+                line(6, 14, 13, 14)
+            } else {
+                for (x in listOf(-1, 1)) for (y in listOf(-1, 1)) {
+                    val a = if (action == LyricsAction.COLLAPSE) 3 else 8
+                    val b = 11 - a
+                    line(12+x*a, 12+y*a, 12+x*b, 12+y*a)
+                    line(12+x*a, 12+y*a, 12+x*a, 12+y*b)
+                }
             }
         }
     }
 }
 
 @Composable
-internal fun SourceButton(label: String, open: () -> Unit) {
-    Row(Modifier.clip(CircleShape).background(Color.White.copy(.8f))
-        .clickable(role = Role.Button, onClickLabel = "查找其他版本", onClick = open)
-        .heightIn(min = 41.dp).padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Strong(label, 14, Print, Modifier.widthIn(max = 144.dp))
-        Canvas(Modifier.size(17.dp)) {
+internal fun SourceButton(label: String, modifier: Modifier, showLabel: Boolean, open: () -> Unit) {
+    Row(modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+        .semantics { contentDescription = "换源"; stateDescription = label }
+        .clickable(role = Role.Button, onClick = open),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        if (showLabel) Text(label, Modifier.weight(1f, fill = false).basicMarquee().padding(end = 7.dp),
+            color = Navy, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
+        Canvas(Modifier.size(if (showLabel) 18.dp else 22.dp)) {
             val u = size.width / 20
             drawLine(Tide, Offset(2*u, 6*u), Offset(18*u, 6*u), 2*u, StrokeCap.Round)
             drawLine(Tide, Offset(14*u, 2*u), Offset(18*u, 6*u), 2*u, StrokeCap.Round)
             drawLine(Tide, Offset(2*u, 14*u), Offset(18*u, 14*u), 2*u, StrokeCap.Round)
             drawLine(Tide, Offset(2*u, 14*u), Offset(6*u, 18*u), 2*u, StrokeCap.Round)
         }
-        Strong("换源", 14, Tide)
     }
 }
 

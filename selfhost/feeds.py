@@ -6,7 +6,7 @@ from http.client import HTTPException
 import json
 import re
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit
 from urllib.request import Request
 
 from collection_service import check, Problem, decode
@@ -85,7 +85,8 @@ class Excerpt(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         hide = (tag in self.ignore or "hidden" in a or a.get("aria-hidden") == "true"
-                or re.search(r"(display\s*:\s*none|visibility\s*:\s*hidden)", a.get("style") or "", re.I))
+                or re.search(r"(display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\s*[;!]|$))",
+                             a.get("style") or "", re.I))
         if self.hidden or hide:
             if tag not in self.void:
                 self.hidden.append(tag)
@@ -113,29 +114,103 @@ def plain(value, limit):
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
-def image_reference(attrs, base):
-    """Only reference a visible HTTPS image. Never fetch it or trust a page-supplied base."""
-    if "hidden" in attrs or (attrs.get("aria-hidden") or "").lower() == "true":
+IMAGE_KEYS = {"w", "h", "width", "height", "q", "quality", "fit", "crop", "auto", "format",
+              "fm", "dpr", "resize", "size", "ver", "v", "id", "x-oss-process", "imageview2",
+              "type", "name", "wx_fmt", "wx_lazy", "webp"}
+RESIZE = re.compile(r"\.(?:png|jpe?g|webp|avif|gif)@\d{1,4}[wh](?:_\d{1,4}[a-z]){0,6}\.(?:png|jpe?g|webp|avif)$", re.I)
+BEACON = re.compile(r"(?:^|[./_-])(?:1x1|pixel|beacon|track(?:ing|er)?|analytics|spacer|webbug|clear\.gif|open\.gif)(?:[./_-]|$)", re.I)
+SECRET = re.compile(r"(?:^|[/?&;._-])(?:(?:api[_-]?)?key|auth|access[_-]?token|token|session|password|passwd|sig|signature|credential|secret|unsubscribe|optout|login|logout|redirect)(?:[=/:;._-]|$)", re.I)
+
+
+def media_url(raw, base=""):
+    """Return a reference only. No publisher, image or DNS requests on the gateway."""
+    if not isinstance(raw, str):
         return None
-    style = re.sub(r"\s+", "", attrs.get("style") or "").lower()
-    if re.search(r"display:none|visibility:hidden|opacity:0(?:[;!]|$)|(?:height|width):[012]px", style):
-        return None
-    for key in ("width", "height"):
-        if re.fullmatch(r"0*[012](?:px)?", (attrs.get(key) or "").strip(), re.I):
-            return None
-    raw = (attrs.get("data-src") or attrs.get("src") or "").strip()
+    raw = raw.strip()
     if not raw or raw.startswith("#") or len(raw) > 2048 or re.search(r"[\s\\\x00-\x1f\x7f]", raw):
         return None
     try:
         src = urljoin(base, raw)
         addr = urlsplit(src)
-        host = (addr.hostname or "").lower().rstrip(".")
-        if (addr.scheme != "https" or not host or "@" in addr.netloc or addr.port == 0 or len(src) > 2048
-                or host == "localhost" or host.endswith((".localhost", ".local")) or "%" in host):
+        host = (addr.hostname or "").lower()
+        labels = host.split(".")
+        if (addr.scheme != "https" or "@" in addr.netloc or addr.port not in (443, None) or len(src) > 2048
+                or len(labels) < 2 or host.startswith("0x") or not labels[-1][:1].isalpha()
+                or labels[-1] in ("lan", "home", "local", "localhost", "internal", "onion", "arpa")
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in labels)):
             return None
-        if ":" in host or re.fullmatch(r"[0-9.]+", host) or host.startswith("0x"):
+        path = unquote(addr.path)
+        if (BEACON.search(host) or BEACON.search(path) or SECRET.search(path) or
+                re.search(r"[\\\x00-\x1f\x7f]|%[0-9a-fA-F]{2}", path) or
+                ("@" in path and (path.count("@") != 1 or not RESIZE.search(path)))):
             return None
+        if "f.php" in path.lower().split("/"):
+            if addr.path.endswith("/f.php") and re.fullmatch(
+                    r"(?:[a-fA-F0-9]{6,64}|h=(?:[a-fA-F0-9]{6,64}|[A-Za-z0-9_-]{11})(?:&t=[0-9]{1,12})?)",
+                    addr.query):
+                return addr._replace(fragment="").geturl()
+            return None
+        params = []
+        for key, value in parse_qsl(addr.query, keep_blank_values=True, max_num_fields=12):
+            name = key.lower()
+            if name.startswith("utm_") or name in {"fbclid", "gclid", "ref", "referrer", "mc_cid", "mc_eid"}:
+                continue
+            if (name not in IMAGE_KEYS or not re.fullmatch(r"[a-zA-Z0-9.,~_:+/-]{1,112}", value)
+                    or "://" in value or SECRET.search(value)):
+                return None
+            if name in {"w", "h", "width", "height", "size"} and re.fullmatch(r"0*[012]", value):
+                return None
+            params.append((key, value))
+        return addr._replace(fragment="", query=urlencode(params)).geturl()
     except ValueError:
+        return None
+
+
+def source_icon(item, service):
+    raw = item.get("iconUrl")
+    explicit = media_url(raw, service if isinstance(raw, str) and raw.startswith("/f.php?") else "")
+    if explicit:
+        return explicit
+    page = item.get("htmlUrl")
+    if isinstance(page, str):
+        return media_url("/favicon.ico", page)
+    return None
+
+
+def enclosure_image(item, base):
+    thumb = item.get("thumbnail")
+    image = media_url(thumb.get("url") if isinstance(thumb, dict) else thumb, base)
+    if image:
+        return image
+    files = item.get("enclosure")
+    if isinstance(files, list):
+        for entry in files[:16]:
+            if isinstance(entry, dict) and str(entry.get("type")).startswith("image/"):
+                image = media_url(entry.get("href"), base)
+                if image:
+                    return image
+    return None
+
+
+def image_reference(attrs, base):
+    """Select a visible image. Ignore page-supplied bases and tracking pixels."""
+    if "hidden" in attrs or (attrs.get("aria-hidden") or "").lower() == "true":
+        return None
+    style = re.sub(r"\s+", "", attrs.get("style") or "").lower()
+    if re.search(r"display:none|visibility:hidden|opacity:0(?:[;!]|$)|(?:height|width):0*[012](?:px)?(?:[;!]|$)", style):
+        return None
+    for key in ("width", "height"):
+        if re.fullmatch(r"0*[012](?:px)?", (attrs.get(key) or "").strip(), re.I):
+            return None
+    lazy = attrs.get("data-src") or attrs.get("data-original") or attrs.get("data-lazy-src")
+    candidates = attrs.get("data-srcset") or attrs.get("srcset") or ""
+    src = media_url(lazy or attrs.get("src"), base)
+    if not src and candidates and not candidates.lstrip().startswith("data:"):
+        for choice in candidates.split(",")[:8]:
+            src = media_url(choice.strip().split(" ")[0], base)
+            if src:
+                break
+    if not src:
         return None
     alt = " ".join((attrs.get("alt") or "").split())[:160]
     return dict(src=src, alt=alt)
@@ -219,7 +294,7 @@ def reader_flags(api, request, rows, account):
     return {"account": account, "accepted": list(expected)}
 
 
-def preview(api, request, rows, account, *, inbox=False):
+def preview(api, request, rows, account, *, inbox=False, icons=None):
     # Only a subscribed numeric feed ID can select a stream. No caller-supplied URL or API path.
     feed = request.get("feed")
     allowed = {"feed/" + str(row["id"]): row["id"] for row in rows}
@@ -240,6 +315,7 @@ def preview(api, request, rows, account, *, inbox=False):
     stream = "feed/" + str(feed) if feed is not None else "user/-/state/com.google/reading-list"
     data = json.loads(api("stream/contents/" + stream + "?" + urlencode(query)))
     items, seen = [], set()
+    media = inbox and request.get("includeMedia") is True
     for entry in data["items"][:limit]:
         source = entry.get("origin", {}).get("streamId")
         if source not in allowed or (feed is not None and source != stream):
@@ -256,22 +332,48 @@ def preview(api, request, rows, account, *, inbox=False):
             continue
         content = entry.get("summary") or entry.get("content") or {}
         published = entry.get("published")
-        raw = content.get("content")
+        raw = content.get("content") if isinstance(content, dict) else ""
+        secondary = ""
+        if media:
+            richer = entry.get("content")
+            if isinstance(richer, dict) and isinstance(richer.get("content"), str):
+                html = richer["content"]
+                if html and html != raw:
+                    if len(plain(html, 48000)) > len(plain(raw, 48000)):
+                        secondary, raw = raw, html
+                    else:
+                        secondary = html
         row = dict(id=key, feed=allowed[source], title=plain(entry.get("title"), 240) or "无标题",
                    published=published if type(published) is int and 0 < published < 253402300800 else 0,
                    unread=unread, starred=starred, summary=plain(raw, 480 if inbox else 4000))
         if inbox:
             link = article_link(entry)
             inline = request.get("inlineImages") is True
-            parser = ArticleBody(link if inline else None)
+            parser = ArticleBody(link if inline or media else None)
             body = str(raw or "")
             parser.feed(body[:96000])
             parser.close()
             safe = "".join(parser.text)
+            if not inline:
+                safe = safe.replace(ArticleBody.marker, "")
             row.update(content=safe[:48000], link=link,
                        truncated=len(body) > 96000 or len(safe) > 48000)
             if inline:
                 row["images"] = parser.images[:row["content"].count(ArticleBody.marker)]
+            if media:
+                icon = (icons or {}).get(source)
+                if icon:
+                    row["sourceIcon"] = icon
+                # Some feeds keep the cover only in summary and the longer article in content.
+                images = row.get("images", parser.images)
+                if not images and isinstance(secondary, str) and secondary:
+                    extra = ArticleBody(link)
+                    extra.feed(secondary[:96000])
+                    extra.close()
+                    images = extra.images
+                thumb = images[0]["src"] if images else enclosure_image(entry, link)
+                if thumb:
+                    row["thumbnail"] = thumb
             if request.get("includeAuthor") is True and isinstance(entry.get("author"), str):
                 author = plain(entry["author"], 120)
                 if author and "@" not in author and "://" not in author:
@@ -375,7 +477,14 @@ class Feeds:
             return read(base + API + action, form, "GoogleLogin auth=" + auth)
         items = json.loads(api("subscription/list?output=json"))["subscriptions"]
         if path in ("/rss/preview", "/rss/inbox"):
-            return 200, preview(api, request, collect(items, None)[0], account, inbox=path == "/rss/inbox")
+            rows = collect(items, None)[0]
+            inbox = path == "/rss/inbox"
+            icons = {}
+            if inbox and request.get("includeMedia") is True:
+                for item in items:
+                    if item["id"] not in icons:
+                        icons[item["id"]] = source_icon(item, base)
+            return 200, preview(api, request, rows, account, inbox=inbox, icons=icons)
         if path == "/rss/flags":
             return 200, reader_flags(api, request, collect(items, None)[0], account)
         counts, tags, problems = None, [], []

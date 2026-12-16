@@ -29,10 +29,16 @@ internal fun readerDatabase(context: Context, account: String): File {
 
 internal val RssQuery.pageKey get() = "page." + streamName + "." + (feed ?: 0)
 
+internal class ArticlePage(
+    val entry: RssEntry, val saved: ReaderContent?, val automatic: Boolean, val dismissed: Boolean,
+)
+
 /** All calls run in an IO transaction. Article IDs remain opaque text. The server's
  * last observation and the user's pending intent are separate until an exact ack.
  */
-internal class ReaderStore(private val db: SQLiteDatabase, private val account: String) {
+internal class ReaderStore(
+    private val db: SQLiteDatabase, private val account: String, private val gateway: Boolean = false,
+) {
     init {
         if (db.version == 0) {
             db.execSQL("""CREATE TABLE sources(
@@ -77,6 +83,7 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
     private fun byline(item: RssEntry) {
         if (item.author.isEmpty()) run("DELETE FROM meta WHERE key=?", "byline." + item.id)
         else meta("byline." + item.id, item.author)
+        GatewayImages.image(item.sourceIcon, gateway)?.let { meta("icon." + item.feed, it) }
     }
     private fun bit(flag: Boolean) = if (flag) 1 else 0
 
@@ -102,7 +109,8 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
             // A different source cannot inherit another article's flags, position or notes.
             check(list("SELECT source FROM articles WHERE id=?", item.id) { getLong(0) }.single() == item.feed)
             byline(item)
-            run("DELETE FROM fulltext WHERE id=? AND link<>?", item.id, item.link)
+            if (list("SELECT 1 FROM articles WHERE id=? AND link<>?", item.id, item.link) { true }.isNotEmpty())
+                forgetText(item.id)
             run("""UPDATE articles SET title=?,link=?,published=?,summary=?,html=?,truncated=?,
                 touched=?,thumbnail=? WHERE id=? AND source=?""",
                 item.title, item.link, item.published, item.summary, item.content.orEmpty(), bit(item.truncated),
@@ -129,6 +137,8 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         if (local) db.execSQL("INSERT OR REPLACE INTO read_local SELECT id,source FROM articles WHERE seen=1 AND id IN (" + targets + ")")
         db.execSQL("DELETE FROM articles WHERE id IN (" + targets + ")")
         db.execSQL("DELETE FROM meta WHERE key GLOB 'byline.*' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,8))")
+        db.execSQL("DELETE FROM meta WHERE key GLOB 'auto.*' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,6))")
+        db.execSQL("DELETE FROM meta WHERE key GLOB 'cover.*' AND NOT EXISTS (SELECT 1 FROM fulltext WHERE id=substr(key,7))")
         db.execSQL("DELETE FROM meta WHERE key='last-opened' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=value)")
     }
 
@@ -147,23 +157,47 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         ReaderContent(getString(0), "", List(media.length()) { media.getString(it) }, getInt(2) != 0)
     }.singleOrNull()
 
-    fun cacheText(id: String, link: String, content: ReaderContent) {
-        require(link.isNotBlank() && article(id).entry.link == link)
-        run("INSERT OR REPLACE INTO fulltext VALUES(?,?,?,?,?)", id, link, content.html,
-            JSONArray(content.images).toString(), bit(content.truncated))
+    fun page(id: String, opened: Boolean = true): ArticlePage {
+        val entry = if (opened) openArticle(id).entry else article(id).entry
+        val state = list("SELECT value FROM meta WHERE key=?", "auto." + id) { getString(0) }.singleOrNull()
+        return ArticlePage(entry, fullText(id), state == "saved", state == "dismissed")
     }
 
-    fun clearText(id: String) = run("DELETE FROM fulltext WHERE id=?", id)
+    fun cacheText(id: String, link: String, content: ReaderContent, automatic: Boolean = false) {
+        require(link.isNotBlank() && article(id).entry.link == link)
+        forgetText(id)
+        run("INSERT OR REPLACE INTO fulltext VALUES(?,?,?,?,?)", id, link, content.html,
+            JSONArray(content.images).toString(), bit(content.truncated))
+        content.images.firstOrNull()?.let { meta("cover." + id, it) }
+        if (automatic) {
+            meta("auto." + id, "saved")
+            // Keep user downloads intact. Only the last 32 automatic extractions are retained.
+            list("""SELECT substr(key,6) FROM meta WHERE key GLOB 'auto.*' AND value='saved'
+                ORDER BY rowid DESC LIMIT -1 OFFSET 32""") { getString(0) }.forEach(::forgetText)
+        }
+    }
+
+    private fun forgetText(id: String) {
+        run("DELETE FROM fulltext WHERE id=?", id)
+        run("DELETE FROM meta WHERE key IN (?,?)", "auto." + id, "cover." + id)
+    }
+
+    fun clearText(id: String) {
+        forgetText(id)
+        meta("auto." + id, "dismissed")
+    }
 
     fun polled(id: Long, timestamp: Long) = meta("poll." + id, timestamp.toString())
     fun polls() = list("SELECT key,value FROM meta WHERE key LIKE 'poll.%'") {
         getString(0).substringAfter('.').toLong() to getString(1).toLong()
     }.toMap()
 
-    private val rowQuery = """SELECT a.id,a.source,a.title,a.link,a.published,a.summary,
+    private val columns = """SELECT a.id,a.source,a.title,a.link,a.published,a.summary,
         COALESCE(want_read,seen),COALESCE(want_star,star),truncated,
         name,label,folder,COALESCE(assigned,kind),section,marker,
-        want_read IS NOT NULL OR want_star IS NOT NULL,position,thumbnail"""
+        want_read IS NOT NULL OR want_star IS NOT NULL,position,"""
+    private val sourceIcon = ",(SELECT value FROM meta WHERE key='icon.'||a.source)"
+    private val rowQuery = columns + "COALESCE(NULLIF(thumbnail,''),(SELECT value FROM meta WHERE key='cover.'||a.id))" + sourceIcon
     private val bodyColumns = ",a.html,(SELECT value FROM meta WHERE key='byline.'||a.id)"
     private val from = " FROM articles a JOIN sources s ON a.source=s.feed"
     fun replaceBody(item: RssEntry): Boolean {
@@ -171,9 +205,9 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
         check(old.feed == item.feed)
         if (old.title == item.title && old.content == item.content && old.summary == item.summary &&
             old.link == item.link && old.thumbnail == item.thumbnail && old.truncated == item.truncated &&
-            old.author == item.author) return false
+            old.author == item.author && (item.sourceIcon == null || item.sourceIcon == old.sourceIcon)) return false
         byline(item)
-        if (old.link != item.link) clearText(item.id)
+        if (old.link != item.link) forgetText(item.id)
         run("""UPDATE articles SET title=?,link=?,summary=?,html=?,truncated=?,thumbnail=?
             WHERE id=? AND source=?""", item.title, item.link, item.summary, item.content.orEmpty(),
             bit(item.truncated), item.thumbnail, item.id, item.feed)
@@ -181,13 +215,14 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
     }
     private fun Cursor.story(content: Boolean) = Story(
         RssEntry(getString(0), getLong(1), getString(2), getString(3), getLong(4), getString(5),
-            getInt(6) == 0, getInt(7) != 0, if (content) getString(18) else null, getString(17),
-            truncated = getInt(8) != 0, author = if (content) getString(19).orEmpty() else ""),
+            getInt(6) == 0, getInt(7) != 0, if (content) getString(19) else null, getString(17),
+            truncated = getInt(8) != 0, author = if (content) getString(20).orEmpty() else "", sourceIcon = getString(18)),
         getString(9), getString(10), getLong(11), Kind.parse(getString(12)) ?: Kind.Article,
         Kind.parse(getString(13)), Marker.parse(getString(14)), getInt(15) != 0, getInt(16),
     )
 
-    fun article(id: String): Story = list(rowQuery + bodyColumns + from + " WHERE id=?", id) {
+    // The list can borrow a cover from the full version. The original subscription must stay independent.
+    fun article(id: String): Story = list(columns + "a.thumbnail" + sourceIcon + bodyColumns + from + " WHERE id=?", id) {
         story(true)
     }.single()
 
@@ -215,7 +250,8 @@ internal class ReaderStore(private val db: SQLiteDatabase, private val account: 
     }
 
     fun shelf(now: Long): ReaderShelf {
-        val values = list("SELECT key,value FROM meta WHERE key NOT GLOB 'byline.*'") {
+        val values = list("""SELECT key,value FROM meta WHERE key NOT GLOB 'byline.*'
+            AND key NOT GLOB 'icon.*' AND key NOT GLOB 'auto.*' AND key NOT GLOB 'cover.*'""") {
             getString(0) to getString(1)
         }.toMap()
         val rules = values.filterKeys { it.startsWith("rule.") }.entries.associate { (key, value) ->

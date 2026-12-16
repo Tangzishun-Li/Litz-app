@@ -16,6 +16,9 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.json.JSONObject
+import site.litzs.pulse.rss.GatewayImages
+import site.litzs.pulse.rss.ReaderWeb
+import site.litzs.pulse.widget.SourceSchedule
 
 internal fun rssMessage(error: Exception): String = when (error) {
     is java.net.ConnectException -> "无法连接订阅服务，请检查网关和网络"
@@ -33,6 +36,21 @@ internal object RssRequests {
         .callTimeout(25, TimeUnit.SECONDS)
         .readTimeout(24, TimeUnit.SECONDS)
         .build()
+    // An article must never share an authenticated connection, cookies or proxy with the service API.
+    private val articleClient by lazy {
+        OkHttpClient.Builder()
+            .proxy(java.net.Proxy.NO_PROXY)
+            .dns(ReaderWeb.publicDns())
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+    private enum class Payload { Data, Picture, Article, GatewayPicture }
+    private val imageTypes = setOf("png", "jpeg", "webp", "gif", "x-icon")
+
     class Group(private val part: Part) {
         val pending = mutableSetOf<Call>()
         private val revision = MutableStateFlow(0L)
@@ -82,9 +100,10 @@ internal object RssRequests {
 
     suspend fun call(
         context: Context, profile: Pairing, path: String, body: JSONObject? = null,
-        ticket: Long = generation.value, emptyPost: Boolean = false, transport: Call.Factory = client,
+        ticket: Long = generation.value, emptyPost: Boolean = false, transport: Call.Factory? = null,
         reader: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
+        require(path != "/rss/image")
         val article = path == "/rss/inbox" || path == "/rss/flags"
         require(if (reader) article || (path == "/rss" && body == null && !emptyPost) else !article)
         val group = if (reader) reading else maintenance
@@ -96,7 +115,7 @@ internal object RssRequests {
         checkActive()
         if (!service.ready || profile.url.trimEnd('/') != service.hub) throw PulseServiceError("请先验证手机")
         val bytes = body?.toString()?.toByteArray() ?: if (emptyPost) byteArrayOf() else null
-        val call = transport.newCall(PhoneIdentity.request(service.edge, path, bytes))
+        val call = (transport ?: client).newCall(PhoneIdentity.request(service.edge, path, bytes))
         execute(group, context, ticket, call, if (path == "/rss/inbox") 3L * 1024 * 1024 else 524288L, ::checkActive) {
             error(it) {
                 synchronized(this@RssRequests) {
@@ -105,6 +124,27 @@ internal object RssRequests {
                 }
             }
         }.toString(Charsets.UTF_8)
+    }
+
+    // An opaque ID only selects a picture on the already paired gateway. No URL is accepted.
+    suspend fun gatewayImage(
+        context: Context, profile: Pairing, ticket: Long, owner: String, id: String,
+        transport: Call.Factory?, checkImage: () -> Unit,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val safe = Regex("[0-9a-f]{64}")
+        require(safe.matches(owner) && safe.matches(id))
+        val service = ServiceProfile.routes
+        fun checkActive() {
+            if (!reading.active(context, ticket) || service != ServiceProfile.routes || SourceSchedule.account(context) != owner)
+                throw CancellationException("RSS 阅读已停用或连接已切换")
+            checkImage()
+        }
+        checkActive()
+        if (!service.ready || profile.url.trimEnd('/') != service.hub) throw PulseServiceError("请先验证手机")
+        val request = JSONObject().put("account", owner).put("id", id).toString().toByteArray()
+        val signed = PhoneIdentity.request(service.edge, "/rss/image", request)
+        execute(reading, context, ticket, (transport ?: client).newCall(signed), 2L * 1024 * 1024,
+            ::checkActive, Payload.GatewayPicture) { PulseServiceError("网关图片暂时不可用") }
     }
 
     // Direct FreshRSS calls never use the device signature.
@@ -129,18 +169,33 @@ internal object RssRequests {
     suspend fun publisher(context: Context, ticket: Long, url: String, image: Boolean = false,
                           transport: Call.Factory = client): ByteArray = withContext(Dispatchers.IO) {
         val request = okhttp3.Request.Builder().url(url).build()
-        require(request.url.isHttps && request.url.username.isEmpty() && request.url.password.isEmpty())
+        require(request.url.isHttps && request.url.username.isEmpty() && request.url.password.isEmpty() &&
+            !GatewayImages.embeddedIn(request.url))
         execute(reading, context, ticket, transport.newCall(request), (if (image) 5L else 2L) * 1024 * 1024, {
             if (!reading.active(context, ticket)) throw CancellationException("RSS 连接已变化")
-        }, image) { response ->
+        }, if (image) Payload.Picture else Payload.Data) { response ->
             PulseServiceError(if (response.code in 300..399) "地址要求跳转，请改用最终的 HTTPS 地址"
                 else "来源返回 HTTP " + response.code)
         }
     }
 
+    // Only the reader's foreground media and article extraction use this transport. User-entered
+    // subscription and account URLs retain their own explicit login and discovery paths.
+    suspend fun articleResource(
+        context: Context, ticket: Long, url: String, image: Boolean, transport: Call.Factory? = null,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val target = ReaderWeb.address(url, image) ?: throw PulseServiceError("此链接不适合自动访问")
+        val request = okhttp3.Request.Builder().url(target).build()
+        execute(reading, context, ticket, (transport ?: articleClient).newCall(request),
+            (if (image) 5L else 2L) * 1024 * 1024, {
+                if (!reading.active(context, ticket)) throw CancellationException("RSS 阅读已停用")
+            }, if (image) Payload.Picture else Payload.Article) { PulseServiceError("原站暂时不可用") }
+    }
+
     private suspend fun execute(
         group: Group, context: Context, ticket: Long, call: Call, max: Long,
-        checkActive: () -> Unit, image: Boolean = false, failure: (Response) -> PulseServiceError,
+        checkActive: () -> Unit, payload: Payload = Payload.Data,
+        failure: (Response) -> PulseServiceError,
     ): ByteArray {
         val bytes = suspendCancellableCoroutine<ByteArray> { continuation ->
             synchronized(this@RssRequests) {
@@ -161,9 +216,18 @@ internal object RssRequests {
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val result = response.use {
-                            if (!it.isSuccessful) throw failure(it)
+                            if (!it.isSuccessful || payload == Payload.GatewayPicture && it.code != 200) throw failure(it)
                             val body = it.body ?: throw PulseServiceError("服务未返回数据")
-                            if (image && body.contentType()?.type != "image") throw PulseServiceError("来源未提供图片")
+                            val mime = body.contentType()
+                            if (payload == Payload.GatewayPicture &&
+                                (mime == null || mime.type != "image" || mime.subtype !in imageTypes))
+                                throw PulseServiceError("网关未提供受支持的图片")
+                            if (payload == Payload.Picture && mime?.type != "image") throw PulseServiceError("来源未提供图片")
+                            if (payload == Payload.Article && mime?.let { type ->
+                                    type.type == "text" && type.subtype in setOf("html", "plain") ||
+                                        type.type == "application" && type.subtype == "xhtml+xml"
+                                } != true) throw PulseServiceError("原站未提供可读网页")
+                            if (body.contentLength() > max) throw PulseServiceError("内容过大")
                             val source = body.source()
                             if (source.request(max + 1)) throw PulseServiceError("订阅响应过大，请缩小范围")
                             source.readByteArray()
