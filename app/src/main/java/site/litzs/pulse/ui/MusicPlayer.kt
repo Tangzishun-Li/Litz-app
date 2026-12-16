@@ -188,6 +188,18 @@ private fun PlaybackTitle(name: String, compact: Boolean) {
     }
 }
 
+/** Reserve a clear end for short names and soften the cut as a long title scrolls past the controls. */
+private fun Modifier.lyricTitleMarquee(): Modifier = graphicsLayer {
+    compositingStrategy = CompositingStrategy.Offscreen
+}.drawWithCache {
+    val fade = Brush.horizontalGradient(listOf(Color.Black, Color.Transparent),
+        startX = (size.width - 16.dp.toPx()).coerceAtLeast(0f), endX = size.width.coerceAtLeast(1f))
+    onDrawWithContent {
+        drawContent()
+        drawRect(fade, blendMode = BlendMode.DstIn)
+    }
+}.basicMarquee().padding(end = 16.dp)
+
 @Composable
 private fun FavoriteGlyph(liked: Boolean) {
     if (!liked) {
@@ -416,7 +428,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                             Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                                 .clickable(onClickLabel = "歌曲详情") { details=true }
                                 .padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
-                                Text(t.name, Modifier.basicMarquee(), color = Navy, fontWeight = FontWeight.SemiBold,
+                                Text(t.name, Modifier.lyricTitleMarquee(), color = Navy, fontWeight = FontWeight.SemiBold,
                                     fontSize = 16.sp, maxLines = 1)
                             }
                             SourceButton(route, Modifier.width(48.dp), showLabel = false) { versions=true }
