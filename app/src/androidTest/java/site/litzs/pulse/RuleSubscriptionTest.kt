@@ -64,6 +64,9 @@ internal class ShelfFixture: Closeable {
                         "<div class='book'><a href='/v352'>书籍 352</a><i>青河</i></div>"
                     "/v352" -> "<h1>书籍 352</h1><b>三万字</b><p>雨夜的微光</p>"
                     "/find" -> "<div class='book'><a href='/title'>远山来信</a><i>阿青</i></div>"
+                    "/alternates" -> "<div class='book'><a href='/wrong'>远山来信</a><i>另一作者</i></div>"+
+                        "<div class='book'><a href='/unrelated'>另一本书</a><i>阿青</i></div>"+
+                        "<div class='book'><a href='/edition'>远山来信</a><i>阿青</i></div>"
                     "/title" -> "<div id='toc'><a href='/one'>第一章 初夏</a><a href='/two'>第二章 山风</a>"+
                         (if(extraChapter)"<a href='/three'>第三章 海面</a>" else "")+"</div>"
                     "/edition" -> "<div id='toc'><a href='/front'>序</a><a href='/front2'>卷首</a><a href='/one'>第三章 初夏</a><a href='/alt'>第四章 山风</a><a href='/three'>第五章 海面</a></div>"
@@ -1049,6 +1052,102 @@ class RuleSubscriptionTest {
             assertEquals("保留笔记",Notebook.all(c,v).single().note)
             assertEquals(1,ReaderStore.load(c,v.id).page)
         }finally{ReaderStore.remove(c,v)}
+    }
+
+    @Test fun repeatedFailuresDeferOnlyTheBrokenRuleAndRecoverAfterAManualSuccess() {
+        val a=ReadingSource(fixtureBook("https://garden.invalid/","庭院"))
+        val b=ReadingSource(fixtureBook("https://field.invalid/","原野"))
+        var now=100L
+        val health=EditionHealth {now}
+        val feeds=listOf(a,b)
+        val failure=SearchPage(a,problem=Outcome.SLOW.display)
+        repeat(3){health.report(SearchPage(a,problem=Outcome.ACCESS.display))}
+        assertEquals(feeds,health.order(feeds).first)
+        health.report(failure)
+        assertEquals(listOf(b,a),health.order(feeds).first)
+        health.report(failure)
+        assertEquals(listOf(a),health.order(feeds).second)
+        val revised=a.modified {put("searchUrl","/fixed?q={{key}}")}
+        assertEquals(listOf(revised,b),health.order(listOf(revised,b)).first)
+        now+=60_001
+        assertTrue(health.order(feeds).second.isEmpty())
+        health.report(failure)
+        assertEquals(listOf(b),health.order(feeds).first)
+        health.report(SearchPage(a))
+        assertEquals(feeds,health.order(feeds).first)
+    }
+
+    @Test fun editionLookupScopesResultsAndRejectsLateProgressOrAConflictingAuthor():Unit=runBlocking {
+        ShelfFixture().use {local->
+            val a=ReadingSource(fixtureBook(local.origin+"/","初本"))
+            val b=ReadingSource(fixtureBook(local.origin+"/new/","校订本").put("searchUrl","/alternates?q={{key}}"))
+            val locked=ReadingSource(fixtureBook(local.origin+"/script/","未授权").put("searchUrl","@js:ignored"))
+            Sources.change(c,listOf(a,b,locked))
+            val hit=Catalog.find(c,a,"远山").items.single()
+            val book=Serials.add(c,a,hit,WebRules.chapters(c,a,hit.url),1)
+            val search=EditionLookup(c,this,book.id)
+            val before=Editions.spacing(c)
+            val hasSpacing=ReaderStore.prefs(c).contains("edition-spacing-ms")
+            try {
+                val chapter=ChapterText.read(c,book,1)
+                val at=chapter.body.indexOf("藏着")
+                assertTrue(at>0)
+                ReaderStore.rememberAt(c,book,1,location=chapter.cfi(at),percent=71)
+                val old=Editions.details(c,ReaderStore.load(c,book.id))
+                assertFalse(locked in Editions.available(c,old))
+                assertFalse(old.compatible(SearchEdition(b,hit.copy(author="不同作者"))))
+                assertFalse(old.compatible(SearchEdition(b,hit.copy(title="另一本书"))))
+                search.bind(old)
+                Editions.setSpacing(c,30000)
+                search.find(old,listOf(b,a),old.title,true)
+                withTimeout(7000){while(search.completed==0)delay(20)}
+                assertTrue(search.running)
+                assertEquals(listOf(b.id),search.choices.map {it.site.id})
+                val candidate=search.choices.single()
+                search.find(old,listOf(a),"新关键词",true)
+                withTimeout(7000){while(search.running)delay(20)}
+                assertEquals("新关键词",search.searched)
+                assertEquals(setOf(a.id),search.pages.keys.toSet())
+                assertTrue(search.choices.isEmpty())
+                assertFalse(local.requests.contains("/wrong"))
+                // Changing the source list must interrupt the 30-second interval immediately,
+                // before the queued source receives the original title.
+                search.find(old,listOf(b,a),old.title,true)
+                withTimeout(7000){while(search.completed==0)delay(20)}
+                assertTrue(search.running)
+                assertEquals(1,search.choices.size)
+                val sent=local.requests.size
+                Sources.change(c,listOf(b,a))
+                withTimeout(3000){while(search.running)delay(20)}
+                assertEquals(sent,local.requests.size)
+                assertTrue(search.pages.isEmpty() && search.choices.isEmpty())
+                assertTrue(search.notice.contains("重新打开换源"))
+                val plan=Editions.preview(c,old,candidate)
+                assertEquals(3,plan.suggested)
+                val reads=local.requests.size
+                ReaderStore.rememberAt(c,book,1,location=chapter.cfi(at+1),percent=72)
+                assertTrue(runCatching {Editions.replace(c,plan,3,false)}.isFailure)
+                assertEquals(reads,local.requests.size)
+                assertEquals(chapter.cfi(at+1),ReaderStore.load(c,book.id).location)
+                ReaderStore.rememberAt(c,book,1,location=chapter.cfi(at),percent=71)
+                Notebook.save(c,book,listOf(Jot(Pointer(1,chapter.cfi(at,at+2)),"藏着","随记")))
+                val changed=Editions.replace(c,plan,3,false)
+                val target=ChapterText.read(c,changed,3)
+                val newAt=target.body.indexOf("藏着")
+                assertTrue(newAt>at)
+                assertEquals(target.cfi(newAt),changed.location)
+                assertEquals(target.cfi(newAt,newAt+2),Notebook.all(c,changed).single().point.cfi)
+                assertEquals(book.id,changed.id)
+                val undo=Editions.revert(c,Editions.details(c,changed),false)
+                assertEquals(chapter.cfi(at),undo.location)
+                assertEquals(71,undo.percent)
+            } finally {
+                search.clear()
+                if(hasSpacing)Editions.setSpacing(c,before)
+                else ReaderStore.prefs(c).edit().remove("edition-spacing-ms").apply()
+                ReaderStore.remove(c,book)
+            }
+        }
     }
 
     @Test fun editionCandidatePagingOffersAll351AndRechecksSourceBeforeFetching():Unit=runBlocking {

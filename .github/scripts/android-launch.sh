@@ -245,6 +245,9 @@ run_tests() {
         echo "::endgroup::"
         echo "::error::$group on $SUITE — missing, skipped, timed out or failed instrumentation"
         echo "| $group | 失败 | 见 $group.log |" >> "$GITHUB_STEP_SUMMARY"
+        if [[ "$group" == performance ]]; then
+            timeout 8 adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery" || true
+        fi
         exit 1
     fi
     result=$(grep -Eo 'OK \([1-9][0-9]* tests?\)' "$log" | tail -n 1)
@@ -303,6 +306,7 @@ case "$SUITE" in
         grep -q 'stream=epub medianMs=' "$report/pagination.log"
         grep -q 'stream=sources=1800 ' "$report/reader.log"
     run_tests performance
+    adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery"
     for measure in shelf1000 pages chapters; do
       test "$(grep -c "stream=reader52=$measure round=" "$report/performance.log")" -eq 5
     done
@@ -397,6 +401,9 @@ case "$SUITE" in
         (run_tests music17) || save_music_failure library
         seed
         (run_tests transport17 -e hosted 1) || save_music_failure transport
+        if adb shell test -d "/sdcard/Android/data/$pkg/files/reader-gallery"; then
+            adb pull "/sdcard/Android/data/$pkg/files/reader-gallery" "$report/reader-gallery"
+        fi
         adb uninstall "$pkg"
         adb install "$work/baseline.apk"
         adb install -r -t "$work/tests.apk"

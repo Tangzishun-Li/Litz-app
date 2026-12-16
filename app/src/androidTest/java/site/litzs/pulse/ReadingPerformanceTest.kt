@@ -2,6 +2,8 @@ package site.litzs.pulse
 
 import android.net.Uri
 import android.os.*
+import android.view.KeyEvent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -23,8 +25,10 @@ import org.junit.Assert.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
 import site.litzs.pulse.ui.*
+import site.litzs.pulse.ui.theme.ChajianTheme
 
 class ReadingPerformanceTest {
+    @get:Rule(order=1) val failureFrame=FailureFrame()
     @get:Rule val ui=createComposeRule()
     private val ctx=InstrumentationRegistry.getInstrumentation().targetContext
     @Before fun hosted() {
@@ -33,6 +37,437 @@ class ReadingPerformanceTest {
     }
     private val volume=Volume(digest("bench-book"),"山野札记","星河","TXT",1L,
         List(3){ Leaf("章节 "+it,"part-"+it) })
+
+    // Only the hosted, seeded emulator reaches these synthetic scenes.
+    private fun capture(name:String) {
+        ui.waitForIdle()
+        val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
+        automation.waitForIdle(250,5000)
+        val bitmap=checkNotNull(automation.takeScreenshot())
+        try {
+            val directory=File(ctx.getExternalFilesDir(null),"reader-gallery").apply {mkdirs()}
+            File(directory,"$name.png").outputStream().use {output->
+                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,output))
+            }
+        } finally {bitmap.recycle()}
+    }
+
+    @Test fun chooseOneOfHundredsOfGroupsAndRetryOnlyTheFailedBook() {
+        val folders=List(350){FOLDER+"书单 "+(it+1)}
+        val tabs=listOf("全部","在读","收藏")+folders
+        val rows=listOf("雪线以北","花窗下的雨","手写的时间","一盏茶","山路弯弯","岛屿图志").mapIndexed {i,name->
+            volume.copy(id=digest("shelf-sample-"+i),title=name,kind=if(i<2)"连载" else "TXT",
+                groups=listOf("书单 350"),author=listOf("竹影","月白","泉石")[i%3],
+                failed=i==0,newChapters=if(i==1)2 else 0,percent=if(i==0)45 else 0,plate=i)
+        }
+        var current by mutableStateOf("全部")
+        var opened:Volume?=null
+        var retried:Volume?=null
+        val actions=mutableListOf<ShelfPanel>()
+        val mode=ShelfOptions(portrait=3)
+        ui.setContent {
+            ChajianTheme {
+                Column(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
+                    ShelfHeader(rows,rows,current,tabs,mode,FolderStyle(),false,false,emptyList(),false,"",false,
+                        select={},manage={},sortMode={},categoryChange={current=it},show={actions.add(it)},
+                        keyword={},search={},update={},unlock={},recent=rows.first(),read={opened=it})
+                    ShelfGrid(rows,rows,emptyList(),current,mode,false,false,false,false,emptyList(),false,
+                        {},{},{opened=it},{},{},{},{},retry={retried=it})
+                }
+            }
+        }
+        val retry=ui.onNodeWithText("重试查更").assertIsDisplayed()
+        capture("shelf")
+        retry.performTouchInput {click(center)}
+        ui.runOnIdle {assertEquals(rows.first(),retried);assertNull(opened)}
+        listOf("导入","找书","书源","订阅","足迹").forEach {label->
+            ui.onNodeWithText(label).assertIsDisplayed().performTouchInput {click(center)}
+        }
+        ui.runOnIdle {
+            assertEquals(listOf(ShelfPanel.ADD,ShelfPanel.REMOTE,ShelfPanel.SOURCES,ShelfPanel.RULES,ShelfPanel.HISTORY),actions)
+        }
+        ui.onNodeWithContentDescription("切换书组").performClick()
+        ui.onNodeWithText("自建 350").performClick()
+        ui.onNode(hasText("在读") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        capture("groups")
+        ui.onNodeWithTag("shelf-group-query").performTextInput("350")
+        ui.onNode(hasText("书单 350") and hasAnyAncestor(isDialog())).assertIsDisplayed().performClick()
+        ui.runOnIdle {assertEquals(folders.last(),current)}
+        ui.onNodeWithText("书单 350").assertIsDisplayed()
+    }
+
+    @Test fun toolsKeepCatalogActionsHelpAndStatisticsReachable() {
+        val v=volume.copy(kind="连载",sourceName="合成书站")
+        ui.setContent {
+            ChajianTheme {
+                val scope=rememberCoroutineScope()
+                val session=remember {ReadingSession(ctx,v,scope).apply {page=ReaderSheet.TOOLS}}
+                Box(Modifier.fillMaxSize().background(Paper)){ReadingPanels(session)}
+            }
+        }
+        listOf("当前书源","换源","更新目录","目录日志","自动翻页").forEach {label->
+            ui.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
+        }
+        capture("tools")
+        ui.onNodeWithText("阅读帮助").performScrollTo().performClick()
+        ui.onNodeWithText("翻页与返回").assertIsDisplayed()
+        ui.onNodeWithText("知道了").performClick()
+        ui.onNodeWithText("快速替换").performScrollTo().performClick()
+        ui.onNodeWithText("应用替换").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("阅读统计").performScrollTo().performClick()
+        ui.onNodeWithText("阅读记录").assertIsDisplayed()
+    }
+
+    @Test fun previewOnTheRealPageThenResetCancelAndSaveOnlyThisBook() {
+        val file=File(ctx.cacheDir,"溪畔手记.txt")
+        file.writeText("第一章　归途\n"+List(70){"山道转弯，远处传来一声钟响。溪水从石缝间流过，竹影落在桥上。"}.joinToString("\n"))
+        val v=runBlocking {
+            ReaderStore.importBook(ctx,Uri.fromFile(file))
+            ReaderStore.books(ctx).first {it.title=="溪畔手记"}
+        }
+        val shared=ReadingStyle.load(ctx)
+        lateinit var r:ReadingSession
+        try {
+            ReadingStyle().save(ctx,v.id)
+            ui.setContent {
+                ChajianTheme {
+                    val scope=rememberCoroutineScope()
+                    r=remember {ReadingSession(ctx,v,scope)}
+                    ReaderSurface(r){}
+                    ReadingPanels(r)
+                }
+            }
+            ui.waitUntil(12000){!r.busy && r.position.cfi.isNotEmpty()}
+            val first=ui.runOnIdle {r.position}
+            ui.runOnIdle {r.turn(true)}
+            ui.waitUntil(6000){r.position!=first}
+            val point=ui.runOnIdle {r.position}
+            ui.runOnIdle {r.page=ReaderSheet.SETTINGS}
+            ui.onNodeWithText("开始试调").performClick()
+            ui.onNodeWithText("页面").performClick()
+            capture("page-settings")
+            ui.onNodeWithText("对称边距").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("增大右边距").performScrollTo().performClick()
+            ui.onNodeWithText("细分隔线").performScrollTo().performClick()
+            ui.onNodeWithText("时间").performScrollTo().performClick()
+            ui.onNodeWithText("整页预览").performClick()
+            ui.onNodeWithContentDescription("返回试调").assertIsDisplayed()
+            ui.runOnIdle {
+                assertEquals(25,r.style.rightInset)
+                assertTrue(r.style.rules)
+                assertFalse(r.style.showTime)
+                assertEquals(point,r.layoutPoint)
+                r.persist(false)
+            }
+            assertEquals(point.cfi,ReaderStore.progress(ctx,v).location)
+            assertEquals(ReadingStyle(),ReadingStyle.load(ctx,v.id))
+            ui.waitUntil(5000){ui.onAllNodesWithText("轻点返回试调").fetchSemanticsNodes().isEmpty()}
+            capture("page-preview")
+            ui.onNodeWithContentDescription("返回试调").performTouchInput {click(center)}
+            ui.waitUntil(6000){ui.onAllNodesWithText("页面").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText("页面").assertIsSelected()
+            ui.onNodeWithText("细分隔线").assertIsDisplayed().assertIsOn()
+            ui.onNodeWithText("试调默认页面").performScrollTo().performClick()
+            ui.runOnIdle {assertEquals(ReadingStyle(),r.style)}
+            ui.onNodeWithContentDescription("增大左右").performScrollTo().performClick()
+            ui.onNodeWithText("放弃").performClick()
+            ui.runOnIdle {assertEquals(ReadingStyle(),r.style);assertFalse(r.previewing)}
+            ui.onNodeWithText("开始试调").performClick()
+            ui.onNodeWithText("间距").performClick()
+            ui.onNodeWithContentDescription("减小字距").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("减小字距").performClick()
+            ui.onNodeWithText("-4%").assertIsDisplayed()
+            ui.onNodeWithText("仅应用本书").performScrollTo().performClick()
+            assertEquals(-1,ReadingStyle.load(ctx,v.id).spacing)
+            assertEquals(shared,ReadingStyle.load(ctx))
+        } finally {
+            ReadingStyle.remove(ctx,v.id)
+            runBlocking {ReaderStore.remove(ctx,v)}
+            file.delete()
+        }
+    }
+
+    @Test fun physicalPageKeysRespectFocusDirectionLongPressAndBoundaries() {
+        val v=volume.copy(id=digest("reader-key-fixture"),kind="PDF")
+        lateinit var session:ReadingSession
+        lateinit var window:android.view.Window
+        try {
+            ReadingStyle().save(ctx,v.id)
+            ui.setContent {
+                window=fixtureWindow(androidx.compose.ui.platform.LocalView.current.context)
+                val scope=rememberCoroutineScope()
+                session=remember {ReadingSession(ctx,v,scope)}
+                Column(Modifier.fillMaxSize().readingKeys(session).safeDrawingPadding()) {
+                    androidx.compose.material3.OutlinedTextField("编辑",{},singleLine=true)
+                }
+            }
+            fun press(code:Int,repeat:Int=0,modifiers:Int=0)=ui.runOnIdle {
+                val time=SystemClock.uptimeMillis()
+                val down=KeyEvent(time,time,KeyEvent.ACTION_DOWN,code,repeat,modifiers)
+                val used=window.superDispatchKeyEvent(down)
+                window.superDispatchKeyEvent(KeyEvent.changeAction(down,KeyEvent.ACTION_UP))
+                used
+            }
+            fun expect(section:Int?) {
+                ui.runOnIdle {
+                    assertEquals(section,session.jumping?.section)
+                    session.jumping=null
+                }
+            }
+            assertTrue(press(KeyEvent.KEYCODE_PAGE_DOWN))
+            expect(1)
+            assertTrue(press(KeyEvent.KEYCODE_PAGE_DOWN,3))
+            expect(null)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            expect(null)
+            ui.runOnIdle {assertEquals("已经在首页",session.notice)}
+            press(KeyEvent.KEYCODE_VOLUME_DOWN)
+            expect(null)
+            ui.runOnIdle {
+                session.set(session.style.copy(volume=true,reverse=true))
+                session.position=Pointer(1)
+            }
+            press(KeyEvent.KEYCODE_VOLUME_DOWN)
+            expect(2)
+            press(KeyEvent.KEYCODE_VOLUME_UP)
+            expect(0)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            expect(0)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            expect(2)
+            press(KeyEvent.KEYCODE_SPACE,modifiers=KeyEvent.META_SHIFT_ON)
+            expect(0)
+            press(KeyEvent.KEYCODE_PAGE_DOWN,modifiers=KeyEvent.META_CTRL_ON)
+            expect(null)
+            ui.runOnIdle {session.position=Pointer(2)}
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            expect(null)
+            ui.runOnIdle {
+                assertEquals("已经到末页",session.notice)
+                session.page=ReaderSheet.TOOLS
+            }
+            press(KeyEvent.KEYCODE_VOLUME_UP)
+            expect(null)
+            ui.runOnIdle {session.page=null;session.visible=true}
+            press(KeyEvent.KEYCODE_PAGE_UP)
+            expect(null)
+            ui.runOnIdle {session.visible=false}
+            ui.onNode(hasSetTextAction()).performClick().assertIsFocused()
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            press(KeyEvent.KEYCODE_PAGE_UP)
+            press(KeyEvent.KEYCODE_VOLUME_UP)
+            expect(null)
+        } finally {ReadingStyle.remove(ctx,v.id)}
+    }
+
+    @Test fun realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled() {
+        val directory=File(ctx.cacheDir,"install").apply {mkdirs()}
+        val sample=File(directory,"reader-transport.wav")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("codec-fixture/Canyon.wav").use {input->
+            sample.outputStream().use {input.copyTo(it)}
+        }
+        val uri=androidx.core.content.FileProvider.getUriForFile(ctx,ctx.packageName+".install",sample).toString()
+        val tracks=listOf("溪流","黄昏").mapIndexed {i,name->
+            Track((490+i).toString().padStart(24,'7'),name,"合成乐队","四季","本机",12,"song","","",
+                sample.length(),"",uri)
+        }
+        val text=File(ctx.cacheDir,"雨后山林.txt")
+        text.writeText("第一章　山中\n"+List(50){"清溪边的青苔还带着雨水，山里传来一声鸟鸣。沿着石阶向前，便能看见远处的村落。"}.joinToString("\n"))
+        val v=runBlocking {
+            ReaderStore.importBook(ctx,Uri.fromFile(text))
+            ReaderStore.books(ctx).first {it.title=="雨后山林"}
+        }
+        var enabled by mutableStateOf(true)
+        val old=LitzPlayer.state.value
+        lateinit var session:ReadingSession
+        fun awaitTrack(index:Int,playing:Boolean) {
+            ui.waitUntil(15000) {
+                val state=LitzPlayer.state.value
+                state.track?.key==tracks[index].key && state.playing==playing && !state.loading &&
+                    (!playing || state.position>0)
+            }
+        }
+        try {
+            ReadingStyle().save(ctx,v.id)
+            ui.setContent {
+                val scope=rememberCoroutineScope()
+                session=remember {ReadingSession(ctx,v,scope)}
+                val parts=if(enabled)Part.entries.toSet() else Part.entries.toSet()-Part.MUSIC
+                CompositionLocalProvider(LocalParts provides parts) {
+                    ChajianTheme {ReaderSurface(session){}}
+                }
+            }
+            ui.waitUntil(12000){!session.busy && session.position.cfi.isNotEmpty()}
+            ui.runOnIdle {LitzPlayer.adopt(ctx,Deck(tracks))}
+            val expand=ui.onNodeWithContentDescription("展开阅读音乐")
+            ui.waitUntil(6000){ui.onAllNodesWithContentDescription("展开阅读音乐").fetchSemanticsNodes().isNotEmpty()}
+            val paper=ui.onNodeWithContentDescription("清溪边",substring=true)
+            val bounds=paper.fetchSemanticsNode().boundsInRoot
+            val point=ui.runOnIdle {session.position}
+            expand.performTouchInput {click(center)}
+            val play=ui.onNodeWithContentDescription("继续播放音乐")
+            assertTrue(play.fetchSemanticsNode().boundsInRoot.top>=bounds.bottom)
+            assertEquals(bounds,paper.fetchSemanticsNode().boundsInRoot)
+            play.performTouchInput {click(center)}
+            awaitTrack(0,true)
+            ui.onNodeWithContentDescription("暂停音乐").performClick()
+            awaitTrack(0,false)
+            capture("music")
+            play.performClick()
+            awaitTrack(0,true)
+            ui.onNodeWithContentDescription("播放下一首").performClick()
+            awaitTrack(1,true)
+            ui.onNodeWithText("黄昏").assertIsDisplayed()
+            ui.onNodeWithContentDescription("收起阅读音乐").performClick()
+            expand.assertIsDisplayed()
+            assertEquals(bounds,paper.fetchSemanticsNode().boundsInRoot)
+            ui.runOnIdle {assertEquals(point,session.position);enabled=false}
+            expand.assertDoesNotExist()
+            ui.runOnIdle {session.visible=true}
+            ui.onNodeWithContentDescription("播放下一首").assertDoesNotExist()
+            ui.runOnIdle {enabled=true;session.set(session.style.copy(footer=false))}
+            ui.onNodeWithContentDescription("播放下一首").assertIsDisplayed()
+        } finally {
+            ui.runOnIdle {
+                LitzPlayer.stop(ctx,true)
+                if(old.track!=null)LitzPlayer.adopt(ctx,old)
+            }
+            ReadingStyle.remove(ctx,v.id)
+            runBlocking {ReaderStore.remove(ctx,v)}
+            sample.delete()
+            text.delete()
+        }
+    }
+
+    @Test fun compactEditionPickerKeepsMatchAndActionsAtReducedHeight() {
+        val source=ReadingSource(fixtureBook("https://lake.invalid/","湖畔书屋"))
+        val hit=ShelfHit(volume.title,volume.author,"https://lake.invalid/book")
+        val old=OriginalWork(volume,volume.title,volume.author,"first","",volume.pages.map {it.title},1,1,"","",false)
+        val chapters=List(90){WebChapter("山行 "+(it+1),hit.url+"/"+it)}
+        val preview=EditionPreview(old,SearchEdition(source,hit),chapters,17)
+        var chosen by mutableIntStateOf(17)
+        var trial=-1
+        var confirmed=""
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
+                    val scale=LocalDensity.current.density*390f/640f
+                    CompositionLocalProvider(LocalDensity provides Density(scale,1.15f)) {
+                        // Available content after the landscape sheet and keyboard take their insets.
+                        Column(Modifier.size(640.dp,224.dp).background(Panel)) {
+                            EditionChapterPicker(preview,chosen,enabled=true,saveAs=true,
+                                choose={chosen=it},confirm={confirmed=it},read={trial=chosen})
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5000){ui.onAllNodesWithText("18   山行 18").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("18   山行 18").assertIsDisplayed()
+        ui.onNodeWithText("试读").assertIsDisplayed().performTouchInput {click(center)}
+        ui.runOnIdle {assertEquals(17,trial)}
+        ui.onNode(hasSetTextAction()).performTextReplacement("29")
+        ui.waitUntil(5000){ui.onAllNodesWithText("29   山行 29").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("29   山行 29").assertIsDisplayed().performTouchInput {click(center)}
+        ui.onNodeWithText("整本换源").assertIsDisplayed().performTouchInput {click(center)}
+        ui.runOnIdle {assertEquals(28,chosen);assertEquals("整本换源",confirmed)}
+    }
+
+    @Test fun keepReadingDuringEditionDiscoveryThenAlignTheNewCurrentChapter() {
+        val previous=Sources.list(ctx)
+        val spacing=Editions.spacing(ctx)
+        val stored=ReaderStore.prefs(ctx).contains("edition-spacing-ms")
+        ShelfFixture().use {fixture->
+            val first=ReadingSource(fixtureBook(fixture.origin+"/","山间书屋"))
+            val other=ReadingSource(fixtureBook(fixture.origin+"/second/","湖畔书屋")
+                .put("searchUrl","/alternates?q={{key}}"))
+            Sources.change(ctx,listOf(other,first))
+            val v=runBlocking {
+                val hit=Catalog.find(ctx,first,"远山").items.single()
+                val book=Serials.add(ctx,first,hit,WebRules.chapters(ctx,first,hit.url),0)
+                Serials.page(ctx,book,1)
+            }
+            lateinit var session:ReadingSession
+            var lookup:EditionLookup?=null
+            fun visible(label:String) {
+                ui.waitUntil(12000){ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()}
+                ui.onNodeWithText(label).assertIsDisplayed()
+            }
+            try {
+                ReadingStyle().save(ctx,v.id)
+                // The first source answers immediately. Hold the second in the real rate limiter.
+                Editions.setSpacing(ctx,30000)
+                ui.setContent {
+                    val scope=rememberCoroutineScope()
+                    session=remember {ReadingSession(ctx,v,scope)}
+                    ChajianTheme {
+                        ReaderSurface(session){}
+                        SerialReader(session)
+                        ReadingPanels(session)
+                    }
+                }
+                ui.waitUntil(12000){!session.busy && session.position.cfi.isNotEmpty()}
+                lookup=session.editions
+                val firstPage=ui.onNodeWithContentDescription("初夏的风",substring=true)
+                firstPage.performTouchInput {click(center)}
+                ui.onNodeWithText("换源").performClick()
+                visible("找版本")
+                ui.onNodeWithText("找版本").performClick()
+                ui.waitUntil(12000){session.editions.running && session.editions.choices.size==1}
+                ui.onNodeWithText("另一作者",substring=true).assertDoesNotExist()
+                ui.onNodeWithText("另一本书").assertDoesNotExist()
+                capture("edition-search")
+                ui.onNodeWithText("继续阅读").performClick()
+                firstPage.performTouchInput {click(Offset(width*.82f,center.y))}
+                ui.waitUntil(8000){session.position.section==1}
+                ui.runOnIdle {assertTrue(session.editions.running);assertEquals(-1,session.changeAt)}
+                ui.onNodeWithContentDescription("树梢藏着",substring=true).performTouchInput {click(center)}
+                visible("搜索中")
+                ui.onNodeWithText("换源").performClick()
+                visible("停止")
+                ui.onNodeWithText("停止").performClick()
+                ui.runOnIdle {assertFalse(session.editions.running)}
+                visible("阿青 · 湖畔书屋")
+                ui.onNodeWithText("阿青 · 湖畔书屋").performClick()
+                visible("已匹配「第四章 山风」")
+                assertEquals(1,fixture.requests.count {it=="/alternates"})
+                assertFalse(fixture.requests.contains("/alt"))
+                capture("edition-aligned")
+                ui.onNodeWithText("5   第五章 海面").assertIsDisplayed().performClick()
+                ui.onNodeWithText("试读").performClick()
+                visible("收起试读")
+                ui.onNodeWithText("海面上的灯塔",substring=true).assertIsDisplayed()
+                capture("edition-trial")
+                ui.onNodeWithText("收起试读").performClick()
+                assertEquals(1,ReaderStore.load(ctx,v.id).page)
+                assertFalse(fixture.requests.contains("/alt"))
+                ui.onNodeWithText("4   第四章 山风").performClick()
+                visible("将从「第四章 山风」继续")
+                ui.onNodeWithText("整本换源").performClick()
+                ui.onNodeWithText("确认").performClick()
+                ui.waitUntil(12000){session.changeAt<0 && session.position.section==3 && !session.busy}
+                ui.runOnIdle {
+                    assertEquals(v.id,session.book.id)
+                    assertTrue(session.editions.choices.isEmpty())
+                }
+                val changed=ReaderStore.load(ctx,v.id)
+                assertEquals(3,changed.page)
+                assertEquals("湖畔书屋",changed.sourceName)
+                assertEquals(1,fixture.requests.count {it=="/alt"})
+                assertFalse(fixture.requests.contains("/wrong"))
+                assertFalse(fixture.requests.contains("/unrelated"))
+                Sources.change(ctx,previous,setOf(first.id,other.id))
+                assertTrue(runBlocking {ReaderStore.content(ctx,changed,3)}.contains("新版本"))
+            } finally {
+                ui.runOnIdle {lookup?.clear()}
+                ReadingStyle.remove(ctx,v.id)
+                runBlocking {ReaderStore.remove(ctx,v)}
+                Sources.change(ctx,previous,setOf(first.id,other.id))
+                if(stored)Editions.setSpacing(ctx,spacing)
+                else ReaderStore.prefs(ctx).edit().remove("edition-spacing-ms").apply()
+            }
+        }
+    }
 
     private fun fixtureWindow(ctx:android.content.Context):android.view.Window {
         var c=ctx

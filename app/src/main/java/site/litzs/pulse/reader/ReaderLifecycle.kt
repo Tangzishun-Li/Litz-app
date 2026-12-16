@@ -71,6 +71,7 @@ internal fun ReaderLifecycle(r: ReadingSession) {
         owner.lifecycle.addObserver(obs)
         onDispose {
             owner.lifecycle.removeObserver(obs)
+            r.editions.clear()
             ctx.unregisterReceiver(screen)
             observe(true)
             pager.cancel()
@@ -92,11 +93,6 @@ internal fun ReaderLifecycle(r: ReadingSession) {
         }
     }
     if (a == null) return
-    val keys = style.volume && r.page == null && r.draft == null && resumed
-    DisposableEffect(keys, a) {
-        if (keys) a.pageKey = r::turn
-        onDispose { a.pageKey = null }
-    }
     DisposableEffect(style.portrait, a) {
         val old = a.requestedOrientation
         if (style.portrait)

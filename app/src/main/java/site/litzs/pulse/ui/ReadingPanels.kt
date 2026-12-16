@@ -168,16 +168,22 @@ internal fun ReadingPanels(r: ReadingSession) {
                 ReaderSheet.COMMENTS -> "我的段评"
             }
         key(page) {
-            LibrarySheet(label, close, r.book.title) {
-                when (page) {
-                    ReaderSheet.CONTENTS -> Contents(r)
-                    ReaderSheet.NOTES -> Notes(r)
-                    ReaderSheet.LOOKUP -> Finder(r)
-                    ReaderSheet.SETTINGS -> ReadingSettings(r)
-                    ReaderSheet.TOOLS -> ReadingTools(r)
-                    ReaderSheet.INFO -> BookReport(r.book)
-                    ReaderSheet.PACE -> ChapterPaceDesk(r)
-                    ReaderSheet.COMMENTS -> ChapterComments(r)
+            val holder=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            // The full-page trial removes the Dialog and its own saveable-state registry.
+            val settingsTab=rememberSaveable {mutableIntStateOf(0)}
+            val settingsScroll=key(settingsTab.intValue){rememberScrollState()}
+            if(!r.inspecting)holder.SaveableStateProvider("reader-sheet") {
+                LibrarySheet(label, close, r.book.title) {
+                    when (page) {
+                        ReaderSheet.CONTENTS -> Contents(r)
+                        ReaderSheet.NOTES -> Notes(r)
+                        ReaderSheet.LOOKUP -> Finder(r)
+                        ReaderSheet.SETTINGS -> ReadingSettings(r,settingsTab,settingsScroll)
+                        ReaderSheet.TOOLS -> ReadingTools(r)
+                        ReaderSheet.INFO -> BookReport(r.book)
+                        ReaderSheet.PACE -> ChapterPaceDesk(r)
+                        ReaderSheet.COMMENTS -> ChapterComments(r)
+                    }
                 }
             }
         }

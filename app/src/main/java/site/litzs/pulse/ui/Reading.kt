@@ -359,7 +359,7 @@ internal fun Bookshelf(read: () -> Unit) {
                 else {focused=v;panel=ShelfPanel.ENTRY}
             },categoryChange=::changeCategory,show={panel=it},refresh=::refresh,preparing=matches==null && !reviewing,
             searching=term.isNotBlank() || refinement.active,reviewing=reviewing,styles=snapshot?.styles.orEmpty(),
-            query=term,refinement=refinement)
+            query=term,refinement=refinement,retry={check(listOf(it))})
     }
     when (panel) {
         ShelfPanel.FILTER -> ShelfFilters(ordered.orEmpty(),query,refinement,::close) {

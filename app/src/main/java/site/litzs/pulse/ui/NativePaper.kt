@@ -81,7 +81,9 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
     val s=r.style
     val scale=LocalDensity.current.density
     val book=r.book
-    val type=s.copy(animate=false,turnMs=110,rate=30,tap=0,tapZones="",volume=false,awake=false,brightness=-1,pullMark=false)
+    // Footer labels, playback or keyboard preferences do not invalidate cached pages.
+    val type=s.copy(animate=false,turnMs=110,rate=30,tap=0,tapZones="",volume=false,awake=false,brightness=-1,
+        pullMark=false,heading=0,footer=false,showTime=false,showPage=false,showProgress=false,folioSize=12,rules=false)
     val layout=remember(bounds,scale,type,book){
         if(bounds.width<100||bounds.height<100)null else NativeLayout(r.context,book,type,bounds.width,bounds.height,scale)
     }
@@ -124,7 +126,8 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
         try {
             coroutineScope {
                 var currentJob:Job?=launch(start=CoroutineStart.UNDISPATCHED) {
-                    place(r.position.section,point=r.position)
+                    val anchor=r.layoutPoint
+                    place(anchor.section,point=anchor)
                 }
                 for(move in r.moves) {
                     when(move) {
