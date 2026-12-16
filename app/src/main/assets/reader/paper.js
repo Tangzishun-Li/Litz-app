@@ -282,7 +282,7 @@ function pageCounter(r,i,item,range){
     return (page-first+1)+' / '+(next-first)
 }
 
-let warming=-1
+let warming=-1, projectedRange
 function where({section,cfi,fraction,range,tocItem}){
     const r=view.renderer
     const i=section?.current??r.getContents()[0]?.index??0
@@ -293,6 +293,7 @@ function where({section,cfi,fraction,range,tocItem}){
         : view.isFixedLayout?(i+1)+' / '+total:Math.round(bound(100*r.start/Math.max(1,r.viewSize-r.size),0,100))+'%'
     const percent=Math.round(bound((Number.isFinite(fraction)?fraction:i/total)*100,0,100))
     last={section:i,tocHref:tocItem?.href||'',cfi:cfi||'',percent,title:labelText,counter,excerpt:title(range?.toString()).slice(0,96),canBack:view.history.canGoBack}
+    projectedRange=range
     tell('position',last)
     if (i!==warming){
         warming=i
@@ -533,6 +534,33 @@ async function receive(m){
             notes=m.notes
             for(const n of notes)if(n.cfi&&!n.bookmark)await markOne(n)
             break
+        case 'cast-page': {
+            // The link sees the renderer's current range only. Never pass chapter HTML,
+            // resources, CFI metadata or document links to the remote browser.
+            const range=projectedRange, images=[]
+            const doc=range?.startContainer?.ownerDocument
+            if(doc&&range){
+                for(const img of doc.images){
+                    if(images.length===2)break
+                    try{
+                        if(!img.complete||img.naturalWidth<48||!range.intersectsNode(img))continue
+                        const factor=Math.min(1,1024/Math.max(img.naturalWidth,img.naturalHeight))
+                        const canvas=document.createElement('canvas')
+                        canvas.width=Math.floor(img.naturalWidth*factor)
+                        canvas.height=Math.floor(img.naturalHeight*factor)
+                        const ctx=canvas.getContext('2d')
+                        ctx.fillStyle='#fff'
+                        ctx.fillRect(0,0,canvas.width,canvas.height)
+                        ctx.drawImage(img,0,0,canvas.width,canvas.height)
+                        const jpeg=canvas.toDataURL('image/jpeg',.82).split(',')[1]
+                        if(jpeg && jpeg.length<=1300000)images.push(jpeg)
+                    }catch{}
+                }
+            }
+            tell('cast-page',{section:last.section,cfi:last.cfi,sequence:m.sequence,
+                body:(range?.toString()||'').slice(0,48000),images})
+            return
+        }
         case 'turn':return m.next?view.next():view.prev()
         case 'go':return goTo(m.cfi||m.href||m.section,m.hit)
         case 'percent':return view.goToFraction(bound(m.value/100,0,.99999))

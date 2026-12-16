@@ -30,6 +30,7 @@ internal enum class ReaderSheet {
 }
 
 internal class ReadingSession(val context: Context, initial: Volume, val scope: CoroutineScope) {
+    val cast = site.litzs.pulse.reader.cast.ReadingCast()
     var book by mutableStateOf(initial)
     // Session-scoped and byte-bounded. Never keep a previous book in a process-wide cache.
     private val images = object : android.util.LruCache<String, android.graphics.Bitmap>(
@@ -657,6 +658,17 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
                 s("counter"),
             )
         when (s("type")) {
+            "cast-page" -> {
+                if (cast.active && j.optLong("sequence", -1) == cast.request &&
+                    j.optInt("section") == position.section && s("cfi") == position.cfi) {
+                    val photos = j.optJSONArray("images")
+                    val images = List((photos?.length() ?: 0).coerceAtMost(2)) { i ->
+                        photos?.optString(i).orEmpty()
+                    }.filter { it.length in 1..1_300_000 }
+                    cast.web = site.litzs.pulse.reader.cast.ReadingCast.WebPage(
+                        position.section, position.cfi, s("body").take(48_000), images)
+                }
+            }
             "toc" -> {
                 if(restricted)return // Never replace the real table of contents with a partial one.
                 val arr = j.optJSONArray("items") ?: return

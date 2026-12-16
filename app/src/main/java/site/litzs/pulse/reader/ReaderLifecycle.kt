@@ -92,7 +92,7 @@ internal fun ReaderLifecycle(r: ReadingSession) {
         }
     }
     if (a == null) return
-    val keys = style.volume && r.page == null && r.draft == null && resumed
+    val keys = style.volume && !r.cast.showing && r.page == null && r.draft == null && resumed
     DisposableEffect(keys, a) {
         if (keys) a.pageKey = r::turn
         onDispose { a.pageKey = null }
@@ -103,7 +103,8 @@ internal fun ReaderLifecycle(r: ReadingSession) {
             a.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         onDispose { if (style.portrait) a.requestedOrientation = old }
     }
-    DisposableEffect(style.brightness, style.awake, a, resumed, r.auto) {
+    val casting = r.cast.server != null
+    DisposableEffect(style.brightness, style.awake, a, resumed, r.auto, casting) {
         val w = a.window
         val old = w.attributes.screenBrightness
         val kept = w.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
@@ -113,7 +114,7 @@ internal fun ReaderLifecycle(r: ReadingSession) {
                     w.attributes.apply {
                         screenBrightness = style.brightness.coerceAtLeast(1) / 100f
                     }
-            if (style.awake || r.auto) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (style.awake || r.auto || casting) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
             if (w.attributes.screenBrightness != old)

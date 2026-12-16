@@ -480,6 +480,9 @@ internal fun ReadingTools(r: ReadingSession) {
             }
         }
         if (r.book.kind == "PDF" && android.os.Build.VERSION.SDK_INT >= 35) PdfExtract(r)
+        Shortcut(Mark.PC,"网页投屏",if(r.cast.active) "已连接 · 管理或结束投屏" else "用电脑浏览器接着读") {
+            r.offerCast()
+        }
         if(r.book.online)SerialTools(r,false)
         if(ProgressReview.enabled(r.book)) {
             Shortcut(Mark.CLOUD,"本书进度","对照服务器，选择保留手机或服务器的位置") {

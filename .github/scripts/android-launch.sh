@@ -300,6 +300,8 @@ case "$SUITE" in
         seed
         run_tests reader
         run_tests pagination
+        adb pull "/sdcard/Android/data/$pkg/files/cast-fixtures/screen.png" "$report/reading-companion.png"
+        test -s "$report/reading-companion.png"
         grep -q 'stream=epub medianMs=' "$report/pagination.log"
         grep -q 'stream=sources=1800 ' "$report/reader.log"
     run_tests performance
