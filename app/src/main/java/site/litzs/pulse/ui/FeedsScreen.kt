@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.*
 import java.time.Instant
 import kotlinx.coroutines.CancellationException
@@ -60,11 +61,21 @@ internal fun youtubeHandle(raw: String): String? {
     }
 }
 
-private fun validFeedName(s: String) = s.length <= 48 && s.none { it.isISOControl() || it in "<>" }
-
 private fun checked(s: String) = runCatching { Instant.parse(s).epochSecond }.getOrNull()
 
-private fun reportText(r: FeedReport): String {
+internal fun sourceProblem(code: String) = when (code) {
+    "auth", "401", "403" -> "来源拒绝访问，请检查订阅权限"
+    "404" -> "来源地址已失效，请核对订阅"
+    "limited", "429" -> "来源限制请求频率，请稍后重试"
+    "network" -> "服务器无法连接来源"
+    "timeout" -> "来源响应超时"
+    "tls" -> "来源证书校验失败"
+    "format", "parse" -> "来源未返回可解析的订阅内容"
+    "upstream" -> "来源服务暂时不可用"
+    else -> "服务器未提供具体原因，可检查服务健康和来源访问权限"
+}
+
+internal fun reportText(r: FeedReport, withTime: Boolean = true): String {
     val action =
         when {
             r.target.startsWith("add/") -> "添加视频源"
@@ -72,14 +83,16 @@ private fun reportText(r: FeedReport): String {
             r.target.startsWith("resume/") -> "恢复抓取"
             r.target.startsWith("move/") -> "移动分类"
             r.target.startsWith("rename/") -> "修改名称"
+            r.target.startsWith("rename-category/") -> "修改分类"
             else -> "抓取"
         }
     val text =
         when {
             r.duplicate -> "这个频道已经订阅"
+            (r.error || r.failed > 0) && r.failureCode.isNotBlank() -> action + "未完成 · " + sourceProblem(r.failureCode)
             r.error && r.target.startsWith("add/bili") -> "哔哩哔哩源暂不可用，请核对 UID 或稍后再试"
             r.error -> action + "未完成，请检查来源和服务状态"
-            r.changed -> action + "成功"
+            r.changed && r.failed == 0 -> action + "成功"
             else ->
                 (r.updated?.let { "检查 " + it + " 个源，" } ?: "抓取完成，") +
                     "新增 " +
@@ -87,7 +100,7 @@ private fun reportText(r: FeedReport): String {
                     " 条" +
                     (if (r.failed > 0) "，失败 " + r.failed + " 个" else "")
         }
-    return minuteTime(r.at) + "   " + text
+    return if (withTime) minuteTime(r.at) + "   " + text else text
 }
 
 @Composable
@@ -235,9 +248,12 @@ private fun NewVideo(
     profile: Pairing?,
     groups: List<FeedCategory>,
     allowBili: Boolean,
+    account: String?,
     cancel: () -> Unit,
     confirm: (FeedAction) -> Unit,
 ) {
+    val context = LocalContext.current
+    val generation by RssRequests.generation.collectAsState()
     var platform by rememberSaveable { mutableIntStateOf(0) }
     val bili = allowBili && platform == 1
     var text by rememberSaveable { mutableStateOf("") }
@@ -326,13 +342,10 @@ private fun NewVideo(
                         error = ""
                         scope.launch {
                             try {
-                                val r =
-                                    Station.call(
-                                        profile,
-                                        "/rss/channel",
-                                        org.json.JSONObject().put("handle", handle),
-                                    )
-                                resolved = checkNotNull(videoId(r.getString("id"), false))
+                                val body = org.json.JSONObject().put("handle", handle)
+                                account?.let { body.put("account", it) }
+                                val raw = RssRequests.call(context, checkNotNull(profile), "/rss/channel", body, generation)
+                                resolved = checkNotNull(videoId(org.json.JSONObject(raw).getString("id"), false))
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -370,7 +383,6 @@ private fun NewVideo(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedsScreen(
     profile: Pairing?,
@@ -381,20 +393,51 @@ fun FeedsScreen(
     onReload: () -> Unit,
     onRefresh: (FeedAction) -> Unit,
 ) {
+    val ctx = LocalContext.current
+    val revision by Part.revision.collectAsState()
+    val generation by RssRequests.generation.collectAsState()
+    val active = remember(revision, generation) { Part.RSS.enabled(ctx) }
+    if (!active) {
+        Notice("RSS 已停用。订阅和刷新计划已保留。")
+        return
+    }
+    val owner = ui.index?.account
+    val mounted = profile != null && (ui.index?.session == null || ui.index.belongsTo(ctx))
+    key(profile?.url, owner, generation) {
+        val visible = if (mounted) ui else PulseUi(feedError = if (profile != null) "订阅连接已变化，请重新读取状态" else null)
+        val session = SourceSchedule.sessionKey(ctx)
+        FeedDesk(profile, visible, tab, selectTab, onPair, onReload) { action ->
+            val origin = visible.index
+            if (origin != null && !visible.sending && !visible.checking && visible.feedError == null) {
+                SourceSchedule.edit(ctx, session) {
+                    if (origin.belongsTo(ctx) && origin.allows(action)) onRefresh(action)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FeedDesk(
+    profile: Pairing?, ui: PulseUi, tab: Int, selectTab: (Int) -> Unit,
+    onPair: () -> Unit, onReload: () -> Unit, onRefresh: (FeedAction) -> Unit,
+) {
+    val ctx = LocalContext.current
     val index = ui.index
     val feeds = index?.feeds.orEmpty()
     val categories = index?.categories.orEmpty()
     val groups = categories.filter { it.id > 0 }
-    val busy = ui.sending || index?.busy == true
-    val readOnly = index?.feedUnavailable == true
+    val busy = ui.sending || ui.checking || index?.busy == true
+    val readOnly = profile == null || index?.feedUnavailable == true || index?.cached == true || ui.feedError != null
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
+    var confirmAll by remember { mutableStateOf(false) }
     var add by rememberSaveable { mutableStateOf(false) }
     var chosen by rememberSaveable { mutableLongStateOf(-1L) }
     var moving by rememberSaveable { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf(false) }
     var closed by rememberSaveable { mutableStateOf<List<Long>>(arrayListOf()) }
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     var planFeed by rememberSaveable { mutableLongStateOf(-1L) }
     val plansRevision by RefreshPlan.changed.collectAsState()
     val scheduled = remember(plansRevision, profile?.url) { SourceSchedule.all(ctx).associateBy { it.id } }
@@ -458,7 +501,7 @@ fun FeedsScreen(
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             FilledTonalButton(
-                                onClick = { onRefresh(FeedAction("all", "抓取全部")) },
+                                onClick = { confirmAll = true },
                                 enabled = !busy && !readOnly,
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -571,8 +614,20 @@ fun FeedsScreen(
             }
         }
     }
-    if (add && !readOnly && index?.supports("youtube") == true)
-        NewVideo(profile, groups, index.supports("bili"), { add = false }) {
+    if (confirmAll && !busy && !readOnly && index?.supports("refresh") == true) {
+        AlertDialog(
+            onDismissRequest = { confirmAll = false },
+            title = { Text("抓取全部订阅源？") },
+            text = { Text("将向服务器提交全部订阅源的抓取请求。当前搜索和筛选不会缩小范围。") },
+            confirmButton = { TextButton({
+                confirmAll = false
+                onRefresh(FeedAction("all", "抓取全部"))
+            }) { Text("确认抓取") } },
+            dismissButton = { TextButton({ confirmAll = false }) { Text("取消") } },
+        )
+    }
+    if (add && !busy && !readOnly && index?.supports("youtube") == true)
+        NewVideo(profile, groups, index.supports("bili"), index.account, { add = false }) {
             add = false
             onRefresh(it)
         }
@@ -671,7 +726,7 @@ fun FeedsScreen(
                     } else
                         groups.forEach { g ->
                             TextButton(
-                                enabled = g.id != f.categoryId && !busy,
+                                enabled = g.id != f.categoryId && !busy && !readOnly,
                                 onClick = { send("move/" + f.id + "/" + g.id, "移动分类") },
                             ) {
                                 Text(g.title + if (g.id == f.categoryId) "  ·  当前" else "")
