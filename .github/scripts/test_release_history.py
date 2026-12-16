@@ -1,8 +1,10 @@
 """Identity regression checks, with no APK, network, account or signing key."""
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from preflight import gradle
+from preflight import check_sources, gradle
 import release_history as releases
 
 
@@ -44,6 +46,22 @@ class PublishedVersions(unittest.TestCase):
         for row in [("5.3.0", 39), ("5.2.4-music", 38), (latest, code - 1)]:
             with self.assertRaises(ValueError):
                 releases.preview_target(manifest(*row))
+
+    def test_preflight_catches_truncated_code_and_broken_resources(self):
+        with TemporaryDirectory() as temp:
+            app = Path(temp) / "app"
+            app.mkdir()
+            source = app / "Session.kt"
+            for bad in (b"", b"   \n", b"a\x00b", b"<<<<<<< HEAD\r\n"):
+                source.write_bytes(bad)
+                with self.assertRaises(SystemExit):
+                    check_sources([source])
+            resource = app / "widget.xml"
+            resource.write_text("<layout><item></layout>", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                check_sources([resource])
+            resource.write_text("<layout><item/></layout>", encoding="utf-8")
+            check_sources([resource])
 
     def test_gradle_cannot_mix_two_releases(self):
         source = ('versionName = if (migrationFile == null) "5.3.1" else "4.1"\n'

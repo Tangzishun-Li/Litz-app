@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+from xml.etree import ElementTree
 
 import release_history as releases
 
@@ -38,6 +39,13 @@ def check_sources(files):
     for path in files:
         if not path.exists():
             raise SystemExit(f"{path} missing locally. Stage your deletions or restore the file.")
+        if path.suffix in {".kt", ".kts", ".xml", ".sh", ".yml", ".html"} and not path.read_bytes().strip():
+            raise SystemExit(f"{path} is empty. Check the working tree before pushing.")
+        if path.suffix == ".xml" and "app" in path.parts:
+            try:
+                ElementTree.parse(path)
+            except ElementTree.ParseError as exc:
+                raise SystemExit(f"Invalid Android XML in {path}: {exc}") from exc
         if path.suffix == ".py":
             ast.parse(path.read_bytes(), filename=str(path))
         if path.suffix == ".sh" and bash:
