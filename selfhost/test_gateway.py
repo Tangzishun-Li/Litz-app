@@ -90,6 +90,26 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(502,ask("bytes=2-6")[0])
             self.assertEqual(6,len(released))
 
+    def test_music_session_requires_the_signed_edge_post_and_explicit_opt_in(self):
+        path = "/music/netease"
+        body = b'{"op":"status"}'
+        self.assertEqual(401, self.send("/pulse-edge" + path, "POST", body)[0])
+        self.activate()
+        with patch.dict("os.environ", {"LITZ_NETEASE_ADMIN_FILE": ""}):
+            self.assertEqual(404, self.api(path, body, hub=True)[0])
+            self.assertEqual(404, self.api(path)[0])
+            self.assertEqual(401, self.api(path, b"x" * 4097)[0])
+            signed_request = signed(self.key, path, body, audience="seoul")
+            reply = self.send("/pulse-edge" + path, "POST", body, signed_request.headers)
+            self.assertEqual((200, {"version": 1, "enabled": False}), (reply[0], json.loads(reply[1])))
+            self.assertEqual(401, self.send("/pulse-edge" + path, "POST", body, signed_request.headers)[0])
+            self.assertEqual(400, self.api(path, b'{"op":"bind","op":"status"}')[0])
+            self.assertEqual(400, self.api(path, {"op":"status","source":"other"})[0])
+            self.assertEqual(400, self.api(path, {"op":"setup"})[0])
+            self.assertEqual(404, self.api("/music/cookies", {})[0])
+            self.assertEqual(404, self.api("/music/login", {})[0])
+            self.assertEqual(401, self.api(path, body, key=ec.generate_private_key(ec.SECP256R1()))[0])
+
     def test_library_requires_phone_and_seals_only_complete_revisions(self):
         import hashlib
         import secrets
