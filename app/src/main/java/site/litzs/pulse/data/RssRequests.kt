@@ -85,6 +85,38 @@ internal object RssRequests {
         if (!service.ready || profile.url.trimEnd('/') != service.hub) throw PulseServiceError("请先验证手机")
         val bytes = body?.toString()?.toByteArray() ?: if (emptyPost) byteArrayOf() else null
         val call = transport.newCall(PhoneIdentity.request(service.edge, path, bytes))
+        execute(context, ticket, call, if (path == "/rss/inbox") 3L * 1024 * 1024 else 524288L, ::checkActive) {
+            error(it) {
+                synchronized(this@RssRequests) {
+                    checkActive()
+                    RssIntegration.accountChanged(context)
+                }
+            }
+        }
+    }
+
+    // Direct FreshRSS calls use the same cancellation group, but never the device signature.
+    suspend fun direct(context: Context, ticket: Long, request: okhttp3.Request,
+                       transport: Call.Factory = client): String = withContext(Dispatchers.IO) {
+        require(request.url.isHttps)
+        val limit = if ("/stream/" in request.url.encodedPath) 8L * 1024 * 1024 else 2L * 1024 * 1024
+        execute(context, ticket, transport.newCall(request), limit, {
+            if (!active(context, ticket)) throw CancellationException("RSS 连接已变化")
+        }) { response ->
+            PulseServiceError(when (response.code) {
+                401, 403 -> "FreshRSS 凭据已失效，请用 API 密码重新登录"
+                404 -> "找不到 FreshRSS 接口，请检查站点地址和 API 开关"
+                in 300..399 -> "站点要求跳转，请直接填写最终的 HTTPS 地址"
+                429 -> "同步过于频繁，请稍后再试"
+                else -> "FreshRSS 返回 HTTP " + response.code
+            })
+        }
+    }
+
+    private suspend fun execute(
+        context: Context, ticket: Long, call: Call, max: Long,
+        checkActive: () -> Unit, failure: (Response) -> PulseServiceError,
+    ): String {
         val text = suspendCancellableCoroutine<String> { continuation ->
             synchronized(this@RssRequests) {
                 checkActive()
@@ -104,14 +136,8 @@ internal object RssRequests {
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val result = response.use {
-                            if (!it.isSuccessful) throw error(it) {
-                                synchronized(this@RssRequests) {
-                                    checkActive()
-                                    RssIntegration.accountChanged(context)
-                                }
-                            }
+                            if (!it.isSuccessful) throw failure(it)
                             val source = it.body?.source() ?: throw PulseServiceError("服务未返回数据")
-                            val max = if (path == "/rss/inbox") 3L * 1024 * 1024 else 524288L
                             if (source.request(max + 1)) throw PulseServiceError("订阅响应过大，请缩小范围")
                             source.readUtf8()
                         }
@@ -126,6 +152,6 @@ internal object RssRequests {
             })
         }
         checkActive()
-        text
+        return text
     }
 }

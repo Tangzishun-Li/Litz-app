@@ -52,7 +52,7 @@ internal data class InterestEvent(
 }
 
 internal fun Feed.defaultKind() = if (kind == "youtube" || kind == "bili") Kind.Video
-    else Kind.guess(title, "")
+    else Kind.parse(kind) ?: Kind.guess(title, "")
 
 internal data class Story(
     val entry: RssEntry,
@@ -82,7 +82,7 @@ internal data class ReadingStyle(
     val spacing: Float = 0f,
     val indent: Int = 16,
     val bold: Boolean = false,
-    val font: Int = 0,
+    val font: Int = 8,
     val paper: Int = 0,
     val markdown: Boolean = true,
     val left: SwipeAction = SwipeAction.Star,

@@ -477,6 +477,7 @@ private fun FeedDesk(
     var chosen by remember { mutableStateOf<Long?>(null) }
     var planFeed by remember { mutableStateOf<Long?>(null) }
     var preview by remember { mutableStateOf<Long?>(null) }
+    var reading by remember { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf<FeedAction?>(null) }
     var closed by rememberSaveable { mutableStateOf<List<Long>>(arrayListOf()) }
@@ -542,12 +543,20 @@ private fun FeedDesk(
                 else -> categories.size.toString() + " 个分类  ·  " + feeds.size + " 个源"
             }
             Heading("订阅维护", meta) {
+                Row(Modifier.clip(CircleShape).background(SoftSea)
+                    .clickable(onClickLabel = "打开订阅阅读") { reading = true }
+                    .heightIn(min = 44.dp).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Glyph(Mark.READ, Tide, 18.dp)
+                    Strong("阅读", 14, Tide)
+                }
                 if (profile != null && !ui.sending && !ui.checking)
                     Tool(Mark.REFRESH, "重新读取状态") { onReload() }
                 if (canAdd) Tool(Mark.ADD, "添加视频订阅", Color.White, Navy) { draft = null; add = true }
             }
         }
-        if (profile == null) item { Shortcut(Mark.SETTINGS, "连接设置", "请先绑定手机") { onPair() } }
+        if (profile == null) item { Shortcut(Mark.SETTINGS, "连接设置", "维护订阅需绑定手机，阅读可直连 FreshRSS") { onPair() } }
         item { Options(listOf("订阅源", "服务健康", "视频订阅"), tab, selectTab) }
         if (busy) item {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -697,6 +706,7 @@ private fun FeedDesk(
             }
         }
     }
+    if (reading) RssReaderHost(profile, index) { reading = false }
     if (index == null || profile == null) return
     if (add && index.supports("youtube")) NewVideo(profile, groups, writable, index.supports("bili"), index.account, draft,
         { add = false }, ::send)

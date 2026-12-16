@@ -29,8 +29,11 @@ internal data class RssQuery(
 }
 internal data class RssEntry(
     val id:String, val feed:Long, val title:String, val link:String, val published:Long,
-    val summary:String, val unread:Boolean, val starred:Boolean, val content:String?=null, val thumbnail:String?=null
-)
+    val summary:String, val unread:Boolean, val starred:Boolean, val content:String?=null, val thumbnail:String?=null,
+    val truncated: Boolean = false,
+) {
+    override fun toString() = "RssEntry(private)"
+}
 internal data class RssBatch(val items:List<RssEntry>,val next:String?)
 internal data class RssMutation(val entryId:String,val read:Boolean?=null,val starred:Boolean?=null){
     init { require(entryId.isNotBlank() && (read!=null||starred!=null)) }
@@ -44,9 +47,17 @@ internal object RssIntegration {
         val saved=PulseService.cachedFeeds(ctx)?:return null
         return RssSnapshot(saved.categories,saved.feeds,saved.syncedAt)
     }
-    @Synchronized fun install(ctx:Context,implementation:RssReaderPort){
-        require(implementation.api==1 && Part.RSS.enabled(ctx))
-        if(reader!==implementation){reader?.stop();reader=implementation}
+    fun install(ctx:Context,implementation:RssReaderPort){
+        val previous = synchronized(this) {
+            require(implementation.api==1 && Part.RSS.enabled(ctx))
+            if (reader === implementation) return
+            reader.also { reader = implementation }
+        }
+        previous?.stop()
+    }
+    fun uninstall(implementation: RssReaderPort) {
+        synchronized(this) { if (reader === implementation) reader = null }
+        implementation.stop()
     }
     suspend fun process(ctx: Context, preferences: ArticlePolicy, request: ArticleRequest): ArticleOutput {
         val bound = checkNotNull(installed(ctx)) { "尚未接入文章阅读模块" }

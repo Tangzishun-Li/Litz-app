@@ -167,9 +167,13 @@ def reader_flags(api, request, rows, account):
         expected[key] = "feed/" + str(feed)
     ids = [("i", key) for key in expected]
     actual = json.loads(api("stream/items/contents?output=json", ids))["items"]
-    verified = {entry["id"] for entry in actual if entry.get("id") in expected and
-                entry.get("origin", {}).get("streamId") == expected[entry["id"]]}
-    check(verified == set(expected), 404, "article_missing")
+    check(len(actual) == len(expected), 404, "article_missing")
+    verified = set()
+    for entry in actual:
+        key = entry.get("id")
+        check(key in expected and key not in verified and
+              entry.get("origin", {}).get("streamId") == expected[key], 404, "article_missing")
+        verified.add(key)
     token = api("token").strip()
     form = ids + [("a" if value else "r", "user/-/state/com.google/" + field), ("T", token)]
     check(token and api("edit-tag", form).strip() == "OK", 502)
@@ -202,7 +206,8 @@ def preview(api, request, rows, account, *, inbox=False):
         if source not in allowed or (feed is not None and source != stream):
             continue
         key = entry.get("id")
-        if not isinstance(key, str) or not key.strip() or len(key) > 1024 or key in seen:
+        if (not isinstance(key, str) or not key or len(key) > 1024 or key in seen or
+                not key.isprintable() or key != key.strip()):
             continue
         seen.add(key)
         states = entry.get("categories", [])
@@ -316,6 +321,10 @@ class Feeds:
         def api(action, form=None):
             if form is not None:
                 check(self.settings()[1] == account, 409, "rss_account")
+            # Full HTML is larger than a feed directory. Keep a hard page limit
+            # before parsing, then return only each article's bounded safe body.
+            if action.startswith("stream/") and path in ("/rss/inbox", "/rss/flags"):
+                return read(base + API + action, form, "GoogleLogin auth=" + auth, limit=8 * 1024 * 1024)
             return read(base + API + action, form, "GoogleLogin auth=" + auth)
         items = json.loads(api("subscription/list?output=json"))["subscriptions"]
         if path in ("/rss/preview", "/rss/inbox"):

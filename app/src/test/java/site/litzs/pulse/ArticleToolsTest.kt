@@ -10,6 +10,48 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.*
 
 class ArticleToolsTest {
+    @Test fun readYouArticleTextIsSelectableWithoutActiveContentAndKeepsStructure() {
+        val blocks = readerText("<h2>晨间观察</h2><blockquote>岸上</blockquote>" +
+            "<ol><li>鹭鸟</li><li><b>芦苇</b>与<i>水草</i></li></ol>" +
+            "<p hidden>hidden</p><script>blocked()</script><img src='https://example.invalid/image'>" +
+            "<pre>one\ntwo</pre><table><tr><th>名称</th><td>示例</td></tr></table>", true)
+        assertEquals(listOf("h2","quote","list","list","pre","table"), blocks.map { it.role })
+        assertEquals("1.  鹭鸟", blocks[2].runs.single().text)
+        assertTrue(blocks[3].runs.first().bold)
+        assertTrue(blocks[3].runs.last().italic)
+        assertEquals("one\ntwo", blocks[4].runs.single().text)
+        val long = "春".repeat(2999) + "🌱" + "江".repeat(45_000)
+        val chunks = readerText(long, false)
+        assertTrue(chunks.size > 12)
+        assertEquals(long, chunks.flatMap { it.runs }.joinToString("") { it.text })
+        assertFalse(chunks.any { it.runs.last().text.last().isHighSurrogate() })
+        assertEquals("h1", readerText("# 观鸟\n\n**今日**", true).first().role)
+    }
+
+    @Test fun readYouDirectConnectionsNeverDowngradeOrReuseTheGatewayNamespace() {
+        val base = "https://rss.invalid/sub"
+        val endpoint = freshEndpoint(base + "/")
+        assertEquals(base + "/api/greader.php", endpoint)
+        assertEquals(endpoint, freshEndpoint(endpoint))
+        for (invalid in listOf("http://rss.invalid", "https://test@rss.invalid", base + "?user=x",
+            base + "#fragment", "file:///bad", base + "\n/header")) {
+            assertTrue(runCatching { freshEndpoint(invalid) }.isFailure)
+        }
+        assertEquals("", articleUrl("javascript:alert(0)"))
+        assertEquals("", articleUrl("https://user@rss.invalid"))
+        val one = ReaderLogin(endpoint, "a", "fixture-first")
+        val two = ReaderLogin(endpoint, "b", "fixture-second")
+        assertNotEquals(one.id, two.id)
+        assertNotEquals(one.id, readerScope("gateway", endpoint, "a"))
+        val rotated = ReaderLogin(endpoint, "a", "fixture-rotated")
+        assertEquals(one.id, rotated.id)
+        val profiles = ReaderAccounts().withLogin(one).withLogin(two).withLogin(rotated)
+        assertEquals(listOf(rotated, two), profiles.direct)
+        assertSame(rotated, profiles.login)
+        assertNull(profiles.without(one.id).login)
+        assertFalse(profiles.toString().contains("fixture-"))
+    }
+
     @Test fun readYouVotesStayLocalExpireAndKeepDiscoveryDiverse() {
         val now = InterestEngine.DAY * 100
         fun article(id: String, text: String, source: Long = 1L) =
@@ -37,7 +79,7 @@ class ArticleToolsTest {
         assertFalse(InboxFilter(folder=8).includes(row))
         assertFalse(InboxFilter(mode=ViewMode.Stars).includes(row))
         assertTrue(InboxFilter(kind=Kind.Image).includes(row.copy(section=null)))
-        assertEquals(Kind.Video, Feed(3,"示例","",0,kind="bili").defaultKind())
+        assertEquals(Kind.Video, Feed(3,"示例","",0,false,kind="bili").defaultKind())
         assertEquals(Kind.Social, Kind.guess("微博记录", ""))
         assertEquals(Kind.Image, Kind.guess("摄影精选", ""))
         assertEquals(Kind.Article, Kind.guess("城市日记", ""))

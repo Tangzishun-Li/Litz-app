@@ -34,6 +34,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 import site.litzs.pulse.widget.*
@@ -45,6 +46,40 @@ class RssWorkflowTest {
     private val c get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val actions = mutableListOf<FeedAction>()
     private val tab = mutableIntStateOf(0)
+    private val libraries = mutableSetOf<String>()
+
+    private class FixtureReader : ReaderRemote {
+        override val account = readerScope("fixture", "synthetic", java.util.UUID.randomUUID().toString())
+        override var writable = true
+        var live = true
+        override fun current() = live
+        val now = System.currentTimeMillis() / 1000
+        val story = RssEntry("001", 81L, "初冬，跟着潮水去看白鹭", "", now - 300,
+            "晨雾里，白鹭飞过水面。沿着木栈道走到尽头，芦苇荡后藏着一座旧码头。", true, false,
+            "<p>清晨的第一声鸟鸣，从芦苇荡深处传来。潮水退去，滩涂上留下细细的水纹。</p>" +
+            "<h2>沿河走一公里</h2><p>白鹭站在浅水里，像水面折起的一角白纸。等到风停，才能看清它的倒影。</p>" +
+            "<blockquote>旧码头的木椅，是今天最好的观察点。</blockquote><p>太阳出来时，桥下的早市刚刚开张。</p>")
+        val rows = listOf(story, story.copy(id = "002", title = "湿地画册里的四次日出", feed = 82L,
+            summary = "从薄雾到晴空，四个清晨的光与影。", published = now - 3600, starred = true),
+            story.copy(id = "003", title = "城市散步，穿过旧书店的后巷", unread = false,
+                summary = "小小的书店旁，新开了一条连到河边的步道。", published = now - 86400))
+        var page: suspend (RssQuery) -> RssBatch = { RssBatch(rows, null) }
+        val writes = java.util.concurrent.CopyOnWriteArrayList<FlagBatch>()
+        var writer: suspend (FlagBatch) -> Set<String> = { it.ids }
+        override suspend fun directory() = RssSnapshot(listOf(FeedCategory(9,"自然笔记"), FeedCategory(17,"影像")),
+            listOf(Feed(81,"河岸观察","",0,false,9), Feed(82,"山海摄影","",0,false,17)), now)
+        override suspend fun fetch(query: RssQuery, directory: RssSnapshot) = page(query)
+        override suspend fun submit(batch: FlagBatch): Set<String> {
+            writes.add(batch)
+            return writer(batch)
+        }
+    }
+
+    private fun fixture() = FixtureReader().also { libraries.add(it.account) }
+
+    @org.junit.After fun removeSyntheticLibraries() {
+        for (scope in libraries) android.database.sqlite.SQLiteDatabase.deleteDatabase(readerDatabase(c, scope))
+    }
     private val index = mutableStateOf(PulseService.parseFeeds(JSONObject("""
         {"categories":[{"id":9,"title":"周报"},{"id":17,"title":"视频专栏"}],
         "feeds":[{"id":81,"title":"城市来信","categoryId":9,"errors":1,"unread":5,"entries":47},
@@ -97,6 +132,297 @@ class RssWorkflowTest {
         } finally {
             image.recycle()
         }
+    }
+
+    @Test fun readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit() {
+        val source = fixture()
+        val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
+        index.value = index.value.copy(account = "a".repeat(64))
+        val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+        fun waitFor(text: String) {
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+        }
+        ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(0, 0)) }
+        ui.setContent {
+            ChajianTheme {
+                CompositionLocalProvider(LocalRssReader provides factory) {
+                    Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
+                        FeedsScreen(phone, PulseUi(index = index.value), tab.intValue, { tab.intValue = it },
+                            {}, { error("Unexpected maintenance request") }, { actions.add(it) })
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("阅读").assertIsDisplayed().performClick()
+        waitFor("同步最近文章")
+        assertNotNull(RssIntegration.installed(c))
+        tap("同步最近文章")
+        waitFor(source.story.title)
+        ui.mainClock.advanceTimeBy(6100)
+        gallery("rss-inbox")
+        tap(source.story.title)
+        waitFor("沿河走一公里")
+        assertTrue(source.writes.isEmpty())
+        gallery("rss-reader")
+        tap("加星标")
+        waitFor("取消星标")
+        ui.waitUntil(10_000) { source.writes.size == 1 }
+        assertEquals(Flag.Star, source.writes.single().field)
+        assertEquals(setOf("001"), source.writes.single().ids)
+        ui.onNodeWithContentDescription("下一篇").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("上一篇").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("返回收件箱").performClick()
+        waitFor(source.story.title)
+        ui.onNodeWithText(source.story.title).performTouchInput { longClick() }
+        waitFor("单篇分区")
+        gallery("rss-actions")
+        ui.onNodeWithText("青绿").performScrollTo().performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("已选青绿").fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
+        ui.waitForIdle()
+        tap("标记")
+        waitFor(source.story.title)
+        ui.onNodeWithText("湿地画册里的四次日出").assertDoesNotExist()
+        ui.onNodeWithContentDescription("阅读选项").performClick()
+        tap("阅读偏好")
+        waitFor("霞鹜文楷")
+        gallery("rss-typography")
+        tap("取消")
+        ui.runOnIdle { index.value = index.value.copy(account = "b".repeat(64)) }
+        ui.waitForIdle()
+        ui.onNodeWithText(source.story.title).assertDoesNotExist()
+        ui.onNodeWithContentDescription("返回收件箱").assertDoesNotExist()
+        assertNull(RssIntegration.installed(c))
+        assertEquals(1, source.writes.size)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test fun readYouOfflineEditsSurviveReopenAndNeverLeakIntoAnotherAccount(): Unit = runBlocking {
+        val a = fixture()
+        val b = fixture()
+        val first = ReaderSession(c, a)
+        first.sync(a.account, null)
+        assertEquals(2, first.observe(a.account).first().feeds.size)
+        val page = first.entries(a.account, RssQuery(limit = 1))
+        assertEquals("001", page.items.single().id)
+        assertEquals("002", first.entries(a.account, RssQuery(cursor = page.next, limit = 1)).items.single().id)
+        assertEquals("001", first.entries(a.account, RssQuery(category = 9, search = "木栈道")).items.single().id)
+        first.update(a.account, listOf(RssMutation("001", read = true, starred = true)))
+        a.writer = { throw java.io.IOException("offline fixture") }
+        assertTrue(runCatching { first.retry() }.isFailure)
+        first.sync(a.account, null)
+        first.assign(81, Kind.Social)
+        first.section("001", Kind.Video)
+        first.mark("001", Marker.Iris)
+        first.position("001", 506)
+        first.vote("001", "湿地", true, 7)
+        first.style(ReadingStyle(size = 23, font = 7, compact = true, paper = 2))
+        first.stop()
+        val second = ReaderSession(c, b)
+        second.sync(b.account, null)
+        val other = second.article("001")
+        assertTrue(other.entry.unread)
+        assertFalse(other.entry.starred || other.pending)
+        assertNull(other.marker)
+        assertTrue(second.shelf.value.votes.isEmpty())
+        assertEquals(ReadingStyle(), second.shelf.value.style)
+        assertTrue(runCatching { second.update(a.account, listOf(RssMutation("001", read = true))) }.isFailure)
+        assertTrue(runCatching { second.entries(a.account, RssQuery()) }.isFailure)
+        assertEquals(0, second.retry())
+        assertTrue(b.writes.isEmpty())
+        second.stop()
+        val restored = ReaderSession(c, a)
+        restored.open()
+        val row = restored.article("001")
+        assertTrue(row.pending && row.entry.starred && !row.entry.unread)
+        assertEquals(a.story.content, row.entry.content)
+        assertEquals(Kind.Social, restored.article("003").kind)
+        assertEquals(Kind.Video, row.kind)
+        assertEquals(506, row.position)
+        assertEquals(Marker.Iris, row.marker)
+        assertEquals(23, restored.shelf.value.style.size)
+        assertEquals("湿地", restored.shelf.value.votes.single().focus)
+        a.writer = { setOf("other") }
+        assertTrue(runCatching { restored.retry() }.isFailure)
+        assertTrue(restored.article("001").pending)
+        a.writer = { it.ids }
+        assertEquals(2, restored.retry())
+        assertFalse(restored.article("001").pending)
+        assertEquals(0, restored.retry())
+        assertTrue(a.writes.all { it.targets == listOf(ArticleTarget("001", 81)) && it.value })
+        restored.stop()
+    }
+
+    @Test fun readYouPagingAndUndoPreserveOnlyVerifiedTargets(): Unit = runBlocking {
+        val remote = fixture()
+        val session = ReaderSession(c, remote)
+        val pages = mutableListOf<String?>()
+        val query = RssQuery(feed = 81L, starredOnly = true, limit = 12)
+        remote.page = { q ->
+            require(q.feed == 81L && q.starredOnly)
+            pages.add(q.cursor)
+            val first = if (q.cursor == null) 0 else 12
+            RssBatch(List(12) { remote.story.copy(id = "item-" + (first + it), starred = true) }, "007")
+        }
+        val seen = session.download(query, 4)
+        assertEquals(listOf(null, "007"), pages)
+        assertNull(seen.next)
+        assertEquals(24, seen.items.size)
+        session.update(remote.account, seen.items.map { RssMutation(it.id, read = true) })
+        remote.writer = { if (remote.writes.size > 1) throw java.io.IOException("interrupted") else it.ids }
+        assertTrue(runCatching { session.retry() }.isFailure)
+        assertEquals(12, session.shelf.value.rows.count { it.pending })
+        val one = session.shelf.value.rows.first { it.pending }.entry.id
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        remote.writer = { started.complete(Unit); release.await(); it.ids }
+        val inFlight = async { session.retry(setOf(one)) }
+        withTimeout(10_000) { started.await() }
+        session.update(remote.account, listOf(RssMutation(one, read = false)))
+        release.complete(Unit)
+        assertEquals(1, inFlight.await())
+        assertTrue(session.article(one).let { it.entry.unread && it.pending })
+        assertEquals(1, session.retry(setOf(one)))
+        assertFalse(remote.writes.last().value)
+        assertEquals(setOf(one), remote.writes.last().ids)
+        assertTrue(session.article(one).let { it.entry.unread && !it.pending })
+        assertEquals(11, session.retry())
+        assertEquals(0, session.retry())
+        remote.page = { RssBatch(listOf(remote.story.copy(feed = 82L, starred = true)), null) }
+        assertTrue(runCatching { session.download(query) }.isFailure)
+        remote.page = { RssBatch(listOf(remote.story.copy(id = one, feed = 82L)), null) }
+        assertTrue(runCatching { session.sync(remote.account, null) }.isFailure)
+        assertEquals(81L, session.article(one).entry.feed)
+        remote.writable = false
+        assertTrue(runCatching { session.update(remote.account, listOf(RssMutation(one, read = true))) }.isFailure)
+        session.stop()
+    }
+
+    @Test fun readYouStopDiscardsALatePageAndAnOldCloseCannotRemoveANewerPort(): Unit = runBlocking {
+        val remote = fixture()
+        val first = ReaderSession(c, remote)
+        RssIntegration.install(c, first)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        remote.page = {
+            started.complete(Unit)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+            RssBatch(remote.rows, null)
+        }
+        val request = async { first.sync(remote.account, null) }
+        try {
+            withTimeout(10_000) { started.await() }
+            Part.RSS.change(c, false)
+            assertNull(RssIntegration.installed(c))
+            Part.RSS.change(c, true)
+            release.complete(Unit)
+            assertTrue(runCatching { request.await() }.exceptionOrNull() is CancellationException)
+            val reopened = ReaderSession(c, remote)
+            RssIntegration.install(c, reopened)
+            RssIntegration.uninstall(first)
+            assertSame(reopened, RssIntegration.installed(c))
+            reopened.open()
+            assertTrue(reopened.shelf.value.rows.isEmpty())
+            remote.live = false
+            assertTrue(runCatching { reopened.open() }.exceptionOrNull() is CancellationException)
+        } finally {
+            release.complete(Unit)
+            request.cancelAndJoin()
+            RssIntegration.stop()
+            if (!Part.RSS.enabled(c)) Part.RSS.change(c, true)
+        }
+    }
+
+    @Test fun readYouGatewayRejectsMismatchedRowsAcksAndUnsafeImports() {
+        val owner = "a".repeat(64)
+        val batch = FlagBatch(Flag.Star, true, listOf(ArticleTarget("001", 81), ArticleTarget("002", 82)))
+        val json = JSONObject().put("account", owner)
+        for (invalid in listOf("[]", """["001"]""", """["001","001"]""", """["001","003"]""",
+            """[1,"002"]""", """["001","002","003"]""")) {
+            json.put("accepted", org.json.JSONArray(invalid))
+            assertTrue(runCatching { acceptedFlags(json, owner, batch) }.isFailure)
+        }
+        json.put("accepted", org.json.JSONArray("""["002","001"]"""))
+        assertEquals(batch.ids, acceptedFlags(json, owner, batch))
+        assertTrue(runCatching { acceptedFlags(json, "b".repeat(64), batch) }.isFailure)
+        val item = JSONObject("""{"id":"001","feed":81,"title":"合成标题","unread":true,"starred":false,
+            "link":"javascript:bad()","content":"<p>内容</p>"}""")
+        json.put("feed", 81L).put("items", org.json.JSONArray().put(item))
+        val query = RssQuery(feed = 81L, limit = 12)
+        assertEquals("", decodeInbox(json, owner, query).items.single().link)
+        assertTrue(runCatching { decodeInbox(json, owner, query.copy(feed = null)) }.isFailure)
+        assertTrue(runCatching { decodeInbox(json, "other", query) }.isFailure)
+        item.put("feed", 82L)
+        assertTrue(runCatching { decodeInbox(json, owner, query) }.isFailure)
+        item.put("feed", 81L).put("id", 1)
+        assertTrue(runCatching { decodeInbox(json, owner, query) }.isFailure)
+        val prefs = ReadingStyle(gap = 9).importDisplay(JSONObject("""{
+            "readingTextFontSize":24,"readingTextLineHeight":1.8,"readingFonts":7,
+            "swipeStartAction":0,"swipeEndAction":2,"markOnOpen":true,
+            "password":"fixture","server":"https://test.invalid","recommend":false}"""))
+        assertEquals(24, prefs.size)
+        assertEquals(9, prefs.gap)
+        assertEquals(SwipeAction.None, prefs.left)
+        assertEquals(SwipeAction.Star, prefs.right)
+        assertFalse(prefs.markOnOpen)
+        assertTrue(prefs.recommend)
+        assertFalse(prefs.encode().contains("fixture"))
+        assertEquals(prefs, savedStyle(prefs.encode()))
+        assertTrue(runCatching { prefs.importDisplay(JSONObject("""{"token":"fixture"}""")) }.isFailure)
+    }
+
+    @Test fun readYouDirectLoginChecksOriginsAndNeverSendsADeviceKey(): Unit = runBlocking {
+        val requests = mutableListOf<okhttp3.Request>()
+        var foreign = false
+        val send: suspend (okhttp3.Request) -> String = { request ->
+            requests.add(request)
+            check(request.url.isHttps && request.url.host == "rss.invalid")
+            val url = request.url.encodedPath
+            if (url.endsWith("ClientLogin")) {
+                assertNull(request.header("Authorization"))
+                assertEquals("POST", request.method)
+                assertEquals("Passwd", (request.body as okhttp3.FormBody).name(1))
+                "Auth=fixture-session\n"
+            } else {
+                assertEquals("GoogleLogin auth=fixture-session", request.header("Authorization"))
+                when {
+                    url.endsWith("subscription/list") -> """{"subscriptions":[{"id":"feed/81","title":"河岸",
+                      "categories":[{"label":"自然笔记"}]}]}"""
+                    url.contains("stream/contents/") -> {
+                        assertEquals("003", request.url.queryParameter("c"))
+                        assertEquals("user/-/state/com.google/starred", request.url.queryParameter("it"))
+                        """{"items":[{"id":"001","origin":{"streamId":"feed/81"},"title":"观察",
+                           "categories":["user/-/state/com.google/starred"],
+                           "summary":{"content":"<h2>河边</h2><p hidden>隐藏</p><script>bad</script><img src='private'>"},
+                           "alternate":[{"href":"https://rss.invalid/example"}]}],"continuation":"004"}"""
+                    }
+                    url.contains("stream/items/contents") -> {
+                        val feed = if (foreign) 82 else 81
+                        """{"items":[{"id":"001","origin":{"streamId":"feed/$feed"}}]}"""
+                    }
+                    url.endsWith("/token") -> "fixture-token"
+                    url.endsWith("edit-tag") -> "OK"
+                    else -> error("Unexpected endpoint")
+                }
+            }
+        }
+        val login = DirectReader.connect("https://rss.invalid", "reader", "fixture", { true }, send)
+        val remote = DirectReader(login, { true }, send)
+        val rows = remote.fetch(RssQuery(starredOnly = true, cursor = "003", limit = 12), remote.directory())
+        assertEquals("004", rows.next)
+        assertEquals("<h2>河边</h2>", rows.items.single().content)
+        val batch = FlagBatch(Flag.Star, false, listOf(ArticleTarget("001", 81L)))
+        foreign = true
+        assertTrue(runCatching { remote.submit(batch) }.isFailure)
+        assertFalse(requests.any { it.url.encodedPath.endsWith("edit-tag") })
+        foreign = false
+        assertEquals(setOf("001"), remote.submit(batch))
+        val form = requests.last().body as okhttp3.FormBody
+        assertEquals(listOf("i", "r", "T"), List(form.size) { form.name(it) })
+        assertEquals(listOf("001", "user/-/state/com.google/starred", "fixture-token"),
+            List(form.size) { form.value(it) })
+        assertTrue(requests.none { it.url.toString().contains("fixture") })
     }
 
     @Test fun subscriptionOverviewPaginatesBeyondTheThirdProvider() {

@@ -526,6 +526,11 @@ class ServerTest(unittest.TestCase):
                 raise TimeoutError()
             self.assertIn("/stream/contents/", url)
             streams.append(url)
+            self.assertEqual(8 * 1024 * 1024, limit)
+            if "c=009" in url:
+                long = dict(id="long", origin={"streamId": "feed/41"}, categories=[],
+                            summary={"content": "<h1>标题</h1><p>" + "正文" * 50000 + "</p>"})
+                return json.dumps({"items": [long], "continuation": "010"})
             if switch:
                 path.write_text(json.dumps(dict(config, user="second")))
             row = dict(id="tag:article/001", title="序章", origin={"streamId": "feed/41"},
@@ -560,6 +565,11 @@ class ServerTest(unittest.TestCase):
             single = json.loads(self.api("/rss/inbox", dict(body, feed=42, cursor="003"))[1])
             self.assertEqual([42], [x["feed"] for x in single["items"]])
             self.assertIsNone(single["next"])
+            long = json.loads(self.api("/rss/inbox", dict(body, cursor="009", view="unread"))[1])
+            self.assertTrue(long["items"][0]["truncated"])
+            self.assertEqual(48000, len(long["items"][0]["content"]))
+            self.assertEqual("010", long["next"])
+            self.assertIn("xt=", streams[-1])
             switch = True
             self.assertEqual(409, self.api("/rss/inbox", body)[0])
 

@@ -34,7 +34,8 @@ groups = {
     "recover": "UpgradePathTest#repairWithoutBridge",
     "recovered": "UpgradePathTest#persistedRepair",
 }
-# Exercise the same RSS interactions on the existing API 37 device. Only the synthetic
+groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit"
+# Exercise the same RSS interactions on the existing API 37 device. The synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
 groups["music17"] += " RssWorkflowTest"
 groups["screens"] += " RssWorkflowTest#sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch"

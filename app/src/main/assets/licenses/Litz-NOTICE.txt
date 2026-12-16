@@ -5,7 +5,7 @@ https://github.com/Tangzishun-Li/Litz-app
 
 Read You and Read You · Litz contributors · GPL-3.0-only
 https://github.com/Tangzishun-Li/ReadYou/tree/43bbe0f31ffbb13cd32805f10fd990f13a9e8e53
-2026-12-16 · Litz 移植 Timeline、PersonalItem、InterestEngine 与 ArticleMarkdown，接入本机账号隔离、单篇标记、离线选文和正文排版。保留原许可 ReadYou-GPL-3.0.txt，改动说明见 docs/open-source.md。
+2026-12-16 · Litz 移植 Timeline、PersonalItem、InterestEngine、ArticleMarkdown 与 ArticleSwipe，接入本机账号隔离、单篇标记、离线选文和正文排版。保留原许可 ReadYou-GPL-3.0.txt，改动说明见 docs/open-source.md。
 
 Litz 是自由软件，按 GNU 通用公共许可证第 3 版发布，不附带任何担保。完整条款见同目录的 Legado-GPL-3.0.txt。与发行版对应的源码、构建脚本和修改说明可从项目的 Releases 页按版本下载。
 

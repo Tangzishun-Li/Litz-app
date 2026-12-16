@@ -8,7 +8,7 @@ Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者�
 
 2026-12-16，Litz 从 [Read You · Litz 0.16.2-litz.5](https://github.com/Tangzishun-Li/ReadYou/tree/43bbe0f31ffbb13cd32805f10fd990f13a9e8e53) 移植阅读组件。上游为 [Read You](https://github.com/ReadYouApp/ReadYou)，版权归各自贡献者，按 [GPLv3](../app/src/main/assets/licenses/ReadYou-GPL-3.0.txt) 发布。核对发行源码归档的 SHA-256 为 `0a66256cda510336b3ab80460eb88f93c569be57296d97106fe6cc86608ad1af`。
 
-在 [RSS 模块](../app/src/main/java/site/litzs/pulse/rss) 中，`ReadYouModel.kt` 从 `Timeline.kt` 和 `PersonalItem.kt` 适配分区、标记与喜好记录。`InterestEngine.kt` 沿用本机主题评分算法，改用 Litz 的账号和文章标识，限制候选范围。`ArticleMarkdown.kt` 使用应用现有的 CommonMark 与 jsoup，正文渲染不加载外部资源。修改记录见文件头。没有打包原应用、签名、更新器或个人配置。
+在 [RSS 模块](../app/src/main/java/site/litzs/pulse/rss) 中，`ReadYouModel.kt` 从 `Timeline.kt` 和 `PersonalItem.kt` 适配分区、标记与喜好记录。`InterestEngine.kt` 沿用本机主题评分算法，改用 Litz 的账号和文章标识，限制候选范围。`ArticleMarkdown.kt` 使用应用现有的 CommonMark 与 jsoup，正文渲染不加载外部资源。[ArticleSwipe.kt](../app/src/main/java/site/litzs/pulse/ui/ArticleSwipe.kt) 移植松手触发与取消手势，适配 Litz 图标和账号偏好。`ReaderStyle.kt` 按原版导出格式单独实现白名单导入。修改记录见文件头。没有打包原应用、签名、更新器或个人配置。
 
 ## 中文排版与交互
 
