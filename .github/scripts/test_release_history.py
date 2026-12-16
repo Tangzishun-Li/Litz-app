@@ -12,6 +12,7 @@ class PublishedVersions(unittest.TestCase):
     def test_one_code_and_predecessor_per_stable_apk(self):
         releases.check_history()
         self.assertEqual("5.3.0", releases.version_row("5.3.1", 40)[1])
+        self.assertEqual("5.3.1", releases.version_row("5.3.2", 41)[1])
         for version, (code, source, digest) in releases.STABLE.items():
             self.assertEqual((code, source, digest), releases.check_apk(
                 f"package: name='site.litzs.pulse' versionCode='{code}' versionName='{version}' targetSdkVersion='37'"
@@ -43,7 +44,7 @@ class PublishedVersions(unittest.TestCase):
         latest = next(reversed(releases.STABLE))
         code = releases.STABLE[latest][0]
         self.assertEqual((latest, code), releases.preview_target(manifest(latest, code)))
-        for row in [("5.3.0", 39), ("5.2.4-music", 38), (latest, code - 1)]:
+        for row in [("5.3.1", 40), ("5.3.0", 39), ("5.2.4-music", 38), (latest, code - 1)]:
             with self.assertRaises(ValueError):
                 releases.preview_target(manifest(*row))
 
