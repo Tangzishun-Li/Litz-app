@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -21,6 +22,7 @@ from collection_service import Library, ORIGIN, Problem, check
 from nas_delivery import Delivery
 from device_access import DeviceAccess
 from device_profile import profile
+import desktop
 import update_cache
 import library_store
 from music_stream import AudioStream
@@ -39,6 +41,7 @@ URLS = {
 WORKER = {"/agent/join", "/agent/report", "/agent/process", "/agent/claim", "/agent/finish", "/agent/catalog"}
 BACKUP_LIMIT = 4 * 1024**3
 NO_CACHE = [("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")]
+LOCAL_NETWORKS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 
 
 def result(start, status, obj=None, mime="application/json"):
@@ -55,6 +58,19 @@ def headers(env):
     if env.get("CONTENT_LENGTH"):
         out["Content-Length"] = env["CONTENT_LENGTH"]
     return out
+
+
+def secure_entry(env):
+    # Compose exposes only loopback. Its Caddy (or an equivalent local proxy) must
+    # overwrite X-Forwarded-Proto, never pass a client-provided value through.
+    scheme = env.get("HTTP_X_FORWARDED_PROTO")
+    if scheme is None:
+        return env.get("wsgi.url_scheme") == "https"
+    try:
+        peer = ipaddress.ip_address(env.get("REMOTE_ADDR", ""))
+        return scheme == "https" and (peer.is_loopback or any(peer in net for net in LOCAL_NETWORKS))
+    except ValueError:
+        return False
 
 
 def quota(provider, body):
@@ -108,6 +124,7 @@ class Gateway:
         self.db=Library(self.root/"collection.sqlite3")
         self.phone={k:DeviceAccess(self.root,self.root,k) for k in ("hub","seoul")}
         self.feeds=Feeds(self.root)
+        self.desktop_count = desktop.UnreadCount(lambda: self.feeds.settings()[0])
         self.upload=threading.Lock()
         if monitor:
             threading.Thread(target=self.monitor,daemon=True).start()
@@ -123,6 +140,41 @@ class Gateway:
     def accept(self,sample):
         prior=json.dumps(self.reading) if self.reading else None
         self.reading=json.loads(self.db.telemetry(sample,prior,int(time.time())))
+
+    def desktop_view(self, env, start):
+        auth = env.get("HTTP_AUTHORIZATION", "")
+        check(secure_entry(env) and desktop.authorized(self.root, auth), 401)
+        check(env["REQUEST_METHOD"] == "GET", 405)
+        check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING")
+              and env.get("CONTENT_LENGTH", "") in ("", "0"), 400)
+        nodes = {}
+        if self.reading:
+            labels = (profile(self.root, "seoul") or {}).get("labels", {})
+            nodes["seoul"] = {"name": labels.get("seoul"), "sample": self.reading}
+        nodes.update(self.db.nodes())
+        try:
+            usage = codex(self.root)
+        except (Problem, OSError, KeyError, ValueError, TypeError, AttributeError, ArithmeticError, RecursionError):
+            usage = None
+        data = desktop.snapshot(nodes, usage, self.desktop_count.get(auth))
+        # A token could have been rotated while the optional RSS service was busy.
+        check(desktop.authorized(self.root, auth), 401)
+        return result(start, 200, data)
+
+    def desktop_pair(self, env, start):
+        # The only unsigned desktop POST. No phone activation, bearer fallback or query parameters.
+        length = env.get("CONTENT_LENGTH", "")
+        check(secure_entry(env) and env["REQUEST_METHOD"] == "POST"
+              and not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING")
+              and not env.get("HTTP_AUTHORIZATION") and isinstance(length, str) and re.fullmatch("[1-9][0-9]{0,2}", length)
+              and int(length) <= desktop.PAIR_BYTES, 401)
+        try:
+            body = env["wsgi.input"].read(int(length))
+        except (OSError, HTTPException, ValueError):
+            return result(start, 401)
+        check(isinstance(body, bytes) and len(body) == int(length), 401)
+        status, reply = desktop.pair(self.root, body)
+        return result(start, status, reply)
 
     def backup(self,env,start):
         path=self.root/"Litz-backup.zip"
@@ -179,6 +231,10 @@ class Gateway:
     def route(self,env,start):
         method=env["REQUEST_METHOD"]
         uri=env["PATH_INFO"]
+        if uri == "/pulse-edge/desktop":
+            return self.desktop_view(env, start)
+        if uri == "/pulse-edge/desktop/pair":
+            return self.desktop_pair(env, start)
         check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING"),400)
         if uri=="/healthz" and method=="GET":
             return result(start,204)
@@ -211,6 +267,10 @@ class Gateway:
                 handler.rfile.read(size),handler.headers.get("Authorization",""))
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
         check(self.phone[audience].verify(handler),401)
+        if audience == "seoul" and path == "/desktop/link":
+            check(secure_entry(env) and method == "POST", 401)
+            status, reply = desktop.link(self.root, handler.verified_body)
+            return result(start, status, reply)
         if audience=="seoul" and path.startswith("/library/"):
             code,data=library_store.route(self.root,path,method,handler.verified_body)
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
