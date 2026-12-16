@@ -27,9 +27,9 @@ internal fun CloudPlaylistEntry(
         var saved by remember { mutableStateOf(false) }
         if (saved) ListeningShelf(MusicView.FAVORITES, close, play)
         else AlertDialog(onDismissRequest = close,
-            title = { Text("网易云歌单") },
-            text = { Text("在设置里连接服务器后，即可打开个人歌单。手机上已收藏的音乐随时可以听。") },
-            confirmButton = { TextButton({ saved = true }) { Text("查看我喜欢") } },
+            title = { Text(if (likesFirst) "网易云红心歌单" else "网易云歌单") },
+            text = { Text("在设置里连接服务器，再授权网易云即可打开个人歌单。本机收藏单独保存在曲库里。") },
+            confirmButton = { TextButton({ saved = true }) { Text("查看本机收藏") } },
             dismissButton = { TextButton(close) { Text("返回") } })
         return
     }
@@ -37,7 +37,12 @@ internal fun CloudPlaylistEntry(
     val revision by ServiceProfile.revision.collectAsState()
     var publicSearch by remember(pairing, revision) { mutableStateOf(false) }
     if (account == null && !Seoul.supports(pairing)) {
-        MusicFinder(pairing, close, cloudPlaylists = true, play = play)
+        if (likesFirst && !publicSearch) AlertDialog(onDismissRequest = close,
+            title = { Text("网易云红心歌单") },
+            text = { Text("当前连接不支持个人歌单。请连接支持网易云授权的服务，或搜索公开歌单。") },
+            confirmButton = { TextButton({ publicSearch = true }) { Text("搜索公开歌单") } },
+            dismissButton = { TextButton(close) { Text("返回") } })
+        else MusicFinder(pairing, close, cloudPlaylists = true, play = play)
         return
     }
     if (publicSearch) {
@@ -69,6 +74,7 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
                                   play: (List<Track>, Track?) -> Unit) {
     val scope = rememberCoroutineScope()
     var index by remember { mutableStateOf<List<Track>>(emptyList()) }
+    val heart = remember(index) { index.singleOrNull { it.neteaseLikes } }
     var refresh by remember { mutableIntStateOf(0) }
     var card by remember { mutableStateOf<AccountCard?>(null) }
     var shared by remember { mutableStateOf(false) }
@@ -187,8 +193,8 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
                     }
                 }
                 itemsIndexed(index, key = { _, row -> row.key }) { _, row ->
-                    val likes = row.neteaseLikes
-                    val title = if (likes && index.count { it.neteaseLikes } == 1) "我喜欢的音乐" else row.name
+                    val likes = row.key == heart?.key
+                    val title = if (likes) "我喜欢的音乐" else row.name
                     val ink = if (likes) Color.White else Print
                     val brush = if (likes) Brush.linearGradient(listOf(Color(0xff823735), Color(0xffb15f47)))
                         else Brush.linearGradient(listOf(Paper, Paper))
@@ -199,7 +205,7 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
                         Box {
                             Cover(row, if (likes) 76.dp else 60.dp)
                             if (likes) Box(Modifier.align(Alignment.BottomEnd).background(Color.White, CircleShape)
-                                .padding(6.dp)) { Glyph(Mark.HEART, red, 18.dp) }
+                                .padding(6.dp)) { CloudHeart(20.dp) }
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Strong(title, if (likes) 19 else 17, ink, lines = 2)

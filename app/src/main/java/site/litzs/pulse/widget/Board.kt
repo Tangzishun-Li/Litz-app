@@ -3,6 +3,7 @@ package site.litzs.pulse.widget
 import android.content.Context
 import android.graphics.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.*
 import site.litzs.pulse.data.*
@@ -99,9 +100,11 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
 
     fun time(y: Float, at: Long?, tint: Color) {
         val x = w - pad - 6
-        arc(x, y, 5.1f, 4f, 303f, tint, 1.35f)
-        line(x + 3.7f, y - 7.2f, x + 3.7f, y - 3.1f, tint, 1.35f)
-        line(x - .4f, y - 3.1f, x + 3.7f, y - 3.1f, tint, 1.35f)
+        val checkpoint = c.save()
+        c.translate(x - 8f, y - 8f)
+        c.scale(2f / 3f, 2f / 3f)
+        linePath(refreshShape().asAndroidPath(), tint, 2f)
+        c.restoreToCount(checkpoint)
         if (w > 202)
             right(if (at != null && at > 0) minuteTime(at) else "待更新", x - 12, y, 10.6f, tint, 74f)
     }

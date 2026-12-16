@@ -2,7 +2,6 @@ package site.litzs.pulse.ui
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,11 +25,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import java.util.Locale
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import site.litzs.pulse.data.rssMessage
 import site.litzs.pulse.rss.*
 
 // Send one paragraph at a time. Cancellation or leaving the foreground always
@@ -159,30 +159,61 @@ internal fun ReaderVoice(
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }
 
-// A small in-memory album is scoped to the displayed story. No background prefetch or disk cache.
 internal class ReaderAlbum(val urls: List<String>) {
     var index by mutableIntStateOf(-1)
-    var loaded by mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
-        private set
+    var opened: Pair<String, ImageBitmap>? by mutableStateOf(null)
 
-    suspend fun load(url: String, session: ReaderSession) {
-        require(url in urls && readerFigure("image", url, "") != null)
-        val data = session.image(url)
-        val picture = withContext(Dispatchers.Default) {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(data, 0, data.size, options)
-            require(options.outWidth in 1..50000 && options.outHeight in 1..50000)
-            options.inJustDecodeBounds = false
-            options.inSampleSize = 1
-            while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 2048) {
-                options.inSampleSize *= 2
-            }
-            requireNotNull(BitmapFactory.decodeByteArray(data, 0, data.size, options)).asImageBitmap()
-        }
-        currentCoroutineContext().ensureActive()
-        loaded = (loaded - url).entries.lastOrNull()?.let { mapOf(it.key to it.value, url to picture) }
-            ?: mapOf(url to picture)
+    fun open(url: String, image: ImageBitmap) {
+        opened = url to image
+        index = urls.indexOf(url)
     }
+
+    fun close() {
+        index = -1
+        opened = null
+    }
+}
+
+@Composable
+internal fun readerVisible(): Boolean {
+    val phase by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    return phase.isAtLeast(Lifecycle.State.STARTED)
+}
+
+internal class ReaderPicture(initial: ImageBitmap?, auto: Boolean) {
+    var bitmap by mutableStateOf(initial)
+    var busy by mutableStateOf(auto && initial == null)
+    var error by mutableStateOf(false)
+    var request by mutableIntStateOf(0)
+    fun load() { request = request.coerceAtLeast(0) + 1 }
+    fun cancel() { request = -1; busy = false }
+}
+
+/** Only a composed item can own a request. Leaving the screen cancels queued work and the OkHttp call. */
+@Composable
+internal fun readerPicture(
+    session: ReaderSession, url: String?, edge: Int, automatic: Boolean, initial: ImageBitmap? = null,
+): ReaderPicture {
+    val active = readerVisible()
+    val photo = remember(session, url, edge, automatic, initial) { ReaderPicture(initial, automatic && url != null) }
+    val request = photo.request
+    LaunchedEffect(photo, active, request) {
+        if (url == null || photo.bitmap != null || !active || request < 0 || !automatic && request == 0)
+            return@LaunchedEffect
+        photo.busy = true
+        photo.error = false
+        try {
+            if (request == 0) delay(90) // Do not start a download for every card crossed during a fling.
+            photo.bitmap = session.image(url, edge, automatic = request == 0).asImageBitmap()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            photo.error = true
+        } finally {
+            photo.busy = false
+        }
+    }
+    return photo
 }
 
 @Composable
@@ -190,48 +221,34 @@ internal fun ReaderInlineFigure(
     ref: ReaderFigure, album: ReaderAlbum, session: ReaderSession, style: ReadingStyle,
 ) {
     val c = LocalContext.current
-    val jobs = rememberCoroutineScope()
-    var request by remember(ref) { mutableStateOf<Job?>(null) }
-    var error by remember(ref) { mutableStateOf("") }
     var confirm by remember(ref) { mutableStateOf(false) }
-    val host = ref.url.toHttpUrlOrNull()?.host ?: return
+    val host = if (session.gateway && GatewayImages.id(ref.url) != null) "已配对网关"
+        else ref.url.toHttpUrlOrNull()?.host ?: return
     val image = ref.type == "image"
     val kind = when (ref.type) { "audio" -> "音频"; "video" -> "视频"; else -> "图片" }
-    val picture = album.loaded[ref.url]
-    val label = ref.label.ifEmpty { kind }
-    Column(Modifier.fillMaxWidth().padding(horizontal = style.picturePadding.dp)
-        .padding(bottom = style.gap.dp).clip(RoundedCornerShape(style.pictureCorners.dp))
-        .background(style.accent.copy(alpha = .07f)),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        if (image && picture != null) {
-            Image(picture, label, Modifier.fillMaxWidth().heightIn(max = 600.dp)
-                .clickable(onClickLabel = "放大图片") { album.index = album.urls.indexOf(ref.url) },
-                contentScale = if (style.maximize) ContentScale.FillWidth else ContentScale.Fit)
-        } else {
-            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Glyph(if (image) Mark.EYE else Mark.PLAY, style.accent, 22.dp)
-                Column(Modifier.weight(1f)) {
-                    Strong(label, 15, style.foreground, lines = 2)
-                    Small(if (image) "点按后从 " + host + " 载入" else host, style.muted, lines = 2)
-                }
-                if (request != null) TextButton({ request?.cancel() }) { Text("取消", color = style.accent) }
-                else TextButton({
-                    if (!image) confirm = true
-                    else request = jobs.launch {
-                        error = ""
-                        try {
-                            album.load(ref.url, session)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            error = rssMessage(e)
-                        } finally { request = null }
-                    }
-                }) { Text(if (image) if (error.isEmpty()) "载入图片" else "重试" else "打开" + kind, color = style.accent) }
+    val photo = readerPicture(session, ref.url.takeIf { image }, 1800, style.autoImages)
+    val picture = photo.bitmap
+    val label = ref.label.ifEmpty { if (image) "正文插图" else kind }
+    val width = Modifier.fillMaxWidth().padding(horizontal = style.picturePadding.dp).padding(bottom = style.gap.dp)
+    if (picture != null) {
+        Image(picture, label, width.heightIn(max = 640.dp)
+            .aspectRatio((picture.width.toFloat() / picture.height).coerceIn(.52f, 3.5f))
+            .clip(RoundedCornerShape(style.pictureCorners.dp))
+            .clickable(onClickLabel = "放大图片") { album.open(ref.url, picture) },
+            contentScale = if (style.maximize) ContentScale.Crop else ContentScale.Fit)
+    } else {
+        Row(width.clip(RoundedCornerShape(14.dp)).background(style.accent.copy(alpha = .07f)).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (photo.busy) CircularProgressIndicator(Modifier.size(18.dp), color = style.accent, strokeWidth = 2.dp)
+            else Glyph(if (image) Mark.EYE else Mark.PLAY, style.accent, 22.dp)
+            Column(Modifier.weight(1f)) {
+                Strong(label, 15, style.foreground, lines = 2)
+                Small(if (photo.error) "图片暂时不可用" else host, style.muted, lines = 2)
             }
-            if (request != null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (error.isNotBlank()) Small(error, style.accent, Modifier.padding(12.dp), lines = 3)
+            if (photo.busy) TextButton(photo::cancel) { Text("取消", color = style.accent) }
+            else TextButton({ if (image) photo.load() else confirm = true }) {
+                Text(if (!image) "打开" + kind else if (photo.error) "重试" else "载入图片", color = style.accent)
+            }
         }
     }
     if (confirm) AlertDialog({ confirm = false }, title = { Text("在外部应用打开" + kind + "？") },
@@ -241,26 +258,18 @@ internal fun ReaderInlineFigure(
 }
 
 @Composable
-internal fun ReaderPictures(urls: List<String>, session: ReaderSession, style: ReadingStyle) {
-    val album = remember(urls) { ReaderAlbum(urls.filter { readerFigure("image", it, "") != null }) }
-    if (album.urls.isEmpty()) return
-    TextButton({ album.index = 0 }) { Text("图片 · " + album.urls.size, color = style.accent) }
-    ReaderGallery(album, session, style)
-}
-
-@Composable
 internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: ReadingStyle) {
     val urls = album.urls
     val index = album.index
     val url = urls.getOrNull(index)
     if (url == null) return
-    Dialog({ album.index = -1 }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(album::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         key(url) {
             val c = LocalContext.current
             val scope = rememberCoroutineScope()
-            var request by remember { mutableIntStateOf(0) }
-            val bitmap = album.loaded[url]
-            var error by remember { mutableStateOf("") }
+            val photo = readerPicture(session, url, 2048, style.autoImages,
+                album.opened?.takeIf { it.first == url }?.second)
+            val bitmap = photo.bitmap
             var saved by remember { mutableStateOf("") }
             val output = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
                 val image = bitmap
@@ -277,19 +286,11 @@ internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: Re
                     catch (_: Exception) { saved = "未能保存，请更换目标位置" }
                 }
             }
-            LaunchedEffect(request) {
-                if (request == 0) return@LaunchedEffect
-                try {
-                    error = ""
-                    album.load(url, session)
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { error = rssMessage(e) }
-            }
             Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                     Small((index + 1).toString() + " / " + urls.size, Color.White, Modifier.weight(1f))
                     if (bitmap != null) TextButton({ output.launch("Litz-image.png") }) { Text("保存图片", color = Foam) }
-                    IconButton({ album.index = -1 }) { Glyph(Mark.CLOSE, Color.White, 20.dp, "关闭图片") }
+                    IconButton(album::close) { Glyph(Mark.CLOSE, Color.White, 20.dp, "关闭图片") }
                 }
                 if (saved.isNotBlank()) Small(saved, Cloud, Modifier.padding(horizontal = 18.dp))
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -315,17 +316,18 @@ internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: Re
                             translationX = shift.x.coerceIn(-size.width * (zoom - 1) / 2, size.width * (zoom - 1) / 2)
                             translationY = shift.y.coerceIn(-size.height * (zoom - 1) / 2, size.height * (zoom - 1) / 2)
                         }, contentScale = if (style.maximize) ContentScale.FillWidth else ContentScale.Fit)
-                    } else if (request == 0 || error.isNotBlank()) {
+                    } else if (!photo.busy) {
                         Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Strong("载入这张图片？", 20, Color.White)
-                            Small("会直连 " + url.toHttpUrlOrNull()?.host + "，仅供本次浏览，最大 5 MiB。", Cloud, lines = 4)
-                            if (error.isNotBlank()) Small(error, Apricot, lines = 3)
-                            Button({ request++ }) { Text(if (request == 0) "载入图片" else "重试") }
+                            Strong(if (photo.error) "图片暂时不可用" else "载入这张图片？", 20, Color.White)
+                            Small(if (session.gateway && GatewayImages.id(url) != null)
+                                "从已配对网关读取，最多 2 MiB，按账号暂存。"
+                            else "会直连 " + url.toHttpUrlOrNull()?.host + "，最多 5 MiB，按账号暂存。", Cloud, lines = 4)
+                            Button(photo::load) { Text(if (photo.error) "重试" else "载入图片") }
                         }
                     } else CircularProgressIndicator(color = Color.White)
                 }
-                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                if (urls.size > 1) Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     IconButton({ album.index-- }, enabled = index > 0) {
                         Glyph(Mark.BACK, if (index > 0) Color.White else Quiet, 18.dp, "上一张")
                     }

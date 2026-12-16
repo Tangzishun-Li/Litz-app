@@ -102,6 +102,46 @@ class NavigationTest {
         }
     }
 
+    @Test fun readingAndMusicPresetRequiresAnExplicitChoiceAndSupportsDockSwipes() {
+        gate()
+        waitFor("打开设置", true)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val before = ModuleLayout.saved(context)
+        val selected = listOf(Destination.BOOKS, Destination.READ_YOU, Destination.MUSIC)
+        try {
+            ui.runOnIdle { ModuleLayout.store(context, ModuleLayout.defaults) }
+            ui.onNodeWithTag("dock-SETTINGS").performClick()
+            ui.waitUntil(14000) { ui.onAllNodesWithTag("litz-settings-list").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText("模块与底部导航"))
+            ui.onNodeWithText("模块与底部导航").performClick()
+            waitFor("点名称进入")
+            check(ModuleLayout.saved(context) == ModuleLayout.defaults)
+            ui.onNodeWithTag("dock-reader-preset").performScrollTo().assertIsEnabled().performClick()
+            ui.onNodeWithTag("dock-reader-preset").assertIsNotEnabled()
+            check(ModuleLayout.saved(context) == selected)
+            ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+            ui.waitUntil(14000) { ui.onAllNodesWithTag("dock-READ_YOU").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("dock-READ_YOU").assertTextContains("RSS 阅读").assertIsDisplayed()
+            ui.onNodeWithTag("dock-HOME").performClick()
+            waitFor("打开设置", true)
+            ui.onNodeWithTag("litz-dock").performTouchInput {
+                down(Offset(width * .8f, center.y))
+                moveBy(Offset(-width * .45f, 0f))
+                cancel()
+            }
+            ui.waitForIdle()
+            ui.onNodeWithTag("dock-HOME").assertIsSelected()
+            ui.onNodeWithTag("litz-dock").performTouchInput {
+                swipe(Offset(width * .8f, center.y), Offset(width * .2f, center.y), 340)
+            }
+            waitFor("书房")
+            ui.onNodeWithTag("dock-BOOKS").assertIsSelected()
+            check(ModuleLayout.saved(context) == selected)
+        } finally {
+            ui.runOnIdle { ModuleLayout.store(context, before) }
+        }
+    }
+
     @Test fun swipeAndRestore(){
         gate()
         waitFor("打开设置",true)

@@ -15,7 +15,9 @@ import site.litzs.pulse.data.*
 /** A foreground session owns one directory and one outbox. Closing the UI cancels
  * that session's network operations without cancelling the maintenance screen.
  */
-internal class ReaderSession(context: Context, private val remote: ReaderRemote) : RssReaderPort {
+internal class ReaderSession(
+    context: Context, private val remote: ReaderRemote, private val resources: okhttp3.Call.Factory? = null,
+) : RssReaderPort {
     val account = remote.account
     val writable get() = remote.writable
     val localOnly get() = remote.localOnly
@@ -33,6 +35,7 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
     private val ticket = RssRequests.reading.generation.value
     private val epoch = ReaderSchedule.epoch
     private val file = readerDatabase(c, account)
+    private val pictures = ReaderImageCache(c.cacheDir, account)
     private val lifetime = Job()
     private val disk = Mutex()
     private val network = Mutex()
@@ -64,7 +67,7 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
             SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
                 db.beginTransaction()
                 try {
-                    val store = ReaderStore(db, account)
+                    val store = ReaderStore(db, account, gateway)
                     val result = store.block()
                     val next = if (publish) store.shelf(System.currentTimeMillis()) else null
                     synchronized(RssRequests) {
@@ -88,6 +91,7 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
     suspend fun open() = local(true) { Unit }
     suspend fun article(id: String) = local { this.article(id) }
     suspend fun openArticle(id: String) = local { this.openArticle(id) }
+    suspend fun page(id: String) = local { this.page(id) }
     suspend fun position(id: String, offset: Int) = local { this.position(id, offset) }
     suspend fun style(value: ReadingStyle) = local(true) { this.style(value) }
     suspend fun mark(id: String, marker: Marker?) = local(true) { this.mark(id, marker) }
@@ -177,7 +181,7 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
         }
     }
 
-    // Only user-selected HTTPS articles and sources use this unsigned path.
+    // Only user-selected subscriptions and discovery use this unsigned path.
     // Never pass the direct login, gateway signature or cookies to a publisher.
     suspend fun publisher(address: String): String = perform {
         val url = httpsSource(address)
@@ -185,19 +189,51 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
         RssRequests.publisher(c, ticket, url).toString(Charsets.UTF_8)
     }
 
-    suspend fun image(url: String) = perform {
-        RssRequests.publisher(c, ticket, httpsSource(url), image = true)
+    suspend fun image(url: String, edge: Int, automatic: Boolean) = perform {
+        val target = GatewayImages.image(url, gateway) ?: throw PulseServiceError("图片地址无效")
+        val job = currentCoroutineContext().job
+        fun checkImage() {
+            job.ensureActive()
+            checkSession(account)
+            val style = state.value.style
+            if (!style.showImage || automatic && !style.autoImages) throw CancellationException("自动图片已关闭")
+        }
+        checkImage()
+        pictures.get(target, edge, automatic, {
+            checkImage()
+            if (GatewayImages.id(target) != null) {
+                check(remote is GatewayReader)
+                remote.image(target, ::checkImage)
+            } else RssRequests.articleResource(c, ticket, target, true, resources)
+        }) { commit ->
+            synchronized(RssRequests) {
+                checkImage()
+                commit()
+            }
+        }.also { checkImage() }
     }
 
     suspend fun fullText(id: String) = local { this.fullText(id) }
-    suspend fun clearText(id: String) = local { this.clearText(id) }
+    suspend fun clearText(id: String) = local(true) { this.clearText(id) }
 
-    suspend fun fetchText(id: String): ReaderContent = perform {
-        val link = article(id).entry.link
-        val content = readerContent(publisher(link), link, fullPage = true)
+    suspend fun fetchText(id: String, expectedLink: String, automatic: Boolean): ReaderContent? = perform {
+        val current = local { page(id, opened = false) }
+        val entry = current.entry
+        val link = entry.link
+        if (expectedLink != link) throw CancellationException("原文地址已变化")
+        if (automatic && (!state.value.style.autoFull || current.saved != null || current.dismissed ||
+                !needsArticleText(entry))) return@perform null
+        val raw = RssRequests.articleResource(c, ticket, link, false, resources).toString(Charsets.UTF_8)
+        val content = readerContent(raw, link, fullPage = true)
+        if (automatic && !improvesArticle(entry, content)) return@perform null
         if (content.summary.isBlank() && content.images.isEmpty())
             throw PulseServiceError("未找到可读正文，可尝试在浏览器打开原文")
-        local { cacheText(id, link, content) }
+        local(true) {
+            val latest = page(id, opened = false)
+            if (latest.entry.link != link || automatic && (!state.value.style.autoFull || latest.saved != null ||
+                    latest.dismissed || latest.entry.content != entry.content)) throw CancellationException("文章已更新")
+            cacheText(id, link, content, automatic)
+        }
         content
     }
 
@@ -348,6 +384,7 @@ internal class ReaderSession(context: Context, private val remote: ReaderRemote)
 
     override fun stop() {
         lifetime.cancel()
+        pictures.close()
         state.value = ReaderShelf()
     }
 }

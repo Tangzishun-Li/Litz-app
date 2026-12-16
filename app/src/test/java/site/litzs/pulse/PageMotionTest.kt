@@ -31,7 +31,12 @@ class PageMotionTest {
                 val a=slideFrame(f,sign,false)
                 val b=slideFrame(f,sign,true)
                 assertEquals(sign.toFloat(),a.x-b.x,.0001f)
-                assertTrue(a.scale in .95f..1f && b.opacity in .80f..1f)
+                for (page in listOf(a,b)) {
+                    assertEquals(1f, page.scale, 0f)
+                    assertEquals(1f, page.opacity, 0f)
+                    assertEquals(0f, page.y, 0f)
+                    assertEquals(0f, page.shadow, 0f)
+                }
             }
             val landed = slideFrame(1f,sign,true)
             val cancelled = slideFrame(0f,sign,false)
@@ -41,5 +46,17 @@ class PageMotionTest {
                 assertEquals(0f,frame.shadow,0f)
             }
         }
+    }
+
+    @Test fun dragDirectionTracksThePhysicalEdgeAndAReversalCancels() {
+        assertEquals(2, adjacentTab(1, -1, rtl = false))
+        assertEquals(0, adjacentTab(1, -1, rtl = true))
+        assertEquals(-1, adjacentTab(0, 1, rtl = false))
+        assertEquals(5, adjacentTab(4, 1, rtl = true))
+        assertTrue(commitTab(.52f, 0f))
+        assertTrue(commitTab(.12f, 950f))
+        assertFalse(commitTab(.08f, 30f))
+        assertFalse(commitTab(.52f, -950f))
+        assertFalse(commitTab(.0f, 1000f))
     }
 }

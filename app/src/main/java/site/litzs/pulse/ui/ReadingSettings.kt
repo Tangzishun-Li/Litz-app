@@ -193,7 +193,13 @@ private fun TapGrid(r:ReadingSession){
     var selected by rememberSaveable {mutableIntStateOf(-1)}
     val grid=gridValues(r.style.tapZones)
     Small("屏幕左右两侧为系统返回保留，内侧区域响应翻页。",Tide,lines=3)
-    Section("轻点格子更换操作","重置"){r.set(r.style.copy(tapZones=DEFAULT_GRID))}
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Strong("轻点格子更换操作", 18, modifier = Modifier.weight(1f))
+        TextButton(onClick = {
+            selected = -1
+            r.set(r.style.copy(tapZones = DEFAULT_GRID))
+        }) { ResetLabel() }
+    }
     Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
         for(row in 0..2)Row(horizontalArrangement=Arrangement.spacedBy(5.dp)){
             for(x in 0..2){

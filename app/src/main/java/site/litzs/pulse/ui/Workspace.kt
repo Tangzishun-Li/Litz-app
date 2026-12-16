@@ -84,47 +84,65 @@ internal fun Dock(selected: Destination, open: (Destination) -> Unit) = Dock(sel
 internal fun Dock(current: Destination, slide: TabMotion?, back: ReturnMotion?, open: (Destination) -> Unit) {
     val roots = LocalDock.current
     val from = roots.indexOf(current).coerceAtLeast(0)
-    val dragTarget = slide?.preview?.let { roots.indexOf(it) }?.takeIf { it >= 0 }
     val returning = back?.active == true
-    val target = if (returning) 0 else dragTarget ?: from
-    val t = when {
-        returning -> back?.fraction ?: 0f
-        dragTarget != null -> slide?.distance ?: 0f
-        else -> 0f
-    }.coerceIn(0f,1f)
-    val position = from + (target - from) * t
-    Surface(color = Panel, shadowElevation = 3.dp) {
-        Row(Modifier.fillMaxWidth().height(72.dp).padding(horizontal=6.dp).drawBehind {
-            val cell = size.width / roots.size
-            val center = (position + .5f) * cell
-            val width = minOf(56.dp.toPx(), cell * .80f) * (1f + t * (1f-t) * .72f)
-            drawRoundRect(SoftSea, Offset(center-width/2,9.dp.toPx()),
-                Size(width,32.dp.toPx()), CornerRadius(16.dp.toPx()))
-            val trace = minOf(width * .39f,24.dp.toPx())
-            drawRoundRect(Tide, Offset(center-trace/2,0f), Size(trace,2.5.dp.toPx()), CornerRadius(3.dp.toPx()))
-        }) {
-            roots.forEachIndexed { index, dest ->
-                val on = dest == current
-                val focus = (1f-abs(index-position)).coerceIn(0f,1f)
-                val tint = lerp(Quiet, if (dest == Destination.HOME) Lime else Tide, focus)
-                val mark = dest.dockMark
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().testTag("dock-" + dest.name).clip(RoundedCornerShape(17.dp))
-                        .semantics { selected = on }
-                        .clickable(role=Role.Tab) { if (!on) open(dest) },
-                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(Modifier.size(48.dp,32.dp).graphicsLayer {
-                        val scale = .95f + .10f*focus
-                        scaleX = scale
-                        scaleY = scale
-                        translationY = -1.5.dp.toPx()*focus
-                    }, contentAlignment = Alignment.Center) {
-                        Glyph(mark,tint,22.dp)
+    val target = if (returning) 0 else slide?.preview?.let { roots.indexOf(it) }?.takeIf { it >= 0 } ?: from
+    // No progress reads here. The marker and the two affected labels update independently.
+    val progress = remember(back, slide, returning) {
+        { (if (returning) back?.fraction else slide?.distance) ?: 0f }
+    }
+    val labelHeight = with(LocalDensity.current) { 17.sp.toDp().coerceAtLeast(17.dp) }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), contentAlignment = Alignment.Center) {
+        Surface(
+            modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().testTag("litz-dock"),
+            shape = RoundedCornerShape(26.dp), color = Panel, shadowElevation = 4.dp,
+        ) {
+            Row(Modifier.fillMaxWidth().padding(5.dp).height(41.dp + labelHeight).drawBehind {
+                val t = progress()
+                val logical = from + (target - from) * t
+                val position = if (layoutDirection == LayoutDirection.Rtl) roots.lastIndex - logical else logical
+                val cell = size.width / roots.size
+                val center = (position + .5f) * cell
+                val width = minOf(cell - 3.dp.toPx(), 124.dp.toPx()) * (1f + .36f * t * (1f - t))
+                val left = center - width / 2
+                val corner = CornerRadius(21.dp.toPx())
+                drawRoundRect(
+                    Brush.linearGradient(listOf(SoftSea, Color(0xffcceee5)), Offset(left, 0f), Offset(left + width, size.height)),
+                    Offset(left, 0f), Size(width, size.height), corner,
+                )
+                drawRoundRect(Tide.copy(alpha = .09f), Offset(left, 0f), Size(width, size.height), corner,
+                    style = Stroke(width = 1.dp.toPx()))
+            }) {
+                roots.forEachIndexed { index, dest ->
+                    val on = index == from
+                    val focus by remember(index, from, target, progress) {
+                        derivedStateOf {
+                            when {
+                                on && from == target -> 1f
+                                on -> 1f - progress()
+                                index == target -> progress()
+                                else -> 0f
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(3.dp))
-                    Text(if (dest == Destination.AI) "AI 订阅" else dest.dockName, fontSize=11.sp, lineHeight=15.sp,
-                        fontWeight=if (on) FontWeight.Bold else FontWeight.Medium, color=tint, maxLines=1)
+                    val tint = lerp(Quiet, Tide, focus)
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().testTag("dock-" + dest.name).clip(RoundedCornerShape(20.dp))
+                            .semantics { selected = on }
+                            .clickable(role = Role.Tab) { if (!on) open(dest) },
+                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.size(42.dp, 26.dp).graphicsLayer {
+                            scaleX = .96f + .11f * focus
+                            scaleY = scaleX
+                            translationY = -1.dp.toPx() * focus
+                        }, contentAlignment = Alignment.Center) {
+                            Glyph(dest.dockMark, tint, 23.dp)
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(if (dest == Destination.AI) "AI 订阅" else dest.dockName, fontSize = 12.sp, lineHeight = 17.sp,
+                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = tint, maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -475,13 +493,13 @@ private fun ReaderAccess(library: Boolean, open: (Destination) -> Unit) {
         .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.weight(1f).testTag(prefix + "open-READ_YOU").clip(Corners)
-            .clickable(role = Role.Button, onClickLabel = "打开文章收件箱") { open(Destination.READ_YOU) }
+            .clickable(role = Role.Button, onClickLabel = "打开最新文章") { open(Destination.READ_YOU) }
             .heightIn(min = 58.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Badge(Mark.NOTE, Foam, Navy, 40.dp)
             Column(Modifier.weight(1f)) {
                 Strong("RSS 阅读", 17, Navy)
-                Small("收件箱 · 未读与星标", Tide, lines = 2)
+                Small("最新文章 · 未读与星标", Tide, lines = 2)
             }
         }
         Row(Modifier.testTag(prefix + "resume-READ_YOU").clip(CircleShape).background(Panel)

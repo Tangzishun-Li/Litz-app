@@ -28,21 +28,37 @@ private val allowedText = Safelist.none().addTags(
 ).addAttributes("a", "href").addProtocols("a", "href", "https")
     .addAttributes("figure", "data-media", "data-url", "data-label")
 
-/** A reference is inert even when stored offline. It is never a URL for the signed transport. */
+/** A reference is inert. Only a gateway image ID can select a resource at the fixed signed endpoint. */
 internal data class ReaderFigure(val type: String, val url: String, val label: String) {
     fun element(): Element = Element("figure").attr("data-media", type)
         .attr("data-url", url).attr("data-label", label)
     override fun toString() = "ReaderFigure(private)"
 }
 
-internal fun readerFigure(type: String, raw: String, alt: String): ReaderFigure? {
+internal fun readerFigure(type: String, raw: String, alt: String, gateway: Boolean = false): ReaderFigure? {
     if (type !in setOf("image", "video", "audio")) return null
-    val url = httpsSource(raw)
-    val host = url.toHttpUrlOrNull()?.host?.trimEnd('.') ?: return null
+    val label = GatewayImages.visible(alt).take(160).filterNot { it.isISOControl() || it in '\u202a'..'\u202e' }.trim()
+    if (gateway && type == "image" && GatewayImages.id(raw) != null) return ReaderFigure(type, raw, label)
+    val url = if (type == "image") ReaderWeb.address(raw, true) ?: return null else httpsSource(raw)
+    val parsed = url.toHttpUrlOrNull() ?: return null
+    if (GatewayImages.embeddedIn(parsed)) return null
+    val host = parsed.host.trimEnd('.')
     if (host.isBlank() || host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
         host.contains(':') || host.all { it.isDigit() || it == '.' } || host.startsWith("0x")) return null
-    val label = alt.take(160).filterNot { it.isISOControl() || it in '\u202a'..'\u202e' }.trim()
     return ReaderFigure(type, url, label)
+}
+
+private val tinyImage = Regex("""(?:width|height):0*[012](?:px)?(?:[;!]|$)""")
+
+private fun imageUrl(node: Element, base: String): String? {
+    fun checked(raw: String) = ReaderWeb.address(resolveHttpsSource(base, raw), image = true)
+    val preferred = sequenceOf("data-src", "data-original", "data-lazy-src", "src")
+        .map { node.attr(it) }.firstOrNull { it.isNotBlank() }
+    if (preferred != null) checked(preferred)?.let { return it }
+    val candidates = node.attr("data-srcset").ifBlank { node.attr("srcset") }
+        .ifBlank { node.parent()?.takeIf { it.tagName() == "picture" }?.selectFirst("source[srcset]")?.attr("srcset").orEmpty() }
+    if (candidates.trimStart().startsWith("data:", true)) return null
+    return candidates.splitToSequence(',').take(8).firstNotNullOfOrNull { checked(it.trim().substringBefore(' ')) }
 }
 
 internal fun readerContent(original: String, base: String, fullPage: Boolean = false): ReaderContent {
@@ -51,7 +67,8 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
     doc.select("script,style,noscript,template,iframe,object,form,svg,canvas,[hidden],[aria-hidden=true]").remove()
     doc.select("[style]").asSequence().filter { node ->
         val style = node.attr("style").lowercase(Locale.ROOT).filterNot(Char::isWhitespace)
-        "display:none" in style || "visibility:hidden" in style || "opacity:0;" in style || style.endsWith("opacity:0")
+        "display:none" in style || "visibility:hidden" in style || "opacity:0;" in style ||
+            "opacity:0!" in style || style.endsWith("opacity:0") || tinyImage.containsMatchIn(style)
     }.forEach { it.remove() }
     if (fullPage) doc.select("header,footer,nav,aside,button,[role=banner],[role=navigation],[role=dialog]").remove()
     val body = if (fullPage) doc.select("article,[itemprop=articleBody],main,[role=main]")
@@ -64,9 +81,9 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
         if (references >= 16) break
         val image = node.tagName() == "img"
         if (image && listOf("width", "height").any {
-                (node.attr(it).trim().removeSuffix("px").toIntOrNull() ?: 3) in 0..2
+                (node.attr(it).trim().lowercase(Locale.ROOT).removeSuffix("px").toIntOrNull() ?: 3) in 0..2
             }) continue
-        val raw = node.attr("data-src").ifBlank { node.attr("src") }.ifBlank {
+        val raw = if (image) imageUrl(node, base) ?: continue else node.attr("src").ifBlank {
             node.selectFirst("source[src]")?.attr("src").orEmpty()
         }
         val ref = readerFigure(if (image) "image" else node.tagName(), resolveHttpsSource(base, raw),
@@ -74,6 +91,10 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
         node.replaceWith(ref.element())
         if (image) images.add(ref.url)
         references++
+    }
+    if (fullPage && images.isEmpty()) {
+        val raw = doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.attr("content")
+        if (!raw.isNullOrBlank()) ReaderWeb.address(resolveHttpsSource(base, raw), image = true)?.let(images::add)
     }
     for (node in body.select("a[href]")) {
         val url = resolveHttpsSource(base, node.attr("href"))
@@ -103,7 +124,7 @@ internal object FeedDocument {
 
     private fun entry(
         source: Long, rawId: String, title: String, link: String, date: String, body: String,
-        base: String, image: String, author: String?,
+        base: String, image: String, author: String?, icon: String?,
     ): RssEntry {
         val url = articleUrl(link)
         val text = readerContent(body, url.ifBlank { base })
@@ -112,8 +133,8 @@ internal object FeedDocument {
             .ifBlank { text.summary }.ifBlank { "untitled" }
         return RssEntry(readerScope("local-item", source.toString(), id), source, cleanTitle.ifBlank { "无标题" },
             url, timestamp(date).coerceIn(0, 253402300799L), text.summary, true, false, text.html,
-            httpsSource(image).ifBlank { text.images.firstOrNull().orEmpty() }.ifBlank { null }, text.truncated,
-            articleAuthor(author))
+            ReaderWeb.address(resolveHttpsSource(url.ifBlank { base }, image), true) ?: text.images.firstOrNull(),
+            text.truncated, articleAuthor(author), icon)
     }
 
     private fun Element.part(vararg names: String): Element? =
@@ -126,13 +147,23 @@ internal object FeedDocument {
             val feed = JSONObject(input)
             require(feed.optString("version").startsWith("https://jsonfeed.org/version/"))
             val items = feed.getJSONArray("items")
+            val icon = ReaderWeb.icon(feed.optString("icon").ifBlank { feed.optString("favicon") },
+                feed.optString("home_page_url"))
             val entries = List(minOf(items.length(), 200)) { i ->
                 val item = items.getJSONObject(i)
+                val files = item.optJSONArray("attachments")
+                val cover = item.optString("image").ifBlank { item.optString("banner_image") }.ifBlank {
+                    (0 until minOf(16, files?.length() ?: 0)).firstNotNullOfOrNull { index ->
+                        val file = files?.optJSONObject(index)
+                        if (file == null || !file.optString("mime_type").startsWith("image/")) null
+                        else ReaderWeb.address(resolveHttpsSource(source.address, file.optString("url")), true)
+                    }.orEmpty()
+                }
                 entry(source.id, item.optString("id"), item.optString("title"), item.optString("url"),
                     item.optString("date_published"), item.optString("content_html")
                         .ifBlank { item.optString("content_text") }.ifBlank { item.optString("summary") },
-                    source.address, item.optString("image"),
-                    (item.optJSONArray("authors")?.optJSONObject(0) ?: item.optJSONObject("author"))?.optString("name"))
+                    source.address, cover,
+                    (item.optJSONArray("authors")?.optJSONObject(0) ?: item.optJSONObject("author"))?.optString("name"), icon)
             }
             return ParsedFeed(feed.optString("title").take(256), entries.distinctBy { it.id })
         }
@@ -145,6 +176,9 @@ internal object FeedDocument {
             else -> null
         } ?: throw PulseServiceError("未发现可用的 RSS 或 Atom 内容")
         val items = if (root.tagName().equals("rdf:rdf", true)) root.children() else channel.children()
+        val logo = channel.part("icon", "logo", "image")?.let { it.part("url")?.text() ?: it.text() }.orEmpty()
+        val site = channel.children().firstOrNull { it.tagName() == "link" && it.attr("rel") in setOf("", "alternate") }
+        val icon = ReaderWeb.icon(resolveHttpsSource(source.address, logo), site?.let { it.attr("href").ifBlank { it.text() } })
         val rows = items.asSequence().filter { it.tagName().lowercase(Locale.ROOT) in setOf("item", "entry") }
             .take(200).map { item ->
                 val link = item.children().firstOrNull { it.tagName() == "link" &&
@@ -153,13 +187,24 @@ internal object FeedDocument {
                 val url = if (href.isBlank()) "" else source.address.toHttpUrlOrNull()?.resolve(href)?.toString().orEmpty()
                 val node = item.part("content:encoded", "content", "description", "summary")
                 val body = if (node == null) "" else if (node.children().isEmpty()) node.wholeText() else node.html()
-                val thumb = item.part("media:thumbnail", "media:content", "enclosure")
-                val image = thumb?.takeIf { it.tagName() == "media:thumbnail" || it.attr("type").startsWith("image/") }
-                    ?.let { resolveHttpsSource(source.address, it.attr("url")) }.orEmpty()
+                val group = item.part("media:group")
+                val image = (item.children().asSequence() + group?.children().orEmpty().asSequence()).firstNotNullOfOrNull { file ->
+                    val rawImage = when (file.tagName()) {
+                        "media:thumbnail" -> file.attr("url")
+                        "media:content", "enclosure" -> file.attr("url").takeIf {
+                            file.attr("medium") == "image" || file.attr("type").startsWith("image/")
+                        }
+                        "link" -> file.attr("href").takeIf {
+                            file.attr("rel") == "enclosure" && file.attr("type").startsWith("image/")
+                        }
+                        else -> null
+                    }
+                    rawImage?.let { ReaderWeb.address(resolveHttpsSource(source.address, it), true) }
+                }.orEmpty()
                 entry(source.id, item.part("guid", "id")?.text().orEmpty(), item.part("title")?.text().orEmpty(),
                     url, item.part("published", "pubDate", "dc:date", "updated")?.text().orEmpty(),
                     body, source.address, image,
-                    item.part("dc:creator", "author")?.let { it.part("name")?.text() ?: it.text() })
+                    item.part("dc:creator", "author")?.let { it.part("name")?.text() ?: it.text() }, icon)
             }.distinctBy { it.id }.toList()
         return ParsedFeed(channel.part("title")?.text().orEmpty().take(256), rows)
     }

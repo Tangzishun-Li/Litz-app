@@ -1,5 +1,11 @@
 package site.litzs.pulse
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Shader
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -16,6 +22,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
@@ -26,6 +35,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -80,7 +90,101 @@ class RssWorkflowTest {
     private fun fixture() = FixtureReader().also { libraries.add(it.account) }
 
     @org.junit.After fun removeSyntheticLibraries() {
-        for (scope in libraries) android.database.sqlite.SQLiteDatabase.deleteDatabase(readerDatabase(c, scope))
+        for (scope in libraries) {
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(readerDatabase(c, scope))
+            val cache = java.io.File(c.cacheDir, "rss-media/" + scope)
+            cache.listFiles()?.forEach { it.delete() }
+            cache.delete()
+        }
+    }
+
+    // Original synthetic artwork. The same bytes exercise the actual HTTP body, decoder and cache paths.
+    private fun lake(icon: Boolean, dawn: Boolean): ByteArray {
+        val bitmap = Bitmap.createBitmap(if (icon) 96 else 760, if (icon) 96 else 460, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun color(value: Long) { paint.color = value.toInt() }
+        fun gradient(top: Float, bottom: Float, a: Long, b: Long) {
+            paint.shader = LinearGradient(0f, top, 0f, bottom, a.toInt(), b.toInt(), Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, top, 760f, bottom, paint)
+            paint.shader = null
+        }
+        if (icon) {
+            canvas.drawColor(if (dawn) 0xffcb5e3d.toInt() else 0xff125969.toInt())
+            color(0xffffdf88)
+            canvas.drawCircle(61f, 31f, 12f, paint)
+            color(0xfff8f5e9)
+            canvas.drawPath(Path().apply {
+                moveTo(11f, 68f); lineTo(38f, 31f); lineTo(58f, 57f)
+                lineTo(68f, 47f); lineTo(85f, 68f); close()
+            }, paint)
+        } else {
+            val sun = if (dawn) 472f else 312f
+            gradient(0f, 245f, if (dawn) 0xffbf9aba else 0xff78b7c3, if (dawn) 0xffffcc96 else 0xffffecc5)
+            color(0xfffff5c9)
+            canvas.drawCircle(sun, 158f, 55f, paint)
+            repeat(3) { i ->
+                color(if (dawn) 0x79534064 else 0x80407777)
+                canvas.drawPath(Path().apply {
+                    moveTo(0f, 245f)
+                    for (x in 0..760 step 4) {
+                        val y = 143 + i * 29 + 31 * kotlin.math.sin((x + i * 80) / 115.0) +
+                            12 * kotlin.math.sin((x - i * 90) / 36.0) + 2 * kotlin.math.cos(x / 5.0)
+                        lineTo(x.toFloat(), y.toFloat())
+                    }
+                    lineTo(760f, 245f); close()
+                }, paint)
+            }
+            gradient(245f, 460f, if (dawn) 0xffedafb0 else 0xff98c9c5, if (dawn) 0xff594772 else 0xff135568)
+            val random = kotlin.random.Random(271)
+            repeat(290) {
+                val y = random.nextInt(247, 459).toFloat()
+                val x = if (it % 3 == 0) sun + random.nextInt(-65, 36) else random.nextInt(760).toFloat()
+                color(if (it % 3 == 0) 0x92fff2bf else 0x40fffbdf)
+                canvas.drawRect(x, y, x + random.nextInt(8, 49), y + random.nextInt(1, 4), paint)
+            }
+            color(if (dawn) 0xff312843 else 0xff0d3640)
+            repeat(80) {
+                val x = random.nextInt(-10, 185).toFloat()
+                val y = 255 + x * .65f + random.nextInt(100)
+                val bend = random.nextInt(6, 52).toFloat()
+                canvas.drawPath(Path().apply {
+                    moveTo(x, 460f); quadTo(x + 4, y + 25, x + bend, y)
+                    quadTo(x + 8, y + 52, x + 6, 460f); close()
+                }, paint)
+            }
+        }
+        return try {
+            ByteArrayOutputStream().use { out ->
+                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out))
+                out.toByteArray()
+            }
+        } finally { bitmap.recycle() }
+    }
+
+    private val wetland = """<article><p>第一缕晨光落在芦苇顶端，水面上的雾还没有散。</p>
+        <figure><img src="https://images.invalid/lake.jpg" alt="日出前的湖面"><figcaption>第一天 · 藏在雾里的湖</figcaption></figure>
+        <p>到了第二个清晨，岸边的木桥已经能看得很清楚。</p>
+        <p>白鹭留下一串细细的脚印，金色的涟漪一直延伸到对岸。</p></article>"""
+
+    private fun offlineResources(
+        calls: MutableList<okhttp3.Request>, beforeResponse: (okhttp3.Request) -> Unit = {},
+    ): okhttp3.OkHttpClient {
+        val pictures = mapOf("lake.jpg" to lake(false, true), "reeds.png" to lake(false, false),
+            "sun.png" to lake(true, true), "river.png" to lake(true, false))
+        return okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            calls.add(req)
+            beforeResponse(req)
+            val picture = pictures[req.url.pathSegments.last()]
+            val body = when {
+                picture != null -> picture.toResponseBody("image/png".toMediaType())
+                req.url.encodedPath == "/wetland" -> wetland.toResponseBody("text/html".toMediaType())
+                else -> throw java.io.IOException("Unexpected synthetic request")
+            }
+            okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(200).message("Fixture").body(body).build()
+        }.build()
     }
     private val index = mutableStateOf(PulseService.parseFeeds(JSONObject("""
         {"categories":[{"id":9,"title":"周报"},{"id":17,"title":"视频专栏"}],
@@ -139,12 +243,20 @@ class RssWorkflowTest {
     @Test fun readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit() {
         val source = fixture()
         val standalone = mutableStateOf(false)
-        val album = readerContent("""<p>第一缕晨光落在芦苇顶端，水面上的雾还没有散。</p>
-            <figure><img src="/lake.jpg" alt="日出前的湖面"><figcaption>第一天 · 藏在雾里的湖</figcaption></figure>
-            <p>到了第二个清晨，岸边的木桥已经能看得很清楚。</p>""", "https://images.invalid/")
+        val album = readerContent("""<p>从薄雾到晴空，四个清晨的光与影。</p>
+            <img src="/lake.jpg" alt="日出前的湖面">""", "https://images.invalid/")
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val resources = offlineResources(calls)
         source.page = {
             RssBatch(source.rows.map { row ->
-                if (row.id == "002") row.copy(content = album.html, author = "自然笔记编辑部") else row
+                when (row.id) {
+                    "001" -> row.copy(thumbnail = "https://images.invalid/reeds.png",
+                        sourceIcon = "https://images.invalid/river.png")
+                    "002" -> row.copy(content = album.html, author = "自然笔记编辑部",
+                        link = "https://news.invalid/wetland", sourceIcon = "https://images.invalid/sun.png",
+                        thumbnail = album.images.first())
+                    else -> row
+                }
             }, null)
         }
         val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
@@ -154,10 +266,16 @@ class RssWorkflowTest {
             ui.waitUntil(12_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
             ui.waitForIdle()
         }
+        fun waitForDescription(label: String) {
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithContentDescription(label, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitForIdle()
+        }
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(0, 0)) }
         ui.setContent {
             ChajianTheme {
-                CompositionLocalProvider(LocalRssReader provides factory) {
+                CompositionLocalProvider(LocalRssReader provides factory, LocalReaderResources provides resources) {
                     Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
                         if (standalone.value) RssReaderHost(phone, null, embedded = true) { standalone.value = false }
                         else FeedsScreen(phone, PulseUi(index = index.value), tab.intValue, { tab.intValue = it },
@@ -172,10 +290,20 @@ class RssWorkflowTest {
         tap("同步最近文章")
         waitFor(source.story.title)
         ui.mainClock.advanceTimeBy(6100)
+        waitForDescription("河岸观察的来源头像")
+        waitForDescription("文章配图")
         gallery("rss-inbox")
+        ui.onNodeWithTag("rss-inbox").performScrollToIndex(1)
+        waitForDescription("山海摄影的来源头像")
+        ui.waitUntil(12_000) {
+            ui.onAllNodesWithContentDescription("文章配图", useUnmergedTree = true).fetchSemanticsNodes().size == 2
+        }
+        assertFalse(calls.any { it.url.host == "news.invalid" })
+        gallery("rss-stream")
         tap(source.story.title)
         ui.waitForIdle()
         waitFor("沿河走一公里")
+        waitForDescription("正文插图")
         assertTrue(source.writes.isEmpty())
         gallery("rss-reader")
         ui.onNodeWithContentDescription("目录与查找").performClick()
@@ -186,22 +314,54 @@ class RssWorkflowTest {
         }
         gallery("rss-find")
         ui.onNode(hit).performClick()
-        ui.waitForIdle()
-        tap("加星标")
-        waitFor("取消星标")
+        // On API 37 the keyboard can still be moving the toolbar after the search dialog closes.
+        ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-article-find").fetchSemanticsNodes().isEmpty() }
+        val star = pendingClick(ui.onNodeWithContentDescription("加星标").assertIsDisplayed())
+        ui.runOnIdle { assertTrue(star()) }
+        waitForDescription("取消星标")
         ui.waitUntil(10_000) { source.writes.size == 1 }
         assertEquals(Flag.Star, source.writes.single().field)
         assertEquals(setOf("001"), source.writes.single().ids)
         ui.onNodeWithContentDescription("下一篇").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithContentDescription("上一篇").fetchSemanticsNodes().isNotEmpty() }
+        waitFor("第一缕晨光落在芦苇顶端，水面上的雾还没有散。")
+        waitForDescription("日出前的湖面")
+        ui.onNodeWithText("自然笔记编辑部").assertExists()
+        ui.onNodeWithText("第一天 · 藏在雾里的湖").assertExists()
+        ui.onNodeWithText("切回订阅内容").assertDoesNotExist()
+        ui.onNodeWithText("查看原文").assertDoesNotExist()
+        ui.onNodeWithText("喜好与标记").assertDoesNotExist()
+        gallery("rss-inline")
+        ui.onNodeWithContentDescription("日出前的湖面").performClick()
+        waitFor("保存图片")
+        gallery("rss-picture")
+        ui.onNodeWithContentDescription("关闭图片").performClick()
+        ui.onNodeWithContentDescription("更多文章操作").performClick()
+        waitFor("更新全文")
+        gallery("rss-article-menu")
+        tap("切回订阅内容")
+        ui.waitUntil(12_000) {
+            ui.onAllNodesWithText("第一缕晨光落在芦苇顶端，水面上的雾还没有散。").fetchSemanticsNodes().isEmpty()
+        }
+        waitForDescription("日出前的湖面")
+        ui.onNodeWithContentDescription("更多文章操作").performClick()
+        tap("已下载全文")
+        waitFor("第一缕晨光落在芦苇顶端，水面上的雾还没有散。")
+        assertEquals(1, calls.count { it.url.host == "news.invalid" })
+        assertEquals(1, calls.count { it.url.encodedPath == "/lake.jpg" })
+        val installed = RssIntegration.installed(c) as ReaderSession
+        val original = installed.shelf.value.style
+        runBlocking { installed.style(original.copy(autoImages = false)) }
         waitFor("载入图片")
         ui.onNodeWithText("日出前的湖面").assertExists()
         ui.onNodeWithText("自然笔记编辑部").assertExists()
-        gallery("rss-inline")
+        ui.onNodeWithContentDescription("更多文章操作").performClick()
         tap("图片 · 1")
         waitFor("载入这张图片？")
         ui.onNodeWithContentDescription("关闭图片").performClick()
-        ui.onNodeWithContentDescription("返回收件箱").performClick()
+        runBlocking { installed.style(original) }
+        waitForDescription("日出前的湖面")
+        ui.onNodeWithContentDescription("返回最新文章").performClick()
         waitFor(source.story.title)
         ui.onNodeWithText(source.story.title).performTouchInput { longClick() }
         waitFor("单篇分区")
@@ -217,6 +377,10 @@ class RssWorkflowTest {
         tap("阅读偏好")
         waitFor("霞鹜文楷")
         gallery("rss-typography")
+        tap("图片与列表")
+        waitFor("自动载入图片和来源头像")
+        ui.onNodeWithText("打开短文时自动补全").assertExists()
+        gallery("rss-privacy")
         tap("取消")
         ui.onNodeWithTag("rss-tab-1").performClick()
         waitFor("我的订阅")
@@ -241,14 +405,17 @@ class RssWorkflowTest {
         ui.runOnIdle { index.value = index.value.copy(account = "b".repeat(64)) }
         ui.waitForIdle()
         ui.onNodeWithText(source.story.title).assertDoesNotExist()
-        ui.onNodeWithContentDescription("返回收件箱").assertDoesNotExist()
+        ui.onNodeWithContentDescription("返回最新文章").assertDoesNotExist()
         assertNull(RssIntegration.installed(c))
         assertEquals(1, source.writes.size)
         assertTrue(actions.isEmpty())
         ui.runOnIdle { standalone.value = true }
         waitFor(source.story.title)
         ui.onNodeWithTag("rss-tab-0").assertIsDisplayed()
+        waitForDescription("文章配图")
         gallery("rss-independent")
+        assertEquals(1, calls.count { it.url.encodedPath == "/reeds.png" })
+        assertTrue(calls.all { it.url.host in setOf("images.invalid", "news.invalid") && it.headers.size == 0 })
         ui.onNodeWithContentDescription("返回上页").performClick()
         ui.waitForIdle()
         assertNull(RssIntegration.installed(c))
@@ -305,7 +472,7 @@ class RssWorkflowTest {
             ui.onNodeWithTag("library-resume-READ_YOU").performClick()
             awaitText("沿河走一公里")
             ui.onNode(hasText(source.rows[1].title) and hasAnyAncestor(isDialog())).assertExists()
-            ui.onNodeWithContentDescription("返回收件箱").performClick()
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
             ui.onNodeWithContentDescription("返回上页").performClick()
             ui.runOnIdle { go(Destination.SETTINGS) }
             setting("显示与排版")
@@ -385,15 +552,15 @@ class RssWorkflowTest {
             }
         }
         ui.waitUntil(12_000) { ui.onAllNodesWithText("同步最近文章").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("收件箱").assertIsDisplayed()
+        ui.onNodeWithText("最新文章").assertIsDisplayed()
         ui.onNodeWithText("订阅维护").assertDoesNotExist()
         ui.onNodeWithText("同步最近文章").assertIsEnabled()
         ui.onNodeWithContentDescription("阅读账号").performClick()
         ui.onNodeWithText("读取网关订阅").assertIsEnabled()
         ui.onNodeWithContentDescription("返回订阅").performClick()
-        ui.onNodeWithText("收件箱").assertIsDisplayed()
+        ui.onNodeWithText("最新文章").assertIsDisplayed()
         ui.onNodeWithContentDescription("返回上页").performClick()
-        ui.onNodeWithText("收件箱").assertDoesNotExist()
+        ui.onNodeWithText("最新文章").assertDoesNotExist()
     }
 
     @Test fun splitKeepsLegacyOptOutAndOnlyTheArticleWidgetMovesToTheInbox(): Unit = runBlocking {
@@ -595,6 +762,24 @@ class RssWorkflowTest {
         val query = RssQuery(feed = 81L, limit = 12)
         assertEquals("", decodeInbox(json, owner, query).items.single().link)
         assertNull(decodeInbox(json, owner, query).items.single().thumbnail)
+        assertNull(decodeInbox(json, owner, query).items.single().sourceIcon)
+        item.put("sourceIcon", "https://reader.invalid/f.php?h=q2-Yx7_xo4s&t=1700000000")
+            .put("thumbnail", "https://media.invalid/sun.jpg?utm_medium=ignore")
+        val coverOnly = decodeInbox(json, owner, query).items.single()
+        assertEquals("https://reader.invalid/f.php?h=q2-Yx7_xo4s&t=1700000000", coverOnly.sourceIcon)
+        assertEquals("https://media.invalid/sun.jpg", coverOnly.thumbnail)
+        assertEquals(coverOnly.thumbnail, articleBlocks(coverOnly, null, false).first().figure?.url)
+        val localPicture = "litz-rss:" + "c0".repeat(32)
+        item.put("thumbnail", localPicture).put("sourceIcon", localPicture)
+        val paired = decodeInbox(json, owner, query).items.single()
+        assertEquals(localPicture, paired.sourceIcon)
+        assertEquals(localPicture, paired.thumbnail)
+        assertEquals(localPicture, articleBlocks(paired, null, false, gateway = true).first().figure?.url)
+        assertTrue(articleBlocks(paired, null, false).none { it.figure != null })
+        item.put("sourceIcon", "https://internal.local/info")
+            .put("thumbnail", "https://media.invalid/private?token=fixture")
+        assertNull(decodeInbox(json, owner, query).items.single().sourceIcon)
+        assertNull(decodeInbox(json, owner, query).items.single().thumbnail)
         item.put("content", "<p>起点</p><figure></figure><p>途经</p><figure></figure><p>终点</p>")
         item.put("images", org.json.JSONArray()
             .put(JSONObject().put("src", "https://user@media.invalid/hidden"))
@@ -626,6 +811,18 @@ class RssWorkflowTest {
         assertTrue(prefs.recommend)
         assertFalse(prefs.encode().contains("fixture"))
         assertEquals(prefs, savedStyle(prefs.encode()))
+        assertFalse(savedStyle("""{"flowArticleListImage":false}""").autoImages)
+        val privacy = prefs.copy(autoFull = false, autoImages = false)
+        assertEquals(privacy, savedStyle(privacy.encode()))
+        val external = privacy.importDisplay(JSONObject(
+            """{"flowArticleListImage":true,"autoImages":true,"autoFull":true}"""))
+        assertFalse(external.autoImages || external.autoFull)
+        val feed = FeedDocument.parse("""{"version":"https://jsonfeed.org/version/1.1",
+            "home_page_url":"https://news.invalid/home","items":[{"id":"scene","title":"日出",
+            "attachments":[{"mime_type":"audio/mpeg","url":"/audio"},{"mime_type":"image/jpeg","url":"/sky.jpg"}]}]}""",
+            ReaderSource("合成相册", "https://images.invalid/feed", id = 12)).rows.single()
+        assertEquals("https://news.invalid/favicon.ico", feed.sourceIcon)
+        assertEquals("https://images.invalid/sky.jpg", feed.thumbnail)
         assertTrue(runCatching { prefs.importDisplay(JSONObject("""{"token":"fixture"}""")) }.isFailure)
     }
 
@@ -633,6 +830,7 @@ class RssWorkflowTest {
         val requests = mutableListOf<okhttp3.Request>()
         var foreign = false
         var image = "<img src='private' width='1'>"
+        var alternate = ""
         val send: suspend (okhttp3.Request) -> String = { request ->
             requests.add(request)
             check(request.url.isHttps && request.url.host == "rss.invalid")
@@ -646,12 +844,13 @@ class RssWorkflowTest {
                 assertEquals("GoogleLogin auth=fixture-session", request.header("Authorization"))
                 when {
                     url.endsWith("subscription/list") -> """{"subscriptions":[{"id":"feed/81","title":"河岸",
+                      "iconUrl":"https://images.invalid/river.png",
                       "categories":[{"label":"自然笔记"}]}]}"""
                     url.contains("stream/contents/") -> {
                         assertEquals("003", request.url.queryParameter("c"))
                         assertEquals("user/-/state/com.google/starred", request.url.queryParameter("it"))
                         """{"items":[{"id":"001","origin":{"streamId":"feed/81"},"title":"观察",
-                           "categories":["user/-/state/com.google/starred"],
+                           "categories":["user/-/state/com.google/starred"],$alternate
                            "summary":{"content":"<h2>河边</h2><p hidden>隐藏</p><script>bad</script>$image"},
                            "alternate":[{"href":"https://rss.invalid/example"}]}],"continuation":"004"}"""
                     }
@@ -670,6 +869,7 @@ class RssWorkflowTest {
         val rows = remote.fetch(RssQuery(starredOnly = true, cursor = "003", limit = 12), remote.directory())
         assertEquals("004", rows.next)
         assertEquals("<h2>河边</h2>", rows.items.single().content)
+        assertEquals("https://images.invalid/river.png", rows.items.single().sourceIcon)
         assertNull(rows.items.single().thumbnail)
         image = "<img src='private'>"
         val illustrated = remote.fetch(RssQuery(starredOnly = true, cursor = "003", limit = 12), remote.directory())
@@ -682,6 +882,14 @@ class RssWorkflowTest {
         assertEquals(listOf("h2", "figure"), blocks.map { it.role })
         assertEquals(illustrated.thumbnail, blocks.last().figure?.url)
         assertTrue(requests.none { it.url.encodedPath == "/private" })
+        image = ""
+        alternate = """"content":{"content":"<p>更长的合成正文，记录下河岸的风景。</p>"},
+            "enclosure":[{"type":"video/mp4","href":"/movie"},{"type":"image/jpeg","href":"/cover"}],"""
+        val richer = remote.fetch(RssQuery(starredOnly = true, cursor = "003", limit = 12), remote.directory())
+            .items.single()
+        assertEquals("https://rss.invalid/cover", richer.thumbnail)
+        assertEquals("更长的合成正文，记录下河岸的风景。", richer.summary)
+        assertFalse(requests.any { it.url.encodedPath == "/cover" })
         val batch = FlagBatch(Flag.Star, false, listOf(ArticleTarget("001", 81L)))
         foreign = true
         assertTrue(runCatching { remote.submit(batch) }.isFailure)
@@ -926,6 +1134,20 @@ class RssWorkflowTest {
         for (address in listOf("http://source.invalid", "https://user@source.invalid"))
             assertTrue(runCatching { RssRequests.publisher(c, generation, address, transport = client) }.isFailure)
         assertEquals(2, calls.size)
+        assertTrue(runCatching { RssRequests.articleResource(c, generation, url, false, client) }.isFailure)
+        assertTrue(runCatching { RssRequests.articleResource(c, generation, url, true, client) }.isFailure)
+        for (unsafe in listOf("https://127.1/post", "https://internal.local/path", url + "?access_token=test"))
+            assertTrue(runCatching { RssRequests.articleResource(c, generation, unsafe, false, client) }.isFailure)
+        assertEquals(4, calls.size)
+        val redirects = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            calls.add(chain.request())
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(302).message("Found").header("Location", "https://internal.local/path")
+                .body("".toResponseBody("text/html".toMediaType())).build()
+        }.build()
+        assertTrue(runCatching { RssRequests.articleResource(c, generation, url, false, redirects) }.isFailure)
+        assertEquals(5, calls.size)
+        assertTrue(calls.all { it.headers.size == 0 && it.url.host == "source.invalid" })
     }
 
     @Test fun readYouCardAndPeriodicJobFollowTheSelectedAccountAndPart(): Unit = runBlocking {
@@ -981,6 +1203,131 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun readYouImagesAndAutomaticTextStayPrivateOfflineAndPerAccount(): Unit = runBlocking {
+        val source = fixture()
+        val other = fixture()
+        val url = "https://images.invalid/lake.jpg"
+        val story = source.story.copy(link = "https://news.invalid/wetland?utm_source=reader",
+            content = "<p>简短的导语</p>", thumbnail = url, sourceIcon = "https://images.invalid/river.png")
+        source.page = { RssBatch(listOf(story), null) }
+        other.page = { RssBatch(listOf(story), null) }
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val client = offlineResources(calls)
+        val reader = ReaderSession(c, source, client)
+        reader.sync(source.account, null)
+        val initial = reader.shelf.value.style
+        reader.style(initial.copy(autoFull = false, autoImages = false))
+        assertNull(reader.fetchText(story.id, story.link, automatic = true))
+        assertTrue(runCatching { reader.image(url, 420, automatic = true) }.exceptionOrNull() is CancellationException)
+        assertTrue(calls.isEmpty())
+        reader.style(initial)
+        val list = async { reader.image(url, 420, automatic = true) }
+        val page = async { reader.image(url, 1800, automatic = true) }
+        assertTrue(list.await().width in 3..420)
+        assertEquals(760, page.await().width)
+        assertEquals(1, calls.size)
+        val full = checkNotNull(reader.fetchText(story.id, story.link, automatic = true))
+        assertTrue(full.html.contains("第一缕晨光"))
+        assertNull(calls.last().url.query)
+        assertEquals(story.content, reader.article(story.id).entry.content)
+        assertEquals(story.sourceIcon, reader.shelf.value.rows.single().entry.sourceIcon)
+        assertTrue(reader.page(story.id).automatic)
+        assertNull(reader.fetchText(story.id, story.link, automatic = true))
+        assertEquals(2, calls.size)
+        reader.stop()
+
+        val offline = okhttp3.OkHttpClient.Builder().addInterceptor { throw java.io.IOException("Offline") }.build()
+        val reopened = ReaderSession(c, source, offline)
+        reopened.open()
+        assertEquals(760, reopened.image(url, 1800, automatic = true).width)
+        assertEquals(full.html, reopened.page(story.id).saved?.html)
+        assertTrue(runCatching { reopened.fetchText(story.id, story.link, automatic = false) }.isFailure)
+        assertEquals(full.html, reopened.page(story.id).saved?.html)
+        reopened.clearText(story.id)
+        assertTrue(reopened.page(story.id).dismissed)
+        assertNull(reopened.fetchText(story.id, story.link, automatic = true))
+        reopened.stop()
+
+        val second = ReaderSession(c, other, client)
+        second.sync(other.account, null)
+        assertNull(second.page(story.id).saved)
+        assertFalse(second.page(story.id).dismissed)
+        assertEquals(760, second.image(url, 1800, automatic = true).width)
+        assertEquals(3, calls.size)
+        assertTrue(calls.all { it.method == "GET" && it.headers.size == 0 })
+        for (address in listOf("litz-rss:" + "a".repeat(64), "https://localhost/path", "https://example.invalid/token/key",
+            "https://user@news.invalid/path", "https://images.invalid/pixel.gif", "http://news.invalid/path"))
+            assertTrue(runCatching { second.image(address, 420, automatic = false) }.isFailure)
+        assertEquals(3, calls.size)
+        second.stop()
+    }
+
+    @Test fun readYouSlowImageAndTextNeverOverwriteNewContentOrSurviveStop(): Unit = runBlocking {
+        val source = fixture()
+        val story = source.story.copy(link = "https://news.invalid/wetland", content = "<p>先读订阅内容</p>")
+        source.page = { RssBatch(listOf(story), null) }
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val started = CompletableDeferred<Unit>()
+        val loading = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val resources = offlineResources(calls) { request ->
+            if (request.url.host == "images.invalid") loading.complete(Unit) else started.complete(Unit)
+            if (!release.await(15, TimeUnit.SECONDS)) throw java.io.IOException("Timed out")
+        }
+        val first = ReaderSession(c, source, resources)
+        first.sync(source.account, null)
+        val saved = async { first.fetchText(story.id, story.link, automatic = true) }
+        val picture = async { first.image("https://images.invalid/lake.jpg", 420, automatic = true) }
+        try {
+            withTimeout(10_000) { started.await(); loading.await() }
+            assertEquals(story.content, first.article(story.id).entry.content)
+            val fresh = story.copy(content = "<p>同步得到了较新的订阅内容</p>")
+            source.page = { RssBatch(listOf(fresh), null) }
+            first.sync(source.account, null)
+            first.style(first.shelf.value.style.copy(autoImages = false))
+            release.countDown()
+            assertTrue(runCatching { saved.await() }.exceptionOrNull() is CancellationException)
+            assertTrue(runCatching { picture.await() }.exceptionOrNull() is CancellationException)
+            assertNull(first.fullText(story.id))
+            assertEquals(fresh.content, first.article(story.id).entry.content)
+            val folder = java.io.File(c.cacheDir, "rss-media/" + source.account)
+            assertTrue(folder.listFiles().isNullOrEmpty())
+        } finally {
+            release.countDown()
+            first.stop()
+            saved.cancelAndJoin()
+            picture.cancelAndJoin()
+        }
+
+        val late = CompletableDeferred<Unit>()
+        val unblock = CountDownLatch(1)
+        val next = ReaderSession(c, source, offlineResources(calls) {
+            late.complete(Unit)
+            if (!unblock.await(15, TimeUnit.SECONDS)) throw java.io.IOException("Timed out")
+        })
+        next.open()
+        RssIntegration.install(c, next)
+        val lateText = async { next.fetchText(story.id, story.link, automatic = true) }
+        try {
+            withTimeout(10_000) { late.await() }
+            Part.READ_YOU.change(c, false)
+            unblock.countDown()
+            assertTrue(runCatching { lateText.await() }.exceptionOrNull() is CancellationException)
+            assertNull(RssIntegration.installed(c))
+            Part.READ_YOU.change(c, true)
+            val restored = ReaderSession(c, source, resources)
+            restored.open()
+            assertNull(restored.fullText(story.id))
+            assertFalse(restored.shelf.value.style.autoImages)
+            restored.stop()
+        } finally {
+            unblock.countDown()
+            lateText.cancelAndJoin()
+            RssIntegration.stop()
+            if (!Part.READ_YOU.enabled(c)) Part.READ_YOU.change(c, true)
+        }
+    }
+
     @Test fun readYouDownloadedFullTextStaysSeparateAndIsInvalidatedByAChangedLink() {
         val source = fixture()
         val entry = source.story.copy(link = "https://source.invalid/a", author = "合成编辑")
@@ -1012,6 +1359,24 @@ class RssWorkflowTest {
             assertFalse(store.article(entry.id).entry.unread)
             store.acknowledge(change.copy(value = false))
             assertTrue(store.article(entry.id).entry.unread)
+            store.cacheText(entry.id, entry.link, full)
+            assertFalse(store.page(entry.id).automatic)
+            val extras = List(33) { index -> entry.copy(id = "photo-" + index) }
+            store.accept(RssQuery(), RssBatch(extras, null), System.currentTimeMillis())
+            extras.forEach { row -> store.cacheText(row.id, row.link, full, automatic = true) }
+            assertNotNull(store.fullText(entry.id))
+            assertNull(store.fullText(extras.first().id))
+            assertNull(store.query(RssQuery()).items.single { it.id == extras.first().id }.thumbnail)
+            val newest = extras.last()
+            assertTrue(store.page(newest.id).automatic)
+            assertNull(store.page(newest.id).entry.thumbnail)
+            assertEquals(full.images.single(), store.query(RssQuery()).items.single { it.id == newest.id }.thumbnail)
+            assertFalse(store.replaceBody(newest))
+            store.clearText(newest.id)
+            assertTrue(store.page(newest.id).dismissed)
+            assertNull(store.page(newest.id).saved)
+            store.replaceBody(newest.copy(link = "https://source.invalid/changed"))
+            assertFalse(store.page(newest.id).dismissed)
         }
     }
 
@@ -1410,6 +1775,131 @@ class RssWorkflowTest {
             highlights.edit().putString(Part.RSS.name, oldRss).putString("feed_state", oldFeeds)
                 .putString("reader_gateway", oldGateway).apply()
             plan.save(c, oldClock, oldBg, oldGrab)
+        }
+    }
+
+    @Test fun pairedImagesUseOnlyTheActiveSignedGatewayAndRejectUnsafeReplies() {
+        withTwoAccounts { feed, _, second ->
+            val owner = readerScope("fixture", "paired-images", java.util.UUID.randomUUID().toString())
+            SourceSchedule.bind(c, owner)
+            val snapshot = index.value.copy(account = owner, route = SourceSchedule.scope(), capabilities = setOf("inbox"))
+            val directory = RssSnapshot(snapshot.categories, snapshot.feeds, snapshot.syncedAt)
+            val profile = Pairing("https://test.invalid/pulse", "device-signature", "")
+            fun ref(n: Char) = "litz-rss:" + n.toString().repeat(64)
+            val picture = ref('1')
+            val icon = ref('2')
+            val forged = ref('3')
+            val row = JSONObject().put("id", "001").put("feed", feed.id).put("title", "日出" + forged)
+                .put("summary", "河边" + forged).put("unread", true).put("starred", false)
+                .put("link", forged).put("sourceIcon", icon).put("thumbnail", picture)
+                .put("content", "<p>远山" + forged + "</p><figure></figure>" +
+                    "<figure data-media='image' data-url='" + forged + "'></figure>")
+                .put("images", org.json.JSONArray().put(JSONObject().put("src", picture).put("alt", "晨光" + forged)))
+            val inbox = JSONObject().put("account", owner).put("feed", feed.id)
+                .put("items", org.json.JSONArray().put(row)).toString()
+            val signed = CopyOnWriteArrayList<okhttp3.Request>()
+            val outside = CopyOnWriteArrayList<okhttp3.Request>()
+            val started = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            val png = lake(false, true)
+            fun payload(request: okhttp3.Request): JSONObject {
+                val bytes = okio.Buffer()
+                checkNotNull(request.body).writeTo(bytes)
+                return JSONObject(bytes.readUtf8())
+            }
+            val transport = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    signed.add(req)
+                    val id = payload(req).optString("id").firstOrNull()
+                    if (id == 'e') {
+                        started.complete(Unit)
+                        if (!release.await(15, TimeUnit.SECONDS)) throw java.io.IOException("Fixture timeout")
+                    }
+                    val status = when (id) {
+                        '8' -> 401
+                        '9' -> 404
+                        'a' -> 302
+                        'b' -> 206
+                        else -> 200
+                    }
+                    val body = when {
+                        req.url.encodedPath.endsWith("/rss/inbox") -> inbox.toResponseBody("application/json".toMediaType())
+                        id == '6' -> png.toResponseBody("image/svg+xml".toMediaType())
+                        id == '7' -> (png + ByteArray(2 * 1024 * 1024)).toResponseBody("image/png".toMediaType())
+                        id == '8' || id == '9' -> "".toResponseBody()
+                        else -> png.toResponseBody("image/png".toMediaType())
+                    }
+                    okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(status).message("Fixture").body(body).apply {
+                            if (status == 302) header("Location", "https://other.invalid/image")
+                        }.build()
+                }.build()
+            val remote = GatewayReader(c, profile, snapshot, transport)
+            libraries.add(remote.account)
+            val unsigned = offlineResources(outside)
+            val reader = ReaderSession(c, remote, unsigned)
+            val query = RssQuery(feed = feed.id, limit = 12)
+            try {
+                runBlocking {
+                    val batch = remote.fetch(query, directory)
+                    val ticket = RssRequests.reading.generation.value
+                    for (unsafe in listOf(forged, "https://news.invalid/" + forged)) {
+                        assertTrue(runCatching { RssRequests.publisher(c, ticket, unsafe, true, unsigned) }.isFailure)
+                        assertTrue(runCatching { RssRequests.articleResource(c, ticket, unsafe, false, unsigned) }.isFailure)
+                    }
+                    assertTrue(payload(signed.single()).getBoolean("includePrivateImages"))
+                    android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, remote.account), null).use {
+                        val store = site.litzs.pulse.rss.ReaderStore(it, remote.account, gateway = true)
+                        store.saveSources(directory)
+                        store.accept(query, batch, System.currentTimeMillis())
+                    }
+                    reader.open()
+                    val article = reader.page("001").entry
+                    assertEquals("日出", article.title)
+                    assertEquals("河边", article.summary)
+                    assertEquals("", article.link)
+                    assertEquals(icon, reader.shelf.value.rows.single().entry.sourceIcon)
+                    assertEquals(picture, article.thumbnail)
+                    val blocks = articleBlocks(article, null, true, gateway = true)
+                    assertEquals(ReaderFigure("image", picture, "晨光"), blocks.mapNotNull { it.figure }.single())
+                    assertFalse(blocks.flatMap { it.runs }.any { "litz-rss:" in it.text })
+                    val initial = reader.shelf.value.style
+                    reader.style(initial.copy(autoImages = false))
+                    assertTrue(runCatching { reader.image(picture, 420, true) }.exceptionOrNull() is CancellationException)
+                    assertTrue(runCatching { reader.image(picture + "0", 420, false) }.isFailure)
+                    assertEquals(1, signed.size)
+                    assertTrue(reader.image(picture, 420, false).width in 3..420)
+                    reader.style(initial)
+                    assertEquals(760, reader.image(picture, 1800, true).width)
+                    assertTrue(reader.image(icon, 144, true).width in 3..144)
+                    assertEquals(3, signed.size)
+                    assertEquals(picture.removePrefix("litz-rss:"), payload(signed[1]).getString("id"))
+                    assertEquals(icon.removePrefix("litz-rss:"), payload(signed[2]).getString("id"))
+                    for (key in "6789ab") {
+                        val failure = runCatching { reader.image(ref(key), 420, true) }.exceptionOrNull()
+                        assertTrue(failure is PulseServiceError && "litz-rss:" !in failure.message.orEmpty())
+                    }
+                    assertEquals(9, signed.size)
+                    val late = async { reader.image(ref('e'), 420, true) }
+                    withTimeout(10_000) { started.await() }
+                    SourceSchedule.bind(c, second)
+                    release.countDown()
+                    assertTrue(runCatching { late.await() }.exceptionOrNull() is CancellationException)
+                    assertTrue(runCatching { reader.image(picture, 420, true) }.exceptionOrNull() is CancellationException)
+                    assertEquals(10, signed.size)
+                    assertTrue(outside.isEmpty())
+                    assertTrue(signed.all { it.method == "POST" && !it.header("X-Pulse-Sig").isNullOrBlank() &&
+                        payload(it).getString("account") == owner })
+                    assertTrue(signed.drop(1).all { it.url.toString() == ServiceProfile.routes.edge + "/rss/image" &&
+                        payload(it).length() == 2 && payload(it).getString("id").matches(Regex("[0-9a-f]{64}")) })
+                    val files = java.io.File(c.cacheDir, "rss-media/" + remote.account)
+                    assertEquals(2, files.listFiles().orEmpty().size)
+                }
+            } finally {
+                release.countDown()
+                reader.stop()
+            }
         }
     }
 

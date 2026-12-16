@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from device_access import DeviceAccess
+import desktop
 
 
 def state_dir():
@@ -102,7 +103,9 @@ def import_config(root, kind, data):
 def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser()
-    cli.add_argument("action", choices=["pair", "revoke", "backup-token", "backup-revoke", "library-token", "library-revoke", "audit", "import-rss", "import-codex"])
+    cli.add_argument("action", choices=["pair", "revoke", "backup-token", "backup-revoke",
+                                        "desktop-token", "desktop-revoke", "library-token", "library-revoke",
+                                        "audit", "import-rss", "import-codex"])
     cli.add_argument("--replace", action="store_true")
     args = cli.parse_args()
     root = state_dir()
@@ -122,6 +125,13 @@ def main():
     elif args.action == "backup-token":
         print("此令牌只能读写加密备份，之前的备份令牌已失效。请安全保存。")
         print(backup_token(root))
+    elif args.action == "desktop-token":
+        token = desktop.issue(root)
+        print("仅供 Mac 读取状态。旧的 Mac 令牌及待用配对码已失效。请勿分享或截图。")
+        print(token)
+    elif args.action == "desktop-revoke":
+        desktop.revoke(root)
+        print("已撤销 Mac 访问及待用配对码，手机绑定不受影响。")
     elif args.action == "library-token":
         key=secrets.token_hex(32)
         atomic(root/"library-copy.sha256",digest(key).encode("ascii"))

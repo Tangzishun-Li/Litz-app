@@ -23,13 +23,15 @@ internal fun returnFrame(fraction: Float, edge: Int, behind: Boolean): PageFrame
 
 internal fun slideFrame(fraction: Float, side: Int, behind: Boolean): PageFrame {
     val f = fraction.coerceIn(0f,1f)
-    val arc = 4f*f*(1f-f)
-    val distance = if (behind) 1f-f else f
-    return PageFrame(
-        x = side * (if (behind) f-1f else f), y = .009f*arc,
-        scale = 1f-.034f*arc, opacity = 1f-.16f*distance,
-        corners = 22f*arc, shadow = 3f*arc)
+    // Keep the two page edges touching and text at its natural scale throughout the swipe.
+    return PageFrame(x = side * (if (behind) f - 1f else f))
 }
+
+/** Side is physical motion. Tab order follows the layout direction. */
+internal fun adjacentTab(current: Int, side: Int, rtl: Boolean): Int = current + if (rtl) side else -side
+
+internal fun commitTab(distance: Float, velocityDp: Float): Boolean =
+    distance > .025f && (velocityDp > 780f || distance > .24f && velocityDp > -650f)
 
 /** One per navigation path. A new drag can interrupt a cancelled gesture's spring back.
  * The event flow is consumed by PredictiveBackHandler, never by a separate screen. */

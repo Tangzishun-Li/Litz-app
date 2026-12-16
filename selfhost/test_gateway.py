@@ -541,12 +541,33 @@ class ServerTest(unittest.TestCase):
                 return "Auth=fixture"
             self.assertIsNone(form)
             if "subscription/list" in url:
-                return json.dumps({"subscriptions": [{"id": "feed/41"}, {"id": "feed/42"}]})
+                return json.dumps({"subscriptions": [
+                    {"id": "feed/41", "iconUrl": "/f.php?h=1abc23da&t=1700000000",
+                     "url": "https://feeds.invalid/private?token=private"},
+                    {"id": "feed/42", "iconUrl": "https://icon.invalid/icon?token=private",
+                     "htmlUrl": "https://web.invalid/private?token=private"}]})
             if "tag/list" in url or "unread-count" in url:
                 raise TimeoutError()
             self.assertIn("/stream/contents/", url)
             streams.append(url)
             self.assertEqual(8 * 1024 * 1024, limit)
+            if "c=019" in url:
+                return json.dumps({"items": [
+                    dict(id="featured", title="沿海", origin={"streamId": "feed/41"},
+                         summary={"content": "短摘要"}, content={"content": '<p>一条漫长的沿海公路</p>'
+                         '<img data-original="https://images.invalid/sea.jpg?w=800&amp;utm_source=private">'
+                         '<img src="https://images.invalid/pixel.gif"><img src="https://images.invalid/a?key=private">'
+                         '<img src="https://local.lan/b"><img src="https://images.invalid:8080/c">'
+                         '<img style="width: 1px;" src="https://images.invalid/d">'
+                         '<img srcset="https://images.invalid/high.jpg 2x, https://images.invalid/low.jpg 1x">'}),
+                    dict(id="enclosed", origin={"streamId": "feed/42"}, summary={"content": "林间"},
+                         alternate=[{"href": "https://web.invalid/notes/view"}],
+                         enclosure=[{"type": "audio/mpeg", "href": "/private"},
+                                    {"type": "image/jpeg", "href": "cover.jpg"}]),
+                    dict(id="secondary", origin={"streamId": "feed/42"},
+                         summary={"content": '<img src="https://images.invalid/summary.jpg">短摘要'},
+                         content={"content": "<p>这是没有插图的较长正文</p>"}),
+                    dict(id="foreign", origin={"streamId": "feed/43"}, thumbnail="https://other.invalid/private")]})
             if "c=018" in url:
                 body = ('<base href="https://wrong.invalid/"><p>晨光</p><figure></figure>'
                         '<img src="lake.jpg" alt="  湖 面 " onerror="private">'
@@ -605,6 +626,51 @@ class ServerTest(unittest.TestCase):
             self.assertEqual([{"src": "https://article.invalid/walk/lake.jpg", "alt": "湖 面"},
                               {"src": "https://images.invalid/c", "alt": ""}], picture["images"])
             self.assertNotIn("private", str(pictures))
+            self.assertNotIn("sourceIcon", picture)
+            self.assertNotIn("thumbnail", picture)
+            old = json.loads(self.api("/rss/inbox", dict(body, cursor="019", includeMedia="true"))[1])
+            self.assertEqual("短摘要", old["items"][0]["content"])
+            self.assertNotIn("thumbnail", old["items"][1])
+            richer = json.loads(self.api("/rss/inbox", dict(body, cursor="019", inlineImages=True,
+                                                           includeMedia=True))[1])
+            self.assertEqual(richer, json.loads(self.api("/rss/inbox", dict(
+                body, cursor="019", inlineImages=True, includeMedia=True, includePrivateImages=True))[1]))
+            self.assertNotIn("private", str(richer))
+            self.assertEqual(["featured", "enclosed", "secondary"], [row["id"] for row in richer["items"]])
+            sky, forest, article = richer["items"]
+            self.assertEqual("https://rss.invalid/f.php?h=1abc23da&t=1700000000", sky["sourceIcon"])
+            favicon = "https://rss.invalid/f.php?"
+            for ok in ("1abc23da", "h=1abc23da", "h=1abc23da&t=1700000000",
+                       "h=q2-Yx7_xo4s", "h=q2-Yx7_xo4s&t=1700000000"):
+                self.assertEqual(favicon + ok, feeds.media_url(favicon + ok))
+            for bad in ("h=test", "h=12345", "h=abc123&t=", "h=abc123&t=1.5", "h=abc123&t=-1",
+                        "h=abc123&t=1234567890123", "h=abc123&h=abc123", "t=10&h=abc123", "h=abc123&w=128",
+                        "h=abc123&utm_source=demo", "w=100", "abcdef&t=5", "h=%61bc123", "h=abc123&t=0&key=test",
+                        "q2-Yx7_xo4s", "h=q2-Yx7_xo4", "h=q2-Yx7_xo4ss", "h=q2-Yx7_xo4s=", "h=q2-Yx7_xo4s&t=1&w=2"):
+                self.assertIsNone(feeds.media_url(favicon + bad))
+            self.assertIsNone(feeds.media_url("https://rss.invalid/f.php/extra?h=abc123"))
+            self.assertEqual("一条漫长的沿海公路", sky["summary"])
+            self.assertEqual("https://images.invalid/sea.jpg?w=800", sky["thumbnail"])
+            self.assertEqual([sky["thumbnail"], "https://images.invalid/high.jpg"],
+                             [image["src"] for image in sky["images"]])
+            self.assertEqual("https://web.invalid/favicon.ico", forest["sourceIcon"])
+            self.assertEqual("https://web.invalid/notes/cover.jpg", forest["thumbnail"])
+            self.assertEqual("https://images.invalid/summary.jpg", article["thumbnail"])
+            self.assertEqual([], article["images"])
+            self.assertEqual("<p>这是没有插图的较长正文</p>", article["content"])
+            only = json.loads(self.api("/rss/inbox", dict(body, cursor="019", includeMedia=True))[1])["items"][0]
+            self.assertEqual(sky["thumbnail"], only["thumbnail"])
+            self.assertNotIn("images", only)
+            self.assertNotIn("<figure>", only["content"])
+            resized = "https://images.invalid/cover.jpg@672w_378h_1c.webp"
+            self.assertEqual(resized, feeds.media_url(resized))
+            self.assertIsNone(feeds.media_url("https://images.invalid/user@site.invalid/file.png"))
+            for url in ["https://127.1/x", "https://0x7f000001/x", "https://localhost/x",
+                        "https://news.invalid/token/private", "https://images.invalid/t?%74oken=private",
+                        "https://images.invalid/open.gif", "https://images.invalid/1x1.png",
+                        "https://images.invalid/banner?h=1", "https://images.invalid/%2574oken/private",
+                        "https://images.invalid/x?width=2&signature=private", "https://[::1]/x"]:
+                self.assertIsNone(feeds.media_url(url))
             parser = feeds.ArticleBody("https://example.invalid/")
             parser.feed('<img src="pic">' * 20)
             parser.close()

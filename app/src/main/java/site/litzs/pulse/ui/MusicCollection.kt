@@ -211,10 +211,21 @@ internal fun MusicHome(
     var mix by remember { mutableStateOf<Mix?>(null) }
     var menu by remember { mutableStateOf<CollectionAction?>(null) }
     var findSaved by rememberSaveable { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf(false) }
     val snap by produceState(MusicHomeSnapshot(), revision) {
-        try { value = ListeningLibrary.home(c) }
+        try {
+            value = ListeningLibrary.home(c)
+            loaded = true
+        }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { issue = "暂时无法读取音乐收藏，请稍后重试" }
+    }
+    val showFrequent = ShelfSection.FREQUENT !in plan.hidden && snap.recent.isNotEmpty()
+    val frequent by produceState(emptyList<CollectionEntry>(), revision, showFrequent) {
+        value = if (!showFrequent) emptyList() else try {
+            ListeningLibrary.entries(c, MusicView.FREQUENT, limit = 3)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { issue = "暂时无法读取常听记录"; emptyList() }
     }
     val featured = remember(snap) { snap.mixes.filter { it.mix.pinned } }
     val mixes = remember(snap) { snap.mixes.filterNot { it.mix.pinned } }
@@ -242,19 +253,7 @@ internal fun MusicHome(
         contentPadding = PaddingValues(top = 3.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item("listening") {
-            ListeningFront(snap.liked, route, doors, find = { findSaved = true }, likes = {
-                work {
-                    val songs = ListeningLibrary.entries(c, MusicView.FAVORITES).map { it.track }
-                    if (songs.isEmpty()) doors.library(MusicView.FAVORITES)
-                    else {
-                        val copies = if (songs.none { it.source == "netease" }) null else try {
-                            CloudCopies.read(c)
-                        } catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { null }
-                        play(cloudPlayback(songs, copies), null)
-                    }
-                }
-            })
+            ListeningFront(route, doors) { findSaved = true }
         }
         if (issue.isNotEmpty()) item("error") { Box(Modifier.padding(horizontal = 18.dp)) { Notice(issue, true) } }
         val sections = plan.order.filterNot(plan.hidden::contains)
@@ -294,6 +293,9 @@ internal fun MusicHome(
                         }
                     }
                 }
+                ShelfSection.FREQUENT -> if (showFrequent && frequent.isNotEmpty()) item(section.name) {
+                    FrequentSongs(frequent, open = { doors.library(MusicView.FREQUENT) }, details = { song = it }, play = play)
+                }
                 ShelfSection.RECENT, ShelfSection.ADDED -> {
                     val recent = section == ShelfSection.RECENT
                     val songs = if (recent) snap.recent else snap.added
@@ -308,13 +310,8 @@ internal fun MusicHome(
                 }
             }
         }
-        if (snap.mixes.isEmpty() && snap.recent.isEmpty() && snap.added.isEmpty()) item("discover") {
-            Column(Modifier.padding(horizontal = 18.dp)) {
-                Section("我的音乐")
-                ListeningLink(Mark.LIBRARY, "我的歌单", doors.mixes)
-                ListeningLink(Mark.COPY, "离线副本") { doors.library(MusicView.COPIED) }
-                if (doors.online) ListeningLink(Mark.SEARCH, "在线发现与榜单") { doors.choose(0) }
-            }
+        if (loaded && snap.mixes.isEmpty() && snap.saved.isEmpty() && snap.recent.isEmpty() && snap.added.isEmpty()) {
+            item("discover") { ListeningStart(route, doors) }
         }
     }
     if (findSaved) SavedCollection(snap, close = { findSaved = false },
@@ -346,6 +343,41 @@ internal fun MusicHome(
 }
 
 @Composable
+private fun FrequentSongs(entries: List<CollectionEntry>, open: () -> Unit, details: (Track) -> Unit, play: PlaySelection) {
+    val songs = remember(entries) { entries.map { it.track } }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).testTag("frequent-songs")) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Strong(ShelfSection.FREQUENT.title, 18, modifier = Modifier.weight(1f), lines = 2)
+            TextButton(open, Modifier.heightIn(min = 48.dp)) {
+                Strong("近 30 天", 14, Tide)
+                Spacer(Modifier.width(4.dp))
+                Glyph(Mark.NEXT, Tide, 14.dp, "全部常听歌曲")
+            }
+        }
+        entries.forEachIndexed { i, entry ->
+            val t = entry.track
+            key(t.key) {
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .clickable(onClickLabel = "播放" + t.name) { play(songs, t) }
+                    .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                    Cover(t, 52.dp)
+                    Column(Modifier.weight(1f)) {
+                        Strong(t.name, 16)
+                        val artist = t.artist.ifBlank { t.provider }
+                        Small(listOf(artist, "听了" + heardText(entry.millis)).filter { it.isNotBlank() }
+                            .joinToString("  ·  "), lines = 2)
+                    }
+                    IconButton({ details(t) }, Modifier.size(48.dp)) {
+                        Glyph(Mark.MORE, Quiet, 20.dp, "常听第" + (i + 1) + "首详情")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Ribbon(name: String, open: () -> Unit, label: String = "全部",
                    modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
     Column {
@@ -364,13 +396,13 @@ private fun SavedCollection(snap: MusicHomeSnapshot, close: () -> Unit, openMix:
     val saved = remember(snap, query) {
         snap.saved.filter { it.title.contains(query, true) || it.cover.artist.contains(query, true) }
     }
-    val liked = "我喜欢".contains(query, true)
+    val liked = "本机收藏".contains(query, true) || "我喜欢".contains(query, true)
     LibrarySheet("查找收藏", close, "在本机查找，包括已隐藏的分区") {
         OutlinedTextField(term, { term = it.take(80) }, Modifier.fillMaxWidth().testTag("saved-filter"),
-            placeholder = { Text("歌单、收藏专辑或关注歌手") }, shape = Corners, singleLine = true)
+            placeholder = { Text("本机收藏、歌单、专辑或歌手") }, shape = Corners, singleLine = true)
         LazyColumn(Modifier.weight(1f).testTag("saved-results"), contentPadding = PaddingValues(vertical = 10.dp)) {
             if (liked) item {
-                SavedRow("我喜欢", snap.liked.toString() + " 首", snap.likesCover, false, likes)
+                SavedRow("本机收藏", snap.liked.toString() + " 首", snap.likesCover, false, likes)
             }
             if (mixes.isNotEmpty()) {
                 item { Caption("手机歌单  ·  " + mixes.size, Tide, Modifier.padding(vertical = 8.dp)) }

@@ -230,7 +230,13 @@ class GalleryTest {
         capture("sunrise")
         ui.runOnIdle { start=false; target=Destination.MUSIC }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("飞牛音乐").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("在线发现与榜单").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("最近常听").assertDoesNotExist()
         capture("music-welcome")
+        ui.onNodeWithText("在线发现与榜单").assertIsDisplayed().performClick()
+        ui.onNodeWithText("在线发现").assertIsDisplayed()
+        ui.onNodeWithText("榜单").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithContentDescription("返回音乐首页").performClick()
         ui.onNodeWithContentDescription("整理与任务").performClick()
         ui.onNodeWithText("导入与空间").assertIsDisplayed()
         capture("music-manage")
@@ -371,16 +377,23 @@ class GalleryTest {
         ui.onNodeWithContentDescription("关闭面板").performClick()
         Assert.assertEquals(interrupted, LitzPlayer.state.value)
         ui.runOnIdle { LitzPlayer.publish(c,paused) }
-        ui.onNodeWithText("歌词").performClick()
-        ui.waitUntil(10_000){ui.onAllNodesWithText("校准歌词").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithContentDescription("查看歌词").performClick()
+        ui.waitUntil(10_000){ui.onAllNodesWithTag("lyric-lines").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithText("A little white boat").assertIsDisplayed()
         capture("lyrics")
-        ui.onNodeWithText("全屏").performClick()
+        ui.onNodeWithContentDescription("全屏歌词").performClick()
+        ui.onNodeWithContentDescription("歌词选项").performClick()
+        ui.onNodeWithText("校准歌词").assertIsDisplayed()
         ui.onNodeWithText("跟唱").performClick()
-        ui.waitUntil(8000) {ui.onAllNodesWithText("标准模式").fetchSemanticsNodes().isNotEmpty()}
+        ui.waitUntil(8000) {ui.onAllNodesWithText("跟唱").fetchSemanticsNodes().isEmpty()}
         capture("karaoke")
-        ui.onNodeWithText("标准模式").performClick()
-        ui.onNodeWithText("退出全屏").performClick()
-        ui.onNodeWithText("队列 6").performClick()
+        ui.onNodeWithContentDescription("歌词选项").performClick()
+        ui.onNodeWithText("标准模式").assertIsDisplayed().performClick()
+        ui.onNodeWithContentDescription("退出全屏歌词").performClick()
+        val queueButton = ui.onNodeWithContentDescription("展开播放队列").assertIsDisplayed()
+        Assert.assertTrue(queueButton.fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties.StateDescription].startsWith("6 首"))
+        queueButton.performClick()
         ui.waitUntil(10_000){ui.onAllNodesWithText("小城夜航").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("queue-list").assertIsDisplayed()
         ui.onNodeWithText("回到歌词").assertIsDisplayed()

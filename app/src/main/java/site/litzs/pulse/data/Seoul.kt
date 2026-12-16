@@ -42,6 +42,9 @@ internal object Seoul {
 
     suspend fun followPlaylist(p: Pairing?, json: String) = playlistRequest(p, "/music/follow", json)
 
+    // Uses the same no-redirect, non-replaying client as other signed phone actions.
+    internal fun desktopCall(request: okhttp3.Request) = post.newCall(request)
+
     private suspend fun playlistRequest(p: Pairing?, path: String, json: String): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             require(supports(p)) { "请先验证手机" }

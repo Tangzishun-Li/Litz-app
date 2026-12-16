@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -62,8 +63,14 @@ class MusicJourneyTest {
             ui.onAllNodesWithText("Navidrome 根地址").fetchSemanticsNodes().isEmpty()
         }
         ui.onNodeWithText("飞牛音乐").assertIsDisplayed()
+        ui.onNodeWithText("我喜欢").assertDoesNotExist()
+        ui.onNodeWithText("本机收藏").assertDoesNotExist()
+        ui.onNodeWithTag("cloud-heart").assertHasClickAction().performClick()
+        waitFor("网易云红心歌单")
+        ui.onNodeWithText("查看本机收藏").assertIsDisplayed()
+        ui.onNodeWithText("返回").performClick()
         ui.onNodeWithText("网易云歌单").performClick()
-        waitFor("查看我喜欢")
+        waitFor("查看本机收藏")
         ui.onNodeWithText("返回").performClick()
         ui.onNodeWithContentDescription("整理与任务").performClick()
         ui.onNodeWithText("导入与空间").performClick()
@@ -94,8 +101,7 @@ class MusicJourneyTest {
             val home = ui.onNodeWithTag("music-home")
             ui.onNodeWithText("继续收听").assertDoesNotExist()
             ui.onNodeWithTag("listening-jacket").assertDoesNotExist()
-            listOf("我喜欢的音乐", "飞牛音乐", "网易云歌单", "我喜欢", "在线收藏").forEach { title ->
-                home.performScrollToNode(hasText(title))
+            fun readable(title: String) {
                 ui.onNodeWithText(title).assertIsDisplayed().assertHasClickAction()
                 val metrics = mutableListOf<TextLayoutResult>()
                 ui.onNodeWithText(title, useUnmergedTree=true)
@@ -108,9 +114,123 @@ class MusicJourneyTest {
                 Assert.assertFalse(title, result.hasVisualOverflow)
                 Assert.assertEquals(title, 1, result.lineCount)
             }
+            listOf("我喜欢的音乐", "飞牛音乐", "网易云歌单", "在线收藏").forEach { title ->
+                home.performScrollToNode(hasText(title))
+                readable(title)
+            }
+            ui.onNodeWithText("我喜欢").assertDoesNotExist()
+            ui.onNodeWithText("本机收藏").assertDoesNotExist()
+            tab(1)
+            waitFor("本机收藏")
+            readable("本机收藏")
+            readable("单曲")
             Assert.assertEquals(12_000L, LitzPlayer.state.value.position)
             Assert.assertFalse(LitzPlayer.state.value.playing)
         } finally { ui.runOnIdle { LitzPlayer.publish(c, old) } }
+    }
+
+    @Test fun listeningHistorySuppliesRealRanksAndLocalFavoritesHaveTheirOwnDoor() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val previous = ShelfPlan.read(c)
+        val songs = listOf("海面初晴", "树影摇曳", "风经过窗台", "晚班电车").mapIndexed { i, title ->
+            Track((3761+i).toString().padStart(24, 'd'), title, "夏日小组", "天亮之前", "本机", 185,
+                "song", "", "", 0, "", "content://fixture.invalid/rank/" + i)
+        }
+        val pref = MusicRoutes.prefs(c)
+        val record = pref.getBoolean("record", true)
+        val now = System.currentTimeMillis()
+        try {
+            pref.edit().putBoolean("record", true).apply()
+            ShelfPlan(hidden = ShelfSection.entries.toSet() - ShelfSection.RECENT - ShelfSection.FREQUENT).save(c)
+            runBlocking {
+                songs.forEachIndexed { i, track ->
+                    repeat(i + 2) { n -> ListeningLibrary.record(c, track, 27_000L, now - i*600_000L - n*30_000L) }
+                }
+                ListeningLibrary.like(c, songs.first(), true)
+            }
+            val paired = SettingsState(pairing = Pairing("https://fixture.invalid", "", ""))
+            ui.setContent { ChajianTheme { MusicDesk(paired, false) } }
+            waitFor("最近常听")
+            val ranked = hasAnyAncestor(hasTestTag("frequent-songs"))
+            val most = ui.onNode(hasText(songs.last().name) and ranked)
+            most.assertIsDisplayed().assertHasClickAction()
+            val second = ui.onNode(hasText(songs[2].name) and ranked)
+            Assert.assertTrue(most.fetchSemanticsNode().boundsInRoot.top < second.fetchSemanticsNode().boundsInRoot.top)
+            ui.onNode(hasText("听了2 分 15 秒", substring = true) and ranked).assertExists()
+            ui.onNode(hasText(songs.first().name) and ranked).assertDoesNotExist()
+            ui.onNodeWithText("本机收藏").assertDoesNotExist()
+            captureMusicFrame("history")
+            ui.onNodeWithContentDescription("全部常听歌曲").performClick()
+            waitFor("按最近 30 天的有效播放时长排序")
+            ui.onNodeWithContentDescription("关闭面板").performClick()
+            tab(1)
+            ui.waitUntil(12_000) { ui.onAllNodesWithContentDescription("播放本机收藏").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("播放本机收藏").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithText("本机收藏").performClick()
+            val playLocal = hasText("播放全部") and hasAnyAncestor(isDialog())
+            ui.waitUntil(12_000) { ui.onAllNodes(playLocal and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(playLocal).assertIsEnabled()
+            ui.onNode(hasText("本机收藏") and hasAnyAncestor(isDialog())).assertIsDisplayed().assertIsSelected()
+            ui.onNodeWithText("我喜欢").assertDoesNotExist()
+        } finally {
+            previous.save(c)
+            pref.edit().putBoolean("record", record).apply()
+            runBlocking { ListeningLibrary.like(c, songs.first(), false) }
+        }
+    }
+
+    @Test fun largeBilingualPlayerKeepsItsTitleSelectionAndControlsReachable() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val old = LitzPlayer.state.value
+        val previous = SongLyrics.embedded.value
+        val song = Track("d8".repeat(12), "乘最后一班列车去海边看日出（旅途现场版）", "新月乐队",
+            "从这里出发", "本机", 188, "song", "", "", 0, "", "content://fixture.invalid/sunset")
+        val words = listOf("星星熄灭以前", "月亮留在窗边", "云散了", "沿着长长的海岸线", "听潮声", "等天亮", "列车在海边停下", "远方亮起灯光")
+        val translation = listOf("Before the stars fade", "Moonlight on the sill", "Clouds drift away",
+            "Along the winding shore", "Listen to the tide", "Wait for daybreak", "By the sea", "Lights in the distance")
+        val raw = words.mapIndexed { i, line ->
+            val stamp = "[00:" + (i * 5).toString().padStart(2,'0') + ".00]"
+            stamp + line + "\n" + stamp + translation[i]
+        }.joinToString("\n")
+        try {
+            ui.runOnIdle {
+                LitzPlayer.publish(c, Deck(listOf(song), position = 16_000L, duration = 188_000L))
+                SongLyrics.embedded.value = song.key to raw
+            }
+            ui.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.45f)) {
+                    ChajianTheme { PlayerRoom(null, initialPage = 1) {} }
+                }
+            }
+            waitFor(translation[3])
+            ui.onNodeWithText(song.name).assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithText(translation[3]).assertIsDisplayed().assertIsSelected()
+            // Verify the actual text layout inside the player dialog.
+            val subtitle = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(translation[3], useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(subtitle) }
+            Assert.assertEquals(1.45f, subtitle.single().layoutInput.density.fontScale, .01f)
+            Assert.assertFalse(subtitle.single().hasVisualOverflow)
+            ui.onNodeWithContentDescription("换源").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithContentDescription("歌词选项").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithContentDescription("展开播放队列").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithTag("seek-exact").assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithText("接下来").assertDoesNotExist()
+            captureMusicFrame("large-lyrics")
+            ui.onNodeWithContentDescription("返回封面").performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("player-cover").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("player-song-details").assertTextContains(song.name).assertIsDisplayed()
+            ui.onNodeWithContentDescription("展开播放队列").assertIsDisplayed()
+            Assert.assertEquals(16_000L, LitzPlayer.state.value.position)
+            Assert.assertFalse(LitzPlayer.state.value.playing)
+        } finally {
+            ui.runOnIdle {
+                SongLyrics.embedded.value = previous
+                LitzPlayer.publish(c, old)
+            }
+        }
     }
 
     @Test fun pairedCloudEntryOpensPlaylistSearchWithoutSendingAnything() {
@@ -118,6 +238,10 @@ class MusicJourneyTest {
         ui.setContent { ChajianTheme { MusicDesk(paired, false) } }
         waitFor("网易云歌单")
         ui.onNodeWithText("在线收藏").assertExists()
+        ui.onNodeWithTag("cloud-heart").performClick()
+        waitFor("网易云红心歌单")
+        ui.onNodeWithText("搜索公开歌单").assertIsDisplayed()
+        ui.onNodeWithText("返回").performClick()
         ui.onNodeWithText("网易云歌单").performClick()
         waitFor("搜索网易云歌单")
         ui.onNodeWithTag("music-finder-query").performTextInput("海浪")
@@ -219,7 +343,7 @@ class MusicJourneyTest {
         try {
             runBlocking { ListeningLibrary.register(c, listOf(song)) }
             ui.setContent { ChajianTheme { MusicDesk(SettingsState(), true) } }
-            waitFor("我喜欢")
+            waitFor("我喜欢的音乐")
             ui.onNodeWithContentDescription("整理与任务").performClick()
             ui.onNodeWithText("入库任务").assertDoesNotExist()
             ui.onNodeWithText("编辑音乐首页").performClick()
@@ -295,21 +419,38 @@ class MusicJourneyTest {
             ui.onNodeWithText("从曲库选择").performClick()
             fun choose(t: Track) {
                 ui.onNodeWithTag("add-song-filter").performTextReplacement(t.name)
-                val row = hasText(t.name) and hasAnyAncestor(hasTestTag("songs-to-add"))
-                ui.waitUntil(8_000) { ui.onAllNodes(row).fetchSemanticsNodes().size == 1 }
-                ui.onNode(row).performClick()
+                val picker = hasAnyAncestor(hasTestTag("songs-to-add"))
+                val row = hasText(t.name) and picker
+                val other = hasText(if (t == a) b.name else a.name) and picker
+                // The first unfiltered lookup may already contain both songs.
+                ui.waitUntil(8_000) {
+                    ui.onAllNodes(row).fetchSemanticsNodes().size == 1 &&
+                        ui.onAllNodes(other).fetchSemanticsNodes().isEmpty()
+                }
+                ui.onNode(row).assertIsDisplayed().performClick()
+            }
+            fun append(count: Int, total: Int) {
+                // The keyboard moves the add button. The editor behind the picker
+                // remains in the semantics tree even while the picker is open.
+                Espresso.closeSoftKeyboard()
+                ui.waitForIdle()
+                ui.onNodeWithText("添加 $count 首").assertIsDisplayed().assertIsEnabled().performClick()
+                ui.waitUntil(8_000) { ui.onAllNodesWithTag("songs-to-add").fetchSemanticsNodes().isEmpty() }
+                waitFor("手机 · $total 项 · 版本 " + seed.version)
             }
             choose(b)
             choose(a)
-            ui.onNodeWithText("添加 2 首").performClick()
+            append(2, 2)
             waitFor("编辑手机歌单")
             ui.onNodeWithText("添加歌曲").performScrollTo().performClick()
             choose(b)
-            ui.onNodeWithText("添加 1 首").performClick()
-            ui.onNodeWithText("保存").performScrollTo().performClick()
+            append(1, 3)
+            ui.onNodeWithText("保存").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
             waitFor("编辑")
             runBlocking {
                 val mix = ListeningLibrary.mixes(c).single { it.id == seed.id }
+                Assert.assertTrue(mix.version > seed.version)
+                Assert.assertEquals(3, mix.size)
                 Assert.assertEquals(listOf(b.key,a.key,b.key), ListeningLibrary.tracks(c, mix).map { it.key })
             }
         } finally {

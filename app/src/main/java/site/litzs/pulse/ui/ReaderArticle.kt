@@ -9,6 +9,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -16,6 +18,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,21 +48,29 @@ internal fun ReaderArticle(
     var status by remember { mutableStateOf("") }
     var retry by remember { mutableIntStateOf(0) }
     val jobs = rememberCoroutineScope()
-    var request by remember { mutableStateOf<Job?>(null) }
+    val visible = readerVisible()
+    var page by remember { mutableStateOf<ArticlePage?>(null) }
     var full by remember { mutableStateOf<ReaderContent?>(null) }
-    var author by remember { mutableStateOf("") }
-    var showFull by remember { mutableStateOf(preferFull) }
+    var showFull by remember { mutableStateOf(false) }
+    var short by remember { mutableStateOf(false) }
+    var menus by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
+    var clear by remember { mutableStateOf(false) }
+    var attempted by remember { mutableStateOf(false) }
+    var automaticFill by remember { mutableStateOf(false) }
+    var unavailable by remember { mutableStateOf(false) }
+    var request by remember { mutableStateOf<Job?>(null) }
     var speaking by remember { mutableStateOf<Int?>(null) }
     var hidden by remember(style.hideBars) { mutableStateOf(false) }
     val useFull = showFull && full != null
+    val author = page?.entry?.author.orEmpty()
+    val eligible = remember(item.link) { ReaderWeb.address(item.link, image = false) != null }
     var guideProgress by remember { mutableStateOf<Int?>(null) }
-    val album = remember(blocks, useFull, item.thumbnail, style.showImage) {
-        val inline = blocks.orEmpty().mapNotNull { it.figure?.takeIf { ref -> ref.type == "image" }?.url }
-        val legacy = if (useFull) full?.images.orEmpty() else listOfNotNull(item.thumbnail)
-        ReaderAlbum(if (!style.showImage) emptyList() else (inline + legacy).distinct()
-            .filter { readerFigure("image", it, "") != null }.take(16))
+    val album = remember(blocks, style.showImage, style.autoImages) {
+        val urls = blocks.orEmpty().mapNotNull { it.figure?.takeIf { ref -> ref.type == "image" }?.url }
+        ReaderAlbum(if (style.showImage) urls.distinct().take(16) else emptyList())
     }
+    val gallery by rememberUpdatedState(album)
     val list = rememberLazyListState(row.position ushr 16, row.position and 65535)
     val progress by remember(list) {
         derivedStateOf {
@@ -97,25 +109,71 @@ internal fun ReaderArticle(
             }
         }
     }
-    LaunchedEffect(item.id, style.markdown, retry, showFull) {
+    LaunchedEffect(item.id, retry) {
         try {
             status = ""
-            val story = actions.session.openArticle(item.id)
-            author = story.entry.author
-            full = actions.session.fullText(item.id)
-            val saved = full?.takeIf { showFull }
+            val loaded = actions.session.page(item.id)
+            short = withContext(Dispatchers.Default) { needsArticleText(loaded.entry) }
+            full = loaded.saved
+            showFull = loaded.saved != null && (preferFull || loaded.automatic || style.autoFull && short)
+            page = loaded
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            status = "正文读取失败 · " + rssMessage(e)
+        }
+    }
+    val displayed = full?.takeIf { useFull }
+    LaunchedEffect(page, style.markdown, displayed, retry) {
+        val entry = page?.entry ?: return@LaunchedEffect
+        try {
             blocks = withContext(Dispatchers.Default) {
-                val text = saved?.html ?: story.entry.content.orEmpty()
-                readerText(text, style.markdown).ifEmpty {
-                    listOf(ReaderBlock("body", 0, listOf(ReaderRun(story.entry.summary
-                        .ifBlank { "源中没有提供正文，可查看原文。" }, false, false, false, false))))
-                }
+                articleBlocks(entry, displayed, style.markdown, actions.session.gateway)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             status = "正文读取失败 · " + rssMessage(e)
         }
+    }
+
+    fun switchText(value: Boolean) {
+        showFull = value
+        jobs.launch { list.scrollToItem(0) }
+    }
+    fun extract(automatic: Boolean) {
+        if (request != null) return
+        attempted = true
+        automaticFill = automatic
+        unavailable = false
+        status = ""
+        val task = jobs.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = actions.session.fetchText(item.id, item.link, automatic) ?: return@launch
+                full = result
+                // A late response must not move the reader, interrupt speech or replace an open picture.
+                if (!automatic) switchText(true)
+                else if (!list.canScrollBackward && !list.isScrollInProgress && guideProgress == null &&
+                    speaking == null && gallery.index < 0 && !menus) showFull = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (automatic) unavailable = true else status = "全文提取失败 · " + rssMessage(e)
+            } finally {
+                request = null
+            }
+        }
+        request = task
+        task.start()
+    }
+    LaunchedEffect(page, visible, style.autoFull, blocks != null) {
+        if (!visible || !style.autoFull && automaticFill) {
+            request?.cancel()
+            return@LaunchedEffect
+        }
+        val loaded = page ?: return@LaunchedEffect
+        if (style.autoFull && blocks != null && short && !attempted && !loaded.dismissed && full == null)
+            extract(true)
     }
 
     fun launch(share: Boolean) {
@@ -144,21 +202,56 @@ internal fun ReaderArticle(
             if (!hidden || speaking != null) Row(Modifier.widthIn(max = 740.dp).fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(close) { Glyph(Mark.BACK, style.accent, desc = "返回收件箱") }
-                Column(Modifier.weight(1f).heightIn(min = 48.dp)
+                IconButton(close) { Glyph(Mark.BACK, style.accent, desc = "返回最新文章") }
+                Row(Modifier.weight(1f).heightIn(min = 48.dp)
                     .semantics { contentDescription = "目录与查找" }
                     .clickable(enabled = blocks != null) { guideProgress = (progress * 100).toInt() },
-                    verticalArrangement = Arrangement.Center) {
-                    Strong(row.source, 15, style.accent)
-                    Small("目录 · 查找", style.muted, lines = 1)
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (style.showIcon) ReaderSourceIcon(row.source, row, actions.session, style, 25.dp)
+                    Strong(row.source, 15, style.accent, Modifier.weight(1f, fill = false))
+                    Glyph(Mark.SEARCH, style.muted, 16.dp)
                 }
                 ReaderVoice(blocks, style, { list.firstVisibleItemIndex - 1 }, { status = it }) { index ->
                     speaking = index
                     if (index != null) jobs.launch { list.animateScrollToItem(index + 1) }
                 }
-                IconButton(settings) { Glyph(Mark.EDIT, style.foreground, 21.dp, "正文排版") }
-                IconButton({ launch(true) }) { Icon(Icons.Filled.Share, "分享文章", Modifier.size(21.dp), style.foreground) }
-                IconButton(menu) { Glyph(Mark.MORE, style.foreground, 21.dp, "更多文章操作") }
+                IconButton(settings, Modifier.semantics { contentDescription = "正文排版" }) {
+                    Text("Aa", color = style.foreground, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+                Box {
+                    IconButton({ menus = true }) { Glyph(Mark.MORE, style.foreground, 21.dp, "更多文章操作") }
+                    DropdownMenu(expanded = menus, onDismissRequest = { menus = false }) {
+                        if (item.link.isNotBlank()) DropdownMenuItem({ Text("查看原文") }, {
+                            menus = false
+                            launch(false)
+                        }, leadingIcon = { Glyph(Mark.EYE, Tide, 19.dp) })
+                        DropdownMenuItem({ Text("喜好与标记") }, {
+                            menus = false
+                            menu()
+                        }, leadingIcon = { Glyph(Mark.HEART, Tide, 19.dp) })
+                        if (album.urls.isNotEmpty()) DropdownMenuItem({ Text("图片 · " + album.urls.size) }, {
+                            menus = false
+                            album.index = 0
+                        }, leadingIcon = { Glyph(Mark.GRID, Tide, 19.dp) })
+                        if (full != null || eligible) HorizontalDivider()
+                        if (full != null) DropdownMenuItem({ Text(if (useFull) "切回订阅内容" else "已下载全文") }, {
+                            menus = false
+                            switchText(!useFull)
+                        }, leadingIcon = { Glyph(Mark.READ, Tide, 19.dp) })
+                        if (request != null) DropdownMenuItem({ Text("取消提取") }, {
+                            menus = false
+                            request?.cancel()
+                        }, leadingIcon = { Glyph(Mark.CLOSE, Tide, 19.dp) })
+                        else if (eligible) DropdownMenuItem({ Text(if (full == null) "提取全文" else "更新全文") }, {
+                            menus = false
+                            confirm = true
+                        }, leadingIcon = { Glyph(Mark.REFRESH, Tide, 19.dp) })
+                        if (full != null && request == null) DropdownMenuItem({ Text("清除本篇下载的全文") }, {
+                            menus = false
+                            clear = true
+                        }, leadingIcon = { Glyph(Mark.CLOSE, Copper, 19.dp) })
+                    }
+                }
             }
             LinearProgressIndicator(progress = { progress }, color = style.accent,
                 trackColor = style.muted.copy(alpha = .14f), modifier = Modifier.fillMaxWidth().height(2.dp))
@@ -203,29 +296,11 @@ internal fun ReaderArticle(
                             if (author.isNotBlank()) Small(author, style.muted, lines = 2)
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                Small(row.kind.label, style.accent)
+                                Small(if (useFull) "全文" else row.kind.label, style.accent)
                                 Small(if (item.published > 0) minuteTime(item.published) else "时间未知", style.muted)
                                 row.marker?.let {
                                     Small(it.label, androidx.compose.ui.graphics.Color(if (style.paper == 2) it.dark else it.light))
                                 }
-                            }
-                            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                                if (full != null) TextButton({
-                                    showFull = !showFull
-                                    jobs.launch { list.scrollToItem(0) }
-                                }) { Text(if (useFull) "切回订阅内容" else "已下载全文", color = style.accent) }
-                                if (request != null) {
-                                    TextButton({ request?.cancel() }) { Text("取消加载", color = style.accent) }
-                                } else if (httpsSource(item.link).isNotBlank()) TextButton({ confirm = true }) {
-                                    Text(if (full != null) "更新全文" else "加载全文", color = style.accent)
-                                }
-                                if (album.urls.isNotEmpty()) TextButton({ album.index = 0 }) {
-                                    Text("图片 · " + album.urls.size, color = style.accent)
-                                }
-                                if (item.link.isNotBlank()) TextButton({ launch(false) }) {
-                                    Text("查看原文", color = style.accent)
-                                }
-                                TextButton(menu) { Text("喜好与标记", color = style.accent) }
                             }
                             Spacer(Modifier.height(12.dp))
                         }
@@ -240,29 +315,16 @@ internal fun ReaderArticle(
                             Spacer(Modifier.height(12.dp))
                             HorizontalDivider(color = style.muted.copy(alpha = .22f))
                             Spacer(Modifier.height(16.dp))
-                            Small(when {
-                                (if (useFull) full?.truncated == true else item.truncated) ->
-                                    "已显示可缓存的部分内容，完整内容请查看原文。"
-                                useFull -> "已读到提取正文的末尾，原文排版可能有所不同。"
-                                item.link.isBlank() -> "已读到订阅内容末尾，来源未提供原文链接。"
-                                else -> "已读到订阅内容末尾。"
-                            }, style.muted, lines = 4)
-                            if (item.link.isNotBlank()) TextButton({ launch(false) }) {
-                                Text("在浏览器打开原文", color = style.accent)
-                                Glyph(Mark.NEXT, style.accent, 16.dp)
-                            }
-                            if (full != null) TextButton({
-                                jobs.launch {
-                                    try {
-                                        actions.session.clearText(item.id)
-                                        full = null
-                                        showFull = false
-                                        retry++
-                                        list.scrollToItem(0)
-                                    } catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) { status = rssMessage(e) }
+                            when {
+                                !useFull && full != null -> TextButton({ switchText(true) }) {
+                                    Text("阅读全文", color = style.accent)
                                 }
-                            }) { Text("清除本篇下载的全文", color = style.accent) }
+                                request != null -> Small("正在补全正文…", style.muted)
+                                unavailable -> Small("原站暂时不可用，已保留订阅内容。", style.muted)
+                                (if (useFull) full?.truncated == true else item.truncated) ->
+                                    Small("本篇内容较长，可在更多操作中查看原文。", style.muted)
+                                else -> Small("读完了", style.muted)
+                            }
                             if (style.swipeNext && next != null)
                                 Small(if (pull <= -threshold) "松开进入下一篇" else "上拉进入下一篇", style.muted)
                         }
@@ -278,17 +340,17 @@ internal fun ReaderArticle(
                     Glyph(Mark.BACK, style.muted.copy(alpha = if (previous == null) .35f else 1f), 19.dp, "上一篇")
                 }
                 if (actions.session.writable) {
-                    TextButton({ actions.toggle(row, SwipeAction.Read) }) {
-                        Text(if (item.unread) "标为已读" else "标为未读", color = style.accent)
+                    IconButton({ actions.toggle(row, SwipeAction.Read) }) {
+                        Glyph(if (item.unread) Mark.DONE else Mark.EYE, style.accent, 23.dp,
+                            if (item.unread) "标为已读" else "标为未读")
                     }
-                    TextButton({ actions.toggle(row, SwipeAction.Star) }) {
-                        Text(if (item.starred) "取消星标" else "加星标", color = when {
-                            !item.starred -> style.accent
-                            style.paper == 2 -> Apricot
-                            else -> Copper
-                        })
+                    IconButton({ actions.toggle(row, SwipeAction.Star) }) {
+                        Icon(if (item.starred) Icons.Filled.Star else Icons.Outlined.Star,
+                            if (item.starred) "取消星标" else "加星标", Modifier.size(25.dp),
+                            if (!item.starred) style.muted else if (style.paper == 2) Apricot else Copper)
                     }
                 } else Small("只读", style.muted)
+                IconButton({ launch(true) }) { Icon(Icons.Filled.Share, "分享文章", Modifier.size(21.dp), style.foreground) }
                 IconButton({ next?.invoke() }, enabled = next != null) {
                     Glyph(Mark.NEXT, style.muted.copy(alpha = if (next == null) .35f else 1f), 19.dp, "下一篇")
                 }
@@ -304,23 +366,25 @@ internal fun ReaderArticle(
     }
     if (confirm) AlertDialog({ confirm = false }, title = { Text("从原站提取全文？") },
         text = { Text("将直接访问 " + item.link.toHttpUrlOrNull()?.host +
-            " 并在本机保存提取的正文，图片仍按需载入。原订阅内容会保留。") },
+            " 并在本机保存正文。图片按你的阅读设置载入，原订阅内容会保留。") },
+        confirmButton = { TextButton({ confirm = false; extract(false) }) { Text("提取本篇") } },
+        dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+    if (clear) AlertDialog({ clear = false }, title = { Text("清除本篇全文？") },
+        text = { Text("保留原订阅内容。以后打开本篇时不会再自动提取，可从更多操作手动恢复。") },
         confirmButton = {
             TextButton({
-                confirm = false
-                request = jobs.launch {
+                clear = false
+                jobs.launch {
                     try {
-                        status = ""
-                        actions.session.fetchText(item.id)
-                        showFull = true
-                        retry++
-                        list.scrollToItem(0)
+                        actions.session.clearText(item.id)
+                        attempted = true
+                        full = null
+                        switchText(false)
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { status = "全文加载失败 · " + rssMessage(e) }
-                    finally { request = null }
+                    catch (e: Exception) { status = rssMessage(e) }
                 }
-            }) { Text("提取本篇") }
-        }, dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+            }) { Text("清除全文") }
+        }, dismissButton = { TextButton({ clear = false }) { Text("取消") } })
 }
 
 @Composable
@@ -333,17 +397,24 @@ private fun ReaderGuide(
         value = withContext(Dispatchers.Default) { readerMatches(blocks, query) }
     }
     LibrarySheet("目录与查找", close, "当前进度 " + percent + "% · 仅在本篇查找") {
+        val keyboard = LocalSoftwareKeyboardController.current
+        val focus = LocalFocusManager.current
+        fun navigate(index: Int) {
+            keyboard?.hide()
+            focus.clearFocus()
+            jump(index)
+        }
         OutlinedTextField(query, { query = it.take(120) }, Modifier.fillMaxWidth().testTag("rss-article-find"), singleLine = true,
             placeholder = { Text("查找正文") }, leadingIcon = { Glyph(Mark.SEARCH, Tide, 20.dp) },
             shape = RoundedCornerShape(19.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton({ jump(0) }) { Text("回到开头") }
+            TextButton({ navigate(0) }) { Text("回到开头") }
             TextButton(toggleFocus) { Text(if (style.focusWords) "关闭单词加粗" else "加粗单词前半段") }
         }
         if (matches.isEmpty()) Notice(if (query.isBlank()) "本篇没有小标题，可以输入文字定位段落。" else "本篇没有匹配的段落。")
         else LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("rss-guide-list")) {
             items(matches) { (index, line) ->
-                Row(Modifier.fillMaxWidth().clickable { jump(index + 1) }.padding(vertical = 16.dp),
+                Row(Modifier.fillMaxWidth().clickable { navigate(index + 1) }.padding(vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Small((index + 1).toString(), Tide)
                     Strong(line, 16, Print, Modifier.weight(1f), lines = 3)

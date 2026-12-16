@@ -28,6 +28,9 @@ internal val LocalRssReader = staticCompositionLocalOf<(Context, Pairing?, FeedI
 
 internal enum class ReaderStart { Inbox, Resume, Accounts, Sync, Style, Gestures, Cards }
 
+// Instrumentation supplies an offline response factory for synthetic articles and pictures.
+internal val LocalReaderResources = staticCompositionLocalOf<okhttp3.Call.Factory?> { null }
+
 @Composable
 internal fun RssReaderHost(
     profile: Pairing?, index: FeedIndex?, start: ReaderStart = ReaderStart.Inbox,
@@ -111,7 +114,8 @@ private fun ReaderRoute(
         return
     }
     key(remote) {
-        val session = remember { ReaderSession(c, remote) }
+        val resources = LocalReaderResources.current
+        val session = remember(resources) { ReaderSession(c, remote, resources) }
         DisposableEffect(session) {
             if (RssRequests.reading.active(c, ticket)) RssIntegration.install(c, session)
             onDispose { RssIntegration.uninstall(session) }
@@ -159,7 +163,7 @@ private fun ReaderWelcome(
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Tool(Mark.BACK, "返回上页", Navy, Paper, back)
-                Strong("收件箱", 25, Navy, Modifier.weight(1f))
+                Strong("最新文章", 25, Navy, Modifier.weight(1f))
                 Tool(Mark.SETTINGS, "阅读账号", Tide, SoftSea) { request?.cancel(); accounts() }
             }
             PanelBox(color = SoftSea, pad = 20) {
