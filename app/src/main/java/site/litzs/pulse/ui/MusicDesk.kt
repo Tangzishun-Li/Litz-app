@@ -189,10 +189,17 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
     val accountRevision by ServiceProfile.revision.collectAsState()
     var queueSelection by remember(p, tab, accountRevision) { mutableStateOf<List<Track>?>(null) }
     val copies = rememberCloudCopies(tab == 1 || queueSelection != null)
-    fun playRows(rows: List<Track>, first: Track? = null) {
+    fun playRows(rows: List<Track>, first: Track? = null, fromNas: Boolean = false) {
         if (tab != 1) return play(rows, first)
+        val position = rows.indexOfFirst { it === first }.takeIf { it >= 0 }
+            ?: rows.indexOfFirst { it.key == first?.key }
+        if (first != null && position < 0) {
+            issue = "收藏已更新，请重新选择歌曲"
+            return
+        }
         val queueRows = cloudPlayback(rows, copies)
-        play(queueRows, queueRows.getOrNull(rows.indexOfFirst { it === first }))
+        if (fromNas && first != null) queueRows[position] = copies?.match(first)?.copy() ?: return
+        play(queueRows, queueRows.getOrNull(position))
     }
     val sections=order.map {key(it){rememberLazyListState()}}
     val state=sections[order.indexOf(tab)]
@@ -591,7 +598,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                         .clickable {
                             when {
                                 multi -> toggle()
-                                t.state=="done" -> {
+                                t.state=="done" && tab!=1 -> {
                                     val song=links[t.key]
                                     if(song==null)review=t else play(displayed.mapNotNull {links[it.key]},song)
                                 }
@@ -615,8 +622,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                                 "waiting" -> when {paused->"待领取 · 已暂停";!connected->"待领取 · 等待上线";else->"排队中"}
                                 "working" -> "已领取 · 飞牛下载中"
                                 "failed" -> t.issue
-                                "done" -> if(links[t.key]!=null)"已关联 · 飞牛播放" else tracking[t.key]?.label ?: ("已写入 · 待核对  "+audioBytes(t.bytes))
-                                "saved" -> if (copies?.match(t) != null) "飞牛播放" else t.length
+                                "done" -> if(links[t.key]!=null || copies?.preferred(t) != null)"已关联 · 飞牛播放" else tracking[t.key]?.label ?: ("已写入 · 待核对  "+audioBytes(t.bytes))
+                                "saved" -> if (copies?.preferred(t) != null) "飞牛播放" else t.length
                                 else -> t.length
                             }
                         if (text.isNotEmpty())
@@ -826,13 +833,15 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                     if (tab == 1 && copies?.match(t) != null) {
                         FilledTonalButton({
                             expanded = null
-                            playRows(displayed.ifEmpty { listOf(t) }, t)
+                            playRows(displayed.ifEmpty { listOf(t) }, t, fromNas = true)
                         }) { Text("从飞牛播放") }
-                        Small("原在线版本", Tide)
                     }
                     if(t.state=="done"){
                         FilledTonalButton({expanded=null;review=t}){Text("核对飞牛曲库与版本")}
                         Small("原在线版本",Tide)
+                    } else if (tab == 1 && t.source == "netease") {
+                        FilledTonalButton({ expanded = null; review = t }) { Text("查找飞牛副本") }
+                        if (copies?.match(t) != null) Small("原在线版本", Tide)
                     }
                     PlayActions(t, { play(displayed.ifEmpty { listOf(t) },t) }) { expanded=null }
                     TextButton({trackInfo=t;expanded=null}){Text("详情、喜欢与手机歌单")}
@@ -919,9 +928,12 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
         confirmButton={TextButton({operation("retry",retry);retry=emptyList()},enabled=!busy){Text("重新排队")}},
         dismissButton={TextButton({retry=emptyList()}){Text("取消")}})
     review?.let {t->
-        DownloadReviewSheet(t,links[t.key],{review=null},{value->
-            links=if(value==null)links-t.key else links+(t.key to value)
-        }) {s->review=null;play(listOf(s),s)}
+        key(nasVersion, accountRevision) {
+            val linked = if (tab == 3) links[t.key] else copies?.verified(t)
+            DownloadReviewSheet(t, linked, { review = null }, { value ->
+                if (tab == 3) links = if (value == null) links - t.key else links + (t.key to value)
+            }) { s -> review = null; play(listOf(s), s) }
+        }
     }
     if(newList)SaveMix(emptyList(),{newList=false}){newList=false;editing=it}
     imported?.let { uri->MixImportPanel(uri,{imported=null}){editing=it} }

@@ -228,6 +228,23 @@ class AccountTest(unittest.TestCase):
         self.session("unbind", self.session())
         self.assertNotIn("netease", backend)
 
+    def test_interrupted_unlink_can_be_confirmed_after_restart_without_an_upstream_cookie(self):
+        backend = self.local_backend()
+        self.session("bind", self.session(), cookie="MUSIC_U=fixture")
+        self.db.personal.begin_change(self.db)
+        del backend["netease"]
+        self.db.personal = AccountPlaylists()
+        self.assertFalse(self.db.personal.account_scope(self.db))
+        pending = self.session()
+        self.assertTrue(pending["review"])
+        self.assertFalse(pending["linked"])
+        self.assertEqual("1", self.bound_flag())
+        self.session("unbind", pending)
+        self.assertNotIn("review", self.session())
+        self.assertEqual("0", self.bound_flag())
+        self.assertFalse(self.db.personal.account_scope(self.db))
+        self.assertEqual({"other": "other-test"}, backend)
+
     def test_strict_cookie_shape_confirmation_target_and_redirect_handling(self):
         for value in (None, "", "MUSIC_A=guest", "MUSIC_U=", "MUSIC_U=yes\nHost: other",
                       "MUSIC_U=x; provider=y", "MUSIC_U=x; MUSIC_U=y", "MUSIC_U=x" + "x" * 3500,

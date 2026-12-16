@@ -57,11 +57,20 @@ internal object DownloadReview {
         }
     }
     suspend fun verify(c:Context,api:NasMusic,song:Track,value:Track) = gate.withLock {
+        require(song.state == "done")
         confirm(c,api,song,value,false)
     }
 
+    /** Explicitly link an existing recording without creating a receipt or an import job. */
+    suspend fun linkExisting(c: Context, api: NasMusic, song: Track, value: Track) = gate.withLock {
+        require(song.song && song.source == "netease" && song.document.isEmpty() &&
+            song.key.matches(Regex("[0-9a-f]{24}")))
+        confirm(c, api, song, value, false)
+    }
+
     private suspend fun confirm(c:Context,api:NasMusic,song:Track,value:Track,auto:Boolean) = withContext(Dispatchers.IO) {
-        require(Part.MUSIC.enabled(c) && song.state=="done" && value.onNas)
+        require(Part.MUSIC.enabled(c) && value.onNas && value.song)
+        if (auto) require(song.state == "done")
         MusicRoutes.ensureNetwork(c)
         val binding=prefix(api.profile)
         if(auto) check(InboxMonitor.enabled(c))

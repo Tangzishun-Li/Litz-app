@@ -23,6 +23,7 @@ import site.litzs.pulse.data.*
 internal fun NeteaseAuthorization(
     link: NeteaseLink, close: () -> Unit, changed: (Boolean) -> Unit,
     paste: (() -> CharSequence?)? = null,
+    changing: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -84,6 +85,7 @@ internal fun NeteaseAuthorization(
         val next = input
         if (writing || (next == null && !remove)) return
         writing = true
+        changing()
         input = null
         remove = false
         error = ""
@@ -120,14 +122,15 @@ internal fun NeteaseAuthorization(
                     loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     remove -> Text("将移除此服务的网易云登录，停用旧歌单同步。已入库的文件和本地歌单会保留。平台侧登录需在网易云单独退出。")
                     status != null -> {
-                        if (status.linked) Strong("服务已保存授权", 17, Tide)
+                        if (status.review) Text("上次变更待核验。请先核对服务，再重新绑定或确认解除。", color = Copper)
+                        else if (status.linked) Strong("服务已保存授权", 17, Tide)
                         Text("仅操作你自己的单人服务。确认后，登录字段会通过加密连接交给该服务的网易云后端。手机不保存 Cookie。")
                         if (candidate == null) {
                             Small("支持 Cookie 请求头、多行字段或网易云 Cookie 数组。仅在点下粘贴时读取，请自行清理系统剪贴板。", lines = 5)
                             FilledTonalButton(::readClip, Modifier.fillMaxWidth()) {
                                 Text(if (status.linked) "粘贴新 Cookie" else "粘贴 Cookie")
                             }
-                            if (status.linked) TextButton({ error = ""; remove = true }) { Text("解除授权") }
+                            if (status.linked || status.review) TextButton({ error = ""; remove = true }) { Text("解除授权") }
                         } else {
                             Strong("••••••••　已识别 " + candidate.fields + " 个字段", 16, Tide, lines = 2)
                             if (status.linked) Text("绑定成功会替换原授权，旧歌单同步需重新确认。")

@@ -15,6 +15,7 @@ internal class CloudCopies(
     private val server: Long = ServiceProfile.revision.value,
 ) {
     val likes = entries.filter { it.liked }.map { it.track.key }.toSet()
+    private val offline = entries.filter { it.offline }.map { it.track.key }.toSet()
     private val tracks = entries.map { it.track }.filter { track ->
         track.onNas && owners.any { owner -> track.document.startsWith("litz-nas:" + owner + ":") }
     }.distinctBy { it.document }
@@ -24,6 +25,8 @@ internal class CloudCopies(
         server == ServiceProfile.revision.value
 
     fun verified(song: Track): Track? = if (current()) pointers[song.key]?.let { known[it] } else null
+
+    fun preferred(song: Track): Track? = if (song.key in offline) null else match(song)
 
     fun match(song: Track): Track? {
         if (!song.song || song.source != "netease" || song.document.isNotEmpty() || !current()) return null
@@ -44,7 +47,9 @@ internal class CloudCopies(
             val generation = NasAccess.changes.value
             val reviewed = DownloadReview.revision.value
             val server = ServiceProfile.revision.value
-            val profiles = NasAccess.library(c)
+            val profiles = try { NasAccess.library(c) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { emptyList() }
             val pointers = DownloadReview.cloudPointers(c, profiles)
             val entries = ListeningLibrary.entries(c, if (profiles.isEmpty()) MusicView.FAVORITES else MusicView.ALL)
             ensureActive()
@@ -54,8 +59,8 @@ internal class CloudCopies(
 }
 
 /** Keep distinct occurrence objects so a second copy starts at the second queue position. */
-internal fun cloudPlayback(rows: List<Track>, copies: CloudCopies?): List<Track> =
-    rows.map { song -> copies?.match(song)?.copy() ?: song }
+internal fun cloudPlayback(rows: List<Track>, copies: CloudCopies?): MutableList<Track> =
+    rows.mapTo(ArrayList(rows.size)) { song -> (copies?.preferred(song) ?: song).copy() }
 
 internal fun cloudQueue(rows: List<Track>, submitted: Set<String>, copies: CloudCopies?): List<Track> =
     rows.distinctBy { it.key }.filter {

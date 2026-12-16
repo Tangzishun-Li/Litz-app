@@ -247,7 +247,10 @@ internal fun MusicHome(
                     val songs = ListeningLibrary.entries(c, MusicView.FAVORITES).map { it.track }
                     if (songs.isEmpty()) doors.library(MusicView.FAVORITES)
                     else {
-                        val copies = if (songs.any { it.source == "netease" }) CloudCopies.read(c) else null
+                        val copies = if (songs.none { it.source == "netease" }) null else try {
+                            CloudCopies.read(c)
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { null }
                         play(cloudPlayback(songs, copies), null)
                     }
                 }

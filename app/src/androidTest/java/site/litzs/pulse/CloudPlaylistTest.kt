@@ -8,6 +8,8 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -130,6 +132,7 @@ class CloudPlaylistTest {
         frame("collections")
         ui.onNodeWithContentDescription("收藏歌单 我喜欢的音乐").performClick()
         shown("已加入服务器收藏")
+        ui.onNodeWithText("账号授权").assertIsEnabled()
         assertEquals(listOf("save" to listOf(liked.getString("key"))),writes.toList())
         ui.onNodeWithText("我喜欢的音乐").performClick()
         shown("橘子汽水")
@@ -138,10 +141,15 @@ class CloudPlaylistTest {
         assertEquals(listOf("雨后","橘子汽水","天台"),played.get().map { it.name })
         ui.onNodeWithContentDescription("多选歌曲").performClick()
         ui.onNodeWithText("橘子汽水").performClick()
-        ui.onNodeWithText("交给飞牛").performClick()
+        ui.onNodeWithText("交给飞牛").assertIsEnabled().performClick()
+        shown("取消")
         ui.onNodeWithText("取消").performClick()
         assertEquals(1,writes.size)
         ui.onNodeWithText("交给飞牛").performClick()
+        shown("加入队列")
+        ui.waitUntil(5000) {
+            ui.onAllNodes(hasText("加入队列") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
         ui.onNodeWithText("加入队列").performClick()
         ui.waitUntil(5000) { writes.size == 2 }
         assertEquals("queue" to listOf(tracks.getJSONObject(1).getString("key")), writes.last())
@@ -238,6 +246,30 @@ class CloudPlaylistTest {
         ui.onNodeWithText("确认绑定到此服务").assertDoesNotExist()
     }
 
+    @Test fun interruptedUnlinkCanBeConfirmedWithoutRepastingOrRestoringASecret() {
+        val completed = java.util.concurrent.atomic.AtomicInteger()
+        val link = NeteaseLink("https://fixture.invalid/pulse-edge") { raw ->
+            val request = JSONObject(raw.toString(Charsets.UTF_8))
+            val reply = JSONObject().put("version", 1).put("linked", false)
+            if (request.getString("op") == "status") {
+                reply.put("enabled", true).put("review", true).put("stamp", 72).put("ticket", "a".repeat(64))
+            } else {
+                check(request.getString("op") == "unbind" && request.getBoolean("confirm") && !request.has("cookie"))
+                reply
+            }
+        }
+        ui.setContent { ChajianTheme {
+            NeteaseAuthorization(link, {}, { check(!it); completed.incrementAndGet() }, { error("no paste") })
+        } }
+        ui.waitUntil(5000) { ui.onAllNodesWithText("解除授权").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("上次变更待核验", substring = true).assertExists()
+        ui.onNodeWithText("服务已保存授权").assertDoesNotExist()
+        ui.onNodeWithText("解除授权").performClick()
+        assertEquals(0, completed.get())
+        ui.onNodeWithText("确认解除").performClick()
+        ui.waitUntil(5000) { completed.get() == 1 }
+    }
+
     @Test fun onlyUnambiguousCopiesInTheActiveLibraryCanReplaceAnOccurrence() {
         val song = Track.parse(JSONObject().put("items", JSONArray().put(item(111, "灯塔")))).single()
         val copy = song.copy(key = "copy", source = "飞牛", document = "litz-nas:home:01")
@@ -249,6 +281,13 @@ class CloudPlaylistTest {
         val playback = cloudPlayback(listOf(song, other, song), known)
         assertEquals(listOf(copy, other, copy), playback)
         assertNotSame(playback.first(), playback.last())
+        val originals = cloudPlayback(listOf(song, song), null)
+        assertNotSame(originals.first(), originals.last())
+        val offline = CloudCopies(listOf(CollectionEntry(song, true, 0L, 0L, 0L, true),
+            CollectionEntry(copy, false, 0L, 0L, 0L)), listOf("home"), emptyMap())
+        assertEquals(copy, offline.match(song))
+        assertEquals(song, cloudPlayback(listOf(song), offline).single())
+        assertTrue(cloudQueue(listOf(song), emptySet(), offline).isEmpty())
         assertNull(index(copy, alternate).match(song))
         assertNull(index(copy.copy(document = "litz-nas:other:01")).match(song))
         assertNull(index(copy.copy(album = "另一版")).match(song))
@@ -260,6 +299,50 @@ class CloudPlaylistTest {
             other.copy(key = "failed", state = "failed"), other.copy(key = "sent"))
         assertEquals(listOf(other), cloudQueue(rows, setOf("sent"), known))
         assertEquals(2, cloudQueue(rows, setOf("sent"), index()).size)
+    }
+
+    @Test fun existingNasRecordingNeedsAudioAndAnExplicitChoiceBeforeSuppressingImport(): Unit = runBlocking {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1" &&
+            PhoneIdentity.HUB == "https://test.invalid/pulse")
+        assertNull(NasAccess.read(c, NasRoute.HOME))
+        assertNull(NasAccess.read(c, NasRoute.RELAY))
+        val profile = NasProfile(NasRoute.HOME, "https://library.invalid", "sample", "fixture", "", false)
+        val song = Track.parse(JSONObject().put("items", JSONArray().put(item(811, "街角")))).single()
+        val document = "litz-nas:" + profile.identity + ":" + "c".repeat(32)
+        val copy = song.copy(key = "nas-" + site.litzs.pulse.reader.digest(document), name = "街角（单曲）",
+            source = "飞牛", document = document)
+        var valid = false
+        val client = NasMusic(profile, okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.header("Range") == "bytes=0-511")
+            val body = if (valid) "ID3" + "a".repeat(509) else "<html>stale index</html>"
+            okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(206).message("Range").header("Content-Range", "bytes 0-511/2048")
+                .body(body.toResponseBody("audio/mpeg".toMediaType())).build()
+        }.build())
+        try {
+            NasAccess.select(c, profile)
+            assertTrue(runCatching { DownloadReview.linkExisting(c, client, song, copy) }.isFailure)
+            assertNull(CloudCopies.read(c).match(song))
+            valid = true
+            assertTrue(runCatching { DownloadReview.verify(c, client, song, copy) }.isFailure)
+            assertTrue(runCatching {
+                DownloadReview.linkExisting(c, client, song.copy(source = "other"), copy)
+            }.isFailure)
+            DownloadReview.linkExisting(c, client, song, copy)
+            val linked = CloudCopies.read(c)
+            assertEquals(copy, linked.verified(song))
+            assertEquals(copy, cloudPlayback(listOf(song), linked).single())
+            assertTrue(cloudQueue(listOf(song), emptySet(), linked).isEmpty())
+            DownloadReview.detach(c, song)
+            assertFalse(linked.current())
+            val unlinked = CloudCopies.read(c)
+            assertNull(unlinked.match(song))
+            assertEquals(listOf(song), cloudQueue(listOf(song), emptySet(), unlinked))
+        } finally {
+            NasAccess.forget(c, NasRoute.HOME)
+        }
     }
 
     @Test fun homeLikesShortcutKeepsBothCopiesAndQueuesOnlyOnce() {

@@ -73,7 +73,7 @@ internal class NeteaseInput private constructor(private val chars: CharArray, va
     }
 }
 
-internal class NeteaseStatus(val linked: Boolean, val ticket: String, val stamp: Long)
+internal class NeteaseStatus(val linked: Boolean, val ticket: String, val stamp: Long, val review: Boolean)
 internal class NeteaseProblem(val hint: String) : IOException(hint)
 
 /** A phone is bound to one HTTPS edge. Neither a pasted value nor a response chooses its destination. */
@@ -95,11 +95,11 @@ internal class NeteaseLink(val destination: String, private val exchange: suspen
         if (!result.optBoolean("enabled")) throw NeteaseProblem("服务器未开启手机授权，可在私有音乐服务中扫码或由管理员启用")
         val ticket = result.getString("ticket")
         check(ticket.matches(Regex("[a-f0-9]{64}")))
-        return NeteaseStatus(result.getBoolean("linked"), ticket, result.getLong("stamp"))
+        return NeteaseStatus(result.getBoolean("linked"), ticket, result.getLong("stamp"), result.optBoolean("review"))
     }
 
     suspend fun change(current: NeteaseStatus, input: NeteaseInput?) {
-        require(input != null || current.linked)
+        require(input != null || current.linked || current.review)
         val body = JSONObject().put("op", if (input == null) "unbind" else "bind")
             .put("confirm", true).put("stamp", current.stamp).put("ticket", current.ticket)
         if (input != null) body.put("cookie", input.consume())

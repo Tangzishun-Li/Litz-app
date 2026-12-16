@@ -178,8 +178,14 @@ class NeteaseSession:
             previous = backend.read()
             if op == "status":
                 stamp = int(time.time())
-                return {"version": 1, "enabled": True, "linked": bool(previous), "stamp": stamp,
-                        "ticket": self.ticket(origin, admin, previous, stamp)}
+                status = {"version": 1, "enabled": True, "linked": bool(previous), "stamp": stamp,
+                          "ticket": self.ticket(origin, admin, previous, stamp)}
+                # A crash after upstream deletion can leave no cookie but an
+                # unresolved transition. Allow an explicit unlink to finish it.
+                with owner.connect() as conn:
+                    if conn.execute("SELECT 1 FROM options WHERE k='netease_changing'").fetchone():
+                        status["review"] = True
+                return status
             check(hmac.compare_digest(data["ticket"], self.ticket(origin, admin, previous, data["stamp"])),
                   409, "netease_changed")
             # Invalidate pending confirmations even on a failed verification.

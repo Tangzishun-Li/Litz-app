@@ -106,6 +106,7 @@ class MusicJourneyTest {
                 Assert.assertFalse("$title height deviation, bounds=" + result.size + " text=" +
                     result.multiParagraph.height, result.didOverflowHeight)
                 Assert.assertFalse(title, result.hasVisualOverflow)
+                Assert.assertEquals(title, 1, result.lineCount)
             }
             Assert.assertEquals(12_000L, LitzPlayer.state.value.position)
             Assert.assertFalse(LitzPlayer.state.value.playing)

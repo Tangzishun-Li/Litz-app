@@ -44,8 +44,18 @@ internal fun ListeningFront(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             val ink = Color(0xff893934)
             Glyph(Mark.CLOUD, ink, 24.dp)
-            Strong("网易云歌单", 17, ink, Modifier.weight(1f), lines = 2)
-            Small(if (doors.online) "自建与收藏" else "连接服务", ink)
+            BoxWithConstraints(Modifier.weight(1f)) {
+                val subtitle = if (doors.online) "自建与收藏" else "连接服务"
+                if (maxWidth < (165 * LocalDensity.current.fontScale).dp) {
+                    Column {
+                        Strong("网易云歌单", 17, ink, Modifier.fillMaxWidth(), lines = 2)
+                        Small(subtitle, ink)
+                    }
+                } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Strong("网易云歌单", 17, ink, Modifier.weight(1f), lines = 2)
+                    Small(subtitle, ink)
+                }
+            }
             Glyph(Mark.NEXT, ink, 17.dp)
         }
         FavoriteLinks(count, doors, find, likes)
@@ -70,7 +80,7 @@ private fun SourceTile(modifier: Modifier, compact: Boolean, icon: Mark, title: 
                 Glyph(icon, Color.White, 26.dp)
                 Column(Modifier.weight(1f)) {
                     Small(label, Color.White)
-                    Strong(title, 18, Color.White, lines = 2)
+                    Strong(title, 18, Color.White, Modifier.fillMaxWidth(), lines = 2)
                 }
                 Glyph(Mark.NEXT, Color.White, 17.dp)
             }
@@ -80,7 +90,7 @@ private fun SourceTile(modifier: Modifier, compact: Boolean, icon: Mark, title: 
                     Glyph(icon, Color.White, 25.dp)
                     Small(label, Color.White, lines = 2)
                 }
-                Strong(title, 18, Color.White, lines = 2)
+                Strong(title, 18, Color.White, Modifier.fillMaxWidth(), lines = 2)
             }
         }
     }
@@ -99,7 +109,7 @@ private fun FavoriteLinks(count: Int, doors: MusicDoors, find: () -> Unit, play:
                     horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     Glyph(Mark.HEART, Copper, 22.dp)
                     Column(Modifier.weight(1f)) {
-                        Strong("我喜欢", 16, lines = 2)
+                        Strong("我喜欢", 16, modifier = Modifier.fillMaxWidth(), lines = 2)
                         Small(if (count > 0) "本机 · " + count + " 首" else "本机收藏", lines = 2)
                     }
                 }
