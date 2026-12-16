@@ -117,7 +117,7 @@ internal fun MusicLibrary(
                 }
             } else {
                 TextButton(doors.newMix) { Text("新建") }
-                TextButton(doors.importMix) { Text("导入") }
+                TextButton(doors.manage) { Text("导入与整理") }
                 TextButton(doors.mixes) { Text("管理") }
             }
             Spacer(Modifier.weight(1f))
@@ -159,7 +159,8 @@ internal fun MusicLibrary(
                     Small(when (origin) {
                         MusicOrigin.NAS -> "在飞牛中听过、喜欢或保存的歌曲会出现在这里。"
                         MusicOrigin.ONLINE -> "在线歌曲在喜欢、收听或加入手机歌单后收录。"
-                        else -> "打开歌曲或选择一个目录。目录只在你点扫描时读取。"
+                        MusicOrigin.PHONE -> "已授权的音频和离线歌曲会出现在这里。"
+                        MusicOrigin.ALL -> "在飞牛或在线听过、喜欢的歌曲会自动收录。"
                     }, lines = 3)
                     Row {
                         if (term.isNotBlank()) TextButton({ term = "" }) { Text("清空筛选") }
@@ -167,8 +168,8 @@ internal fun MusicLibrary(
                         else if (origin == MusicOrigin.ONLINE && doors.online)
                             TextButton({ doors.search(MusicOrigin.ONLINE) }) { Text("搜索在线音乐") }
                         else {
-                            TextButton(doors.files) { Text("选音频") }
-                            TextButton(doors.folders) { Text("文件夹与空间") }
+                            if (origin == MusicOrigin.ALL) TextButton(doors.nas) { Text("打开飞牛") }
+                            TextButton(doors.manage) { Text("管理音乐") }
                         }
                     }
                 }
@@ -299,7 +300,7 @@ private fun ColumnScope.PlaylistIndex(term: String, list: LazyListState, doors: 
     }
     val filtered = remember(all, term) { all.filter { it.mix.title.contains(term.trim(), true) } }
     if (error.isNotEmpty()) Notice(error, true)
-    if (filtered.isEmpty()) Notice(if (term.isBlank()) "新建歌单，或导入已有的 M3U / M3U8 歌单。" else "没有匹配的歌单")
+    if (filtered.isEmpty()) Notice(if (term.isBlank()) "可以新建歌单，也可以浏览飞牛歌单。" else "没有匹配的歌单")
     LazyColumn(Modifier.fillMaxWidth().weight(1f), list) {
         items(filtered, key = { it.mix.id }) { item ->
             val m = item.mix

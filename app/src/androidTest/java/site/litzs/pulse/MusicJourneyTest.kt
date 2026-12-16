@@ -32,6 +32,41 @@ class MusicJourneyTest {
     }
     private fun tab(i: Int) = ui.onNodeWithTag("music-tab-" + i).performClick()
 
+    @Test fun unpairedHomeReachesNasWithoutMediaPermissionAndKeepsImportsInManagement() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        check(NasAccess.read(c, NasRoute.HOME) == null && NasAccess.read(c, NasRoute.RELAY) == null)
+        val before = LitzPlayer.state.value
+        ui.setContent { ChajianTheme { MusicDesk(SettingsState(), false) } }
+        waitFor("飞牛音乐")
+        ui.onNodeWithText("打开本地音频").assertDoesNotExist()
+        ui.onNodeWithText("选文件夹").assertDoesNotExist()
+        ui.onNodeWithText("飞牛音乐").performClick()
+        waitFor("Navidrome 根地址")
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        ui.onNodeWithText("网易云歌单").performClick()
+        waitFor("查看我喜欢")
+        ui.onNodeWithText("返回").performClick()
+        ui.onNodeWithContentDescription("整理与任务").performClick()
+        ui.onNodeWithText("导入与空间").performClick()
+        ui.onNodeWithText("打开本地音频").assertIsDisplayed()
+        ui.onNodeWithText("导入 M3U 歌单").assertIsDisplayed()
+        Assert.assertEquals(before.currentId, LitzPlayer.state.value.currentId)
+        Assert.assertEquals(before.playing, LitzPlayer.state.value.playing)
+    }
+
+    @Test fun pairedCloudEntryOpensPlaylistSearchWithoutSendingAnything() {
+        val paired = SettingsState(pairing = Pairing("https://fixture.invalid", "", ""))
+        ui.setContent { ChajianTheme { MusicDesk(paired, false) } }
+        waitFor("网易云歌单")
+        ui.onNodeWithText("在线收藏").assertExists()
+        ui.onNodeWithText("网易云歌单").performClick()
+        waitFor("搜索网易云歌单")
+        ui.onNodeWithTag("music-finder-query").performTextInput("海浪")
+        ui.onNodeWithContentDescription("在在线搜索").assertIsEnabled()
+        ui.onNodeWithText("按平台发现音乐").assertExists()
+    }
+
     @Test fun repeatingTheSelectedScopeKeepsItsSearchAndChangingScopeCancelsIt() {
         val session = SearchShelf()
         val active = kotlinx.coroutines.Job()

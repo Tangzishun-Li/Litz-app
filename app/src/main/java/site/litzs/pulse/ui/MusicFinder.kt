@@ -48,7 +48,8 @@ private class SearchFrame(val page:MusicPage,val state:LazyListState=LazyListSta
 
 @Composable
 internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
-                         initial:Pair<MusicScope,MusicPage>?=null,play:(List<Track>,Track?)->Unit) {
+                         initial:Pair<MusicScope,MusicPage>?=null,cloudPlaylists:Boolean=false,
+                         play:(List<Track>,Track?)->Unit) {
     val c=LocalContext.current
     val focus=LocalFocusManager.current
     val scope=rememberCoroutineScope()
@@ -56,11 +57,11 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
     val pages=remember {mutableStateMapOf<MusicScope,List<SearchFrame>>().apply {
         initial?.let {put(it.first,listOf(SearchFrame(it.second)))}
     }}
-    var zone by remember {mutableStateOf(initial?.first?:MusicScope.PHONE)}
+    var zone by remember {mutableStateOf(initial?.first ?: if (cloudPlaylists && pairing != null) MusicScope.ONLINE else MusicScope.PHONE)}
     val zones=MusicScope.entries.filter {it!=MusicScope.ONLINE || pairing!=null}
     var term by remember {mutableStateOf(version?.name.orEmpty().take(72))}
-    var type by remember {mutableStateOf(SongKind.TRACK)}
-    var source by remember {mutableIntStateOf(0)}
+    var type by remember {mutableStateOf(if (cloudPlaylists) SongKind.MIX else SongKind.TRACK)}
+    var source by remember {mutableIntStateOf(if (cloudPlaylists) Track.origins.keys.indexOf("netease").coerceAtLeast(0) else 0)}
     var filter by remember {mutableStateOf<SongKind?>(null)}
     var busy by remember {mutableStateOf(false)}
     var issue by remember {mutableStateOf("")}
@@ -76,7 +77,12 @@ internal fun MusicFinder(pairing:Pairing?,close:()->Unit,version:Track?=null,
     val rows=page?.songs.orEmpty()
     val groups=page?.groups.orEmpty()
     val categories=remember(groups){groups.groupBy {it.kind}}
-    val title=if(version==null)"搜索音乐" else "选择版本"
+    val title=when {
+        version != null -> "选择版本"
+        cloudPlaylists && zone == MusicScope.ONLINE && type == SongKind.MIX &&
+            Track.origins.keys.elementAt(source) == "netease" -> "搜索网易云歌单"
+        else -> "搜索音乐"
+    }
     val songs=remember(rows,version) {if(version==null)rows else musicVersionOrder(version,rows)}
     fun task(run:suspend ()->Unit) {
         if(busy)return
