@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
       - name: Check local guide links and screenshot metadata
         run: python3 ../.github/scripts/check-docs.py
+      - name: Exercise interrupted baseline downloads with offline responses
+        run: python3 -B ../.github/scripts/test_baseline.py -v
       - name: Check Compose profiles
         run: |
           docker compose --profile '*' config --quiet
@@ -106,6 +108,18 @@ jobs:
           key: litz-gradle-v1-linux-x64-jdk21-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml', '**/*.gradle.kts', 'gradle.properties') }}
           # Version bumps edit build.gradle.kts. Let Gradle resolve the delta
           # from a previous trusted main run instead of a completely cold build.
+          restore-keys: |
+            litz-gradle-v1-linux-x64-jdk21-
+      - name: Restore public build dependencies without writing from a feature branch
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+            !~/.gradle/caches/modules-2/*.lock
+            !~/.gradle/caches/modules-2/gc.properties
+          key: litz-gradle-v1-linux-x64-jdk21-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml', '**/*.gradle.kts', 'gradle.properties') }}
           restore-keys: |
             litz-gradle-v1-linux-x64-jdk21-
       - name: Build the test pair and the unsigned public app

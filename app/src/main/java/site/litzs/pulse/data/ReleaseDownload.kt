@@ -34,11 +34,12 @@ internal class ReleaseDownload(
                 .build()
         }
         private val partName = Regex("transfer-[a-f0-9]{64}\\.apk")
-        private val finalName = Regex("Litz-[0-9.]+\\.apk")
+        private fun managedApk(name: String) = name.startsWith("Litz-") && name.endsWith(".apk") &&
+            LitzVersion.read(name.removePrefix("Litz-").removeSuffix(".apk")) != null
     }
 
     init {
-        require(release.name.matches(Regex("[0-9]{1,5}(\\.[0-9]{1,5}){1,2}")))
+        require(LitzVersion.read(release.name) != null)
         require(release.digest.matches(Regex("[0-9a-f]{64}")))
         require(release.bytes in 1L..(300L shl 20))
     }
@@ -179,7 +180,10 @@ internal class ReleaseDownload(
         }
         if ((!pending.mkdirs() && !pending.isDirectory) || (!target.mkdirs() && !target.isDirectory))
             throw IOException("Update cache unavailable")
-        pending.listFiles()?.filter { it != part && partName.matches(it.name) }?.forEach { it.delete() }
+        // A paused module keeps its digest-bound prefix when the user tries another module.
+        // Bound leftovers to four alternate downloads (including the stable channel).
+        pending.listFiles()?.filter { it != part && partName.matches(it.name) }
+            ?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
         try {
             if (apk.isFile) {
                 if (valid(apk)) {
@@ -223,7 +227,7 @@ internal class ReleaseDownload(
             checkPaused()
             authorize(part)
             if (!part.renameTo(apk)) throw IOException("Cannot commit package")
-            target.listFiles()?.filter { it != apk && finalName.matches(it.name) }?.forEach { it.delete() }
+            target.listFiles()?.filter { it != apk && managedApk(it.name) }?.forEach { it.delete() }
             return apk
         } catch (e: ReleaseMismatch) {
             part.delete()

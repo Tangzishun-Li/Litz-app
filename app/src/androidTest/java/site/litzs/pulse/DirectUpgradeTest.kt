@@ -30,12 +30,18 @@ class DirectUpgradeTest {
         check(Settings.Global.getInt(c.contentResolver, "airplane_mode_on") == 1)
         val target = checkNotNull(args.getString("targetCode")).toInt()
         check(target > 33)
-        assertEquals(if (phase == "original") 33 else target, info.versionCode)
+        val batch = args.getString("previewMatrix") == "1"
+        if (batch) check(Build.VERSION.SDK_INT == 37 && target == 38)
+        val previous = if (batch) 37 else 33
+        assertEquals(if (phase == "original") previous else target, info.versionCode)
     }
 
     @Test fun saveOnReleasedBuild(): Unit = runBlocking {
         guard("original")
-        assertEquals("5.1.10", info.versionName)
+        val batch = InstrumentationRegistry.getArguments().getString("previewMatrix") == "1"
+        assertEquals(if (batch) "5.2.3" else "5.1.10", info.versionName)
+        if (batch) check(c.getSharedPreferences("sections_v3", 0).edit()
+            .putString("dock", "RSS,INTERESTS,BOOKS").commit())
         val repo = SettingsRepository(c)
         check(!repo.registered() && ReaderStore.books(c).isEmpty())
         ServiceProfile.install(ServiceRoutes.from("https://test.invalid"))
@@ -93,6 +99,30 @@ class DirectUpgradeTest {
     @Test fun verifyAfterSingleInstall(): Unit = runBlocking {
         guard("direct")
         verify()
+        val args = InstrumentationRegistry.getArguments()
+        if (args.getString("previewMatrix") == "1") {
+            assertEquals(args.getString("installedVersion"), info.versionName)
+            assertEquals("RSS,INTERESTS,BOOKS", c.getSharedPreferences("sections_v3", 0).getString("dock", null))
+            val dock = site.litzs.pulse.ui.ModuleLayout.saved(c).map { it.name }
+            assertEquals("RSS", dock.first())
+            assertEquals("BOOKS", dock.last())
+            assertEquals(info.versionName == "5.2.4-interests", dock[1] == "INTERESTS")
+            args.getString("nextVersion")?.let { next ->
+                // Exercise the same package, certificate and version checks as the update page.
+                val file = File(c.cacheDir, "lab-preview.apk")
+                try {
+                    val shell = InstrumentationRegistry.getInstrumentation().uiAutomation
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                        shell.executeShellCommand("cat /data/local/tmp/litz-next-preview.apk")
+                    ).use { input -> file.outputStream().use { input.copyTo(it) } }
+                    assertThrows(IllegalArgumentException::class.java) { Releases.verify(c, file, next) }
+                    Releases.verify(c, file, next, previewSelected = true)
+                    UpdatePoints.save(c)
+                } finally {
+                    file.delete()
+                }
+            }
+        }
         check(proof.edit().putBoolean("verified", true).commit())
     }
 

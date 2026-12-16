@@ -21,6 +21,47 @@ class DistributionTest {
     private fun manifest(vararg files: JSONObject) = JSONObject().put("tag_name", "v5.1.1")
         .put("assets", JSONArray(files.toList()))
 
+    private fun preview(version: String): JSONObject {
+        val apk = asset().put("name", "Litz-$version.apk")
+            .put("browser_download_url", link.replace("5.1.1", version)).put("state", "uploaded")
+        return manifest(apk).put("tag_name", "v$version").put("draft", false).put("prerelease", true)
+    }
+
+    @Test fun allFourPreviewsAreExplicitOrderedAndSeparateFromLatest() {
+        val versions = listOf("5.2.4-music", "5.2.10-reader", "5.2.4-interests", "5.2.4-rss")
+        val rows = JSONArray().put(manifest(asset())).put(preview("5.2.9-reader"))
+        for (name in versions.reversed()) {
+            val row = preview(name)
+            assertNull(Releases.parse(row, "5.2.3"))
+            rows.put(row)
+        }
+        val releases = Releases.parsePreviews(rows)
+        assertEquals(versions, releases.map { it.name })
+        assertTrue(releases.all { it.digest == hash && it.asset == 777L })
+        assertEquals(3, Releases.parsePreviews(rows.put(preview("5.2.4-rss"))).size)
+    }
+
+    @Test fun malformedPreviewCannotMasqueradeAsAStableOrSelectableDownload() {
+        val version = "5.2.4-music"
+        val rows = JSONArray().put("bad").put(JSONObject.NULL)
+            .put(preview("5.2.4-unlisted")).put(preview("5.2.4"))
+            .put(preview(version).put("prerelease", false))
+            .put(preview(version).put("prerelease", "true"))
+            .put(preview(version).put("draft", true))
+            .put(preview(version).apply { remove("draft") })
+        for ((field, value) in listOf("size" to -4, "size" to 1.5, "size" to "321",
+            "digest" to "sha256:bad", "name" to "Litz-5.2.4-reader.apk", "state" to "starter",
+            "browser_download_url" to link.replace("github.com", "example.invalid"))) {
+            val malformed = preview(version)
+            malformed.getJSONArray("assets").getJSONObject(0).put(field, value)
+            rows.put(malformed)
+        }
+        val two = preview(version)
+        two.getJSONArray("assets").put(two.getJSONArray("assets").getJSONObject(0))
+        assertTrue(Releases.parsePreviews(rows.put(two)).isEmpty())
+        assertEquals("5.2.4-reader", Releases.parsePreviews(rows.put(preview("5.2.4-reader"))).single().name)
+    }
+
     @Test fun twoDigitPatchIsNewerThanNine() {
         assertTrue(Releases.newer("5.1.10", "5.1.9"))
         assertTrue(Releases.newer("5.1.10", "5.1.1"))

@@ -26,7 +26,7 @@ def main():
     parser.add_argument("package", type=Path)
     pkg=parser.parse_args().package.resolve()
     name=pkg.name
-    m=re.fullmatch(r"Litz-(\d{1,5}(?:\.\d{1,5}){1,2})\.apk",name)
+    m=re.fullmatch(r"Litz-([0-9.]+(?:-[a-z]+)?)\.apk",name)
     if not m or pkg.stat().st_size < 4 << 20:
         parser.error("Pass a signed official Litz APK newer than version 4.0")
     tag="v"+m[1]
@@ -47,7 +47,9 @@ def main():
                 sha.update(chunk)
             source.seek(0)
             asset=dict(name=name,size=pkg.stat().st_size,digest="sha256:"+sha.hexdigest(),browser_download_url=url)
-            update_cache.store(root,dict(tag_name=tag,assets=[asset]),source)
+            preview=bool(update_cache.PREVIEW.fullmatch(tag))
+            info=dict(tag_name=tag,assets=[asset],prerelease=preview,draft=False)
+            update_cache.store(root,info,source,preview=preview)
         finished=False
         def dispatch(env,start):
             nonlocal finished
