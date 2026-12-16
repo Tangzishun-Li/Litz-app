@@ -87,11 +87,13 @@ internal fun MusicLibrary(
     BackHandler(active && filter) { filter = false; term = "" }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("music-catalog")) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            LocalFavorites(doors, revision, play)
             LibraryFacet.entries.forEach { entry ->
                 val selected = facet == entry
                 Box(Modifier.clip(CircleShape).background(if (selected) Navy else Panel)
-                    .clickable { select(entry) }.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                    .clickable { select(entry) }.heightIn(min = 48.dp).padding(horizontal = 13.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center) {
                     Strong(entry.title, 14, if (selected) Color.White else Quiet)
                 }
             }
@@ -194,6 +196,46 @@ internal fun MusicLibrary(
         }
     }
     group?.let { GroupDetails(it, { group = null }, play) }
+}
+
+@Composable
+private fun LocalFavorites(doors: MusicDoors, revision: Long, play: PlaySelection) {
+    val c = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    val available by produceState(false, revision) {
+        value = try { ListeningLibrary.entries(c, MusicView.FAVORITES, limit = 1).isNotEmpty() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { false }
+    }
+    Row(Modifier.clip(CircleShape).background(SoftSea), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.clickable { doors.library(MusicView.FAVORITES) }
+            .heightIn(min = 48.dp).padding(start = 13.dp, end = if (available) 0.dp else 13.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Glyph(Mark.BOOKMARK, Tide, 18.dp)
+            Strong("本机收藏", 14, Tide)
+        }
+        if (available) IconButton({
+            loading = true
+            scope.launch {
+                try {
+                    val tracks = ListeningLibrary.entries(c, MusicView.FAVORITES).map { it.track }
+                    if (tracks.isEmpty()) doors.library(MusicView.FAVORITES)
+                    else {
+                        val copies = if (tracks.none { it.source == "netease" }) null else try {
+                            CloudCopies.read(c)
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { null }
+                        ensureActive()
+                        play(cloudPlayback(tracks, copies), null)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    android.widget.Toast.makeText(c, "暂时无法播放本机收藏，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                } finally { loading = false }
+            }
+        }, Modifier.size(48.dp), enabled = !loading) { Glyph(Mark.PLAY, Tide, 17.dp, "播放本机收藏") }
+    }
 }
 
 @Composable

@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -49,7 +50,10 @@ internal fun parseSeekTime(text: String, duration: Long): Long? {
 internal data class SeekPreview(val target: Long, val cancel: Boolean)
 
 @Composable
-internal fun MusicSeek(deck: Deck, route: NasRoute?, peaks: FloatArray?, preview: SeekPreview?, onPreview: (SeekPreview?) -> Unit) {
+internal fun MusicSeek(
+    deck: Deck, route: NasRoute?, peaks: FloatArray?, preview: SeekPreview?,
+    inlineTime: Boolean = false, onPreview: (SeekPreview?) -> Unit,
+) {
     val c = LocalContext.current
     val duration = deck.duration
     val id = deck.currentId
@@ -66,11 +70,11 @@ internal fun MusicSeek(deck: Deck, route: NasRoute?, peaks: FloatArray?, preview
         LitzPlayer.seek(c, target.coerceIn(0, duration))
         return true
     }
-    if (canSeek) {
+    @Composable fun Timeline(modifier: Modifier) {
         val fraction = position.toFloat() / duration
         val wave by animateFloatAsState(if (peaks == null) 0f else 1f, tween(220), label = "本机振幅")
         val color = if (preview?.cancel == true) Copper else Tide
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(modifier, contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxWidth().height(48.dp).testTag("music-seek").semantics {
                 contentDescription = "播放进度"
                 stateDescription = clockText(position) + " / " + clockText(duration)
@@ -142,32 +146,50 @@ internal fun MusicSeek(deck: Deck, route: NasRoute?, peaks: FloatArray?, preview
                     Color.White, Modifier.padding(horizontal = 13.dp, vertical = 5.dp), lines = 1)
             }
         }
-    } else {
-        Spacer(Modifier.height(12.dp))
-        if (deck.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Tide)
-        else if (duration > 0) LinearProgressIndicator(progress = { position.toFloat() / duration },
-            modifier = Modifier.fillMaxWidth(), color = Quiet)
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            if (canSeek) Row(Modifier.testTag("seek-exact").clickable(onClickLabel = "精确定位") { exact = true }
-                .heightIn(min = 42.dp).padding(end = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Strong(clockText(position), 14, Tide)
-                Glyph(Mark.EDIT, Tide, 14.dp, "精确定位")
-            } else Strong(clockText(position), 14, Quiet)
-        }
-        val state = when {
-            deck.loading -> "正在缓冲"
-            deck.ended -> "已播完"
-            deck.playing -> "正在播放"
-            position > 0 -> "已暂停"
-            else -> "准备播放"
-        }
-        Strong(state, 14, if (deck.playing) Tide else Quiet,
-            Modifier.heightIn(min = 20.dp))
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-            Strong(if (duration > 0) clockText(duration) else "--:--", 14, Quiet)
+    @Composable fun Elapsed() {
+        if (canSeek) Row(Modifier.testTag("seek-exact").clip(RoundedCornerShape(10.dp))
+            .clickable(onClickLabel = "精确定位") { exact = true }
+            .sizeIn(minHeight = 48.dp, minWidth = 48.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Strong(clockText(position), 14, Tide)
+            Glyph(Mark.EDIT, Tide, 14.dp, "精确定位")
+        } else Strong(clockText(position), 14, Quiet)
+    }
+    val end = if (duration > 0) clockText(duration) else "--:--"
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Keep the slider's coordinate system stable as the elapsed digits change during a drag.
+        val clockWidth = (if (duration >= 3_600_000L) 70.dp else 46.dp) * androidx.compose.ui.platform.LocalDensity.current.fontScale
+        val sides = clockWidth * 2f + 24.dp
+        val showState = maxWidth >= sides + 116.dp
+        if (inlineTime && canSeek && maxWidth >= sides + 148.dp) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.width(clockWidth + 24.dp)) { Elapsed() }
+                Timeline(Modifier.weight(1f))
+                Box(Modifier.width(clockWidth), contentAlignment = Alignment.CenterEnd) { Strong(end, 14, Quiet) }
+            }
+        } else Column(Modifier.fillMaxWidth()) {
+            if (canSeek) Timeline(Modifier.fillMaxWidth())
+            else {
+                Spacer(Modifier.height(12.dp))
+                if (deck.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Tide)
+                else if (duration > 0) LinearProgressIndicator(progress = { position.toFloat() / duration },
+                    modifier = Modifier.fillMaxWidth(), color = Quiet)
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Elapsed() }
+                if (showState) {
+                    val state = when {
+                        deck.loading -> "正在缓冲"
+                        deck.ended -> "已播完"
+                        deck.playing -> "正在播放"
+                        position > 0 -> "已暂停"
+                        else -> "准备播放"
+                    }
+                    Strong(state, 14, if (deck.playing) Tide else Quiet)
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { Strong(end, 14, Quiet) }
+            }
         }
     }
     if (exact && canSeek) {

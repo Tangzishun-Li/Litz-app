@@ -19,6 +19,18 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 
+internal fun captureMusicFrame(name: String) {
+    check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+    check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+    android.os.SystemClock.sleep(500)
+    val driver = InstrumentationRegistry.getInstrumentation()
+    val folder = File(driver.targetContext.getExternalFilesDir(null), "cloud-fixtures").apply { mkdirs() }
+    val bmp = checkNotNull(driver.uiAutomation.takeScreenshot())
+    try {
+        File(folder, "$name.png").outputStream().use { check(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+    } finally { bmp.recycle() }
+}
+
 class CloudPlaylistTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui = createComposeRule()
@@ -73,15 +85,8 @@ class CloudPlaylistTest {
     }
 
     private fun frame(name: String) {
-        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         ui.waitForIdle()
-        android.os.SystemClock.sleep(500)
-        val driver = InstrumentationRegistry.getInstrumentation()
-        val folder = File(driver.targetContext.getExternalFilesDir(null),"cloud-fixtures").apply { mkdirs() }
-        val bmp = checkNotNull(driver.uiAutomation.takeScreenshot())
-        try {
-            File(folder,"$name.png").outputStream().use { check(bmp.compress(Bitmap.CompressFormat.PNG,100,it)) }
-        } finally { bmp.recycle() }
+        captureMusicFrame(name)
     }
 
     @Test fun homeOpensAccountAndDropsPrivateResultsWhenUnpaired() {
@@ -99,7 +104,7 @@ class CloudPlaylistTest {
         ui.onNodeWithText("树梢的风").assertIsDisplayed()
         ui.onNodeWithContentDescription("搜索公开歌单").assertHasClickAction()
         ui.runOnIdle { settings.value = SettingsState() }
-        ui.waitUntil(12_000) { ui.onAllNodesWithText("查看我喜欢").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(12_000) { ui.onAllNodesWithText("查看本机收藏").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("树梢的风").assertDoesNotExist()
         assertEquals(1, reads.get())
     }
@@ -343,6 +348,37 @@ class CloudPlaylistTest {
         } finally {
             NasAccess.forget(c, NasRoute.HOME)
         }
+    }
+
+    @Test fun ambiguousHeartsShowOriginalNamesAndWaitForAnExplicitSelection() {
+        val cards = JSONArray().put(item(832, "夏日喜欢的音乐", "playlist"))
+            .put(item(833, "春日喜欢的音乐", "playlist"))
+        val calls = CopyOnWriteArrayList<String>()
+        val api = AccountLibrary({ request ->
+            calls.add(request.getString("op"))
+            when (request.getString("op")) {
+                "lists" -> JSONObject().put("state", "ready").put("items", cards)
+                "open" -> {
+                    check(request.getString("key") == cards.getJSONObject(1).getString("key"))
+                    page(0, 1, 1)
+                }
+                else -> error("unexpected request")
+            }
+        }, { _, _ -> error("read only") })
+        val paired = SettingsState(pairing = Pairing("https://fixture.invalid", "", ""))
+        ui.setContent { ChajianTheme { MusicDesk(paired, false, account = api) } }
+        ui.onNodeWithTag("cloud-heart").assertIsDisplayed()
+        ui.onNodeWithText("我喜欢").assertDoesNotExist()
+        assertTrue(calls.isEmpty())
+        ui.onNodeWithTag("cloud-heart").performClick()
+        ui.waitUntil(12_000) { ui.onAllNodesWithText("春日喜欢的音乐").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("未能唯一识别红心歌单，请按原名选择").assertExists()
+        ui.onNodeWithText("夏日喜欢的音乐").assertIsDisplayed()
+        ui.onNode(hasText("我喜欢的音乐") and hasAnyAncestor(hasTestTag("cloud-cards"))).assertDoesNotExist()
+        assertEquals(listOf("lists"), calls.toList())
+        ui.onNodeWithText("春日喜欢的音乐").performClick()
+        ui.waitUntil(12_000) { ui.onAllNodesWithText("曲目 1").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("lists", "open"), calls.toList())
     }
 
     @Test fun homeLikesShortcutKeepsBothCopiesAndQueuesOnlyOnce() {

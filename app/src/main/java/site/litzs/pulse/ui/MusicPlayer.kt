@@ -232,7 +232,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
         }
     }
     val scope=rememberCoroutineScope()
-    var options by rememberSaveable { mutableStateOf(false) }
+    var options by remember(deck.currentId, page) { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
     var confirmClear by remember { mutableStateOf(false) }
     val activePath by LitzPlayer.route.collectAsStateWithLifecycle()
@@ -268,8 +268,8 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     }
     fun exitPage() {
         when {
-            focusWords -> focusWords = false
             page == 2 -> if (!browser.back()) leaveQueue()
+            focusWords -> focusWords = false
             page == 0 -> close()
             else -> page = 0
         }
@@ -282,6 +282,39 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
             val short=maxHeight<536.dp || (largeText && maxHeight<700.dp)
             val controlLimit=maxHeight * .61f
             val landscape=maxWidth>maxHeight && maxWidth>540.dp
+            fun toggleLike() {
+                if (savingLike) return
+                savingLike = true
+                scope.launch {
+                    try {
+                        val wasLiked = liked ?: (ListeningLibrary.lookup(c,t.key)?.liked == true)
+                        ListeningLibrary.like(c,t,!wasLiked)
+                        liked = !wasLiked
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        android.widget.Toast.makeText(c,"保存本机收藏时出错，请重试",android.widget.Toast.LENGTH_SHORT).show()
+                    } finally { savingLike = false }
+                }
+            }
+            @Composable fun PlaybackActions() {
+                fun select(action: () -> Unit) { options=false; action() }
+                if (page == 1) DropdownMenuItem(
+                    { Text(if (liked == true) "移出本机收藏" else "加入本机收藏") },
+                    { select(::toggleLike) }, enabled = !savingLike,
+                    leadingIcon = { Glyph(Mark.HEART, Copper, 20.dp) })
+                DropdownMenuItem({ Text("歌曲详情与离线") }, { select { details=true } },
+                    leadingIcon = { Glyph(Mark.NOTE, Tide, 20.dp) })
+                DropdownMenuItem({ Text("查找其他版本") }, { select { versions=true } },
+                    leadingIcon = { Glyph(Mark.SEARCH, Tide, 20.dp) })
+                if (LitzPlayer.service != null) DropdownMenuItem({ Text("定时停止") },
+                    { select { timer=true } }, leadingIcon = { Glyph(Mark.CLOCK, Tide, 20.dp) })
+                if (page != 0) DropdownMenuItem({ Text("选择音频输出") },
+                    { select { selectMusicOutput(c) } }, leadingIcon = { Glyph(Mark.HEADSET, Tide, 20.dp) })
+                DropdownMenuItem({ Text("播放与网络设置") }, { select { controls=true } },
+                    leadingIcon = { Glyph(Mark.SETTINGS, Tide, 20.dp) })
+                DropdownMenuItem({ Text("停止并清空队列", color=Copper) }, { select { confirmClear=true } },
+                    leadingIcon = { Glyph(Mark.CLOSE, Copper, 19.dp) })
+            }
             @Composable fun Centerpiece(modifier:Modifier) {
                 Box(modifier,contentAlignment=Alignment.Center) {
                     if (page!=0 && motion.active && (page!=2 || queueParent==0)) {
@@ -324,9 +357,8 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                     }
                                 }
                                 1 -> lyricState.SaveableStateProvider(checkNotNull(deck.currentId)) {
-                                    SongWords(t, pairing, deck, focusWords, preview?.takeUnless { it.cancel }?.target) {
-                                        focusWords = !focusWords
-                                    }
+                                    SongWords(t, pairing, deck, focusWords, preview?.takeUnless { it.cancel }?.target,
+                                        menu = page == 1 && options, dismiss = { options=false }) { PlaybackActions() }
                                 }
                                 else -> QueueList(deck, browser, compact, ::leaveQueue)
                             }
@@ -335,31 +367,19 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                 }
             }
             @Composable fun Controls(modifier: Modifier) {
-                val gap = if (compact) 0.dp else 4.dp
                 Column(modifier) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (page == 0) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
                             .testTag("player-song-details").clickable(onClickLabel = "歌曲详情") { details=true }
                             .padding(vertical = 4.dp)) {
                             PlaybackTitle(t.name, compact)
                             val credit = listOf(t.artist, t.album.takeUnless { it == t.name }.orEmpty())
                                 .filter { it.isNotBlank() }.joinToString("  ·  ")
-                            if (credit.isNotBlank()) Text(credit, fontSize = 16.sp, color = Quiet, maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            if (credit.isNotBlank()) Text(credit, Modifier.basicMarquee(), fontSize = 16.sp,
+                                color = Quiet, maxLines = 1)
                         }
-                        IconButton({
-                            savingLike = true
-                            scope.launch {
-                                try {
-                                    val wasLiked = liked ?: (ListeningLibrary.lookup(c,t.key)?.liked == true)
-                                    ListeningLibrary.like(c,t,!wasLiked)
-                                    liked = !wasLiked
-                                } catch (e: CancellationException) { throw e }
-                                catch (_: Exception) {
-                                    android.widget.Toast.makeText(c,"保存喜欢时出错，请重试",android.widget.Toast.LENGTH_SHORT).show()
-                                } finally { savingLike = false }
-                            }
-                        }, Modifier.size(48.dp), enabled = !savingLike) {
+                        IconButton(::toggleLike, Modifier.size(48.dp).semantics { stateDescription = "本机收藏" },
+                            enabled = !savingLike) {
                             FavoriteGlyph(liked == true)
                         }
                     }
@@ -367,61 +387,55 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                         Spacer(Modifier.height(8.dp))
                         PlaybackRecovery(deck, { versions=true }, { controls=true })
                     } else {
-                        Row(Modifier.fillMaxWidth().padding(top = gap), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val actual = sound?.takeIf { it.key == t.key }
-                            val from = actual?.route?.takeIf { it.isNotBlank() }
-                                ?: if (t.onNas) activePath?.label ?: "飞牛" else t.provider.ifBlank { "当前音源" }
-                            SourceButton(from, { versions=true })
-                            val codec = actual?.codec
-                            if (!codec.isNullOrBlank()) Strong(codec, 14, Quiet, Modifier.weight(1f))
-                        }
-                        MusicSeek(deck, activePath, peaks, preview) { preview = it }
+                        MusicSeek(deck, activePath, peaks, preview, inlineTime = focusWords || short) { preview = it }
                     }
-                    Transport(deck, compact)
-                    QueuePeek(deck, compact) { queueParent = page; page = 2 }
+                    Transport(deck, compact || focusWords, openQueue = { queueParent = page; page = 2 })
                 }
             }
             Column(Modifier.fillMaxSize().padding(horizontal=if (compact) 12.dp else 18.dp)) {
-                Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 7.dp),
+                Row(Modifier.fillMaxWidth().padding(vertical = if (compact || page == 1) 2.dp else 7.dp),
                     verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.SpaceBetween) {
-                    IconButton(onClick = ::up, modifier = Modifier.background(Color.White.copy(.6f), CircleShape)) {
+                    if (page == 1 && focusWords) WordsButton(LyricsAction.COLLAPSE, ::up)
+                    else IconButton(onClick = ::up, modifier = Modifier.size(48.dp)) {
                         Glyph(if (page == 0) Mark.DOWN else Mark.BACK, Print, 22.dp,
                             when {
                                 page == 0 -> "收起播放器"
-                                focusWords -> "退出全屏歌词"
                                 page == 2 && queueParent == 1 -> "返回歌词"
                                 else -> "返回封面"
                             })
                     }
-                    when {
-                        focusWords -> Box(Modifier.weight(1f).padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.Center) { Strong(t.name, 18) }
-                        page == 2 -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val actual = sound?.takeIf { it.key == t.key }
+                    val route = actual?.route?.takeIf { it.isNotBlank() }
+                        ?: if (t.onNas) activePath?.label ?: "飞牛" else t.provider.ifBlank { "当前音源" }
+                    when (page) {
+                        2 -> Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                             Strong("播放队列", 19)
                             Small((ordinal+1).toString()+" / "+deck.songs.size+"  ·  "+deck.mode.label,Tide)
                         }
-                        else -> PlayerTabs(page) { page=it }
+                        1 -> {
+                            Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+                                .clickable(onClickLabel = "歌曲详情") { details=true }
+                                .padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                                Text(t.name, Modifier.basicMarquee(), color = Navy, fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp, maxLines = 1)
+                            }
+                            SourceButton(route, Modifier.width(48.dp), showLabel = false) { versions=true }
+                            if (!focusWords) WordsButton(LyricsAction.EXPAND) { focusWords=true }
+                        }
+                        else -> {
+                            val format = listOfNotNull(route, actual?.codec?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                            SourceButton(format, Modifier.weight(1f), showLabel = true) { versions=true }
+                            OutputButton()
+                            WordsButton(LyricsAction.OPEN) { page=1 }
+                        }
                     }
                     Box {
-                        IconButton({ options=true }, modifier = Modifier.background(Color.White.copy(.6f), CircleShape)) {
+                        IconButton({ options=true }, Modifier.size(48.dp)) {
                             val scheduled = deck.stopAt > 0 || deck.stopAfter
-                            Glyph(if (scheduled) Mark.CLOCK else Mark.MORE, if (scheduled) Tide else Print,
-                                23.dp, "播放选项")
+                            Glyph(if (scheduled && page != 1) Mark.CLOCK else Mark.MORE,
+                                if (scheduled) Tide else Print, 23.dp, if (page == 1) "歌词选项" else "播放选项")
                         }
-                        DropdownMenu(options, { options=false }) {
-                            fun select(action: () -> Unit) { options=false; action() }
-                            DropdownMenuItem({ Text("歌曲详情与离线") }, { select { details=true } },
-                                leadingIcon = { Glyph(Mark.NOTE, Tide, 20.dp) })
-                            DropdownMenuItem({ Text("查找其他版本") }, { select { versions=true } },
-                                leadingIcon = { Glyph(Mark.SEARCH, Tide, 20.dp) })
-                            if (LitzPlayer.service != null) DropdownMenuItem({ Text("定时停止") },
-                                { select { timer=true } }, leadingIcon = { Glyph(Mark.CLOCK, Tide, 20.dp) })
-                            DropdownMenuItem({ Text("播放与网络设置") }, { select { controls=true } },
-                                leadingIcon = { Glyph(Mark.SETTINGS, Tide, 20.dp) })
-                            DropdownMenuItem({ Text("停止并清空队列", color=Copper) }, { select { confirmClear=true } },
-                                leadingIcon = { Glyph(Mark.CLOSE, Copper, 19.dp) })
-                        }
+                        if (page != 1) DropdownMenu(options, { options=false }) { PlaybackActions() }
                     }
                 }
                 if (confirmClear) AlertDialog(onDismissRequest = { confirmClear=false },
@@ -469,27 +483,15 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                         Transport(deck, compact = true, allowModeChange = browser.drag == null)
                         Spacer(Modifier.height(8.dp))
                     }
-                } else if (page==1 && focusWords) {
-                    Centerpiece(Modifier.fillMaxWidth().weight(1f))
-                    Row(Modifier.fillMaxWidth().padding(bottom=6.dp), verticalAlignment=Alignment.CenterVertically,
-                        horizontalArrangement=Arrangement.SpaceEvenly) {
-                        Small(clockText(pos),Tide)
-                        SkipButton(-1) { LitzPlayer.next(c,-1) }
-                        FilledIconButton({deck.toggleHere(c)}, Modifier.size(52.dp),
-                            colors=IconButtonDefaults.filledIconButtonColors(containerColor=Navy)) {
-                            Glyph(if(playing)Mark.PAUSE else Mark.PLAY,Color.White,22.dp,deck.transportLabel)
-                        }
-                        SkipButton(1) { LitzPlayer.next(c,1) }
-                        Small(clockText(deck.duration))
-                    }
-                } else if(landscape) Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically) {
+                } else if (landscape && !focusWords) Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically) {
                     Centerpiece(Modifier.weight(1f).fillMaxHeight())
-                    Controls(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp))
+                    Controls(Modifier.weight(if (compact) 1.25f else 1f).verticalScroll(rememberScrollState()).padding(12.dp))
                 } else {
                     Centerpiece(Modifier.weight(1f).fillMaxWidth().padding(vertical=if(compact)2.dp else 7.dp))
-                    val limit = if (short) Modifier.heightIn(max = controlLimit)
+                    val limit = if (short && (page == 0 || deck.error.isNotBlank())) Modifier.heightIn(max = controlLimit)
                         .verticalScroll(rememberScrollState()) else Modifier
-                    Controls(Modifier.fillMaxWidth().then(limit).padding(horizontal=5.dp))
+                    Controls(Modifier.fillMaxWidth().then(limit).padding(horizontal = 5.dp)
+                        .padding(bottom = if (compact || focusWords) 4.dp else 16.dp))
                 }
             }
     }

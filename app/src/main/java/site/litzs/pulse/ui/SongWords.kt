@@ -25,6 +25,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,8 +34,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 
+private enum class WordTools { MAIN, LINES, SOURCE }
+
 @Composable
-internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, preview: Long? = null, expand: () -> Unit) {
+internal fun SongWords(
+    t: Track, p: Pairing?, deck: Deck, focus: Boolean, preview: Long?,
+    menu: Boolean, dismiss: () -> Unit, playbackActions: @Composable () -> Unit,
+) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     val prefs=remember { SongLyrics.prefs(c) }
@@ -46,8 +53,7 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, previe
     var offset by remember(t.key,revision) { mutableIntStateOf(prefs.getInt(t.key,0)) }
     var sing by rememberSaveable { mutableStateOf(prefs.getBoolean("sing-view",false)) }
     var adjust by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
-    var source by remember { mutableStateOf(false) }
+    var tools by remember(menu) { mutableStateOf(WordTools.MAIN) }
     var retry by remember { mutableIntStateOf(0) }
     var problem by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf(false) }
@@ -77,7 +83,8 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, previe
     }
     val all=page?.versions.orEmpty()
     fun companionLine(which:Int) {
-        sub=which;menu=false
+        sub=which
+        dismiss()
         prefs.edit().putString("sub:"+t.key,all.getOrNull(which)?.label ?: which.toString()).apply()
     }
     val primary=all.getOrNull(choice) ?: all.firstOrNull()
@@ -85,11 +92,7 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, previe
     val translated=remember(lines) { lines.any { it.translation.isNotBlank() } }
     val phonetic=remember(lines) { lines.any { it.phonetic.isNotBlank() } }
     val timed=remember(all,primary) { all.indices.filter { all[it]!=primary && all[it].lines.isNotEmpty() } }
-    val companion=if(sub==-1) when {
-        translated -> -2
-        phonetic -> -3
-        else -> timed.firstOrNull { all[it].label.startsWith("译词") } ?: -4
-    } else sub
+    val companion = if (sub == -1) timed.firstOrNull { all[it].label.startsWith("译词") } ?: -1 else sub
     val paired by produceState<Map<Int,String>>(emptyMap(),primary,companion,all) {
         value=emptyMap()
         val other=all.getOrNull(companion)
@@ -100,58 +103,90 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, previe
         confirmButton={TextButton({removing=false;install(null)}){ Text("移除副本") }},
         dismissButton={TextButton({removing=false}){Text("取消")}})
     Column(Modifier.fillMaxSize().testTag("player-lyrics")) {
-        val accent=ButtonDefaults.textButtonColors(contentColor=Tide)
-        val neutral=ButtonDefaults.textButtonColors(contentColor=Navy)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            verticalAlignment=Alignment.CenterVertically) {
-            FilledTonalButton(expand,Modifier.heightIn(min=36.dp),
-                colors=ButtonDefaults.filledTonalButtonColors(containerColor=Navy,contentColor=Color.White),
-                contentPadding=PaddingValues(horizontal=15.dp,vertical=7.dp)) { Text(if(focus)"退出全屏" else "全屏") }
-            if(lines.isNotEmpty()) {
-                TextButton({adjust=!adjust},colors=if(adjust)accent else neutral) {
-                    Text(if(offset==0)"校准歌词" else (if(offset>0)"提前 " else "延后 ")+kotlin.math.abs(offset)+" ms")
-                }
-                TextButton({sing=!sing;prefs.edit().putBoolean("sing-view",sing).apply()},colors=if(sing)accent else neutral) {
-                    Text(if(sing)"标准模式" else "跟唱")
-                }
-            }
-            Box {
-                IconButton({menu=true}) { Glyph(Mark.MORE,Navy,20.dp,"歌词选项") }
-                DropdownMenu(menu,{menu=false}) {
-                    if (primary!=null) DropdownMenuItem(text={Text("当前 · "+primary.label)}, onClick={menu=false})
-                    if (all.size>1) DropdownMenuItem(text={Text("选择主歌词")},onClick={menu=false;source=true})
-                    if(translated || phonetic || timed.isNotEmpty()) {
-                        HorizontalDivider()
-                        fun label(i:Int,s:String)=s+if(companion==i)"  ·  已选" else ""
-                        if(translated) DropdownMenuItem(text={Text(label(-2,"副行 · 翻译"))},onClick={companionLine(-2)})
-                        if(phonetic) DropdownMenuItem(text={Text(label(-3,"副行 · 音译"))},onClick={companionLine(-3)})
-                        timed.forEach { i ->
-                            DropdownMenuItem(text={Text(label(i,"副行 · "+all[i].label))},onClick={companionLine(i)})
+        Box(Modifier.fillMaxWidth().wrapContentSize(Alignment.TopEnd)) {
+            DropdownMenu(menu, dismiss) {
+                when (tools) {
+                    WordTools.MAIN -> {
+                        if (lines.isNotEmpty()) {
+                            DropdownMenuItem(text = { Text(if (sing) "标准模式" else "跟唱") },
+                                leadingIcon = { Glyph(Mark.MUSIC, Tide, 20.dp) }, onClick = {
+                                    sing = !sing
+                                    prefs.edit().putBoolean("sing-view", sing).apply()
+                                    dismiss()
+                                })
+                            DropdownMenuItem(text = { Text("校准歌词") },
+                                leadingIcon = { Glyph(Mark.CLOCK, Tide, 20.dp) }, onClick = {
+                                    adjust = true
+                                    dismiss()
+                                })
                         }
-                        DropdownMenuItem(text={Text(label(-4,"关闭副行"))},onClick={companionLine(-4)})
+                        DropdownMenuItem(text = { Text("歌词与翻译") }, onClick = { tools = WordTools.LINES },
+                            leadingIcon = { Glyph(Mark.READ, Tide, 20.dp) })
                         HorizontalDivider()
+                        playbackActions()
                     }
-                    DropdownMenuItem(text={Text("导入本机歌词")},onClick={menu=false;pickFile.launch(arrayOf("*/*"))})
-                    if (page?.custom==true) DropdownMenuItem(text={Text("移除手选歌词")},onClick={menu=false;removing=true})
-                    DropdownMenuItem(text={Text(if(page?.instrumental==true)"恢复查词" else "标为纯音乐")},onClick={
-                        menu=false;SongLyrics.instrumental(c,t,page?.instrumental!=true)
-                    })
-                    if (page?.instrumental!=true) DropdownMenuItem(text={Text("重新读取")},onClick={retry++;menu=false})
-                }
-                DropdownMenu(source,{source=false}) {
-                    all.forEachIndexed { i,item ->
-                        DropdownMenuItem(text={Text(item.label)},onClick={choice=i;sub=-1;source=false;SongLyrics.select(c,t,item);site.litzs.pulse.widget.RecordCards.refresh(c)})
+                    WordTools.LINES -> {
+                        DropdownMenuItem(text = { Text("返回歌词选项") },
+                            leadingIcon = { Glyph(Mark.BACK, Navy, 20.dp) }, onClick = { tools = WordTools.MAIN })
+                        if (primary != null) DropdownMenuItem(text = { Text("主歌词 · " + primary.label) },
+                            enabled = all.size > 1, onClick = { tools = WordTools.SOURCE })
+                        if (translated || phonetic || timed.isNotEmpty()) {
+                            HorizontalDivider()
+                            fun label(i: Int, s: String) = s + if (sub == i) "  ·  已选" else ""
+                            DropdownMenuItem(text = { Text(label(-1, "自动匹配译文")) }, onClick = { companionLine(-1) })
+                            if (translated) DropdownMenuItem(text = { Text(label(-2, "副行 · 翻译")) }, onClick = { companionLine(-2) })
+                            if (phonetic) DropdownMenuItem(text = { Text(label(-3, "副行 · 音译")) }, onClick = { companionLine(-3) })
+                            timed.forEach { i ->
+                                DropdownMenuItem(text = { Text(label(i, "副行 · " + all[i].label)) }, onClick = { companionLine(i) })
+                            }
+                            DropdownMenuItem(text = { Text(label(-4, "关闭副行")) }, onClick = { companionLine(-4) })
+                            HorizontalDivider()
+                        }
+                        DropdownMenuItem(text = { Text("导入本机歌词") }, onClick = {
+                            dismiss()
+                            pickFile.launch(arrayOf("*/*"))
+                        })
+                        if (page?.custom == true) DropdownMenuItem(text = { Text("移除手选歌词") }, onClick = {
+                            dismiss()
+                            removing = true
+                        })
+                        DropdownMenuItem(text = { Text(if (page?.instrumental == true) "恢复查词" else "标为纯音乐") },
+                            onClick = { dismiss(); SongLyrics.instrumental(c, t, page?.instrumental != true) })
+                        if (page?.instrumental != true) DropdownMenuItem(text = { Text("重新读取") },
+                            onClick = { retry++; dismiss() })
+                    }
+                    WordTools.SOURCE -> {
+                        DropdownMenuItem(text = { Text("歌词与翻译") },
+                            leadingIcon = { Glyph(Mark.BACK, Navy, 20.dp) }, onClick = { tools = WordTools.LINES })
+                        all.forEachIndexed { i, item ->
+                            DropdownMenuItem(text = { Text(item.label) }, onClick = {
+                                choice = i
+                                sub = -1
+                                SongLyrics.select(c, t, item)
+                                site.litzs.pulse.widget.RecordCards.refresh(c)
+                                dismiss()
+                            })
+                        }
                     }
                 }
             }
         }
-        if (adjust) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
-            TextButton({change(offset-200)}){Text("晚 0.2 秒")}
-            TextButton({change(0)}){Text("复位")}
-            TextButton({change(offset+200)}){Text("早 0.2 秒")}
+        if (adjust) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Strong(when {
+                offset > 0 -> "提前 " + offset + " ms"
+                offset < 0 -> "延后 " + -offset + " ms"
+                else -> "未偏移"
+            }, 15, Tide)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton({ change(offset - 200) }) { Text("晚 0.2 秒") }
+                TextButton({ change(0) }) { Text("复位") }
+                TextButton({ change(offset + 200) }) { Text("早 0.2 秒") }
+                IconButton({ adjust = false }) { Glyph(Mark.DONE, Tide, 22.dp, "完成校准") }
+            }
         }
         if (problem.isNotBlank()) Small(problem,Copper,lines=3)
-        if (companion>=0 && paired.isEmpty() && lines.isNotEmpty()) Small("暂无时间匹配的副行，可在歌词选项中单独查看。")
+        if (sub>=0 && paired.isEmpty() && lines.isNotEmpty()) Small("暂无时间匹配的副行，可在歌词选项中单独查看。")
         when {
             page==null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             primary==null -> Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
@@ -170,7 +205,7 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, previe
             else -> key(t.key,choice) {
                 TimedLyrics(primary.raw,deck.position.coerceIn(0,Int.MAX_VALUE.toLong()).toInt(),deck.seekable && deck.error.isBlank(),
                     large=true,adjust=offset,parsed=lines,playing=deck.playing,focus=focus,sing=sing,
-                    secondary=companion,paired=paired,preview=preview) {
+                    secondary=sub,paired=paired,preview=preview) {
                     val live = LitzPlayer.state.value
                     if (live.currentId == deck.currentId && live.seekable && live.error.isBlank()) LitzPlayer.seek(c,it.toLong())
                 }
@@ -183,6 +218,13 @@ internal fun SongWords(t: Track, p: Pairing?, deck: Deck, focus: Boolean, previe
 internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boolean = false, adjust: Int = 0,
     parsed: List<LyricLine>? = null, playing:Boolean=false, focus:Boolean=false, sing:Boolean=false,
     secondary:Int=-2, paired:Map<Int,String> = emptyMap(), preview:Long? = null, seek: (Int) -> Unit) {
+    fun companionLine(line: LyricLine) = when (secondary) {
+        -1 -> line.translation.ifBlank { paired[line.at].orEmpty() }.ifBlank { line.phonetic }
+        -2 -> line.translation
+        -3 -> line.phonetic
+        -4 -> ""
+        else -> paired[line.at].orEmpty()
+    }
     val lines=parsed ?: remember(raw) { LyricTimeline.parse(raw.orEmpty()) }
     val time=(position.toLong()+adjust).coerceIn(-1,Int.MAX_VALUE.toLong()).toInt()
     val active=LyricTimeline.index(lines,time)
@@ -190,41 +232,51 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
     var manual by rememberSaveable(raw) {mutableStateOf(false)}
     val dragging by state.interactionSource.collectIsDraggedAsState()
     LaunchedEffect(dragging) { if(dragging)manual=true }
-    LaunchedEffect(active,manual,raw,focus,sing) {
-        if (!manual && active>=0) {
-            val target=if (large) active else (active-1).coerceAtLeast(0)
-            val anchor=if (large) -(state.layoutInfo.viewportSize.height * if(focus) .32f else .21f).toInt() else 0
-            if (kotlin.math.abs(target-state.firstVisibleItemIndex)>12) state.scrollToItem(target,anchor)
-            else state.animateScrollToItem(target,anchor)
+    BoxWithConstraints(if(large)Modifier.fillMaxSize() else Modifier.fillMaxWidth().heightIn(max=230.dp)) {
+        val viewport = if (large && constraints.hasBoundedHeight) constraints.maxHeight else 0
+        val bottom = if (viewport > 0) maxHeight * .54f else 8.dp
+        LaunchedEffect(active, manual, raw, focus, sing, viewport, secondary, paired) {
+            if (manual || active < 0) return@LaunchedEffect
+            val target = if (large) active else (active - 1).coerceAtLeast(0)
+            // Fit the current line AND its translation. Leave room above it for the previous phrase.
+            val visible = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
+            val height = visible?.size ?: (viewport * .20f).toInt()
+            val anchor = -((viewport - height).coerceAtLeast(0) * .44f).toInt()
+            if (visible == null || kotlin.math.abs(target - state.firstVisibleItemIndex) > 12)
+                state.scrollToItem(target, anchor)
+            else state.animateScrollToItem(target, anchor)
         }
-    }
-    Box(if(large)Modifier.fillMaxSize() else Modifier.fillMaxWidth().heightIn(max=230.dp)) {
         if(lines.isEmpty()) {
             Text(raw.orEmpty(),Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(14.dp),
                 color=Print,fontSize=if(focus)24.sp else 18.sp,lineHeight=if(focus)39.sp else 30.sp)
         } else LazyColumn(state = state,
-            modifier=if(large)Modifier.fillMaxSize().fadeLyrics(state) else Modifier.fillMaxWidth().heightIn(max=198.dp),
-            contentPadding=PaddingValues(top=6.dp,bottom=if(large)100.dp else 8.dp)) {
+            modifier=if(large)Modifier.fillMaxSize().testTag("lyric-lines").fadeLyrics(state) else Modifier.fillMaxWidth().heightIn(max=198.dp),
+            contentPadding=PaddingValues(top=6.dp,bottom=bottom)) {
             itemsIndexed(lines) { index,line ->
                 val current=index==active
                 val main=if(large && line.translation.isNotEmpty())line.text.substringBefore('\n') else line.text
-                val sub=when (secondary) {-2->line.translation;-3->line.phonetic;else->paired[line.at].orEmpty()}
-                val size=when { !large->15;sing && focus->34;sing->27;focus->26;else->20 }
+                val sub=companionLine(line)
+                val size=when { !large->15;sing && focus->32;sing->26;focus->25;else->22 }
                 val ink by animateColorAsState(when {
                     current -> if (large) Navy else Tide
                     !large -> Print
-                    sing -> Quiet.copy(.58f)
-                    else -> Quiet.copy(.88f)
+                    sing -> Quiet.copy(.64f)
+                    else -> Quiet.copy(.83f)
                 },tween(220),label="歌词明暗")
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled=ready) {manual=false;seek((line.at-adjust).coerceAtLeast(0))}
-                    .padding(horizontal=10.dp,vertical=if(focus)12.dp else if(large)8.dp else 6.dp)) {
+                    .semantics { selected = current }
+                    .clickable(enabled=ready, onClickLabel = "播放这一句") {manual=false;seek((line.at-adjust).coerceAtLeast(0))}
+                    .heightIn(min = if (large) 48.dp else 0.dp)
+                    .padding(horizontal=10.dp,vertical=if(focus)12.dp else if(large)10.dp else 6.dp)) {
                     if(current && line.cues.isNotEmpty()) {
                         HighlightedLine(line,main,time,playing,ink,size,focus)
                     } else Text(main,color=ink,fontSize=size.sp,fontWeight=if(current || sing)FontWeight.Bold else FontWeight.Medium,
                         lineHeight=(size+if(focus)12 else 8).sp)
                     if(sub.isNotBlank() && sub!=main) Text(sub,Modifier.padding(top=5.dp),
-                        color=if(current)Tide else Quiet,fontSize=if(focus)18.sp else 14.sp,lineHeight=if(focus)27.sp else 21.sp)
+                        color=if(current)Tide else Quiet.copy(.9f),
+                        fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize=if(focus)18.sp else if(large)16.sp else 14.sp,
+                        lineHeight=if(focus)27.sp else if(large)24.sp else 21.sp)
                 }
             }
         }
@@ -237,11 +289,7 @@ internal fun TimedLyrics(raw: String?, position: Int, ready: Boolean, large: Boo
                 Column(Modifier.padding(horizontal = 15.dp, vertical = 9.dp)) {
                     Small("定位预览  ·  " + clockText(preview), Apricot, lines = 1)
                     Strong(target?.text?.substringBefore('\n') ?: "前奏", 16, Color.White, lines = 2)
-                    val sub = when (secondary) {
-                        -2 -> target?.translation
-                        -3 -> target?.phonetic
-                        else -> target?.let { paired[it.at] }
-                    }
+                    val sub = target?.let(::companionLine)
                     if (!sub.isNullOrBlank()) Small(sub, Cloud, lines = 1)
                 }
             }
