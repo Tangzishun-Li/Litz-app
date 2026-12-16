@@ -399,6 +399,11 @@ case "$SUITE" in
         }
         seed
         (run_tests music17) || save_music_failure library
+        if ((failed == 0)); then
+            adb pull "/sdcard/Android/data/$pkg/files/cloud-fixtures" "$report/cloud-fixtures"
+            test -s "$report/cloud-fixtures/collections.png"
+            test -s "$report/cloud-fixtures/songs.png"
+        fi
         seed
         (run_tests transport17 -e hosted 1) || save_music_failure transport
         if adb shell test -d "/sdcard/Android/data/$pkg/files/reader-gallery"; then

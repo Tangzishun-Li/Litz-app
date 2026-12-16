@@ -47,7 +47,7 @@ internal fun Cover(t: Track, size: Dp) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MusicDesk(settings: SettingsState, active: Boolean) {
+internal fun MusicDesk(settings: SettingsState, active: Boolean, account: AccountLibrary? = null) {
     val c = LocalContext.current
     val p = settings.pairing
     val owner = LocalLifecycleOwner.current
@@ -666,7 +666,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean) {
     }
     if(managing) MusicManagement(doors) { managing=false }
     if(cloudPlaylists) key(p) {
-        CloudPlaylistEntry(p, { cloudPlaylists=false }, ::play)
+        CloudPlaylistEntry(p, { cloudPlaylists=false }, ::play, account)
     }
     if (shelf == "stream")
         NasListening(close = { shelf="" },trail=trail, play = ::play)
