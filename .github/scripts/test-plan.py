@@ -86,10 +86,22 @@ hosted = set().union(*(selected(group) for group in groups))
 if found != hosted | manual or hosted & manual:
     raise SystemExit(f"Unregistered or conflicting tests: {sorted((found ^ (hosted | manual)) | (hosted & manual))}")
 
+
+def verify_switches(reports):
+    chain = (reports/"installed.txt").read_text(encoding="ascii").splitlines()
+    lanes = ("music", "reader", "interests", "rss")
+    pairs = {(a, b) for a in lanes for b in lanes if a != b}
+    if len(chain) != 13 or set(zip(chain, chain[1:])) != pairs:
+        raise SystemExit("The installed path must exercise all 12 directed preview switches")
+    print("Four previews, all 12 directed switches verified in place.")
+
+
 if len(sys.argv) == 1:
     print(f"Hosted device methods: {len(hosted)}. Historical-only methods: {len(manual)}.")
 elif sys.argv[1] == "groups":
     print(" ".join(groups))
+elif sys.argv[1] == "verify-switches":
+    verify_switches(Path(sys.argv[2]))
 elif sys.argv[1] == "complete":
     suite, path = sys.argv[2:]
     reports = Path(path)
@@ -98,12 +110,7 @@ elif sys.argv[1] == "complete":
     if actual != planned:
         raise SystemExit(f"{suite}: missing or unexpected logs: {sorted(planned ^ actual)}")
     if suite == "previews":
-        chain = (reports/"installed.txt").read_text(encoding="ascii").splitlines()
-        lanes = ("music", "reader", "interests", "rss")
-        pairs = {(a, b) for a in lanes for b in lanes if a != b}
-        if len(chain) != 13 or set(zip(chain, chain[1:])) != pairs:
-            raise SystemExit("The installed path must exercise all 12 directed preview switches")
-        print("Four previews, all 12 directed switches verified in place.")
+        verify_switches(reports)
     if suite == "startup":
         launches = (reports/"launches.txt").read_text(encoding="utf-8").splitlines()
         if len(launches) != 32 or sum(".OPEN_READING" in s for s in launches) != 2:

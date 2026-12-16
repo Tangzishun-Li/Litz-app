@@ -70,7 +70,12 @@ official_upgrade() {
     local cert='6161189a202c5407c374f8e20c71274b5d0377310a0854489971e7563b405724'
     [[ "$version:$code" == 5.2:34 || "$version:$code" == 5.2.1:35 || "$version:$code" == 5.2.2:36 || "$version:$code" == 5.2.3:37 ||
        "$version:$code" == 5.3.0:39 || "$version:$code" =~ ^5[.]2[.]4-(music|reader|interests|rss):38$ ]]
-    for app in "$work/previous.apk" "$release"; do
+    local -a packages=("$work/previous.apk" "$release")
+    if [[ "${FROM_PREVIEW:-default}" == cycle ]]; then
+        packages+=("$work/reader.apk" "$work/interests.apk" "$work/rss.apk")
+        ln "$release" "$work/music.apk"
+    fi
+    for app in "${packages[@]}"; do
         "$tools/apksigner" verify --print-certs "$app" > "$work/public-certificate"
         [[ "$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$work/public-certificate")" == "$cert" ]]
     done
@@ -85,6 +90,20 @@ official_upgrade() {
     fi
     official_start
     official_start
+    if [[ "${FROM_PREVIEW:-default}" == cycle ]]; then
+        local lane
+        [[ "$version" == "5.2.4-${chain[0]}" ]]
+        echo "${chain[0]}" > "$report/installed.txt"
+        for lane in "${chain[@]:1}"; do
+            adb install -r "$work/$lane.apk"
+            installed_identity "5.2.4-$lane" > "$work/installed-after"
+            cmp "$work/installed-before" "$work/installed-after"
+            official_start
+            echo "$lane" >> "$report/installed.txt"
+        done
+        python3 -B .github/scripts/test-plan.py verify-switches "$report"
+        echo '四个公开签名包连续互切，全部 12 个方向均保持安装身份并成功冷启动。' >> "$GITHUB_STEP_SUMMARY"
+    fi
     adb logcat -d -b crash > "$work/crashes"
     if grep -Fq "$pkg" "$work/crashes"; then
         echo "::error::The crash buffer contains an entry for Litz" >&2

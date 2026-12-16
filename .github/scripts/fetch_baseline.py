@@ -15,7 +15,8 @@ import update_cache
 
 
 def fetch(version, expected, dest, open_url, delay=time.sleep):
-    if not update_cache.STABLE.fullmatch("v" + version) or not re.fullmatch("[0-9a-f]{64}", expected):
+    tag = "v" + version
+    if not (update_cache.STABLE.fullmatch(tag) or update_cache.PREVIEW.fullmatch(tag)) or not re.fullmatch("[0-9a-f]{64}", expected):
         raise ValueError("Invalid predecessor")
     url = f"https://github.com/{update_cache.PROJECT}/releases/download/v{version}/Litz-{version}.apk"
     request = urllib.request.Request(url, headers={"User-Agent": "Litz-upgrade-test"})
