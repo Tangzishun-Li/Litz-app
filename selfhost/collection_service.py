@@ -378,7 +378,9 @@ class Library:
             params = dict(q=q, type=kind, sources=["netease", "kuwo", "qq"] if src == "mix" else [src])
         # Legacy search has a single, bounded response. The new playlist path
         # uses signed continuation requests without changing old phone clients.
-        items = self.engine.query(path, params)[:300]
+        items = self.engine.query(path, params)
+        if path == "playlist" and params.get("source") == "netease":
+            items = list({row["key"]: row for row in items}.values())[:300]
         self.remember_tracks(items)
         return {"items": [public_track(i) for i in items]}
 
