@@ -92,6 +92,15 @@ class MacPairingTest {
             assertTrue(runCatching { MacLink(invalid) { "{}" } }.isFailure)
         }
         runBlocking {
+            var count = 0
+            val custom = MacLink("https://desk.example.org/other/pulse-edge") {
+                count++
+                JSONObject().put("enabled", false).put("expiresAt", 0).toString()
+            }
+            assertTrue(runCatching { custom.request(MacAction.ISSUE) }.isFailure)
+            assertEquals(0, count)
+            assertFalse(custom.request(MacAction.REVOKE).enabled)
+            assertEquals(1, count)
             fun endpoint(value: String, ends: Long) = MacLink(edge) {
                 JSONObject().put("code", value).put("expiresAt", ends).put("enabled", false).toString()
             }

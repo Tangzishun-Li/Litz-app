@@ -3,6 +3,7 @@ package site.litzs.pulse.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Response
@@ -22,8 +23,11 @@ internal class MacLink(
     private val send: suspend (String) -> String,
 ) {
     init { require(edge == ServiceRoutes.endpoint(edge)) }
+    // The desktop client deliberately never guesses an unfamiliar proxy path.
+    val canIssue = edge.toHttpUrl().encodedPath == "/pulse-edge"
 
     suspend fun request(action: MacAction): MacStatus {
+        require(action != MacAction.ISSUE || canIssue)
         val raw = send(JSONObject().put("action", action.wire).toString())
         require(raw.length <= 4096)
         val reply = JSONObject(raw)

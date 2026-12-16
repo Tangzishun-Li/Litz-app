@@ -193,7 +193,7 @@ internal fun MacPairingDialog(
                             }
                         }
                         if (code != null) {
-                            Small("在 Mac 的「连接」中填写服务器地址和配对码。请勿将配对码发给他人。", lines = 4)
+                            Small("在 Mac 的「服务器连接 → 手机配对」中填写地址和配对码。请勿转发给他人。", lines = 4)
                             Button({
                                 hint = try {
                                     val clip = macClip(link.edge, code)
@@ -204,6 +204,8 @@ internal fun MacPairingDialog(
                                     "无法复制，请在 Mac 手动输入。"
                                 }
                             }, Modifier.fillMaxWidth(), enabled = !busy) { Text("复制地址和配对码") }
+                        } else if (!link.canIssue) {
+                            Text("Mac 当前只支持 /pulse-edge 地址。请先确认服务器路径，已有授权仍可撤销。", color = Copper)
                         } else {
                             Button({ action = MacAction.ISSUE }, Modifier.fillMaxWidth(), enabled = !busy) {
                                 Text(if (pending) "重新生成配对码" else "生成配对码")
