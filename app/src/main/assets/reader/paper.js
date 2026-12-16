@@ -8,7 +8,7 @@ import {searchMatcher} from './foliate/search.js'
 const view=document.createElement('foliate-view')
 document.body.append(view)
 let port, index, book, style, notes=[], toc=[], paint=[], last={}, cancelled=0, searchHit
-let currentSelection='', ready=false, loading, changeIndex=0
+let currentSelection='', ready=false, loading, reflowing=false
 const tell=(type,data={})=>port?.postMessage(JSON.stringify({type,...data}))
 const picture=magnifier(active=>tell('picture',{active}))
 const warn=message=>tell('notice',{message})
@@ -292,7 +292,7 @@ function where({section,cfi,fraction,range,tocItem}){
     const i=section?.current??r.getContents()[0]?.index??0
     const total=book.sections.length
     const labelText=title(tocItem?.label)||(headings.has(i)?'卷首':label(i))
-    const paged=!view.isFixedLayout&&!style.scrolling&&r.pages>=3
+    const paged=!view.isFixedLayout&&!r.scrolled&&r.pages>=3
     const counter=paged ? pageCounter(r,i,tocItem,range)
         : view.isFixedLayout?(i+1)+' / '+total:Math.round(bound(100*r.start/Math.max(1,r.viewSize-r.size),0,100))+'%'
     const percent=Math.round(bound((Number.isFinite(fraction)?fraction:i/total)*100,0,100))
@@ -375,7 +375,7 @@ on('load',({doc,index:i})=>{
         if(view.isFixedLayout&&img)picture.show(img)
     })
 })
-on('relocate',where)
+on('relocate',location=>{if(!reflowing)where(location)})
 on('external-link',({a},e)=>{
     e.preventDefault()
     const href=a.getAttribute('href')??''
@@ -509,6 +509,28 @@ async function init(m){
     if(m.query)search({query:m.query,token:0})
 }
 
+// WebMessagePort orders delivery, not completion. Keep the 45 ms style debounce,
+// but never let a later jump overtake it or coalesce styles across that jump.
+// Searches and their cancellation must remain independent of the layout queue.
+let navigation=Promise.resolve(), pendingStyle
+function dispatch(m){
+    if(m.type==='style'){
+        const quiet=delay(45)
+        if(pendingStyle){
+            pendingStyle.style=m.style
+            pendingStyle.quiet=quiet
+            return Promise.resolve()
+        }
+        pendingStyle=m
+        m.quiet=quiet
+    }else if(['go','turn','percent','history'].includes(m.type))pendingStyle=null
+    else return receive(m)
+    // Each command reports its own error to the port. Allow the next one to recover.
+    const run=()=>receive(m)
+    navigation=navigation.then(run,run)
+    return navigation
+}
+
 async function receive(m){
     if(m.type==='init'){
         loading=init(m)
@@ -517,19 +539,28 @@ async function receive(m){
     if(!ready)await loading
     switch(m.type) {
         case 'style':{
-            const ticket=++changeIndex
             const prev=style
-            style=m.style
+            let next,reflow
+            do{
+                next=m.style
+                reflow=['paper','family','size','line','gap','side','margin','spacing','indent','align','bold',
+                    'convert','scrolling','original','vertical','clean','paperColor','inkColor','bg','ink']
+                    .some(k=>prev[k]!==next[k])
+                if(reflow)await m.quiet
+            }while(next!==m.style)
+            if(pendingStyle===m)pendingStyle=null
+            style=next
             if(style.convert!==prev.convert||style.clean!==prev.clean)await prepareText()
-            if(changeIndex===ticket){
-                const diff=Object.keys(style).filter(k=>prev[k]!==style[k])
-                if(!diff.some(k=>['paper','family','size','line','gap','side','margin','spacing','indent','align','bold','convert','scrolling','original','vertical','clean','paperColor','inkColor','bg','ink'].includes(k))){
-                    view.renderer.toggleAttribute('animated',style.animate)
-                    view.renderer.setAttribute('turn-ms',style.turnMs||110)
-                }else {
-                    await delay(45)
-                    if(changeIndex===ticket)typeset()
-                }
+            if(reflow){
+                // Setting width and flow can each emit a synchronous relocation before
+                // the new CSS is installed. Publish only the last actual location.
+                const before=view.lastLocation
+                reflowing=true
+                try{typeset()}finally{reflowing=false}
+                if(view.lastLocation&&view.lastLocation!==before)where(view.lastLocation)
+            }else{
+                view.renderer.toggleAttribute('animated',style.animate)
+                view.renderer.setAttribute('turn-ms',style.turnMs||110)
             }
             break
         }
@@ -583,7 +614,7 @@ window.addEventListener('message',ev=>{
     })
     port.onmessage=event=>{
         const m=JSON.parse(event.data)
-        receive(m).catch(err=>{
+        dispatch(m).catch(err=>{
             if(m.type==='init')tell('error',{message:'排版未完成，请检查文档或切换阅读模式。',code:(err?.name||'')+' '+String(err?.stack||err).split('\n').slice(0,3).join(' ').slice(0,260)})
             else warn('此处暂时无法定位，请尝试从目录跳转。')
         })
