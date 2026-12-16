@@ -21,27 +21,43 @@ import site.litzs.pulse.widget.SourceSchedule
 
 internal val LocalRssReader = staticCompositionLocalOf<(Context, Pairing?, FeedIndex?) -> ReaderRemote?> {
     { c, profile, index ->
-        val bound = index?.takeIf { it.supports("inbox") } ?: PulseService.cachedFeeds(c)
-        if (profile != null && bound != null && bound.belongsTo(c) && bound.supports("inbox") &&
-            SourceSchedule.scope().isNotEmpty()) GatewayReader(c, profile, bound) else null
+        val bound = PulseService.readerIndex(c) ?: index?.takeIf { it.readableBy(c) && it.belongsTo(c) }
+        if (profile != null && bound != null) GatewayReader(c, profile, bound) else null
+    }
+}
+
+internal enum class ReaderStart { Inbox, Resume, Accounts, Sync, Style, Gestures, Cards }
+
+@Composable
+internal fun RssReaderHost(
+    profile: Pairing?, index: FeedIndex?, start: ReaderStart = ReaderStart.Inbox,
+    embedded: Boolean = false, close: () -> Unit,
+) {
+    val c = LocalContext.current.applicationContext
+    val ticket by RssRequests.reading.generation.collectAsState()
+    if (!Part.READ_YOU.enabled(c)) return
+    key(ticket, profile, start) {
+        ReaderRoute(c, ticket, profile, index, start, embedded, close)
     }
 }
 
 @Composable
-internal fun RssReaderHost(profile: Pairing?, index: FeedIndex?, close: () -> Unit) {
-    val c = LocalContext.current.applicationContext
-    val ticket = remember { RssRequests.generation.value }
+private fun ReaderRoute(
+    c: Context, ticket: Long, profile: Pairing?, index: FeedIndex?, start: ReaderStart,
+    embedded: Boolean, close: () -> Unit,
+) {
     val gatewayFactory = LocalRssReader.current
-    val gateway = remember(gatewayFactory, profile, index?.account) { gatewayFactory(c, profile, index) }
+    var connected by remember { mutableStateOf<FeedIndex?>(null) }
     var vault by remember { mutableStateOf<ReaderAccounts?>(null) }
     var locked by remember { mutableStateOf(false) }
-    var accounts by remember { mutableStateOf(false) }
+    var accounts by remember { mutableStateOf(start == ReaderStart.Accounts) }
+    var syncFirst by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         try {
             vault = withContext(Dispatchers.IO) {
                 val saved = ReaderAccounts.load(c)
                 synchronized(RssRequests) {
-                    if (saved.selected != null && saved.selected != ReaderSchedule.owner(c) && RssRequests.active(c, ticket))
+                    if (saved.selected != null && saved.selected != ReaderSchedule.owner(c) && RssRequests.reading.active(c, ticket))
                         ReaderSchedule.changed(c, saved.selected)
                 }
                 saved
@@ -54,33 +70,142 @@ internal fun RssReaderHost(profile: Pairing?, index: FeedIndex?, close: () -> Un
         }
     }
     val saved = vault
-    val login = saved?.login
-    val remote = remember(login, gateway) {
-        if (login != null) DirectReader.open(c, login, ticket) else gateway
+    if (saved == null) {
+        if (embedded) LinearProgressIndicator(Modifier.fillMaxWidth())
+        return
     }
-    val back = {
-        if (remote != null && accounts) accounts = false else close()
+    val login = saved.login
+    // A maintenance account switch must never tear down a direct or local reading session.
+    val gateway = if (login == null || accounts) {
+        val binding by SourceSchedule.bindingRevision.collectAsState()
+        remember(gatewayFactory, binding, connected, index?.account) { gatewayFactory(c, profile, connected ?: index) }
+    } else null
+    val remote = if (login == null) gateway else remember(login, ticket) { DirectReader.open(c, login, ticket) }
+    val inboxProfile = profile?.takeIf {
+        !locked && saved.selected == null && (start == ReaderStart.Inbox || start == ReaderStart.Resume)
     }
-    Dialog(back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
-        securePolicy = if (accounts || remote == null) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
-        PanelSystemBars(lightTop = true)
-        Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding().imePadding(),
-            contentAlignment = Alignment.TopCenter) {
-            when {
-                saved == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                accounts || remote == null -> ReaderAccountScreen(saved, ticket, locked, gateway != null, back) {
+    if (!accounts && remote == null && inboxProfile != null) {
+        val first: @Composable () -> Unit = {
+            ReaderWelcome(c, inboxProfile, ticket, close, { accounts = true }) {
+                syncFirst = true
+                connected = it
+            }
+        }
+        if (embedded) first() else ReaderWindow(close, secure = false, content = first)
+        return
+    }
+    if (accounts || remote == null || locked) {
+        val back = {
+            if ((remote != null || inboxProfile != null) && accounts && !locked && start != ReaderStart.Accounts)
+                accounts = false else close()
+        }
+        ReaderWindow(back, secure = true) {
+            ReaderAccountScreen(saved, ticket, locked, gateway != null, profile, { connected = it }, back) {
+                if (start == ReaderStart.Accounts) close()
+                else {
                     vault = it
                     accounts = false
                 }
-                else -> key(remote) {
-                    val session = remember { ReaderSession(c, remote) }
-                    DisposableEffect(session) {
-                        RssIntegration.install(c, session)
-                        onDispose { RssIntegration.uninstall(session) }
-                    }
-                    ReaderInbox(session, if (login == null) "网关" else login.user, close) { accounts = true }
+            }
+        }
+        return
+    }
+    key(remote) {
+        val session = remember { ReaderSession(c, remote) }
+        DisposableEffect(session) {
+            if (RssRequests.reading.active(c, ticket)) RssIntegration.install(c, session)
+            onDispose { RssIntegration.uninstall(session) }
+        }
+        if (start == ReaderStart.Inbox || start == ReaderStart.Resume) {
+            val inbox: @Composable () -> Unit = {
+                ReaderInbox(session, login?.user ?: "网关", close, embedded, start == ReaderStart.Resume,
+                    syncFirst, { syncFirst = false }) {
+                    accounts = true
                 }
             }
+            if (embedded) Box(Modifier.fillMaxSize().background(Paper), contentAlignment = Alignment.TopCenter) {
+                inbox()
+            } else ReaderWindow(close, secure = false, content = inbox)
+        } else {
+            // A settings shortcut opens the local store only. It must not run an on-open sync.
+            val scope = rememberCoroutineScope()
+            val actions = remember { ReaderActions(session, scope) }
+            val shelf by session.shelf.collectAsState()
+            LaunchedEffect(session) { actions.start() }
+            when {
+                actions.failed -> AlertDialog(close, title = { Text("阅读设置暂不可用") },
+                    text = { Text(actions.message) },
+                    confirmButton = { TextButton(close) { Text("返回设置") } })
+                !actions.ready -> Unit
+                start == ReaderStart.Sync -> ReaderSyncSettings(actions, close)
+                start == ReaderStart.Cards -> ReaderCardSettings(actions, shelf, close)
+                else -> ReaderPreferences(shelf.style, actions, gestures = start == ReaderStart.Gestures, close = close)
+            }
+        }
+    }
+}
+
+/** No account switch or network request just because a paired phone opened the inbox. */
+@Composable
+private fun ReaderWelcome(
+    c: Context, profile: Pairing, ticket: Long, back: () -> Unit, accounts: () -> Unit,
+    ready: (FeedIndex) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var request by remember { mutableStateOf<Job?>(null) }
+    var error by remember { mutableStateOf("") }
+    Box(Modifier.fillMaxSize().background(Paper), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 660.dp).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Tool(Mark.BACK, "返回上页", Navy, Paper, back)
+                Strong("收件箱", 25, Navy, Modifier.weight(1f))
+                Tool(Mark.SETTINGS, "阅读账号", Tide, SoftSea) { request?.cancel(); accounts() }
+            }
+            PanelBox(color = SoftSea, pad = 20) {
+                Badge(Mark.NOTE, Foam, Navy, 46.dp)
+                Spacer(Modifier.height(16.dp))
+                Strong("读一读最近的订阅", 21, Navy)
+                Spacer(Modifier.height(6.dp))
+                Small("使用这台手机已绑定的网关，读取 FreshRSS 已收录的文章。不会抓取来源或自动标为已读。", Tide, lines = 5)
+                Spacer(Modifier.height(16.dp))
+                if (request != null) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    TextButton({ request?.cancel() }) { Text("取消同步") }
+                } else Button({
+                    request = scope.launch {
+                        error = ""
+                        try {
+                            val index = PulseService.readerFeeds(profile, c, ticket)
+                            if (RssRequests.reading.active(c, ticket) && index.readableBy(c)) ready(index)
+                            else error = "网关尚未提供文章阅读。可重试，或换用本地订阅和直连账号。"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = rssMessage(e)
+                        } finally {
+                            request = null
+                        }
+                    }
+                }, Modifier.fillMaxWidth()) { Text(if (error.isEmpty()) "同步最近文章" else "重新同步") }
+            }
+            if (error.isNotBlank()) Notice(error, true)
+            Shortcut(Mark.SERVER, "选择其他阅读账号", "本地订阅、FreshRSS、Google Reader 或 Fever") {
+                request?.cancel()
+                accounts()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderWindow(back: () -> Unit, secure: Boolean, content: @Composable () -> Unit) {
+    Dialog(back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
+        PanelSystemBars(lightTop = true)
+        Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding().imePadding(),
+            contentAlignment = Alignment.TopCenter) {
+            content()
         }
     }
 }
@@ -88,6 +213,7 @@ internal fun RssReaderHost(profile: Pairing?, index: FeedIndex?, close: () -> Un
 @Composable
 private fun ReaderAccountScreen(
     vault: ReaderAccounts, ticket: Long, locked: Boolean, gateway: Boolean,
+    profile: Pairing?, connected: (FeedIndex) -> Unit,
     back: () -> Unit, changed: (ReaderAccounts) -> Unit,
 ) {
     val c = LocalContext.current.applicationContext
@@ -113,7 +239,7 @@ private fun ReaderAccountScreen(
                     value
                 }
                 password = ""
-                if (RssRequests.active(c, ticket)) changed(next)
+                if (RssRequests.reading.active(c, ticket)) changed(next)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: IllegalArgumentException) {
@@ -147,7 +273,28 @@ private fun ReaderAccountScreen(
                     Glyph(if (vault.selected == null) Mark.DONE else Mark.NEXT, Tide)
                 }
             }
-        } else Notice("网关尚未提供阅读服务。可以先读取订阅状态，或在这里直连 FreshRSS。")
+        } else if (profile != null && !locked) {
+            PanelBox(pad = 15) {
+                Strong("沿用手机绑定的 FreshRSS")
+                Small("读取账号和订阅目录，不抓取来源，也不会开启订阅维护。", lines = 3)
+                OutlinedButton({
+                    message = ""
+                    busy = jobs.launch {
+                        try {
+                            val index = PulseService.readerFeeds(profile, c, ticket)
+                            if (RssRequests.reading.active(c, ticket) && index.readableBy(c)) connected(index)
+                            else message = "当前网关尚未提供阅读服务，可以使用本地订阅或直连。"
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            message = rssMessage(e)
+                        } finally {
+                            busy = null
+                        }
+                    }
+                }, Modifier.fillMaxWidth(), enabled = enabled) { Text("读取网关订阅") }
+            }
+        } else if (!locked) Notice("没有绑定网关也能阅读。可用本地订阅，或直接登录原来的阅读服务。")
         for (entry in vault.direct) {
             PanelBox(pad = 14) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -216,7 +363,7 @@ private fun ReaderAccountScreen(
             Spacer(Modifier.height(12.dp))
             if (enabled) Button({
                 save {
-                    val login = DirectReader.connect(address, user, password, { RssRequests.active(c, ticket) },
+                    val login = DirectReader.connect(address, user, password, { RssRequests.reading.active(c, ticket) },
                         { RssRequests.direct(c, ticket, it) }, service)
                     vault.withLogin(login)
                 }

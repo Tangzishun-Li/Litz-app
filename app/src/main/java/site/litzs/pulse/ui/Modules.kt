@@ -32,6 +32,7 @@ internal val Part.landing: Destination get()=when(this){
     Part.RSS->Destination.RSS
     Part.BLOG->Destination.BLOG
     Part.INTERESTS->Destination.INTERESTS
+    Part.READ_YOU->Destination.READ_YOU
 }
 internal val Destination.dockName: String get()=when(this){
     Destination.MUSIC->"音乐"
@@ -39,6 +40,7 @@ internal val Destination.dockName: String get()=when(this){
     Destination.TRAFFIC->"节点"
     Destination.TOOLS->"电脑"
     Destination.RSS->"RSS"
+    Destination.READ_YOU->"RSS 阅读"
     Destination.AI->"AI"
     Destination.BLOG->"博客"
     Destination.INTERESTS->"兴趣"

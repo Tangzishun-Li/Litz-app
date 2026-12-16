@@ -33,6 +33,7 @@ class NavigationTest {
         val context = driver.targetContext
         val before = ModuleLayout.saved(context)
         val rssWasEnabled = Part.RSS.enabled(context)
+        val readingWasEnabled = Part.READ_YOU.enabled(context)
         val custom = listOf(Destination.DEVICES, Destination.BOOKS, Destination.MUSIC)
         fun home() {
             ui.waitUntil(14000) { ui.onAllNodesWithTag("home-library").fetchSemanticsNodes().isNotEmpty() }
@@ -46,6 +47,8 @@ class NavigationTest {
             ui.runOnIdle { ModuleLayout.store(context, custom) }
             home()
             ui.onNodeWithTag("home-open-RSS").assertIsDisplayed()
+            ui.onNodeWithTag("home-open-READ_YOU").assertIsDisplayed()
+            ui.onNodeWithTag("home-resume-READ_YOU").assertIsDisplayed()
             ui.onNodeWithTag("home-open-INTERESTS").assertIsDisplayed()
             if (InstrumentationRegistry.getArguments().getString("dockGallery") == "1") {
                 val image = checkNotNull(driver.uiAutomation.takeScreenshot())
@@ -65,6 +68,8 @@ class NavigationTest {
             back()
             ui.onNodeWithTag("home-library").performClick()
             waitFor("未固定到底部")
+            ui.onNodeWithTag("library-open-READ_YOU").assertIsDisplayed()
+            ui.onNodeWithTag("library-resume-READ_YOU").assertIsDisplayed()
             back()
             ui.runOnIdle { ModuleLayout.store(context, custom.toMutableList().apply { set(0, Destination.RSS) }) }
             ui.onNodeWithTag("home-open-RSS").assertDoesNotExist()
@@ -74,8 +79,22 @@ class NavigationTest {
             ui.onNodeWithTag("home-open-RSS").assertDoesNotExist()
             ui.onNodeWithTag("home-open-INTERESTS").assertIsDisplayed()
             check(ModuleLayout.saved(context) == custom)
+            ui.onNodeWithTag("home-open-READ_YOU").assertIsDisplayed()
+            val pinned = ModuleLayout.change(custom, 0, Destination.READ_YOU)
+            ui.runOnIdle { ModuleLayout.store(context, pinned) }
+            ui.onNodeWithTag("dock-READ_YOU").assertIsDisplayed().assertTextContains(Destination.READ_YOU.dockName)
+            kotlinx.coroutines.runBlocking { Part.READ_YOU.change(context, false) }
+            ui.onNodeWithTag("home-open-READ_YOU").assertDoesNotExist()
+            ui.onNodeWithTag("dock-READ_YOU").assertDoesNotExist()
+            check(ModuleLayout.saved(context) == pinned)
+            kotlinx.coroutines.runBlocking { Part.READ_YOU.change(context, true) }
+            ui.onNodeWithTag("dock-READ_YOU").assertIsDisplayed()
+            check(!Part.RSS.enabled(context))
             check(Destination.AI.dockMark == Mark.QUOTA && Part.AI.mark == Mark.QUOTA)
         } finally {
+            if (Part.READ_YOU.enabled(context) != readingWasEnabled) {
+                kotlinx.coroutines.runBlocking { Part.READ_YOU.change(context, readingWasEnabled) }
+            }
             if (Part.RSS.enabled(context) != rssWasEnabled) {
                 kotlinx.coroutines.runBlocking { Part.RSS.change(context, rssWasEnabled) }
             }

@@ -6,7 +6,7 @@ from http.client import HTTPException
 import json
 import re
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.request import Request
 
 from collection_service import check, Problem, decode
@@ -113,10 +113,44 @@ def plain(value, limit):
     return text[:limit] + ("…" if len(text) > limit else "")
 
 
+def image_reference(attrs, base):
+    """Only reference a visible HTTPS image. Never fetch it or trust a page-supplied base."""
+    if "hidden" in attrs or (attrs.get("aria-hidden") or "").lower() == "true":
+        return None
+    style = re.sub(r"\s+", "", attrs.get("style") or "").lower()
+    if re.search(r"display:none|visibility:hidden|opacity:0(?:[;!]|$)|(?:height|width):[012]px", style):
+        return None
+    for key in ("width", "height"):
+        if re.fullmatch(r"0*[012](?:px)?", (attrs.get(key) or "").strip(), re.I):
+            return None
+    raw = (attrs.get("data-src") or attrs.get("src") or "").strip()
+    if not raw or raw.startswith("#") or len(raw) > 2048 or re.search(r"[\s\\\x00-\x1f\x7f]", raw):
+        return None
+    try:
+        src = urljoin(base, raw)
+        addr = urlsplit(src)
+        host = (addr.hostname or "").lower().rstrip(".")
+        if (addr.scheme != "https" or not host or "@" in addr.netloc or addr.port == 0 or len(src) > 2048
+                or host == "localhost" or host.endswith((".localhost", ".local")) or "%" in host):
+            return None
+        if ":" in host or re.fullmatch(r"[0-9.]+", host) or host.startswith("0x"):
+            return None
+    except ValueError:
+        return None
+    alt = " ".join((attrs.get("alt") or "").split())[:160]
+    return dict(src=src, alt=alt)
+
+
 class ArticleBody(Excerpt):
-    """Preserve document structure, never attributes, scripts or embedded resources."""
+    """Only emit structural tags. Optional image references are separate, never raw attributes."""
+    marker = "<figure></figure>"
     allowed = {"p", "div", "li", "br", "hr", "blockquote", "ol", "ul", "h1", "h2", "h3", "h4",
                "h5", "h6", "strong", "b", "em", "i", "s", "del", "pre", "code", "table", "tr", "td", "th"}
+
+    def __init__(self, image_base=None):
+        super().__init__()
+        self.image_base = image_base
+        self.images = []
 
     def handle_starttag(self, tag, attrs):
         before = len(self.text)
@@ -124,6 +158,11 @@ class ArticleBody(Excerpt):
         del self.text[before:]
         if not self.hidden and tag in self.allowed:
             self.text.append("<" + tag + ">")
+        elif not self.hidden and tag == "img" and self.image_base is not None and len(self.images) < 16:
+            ref = image_reference(dict(attrs), self.image_base)
+            if ref:
+                self.text.append(self.marker)
+                self.images.append(ref)
 
     def handle_endtag(self, tag):
         if self.hidden:
@@ -222,13 +261,21 @@ def preview(api, request, rows, account, *, inbox=False):
                    published=published if type(published) is int and 0 < published < 253402300800 else 0,
                    unread=unread, starred=starred, summary=plain(raw, 480 if inbox else 4000))
         if inbox:
-            parser = ArticleBody()
+            link = article_link(entry)
+            inline = request.get("inlineImages") is True
+            parser = ArticleBody(link if inline else None)
             body = str(raw or "")
             parser.feed(body[:96000])
             parser.close()
             safe = "".join(parser.text)
-            row.update(content=safe[:48000], link=article_link(entry),
+            row.update(content=safe[:48000], link=link,
                        truncated=len(body) > 96000 or len(safe) > 48000)
+            if inline:
+                row["images"] = parser.images[:row["content"].count(ArticleBody.marker)]
+            if request.get("includeAuthor") is True and isinstance(entry.get("author"), str):
+                author = plain(entry["author"], 120)
+                if author and "@" not in author and "://" not in author:
+                    row["author"] = author[:120]
         items.append(row)
     after = data.get("continuation")
     if not isinstance(after, str) or not re.fullmatch(r"[0-9]{1,64}", after) or after == cursor:

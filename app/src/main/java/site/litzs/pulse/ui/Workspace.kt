@@ -61,7 +61,9 @@ internal enum class Destination(
     CONNECTION("连接设置", "site.litzs.pulse.OPEN_CONNECTION"),
     MANAGE("设备管理", "site.litzs.pulse.OPEN_MANAGE", Part.DEVICES),
     DETAIL("设备详情", null, Part.DEVICES),
-    INTERESTS("兴趣馆", "site.litzs.pulse.OPEN_INTERESTS", Part.INTERESTS);
+    INTERESTS("兴趣馆", "site.litzs.pulse.OPEN_INTERESTS", Part.INTERESTS),
+    READ_YOU("RSS 阅读", "site.litzs.pulse.OPEN_READ_YOU", Part.READ_YOU),
+    RSS_RESUME("继续读文章", null, Part.READ_YOU);
 
     companion object {
         fun fromAction(action: String?) =
@@ -107,7 +109,7 @@ internal fun Dock(current: Destination, slide: TabMotion?, back: ReturnMotion?, 
                 val tint = lerp(Quiet, if (dest == Destination.HOME) Lime else Tide, focus)
                 val mark = dest.dockMark
                 Column(
-                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(17.dp))
+                    Modifier.weight(1f).fillMaxHeight().testTag("dock-" + dest.name).clip(RoundedCornerShape(17.dp))
                         .semantics { selected = on }
                         .clickable(role=Role.Tab) { if (!on) open(dest) },
                     verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
@@ -467,6 +469,32 @@ private fun ContentAccess(parts: List<Part>, open: (Destination) -> Unit) {
 }
 
 @Composable
+private fun ReaderAccess(library: Boolean, open: (Destination) -> Unit) {
+    val prefix = if (library) "library-" else "home-"
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(SoftSea)
+        .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.weight(1f).testTag(prefix + "open-READ_YOU").clip(Corners)
+            .clickable(role = Role.Button, onClickLabel = "打开文章收件箱") { open(Destination.READ_YOU) }
+            .heightIn(min = 58.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Badge(Mark.NOTE, Foam, Navy, 40.dp)
+            Column(Modifier.weight(1f)) {
+                Strong("RSS 阅读", 17, Navy)
+                Small("收件箱 · 未读与星标", Tide, lines = 2)
+            }
+        }
+        Row(Modifier.testTag(prefix + "resume-READ_YOU").clip(CircleShape).background(Panel)
+            .clickable(role = Role.Button, onClickLabel = "继续上篇或打开最新文章") { open(Destination.RSS_RESUME) }
+            .heightIn(min = 48.dp).padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Strong("接着读", 15, Tide)
+            Glyph(Mark.NEXT, Tide, 15.dp)
+        }
+    }
+}
+
+@Composable
 internal fun Workspace(
     settings: SettingsState,
     status: PulseUi,
@@ -505,6 +533,7 @@ internal fun Workspace(
                 }
             }
         }
+        if (Part.READ_YOU in enabled) item(key = "article-entry") { ReaderAccess(library, open) }
         if (!library && Destination.LIBRARY !in docks) {
             val omitted = listOf(Part.RSS, Part.INTERESTS).filter { it in active && it.landing !in docks }
             if (omitted.isNotEmpty()) item(key = "content-entry") { ContentAccess(omitted, open) }
@@ -683,7 +712,7 @@ internal fun Workspace(
             Shortcut(Mark.EDIT,"博客工作室","写文章、修订草稿与发布",Tide,SoftSea) { open(Destination.BLOG) }
         }
         if(library){
-            val other = active.filter { it !in listOf(Part.MUSIC,Part.READER,Part.RSS,Part.BLOG,Part.INTERESTS) }
+            val other = active.filter { it !in listOf(Part.MUSIC,Part.READER,Part.RSS,Part.BLOG,Part.INTERESTS,Part.READ_YOU) }
             if(other.isNotEmpty()) item { Section("更多模块") }
             items(other){p->Shortcut(p.mark,p.title,p.explanation){open(p.landing)}}
             if(active.isEmpty()) item {Shortcut(Mark.SETTINGS,"管理模块","调整底部位置或启用其他模块"){open(Destination.MODULES)}}

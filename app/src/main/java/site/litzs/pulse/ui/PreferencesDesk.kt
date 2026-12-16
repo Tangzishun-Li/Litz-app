@@ -16,7 +16,7 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.theme.FontOption
 import site.litzs.pulse.widget.*
 
-internal val Part.menuName get() = if (this == Part.RSS) "RSS 订阅" else title
+internal val Part.menuName get() = if (this == Part.RSS) "RSS 维护" else title
 
 internal val Part.mark: Mark
     get() =
@@ -26,6 +26,7 @@ internal val Part.mark: Mark
             Part.MUSIC -> Mark.MUSIC
             Part.READER -> Mark.READ
             Part.RSS -> Mark.RSS
+            Part.READ_YOU -> Mark.NOTE
             Part.TOOLS -> Mark.PC
             Part.TRAFFIC -> Mark.TRAFFIC
             Part.BLOG -> Mark.EDIT
@@ -36,6 +37,10 @@ internal val Part.mark: Mark
 internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Destination)->Unit) {
     val active=LocalParts.current
     var library by remember { mutableStateOf(false) }
+    var reader by remember(Part.READ_YOU in active) { mutableStateOf<ReaderStart?>(null) }
+    reader?.let { destination ->
+        RssReaderHost(settings.pairing, null, start = destination) { reader = null }
+    }
     if (library && Part.READER in active) CloudLibrary { library=false }
     val showLibrary = Destination.LIBRARY !in LocalDock.current
     val updated by AppUpdate.state.collectAsState()
@@ -99,6 +104,22 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                 SettingRow(Mark.GRID,"模块与底部导航","已启用 "+active.size+" 项  ·  排列常用入口"){open(Destination.MODULES)}
                 HorizontalDivider(color=Line)
                 SettingRow(Mark.CLOCK,"刷新与提醒","小组件更新、采样计划与负载阈值"){open(Destination.SCHEDULE)}
+            }
+        }
+        if (Part.READ_YOU in active) {
+            item { Section("RSS 阅读") }
+            item {
+                PanelBox(pad = 7) {
+                    SettingRow(Mark.SERVER, "阅读账号", "网关、本地与直连服务") { reader = ReaderStart.Accounts }
+                    HorizontalDivider(color = Line)
+                    SettingRow(Mark.CLOCK, "同步与提醒", "网络条件、文章保留与通知") { reader = ReaderStart.Sync }
+                    HorizontalDivider(color = Line)
+                    SettingRow(Mark.NOTE, "显示与排版", "正文、图片和收件箱样式") { reader = ReaderStart.Style }
+                    HorizontalDivider(color = Line)
+                    SettingRow(Mark.SORT, "手势与操作", "滑动、切篇与自动已读") { reader = ReaderStart.Gestures }
+                    HorizontalDivider(color = Line)
+                    SettingRow(Mark.WIDGET, "文章小组件", "选择来源与桌面显示内容") { reader = ReaderStart.Cards }
+                }
             }
         }
         item { Section("数据与版本") }

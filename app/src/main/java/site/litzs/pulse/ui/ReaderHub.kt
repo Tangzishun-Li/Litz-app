@@ -25,8 +25,22 @@ import kotlinx.coroutines.*
 import site.litzs.pulse.rss.*
 
 @Composable
-internal fun ReaderHubBar(current: Int, select: (Int) -> Unit) {
+internal fun ReaderHubBar(current: Int, compact: Boolean = false, select: (Int) -> Unit) {
     val tabs = listOf("首页" to Mark.READ, "订阅" to Mark.FOLDER, "发现" to Mark.SEARCH, "设置" to Mark.SETTINGS)
+    if (compact) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp)
+            .clip(CircleShape).background(Panel).padding(3.dp)) {
+            tabs.forEachIndexed { i, (title, _) ->
+                val on = current == i
+                Box(Modifier.weight(1f).testTag("rss-tab-" + i).clip(CircleShape)
+                    .background(if (on) Navy else Panel).semantics { selected = on }
+                    .clickable { select(i) }.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                    Strong(title, 15, if (on) Foam else Quiet)
+                }
+            }
+        }
+        return
+    }
     HorizontalDivider(color = Line)
     Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 12.dp, vertical = 5.dp)) {
         tabs.forEachIndexed { i, (title, icon) ->

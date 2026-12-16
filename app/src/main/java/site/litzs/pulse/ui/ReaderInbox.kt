@@ -104,7 +104,10 @@ private fun InboxFilter.remoteQuery() = RssQuery(feed = source, unreadOnly = mod
     starredOnly = mode == ViewMode.Stars, limit = 12)
 
 @Composable
-internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -> Unit, accounts: () -> Unit) {
+internal fun ReaderInbox(
+    session: ReaderSession, accountName: String, back: () -> Unit,
+    embedded: Boolean, resume: Boolean, syncFirst: Boolean, consumed: () -> Unit, accounts: () -> Unit,
+) {
     val context = LocalContext.current
     val jobs = rememberCoroutineScope()
     val actions = remember(session) { ReaderActions(session, jobs) }
@@ -187,10 +190,18 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
     fun refresh() = actions.fetch(if (brief) RssQuery(limit = 12) else query, 3)
     LaunchedEffect(session) {
         actions.start().join()
-        val pref = session.shelf.value.style
+        val loaded = session.shelf.value
+        val pref = loaded.style
         filter = filter.copy(mode = pref.initial, oldest = pref.initial == ViewMode.Unread && pref.oldestUnread)
-        if (pref.subscriptionsFirst) section = 1
-        val pages = ReaderSchedule.onStart(context, session.account)
+        if (resume && actions.ready) {
+            readingOrder = loaded.rows.map { it.entry.id }
+            selected = loaded.lastOpened ?: readingOrder.firstOrNull()
+            if (selected == null) actions.message = "还没有离线文章。请先同步收件箱。"
+        } else if (pref.subscriptionsFirst) section = 1
+        val pages = if (syncFirst) {
+            consumed()
+            3
+        } else ReaderSchedule.onStart(context, session.account)
         if (actions.ready && pages > 0) actions.fetch(RssQuery(limit = 12), pages)
     }
     LaunchedEffect(filter, brief) { list.scrollToItem(0) }
@@ -228,7 +239,7 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
     Column(Modifier.widthIn(max = 780.dp).fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Tool(Mark.BACK, "返回订阅维护", Navy, Paper, back)
+            Tool(Mark.BACK, if (embedded) "返回上页" else "返回订阅维护", Navy, Paper, back)
             Column(Modifier.weight(1f).clickable(onClickLabel = "个人资料") { profile = true }) {
                 Strong(title, 24, Navy)
                 Small(shelf.profile.nickname.ifBlank { accountName } + " · " + if (shelf.directory.fetchedAt == 0L) "尚未同步"
@@ -253,6 +264,7 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
             } else LinearProgressIndicator(Modifier.fillMaxWidth())
             return@Column
         }
+        if (embedded) ReaderHubBar(section, compact = true) { section = it }
         if (section != 0) {
             if (pendingRows.isNotEmpty() || actions.message.isNotBlank()) {
                 ReaderResult(actions, pendingRows.size) { pending = true }
@@ -273,7 +285,7 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
                         { syncSettings = true }, { cards = true }, { pending = true })
                 }
             }
-            ReaderHubBar(section) { section = it }
+            if (!embedded) ReaderHubBar(section) { section = it }
             return@Column
         }
         if (searching && !brief) {
@@ -398,7 +410,7 @@ internal fun ReaderInbox(session: ReaderSession, accountName: String, back: () -
                 }
             }
         }
-        ReaderHubBar(section) { section = it }
+        if (!embedded) ReaderHubBar(section) { section = it }
     }
     if (profile) ReaderProfileEditor(shelf, accountName, actions) { profile = false }
     if (transfer) ReaderTransfer(shelf.style, session, { transfer = false; settings = true }) { transfer = false }

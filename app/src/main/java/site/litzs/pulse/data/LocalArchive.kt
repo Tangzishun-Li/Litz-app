@@ -100,8 +100,12 @@ internal object LibrarySettings {
         style.apply()
         styleKeys.forEach{(key,value)->ReadingStyle.load(c,key,value).save(c,key)}
         if(parts.has("dock"))ModuleLayout.restore(c,parts.getString("dock"))
+        // An older archive has a single RSS switch. Never infer a new opt-in from it.
+        if (!parts.has(Part.READ_YOU.name) && !parts.optBoolean(Part.RSS.name, true) && Part.READ_YOU.enabled(c))
+            Part.READ_YOU.change(c, false)
         for(part in Part.entries)if(parts.has(part.name)){
             val flag=parts.getBoolean(part.name)
+            if (!local && part == Part.READ_YOU && flag && !part.enabled(c)) continue
             if(flag!=part.enabled(c))part.change(c,flag)
         }
         for(p in RefreshPlan.entries){

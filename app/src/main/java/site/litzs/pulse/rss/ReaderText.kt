@@ -8,7 +8,29 @@ import org.jsoup.select.NodeVisitor
 
 internal data class ReaderRun(val text: String, val bold: Boolean, val italic: Boolean,
                               val code: Boolean, val strike: Boolean, val link: String = "")
-internal data class ReaderBlock(val role: String, val depth: Int, val runs: List<ReaderRun>)
+internal data class ReaderBlock(
+    val role: String, val depth: Int, val runs: List<ReaderRun>, val figure: ReaderFigure? = null,
+)
+
+/** Accumulate only unconsumed movement at an actual boundary. A reversal starts from zero. */
+internal fun articlePull(current: Float, y: Float, previous: Boolean, next: Boolean) = when {
+    previous && y > 0 -> current.coerceAtLeast(0f) + y
+    next && y < 0 -> current.coerceAtMost(0f) + y
+    else -> 0f
+}
+
+internal fun readerMatches(blocks: List<ReaderBlock>, query: String): List<Pair<Int, String>> {
+    val term = query.trim().take(120)
+    return blocks.asSequence().mapIndexedNotNull { index, block ->
+        if (term.isEmpty() && !block.role.startsWith("h")) return@mapIndexedNotNull null
+        val line = block.runs.joinToString("") { it.text }.trim()
+        val at = line.indexOf(term, ignoreCase = true)
+        if (at == -1 || line.isEmpty()) null else {
+            val start = (at - 20).coerceAtLeast(0)
+            index to ((if (start > 0) "…" else "") + line.substring(start).take(160))
+        }
+    }.take(200).toList()
+}
 
 /** Convert sanitized HTML or Markdown into native, selectable text. No WebView,
  * image loader, script or remote stylesheet runs when opening a story offline.
@@ -22,7 +44,8 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
     val stack = mutableListOf<String>()
     val counters = mutableMapOf<Int, Int>()
     val headings = setOf("h1", "h2", "h3", "h4", "h5", "h6")
-    val separate = headings + setOf("p", "div", "blockquote", "pre", "tr", "li", "hr", "ul", "ol")
+    val separate = headings + setOf("p", "div", "blockquote", "pre", "tr", "li", "hr", "ul", "ol", "figure", "figcaption")
+    var figures = 0
     var marker = ""
     var link = ""
     var length = 0
@@ -33,6 +56,7 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
                 "tr" in stack -> "table"
                 "li" in stack -> "list"
                 "blockquote" in stack -> "quote"
+                "figcaption" in stack -> "caption"
                 else -> stack.lastOrNull { it in headings } ?: "body"
             }
             val indent = stack.count { it == "ol" || it == "ul" }.coerceAtMost(4)
@@ -67,6 +91,15 @@ internal fun readerText(content: String, markdown: Boolean): List<ReaderBlock> {
         override fun head(node: Node, depth: Int) {
             val tag = node.nodeName()
             if (tag in separate) finish()
+            if (figures < 16 && (tag == "figure" || tag == "img" && html != content)) {
+                val figure = if (tag == "img") readerFigure("image", node.attr("src"), node.attr("alt")) else
+                    readerFigure(node.attr("data-media"), node.attr("data-url"), node.attr("data-label"))
+                if (figure != null) {
+                    finish()
+                    blocks.add(ReaderBlock("figure", 0, emptyList(), figure))
+                    figures++
+                }
+            }
             if (tag == "ol") counters[depth] = 0
             if (tag == "a") link = httpsSource(node.attr("href"))
             if (tag == "li") {

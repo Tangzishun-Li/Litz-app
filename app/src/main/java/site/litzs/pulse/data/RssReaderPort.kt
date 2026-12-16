@@ -32,6 +32,7 @@ internal data class RssEntry(
     val id:String, val feed:Long, val title:String, val link:String, val published:Long,
     val summary:String, val unread:Boolean, val starred:Boolean, val content:String?=null, val thumbnail:String?=null,
     val truncated: Boolean = false,
+    val author: String = "",
 ) {
     override fun toString() = "RssEntry(private)"
 }
@@ -42,7 +43,7 @@ internal data class RssMutation(val entryId:String,val read:Boolean?=null,val st
 
 internal object RssIntegration {
     @Volatile private var reader: RssReaderPort?=null
-    fun installed(ctx: Context):RssReaderPort?=reader?.takeIf{Part.RSS.enabled(ctx)}
+    fun installed(ctx: Context):RssReaderPort?=reader?.takeIf{Part.READ_YOU.enabled(ctx)}
     fun current(ctx:Context):RssSnapshot? {
         if(!Part.RSS.enabled(ctx))return null
         val saved=PulseService.cachedFeeds(ctx)?:return null
@@ -50,7 +51,7 @@ internal object RssIntegration {
     }
     fun install(ctx:Context,implementation:RssReaderPort){
         val previous = synchronized(RssRequests) {
-            require(implementation.api==1 && Part.RSS.enabled(ctx))
+            require(implementation.api==1 && Part.READ_YOU.enabled(ctx))
             ReaderSchedule.interrupt()
             synchronized(this) {
                 if (reader === implementation) return
@@ -71,17 +72,22 @@ internal object RssIntegration {
         return result
     }
     fun accountChanged(ctx: Context) {
-        stop()
+        RssRequests.stop()
         ReaderSchedule.gatewayChanged(ctx)
         dismissChannel(ctx, SourceSchedule.CHANNEL)
         ctx.getSharedPreferences("refresh", 0).edit().putBoolean("rss_grab", false).apply()
         // Only the last server response is ephemeral. Per-account rules remain intact.
-        ctx.getSharedPreferences("highlights", 0).edit().remove("feed_state").apply()
+        ctx.getSharedPreferences("highlights", 0).edit().remove("feed_state").remove("reader_gateway").apply()
         Highlights.put(ctx, Part.RSS, Glimpse(note = "账号已变化，请重新读取订阅"))
     }
 
     fun stop() {
         RssRequests.stop()
+        stopReading()
+    }
+
+    fun stopReading() {
+        RssRequests.reading.stop()
         ReaderSchedule.interrupt()
         val previous = synchronized(this) { reader.also { reader = null } }
         previous?.stop()
