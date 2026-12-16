@@ -1,6 +1,6 @@
 # Litz for Mac 预览版
 
-[返回首页](../README.md) · [手机与服务器](server.md) · [隐私与备份](privacy.md)
+[返回首页](../README.md) · [安装与源码构建](../macos/README.md) · [手机与服务器](server.md) · [隐私与备份](privacy.md)
 
 适用于运行 **macOS 14 或更新系统的 Apple 芯片 Mac**。初次打开可先不配对，在工作台观察这台 Mac 的 CPU、内存和网速。采样需要一点时间，缺少读数时会显示横线。
 
