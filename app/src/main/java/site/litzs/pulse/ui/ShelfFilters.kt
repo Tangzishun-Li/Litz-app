@@ -54,7 +54,7 @@ internal fun ShelfFilters(
             }
         }
         Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            TextButton({draft=ShelfFilter()},enabled=draft.active){Text("重置")}
+            TextButton({draft=ShelfFilter()},enabled=draft.active){ResetLabel()}
             Spacer(Modifier.weight(1f))
             Button({apply(draft)},enabled=count!=null){Text("查看 "+(count?:0)+" 本")}
         }
