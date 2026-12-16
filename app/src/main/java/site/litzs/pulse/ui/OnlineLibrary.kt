@@ -102,16 +102,16 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
     var view by remember { mutableStateOf<CatalogView?>(null) }
     val stack = remember { mutableStateListOf<CatalogView>() }
     var editing by remember { mutableStateOf<ReadingSource?>(null) }
-    var incoming by remember { mutableStateOf<RuleDocument?>(null) }
+    var incoming by remember { mutableStateOf<RulePlan?>(null) }
     var hit by remember { mutableStateOf<ShelfHit?>(null) }
     var sampleChapter by remember { mutableStateOf<Serials.Trial?>(null) }
     val detailScroll=rememberLazyListState()
     var chapters by remember { mutableStateOf(emptyList<WebChapter>()) }
     val managerScroll=rememberLazyListState()
-    val sourceView=remember { SourceView() }
     var diagnostic by remember {mutableStateOf(initialDiagnostic)}
     var fromDiagnostic by remember {mutableStateOf(false)}
     var query by rememberSaveable { mutableStateOf("") }
+    val sourceView=remember { SourceView().apply { searching.value=query.isNotEmpty() } }
     var busy by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var job by remember { mutableStateOf<Job?>(null) }
@@ -185,6 +185,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
         if(directBook!=null && page==PageKind.BOOK && hit?.url==directBook.hit.url){close();return}
         when (page) {
             PageKind.EDIT, PageKind.IMPORT -> {
+                incoming=null
                 page=if(fromSearch) PageKind.HUB else PageKind.SOURCES
                 fromSearch=false
             }
@@ -213,7 +214,12 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 }
             }
             PageKind.TEST -> if(initialDiagnostic!=null)close() else {page=PageKind.SOURCES;reload++}
-            PageKind.SOURCES -> if (selection!=null) selection=null else if (startManage) close() else page = PageKind.HUB
+            PageKind.SOURCES -> when {
+                selection!=null -> selection=null
+                sourceView.searching.value -> {sourceView.searching.value=false;query=""}
+                startManage -> close()
+                else -> page=PageKind.HUB
+            }
             else -> close()
         }
     }
@@ -236,24 +242,35 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
             page = PageKind.RESULTS
         }
     }
-    fun add(incoming: List<ReadingSource>) {
+    fun saveSource(site:ReadingSource) {
         go("保存书源") {
-            val previous=editing?.takeIf {page==PageKind.EDIT}
+            val previous=editing
             index = withContext(Dispatchers.IO) {
-                val next=if(previous==null)Sources.change(c,incoming)
-                    else Sources.replace(c,previous,incoming.single())
-                SourceIndex(next,c)
+                val next=synchronized(Sources) {
+                    check(Part.READER.enabled(c)) { "阅读模块已关闭" }
+                    if(previous!=null)Sources.replace(c,previous,site)
+                    else {
+                        val current=Sources.list(c)
+                        require(current.none { it.id==site.id || it.mode==site.mode && it.url==site.url }) {
+                            "已有相同地址的书源，请从书源管理中编辑"
+                        }
+                        val raw=JSONObject(site.raw.toString())
+                        SourceGrouping(SourceGrouping.load(c)).assign(raw)
+                        Sources.change(c,current+ReadingSource(raw))
+                    }
+                }
+                SourceIndex(next,c,fromSearch)
             }
             page = if (fromSearch) PageKind.HUB else PageKind.SOURCES
             fromSearch=false
-            message = "已保存 " + incoming.size + " 个书源"
+            message = "已保存 1 个书源"
         }
     }
     suspend fun preview(raw: String) {
         incoming = withContext(Dispatchers.IO) {
-            RuleLinks.read(c,raw).also { doc ->
+            RuleLinks.read(c,raw).let { doc ->
                 require(doc.items.any { it.site != null }) { "请在书源订阅中导入其他规则" }
-                doc.items.forEach { it.problem }
+                RuleImport.preview(c,null,doc)
             }
         }
         page = PageKind.IMPORT
@@ -310,7 +327,17 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 view?.list?.caption?.takeIf { it.isNotBlank() } ?: view?.site?.name.orEmpty()
             PageKind.BOOK -> if(sampleChapter==null)"书籍与章节" else "试读"
         }
-    LibrarySheet(caption, ::back) {
+    LibrarySheet(caption, ::back,headerActions={
+        if(page==PageKind.SOURCES && loaded) {
+            val searching=sourceView.searching.value
+            IconButton({
+                sourceView.searching.value=!searching
+                if(searching)query=""
+            },enabled=busy.isEmpty()) {
+                Glyph(Mark.SEARCH,if(searching)Tide else Print,21.dp,if(searching)"收起书源搜索" else "搜索书源")
+            }
+        }
+    }) {
         if(fromList!=null)Small("原书单  ·  "+fromList.name+"   "+fromList.author.ifBlank {"未标注作者，请自行核对"},Tide,lines=2)
         if (busy.isNotBlank())
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -342,7 +369,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 if (message.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
                 TextButton({message="";reload++}){Text("重新读取书源")}
             } else SourceManagement(index,query,{query=it},selection,{selection=it},busy.isEmpty(),
-                subscriptions={showSubscriptions=true},
+                subscriptions={showSubscriptions=true},notify={message=it},
                 edit={ editing=it; editorKey++; page=PageKind.EDIT },
                 pick={ pick.launch(arrayOf("*/*")) },
             scan={value -> go("读取书源"){preview(value)}},
@@ -377,7 +404,7 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                 key(editorKey) {
                     SourceEditor(
                         editing,
-                        save = { add(listOf(it)) },
+                        save = ::saveSource,
                         parse = { raw ->
                         go("读取书源") { preview(raw) }
                         },
@@ -413,7 +440,17 @@ internal fun OnlineLibrary(startManage: Boolean, close: () -> Unit, open: (Volum
                             go("正在获取目录") { chapters = WebRules.chapters(c, row.site, entry.url) }
                     },
                 )
-            PageKind.IMPORT -> incoming?.let { ImportSources(it, ::add) }
+            PageKind.IMPORT -> incoming?.let { plan ->
+                RulePreview(plan,busy.isBlank(),::back) { ids,options ->
+                    go("保存书源") {
+                        val count=withContext(Dispatchers.IO) { RuleImport.apply(c,plan,ids,options) }
+                        incoming=null
+                        page=if(fromSearch) PageKind.HUB else PageKind.SOURCES
+                        fromSearch=false
+                        message="已保存 "+count+" 个书源"
+                    }
+                }
+            }
             PageKind.RESULTS ->
                 view?.let { screen ->
                     val listing = screen.list

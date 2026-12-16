@@ -43,14 +43,15 @@ import androidx.compose.ui.platform.testTag
 
 /** Keep the actual projection and its position across editor / diagnostic subpages. */
 internal class SourceView {
-    val group=mutableStateOf<String?>(null)
+    val groups=mutableStateOf<Set<String>>(emptySet())
+    val searching=mutableStateOf(false)
     val filter=mutableStateOf(SiteFilter.ALL)
     val sort=mutableStateOf(SiteOrder.SAVED)
     val reverse=mutableStateOf(false)
     var last:SiteWindow?=null
 }
 internal data class SiteProjection(val index:SourceIndex,val query:String,val filter:SiteFilter,
-    val group:String?,val sort:SiteOrder,val reverse:Boolean)
+    val groups:Set<String>,val sort:SiteOrder,val reverse:Boolean)
 internal data class SiteWindow(val input:SiteProjection,val sites:List<ReadingSource>)
 
 @Composable

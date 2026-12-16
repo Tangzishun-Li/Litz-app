@@ -634,6 +634,72 @@ class ReadingPerformanceTest {
         ui.runOnIdle {assertEquals(listOf(owned.id),actions)}
     }
 
+    @Test fun sourceToolbarWith455RowsCanFilterSeveralGroupsAndPreviewBeforeWriting() {
+        val before=Sources.list(ctx)
+        val saved=SourceGrouping.load(ctx)
+        val batch=List(455){i-> ReadingSource(fixtureBook("https://group$i.invalid/","溪谷 "+(i+1))
+            .put("bookSourceGroup",when(i) {0 -> ""; 1 -> "冬日,故事";2 -> "冬日";else -> "书单 "+(i+1)})) }
+        var open by mutableStateOf(true)
+        fun visible(value:String) {
+            ui.waitUntil(12000){ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithText(value).assertIsDisplayed()
+        }
+        fun tap(value:String) {visible(value);ui.onNodeWithText(value).performClick()}
+        try {
+            SourceGrouping(emptyList()).save(ctx)
+            Sources.change(ctx,batch,before.mapTo(hashSetOf()){it.id})
+            ui.setContent { ChajianTheme { if(open)OnlineLibrary(true,{open=false},{fail("Unexpected book")}) } }
+            visible("溪谷 1")
+            ui.onNode(hasSetTextAction()).assertDoesNotExist()
+            capture("source-manager")
+            ui.onNodeWithContentDescription("搜索书源").performClick()
+            ui.onNode(hasSetTextAction()).performTextReplacement("溪谷 455")
+            visible("溪谷 455")
+            ui.onNodeWithText("溪谷 1").assertDoesNotExist()
+            ui.onNodeWithContentDescription("收起书源搜索").performClick()
+            visible("溪谷 1")
+            ui.onNodeWithContentDescription("筛选分组").performClick()
+            tap("未分组")
+            tap("冬日")
+            capture("source-groups")
+            ui.onNode(hasSetTextAction()).performTextReplacement("455")
+            tap("书单 455")
+            tap("确定分组")
+            visible("当前 4  ·  全部状态")
+            visible("溪谷 455")
+            tap("批量")
+            tap("全选当前")
+            visible("已选 4")
+            ui.onNodeWithText("分组").performScrollTo().performClick()
+            visible("整理 4 个书源")
+            ui.onNode(hasSetTextAction()).performTextReplacement("选读，选读")
+            tap("保存")
+            visible("已更新 4 个书源")
+            assertEquals("冬日,故事,选读",Sources.list(ctx)[1].group)
+            assertEquals(4,Sources.list(ctx).count {"选读" in it.groups})
+            tap("自动分组")
+            visible("添加规则")
+            ui.waitUntil(8000){ui.onAllNodes(hasText("添加规则") and isEnabled()).fetchSemanticsNodes().size==1}
+            tap("添加规则")
+            visible("添加分组规则")
+            ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("^溪谷 45[0-5]$")
+            ui.onAllNodes(hasSetTextAction())[1].performTextReplacement("近读")
+            tap("预览命中")
+            visible("命中 6 个")
+            assertTrue(Sources.list(ctx).none { "近读" in it.groups })
+            tap("同时整理已有书源")
+            capture("source-rule-preview")
+            tap("保存并整理")
+            visible("已整理 6 个书源")
+            assertEquals(6,Sources.list(ctx).count {"近读" in it.groups})
+            assertEquals("书单 455,选读,近读",Sources.list(ctx).last().group)
+        } finally {
+            ui.runOnIdle {open=false}
+            SourceGrouping(saved).save(ctx)
+            Sources.change(ctx,before,batch.mapTo(hashSetOf()){it.id})
+        }
+    }
+
     @Test fun shortPreviewCanReachTheLastSourceAndSubmitTheRemainingSelection() {
         val items=List(64){i->RuleItem.from(fixtureBook("https://s$i.invalid/","清单书源 "+(i+1)),"books")}
         val doc=RuleDocument(io.legado.app.data.entities.RuleSubType.BOOK_SOURCE,items)

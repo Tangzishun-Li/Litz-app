@@ -1492,6 +1492,122 @@ class RuleSubscriptionTest {
         assertEquals(page,ReadingCleanup.apply(c,book,page,false))
     }
 
+    @Test fun multiGroupFilteringRulePreviewAndStaleBatchKeepTheLibrary():Unit=runBlocking {
+        val prior=SourceGrouping.load(c)
+        val sites=List(455) { i->
+            ReadingSource(fixtureBook("https://s$i.river.invalid/novel/?q=secret#part","晨读 "+(i+1))
+                .put("bookSourceGroup",when(i%5) {
+                    0 -> ""
+                    1 -> "远行,冬日,远行"
+                    2 -> "冬日"
+                    else -> "小组 "+i
+                }))
+        }
+        try {
+            Sources.change(c,sites)
+            val index=SourceIndex(sites)
+            assertEquals(91,index.ungroupedCount)
+            val subset=index.filter("晨读",SiteFilter.ALL,setOf("","远行","冬日"),SiteOrder.SAVED)
+            assertEquals(sites.filterIndexed { i,_->i%5<3 },subset)
+            val rules=listOf(
+                SourceGroupRule(SourceField.NAME,"^晨读 [0-9]+","手边"),
+                SourceGroupRule(SourceField.HOST,"RIVER\\.invalid$","手边"),
+                SourceGroupRule(SourceField.ADDRESS,"river\\.invalid/novel/","故事"),
+                SourceGroupRule(SourceField.ADDRESS,"secret|part","不应命中"),
+            )
+            val engine=SourceGrouping(rules)
+            val all=Sources.list(c)
+            val before=all.map { it.raw.toString() }
+            val inspected=engine.preview(all)
+            assertEquals(listOf(455,455,455,0),inspected.results.map { it.count })
+            assertEquals(listOf("晨读 1","晨读 2","晨读 3"),inspected.results.first().samples)
+            assertEquals(455,inspected.matches)
+            assertEquals(455,inspected.changed)
+            assertEquals(before,Sources.list(c).map { it.raw.toString() })
+            val ids=subset.mapTo(hashSetOf()) { it.id }
+            val adjusted=SourceChanges(group="春日；春日").apply(c,SourceIndex(all,c,false),ids)
+            assertFalse(adjusted.includeBatches)
+            assertTrue(runCatching { inspected.save(c,true) }.isFailure)
+            assertEquals(prior,SourceGrouping.load(c))
+            assertTrue(Sources.list(c).none { it.id in ids && "手边" in it.groups })
+            val now=engine.preview(Sources.list(c))
+            now.save(c,true)
+            val applied=Sources.list(c)
+            assertEquals(all.map { it.id },applied.map { it.id })
+            assertEquals(listOf("远行","冬日","春日","手边","故事"),applied[1].groups)
+            assertEquals("远行,冬日,春日,手边,故事",applied[1].group)
+            assertEquals(sites[1].ruleVersion,applied[1].ruleVersion)
+            assertTrue(applied[1].raw.obj("customExtension").getBoolean("keep"))
+            assertEquals(rules,SourceGrouping.load(c))
+            assertEquals(0,SourceGrouping(SourceGrouping.load(c)).preview(applied).changed)
+            SourceGrouping(emptyList()).preview(applied).save(c,false)
+            assertTrue(SourceGrouping.load(c).isEmpty())
+            assertEquals("远行,冬日,春日,手边,故事",Sources.list(c)[1].group)
+        } finally { SourceGrouping(prior).save(c) }
+    }
+
+    @Test fun automaticGroupsAreBoundedAndRespectImportOptionsIdsAndUndo():Unit=runBlocking {
+        val prior=SourceGrouping.load(c)
+        val valid=SourceGroupRule(SourceField.NAME,"山色|海岸","风景")
+        listOf("[","(?=书)","(a+)+","x{900}","a".repeat(161),".*","").forEach { bad->
+            assertTrue(runCatching { SourceGrouping(listOf(valid.copy(expression=bad))) }.isFailure)
+        }
+        assertTrue(runCatching { SourceGrouping(listOf(valid,valid)) }.isFailure)
+        assertTrue(runCatching { SourceGrouping(listOf(valid.copy(group="分组,多个"))) }.isFailure)
+        assertTrue(runCatching { SourceGrouping(List(21){valid.copy(group="组 "+it)}) }.isFailure)
+        assertEquals(prior,SourceGrouping.load(c))
+        val site=ReadingSource(fixtureBook("https://walk.invalid/","山色",1L)
+            .put("pulseId",digest("stable-id")).put("bookSourceGroup","本地")
+            .put("enabled",false).put("enabledExplore",false).put("customOrder",71))
+        val other=ReadingSource(fixtureBook("https://keep.invalid/","原顺序"))
+        try {
+            Sources.change(c,listOf(other,site))
+            SourceGrouping(listOf(valid)).preview(Sources.list(c)).save(c,false)
+            assertEquals("本地",Sources.list(c)[1].group)
+            val updated=fixtureBook(site.url,"清单名",2L).put("bookSourceGroup","原组,原组")
+            val repeated=fixtureBook(site.url,"旧版本",1L)
+            val doc=RuleLinks.read(c,JSONArray().put(repeated).put(updated).toString())
+            assertEquals(1,doc.duplicates)
+            val local=RuleImport.preview(c,null,doc)
+            assertEquals(1,local.automaticRules)
+            assertTrue("本地" in local.knownGroups)
+            assertEquals(setOf(site.id),local.importedIds(local.selected))
+            assertEquals(1,RuleImport.apply(c,local,local.selected,KeepOptions(group="本地，指定;指定")))
+            val fresh=Sources.list(c)[1]
+            assertEquals(site.id,fresh.id)
+            assertEquals(other.id,Sources.list(c).first().id)
+            assertEquals(1,Sources.list(c).count { it.url==site.url })
+            assertEquals("山色",fresh.name)
+            assertEquals("本地,原组,指定,风景",fresh.group)
+            assertFalse(fresh.enabled || fresh.raw.getBoolean("enabledExplore"))
+            assertEquals(71,fresh.raw.getInt("customOrder"))
+            assertEquals(2L,fresh.raw.getLong("lastUpdateTime"))
+            assertTrue(runCatching { RuleImport.apply(c,local,local.selected,KeepOptions()) }.isFailure)
+            val again=RuleImport.preview(c,null,doc)
+            assertTrue(again.selected.isEmpty())
+            assertTrue(runCatching {
+                RuleImport.apply(c,again,again.visible.ids,KeepOptions(group="组".repeat(512)))
+            }.isFailure)
+            assertEquals(fresh.raw.toString(),Sources.list(c)[1].raw.toString())
+            val owner=RuleSub(id=51004L,name="星光",url="https://coast.invalid/list",autoUpdate=true)
+            store.insert(owner)
+            val incoming=fixtureBook("https://shore.invalid/","海岸",1L)
+            fun find()=Sources.list(c).single { it.url=="https://shore.invalid/" }
+            suspend fun preview()=RuleImport.preview(c,owner,RuleLinks.read(c,incoming.toString()))
+            val first=preview()
+            assertEquals(1,RuleImport.apply(c,first,first.selected,KeepOptions(group="自选")))
+            assertEquals("小说,旅行,自选,风景",find().group)
+            assertEquals(RuleStatus.EXISTING,preview().choices.single().status)
+            incoming.put("lastUpdateTime",2L)
+            SourceGrouping(listOf(valid,valid.copy(group="海边"))).save(c)
+            assertEquals(1,RuleImport.apply(c,preview(),emptySet(),KeepOptions(),true))
+            assertEquals("小说,旅行,自选,风景,海边",find().group)
+            assertEquals(1,RuleImport.rollback(c,owner))
+            assertEquals("小说,旅行,自选,风景",find().group)
+            assertEquals(1L,find().raw.getLong("lastUpdateTime"))
+        } finally { SourceGrouping(prior).save(c) }
+    }
+
     @Test fun largeSubscriptionFilteringAndBatchEdits(): Unit=runBlocking {
         val n=1800
         val json=JSONArray()

@@ -468,21 +468,24 @@ internal fun ColumnScope.RulePreview(
 ) {
     val c=LocalContext.current
     val prefs=remember { c.getSharedPreferences("reader_rule_options",0) }
-    var options by remember(plan) { mutableStateOf(KeepOptions(
+    val books=plan.document.type==RuleSubType.BOOK_SOURCE
+    val standalone=books && plan.owner==null
+    var options by remember(plan) { mutableStateOf(if(standalone)KeepOptions() else KeepOptions(
         prefs.getBoolean("keepName",true),prefs.getBoolean("keepGroup",true),prefs.getBoolean("keepEnabled",true))) }
     var picked by remember(plan){mutableStateOf(plan.selected)}
     var term by remember(plan){mutableStateOf("")}
     var status by remember(plan){mutableStateOf<RuleStatus?>(null)}
-    var group by remember(plan){mutableStateOf<String?>(null)}
+    var groups by remember(plan){mutableStateOf(emptySet<String>())}
+    var choosing by remember(plan){mutableStateOf(false)}
     var onlyPicked by remember(plan){mutableStateOf(false)}
     var settings by remember { mutableStateOf(false) }
     var takeover by remember(plan){mutableStateOf(false)}
     val counts=plan.counts
     val filter=term.trim()
     val byStatus=status
-    val byGroup=group
+    val byGroup=groups
     val subset=if(onlyPicked)picked else null
-    val unfiltered=filter.isBlank() && byStatus==null && byGroup==null
+    val unfiltered=filter.isBlank() && byStatus==null && byGroup.isEmpty()
     // Do not let Select All apply a previous filter's rows during a long-list debounce.
     val results by key(plan,filter,byStatus,byGroup) {
         produceState<RuleRows?>(if(unfiltered)plan.visible else null) {
@@ -505,8 +508,17 @@ internal fun ColumnScope.RulePreview(
         OutlinedTextField(term,{term=it.take(120)},Modifier.weight(1f).testTag("rule-preview-filter"),
             placeholder={Text("名称、分组或域名",maxLines=1)},singleLine=true,shape=RoundedCornerShape(16.dp),
             trailingIcon={if(term.isNotEmpty())IconButton({term=""}){Glyph(Mark.CLOSE,Quiet,17.dp,"清除预览关键词")}})
-        TextButton({settings=true}) { Text("导入选项") }
+        TextButton({settings=true},enabled=active) {
+            Column(Modifier.widthIn(max=108.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                Text("导入选项")
+                if(books)Small(if(options.group.isBlank())"指定分组" else
+                    (if(options.append)"追加 " else "替换为 ")+options.group,Tide,lines=1)
+            }
+        }
     }
+    if(choosing)SourceGroupPicker("筛选分组",remember(plan){
+        if(plan.ungrouped==0)plan.groups else mapOf("" to plan.ungrouped)+plan.groups
+    },groups,{choosing=false}){groups=it;choosing=false}
     val filters:@Composable ()->Unit = {
         ImportMeter(plan.document, visible.size, picked.size)
         LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
@@ -521,12 +533,13 @@ internal fun ColumnScope.RulePreview(
         }
         val groupNames=remember(plan){plan.groups.keys.toList()}
         if(groupNames.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-            item {FilterChip(group==null,{group=null},label={Text("全部分组")})}
+            item {FilterChip(groups.isEmpty(),{groups=emptySet()},label={Text("全部分组")})}
+            if(groupNames.size>4)item { IconButton({choosing=true}){Glyph(Mark.FOLDER,Tide,20.dp,"筛选分组")} }
             if(plan.ungrouped>0)item {
-                FilterChip(group=="",{group=if(group=="")null else ""},label={Text("未分组 "+plan.ungrouped)})
+                FilterChip("" in groups,{groups=if("" in groups)groups-"" else groups+""},label={Text("未分组 "+plan.ungrouped)})
             }
             items(groupNames,key={it}) { name->
-                FilterChip(group==name,{group=if(group==name)null else name},label={Text(name+" "+plan.groups[name],maxLines=1)})
+                FilterChip(name in groups,{groups=if(name in groups)groups-name else groups+name},label={Text(name+" "+plan.groups[name],maxLines=1)})
             }
         }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -594,16 +607,22 @@ internal fun ColumnScope.RulePreview(
                 BookSwitch("保留原名称",opt.keepName){opt=opt.copy(keepName=it)}
                 BookSwitch("保留原分组",opt.keepGroup){opt=opt.copy(keepGroup=it)}
                 BookSwitch("保留启用状态",opt.keepEnabled,"同时保留发现页开关"){opt=opt.copy(keepEnabled=it)}
-                OutlinedTextField(opt.group,{ opt=opt.copy(group=it.take(90)) },label={Text("指定分组（可选）")},
+                if(books) {
+                    SourceGroupEntry(opt.group,plan.knownGroups) { opt=opt.copy(group=it) }
+                    if(plan.automaticRules>0)Small("另有 "+plan.automaticRules+" 条自动分组规则，命中后追加。",Tide)
+                    if(plan.conflicts.isNotEmpty() && !takeover)Small("仅关联的书源会保留原有分组。",Copper)
+                    Small("导入只保存规则，脚本需要另行授权。",lines=2)
+                } else OutlinedTextField(opt.group,{ opt=opt.copy(group=it.take(90)) },label={Text("指定分组（可选）")},
                     placeholder={Text("多个分组用逗号分隔")},singleLine=true)
                 if (opt.group.isNotBlank()) BookSwitch("追加分组",opt.append,"关闭后使用指定分组替换原分组"){opt=opt.copy(append=it)}
             }
         },confirmButton={TextButton({
             options=opt
-            prefs.edit().putBoolean("keepName",opt.keepName).putBoolean("keepGroup",opt.keepGroup)
+            if(!standalone)prefs.edit().putBoolean("keepName",opt.keepName).putBoolean("keepGroup",opt.keepGroup)
                 .putBoolean("keepEnabled",opt.keepEnabled).apply()
             settings=false
-        }){Text("确定")}},dismissButton={TextButton({settings=false}){Text("取消")}})
+        },enabled=!books || opt.group.length<=512 && (opt.group.isBlank() || sourceGroupNames(opt.group).isNotEmpty())){Text("确定")}},
+            dismissButton={TextButton({settings=false}){Text("取消")}})
     }
 }
 
