@@ -186,7 +186,7 @@ chmod 600 "$HOME/rss.json"
 docker compose exec -T litz python manage.py import-rss < "$HOME/rss.json"
 ```
 
-- **文章收件箱**使用已绑定手机的签名请求访问当前账号。打开 **RSS 订阅 → 阅读** 后可同步已抓取的文章，并把已读与星标操作写回 FreshRSS。这些操作也影响同一账号的其他客户端。网关升级后先点「重新读取状态」获取能力列表，旧版仍可使用原来的维护功能。
+- **文章收件箱**使用已绑定手机的签名请求访问当前账号。在 **工作台 → [RSS 阅读](rss-reader.md)** 同步已抓取的文章。首次同步会读取网关能力。已读与星标写回 FreshRSS 后，在同一账号的其他客户端也能看到。要抓取、分类或诊断，请打开 **收藏馆 → RSS 订阅**。
 - **只读预览**在单个订阅的详情中。它仅查看摘要，不会写入已读或星标。
 - **订阅维护**支持读取分类、未读数、接口状态，以及改名、移动和按分类添加视频。YouTube 支持频道 ID，解析公开账号名还需要服务器可访问对应频道页。
 - 哔哩哔哩可以增加 `"bili": "https://rsshub.example.org/bilibili/user/video"`。需要你自己可用的 RSSHub 地址，FreshRSS 将从该地址抓取。
@@ -211,16 +211,16 @@ python3 export_codex_quota.py "$HOME/litz-quota.json" &&
 
 ### 音乐库与飞牛 fnOS
 
-查看个人歌单请看[网易云账号授权与分享歌单](music-account.md)。不需要个人歌单时可跳过授权。
+查看个人歌单请看[网易云账号授权与分享歌单](music-account.md)。用手机授权须先在个人网关启用该功能。按歌单[自动接收新增曲目](playlist-follow.md)需要额外配对接收端。不需要个人歌单时可跳过授权。
 
 播放已有音乐请先看[飞牛直连与服务器中转](../selfhost/fnos/README.md)。以下步骤用于从服务器派单入库。
 
 服务器需要检索、试听时，在 `selfhost` 运行 `docker compose --profile music up -d music-dl`。音乐后端只面向 Compose 内部网络。已有 HTTPS 服务可保持运行。
 
-1. 在手机 **音乐库 → 连接飞牛** 生成 NAS 专用的 20 位配对码。
+1. 在手机打开 **音乐 → 网易云歌单 → 已选歌单 → 飞牛自动入库**，点 **生成飞牛配对码**。也可从音乐管理中的飞牛接收端入口生成 20 位配对码。
 2. 将 `selfhost/fnos` 整个目录复制到 NAS 的项目目录。进入这个目录，创建 `config`、`library`、`existing` 三个子目录。`library` 是入库位置，`existing` 是可选的只读曲库入口。可以修改 Compose 左侧路径，指向自己的共享文件夹。
 3. 在含有 `compose.yaml` 的目录建立 `.env`，写入 `LITZ_SERVER=https://litz.example.org`。把配对码单独写入 `config/pair.txt`。在飞牛 Docker 的 Compose 中建立项目，使用该目录启动。
-4. 接收端主动连接服务器。手机显示在线后移除 `pair.txt`。保留 `identity` 数据卷。可在手机发起索引，索引会向服务器发送曲库元数据。新增文件落在 `library`，已有文件夹以只读方式挂载。
+4. 接收端主动连接服务器。手机显示在线后移除 `pair.txt`。保留 `identity` 数据卷。可在手机发起索引，索引会向服务器发送曲库元数据。新增文件落在 `library`，已有文件夹以只读方式挂载。请确保接收端能在 `library` 中创建文件和硬链接，播放器能读取这个目录。
 5. 先用一首自己有权保存的作品测试。检索、试听和下载取决于来源平台。NAS 无需向公网开放接收端口。
 
 ### 云端书库
