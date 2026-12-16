@@ -227,9 +227,9 @@ internal object NasAccess {
 internal val Track.onNas get() = document.startsWith("litz-nas:")
 internal data class NasGroup(val id:String,val title:String,val by:String,val count:Int,val album:Boolean,val performer:Boolean=false,val cover:String="")
 internal data class NasPage(val groups:List<NasGroup> = emptyList(), val tracks:List<Track> = emptyList(),
-    val more:Boolean = false, val total:Int = tracks.size)
+    val more:Boolean = false, val total:Int = tracks.size, val songPage: Int = 0)
 internal enum class NasList(val title: String) {
-    RECENT("最近入库"), PLAYLISTS("歌单"), FAVORITES("喜欢"), SEARCH("找歌")
+    TRACKS("歌曲"), PLAYLISTS("歌单"), FAVORITES("喜欢"), RECENT("专辑"), SEARCH("搜索")
 }
 
 internal class NasMusic(val profile: NasProfile, private val client: OkHttpClient = PlaybackTransport.use(http),private val original:String=profile.identity) {
@@ -318,9 +318,10 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
     private suspend fun bytes(req:Request):ByteArray = withContext(Dispatchers.IO) {
         client.newCall(req).execute().use { bounded(it,6 shl 20) }
     }
-    // A row scrolled out of view must release its transfer and its cover slot.
-    // Keep metadata and playlist writes on their existing execution path.
-    private suspend fun artwork(req:Request):ByteArray = suspendCancellableCoroutine { wait ->
+    private suspend fun artwork(req: Request) = cancellableRead(req, 2 shl 20)
+    // Scrolling away or cancelling a whole-library read must release the HTTP slot.
+    // Do not change the separate write path or replay playlist changes.
+    private suspend fun cancellableRead(req: Request, cap: Int): ByteArray = suspendCancellableCoroutine { wait ->
         val job=client.newCall(req)
         wait.invokeOnCancellation { job.cancel() }
         job.enqueue(object:Callback {
@@ -328,7 +329,7 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                 wait.resumeWith(Result.failure(e))
             }
             override fun onResponse(call:Call,response:Response) {
-                val value=try { Result.success(response.use { bounded(it,2 shl 20) }) }
+                val value=try { Result.success(response.use { bounded(it,cap) }) }
                     catch(e:Exception) { Result.failure(e) }
                 wait.resumeWith(value)
             }
@@ -336,7 +337,8 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
     }
     private suspend fun query(name: String, vararg args: Pair<String,String>): JSONObject =
         withContext(Dispatchers.IO) {
-            val data = bytes(profile.request(name,args.toMap()))
+            val req = profile.request(name, args.toMap())
+            val data = if (name == "search3") cancellableRead(req, 6 shl 20) else bytes(req)
             val root = JSONObject(data.decodeToString()).getJSONObject("subsonic-response")
             if (root.optString("status")!="ok") throw NasError(when(root.optJSONObject("error")?.optInt("code")) {
                 40,41,42,43,44 -> "音乐账号或 API 密钥未通过验证"
@@ -408,6 +410,18 @@ internal class NasMusic(val profile: NasProfile, private val client: OkHttpClien
                     val record = if(group.album) query("getAlbum","id" to id(group.id)).optJSONObject("album")
                         else query("getPlaylist","id" to id(group.id)).optJSONObject("playlist")
                     tracks(songs(record,if(group.album)"song" else "entry"))
+                }
+                kind == NasList.TRACKS -> {
+                    val count = 120
+                    // OpenSubsonic all-songs search on Navidrome. Do not walk albums:
+                    // even a library with one album per song costs one request per page.
+                    val root = query("search3", "query" to "\"\"", "songCount" to (count + 1).toString(),
+                        "songOffset" to (page * count).toString(), "albumCount" to "0", "artistCount" to "0")
+                        .optJSONObject("searchResult3") ?: throw NasError("当前服务未返回歌曲列表，可切换到专辑或歌单")
+                    val raw = root.optJSONArray("song")?.objects().orEmpty()
+                    if (raw.size > count + 1) throw NasError("当前服务不支持歌曲分页，可切换到专辑或歌单")
+                    val batch = raw.take(count).filterNot { it.optBoolean("isVideo") || it.optBoolean("isDir") }.map(::song)
+                    NasPage(tracks = batch.distinctBy { it.key }, more = raw.size > count, songPage = page)
                 }
                 kind==NasList.PLAYLISTS -> NasPage(groups=groups(query("getPlaylists")
                     .optJSONObject("playlists"),"playlist",false))
