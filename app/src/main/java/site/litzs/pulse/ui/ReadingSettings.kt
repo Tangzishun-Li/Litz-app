@@ -7,6 +7,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,7 +38,7 @@ internal fun BookSwitch(
     Row(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(15.dp))
-            .clickable { changed(!on) }
+            .toggleable(value=on,role=Role.Switch,onValueChange=changed)
             .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -46,7 +47,7 @@ internal fun BookSwitch(
             Strong(label, 16)
             if (explain.isNotBlank()) Small(explain, lines = 3)
         }
-        Switch(on, changed)
+        Switch(on, null)
     }
 }
 
@@ -57,18 +58,21 @@ internal fun StepSetting(
     range: IntRange,
     unit: String = "",
     step: Int = 1,
+    format: ((Int)->String)? = null,
     change: (Int) -> Unit,
 ) {
     var sliding by remember(value) { mutableFloatStateOf(value.toFloat()) }
     val num = sliding.roundToInt().coerceIn(range)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.widthIn(min = 70.dp)) {
+    val display=format?.invoke(num) ?: (num.toString()+unit)
+    Row(Modifier.fillMaxWidth().heightIn(min=52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.widthIn(min = 76.dp,max=108.dp)) {
             Strong(label, 15)
-            Caption(if (num < 0) "跟随系统" else num.toString() + unit, Tide)
+            Small(display,Tide,lines=1)
         }
         TextButton(
             onClick = { change((value - step).coerceIn(range)) },
-            modifier = Modifier.size(40.dp),
+            enabled=value>range.first,
+            modifier = Modifier.size(44.dp).semantics {contentDescription="减小"+label},
             contentPadding = PaddingValues(0.dp),
         ) {
             Text("−", fontSize = 22.sp)
@@ -76,13 +80,14 @@ internal fun StepSetting(
         Slider(
             value = sliding,
             onValueChange = { sliding = it },
-            onValueChangeFinished = { change(num) },
-            modifier = Modifier.weight(1f),
+            onValueChangeFinished = { change(sliding.roundToInt().coerceIn(range)) },
+            modifier = Modifier.weight(1f).semantics {contentDescription=label;stateDescription=display},
             valueRange = range.first.toFloat()..range.last.toFloat(),
         )
         TextButton(
             onClick = { change((value + step).coerceIn(range)) },
-            modifier = Modifier.size(40.dp),
+            enabled=value<range.last,
+            modifier = Modifier.size(44.dp).semantics {contentDescription="增大"+label},
             contentPadding = PaddingValues(0.dp),
         ) {
             Text("+", fontSize = 21.sp)
@@ -173,13 +178,13 @@ private fun Palette(r: ReadingSession) {
 @Composable
 private fun DisplaySettings(r: ReadingSession) {
     val s = r.style
-    StepSetting("亮度", s.brightness, -1..100, "%", 5) { r.set(s.copy(brightness = it)) }
+    StepSetting("亮度", s.brightness, -1..100, "%", 5,
+        format={if(it<0)"跟随系统" else "$it%"}) { r.set(s.copy(brightness = it)) }
     if (s.brightness >= 0)
         TextButton(onClick = { r.set(s.copy(brightness = -1)) }) { Text("恢复系统亮度") }
     BookSwitch("保持亮屏", s.awake, "只在阅读页生效") { r.set(s.copy(awake = it)) }
     BookSwitch("隐藏状态栏和导航栏", s.hideBars) { r.set(s.copy(hideBars = it)) }
     BookSwitch("锁定竖屏", s.portrait) { r.set(s.copy(portrait = it)) }
-    BookSwitch("显示章节与页脚", s.footer) { r.set(s.copy(footer = it)) }
     if (!r.book.fixed) BookSwitch("阅读尺", s.ruler, "在正文上拖动色带定位当前行") { r.set(s.copy(ruler = it)) }
 }
 
@@ -257,9 +262,11 @@ private fun PageSettings(r: ReadingSession) {
             r.set(s.copy(turnMs = listOf(70, 110, 220)[it]))
         }
     }
-    BookSwitch("音量键翻页", s.volume, "音量减向后翻，音量加向前翻") { r.set(s.copy(volume = it)) }
+    Section("按键翻页")
+    Small("方向键或翻页键逐屏翻页，空格向后，Shift + 空格向前。长按只翻一屏。",lines=3)
+    BookSwitch("音量键翻页", s.volume, "音量减向后，音量加向前。打开菜单后恢复系统音量键。") { r.set(s.copy(volume = it)) }
     StepSetting("自动间隔", s.rate, 5..180, " 秒", 5) { r.set(s.copy(rate = it)) }
-    Button(
+    if(!r.previewing)Button(
         onClick = {
             r.auto = !r.auto
             r.visible = false
@@ -271,10 +278,10 @@ private fun PageSettings(r: ReadingSession) {
 }
 
 @Composable
-internal fun ReadingSettings(r: ReadingSession) {
+internal fun ReadingSettings(r:ReadingSession,settingsTab:MutableIntState,settingsScroll:ScrollState) {
     val s = r.style
     val c = r.context
-    var index by rememberSaveable { mutableIntStateOf(0) }
+    var index by settingsTab
     var warning by remember { mutableStateOf("") }
     val pick =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -291,51 +298,18 @@ internal fun ReadingSettings(r: ReadingSession) {
                 }
         }
     val fixed = r.book.fixed
-    val groups=if(fixed)listOf("图片","翻页","屏幕","方案") else listOf("字体","间距","纸张","翻页","屏幕","方案")
+    val groups=if(fixed)listOf("图片","页面","翻页","屏幕","方案") else listOf("字体","间距","页面","纸张","翻页","屏幕","方案")
     PreviewToolbar(r)
-    ChoiceRow(groups, index) { index = it }
+    ReadingTabs(groups,index) {index=it}
     key(index) {
         Column(
             Modifier.fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(settingsScroll)
                 .padding(top = 7.dp, bottom = 25.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             val tab = groups[index]
-            if (!fixed && index < 3) {
-                Text(
-                    "清风徐来，水波不兴。\n白露横江，水光接天。",
-                    Modifier.fillMaxWidth()
-                        .background(s.stock.background, RoundedCornerShape(19.dp))
-                        .border(1.dp, Line, RoundedCornerShape(19.dp))
-                        .padding(16.dp),
-                    color = s.stock.foreground,
-                    fontSize = s.size.sp,
-                    lineHeight = (s.size * s.line / 100f).sp,
-                    letterSpacing = (s.spacing / 25f).em,
-                    fontFamily =
-                        when (s.family) {
-                            0,
-                            1 -> WenKai
-                            3 -> FontFamily.Serif
-                            5 ->
-                                remember(s.family, warning) {
-                                    runCatching {
-                                            FontFamily(
-                                                android.graphics.Typeface.createFromFile(
-                                                    File(c.filesDir, "reader-font")
-                                                )
-                                            )
-                                        }
-                                        .getOrDefault(FontFamily.Default)
-                                }
-                            else -> FontFamily.SansSerif
-                        },
-                    fontWeight =
-                        if (s.bold) FontWeight.Bold
-                        else if (s.family == 1) FontWeight.Medium else FontWeight.Normal,
-                )
-            }
+            if(!fixed && index<4)PageSample(s,tab,r.context,warning)
             when (tab) {
                 "图片" -> {
                     if (!s.strip) {
@@ -366,7 +340,8 @@ internal fun ReadingSettings(r: ReadingSession) {
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(if (current) SoftSea else Paper)
                                         .clickable {
-                                            if (i == 5 && !self) pick.launch(arrayOf("*/*"))
+                                            if (i == 5 && !self && r.previewing) warning="结束试调后可导入字体"
+                                            else if (i == 5 && !self) pick.launch(arrayOf("*/*"))
                                             else r.set(s.copy(family = i, original = false))
                                         }
                                         .padding(horizontal = 9.dp, vertical = 8.dp),
@@ -403,19 +378,25 @@ internal fun ReadingSettings(r: ReadingSession) {
                     StepSetting("行高", s.line, 110..260, "%", 5) {
                         r.set(s.copy(line = it, original = false))
                     }
-                    StepSetting("段后", s.gap, 0..200, "%", 5) {
+                    StepSetting("段后距", s.gap, 0..200, "%", 5) {
                         r.set(s.copy(gap = it, original = false))
                     }
-                    StepSetting("字距", s.spacing, -4..14) {
+                    StepSetting("字距", s.spacing, -4..14,format={"${it*4}%"}) {
                         r.set(s.copy(spacing = it, original = false))
                     }
-                    StepSetting("首行", s.indent, 0..4, " 字") {
+                    StepSetting("首行缩进", s.indent, 0..4, " 字") {
                         r.set(s.copy(indent = it, original = false))
                     }
-                    StepSetting("左右", s.side, 4..60, " dp", 2) { r.set(s.copy(side = it)) }
-                    StepSetting("上下", s.margin, 0..48, " dp", 2) { r.set(s.copy(margin = it)) }
                     BookSwitch("两端对齐", s.align) { r.set(s.copy(align = it, original = false)) }
+                    Section("章标题","试调默认间距") {
+                        val base=ReadingStyle()
+                        r.preview(s.copy(line=base.line,gap=base.gap,spacing=base.spacing,indent=base.indent,
+                            align=base.align,titleScale=base.titleScale,titleGap=base.titleGap,original=false))
+                    }
+                    StepSetting("标题大小",s.titleScale,100..170,"%",2){r.set(s.copy(titleScale=it,original=false))}
+                    StepSetting("标题后距",s.titleGap,0..220,"%",5){r.set(s.copy(titleGap=it,original=false))}
                 }
+                "页面" -> PageInsets(r)
                 "翻页" -> PageSettings(r)
                 "纸张" -> Palette(r)
                 "屏幕" -> DisplaySettings(r)
@@ -430,14 +411,40 @@ internal fun ReadingSettings(r: ReadingSession) {
 }
 
 @Composable
+internal fun ReadingToolGroup(title:String,content:@Composable ColumnScope.()->Unit) {
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+        Strong(title,14,Quiet,Modifier.padding(start=4.dp,top=4.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Paper),content=content)
+    }
+}
+
+@Composable
+internal fun ReadingToolRow(icon:Mark,label:String,detail:String="",checked:Boolean?=null,click:()->Unit) {
+    val action=if(checked==null)Modifier.clickable(role=Role.Button,onClick=click)
+        else Modifier.toggleable(value=checked,role=Role.Switch){click()}
+    Row(Modifier.fillMaxWidth().then(action).heightIn(min=52.dp).padding(horizontal=15.dp,vertical=9.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        Glyph(icon,Tide,20.dp)
+        Column(Modifier.weight(1f)) {
+            Strong(label,16,lines=2)
+            if(detail.isNotBlank())Small(detail,lines=2)
+        }
+        if(checked==null)Glyph(Mark.BACK,Quiet,16.dp,modifier=Modifier.rotate(180f))
+        else Switch(checked,null)
+    }
+}
+
+@Composable
 internal fun ReadingTools(r: ReadingSession) {
     var page by remember { mutableStateOf("") }
     var text by remember { mutableStateOf(r.style.clean) }
     var guide by remember {mutableStateOf(false)}
+    var quick by rememberSaveable {mutableStateOf(false)}
     if(guide)AlertDialog(onDismissRequest={guide=false},title={Text("阅读帮助")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
             Strong("翻页与返回",17)
             Text("轻点中央呼出工具栏。屏幕两侧边缘留给系统返回。在翻页设置中可改热区、方向和音量键操作。")
+            Text("可用方向键、Page Up 和 Page Down 翻页。空格下一屏，Shift + 空格上一屏。打开菜单或输入文字时暂停按键翻页。")
             if(r.book.fixed) Text("双指或双击缩放。漫画可切长条模式，PDF 可直接按页码定位。")
             else {
                 Strong("摘记与查找",17)
@@ -479,33 +486,51 @@ internal fun ReadingTools(r: ReadingSession) {
                 Text("前往")
             }
         }
-        if (r.book.kind == "PDF" && android.os.Build.VERSION.SDK_INT >= 35) PdfExtract(r)
-        if(r.book.online)SerialTools(r,false)
-        if(ProgressReview.enabled(r.book)) {
-            Shortcut(Mark.CLOUD,"本书进度","对照服务器，选择保留手机或服务器的位置") {
+        if(r.book.online) {
+            Strong("书源与目录",14,Quiet,Modifier.padding(start=4.dp,top=4.dp))
+            SerialTools(r,false)
+        }
+        ReadingToolGroup("阅读辅助") {
+            ReadingToolRow(if(r.auto)Mark.PAUSE else Mark.PLAY,if(r.auto)"暂停自动翻页" else "自动翻页",
+                "每 "+r.style.rate+" 秒翻一屏，点按暂停") {
+                r.auto=!r.auto
+                r.page=null
+                r.visible=false
+            }
+            if(!r.book.fixed)ReadingToolRow(Mark.EYE,"阅读尺","拖动横条逐行定位",r.style.ruler) {
+                r.set(r.style.copy(ruler=!r.style.ruler))
+            }
+            if(r.supportsPace)ReadingToolRow(Mark.CLOCK,"模拟阅读",if(r.paced)r.paceLabel else "按天开放章节") {
+                r.page=ReaderSheet.PACE
+            }
+            if(!r.book.fixed) {
+                ReadingToolRow(Mark.NOTE,"显示本章段评","在页眉查看自己的文字笔记",r.pace.comments) {
+                    r.setSchedule(r.pace.copy(comments=!r.pace.comments))
+                }
+                if(r.pace.comments)ReadingToolRow(Mark.READ,"查看本章段评 · "+r.chapterComments().size) {
+                    r.page=ReaderSheet.COMMENTS
+                }
+            }
+            ReadingToolRow(Mark.READ,"阅读帮助","手势、按键和常见操作"){guide=true}
+        }
+        ReadingToolGroup("本书") {
+            ReadingToolRow(Mark.PC, "网页投屏", if (r.cast.active) "已连接 · 管理或结束投屏" else "用电脑浏览器接着读") {
+                r.offerCast()
+            }
+            if(ProgressReview.enabled(r.book))ReadingToolRow(Mark.CLOUD,"本书进度","对照手机和服务器的位置") {
                 r.auto=false
                 r.persist(false)
                 compare=ReaderStore.progress(r.context,r.book)
             }
-        }
-        TextButton({guide=true}){Text("阅读帮助")}
-        if(r.supportsPace)Shortcut(Mark.CLOCK,"模拟阅读",if(r.paced)r.paceLabel else "按天开放章节，保留原有进度") {r.page=ReaderSheet.PACE}
-        if(!r.book.fixed) {
-            BookSwitch("显示本章段评",r.pace.comments,"在页眉放一个段评入口，只显示自己的文字笔记。"){r.setSchedule(r.pace.copy(comments=it))}
-            if(r.pace.comments)TextButton({r.page=ReaderSheet.COMMENTS}) { Text("查看本章段评 · "+r.chapterComments().size) }
-        }
-        Shortcut(Mark.CLOCK, "阅读统计", "最近七天与章节用时") { r.page = ReaderSheet.INFO }
-        Shortcut(Mark.PLAY, if (r.auto) "暂停自动翻页" else "自动翻页", "每 " + r.style.rate + " 秒翻一屏，点按暂停") {
-            r.auto = !r.auto
-            r.page = null
-            r.visible = false
-        }
-        if (!r.book.fixed) {
-            BookSwitch("阅读尺", r.style.ruler, "拖动绿色横条，逐行定位") { r.set(r.style.copy(ruler = it)) }
+            ReadingToolRow(Mark.CHART,"阅读统计","最近七天与章节用时"){r.page=ReaderSheet.INFO}
+            if(r.book.kind=="PDF" && android.os.Build.VERSION.SDK_INT>=35)PdfExtract(r)
             if(r.book.kind in listOf("TXT","连载")){
-                Shortcut(Mark.READ,"编辑本章内容","修订段落、调整顺序或恢复原文") {chapterEdit=true}
-                Shortcut(Mark.EDIT,"本书替换","预览、排序、查看冲突或停用本书替换规则") {r.filterSeed=""}
+                ReadingToolRow(Mark.EDIT,"编辑本章内容","修订段落、排序或恢复原文"){chapterEdit=true}
+                ReadingToolRow(Mark.SORT,"本书替换","预览和管理本书的替换规则"){r.filterSeed=""}
             }
+            if(!r.book.fixed)ReadingToolRow(Mark.NOTE,if(quick)"收起快速替换" else "快速替换","应用于当前排版方案"){quick=!quick}
+        }
+        if (!r.book.fixed && quick) {
             Section("快速替换 · 当前排版方案")
             Small("每行一条，使用 原词=>新词。右侧留空可隐藏重复文案。仅影响本机文字书的显示和检索，保留原件。", lines = 4)
             OutlinedTextField(
@@ -539,7 +564,7 @@ internal fun ReadingTools(r: ReadingSession) {
 private fun PdfExtract(r: ReadingSession) {
     var open by remember { mutableStateOf(false) }
     var selected by remember { mutableIntStateOf(r.position.section) }
-    Shortcut(Mark.NOTE, "提取本页文字", "长按选择片段，复制或存入摘记") {
+    ReadingToolRow(Mark.NOTE, "提取本页文字", "长按选择片段，复制或存入摘记") {
         selected = r.position.section
         open = true
     }

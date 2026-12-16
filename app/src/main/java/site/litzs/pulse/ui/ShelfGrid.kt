@@ -46,7 +46,7 @@ private data class SectionCard(val key:String,val title:String,val books:List<Vo
 @Composable
 private fun ShelfCell(
     v:Volume,o:ShelfOptions,managing:Boolean,selected:Boolean,checking:Boolean,target:Boolean,
-    open:()->Unit,hold:()->Unit,details:()->Unit,
+    open:()->Unit,hold:()->Unit,details:()->Unit,retry:(()->Unit)?,
 ) {
     val row=o.layout==1 || o.layout==3
     val compact=o.layout in 2..3
@@ -63,11 +63,17 @@ private fun ShelfCell(
         if(managing) Checkbox(selected,null,Modifier.padding(horizontal=6.dp))
         else IconButton(details,Modifier.size(32.dp)) {Glyph(Mark.MORE,Quiet,18.dp,"管理"+v.title)}
     }
-    @Composable fun lines() {
-        if(o.author && v.author.isNotBlank())Small(v.author,lines=1)
-        if(o.current)Small("读到  "+v.pages.getOrNull(v.page)?.title.orEmpty(),lines=1)
-        if(o.newest && v.online)Small("最新  "+v.pages.lastOrNull()?.title.orEmpty(),Tide,lines=1)
-        if(o.source && v.sourceName.isNotBlank())Small(v.sourceName,lines=1)
+    @Composable fun status() {
+        if(v.failed && v.online && !v.archived && !checking && !managing && retry!=null) {
+            Row(Modifier.clip(RoundedCornerShape(10.dp)).background(SoftOrange)
+                .clickable(role=Role.Button,onClickLabel="重试查更"+v.title,onClick=retry)
+                .heightIn(min=36.dp).padding(horizontal=6.dp,vertical=3.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                Glyph(Mark.REFRESH,Copper,14.dp)
+                Strong("重试查更",13,Copper,lines=2)
+            }
+            return
+        }
         val state=when {
             checking -> "正在查更"
             v.failed -> "查更失败"
@@ -76,6 +82,13 @@ private fun ShelfCell(
             else -> if(v.fixed)v.kind+" · "+v.pages.size+" 页" else v.kind
         }
         Small(state,if(checking)Tide else if(v.failed || v.newChapters>0) Copper else Quiet,lines=2)
+    }
+    @Composable fun lines() {
+        if(o.author && v.author.isNotBlank())Small(v.author,lines=1)
+        if(o.current)Small("读到  "+v.pages.getOrNull(v.page)?.title.orEmpty(),lines=1)
+        if(o.newest && v.online)Small("最新  "+v.pages.lastOrNull()?.title.orEmpty(),Tide,lines=1)
+        if(o.source && v.sourceName.isNotBlank())Small(v.sourceName,lines=1)
+        status()
         if(o.percent && (v.opened>0 || v.progress>0)) {
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.weight(1f).height(3.dp).background(Line,CircleShape)) {
@@ -103,13 +116,6 @@ private fun ShelfCell(
     } else Column(base.padding(horizontal=3.dp,vertical=4.dp)) {
         if(o.cover || artwork) Box {
             CoverBook(v,Modifier.fillMaxWidth().aspectRatio(.715f))
-            if(v.newChapters>0 || v.failed || checking) {
-                val badge=if(checking)"查更" else if(v.failed)"重试" else "+"+v.newChapters
-                Box(Modifier.align(Alignment.TopStart).padding(4.dp).clip(CircleShape)
-                    .background(if(checking)Tide else Copper).padding(horizontal=7.dp,vertical=2.dp)) {
-                    Small(badge,Color.White)
-                }
-            }
             if(selected || v.favorite || v.pinned || managing || artwork)
                 Box(Modifier.align(Alignment.TopEnd).padding(4.dp).background(Panel,CircleShape)
                     .size(if(artwork)32.dp else 23.dp),contentAlignment=Alignment.Center) {
@@ -126,6 +132,9 @@ private fun ShelfCell(
                 if(!managing || !o.cover) icon()
             }
             lines()
+        } else if(checking || v.failed || v.newChapters>0) {
+            Spacer(Modifier.height(5.dp))
+            status()
         }
     }
 }
@@ -214,7 +223,7 @@ internal fun ColumnScope.ShelfGrid(
     select:(List<String>)->Unit,details:(Volume)->Unit,read:(Volume)->Unit,hold:(Volume)->Unit,
     categoryChange:(String)->Unit,show:(ShelfPanel)->Unit,refresh:()->Unit,
     preparing:Boolean=false,searching:Boolean=false,reviewing:Boolean=false,styles:Map<String,FolderStyle> = emptyMap(),
-    query:String="",refinement:ShelfFilter=ShelfFilter(),
+    query:String="",refinement:ShelfFilter=ShelfFilter(),retry:((Volume)->Unit)?=null,
 ) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -274,7 +283,7 @@ internal fun ColumnScope.ShelfGrid(
                     } else {
                         items(books,key={it.id},contentType={"volume"}) { v ->
                             ShelfCell(v,if(sorting)settings.copy(titleDetails=false) else settings,managing,v.id in set,v.id in checking,v.id==over,
-                                {read(v)},{hold(v)},{details(v)})
+                                {read(v)},{hold(v)},{details(v)},retry?.let {action->{action(v)}})
                         }
                         if(books.isEmpty())item(span={GridItemSpan(maxLineSpan)}) {
                             Column(Modifier.fillMaxWidth().padding(top=18.dp),horizontalAlignment=Alignment.CenterHorizontally) {

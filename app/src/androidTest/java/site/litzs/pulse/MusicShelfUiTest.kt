@@ -234,6 +234,83 @@ class MusicShelfUiTest {
         ui.onNodeWithText("测试连接并保存").assertIsNotEnabled()
     }
 
+    @Test fun nasSongTabPlaysAcrossAlbumsAndCombinesPagesIntoOneMix() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val profile = NasProfile(NasRoute.RELAY, "https://music.invalid", "", "fixture", "k".repeat(40), false)
+        val reads = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val rejected = java.util.concurrent.atomic.AtomicBoolean(false)
+        val played = java.util.concurrent.atomic.AtomicReference<List<Track>>()
+        PlaybackTransport.fixture = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            if (!req.url.encodedPath.endsWith("search3.view") || req.url.query != null ||
+                req.header("X-Litz-Gate") != "k".repeat(40)) {
+                rejected.set(true)
+                throw java.io.IOException()
+            }
+            val form = req.body as okhttp3.FormBody
+            val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+            if (fields["query"] != "\"\"" || fields["albumCount"] != "0" || fields["artistCount"] != "0")
+                rejected.set(true)
+            val offset = fields.getValue("songOffset").toInt()
+            reads.add(offset)
+            val songs = JSONArray()
+            for (i in offset until minOf(127, offset + fields.getValue("songCount").toInt())) {
+                songs.put(JSONObject().put("id","track" + i).put("title", "音轨 " + i)
+                    .put("artist", "歌手 " + i).put("album", "唱片 " + i).put("duration", 180))
+            }
+            val root = JSONObject().put("status", "ok").put("searchResult3", JSONObject().put("song", songs))
+            okhttp3.Response.Builder().protocol(okhttp3.Protocol.HTTP_1_1).request(req).code(200).message("OK")
+                .body(JSONObject().put("subsonic-response",root).toString().toResponseBody()).build()
+        }.build()
+        fun shown(value: String) {
+            ui.waitUntil(14_000) { ui.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(value).assertIsDisplayed()
+        }
+        try {
+            NasAccess.select(c, profile)
+            ui.setContent { ChajianTheme { NasListening({}) { rows, _ -> played.set(rows) } } }
+            shown("音轨 0")
+            ui.onNodeWithTag("nas-song-0").performClick()
+            assertEquals(120, played.get().size)
+            assertEquals(120, played.get().map { it.album }.distinct().size)
+            val first = Deck(played.get())
+            val guard = NasQueueTail(first.ids, first.songs)
+            assertTrue(guard.matches(first))
+            assertFalse(guard.matches(Deck(played.get())))
+            val page = NasPage(tracks = first.songs, more = true)
+            assertTrue(runCatching { page.followedBy(page.copy(songPage = 1)) }.isFailure)
+            ui.onNodeWithContentDescription("多选歌曲").performClick()
+            ui.onNodeWithTag("nas-song-0").performClick()
+            ui.onNodeWithTag("nas-recordings").performScrollToIndex(118)
+            shown("音轨 118")
+            ui.waitUntil(12_000) { reads.size >= 2 }
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithText("停止读取").fetchSemanticsNodes().isEmpty()
+            }
+            ui.onNodeWithTag("nas-recordings").performScrollToIndex(126)
+            shown("音轨 126")
+            ui.onNodeWithTag("nas-song-126").performClick()
+            ui.onNodeWithContentDescription("所选加入歌单").performClick()
+            shown("保存到手机歌单")
+            ui.onNode(hasSetTextAction()).performTextInput("跨专辑选曲")
+            ui.onNodeWithText("新建").performClick()
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithText("已复制到「跨专辑选曲」").fetchSemanticsNodes().isNotEmpty()
+            }
+            kotlinx.coroutines.runBlocking {
+                val saved = ListeningLibrary.mixes(c).single { it.title == "跨专辑选曲" }
+                assertEquals(listOf("音轨 0", "音轨 126"), ListeningLibrary.tracks(c, saved).map { it.name })
+                ListeningLibrary.remove(c, saved)
+            }
+            assertFalse(rejected.get())
+            assertEquals(listOf(0, 120), reads.toList())
+        } finally {
+            PlaybackTransport.fixture = null
+            NasAccess.forget(c, NasRoute.RELAY)
+        }
+    }
+
     @Test fun nasTrailKeepsAlbumAndScrollOnlyForOriginalLibrary() {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         check(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
@@ -266,6 +343,8 @@ class MusicShelfUiTest {
                 ui.waitUntil(12000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
                 ui.onNodeWithText(text).assertIsDisplayed()
             }
+            loaded("专辑")
+            ui.onNodeWithText("专辑").performClick()
             loaded("唱片 0")
             ui.onNodeWithTag("nas-recordings").performScrollToIndex(20)
             loaded("唱片 20")

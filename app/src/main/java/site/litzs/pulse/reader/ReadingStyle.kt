@@ -67,7 +67,36 @@ internal data class ReadingStyle(
     val pullMark: Boolean = true,
     val nativePages: Boolean = true,
     val columns: Int = 1,
+    // A negative opposite edge follows its partner, including on older profiles.
+    val right: Int = -1,
+    val bottom: Int = -1,
+    val titleScale: Int = 124,
+    val titleGap: Int = 125,
+    val heading: Int = if (footer) 1 else 0,
+    val showTime: Boolean = true,
+    val showPage: Boolean = true,
+    val showProgress: Boolean = true,
+    val folioSize: Int = 12,
+    val rules: Boolean = false,
 ) {
+    val rightInset get() = if (right < 0) side else right
+    val bottomInset get() = if (bottom < 0) margin else bottom
+    val showFooter get() = footer && (showTime || showPage || showProgress)
+
+    fun headingText(book:String,chapter:String) = when(heading) {
+        1 -> chapter.ifBlank {book}
+        2 -> book
+        3 -> if(chapter.isBlank() || chapter==book)book else book+" · "+chapter
+        else -> ""
+    }
+
+    fun resetPage():ReadingStyle {
+        val base=ReadingStyle()
+        return copy(side=base.side,margin=base.margin,right=base.right,bottom=base.bottom,
+            heading=base.heading,footer=base.footer,showTime=base.showTime,showPage=base.showPage,
+            showProgress=base.showProgress,folioSize=base.folioSize,rules=base.rules)
+    }
+
     val stock: PaperStock
         get() =
             if (
@@ -112,6 +141,10 @@ internal data class ReadingStyle(
             .put("tap", tap)
             .put("tapZones", tapZones).put("pullMark",pullMark)
             .put("nativePages",nativePages).put("columns",columns)
+            .put("right",right).put("bottom",bottom)
+            .put("titleScale",titleScale).put("titleGap",titleGap)
+            .put("heading",heading).put("showTime",showTime).put("showPage",showPage)
+            .put("showProgress",showProgress).put("folioSize",folioSize).put("rules",rules)
             .put("crop", crop)
             .put("mono", mono)
             .put("clean", clean)
@@ -146,6 +179,7 @@ internal data class ReadingStyle(
             fun i(key: String, default: Int, min: Int, max: Int) =
                 j.optInt(key, default).coerceIn(min, max)
             fun b(key: String, default: Boolean = false) = j.optBoolean(key, default)
+            fun edge(key:String,min:Int,max:Int)=j.optInt(key,-1).let {if(it<0)-1 else it.coerceIn(min,max)}
             return ReadingStyle(
                 i("paper", p.getInt("paper", 0), 0, stocks.lastIndex),
                 i("family", 0, 0, fonts.lastIndex),
@@ -186,6 +220,11 @@ internal data class ReadingStyle(
                 i("turnMs", 110, 65, 410),
                 j.optString("tapZones",DEFAULT_GRID),
                 b("pullMark", true),b("nativePages",true),i("columns",1,1,2),
+                right=edge("right",4,60),bottom=edge("bottom",0,48),
+                titleScale=i("titleScale",124,100,170),titleGap=i("titleGap",125,0,220),
+                heading=i("heading",if(b("footer",true))1 else 0,0,3),
+                showTime=b("showTime",true),showPage=b("showPage",true),showProgress=b("showProgress",true),
+                folioSize=i("folioSize",12,10,16),rules=b("rules"),
             )
         }
     }

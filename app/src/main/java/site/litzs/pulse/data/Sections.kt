@@ -12,7 +12,7 @@ import site.litzs.pulse.widget.*
 enum class Part(val title: String, val explanation: String) {
     DEVICES("设备监控", "主机状态、历史趋势和负载提醒"),
     AI("AI 订阅", "服务用量、余额和刷新计划"),
-    RSS("订阅维护", "服务器抓取、翻译与视频订阅"),
+    RSS("订阅维护", "订阅源、服务健康与视频订阅"),
     MUSIC("音乐库", "歌曲播放、歌单和飞牛曲库"),
     READER("阅读", "书库、书源、漫画与读书笔记"),
     TOOLS("电脑工具", "电脑采样、远程桌面与可选中转"),

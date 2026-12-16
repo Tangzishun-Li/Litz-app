@@ -69,9 +69,11 @@ internal fun LibrarySheet(
     title: String,
     close: () -> Unit,
     sub: String = "",
+    initiallyFull: Boolean = false,
+    headerActions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initiallyFull) }
     val windowHeight = LocalWindowInfo.current.containerSize.height
     val full = expanded || windowHeight in 1 until with(LocalDensity.current) { 560.dp.roundToPx() }
     val threshold = with(LocalDensity.current) { 30.dp.toPx() }
@@ -130,6 +132,7 @@ internal fun LibrarySheet(
                                 Strong(title, if (full) 21 else 22, lines = 1)
                                 if (sub.isNotBlank()) Small(sub, lines = 1)
                             }
+                            headerActions()
                             if (!full) {
                                 TextButton({ expanded = true }) {
                                     Glyph(Mark.DOWN, Tide, 16.dp, modifier = Modifier.rotate(180f))
@@ -168,16 +171,22 @@ internal fun ReadingPanels(r: ReadingSession) {
                 ReaderSheet.COMMENTS -> "我的段评"
             }
         key(page) {
-            LibrarySheet(label, close, r.book.title) {
-                when (page) {
-                    ReaderSheet.CONTENTS -> Contents(r)
-                    ReaderSheet.NOTES -> Notes(r)
-                    ReaderSheet.LOOKUP -> Finder(r)
-                    ReaderSheet.SETTINGS -> ReadingSettings(r)
-                    ReaderSheet.TOOLS -> ReadingTools(r)
-                    ReaderSheet.INFO -> BookReport(r.book)
-                    ReaderSheet.PACE -> ChapterPaceDesk(r)
-                    ReaderSheet.COMMENTS -> ChapterComments(r)
+            val holder=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            // The full-page trial removes the Dialog and its own saveable-state registry.
+            val settingsTab=rememberSaveable {mutableIntStateOf(0)}
+            val settingsScroll=key(settingsTab.intValue){rememberScrollState()}
+            if(!r.inspecting)holder.SaveableStateProvider("reader-sheet") {
+                LibrarySheet(label, close, r.book.title) {
+                    when (page) {
+                        ReaderSheet.CONTENTS -> Contents(r)
+                        ReaderSheet.NOTES -> Notes(r)
+                        ReaderSheet.LOOKUP -> Finder(r)
+                        ReaderSheet.SETTINGS -> ReadingSettings(r,settingsTab,settingsScroll)
+                        ReaderSheet.TOOLS -> ReadingTools(r)
+                        ReaderSheet.INFO -> BookReport(r.book)
+                        ReaderSheet.PACE -> ChapterPaceDesk(r)
+                        ReaderSheet.COMMENTS -> ChapterComments(r)
+                    }
                 }
             }
         }

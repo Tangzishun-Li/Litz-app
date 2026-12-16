@@ -42,6 +42,27 @@ import androidx.compose.ui.platform.testTag
 import org.json.JSONObject
 
 @Composable
+private fun RowScope.ShelfAction(label:String,icon:Mark,stacked:Boolean,primary:Boolean=false,open:()->Unit) {
+    val modifier=Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+        .background(if(primary)Tide else Color.Transparent)
+        .clickable(role=Role.Button,onClick=open).heightIn(min=if(stacked)56.dp else 48.dp)
+    val ink=if(primary)Color.White else Print
+    val tint=if(primary)Color.White else Tide
+    if(stacked) {
+        Column(modifier,horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+            Glyph(icon,tint,17.dp)
+            Strong(label,14,ink)
+        }
+    } else {
+        Row(modifier,verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(6.dp,Alignment.CenterHorizontally)) {
+            Glyph(icon,tint,18.dp)
+            Strong(label,16,ink)
+        }
+    }
+}
+
+@Composable
 internal fun ShelfHeader(
     inventory:List<Volume>,shown:List<Volume>,category:String,tabs:List<String>,options:ShelfOptions,
     style:FolderStyle,managing:Boolean,sorting:Boolean,selected:List<String>,keywords:Boolean,query:String,unlocked:Boolean,
@@ -57,6 +78,7 @@ internal fun ShelfHeader(
     val viewport=LocalConfiguration.current
     val low=viewport.screenHeightDp < 480
     val large=LocalDensity.current.fontScale>1.25f || viewport.screenWidthDp<350
+    val cloud=!large && viewport.screenWidthDp>=370
     val keys=remember(shown){shown.map {it.id}}
     val visibleIds=remember(keys,managing){if(managing)keys.toHashSet() else emptySet()}
     val outside=remember(visibleIds,selected) {selected.count {it !in visibleIds}}
@@ -119,22 +141,24 @@ internal fun ShelfHeader(
             }
         } else {
             Row(Modifier.fillMaxWidth().heightIn(min=if(low)44.dp else 57.dp),verticalAlignment=Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).clickable(onClickLabel="切换书组") {choose=true}) {
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Strong("书房",if(low || large)21 else 27)
-                        Glyph(Mark.DOWN,Quiet,16.dp,"切换书组",Modifier.padding(start=3.dp))
-                    }
+                Column(Modifier.weight(1f)) {
+                    Strong("书房",if(low || large)21 else 27)
                     if(!low)Small(if(category=="私密")"仅本机" else inventory.size.toString()+" 本藏书",lines=1)
                 }
-                if(!large)IconButton({show(ShelfPanel.SYNC)},Modifier.size(40.dp)){Glyph(Mark.CLOUD,Tide,21.dp,"云端书库")}
-                IconButton({keyword(!keywords)},Modifier.size(40.dp)) { Glyph(if(keywords)Mark.CLOSE else Mark.SEARCH,desc="搜索书架") }
-                IconButton(manage,Modifier.size(40.dp)) {Glyph(Mark.EDIT,desc="管理书架")}
-                IconButton({show(ShelfPanel.ADD)},Modifier.size(40.dp)) {Glyph(Mark.ADD,desc="添加书籍")}
+                if(cloud)IconButton({show(ShelfPanel.SYNC)}){Glyph(Mark.CLOUD,Quiet,21.dp,"云端书库")}
+                IconButton({keyword(!keywords)}) { Glyph(if(keywords)Mark.CLOSE else Mark.SEARCH,desc="搜索书架") }
+                IconButton(manage) {Glyph(Mark.EDIT,desc="管理书架")}
+                Row(Modifier.clip(RoundedCornerShape(14.dp)).clickable(role=Role.Button){show(ShelfPanel.ADD)}
+                    .heightIn(min=48.dp).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Glyph(Mark.ADD,Tide,18.dp,"添加书籍")
+                    Spacer(Modifier.width(3.dp))
+                    Strong("导入",15,Tide)
+                }
                 Box {
                     IconButton({menu=true},Modifier.size(40.dp)){Glyph(Mark.MORE,desc="书架菜单")}
                     DropdownMenu(menu,{menu=false}) {
                         fun action(next:ShelfPanel){menu=false;show(next)}
-                        if(large)DropdownMenuItem(text={Text("云端书库")},onClick={action(ShelfPanel.SYNC)})
+                        if(!cloud)DropdownMenuItem(text={Text("云端书库")},onClick={action(ShelfPanel.SYNC)})
                         DropdownMenuItem(text={Text("切换书组")},onClick={menu=false;choose=true})
                         DropdownMenuItem(text={Text("管理文件夹")},onClick={action(ShelfPanel.FOLDERS)})
                         DropdownMenuItem(text={Text("书架显示")},onClick={action(ShelfPanel.ORDER)})
@@ -152,14 +176,12 @@ internal fun ShelfHeader(
             if(keywords) {
                 searchBox()
             } else {
-                Row(Modifier.fillMaxWidth().padding(top=5.dp).clip(RoundedCornerShape(16.dp)).background(Panel),
-                    verticalAlignment=Alignment.CenterVertically) {
-                    listOf("导入" to ShelfPanel.ADD,"找书" to ShelfPanel.REMOTE,"书源" to ShelfPanel.SOURCES,
-                        "订阅" to ShelfPanel.RULES,"足迹" to ShelfPanel.HISTORY).forEachIndexed {i,(label,dest)->
-                        if(i!=0)Box(Modifier.size(1.dp,13.dp).background(Line))
-                        Box(Modifier.weight(1f).clickable {show(dest)}.padding(vertical=11.dp),contentAlignment=Alignment.Center) {
-                            Strong(label,if(large)13 else 15,if(i==1)Tide else Print)
-                        }
+                Row(Modifier.fillMaxWidth().padding(top=4.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    ShelfAction("找书",Mark.SEARCH,large,true){show(ShelfPanel.REMOTE)}
+                    Row(Modifier.weight(3f).clip(RoundedCornerShape(16.dp)).background(Panel)) {
+                        ShelfAction("书源",Mark.LIBRARY,large){show(ShelfPanel.SOURCES)}
+                        ShelfAction("订阅",Mark.BOOKMARK,large){show(ShelfPanel.RULES)}
+                        ShelfAction("足迹",Mark.CLOCK,large){show(ShelfPanel.HISTORY)}
                     }
                 }
                 if(recent!=null && !options.collapsed && category=="全部" && !low) {
@@ -185,43 +207,25 @@ internal fun ShelfHeader(
                     Glyph(Mark.BACK,Tide,19.dp,"返回书架首页")
                 }
             }
-            if (category !in tabs) {
-                Strong(category.removePrefix(FOLDER).removePrefix(SERIES),17,modifier=Modifier.weight(1f).clickable {choose=true})
-            } else {
-                val state=rememberLazyListState()
-                val width=LocalConfiguration.current.screenWidthDp
-                LaunchedEffect(category,tabs,width,managing) {
-                    val i=tabs.indexOf(category)
-                    if(i>=0) {
-                        val info=state.layoutInfo
-                        val tile=info.visibleItemsInfo.firstOrNull {it.index==i}
-                        if(tile==null || tile.offset<0 || tile.offset+tile.size>info.viewportEndOffset-16)
-                            state.scrollToItem(i)
-                    }
-                }
-                val fade=remember { Brush.horizontalGradient(0f to Color.Transparent,1f to Paper) }
-                Box(Modifier.weight(1f)) {
-                    LazyRow(Modifier.fillMaxWidth(),state=state,horizontalArrangement=Arrangement.spacedBy(13.dp),
-                        contentPadding=PaddingValues(end=8.dp)) {
-                        items(tabs,key={it}) { group ->
-                            val on=group==category
-                            Column(Modifier.widthIn(max=(width*.41f).dp)
-                                .semantics { this.selected=on;role=Role.Tab }
-                                .clickable {categoryChange(group)}.padding(top=11.dp,bottom=5.dp),
-                                horizontalAlignment=Alignment.CenterHorizontally) {
-                                Strong(group.removePrefix(FOLDER),16,if(on)Tide else Quiet)
-                                Spacer(Modifier.height(4.dp))
-                                Box(Modifier.width(19.dp).height(3.dp).background(if(on)Tide else Color.Transparent,CircleShape))
-                            }
-                        }
-                    }
-                    if (state.canScrollForward) Spacer(Modifier.align(Alignment.CenterEnd).size(17.dp,42.dp).background(fade))
+            Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                .clickable(role=Role.Button) {choose=true}.heightIn(min=50.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                Strong(category.removePrefix(FOLDER).removePrefix(SERIES),18,Print,Modifier.weight(1f,fill=false))
+                Glyph(Mark.DOWN,Tide,16.dp,"切换书组")
+                if(!large && !keywords && !managing) {
+                    if(category=="全部" && folders.isNotEmpty())Small(folders.size.toString()+" 个书组",Quiet,lines=1)
+                    else if(category !in listOf("全部","文件夹","系列","有声书"))Small(shown.size.toString()+" 本",Quiet,lines=1)
                 }
             }
             if(!managing) {
-                IconButton({show(ShelfPanel.CHECK)},Modifier.size(38.dp)) {Glyph(Mark.REFRESH,Tide,19.dp,"连载查更")}
-                IconButton({show(ShelfPanel.ORDER)},Modifier.size(38.dp)) {Glyph(Mark.SORT,Quiet,20.dp,"书架显示 · "+shelfSorts[order])}
-                IconButton({update(options.copy(layout=if(options.layout in setOf(1,3))0 else 1))},Modifier.size(38.dp)) {
+                val sortingBy=shelfSorts.getOrElse(order){shelfSorts.first()}
+                Row(Modifier.clip(RoundedCornerShape(12.dp)).clickable(role=Role.Button){show(ShelfPanel.ORDER)}
+                    .heightIn(min=48.dp).padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically,
+                    horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                    Glyph(Mark.SORT,Quiet,18.dp,"书架显示 · "+sortingBy)
+                    Strong(if(large)"排序" else sortingBy,14,Quiet)
+                }
+                IconButton({update(options.copy(layout=if(options.layout in setOf(1,3))0 else 1))}) {
                     val list=options.layout in setOf(1,3)
                     Glyph(if(list)Mark.GRID else Mark.LIBRARY,Quiet,20.dp,if(list)"切换封面墙" else "切换列表")
                 }
@@ -301,7 +305,7 @@ internal fun BatchActions(
         confirmButton={TextButton({change("archived",true)}){Text("下架")}},dismissButton={TextButton({confirm=false}){Text("取消")}})
 }
 
-/** The title opens a searchable index even when the tab strip is overflowing. */
+/** One searchable index for built-ins and folders, independent of the number of groups. */
 @Composable
 private fun ShelfChooser(
     inventory:List<Volume>,tabs:List<String>,category:String,close:()->Unit,
@@ -321,15 +325,32 @@ private fun ShelfChooser(
             }}
         }
     }
-    val shown=remember(tabs,query) {tabs.filter {it.removePrefix(FOLDER).contains(query.trim(),true)}}
+    val custom=remember(tabs){tabs.count {it.startsWith(FOLDER)}}
+    var kind by rememberSaveable {mutableIntStateOf(0)}
+    val shown=remember(tabs,query,kind) {
+        val needle=query.trim()
+        tabs.filter {group->
+            (custom==0 || kind==0 || (kind==1)==group.startsWith(FOLDER)) &&
+                group.removePrefix(FOLDER).contains(needle,true)
+        }
+    }
+    val state=rememberLazyListState()
+    LaunchedEffect(query,kind) {state.scrollToItem(0)}
     LibrarySheet("切换书组",close,"各组独立保留浏览位置") {
         Row(verticalAlignment=Alignment.CenterVertically) {
-            OutlinedTextField(query,{query=it.take(50)},Modifier.weight(1f),singleLine=true,
-                placeholder={Text("筛选书组")},shape=RoundedCornerShape(18.dp))
+            OutlinedTextField(query,{query=it.take(50)},Modifier.weight(1f).testTag("shelf-group-query"),singleLine=true,
+                leadingIcon={Glyph(Mark.SEARCH,Quiet,18.dp)},placeholder={Text("筛选书组")},
+                trailingIcon={if(query.isNotEmpty())IconButton({query=""}){Glyph(Mark.CLOSE,Quiet,16.dp,"清空书组关键词")}},
+                shape=RoundedCornerShape(18.dp))
             TextButton(manage){Text("管理文件夹")}
         }
+        if(custom>0)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            listOf("全部书组","自建 "+custom,"系统分类").forEachIndexed {i,label->
+                FilterChip(kind==i,{kind=i},label={Text(label)})
+            }
+        }
         if(shown.isEmpty())Notice("没有符合条件的分组。隐藏的分组可以在管理文件夹里重新显示。")
-        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=9.dp),
+        LazyColumn(Modifier.weight(1f),state=state,contentPadding=PaddingValues(vertical=9.dp),
             verticalArrangement=Arrangement.spacedBy(5.dp)) {
             items(shown,key={it}) {group->
                 val on=group==category
@@ -341,7 +362,7 @@ private fun ShelfChooser(
                         on->Mark.DONE
                         group.startsWith(FOLDER) || group=="文件夹"->Mark.FOLDER
                         group=="系列"->Mark.LIBRARY
-                            group=="有声书"->Mark.MUSIC
+                        group=="有声书"->Mark.MUSIC
                         else->Mark.READ
                     },if(on)Tide else Quiet,18.dp)
                     Strong(group.removePrefix(FOLDER),16,if(on)Tide else Print,Modifier.weight(1f),lines=2)

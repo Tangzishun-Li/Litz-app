@@ -1,0 +1,13 @@
+# Optional persistent state for one administrator. No public management port.
+# Create this private directory first, as documented in docs/music-account.md.
+services:
+  music-dl:
+    environment:
+      MUSIC_DL_CONFIG_DB: /home/appuser/account/config.db
+      MUSIC_DL_COOKIE_FILE: /home/appuser/account/cookies.json
+    volumes:
+      - type: bind
+        source: ./private/music-account
+        target: /home/appuser/account
+        bind:
+          create_host_path: false

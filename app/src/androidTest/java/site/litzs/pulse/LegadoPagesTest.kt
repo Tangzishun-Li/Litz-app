@@ -52,6 +52,31 @@ class LegadoPagesTest{
         assertEquals(ReaderTapAction.ADD_BOOKMARK,actionGrid(DEFAULT_GRID).actionAt(.5f,.86f,1f,1f))
     }
 
+    @Test fun asymmetricEdgesChangePaginationWithoutLosingTextOrAnchors() {
+        val original=ReadingStyle.load(ctx,restored=JSONObject().put("side",14).put("margin",7).put("footer",false))
+        assertEquals(14,original.rightInset)
+        assertEquals(7,original.bottomInset)
+        assertEquals(0,original.heading)
+        assertFalse(original.showFooter)
+        val style=original.copy(right=55,bottom=40,titleScale=148,titleGap=160,
+            spacing=-1,heading=3,footer=true,showTime=false,folioSize=15,rules=true)
+        assertEquals(style,ReadingStyle.load(ctx,restored=style.json()))
+        assertEquals("山行 · 夜渡",style.headingText("山行","夜渡"))
+        val reset=style.resetPage()
+        assertEquals(style.titleScale,reset.titleScale)
+        assertEquals(style.spacing,reset.spacing)
+        assertEquals(ReadingStyle().rightInset,reset.rightInset)
+        val layout=NativeLayout(ctx,volume,style,1080,1800,2.5f)
+        val pages=runBlocking {layout.pages(0)}
+        assertEquals(layout.paint.textSize*1.48f,layout.titlePaint.textSize,.01f)
+        val doc=pages.first().text
+        assertEquals(doc.body.replace("\n",""),pages.joinToString(""){p->p.glyphs.joinToString(""){it.value}})
+        pages.forEach {p->
+            assertTrue(p.glyphs.all {it.bounds.left>=34f && it.bounds.right<=948f && it.baselinePx<=1701f})
+            assertEquals(p.first,doc.range(p.pointer(3).cfi)?.first)
+        }
+    }
+
     @Test fun navigateMarkAndSwitch(){
         lateinit var r:ReadingSession
         ui.setContent {

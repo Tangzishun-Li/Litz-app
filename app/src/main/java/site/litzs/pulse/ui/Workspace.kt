@@ -10,6 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
@@ -116,11 +118,10 @@ internal fun Dock(current: Destination, slide: TabMotion?, back: ReturnMotion?, 
                         scaleY = scale
                         translationY = -1.5.dp.toPx()*focus
                     }, contentAlignment = Alignment.Center) {
-                        if (mark != null) Glyph(mark,tint,22.dp)
-                        else Text("AI", color=tint, fontSize=18.sp, fontWeight=FontWeight.Bold)
+                        Glyph(mark,tint,22.dp)
                     }
                     Spacer(Modifier.height(3.dp))
-                    Text(if (dest == Destination.AI) "订阅" else dest.dockName, fontSize=11.sp, lineHeight=15.sp,
+                    Text(if (dest == Destination.AI) "AI 订阅" else dest.dockName, fontSize=11.sp, lineHeight=15.sp,
                         fontWeight=if (on) FontWeight.Bold else FontWeight.Medium, color=tint, maxLines=1)
                 }
             }
@@ -438,6 +439,33 @@ internal fun Shortcut(
     }
 }
 
+/** Pinning devices in place of the library must not strand the two content feeds. */
+@Composable
+private fun ContentAccess(parts: List<Part>, open: (Destination) -> Unit) {
+    @Composable fun Link(part: Part, modifier: Modifier) {
+        val rss = part == Part.RSS
+        val accent = if (rss) Copper else Plum
+        Row(modifier.heightIn(min = 58.dp).testTag("home-open-" + part.name)
+            .clip(RoundedCornerShape(19.dp)).background(if (rss) SoftOrange else SoftPlum)
+            .clickable(role = Role.Button) { open(part.landing) }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Glyph(part.mark, accent, 22.dp)
+            Strong(part.menuName, 16, Print, Modifier.weight(1f), lines = 2)
+            Glyph(Mark.NEXT, accent, 15.dp)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val narrow = maxWidth < 315.dp || LocalDensity.current.fontScale > 1.28f
+        if (narrow) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            parts.forEach { Link(it, Modifier.fillMaxWidth()) }
+        } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            parts.forEach { Link(it, Modifier.weight(1f)) }
+        }
+    }
+}
+
 @Composable
 internal fun Workspace(
     settings: SettingsState,
@@ -463,8 +491,23 @@ internal fun Workspace(
         item {
             Heading(if (library) "收藏馆" else "工作台", if (library) "内容与工具  ·  未固定到底部的模块" else stamp) {
                 if(library) Tool(Mark.SETTINGS, "模块管理", Color.White, Navy) { open(Destination.MODULES) }
-                else Tool(Mark.SETTINGS, "打开设置", Color.White, Navy) { open(Destination.SETTINGS) }
+                else {
+                    if (Destination.LIBRARY !in docks) {
+                        Row(Modifier.testTag("home-library").clip(CircleShape).background(Panel)
+                            .clickable(role = Role.Button) { open(Destination.LIBRARY) }
+                            .heightIn(min = 48.dp).padding(horizontal = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Glyph(Mark.LIBRARY, Tide, 20.dp)
+                            Strong("收藏馆", 15, Tide)
+                        }
+                    }
+                    Tool(Mark.SETTINGS, "打开设置", Color.White, Navy) { open(Destination.SETTINGS) }
+                }
             }
+        }
+        if (!library && Destination.LIBRARY !in docks) {
+            val omitted = listOf(Part.RSS, Part.INTERESTS).filter { it in active && it.landing !in docks }
+            if (omitted.isNotEmpty()) item(key = "content-entry") { ContentAccess(omitted, open) }
         }
         if (!library && Part.DEVICES in active)
             item {
@@ -480,6 +523,7 @@ internal fun Workspace(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        Glyph(Mark.QUOTA, Tide, 22.dp)
                         Strong("AI 订阅", modifier = Modifier.weight(1f))
                         Small(when {
                             subs.isEmpty() -> "选择服务"
@@ -550,8 +594,6 @@ internal fun Workspace(
                 }
             }
         if (!library && Part.TRAFFIC in active) item { TrafficEntry { open(Destination.TRAFFIC) } }
-        if (!library && Destination.LIBRARY !in docks && active.any { it.landing !in docks && it!=Part.DEVICES })
-            item { Shortcut(Mark.LIBRARY,"收藏馆","内容与其他工具",Tide,SoftSea) { open(Destination.LIBRARY) } }
         if (library && active.any { it == Part.READER || it == Part.MUSIC }) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

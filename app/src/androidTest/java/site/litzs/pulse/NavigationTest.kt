@@ -26,6 +26,63 @@ class NavigationTest {
         }
         ui.waitForIdle()
     }
+    @Test fun customDockRetainsVisibleContentEntrances() {
+        gate()
+        waitFor("打开设置", true)
+        val driver = InstrumentationRegistry.getInstrumentation()
+        val context = driver.targetContext
+        val before = ModuleLayout.saved(context)
+        val rssWasEnabled = Part.RSS.enabled(context)
+        val custom = listOf(Destination.DEVICES, Destination.BOOKS, Destination.MUSIC)
+        fun home() {
+            ui.waitUntil(14000) { ui.onAllNodesWithTag("home-library").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+        }
+        fun back() {
+            ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+            home()
+        }
+        try {
+            ui.runOnIdle { ModuleLayout.store(context, custom) }
+            home()
+            ui.onNodeWithTag("home-open-RSS").assertIsDisplayed()
+            ui.onNodeWithTag("home-open-INTERESTS").assertIsDisplayed()
+            if (InstrumentationRegistry.getArguments().getString("dockGallery") == "1") {
+                val image = checkNotNull(driver.uiAutomation.takeScreenshot())
+                try {
+                    java.io.File(context.getExternalFilesDir(null), "custom-dock.png").outputStream().use {
+                        check(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                } finally { image.recycle() }
+            }
+            ui.onNodeWithTag("home-open-RSS").performClick()
+            waitFor("订阅源")
+            ui.onNodeWithText("服务健康").assertIsDisplayed()
+            ui.onNodeWithText("视频订阅").assertIsDisplayed()
+            back()
+            ui.onNodeWithTag("home-open-INTERESTS").performClick()
+            waitFor("从一条收藏开始")
+            back()
+            ui.onNodeWithTag("home-library").performClick()
+            waitFor("未固定到底部")
+            back()
+            ui.runOnIdle { ModuleLayout.store(context, custom.toMutableList().apply { set(0, Destination.RSS) }) }
+            ui.onNodeWithTag("home-open-RSS").assertDoesNotExist()
+            ui.onNodeWithText("RSS").assertIsDisplayed()
+            ui.runOnIdle { ModuleLayout.store(context, custom) }
+            kotlinx.coroutines.runBlocking { Part.RSS.change(context, false) }
+            ui.onNodeWithTag("home-open-RSS").assertDoesNotExist()
+            ui.onNodeWithTag("home-open-INTERESTS").assertIsDisplayed()
+            check(ModuleLayout.saved(context) == custom)
+            check(Destination.AI.dockMark == Mark.QUOTA && Part.AI.mark == Mark.QUOTA)
+        } finally {
+            if (Part.RSS.enabled(context) != rssWasEnabled) {
+                kotlinx.coroutines.runBlocking { Part.RSS.change(context, rssWasEnabled) }
+            }
+            ui.runOnIdle { ModuleLayout.store(context, before) }
+        }
+    }
+
     @Test fun swipeAndRestore(){
         gate()
         waitFor("打开设置",true)

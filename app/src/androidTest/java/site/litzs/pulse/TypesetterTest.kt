@@ -72,6 +72,20 @@ class TypesetterTest {
     }
 
     @Test
+    fun pageProjectionOnlyExportsCurrentRange() {
+        val book=insert("当前页.txt",("第一章 星光\n" + (1..430).joinToString("\n") {
+            "长桥上的灯一盏盏亮了起来，远处的汽笛响了。第" + it + "行。"
+        } + "\n不可见的末行").toByteArray())
+        launch(book)
+        val at=send("cast-page","sequence" to 7)
+        val visible=await("cast-page",at) {it.optLong("sequence")==7L}
+        assertTrue(visible.getString("body").contains("汽笛"))
+        assertFalse(visible.getString("body").contains("不可见的末行"))
+        assertFalse(visible.has("notes"))
+        assertEquals(last("position")?.optString("cfi"),visible.optString("cfi"))
+    }
+
+    @Test
     fun turnMeasurements() {
         val v = insert("翻页测量.txt", ("第一章 春潮\n" +
             (1..540).joinToString("\n") { "海边第${it}行。光落在礁石旁，两艘木船系在防波堤旁边，潮水退下的时候，沙上留下细密的纹路。" }).toByteArray())

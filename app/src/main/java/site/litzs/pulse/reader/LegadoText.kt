@@ -225,7 +225,7 @@ internal class NativeLayout(val context: Context, val book:Volume, val style:Rea
         textSize=this@NativeLayout.style.size*density
         color=android.graphics.Color.parseColor(this@NativeLayout.style.stock.ink)
     } }
-    val titlePaint by lazy { TextPaint(paint).apply{textSize*=1.24f;isFakeBoldText=true} }
+    val titlePaint by lazy { TextPaint(paint).apply{textSize*=this@NativeLayout.style.titleScale/100f;isFakeBoldText=true} }
     private val cache=android.util.LruCache<Int,List<NativePage>>(3)
     private val locks=List(3){kotlinx.coroutines.sync.Mutex()}
     suspend fun pages(index:Int):List<NativePage> {
@@ -248,13 +248,15 @@ internal class NativeLayout(val context: Context, val book:Volume, val style:Rea
         val columns=if(width/density>=560)style.columns else 1
         val side=(style.side*density).coerceAtMost(width/columns*.23f)
         val top=(style.margin*density).coerceAtMost(height*.12f)
+        val right=(style.rightInset*density).coerceAtMost(width/columns*.23f)
+        val bottom=(style.bottomInset*density).coerceAtMost(height*.12f)
         val px=paint.textSize
         val line=px*style.line/100f
         val fm=paint.fontMetrics
         val baseline=(line-fm.ascent-fm.descent)*.5f
-        val cfg=ReaderPaginationConfig(src.index,src.paragraphs.first(),width,height,side,top,side,top,
+        val cfg=ReaderPaginationConfig(src.index,src.paragraphs.first(),width,height,side,top,right,bottom,
             line,baseline,px*style.gap/100f,px*style.spacing/25f,
-            titleTopSpacingPx=px*.36f,titleBottomSpacingPx=px*1.25f,columnCount=columns)
+            titleTopSpacingPx=px*.36f,titleBottomSpacingPx=px*style.titleGap/100f,columnCount=columns)
         val spans=ArrayList<ReaderMeasuredBlock>()
         val normal=ReaderTextStyle(paint.color,px)
         val heading=ReaderTextStyle(titlePaint.color,titlePaint.textSize,fontWeight=600)
@@ -274,7 +276,7 @@ internal class NativeLayout(val context: Context, val book:Volume, val style:Rea
                     ReaderMeasuredInlineItem.Text(word,clusters.widthsPx[j],if(title)heading else normal,
                         offset).also{offset+=word.length}
                 }
-                val spacing=if(title)line*1.16f else line
+                val spacing=if(title)line*1.16f*(style.titleScale/124f) else line
                 val metrics=brush.fontMetrics
                 val align=if(style.align&&!title)ReaderTextAlignment.JUSTIFY else ReaderTextAlignment.START
                 spans.add(ReaderMeasuredBlock.InlineParagraph(glyphs,if(title)0 else style.indent,align,

@@ -75,10 +75,12 @@ internal object EditionJournal {
         put(c,v,row)
         check(f.delete())
     }
-    private fun commit(c:Context,v:Volume,prior:JSONObject,next:JSONObject,undoFile:File?=null):Volume =
+    private fun commit(c:Context,v:Volume,prior:JSONObject,next:JSONObject,undoFile:File?=null,
+                       validate:()->Unit={}):Volume =
         synchronized(ReaderStore) {
             val journal=pending(c,v.id)
             val bytes=prior.toString().toByteArray()
+            validate()
             BookFiles.atomic(journal,bytes)
             try {
                 put(c,v,next)
@@ -92,11 +94,28 @@ internal object EditionJournal {
             ReaderStore.load(c,v.id)
         }
 
-    private fun offsets(c:Context,old:Volume,new:Volume,from:Int,to:Int,alignment:TocAlignment):(Int)->Int? {
-        if(old.fixed || old.pages[from].src==new.pages[to].src) return {it}
-        val a=runCatching {ChapterText.read(c,old,from)}.getOrNull()
-        val b=runCatching {ChapterText.read(c,new,to)}.getOrNull()
-        return {at-> if(a!=null && b!=null) alignment.alignOffset(a.body,b.body,at) else null }
+    private data class Passage(val offset:Int=0,val cfi:String="")
+
+    // Native pages store a CFI with a zero pixel offset. Resolve it against the old chapter
+    // before matching the passage, then rebuild it with the new chapter and paragraph indices.
+    private class PassageMap(c:Context,old:Volume,new:Volume,from:Int,to:Int,val alignment:TocAlignment) {
+        private val fixed=old.fixed
+        private val a=if(fixed)null else runCatching {ChapterText.read(c,old,from)}.getOrNull()
+        private val b=if(fixed)null else runCatching {ChapterText.read(c,new,to)}.getOrNull()
+        fun move(offset:Int,cfi:String,progress:Boolean=false):Passage {
+            if(fixed)return Passage(offset)
+            if(a==null || b==null)return Passage()
+            val range=a.range(cfi)
+            val at=range?.first?:offset
+            val target=alignment.alignOffset(a.body,b.body,at) ?: if(progress && range!=null) {
+                (at.toLong()*b.body.length/a.body.length.coerceAtLeast(1)).toInt()
+            } else return Passage()
+            if(range==null)return Passage(target)
+            val length=range.last-range.first+1
+            val end=if(',' in cfi && length>0 && b.body.regionMatches(target,a.body,at,length))
+                target+length else target
+            return Passage(target,b.cfi(target,end))
+        }
     }
     private fun remapDurations(old:JSONObject,remap:(Int)->Int?):JSONObject {
         val result=JSONObject()
@@ -108,7 +127,7 @@ internal object EditionJournal {
         return result
     }
     fun install(c:Context,v:Volume,before:JSONObject,after:JSONObject,from:Int,
-                targetChapter:Int,preserveSections:Boolean,undoFile:File?=null):Volume {
+                targetChapter:Int,preserveSections:Boolean,undoFile:File?=null,validate:()->Unit={}):Volume {
         val prior=capture(c,v,before)
         val changed=v.copy(pages=pages(after,v))
         val record=Editions.effective(Editions.entry(after,targetChapter))
@@ -123,10 +142,10 @@ internal object EditionJournal {
             val item=v.pages.getOrNull(old)?:return null
             return byUrl[item.src] ?: if(preserveSections && !v.comic)old else titles.target(old)
         }
-        val offsetAt=offsets(c,v,changed,from,target,titles)
-        val progress=if(from==v.page)offsetAt(v.offset)?:0 else 0
+        val passages=PassageMap(c,v,changed,from,target,titles)
+        val progress=if(from==v.page)passages.move(v.offset,v.location,progress=true) else Passage()
         val next=JSONObject(prior.toString()).put("info",after).put("page",target)
-            .put("offset",progress).put("location","").put("percent",-1)
+            .put("offset",progress.offset).put("location",progress.cfi).put("percent",-1)
             .put("durations",remapDurations(prior.obj("durations"),::map))
             .put("new",if(preserveSections)v.newChapters else 0).put("failed",preserveSections && v.failed)
         val updated=notes(prior).map {note->
@@ -135,17 +154,17 @@ internal object EditionJournal {
             if(i==null) note.copy(point=point.copy(section=-1,cfi="",title=point.title.ifBlank {"原版笔记"}))
             else {
                 val same=v.pages[point.section].src==changed.pages[i].src
-                val offset=when {
-                    same->point.offset
-                    point.section==from->offsetAt(point.offset)?:0
-                    else->0
+                val moved=when {
+                    point.section==from->passages.move(point.offset,point.cfi)
+                    same->Passage(point.offset,if(point.section==i)point.cfi else "")
+                    else->Passage()
                 }
                 note.copy(point=point.copy(section=i,percent=i*100/changed.pages.size,
-                    title=changed.pages[i].title,cfi=if(same && point.section==i) point.cfi else "",offset=offset))
+                    title=changed.pages[i].title,cfi=moved.cfi,offset=moved.offset))
             }
         }
         next.put("notes",JSONArray().apply {updated.forEach {put(it.json())}})
-        return commit(c,v,prior,next,undoFile)
+        return commit(c,v,prior,next,undoFile,validate)
     }
 
     fun restore(c:Context,v:Volume,before:JSONObject,saved:JSONObject):Volume {

@@ -207,7 +207,8 @@ function css(){
         'html,body{font-size:'+s.size+'px!important;'+type+(s.vertical?'writing-mode:vertical-rl!important;':'')+'}'+
         'body :where(p,span,section,article,div,li,td,blockquote,dd,dt){'+type+'font-size:1em!important;color:inherit!important;background-color:transparent!important}'+
         'body p{margin-block:0 '+(s.gap/100)+'em!important;text-indent:'+s.indent+'em!important;text-align:'+(s.align?'justify':'start')+'!important;widows:1;orphans:1}'+
-        'p:has(>img),figure p,td p,li p{text-indent:0!important} h1,h2,h3{'+type+'font-size:1.24em!important;margin-block:.36em 1.25em!important}'+
+        'p:has(>img),figure p,td p,li p{text-indent:0!important} h1,h2,h3{'+type+
+        'font-size:'+((s.titleScale??124)/100)+'em!important;margin-block:.36em '+((s.titleGap??125)/100)+'em!important}'+
         'h1,h2,h3,h4{color:inherit!important} rt{font-size:.5em} '
 }
 
@@ -254,8 +255,11 @@ function typeset(){
     r.setAttribute('max-column-count','1')
     r.setAttribute('max-inline-size','900px')
     r.setAttribute('max-block-size','4000px')
-    r.setAttribute('gap',Math.min(38,100*style.side/Math.max(200,innerWidth))+'%')
-    r.setAttribute('margin',style.margin+'px')
+    // ReadingRoom reserves only the asymmetric part outside the WebView.
+    const horizontal=style.right>=0?Math.min(style.side,style.right):style.side
+    const vertical=style.bottom>=0?Math.min(style.margin,style.bottom):style.margin
+    r.setAttribute('gap',Math.min(38,100*horizontal/Math.max(200,innerWidth))+'%')
+    r.setAttribute('margin',vertical+'px')
     r.setAttribute('turn-ms',style.turnMs||110)
     r.toggleAttribute('animated',style.animate)
     r.setAttribute('flow',style.scrolling?'scrolled':'paginated')
@@ -282,7 +286,7 @@ function pageCounter(r,i,item,range){
     return (page-first+1)+' / '+(next-first)
 }
 
-let warming=-1
+let warming=-1, projectedRange
 function where({section,cfi,fraction,range,tocItem}){
     const r=view.renderer
     const i=section?.current??r.getContents()[0]?.index??0
@@ -293,6 +297,7 @@ function where({section,cfi,fraction,range,tocItem}){
         : view.isFixedLayout?(i+1)+' / '+total:Math.round(bound(100*r.start/Math.max(1,r.viewSize-r.size),0,100))+'%'
     const percent=Math.round(bound((Number.isFinite(fraction)?fraction:i/total)*100,0,100))
     last={section:i,tocHref:tocItem?.href||'',cfi:cfi||'',percent,title:labelText,counter,excerpt:title(range?.toString()).slice(0,96),canBack:view.history.canGoBack}
+    projectedRange=range
     tell('position',last)
     if (i!==warming){
         warming=i
@@ -533,6 +538,33 @@ async function receive(m){
             notes=m.notes
             for(const n of notes)if(n.cfi&&!n.bookmark)await markOne(n)
             break
+        case 'cast-page': {
+            // The link sees the renderer's current range only. Never pass chapter HTML,
+            // resources, CFI metadata or document links to the remote browser.
+            const range=projectedRange, images=[]
+            const doc=range?.startContainer?.ownerDocument
+            if(doc&&range){
+                for(const img of doc.images){
+                    if(images.length===2)break
+                    try{
+                        if(!img.complete||img.naturalWidth<48||!range.intersectsNode(img))continue
+                        const factor=Math.min(1,1024/Math.max(img.naturalWidth,img.naturalHeight))
+                        const canvas=document.createElement('canvas')
+                        canvas.width=Math.floor(img.naturalWidth*factor)
+                        canvas.height=Math.floor(img.naturalHeight*factor)
+                        const ctx=canvas.getContext('2d')
+                        ctx.fillStyle='#fff'
+                        ctx.fillRect(0,0,canvas.width,canvas.height)
+                        ctx.drawImage(img,0,0,canvas.width,canvas.height)
+                        const jpeg=canvas.toDataURL('image/jpeg',.82).split(',')[1]
+                        if(jpeg && jpeg.length<=1300000)images.push(jpeg)
+                    }catch{}
+                }
+            }
+            tell('cast-page',{section:last.section,cfi:last.cfi,sequence:m.sequence,
+                body:(range?.toString()||'').slice(0,48000),images})
+            return
+        }
         case 'turn':return m.next?view.next():view.prev()
         case 'go':return goTo(m.cfi||m.href||m.section,m.hit)
         case 'percent':return view.goToFraction(bound(m.value/100,0,.99999))

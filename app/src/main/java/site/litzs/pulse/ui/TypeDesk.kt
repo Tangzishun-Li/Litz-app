@@ -47,7 +47,7 @@ internal fun PreviewToolbar(r:ReadingSession) {
     if(r.previewing) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).background(SoftSea,RoundedCornerShape(16.dp))
             .padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically) {
-            Small("试调中",Tide)
+            TextButton({r.inspecting=true}) {Text("整页预览")}
             TextButton({r.cancelPreview()}) {Text("放弃")}
             if(!r.individual)TextButton({r.acceptPreview(false)}) { Text("应用到同类书") }
             Button({r.acceptPreview(true)}) { Text("仅应用本书") }

@@ -110,12 +110,14 @@ internal fun PlayerStage(
 
 @Composable
 internal fun Modifier.recordDrag(
-    motion: ReturnMotion, previous: () -> Unit, next: () -> Unit, words: () -> Unit, exit: () -> Unit
+    motion: ReturnMotion, previous: () -> Unit, next: () -> Unit, words: () -> Unit, exit: () -> Unit,
+    lyricsPreview: (Float) -> Unit
 ): Modifier {
     val threshold = with(LocalDensity.current) { 44.dp.toPx() }
     val onPrevious by rememberUpdatedState(previous)
     val onNext by rememberUpdatedState(next)
     val onLyrics by rememberUpdatedState(words)
+    val onPreview by rememberUpdatedState(lyricsPreview)
     val onExit by rememberUpdatedState(exit)
     var side by remember { mutableFloatStateOf(0f) }
     val shift by animateFloatAsState(side, spring(stiffness = Spring.StiffnessMedium), label = "横向切歌")
@@ -163,11 +165,13 @@ internal fun Modifier.recordDrag(
                             break
                         }
                         if (axis == true) side = drag.x.coerceIn(-threshold * 3, threshold * 3)
+                        if (axis == false) onPreview((-drag.y / threshold).coerceIn(0f, 1.5f))
                         if (axis == false && (drag.y > 0f || motion.active))
                             motion.drag(false, (drag.y / (threshold * 6f)).coerceIn(0f, .86f))
                     }
                 } finally {
                     side = 0f
+                    onPreview(0f)
                     if (!closing && claimed && axis == false) motion.cancel()
                 }
             }

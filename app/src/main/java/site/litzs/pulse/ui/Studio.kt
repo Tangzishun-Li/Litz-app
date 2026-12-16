@@ -46,6 +46,7 @@ internal val Cloud = Color(0xffa8b8ce)
 
 internal enum class Mark {
     GRID,
+    QUOTA,
     DEVICE,
     MUSIC,
     LIBRARY,
@@ -131,6 +132,14 @@ internal fun Glyph(
                 drawPath(p, tint, style = st)
             }
             when (mark) {
+                Mark.QUOTA -> {
+                    // An open usage dial with a live reading at its centre.
+                    drawArc(tint, 136f, 268f, false, Offset(2.25f, 3.25f),
+                        Size(19.5f, 19.5f), style = st)
+                    ln(12, 13, 16.9, 8.1)
+                    cir(12, 13, 2.05, true)
+                    ln(9, 20.2, 15, 20.2)
+                }
                 Mark.TRAFFIC -> {
                     cir(5, 17, 2.65)
                     cir(19, 17, 2.65)

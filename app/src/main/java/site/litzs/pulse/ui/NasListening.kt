@@ -151,7 +151,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
     var active by remember { mutableStateOf<NasProfile?>(null) }
     var editing by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf(false) }
-    var section by remember { mutableStateOf(NasList.RECENT) }
+    var section by remember { mutableStateOf(NasList.TRACKS) }
     var detail by remember { mutableStateOf<NasGroup?>(null) }
     var artist by remember {mutableStateOf<NasGroup?>(null)}
     var savingList by remember {mutableStateOf<List<Track>?>(null)}
@@ -188,11 +188,11 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
     val entries=content
     // A route owns its list and initial position together. Avoid scrolling the old,
     // empty list while Compose is replacing it with an album or its parent.
-    val scroll = remember(p?.identity, address, version, entries) {
+    val scroll = remember(p?.identity, address, version, if (section == NasList.TRACKS) entries != null else entries) {
         val position = entries?.let { trail.place(address,it) } ?: (0 to 0)
         LazyListState(position.first, position.second)
     }
-    if(entries!=null && p!=null) DisposableEffect(scroll) {
+    if(entries!=null && p!=null) DisposableEffect(scroll, entries) {
         onDispose {
             trail.keep(p.identity,address,entries,scroll.firstVisibleItemIndex,scroll.firstVisibleItemScrollOffset)
         }
@@ -221,6 +221,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         trail.visit(p.identity,address)
         val revision=NasAccess.changes.value
         if (section==NasList.SEARCH && search.isEmpty()) return@LaunchedEffect
+        if (section == NasList.TRACKS && content != null && version == 0) return@LaunchedEffect
         busy=true
         try {
             val cached=redirected?.takeIf {it.first==p.identity}
@@ -231,6 +232,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
                 if(!isActive)return@LaunchedEffect
                 if(served.profile.identity!=p.identity) {
                     trail.read(served.profile.identity)
+                    trail.rememberPage(served.profile.identity, address, revision, android.os.SystemClock.elapsedRealtime(), result)
                     redirected=served.profile.identity to result
                     active=served.profile
                 } else {
@@ -254,7 +256,15 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
         version++
     }
     LibrarySheet(if(editing) "连接飞牛播放" else "飞牛播放",::up,
-        if(editing) "Navidrome  ·  独立播放账号" else p?.mode?.label.orEmpty()) {
+        if(editing) "Navidrome  ·  独立播放账号" else p?.mode?.label.orEmpty(),
+        initiallyFull = true,
+        headerActions = {
+            if (ready && !editing && p != null) {
+                IconButton({ version++ }, enabled = !busy) { Glyph(Mark.REFRESH, Tide, 21.dp, "刷新当前列表") }
+                IconButton({ scanning = true }) { Glyph(Mark.LIBRARY,Tide,22.dp,"收录飞牛曲库") }
+                IconButton({ editing = true }) { Glyph(Mark.SETTINGS,Tide,22.dp,"切换飞牛播放连接") }
+            }
+        }) {
         if (!ready) LinearProgressIndicator(Modifier.fillMaxWidth())
         else if (editing || p==null) NasSettings(p,{ value ->
             select(value)
@@ -269,15 +279,13 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
                         Small(group.by.ifBlank { "曲目" }+"  ·  "+group.count+if(group.performer)" 张专辑" else " 首")
                     }
                 } else {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                        horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                        NasList.entries.forEach { item ->
-                            FilterChip(section==item,{section=item;page=0;groupPage=0;version++},{Text(item.title)})
-                        }
+                    NasSections(section) { item ->
+                        section = item
+                        page = 0
+                        groupPage = 0
+                        version = 0
                     }
                 }
-                IconButton({scanning=true}) { Glyph(Mark.LIBRARY,Tide,22.dp,"收录飞牛曲库") }
-                IconButton({editing=true}) { Glyph(Mark.SETTINGS,Tide,22.dp,"切换飞牛播放连接") }
             }
             if (section==NasList.SEARCH && group==null) {
                 OutlinedTextField(query,{query=it.take(128)},Modifier.fillMaxWidth(),singleLine=true,
@@ -293,55 +301,66 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
                 TextButton({version++}) { Text("重新读取") }
             }
             val rows=content
-            if (rows!=null && rows.tracks.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Strong(if(rows.total>rows.tracks.size) "共 "+rows.total+" 首" else rows.tracks.size.toString()+" 首",16,
-                        modifier=Modifier.weight(1f))
-                    OfflineButton(rows.tracks,compact=true)
-                    IconButton({savingList=rows.tracks}){Glyph(Mark.BOOKMARK,Tide,19.dp,"复制到手机歌单")}
-                    IconButton({message=LitzPlayer.append(c,rows.tracks).hint}){Glyph(Mark.ADD,Tide,20.dp,"加到队尾")}
-                    Button({if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,null)}) {
-                        Text(if (page>0 || rows.more) "播放本页" else "播放全部")
-                    }
+            if (rows != null && section == NasList.TRACKS && group == null) {
+                if (message.isNotEmpty()) Small(message, Tide, lines = 2)
+                key(p.identity, address, version) {
+                    NasFlatTracks(p, rows, scroll, extend = { larger ->
+                        trail.rememberPage(p.identity, address, NasAccess.changes.value,
+                            android.os.SystemClock.elapsedRealtime(), larger)
+                        content = larger
+                    }, play, save = { savingList = it }, actions = { menu = it })
                 }
-                if (message.isNotEmpty()) Small(message,Tide)
-            }
-            if (rows == null) Spacer(Modifier.weight(1f)) else key(scroll) {
-                LazyColumn(Modifier.weight(1f).testTag("nas-recordings"),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                    if (rows.groups.isEmpty() && rows.tracks.isEmpty())
-                        item { Notice(if(section==NasList.SEARCH) "没有匹配的歌，换个关键词试试" else "还没有内容，在 Navidrome 扫描曲库后再来查看。") }
-                    items(rows.groups) { record ->
-                        Row(Modifier.fillMaxWidth().clip(Corners).background(Paper)
-                            .clickable {
-                            if(group?.performer==true)artist=group else groupPage=page
-                            page=0;detail=record
-                        }.padding(12.dp),
-                            verticalAlignment=Alignment.CenterVertically,
-                            horizontalArrangement=Arrangement.spacedBy(11.dp)) {
-                            NasArtwork(p,record)
-                            Column(Modifier.weight(1f)) {
-                                Strong(record.title,16)
-                                Small(listOf(if(record.album)"专辑" else if(record.performer)"" else "歌单",record.by,record.count.toString()+if(record.performer)" 张专辑" else " 首").filter { it.isNotBlank() }.joinToString("  ·  "))
+            } else {
+                if (rows!=null && rows.tracks.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Strong(if(rows.total>rows.tracks.size) "共 "+rows.total+" 首" else rows.tracks.size.toString()+" 首",16,
+                            modifier=Modifier.weight(1f))
+                        OfflineButton(rows.tracks,compact=true)
+                        IconButton({savingList=rows.tracks}){Glyph(Mark.BOOKMARK,Tide,19.dp,"复制到手机歌单")}
+                        IconButton({message=LitzPlayer.append(c,rows.tracks).hint}){Glyph(Mark.ADD,Tide,20.dp,"加到队尾")}
+                        Button({if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,null)}) {
+                            Text(if (page>0 || rows.more) "播放本页" else "播放全部")
+                        }
+                    }
+                    if (message.isNotEmpty()) Small(message,Tide)
+                }
+                if (rows == null) Spacer(Modifier.weight(1f)) else key(scroll) {
+                    LazyColumn(Modifier.weight(1f).testTag("nas-recordings"),state=scroll,verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        if (rows.groups.isEmpty() && rows.tracks.isEmpty())
+                            item { Notice(if(section==NasList.SEARCH) "没有匹配的歌，换个关键词试试" else "还没有内容，在 Navidrome 扫描曲库后再来查看。") }
+                        items(rows.groups) { record ->
+                            Row(Modifier.fillMaxWidth().clip(Corners).background(Paper)
+                                .clickable {
+                                if(group?.performer==true)artist=group else groupPage=page
+                                page=0;detail=record
+                            }.padding(12.dp),
+                                verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(11.dp)) {
+                                NasArtwork(p,record)
+                                Column(Modifier.weight(1f)) {
+                                    Strong(record.title,16)
+                                    Small(listOf(if(record.album)"专辑" else if(record.performer)"" else "歌单",record.by,record.count.toString()+if(record.performer)" 张专辑" else " 首").filter { it.isNotBlank() }.joinToString("  ·  "))
+                                }
+                                Glyph(Mark.NEXT,Tide,17.dp)
                             }
-                            Glyph(Mark.NEXT,Tide,17.dp)
                         }
-                    }
-                    itemsIndexed(rows.tracks,key={i,t->i.toString()+":"+t.key}) { i,t ->
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
-                            if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,t)
-                        }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
-                            horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                            Small((i+1).toString().padStart(2,'0'),Quiet,Modifier.width(32.dp))
-                            Column(Modifier.weight(1f)) { Strong(t.name,16);Small(t.subtitle,lines=1) }
-                            Small(t.length)
-                        IconButton({menu=t}){Glyph(Mark.MORE,Quiet,18.dp,"曲目操作 "+t.name)}
-                            IconButton({
-                                val result=LitzPlayer.queueNext(c,t)
-                                message=if(result.accepted)result.hint+" · "+t.name else result.hint
-                            }) { Glyph(Mark.ADD,Tide,21.dp,"下一首播 "+t.name) }
+                        itemsIndexed(rows.tracks,key={i,t->i.toString()+":"+t.key}) { i,t ->
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                                if(rows.tracks.size>QueueIds.LIMIT)message=QueueChange.FULL.hint else play(rows.tracks,t)
+                            }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                                Small((i+1).toString().padStart(2,'0'),Quiet,Modifier.width(32.dp))
+                                Column(Modifier.weight(1f)) { Strong(t.name,16);Small(t.subtitle,lines=1) }
+                                Small(t.length)
+                            IconButton({menu=t}){Glyph(Mark.MORE,Quiet,18.dp,"曲目操作 "+t.name)}
+                                IconButton({
+                                    val result=LitzPlayer.queueNext(c,t)
+                                    message=if(result.accepted)result.hint+" · "+t.name else result.hint
+                                }) { Glyph(Mark.ADD,Tide,21.dp,"下一首播 "+t.name) }
+                            }
                         }
+                        if (page > 0 || rows.more) item { PageTurns(page,rows.more,busy) { page=it } }
                     }
-                    item { PageTurns(page,rows.more,busy) { page=it } }
                 }
             }
         }
@@ -521,6 +540,7 @@ private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank())Notice(error,true)
             Shortcut(Mark.FOLDER,"歌曲详情与离线","喜欢、手机歌单和听歌记录"){details=true}
+            Shortcut(Mark.PLAY,"下一首播","紧接当前歌曲播放"){done(LitzPlayer.queueNext(c,t).hint)}
             Shortcut(Mark.ADD,"加到队尾","保留现有播放位置"){done(LitzPlayer.append(c,listOf(t)).hint)}
             if(allow) {
                 val label=if(starred)"从飞牛喜欢中移除" else "加入飞牛喜欢"
