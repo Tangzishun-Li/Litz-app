@@ -1,0 +1,325 @@
+package site.litzs.pulse.beecount
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.view.WindowManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import site.litzs.pulse.data.Part
+import site.litzs.pulse.ui.*
+
+private tailrec fun Context.beeActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.beeActivity()
+    else -> null
+}
+
+@Composable
+internal fun BeeCountDesk(active: Boolean) {
+    val context = LocalContext.current
+    val app = context.applicationContext
+    val owner = LocalLifecycleOwner.current
+    val visible = active && Part.BEECOUNT.enabled(app)
+    var current by remember(owner, visible) { mutableStateOf<BeeLease?>(null) }
+    if (visible) DisposableEffect(context, owner) {
+        val window = context.beeActivity()?.window
+        val secure = WindowManager.LayoutParams.FLAG_SECURE
+        val existing = ((window?.attributes?.flags ?: 0) and secure) != 0
+        window?.addFlags(secure)
+        // Cancel inside the lifecycle callback. Compose can pause frame delivery while stopped.
+        val observer = LifecycleEventObserver { _, _ ->
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && Part.BEECOUNT.enabled(app)) {
+                if (current == null) current = BeeSessions.open(app)
+            } else {
+                current?.cancel()
+                current = null
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            current?.cancel()
+            current = null
+            if (!existing) window?.clearFlags(secure)
+        }
+    }
+    val lease = current
+    if (!visible || lease == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Strong("蜜蜂记账", 22) }
+        return
+    }
+    key(lease) {
+        val scope = rememberCoroutineScope()
+        val model = remember {
+            BeeState(scope, BeeVault(app, lease), { BeeClient(BeeProtocol(it, BeeHttp(lease))) })
+        }
+        LaunchedEffect(model) { model.open() }
+        // Even internal text-field selection state should not be restored across accounts.
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null) { BeePage(model) }
+    }
+}
+
+internal fun launchOriginal(context: Context, model: BeeState, web: Boolean, website: okhttp3.HttpUrl? = model.site) {
+    val appId = "com.tntlikely.beecount"
+    try {
+        if (web) {
+            val url = website ?: return
+            context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url.toString()))
+                .addCategory(Intent.CATEGORY_BROWSABLE))
+        } else if (android.os.Build.VERSION.SDK_INT >= 33) {
+            context.packageManager.getLaunchIntentSenderForPackage(appId)
+                .sendIntent(context, 0, null, null, null)
+        } else {
+            context.startActivity(Intent.makeMainActivity(android.content.ComponentName(appId, "$appId.MainActivity")))
+        }
+    } catch (_: Exception) {
+        model.status = if (web) "没有可打开该地址的浏览器。" else "未找到蜜蜂记账 App，可使用原版网页。"
+    }
+}
+
+@Composable
+internal fun BeeAction(
+    label: String,
+    modifier: Modifier = Modifier,
+    color: Color = Navy,
+    ink: Color = Color.White,
+    enabled: Boolean = true,
+    mark: Mark? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier.clip(RoundedCornerShape(17.dp)).background(if (enabled) color else Line)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 13.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (mark != null) Glyph(mark, if (enabled) ink else Quiet, 18.dp)
+        Strong(label, 14, if (enabled) ink else Quiet, lines = 3)
+    }
+}
+
+@Composable
+internal fun BeePage(model: BeeState) {
+    val set = model.books
+    val book = set?.current
+    val summary = model.summary
+    val page = model.page
+    val period = model.window
+    val ready = !model.busy
+    val list = rememberLazyListState()
+    val context = LocalContext.current
+    LaunchedEffect(model.tab, book?.id, period?.month, model.filter) {
+        list.scrollToItem(0)
+    }
+    LaunchedEffect(model.problem, model.status, model.pending) {
+        if (model.problem != null || model.status != null || model.pending != null) list.scrollToItem(0)
+    }
+    Column(Modifier.fillMaxSize().testTag("bee-desk")) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Column(Modifier.weight(1f)) {
+                Strong("蜜蜂记账", 24, lines = 2)
+                Small(when {
+                    !model.ready -> "正在打开"
+                    model.pending != null -> "待核对 · 暂停记账"
+                    set?.canWrite == true -> if (model.privateMode) "私有直连 · 可记一笔" else "已连接 · 可记一笔"
+                    set?.current != null -> if (model.privateMode) "私有直连 · 只读" else "已连接 · 只读"
+                    model.connected -> "独立连接 · BeeCount Cloud"
+                    else -> "独立授权 · 建议只读"
+                })
+            }
+            if (model.connected && ready) Tool(Mark.REFRESH, "刷新账本", Tide, SoftSea) { model.refresh() }
+            if (ready && (model.connected || model.problem == BeeProblem.STORAGE)) {
+                Tool(Mark.SETTINGS, "记账连接设置") { model.sheet = BeeSheet.CONNECTION }
+            }
+        }
+        if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Tide, trackColor = SoftSea)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("bee-list"), state = list,
+            contentPadding = PaddingValues(start = 17.dp, end = 17.dp, top = 5.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)) {
+            model.status?.let { item { Notice(it) } }
+            model.pending?.let {
+                item {
+                    PanelBox(color = SoftOrange) {
+                        Strong("有一笔待核对", 17, Copper)
+                        Small("可能已经入账。为了防止重记，已暂停新交易。", Copper, lines = 4)
+                        Spacer(Modifier.height(10.dp))
+                        BeeAction("查看待核对记录", Modifier.fillMaxWidth().testTag("bee-pending"),
+                            enabled = ready) { model.sheet = BeeSheet.PENDING }
+                    }
+                }
+            }
+            val error = model.problem
+            if (error != null && error != BeeProblem.UNKNOWN) {
+                item { Notice(error.messageText, true) }
+            }
+            if (!model.ready) return@LazyColumn
+            if (!model.connected) {
+                if (error == BeeProblem.STORAGE) {
+                    item {
+                        BeeAction("移除无法读取的本机连接", Modifier.fillMaxWidth(), SoftOrange, Copper,
+                            enabled = ready) { model.sheet = BeeSheet.CLEAR }
+                    }
+                } else {
+                    item(key = "bee-first-connect") { BeeConnect(model) }
+                }
+            } else if (set == null) {
+                item {
+                    BeeAction("重新读取账本", Modifier.fillMaxWidth(), enabled = ready) { model.refresh() }
+                }
+            } else if (book == null || period == null) {
+                item { Section(if (set.ledgers.isEmpty()) "还没有可用账本" else "选择账本") }
+                if (set.ledgers.isEmpty()) {
+                    item { Notice("请在原版创建账本或检查访问权限，再回到这里刷新。") }
+                }
+                items(set.ledgers, key = { "ledger-" + it.id }) { ledger ->
+                    BeeBook(ledger, enabled = ready) { model.choose(ledger.id) }
+                }
+            } else {
+                item {
+                    BeeBook(book, enabled = ready, selected = true) { model.sheet = BeeSheet.LEDGERS }
+                }
+                item {
+                    Row(Modifier.fillMaxWidth().clip(Corners).background(Panel).padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        BeeTab.entries.forEach { choice ->
+                            val selected = choice == model.tab
+                            BeeAction(choice.label, Modifier.weight(1f).testTag("bee-tab-" + choice.name),
+                                if (selected) Navy else Panel, if (selected) Color.White else Quiet, ready) {
+                                model.go(choice)
+                            }
+                        }
+                    }
+                }
+                if (model.tab != BeeTab.LIBRARY) item { BeeMonth(period, model) }
+                when (model.tab) {
+                    BeeTab.SUMMARY -> {
+                        if (summary != null) {
+                            item { BeeTotals(summary, book) }
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    BeeAction("全部流水", Modifier.weight(1f), Panel, Print, ready, Mark.NOTE) {
+                                        model.search(Filter())
+                                    }
+                                    BeeAction("租金流水", Modifier.weight(1f).testTag("bee-rent"),
+                                        SoftSea, Tide, ready, Mark.FOLDER) { model.search(Filter(rent = true)) }
+                                }
+                            }
+                            if (summary.series.isNotEmpty()) item { BeeTrends(summary, book) }
+                            if (summary.ranks.isNotEmpty()) item { BeeRanks(summary, book, set, model) }
+                            item { Small("统计采用账本本位币和云端口径，排除不计入统计的流水。转账不增加收支。", lines = 5) }
+                        }
+                    }
+                    BeeTab.FLOW -> {
+                        item { BeeQuery(model) }
+                        if (page != null) {
+                            val shown = page.entries.filter { !model.filter.rent || it.rentReason() != null }
+                            item { BeeCoverage(page, shown, model.filter.rent, book) }
+                            if (shown.isEmpty()) item {
+                                Notice(if (page.cursor != null) "已检查的流水中暂无匹配，可继续查找。" else "这段时间没有匹配的流水。")
+                            }
+                            items(shown, key = { "entry-" + it.id }) { entry ->
+                                BeeTransaction(entry, set, model.filter.rent) {
+                                    if (ready) {
+                                        model.detail = entry
+                                        model.sheet = BeeSheet.DETAIL
+                                    }
+                                }
+                            }
+                            if (page.cursor != null) item {
+                                BeeAction(if (model.filter.rent) "继续查找租金" else "加载更多",
+                                    Modifier.fillMaxWidth().testTag("bee-more"), Panel, Lime, ready) { model.more() }
+                            }
+                        }
+                    }
+                    BeeTab.LIBRARY -> beeResources(model, book, set)
+                }
+                if (error != null && error != BeeProblem.UNKNOWN) item {
+                    BeeAction("重新查询", Modifier.fillMaxWidth(), Panel, Lime, ready) { model.refresh() }
+                }
+                if (!set.canWrite) item {
+                    Small("只读浏览。记账需要令牌有写入权限，且当前账号是账本所有者或编辑者。", lines = 4)
+                }
+            }
+            if (model.site != null) item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    BeeAction("打开原版 App", Modifier.weight(1f), Panel, Quiet, ready) {
+                        launchOriginal(context, model, false)
+                    }
+                    BeeAction("原版网页", Modifier.weight(1f).testTag("bee-open-web"), Panel, Quiet, ready) {
+                        launchOriginal(context, model, true)
+                    }
+                }
+            }
+        }
+        if (set?.canWrite == true && model.pending == null && book != null) {
+            BeeAction("记一笔", Modifier.padding(horizontal = 17.dp, vertical = 8.dp)
+                .fillMaxWidth().testTag("bee-add"), Navy, Foam, ready, Mark.ADD, model::newEntry)
+        }
+    }
+    if (model.sheet != null) BeeOverlay(model)
+}
+
+@Composable
+internal fun BeeBook(book: Ledger, enabled: Boolean, selected: Boolean = false, onClick: () -> Unit) {
+    PanelBox(modifier = Modifier.testTag(if (selected) "bee-book" else "bee-choice"),
+        pad = 13, click = if (enabled) onClick else null) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+            Badge(Mark.NOTE, Copper, SoftOrange, 42.dp)
+            Column(Modifier.weight(1f)) {
+                Strong(book.name, 17, lines = 3)
+                Small((if (book.shared) "共享" else "个人") + " · " + book.currency + " · 每月 ${book.startDay} 日起")
+            }
+            if (selected) Small("切换", Lime)
+            Glyph(if (selected) Mark.DOWN else Mark.NEXT, Quiet, 18.dp)
+        }
+    }
+}
+
+@Composable
+private fun BeeMonth(period: MonthWindow, model: BeeState) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Tool(Mark.BACK, "上一账期") { if (!model.busy) model.period(period.month.minusMonths(1)) }
+        Column(Modifier.weight(1f).testTag("bee-period").clickable(enabled = !model.busy, onClickLabel = "选择账期") {
+            model.sheet = BeeSheet.MONTH
+        }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Strong("${period.month.year} 年 ${period.month.monthValue} 月", 18)
+            Small(period.caption + " · 选月份", lines = 3)
+        }
+        Tool(Mark.NEXT, "下一账期") { if (!model.busy) model.period(period.month.plusMonths(1)) }
+    }
+}
+
+@Composable
+internal fun BeeAmount(label: String, value: String, tint: Color, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Small(label, tint)
+        Text(value, color = tint, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 24.sp)
+    }
+}

@@ -63,7 +63,8 @@ internal enum class Destination(
     DETAIL("设备详情", null, Part.DEVICES),
     INTERESTS("兴趣馆", "site.litzs.pulse.OPEN_INTERESTS", Part.INTERESTS),
     READ_YOU("RSS 阅读", "site.litzs.pulse.OPEN_READ_YOU", Part.READ_YOU),
-    RSS_RESUME("继续读文章", null, Part.READ_YOU);
+    RSS_RESUME("继续读文章", null, Part.READ_YOU),
+    BEECOUNT("蜜蜂记账", null, Part.BEECOUNT);
 
     companion object {
         fun fromAction(action: String?) =

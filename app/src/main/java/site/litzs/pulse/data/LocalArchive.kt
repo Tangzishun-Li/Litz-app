@@ -34,7 +34,7 @@ internal object LibrarySettings {
                 "appearance" -> data.put("wenkai",true)
                 "sections_v3" -> {
                     data.put("dock", ModuleLayout.saved(c).joinToString(","){it.name})
-                    Part.entries.forEach { data.put(it.name,it.enabled(c)) }
+                    Part.entries.filterNot { it == Part.BEECOUNT }.forEach { data.put(it.name,it.enabled(c)) }
                 }
                 "library_edition" -> data.put("rows",false).put("order",0)
                 "reader_settings" -> {
@@ -63,7 +63,7 @@ internal object LibrarySettings {
             for((k,v) in c.getSharedPreferences(name,0).all) {
                 val supported=when(name){
                     "appearance"->k=="wenkai"
-                    "sections_v3"->k=="dock" || Part.entries.any{it.name==k}
+                    "sections_v3"->k=="dock" || Part.entries.any{it != Part.BEECOUNT && it.name == k}
                     "library_edition"->k=="rows"||k=="order"
                     "reader_settings"->k in setOf("font","spacing","paper","scroll","reverse") ||
                         k.matches(Regex("edition-(main|pdf|comic|[a-f0-9]{32})"))
@@ -103,7 +103,7 @@ internal object LibrarySettings {
         // An older archive has a single RSS switch. Never infer a new opt-in from it.
         if (!parts.has(Part.READ_YOU.name) && !parts.optBoolean(Part.RSS.name, true) && Part.READ_YOU.enabled(c))
             Part.READ_YOU.change(c, false)
-        for(part in Part.entries)if(parts.has(part.name)){
+        for(part in Part.entries)if(part != Part.BEECOUNT && parts.has(part.name)){
             val flag=parts.getBoolean(part.name)
             if (!local && part == Part.READ_YOU && flag && !part.enabled(c)) continue
             if(flag!=part.enabled(c))part.change(c,flag)
