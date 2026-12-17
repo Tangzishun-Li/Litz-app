@@ -353,7 +353,9 @@ internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
     var copying by remember {mutableStateOf(false)}
     var job by remember {mutableStateOf<Job?>(null)}
     var issue by remember {mutableStateOf("")}
-    val liked=song?.liked==true
+    val pairing by remember(c) { SettingsRepository(c).settings.map { it.pairing }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val favorite = rememberCloudFavorite(pairing, t)
     val available=song?.offline==true
     fun work(block:suspend ()->Unit) {
         if(copying)return
@@ -378,7 +380,14 @@ internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
                     Strong(t.name,20,lines=2);Small(t.subtitle,lines=3)
                     Small(listOf(t.length,if(t.bytes>0)audioBytes(t.bytes) else "").filter {it.isNotBlank()}.joinToString(" · "),Tide)
                 }
-                IconButton({work {ListeningLibrary.like(c,t,!liked)}}){Glyph(Mark.HEART,if(liked)Copper else Quiet,21.dp,if(liked)"取消喜欢" else "喜欢")}
+                IconButton(favorite::toggle, Modifier.semantics {
+                    stateDescription = favorite.description
+                    if (favorite.readOnly) contentDescription = favorite.action
+                }, enabled = favorite.enabled) {
+                    if (favorite.readOnly) CloudHeart(23.dp)
+                    else Glyph(Mark.HEART, if (favorite.liked) Copper else Quiet, 21.dp,
+                        if (favorite.liked) "取消喜欢" else "喜欢")
+                }
             }
             PlayActions(t,{close();play()},close)
             val playingFormat by LitzPlayer.format.collectAsState()
@@ -398,6 +407,9 @@ internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
                 t.pressing.number.takeIf { it.isNotBlank() }?.let { "第 "+it+" 首" })
             if(credits.isNotEmpty())Small(credits.joinToString("  ·  "),lines=3)
             CollectionButtons(t)
+            if (favorite.readOnly && favorite.local) {
+                Shortcut(Mark.BOOKMARK, "移出本机收藏", "保留网易云红心", click = favorite.changeLocal)
+            }
             Shortcut(Mark.EDIT,"整理歌曲资料","校对歌名、专辑和封面，保留原文件"){editingLabels=true}
             if(issue.isNotBlank())Small(issue,Tide,lines=3)
             Shortcut(Mark.LIBRARY,"加入手机歌单","保留来源，移动设备上的歌曲不会上传"){save=true}

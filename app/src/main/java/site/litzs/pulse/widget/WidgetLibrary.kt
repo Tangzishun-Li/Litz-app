@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,6 +31,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import site.litzs.pulse.data.*
+import site.litzs.pulse.rss.ReaderCards
 import site.litzs.pulse.ui.*
 
 internal object WidgetListChanges {
@@ -83,6 +85,7 @@ internal fun WidgetLibrary(
     var readingId by rememberSaveable { mutableIntStateOf(-1) }
     var readingIds by remember { mutableStateOf(emptyList<Int>()) }
     var trafficIds by remember { mutableStateOf(emptyList<Int>()) }
+    var ownedIds by remember { mutableStateOf(emptyList<Int>()) }
     val traffic = rememberHighlight(Part.TRAFFIC)
     var adding by rememberSaveable { mutableStateOf("") }
     var playbackCount by remember {mutableIntStateOf(0)}
@@ -99,7 +102,10 @@ internal fun WidgetLibrary(
     val active = LocalParts.current
     val hosts = Device.visible(settings)
     val routes = listOf("样式库", "已在桌面", "刷新计划")
-    val parts = (listOf(Part.AI) + ShelfCards.parts).filter { it in active }
+    val parts = (listOf(Part.AI, Part.READ_YOU) + ShelfCards.parts).filter { it in active }
+    var articleSettings by rememberSaveable(Part.READ_YOU in active) { mutableStateOf(false) }
+    if (articleSettings && Part.READ_YOU in active)
+        RssReaderHost(settings.pairing, null, start = ReaderStart.Cards) { articleSettings = false }
     LaunchedEffect(incomingWidget) {
         if (incomingWidget > 0) {
             if (Part.TRAFFIC in active && ShelfCards.hasTrafficCard(context, incomingWidget)) {
@@ -122,13 +128,16 @@ internal fun WidgetLibrary(
                         system.getAppWidgetIds(ShelfCards.provider(context, Part.READER)).sorted()
                     trafficIds =
                         ShelfCards.ids(context, Part.TRAFFIC).sorted()
+                    ownedIds = if (Part.TRAFFIC in active) OwnedCards.ids(context).sorted() else emptyList()
                     playbackCount=system.getAppWidgetIds(ComponentName(context,PlaybackCard::class.java)).size
                     recordIds=RecordStyle.entries.associateWith { it.ids(context).sorted() }
                     counts =
                         parts.associateWith {
-                            if (it == Part.AI)
-                                system.getAppWidgetIds(QuotaWidgetProvider.component(context)).size
-                            else ShelfCards.count(context, it)
+                            when (it) {
+                                Part.AI -> system.getAppWidgetIds(QuotaWidgetProvider.component(context)).size
+                                Part.READ_YOU -> ReaderCards.count(context)
+                                else -> ShelfCards.count(context, it)
+                            }
                         }
                     counts.entries
                         .firstOrNull { it.key.name == adding && it.value > previousCount }
@@ -146,6 +155,10 @@ internal fun WidgetLibrary(
         }
     }
     fun pin(p: Part, reading: ReadingFace? = null, group:Boolean=false) {
+        if (p == Part.READ_YOU) {
+            articleSettings = true
+            return
+        }
         if (p == Part.READER && reading == null) {
             readingId = 0
             return
@@ -167,7 +180,7 @@ internal fun WidgetLibrary(
             readingId = -1
         }
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().testTag("widget-library-list"),
         contentPadding = screenPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -175,11 +188,11 @@ internal fun WidgetLibrary(
             Heading(
                 "小组件",
                 ((if (Part.DEVICES in active) Face.entries.size else 0) +
-                        parts.size +
+                        parts.size + (if (Part.TRAFFIC in active) 1 else 0) +
                         (if (Part.READER in active) 2 else 0))
                     .toString() +
                     " 款样式  ·  " +
-                    (cards.orEmpty().size + counts.values.sum()) +
+                    (cards.orEmpty().size + counts.values.sum() + ownedIds.size) +
                     " 张已添加",
             ) {
                 if (parts.isNotEmpty() || Part.DEVICES in active)
@@ -202,7 +215,8 @@ internal fun WidgetLibrary(
             if (parts.isNotEmpty()) {
                 item { Section("日常速览") }
                 items(parts, key = { it.name }) { p ->
-                    FeatureCard(p, settings, counts[p] ?: 0, { pin(p) }, onSubscriptions)
+                    if (p == Part.READ_YOU) ArticleSample(counts[p] ?: 0) { pin(p) }
+                    else FeatureCard(p, settings, counts[p] ?: 0, { pin(p) }, onSubscriptions)
                     if(p==Part.MUSIC){
                         Spacer(Modifier.height(12.dp))
                         PlaybackSample(playbackCount,::addPlayer)
@@ -213,6 +227,8 @@ internal fun WidgetLibrary(
                     if(p==Part.TRAFFIC){
                         Spacer(Modifier.height(12.dp))
                         FeatureCard(p,settings,trafficIds.count{ShelfCards.isGroup(context,it)}, {pin(p,group=true)},onSubscriptions,true)
+                        Spacer(Modifier.height(12.dp))
+                        OwnedWidgetEntry()
                     }
                 }
             }
@@ -275,7 +291,7 @@ internal fun WidgetLibrary(
                 val existing=recordIds[style].orEmpty()
                 if(existing.isNotEmpty()) item { RecordSample(style,existing,true){addRecord(style)} }
             }
-            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0 && recordIds.values.all { it.isEmpty() })
+            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0 && ownedIds.isEmpty() && recordIds.values.all { it.isEmpty() })
                 item { Shortcut(Mark.ADD, "还没有卡片", "浏览样式库，添加第一张") { choice = 0 } }
             if (Part.DEVICES in active)
                 items(cards.orEmpty(), key = { it.id }) { card ->
@@ -303,6 +319,7 @@ internal fun WidgetLibrary(
                         }
                     }
                 }
+            if (Part.TRAFFIC in active) items(ownedIds, key = { "owned-" + it }) { OwnedWidgetEntry(it) }
             if (Part.TRAFFIC in active)
                 items(trafficIds, key = { "traffic" + it }) { id ->
                     val rev by WidgetListChanges.revision.collectAsState()
@@ -349,7 +366,8 @@ internal fun WidgetLibrary(
                 parts.filter { it != Part.TRAFFIC && it != Part.READER && (counts[it] ?: 0) > 0 },
                 key = { it.name },
             ) { p ->
-                FeatureCard(p, settings, counts[p] ?: 0, { pin(p) }, onSubscriptions)
+                if (p == Part.READ_YOU) ArticleSample(counts[p] ?: 0) { pin(p) }
+                else FeatureCard(p, settings, counts[p] ?: 0, { pin(p) }, onSubscriptions)
             }
             item {
                 OutlinedButton(onClick = { choice = 0 }, modifier = Modifier.fillMaxWidth()) {
@@ -371,11 +389,14 @@ internal fun WidgetLibrary(
             ) {
                 item { Strong("新增小组件", 22) }
                 items(parts, key = { it.name }) { p ->
-                    Shortcut(p.mark, p.title, p.explanation, trailing = "添加") {
+                    val articles = p == Part.READ_YOU
+                    Shortcut(p.mark, if (articles) "文章小组件" else p.title,
+                        if (articles) "RSS 阅读 · 选择来源、状态与展示内容" else p.explanation, trailing = "添加") {
                         showMenu = false
                         pin(p)
                     }
                 }
+                if (Part.TRAFFIC in active) item { OwnedWidgetEntry(shortcut = true) }
                 if (Part.DEVICES in active && hosts.isNotEmpty()) {
                     item { Section("自定义设备卡") }
                     items(Face.entries.toList(), key = { it.name }) { f ->
@@ -424,6 +445,33 @@ internal fun WidgetLibrary(
                 adjusting=0
             }){Text("应用到这张卡")}},
         )
+    }
+}
+
+@Composable
+private fun ArticleSample(installed: Int, edit: () -> Unit) {
+    val context = LocalContext.current
+    val revision by WidgetListChanges.revision.collectAsState()
+    val (title, content) = remember(context, revision) { ReaderCards.content(context, 130) }
+    PanelBox(pad = 12, click = edit) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 124.dp)
+            .background(Color(0xff102d3e), Corners).padding(horizontal = 17.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.Center) {
+            Strong(title, 15, Color(0xff8fe5d6))
+            Spacer(Modifier.height(4.dp))
+            Text(content, color = Color(0xfff2fafd), fontSize = 14.sp, lineHeight = 21.sp, maxLines = 3,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 7.dp, start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Strong("文章小组件", 16, lines = 2)
+                Small(if (installed > 0) "已添加 " + installed + " 张 · 共用当前账号设置" else "RSS 阅读 · 来源、状态与标题")
+            }
+            FilledTonalButton(edit, Modifier.testTag("rss-widget-settings")) {
+                Text(if (installed > 0) "管理" else "配置并添加")
+            }
+        }
     }
 }
 

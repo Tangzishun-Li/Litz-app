@@ -33,6 +33,46 @@ class GalleryTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
     @get:Rule val ui=createAndroidComposeRule<ComponentActivity>()
     private val c=InstrumentationRegistry.getInstrumentation().targetContext
+    private fun ownedScreens(output: File, capture: (String) -> Unit) {
+        val data = runBlocking { seedOwnedTraffic(c) }
+        try {
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithContentDescription("配置自有节点桌面卡").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("海岸一号").assertIsDisplayed()
+            ui.onNodeWithText("林间二号").assertIsDisplayed()
+            capture("owned-nodes")
+            ui.onNodeWithText("海岸一号").performClick()
+            ui.onNodeWithText("本月上行", substring = true).assertIsDisplayed()
+            capture("owned-details")
+            ui.onNodeWithContentDescription("配置自有节点桌面卡").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("交换节点顺序").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("交换节点顺序").performScrollTo().performClick()
+            val reversed = listOf("grove", "coast")
+            val tick = System.currentTimeMillis() / 1000
+            val expected = OwnedCards.face(data, reversed, tick).description
+            ui.onNodeWithContentDescription(expected).performScrollTo().assertIsDisplayed()
+            capture("owned-editor")
+            ui.onNodeWithText("取消").performClick()
+            ui.waitForIdle()
+            val normal = OwnedCards.face(data, emptyList(), tick)
+            val stale = normal.copy(rows = listOf(data.nodes[0], data.nodes[1].copy(at = tick - 301)))
+            check(stale.description.contains("林间二号，等待新采样"))
+            check(stale.description.contains("上行 " + volume(data.nodes[0].upload)))
+            fun render(name: String, face: OwnedFace, width: Float, height: Float) {
+                val bmp = Board.render(c, width, height, 520000) { owned(face) }
+                File(output, name + ".png").outputStream().use { check(bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                bmp.recycle()
+            }
+            render("owned-widget", normal, 320f, 144f)
+            render("owned-compact", normal, 176f, 88f)
+            render("owned-partial", stale, 320f, 144f)
+            render("owned-disabled", OwnedCards.face(data, reversed, tick, false), 320f, 144f)
+        } finally {
+            runBlocking { OwnedTraffic.stop(c, forget = true) }
+        }
+    }
+
     @Test fun renderGallery(){
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("gallery")=="1")
         check(Build.HARDWARE in setOf("ranchu","goldfish"))
@@ -148,9 +188,8 @@ class GalleryTest {
                                         else LocalDensity.current
                                     key(narrowMusic) {
                                         CompositionLocalProvider(LocalDensity provides metrics, LocalMusicWindow provides musicWindow) {
-                                            Column(Modifier.fillMaxSize()) {
-                                                Box(Modifier.weight(1f)) { MusicDesk(state,active=false) }
-                                                GlobalPlayback(musicWindow, root=true)
+                                            GlobalPlayback(musicWindow, root = true, musicPage = true) {
+                                                MusicDesk(state,active=false)
                                             }
                                             if (musicWindow.page >= 0) {
                                                 PlayerRoom(null, musicWindow.page, musicWindow::close)
@@ -209,6 +248,7 @@ class GalleryTest {
         for((name,screen) in images){
             ui.runOnIdle{target=screen}
             capture(name)
+            if (screen == Destination.TRAFFIC) ownedScreens(output, ::capture)
             if (screen == Destination.DEVICES) {
                 val plan = RefreshPlan.DEVICES
                 val original = plan.clock(c)
@@ -293,6 +333,12 @@ class GalleryTest {
         homePlaylists.performScrollToIndex(0)
         ui.onNodeWithText("夜航电台").assertIsDisplayed()
         capture("music")
+        ui.runOnIdle { musicWindow.hide() }
+        ui.waitUntil(8_000) { ui.onAllNodesWithTag("music-strip").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("music-reveal").assertIsDisplayed()
+        capture("music-floating-handle")
+        ui.onNodeWithTag("music-reveal").performClick()
+        ui.waitUntil(8_000) { ui.onAllNodesWithTag("music-strip").fetchSemanticsNodes().isNotEmpty() }
         ui.runOnIdle { narrowMusic=true }
         capture("music-narrow")
         ui.runOnIdle { narrowMusic=false }
@@ -384,6 +430,12 @@ class GalleryTest {
         ui.onNodeWithContentDescription("全屏歌词").performClick()
         ui.onNodeWithContentDescription("歌词选项").performClick()
         ui.onNodeWithText("校准歌词").assertIsDisplayed()
+        ui.onNodeWithTag("player-actions").assertIsDisplayed()
+        capture("lyrics-actions")
+        ui.onNodeWithText("歌词与翻译").performClick()
+        ui.onNodeWithText("关闭副行").assertIsDisplayed()
+        capture("lyrics-translation")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
         ui.onNodeWithText("跟唱").performClick()
         ui.waitUntil(8000) {ui.onAllNodesWithText("跟唱").fetchSemanticsNodes().isEmpty()}
         capture("karaoke")

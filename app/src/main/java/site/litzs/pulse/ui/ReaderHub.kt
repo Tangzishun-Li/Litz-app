@@ -149,14 +149,14 @@ internal fun ReaderSettingsPage(
             }
         }
         item { Shortcut(Mark.DEVICE, "阅读账号", "管理本地、FreshRSS、Google Reader 与 Fever 账号", click = accounts) }
-        item { Shortcut(Mark.CLOCK, "同步与提醒", "后台更新、网络条件和通知", Tide, SoftSea, click = sync) }
+        item { Shortcut(Mark.CLOCK, "同步与提醒", "按订阅设置间隔、网络条件与通知", Tide, SoftSea, click = sync) }
         if (actions.session.writable && !actions.session.localOnly) item {
             Shortcut(Mark.REFRESH, "待同步标记", "查看及选择性重试已读与星标", Copper, SoftOrange, click = outbox)
         }
         item { Shortcut(Mark.READ, "阅读偏好", "字号、纸色、列表、朗读和手势", Tide, SoftSea, click = style) }
         item { Shortcut(Mark.HEART, "阅读喜好与简报", "只保留你主动记录的内容", Plum, SoftPlum, click = votes) }
         item { Shortcut(Mark.FOLDER, "分区与提醒", "为每个来源选择分区和提醒方式", click = sources) }
-        item { Shortcut(Mark.WIDGET, "文章桌面卡", "选择账号、来源与展示内容", Tide, SoftSea, click = cards) }
+        item { Shortcut(Mark.WIDGET, "文章桌面卡", "与设置里的「桌面小组件」共用配置", Tide, SoftSea, click = cards) }
         item { Shortcut(Mark.SEND, "数据与隐私", "设置 JSON、订阅 OPML 和匿名诊断", click = transfer) }
         item { Small("Read You · Litz 0.16.2-litz.5 适配版。更新和开源许可在 Litz 的应用设置中查看。", lines = 3) }
     }

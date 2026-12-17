@@ -165,11 +165,16 @@ internal class WorkIndex {
             works.getOrPut(edition.key) { linkedMapOf() }[site.id to hit.url]=edition
         }
     }
-    @Synchronized fun results(term:String,exact:Boolean,filter:String=""):List<WorkHit> {
+    @Synchronized fun results(
+        term:String,exact:Boolean,filter:String="",published:Map<String,SearchPage>?=null,
+    ):List<WorkHit> {
         val q=term.searchText()
+        val all=filter.isBlank()
         val ranks=List(6) { ArrayList<WorkHit>() }
         for ((key,values) in works) {
-            val list=if (filter.isBlank()) values.values.toList() else values.values.filter { it.site.id==filter }
+            val list=values.values.filter {
+                (all || it.site.id==filter) && (published==null || published[it.site.id]?.listing!=null)
+            }
             val rank=list.firstOrNull()?.rank(q) ?: continue
             if (exact && rank>1) continue
             ranks[rank].add(WorkHit(key,rank,list))

@@ -79,13 +79,14 @@ class LegadoPagesTest{
 
     @Test fun navigateMarkAndSwitch(){
         lateinit var r:ReadingSession
+        var heightFraction by mutableFloatStateOf(1f)
         ui.setContent {
             val scope=rememberCoroutineScope()
             r=remember{ReadingSession(ctx,volume,scope).also{
                 it.set(ReadingStyle(tap=3,animate=false))
                 it.save(emptyList())
             }}
-            Box(Modifier.fillMaxSize()){
+            Box(Modifier.fillMaxWidth().fillMaxHeight(heightFraction)){
                 BookmarkPull(r) {
                     if(r.native)NativePaper(r)
                     else key(r.version) {PaperView(r.book,r.config(),r.port,Modifier.fillMaxSize(),r::event)}
@@ -108,6 +109,13 @@ class LegadoPagesTest{
         ui.runOnUiThread{repeat(4){r.turn(false)}}
         waitFor{page()==6}
         val point=r.position
+        // Shrink and expand the actual canvas like the IME under an input sheet.
+        ui.runOnUiThread {heightFraction=.61f}
+        waitFor {r.position.counter!=point.counter}
+        assertEquals(point.cfi,r.position.cfi)
+        ui.runOnUiThread {heightFraction=1f}
+        waitFor {r.position.counter==point.counter}
+        assertEquals(point,r.position)
         ui.onRoot().performTouchInput {swipe(Offset(center.x,height*.25f),Offset(center.x,height*.65f),280)}
         waitFor{r.currentMark!=null}
         ui.runOnUiThread{r.tap(.5f,.9f)}

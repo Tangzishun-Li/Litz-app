@@ -24,6 +24,8 @@ import androidx.glance.appwidget.updateAll
 import androidx.work.*
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import site.litzs.pulse.data.*
 
 internal enum class RefreshPlan(val title: String, val work: String, val part: Part) {
@@ -68,7 +70,7 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
 
     fun rssOption(ctx:Context,key:String)=ctx.getSharedPreferences("refresh",0).getBoolean("rss_"+key,false)
     fun installed(ctx: Context): Boolean {
-        if (this == TRAFFIC) return TrafficStore.installed(ctx)
+        if (this == TRAFFIC) return TrafficStore.installed(ctx) || OwnedTraffic.installed(ctx)
         if (detached(ctx) || (this == RSS && rssOption(ctx, "grab"))) return true
         if (this == RSS || this == MUSIC) return ShelfCards.installed(ctx, part)
         if (this == DEVICES && ctx.getSharedPreferences("refresh", 0).getBoolean("history", false))
@@ -183,7 +185,13 @@ class ShelfWorker(c: Context, p: WorkerParameters) : CoroutineWorker(c, p) {
             !inputData.getBoolean("manual", false) && !plan.accept(ctx, inputData)) return Result.success()
         return try {
             if (part == Part.TRAFFIC) {
-                TrafficStore.poll(ctx)
+                coroutineScope {
+                    if (!inputData.getBoolean("manual", false) && OwnedTraffic.installed(ctx)) launch {
+                        val snapshot = OwnedTraffic.load(ctx)
+                        if (snapshot.nodes.isNotEmpty()) OwnedTraffic.refresh(ctx, snapshot.owner)
+                    }
+                    if (TrafficStore.installed(ctx)) TrafficStore.poll(ctx)
+                }
                 return Result.success()
             }
             val p = SettingsRepository(ctx).networkPairing() ?: return Result.success()

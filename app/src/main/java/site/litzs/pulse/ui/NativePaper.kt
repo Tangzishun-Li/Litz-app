@@ -82,7 +82,7 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
     val scale=LocalDensity.current.density
     val book=r.book
     // Footer labels, playback or keyboard preferences do not invalidate cached pages.
-    val type=s.copy(animate=false,turnMs=110,rate=30,tap=0,tapZones="",volume=false,awake=false,brightness=-1,
+    val type=s.copy(animate=false,turnMs=110,rate=30,tap=0,tapZones="",volume=false,pageKeys=true,awake=false,brightness=-1,
         pullMark=false,heading=0,footer=false,showTime=false,showPage=false,showProgress=false,folioSize=12,rules=false)
     val layout=remember(bounds,scale,type,book){
         if(bounds.width<100||bounds.height<100)null else NativeLayout(r.context,book,type,bounds.width,bounds.height,scale)
@@ -94,7 +94,8 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
     val shift by animateFloatAsState(drag,tween(if(drag==0f)125 else 15),label="跟随翻页")
     LaunchedEffect(layout) {
         val engine=layout?:return@LaunchedEffect
-        suspend fun place(index:Int,at:Int?=null,point:Pointer?=null,fraction:Float?=null,search:Boolean=false){
+        suspend fun place(index:Int,at:Int?=null,point:Pointer?=null,fraction:Float?=null,
+                          search:Boolean=false,reflow:Boolean=false){
             if(index !in 0 until r.available){
                 r.auto=false
                 r.message(if(index<0)"已经在首页" else if(r.restricted)r.paceBoundary else "已经到末页")
@@ -120,7 +121,11 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
             val page=pages[p]
             hit=if(search)target else null
             r.endSelection()
-            r.position=page.pointer(book.pages.size)
+            val visible=page.pointer(book.pages.size)
+            // Resizing under a search keyboard can repaginate several times. Retain the
+            // passage we were reading, or each intermediate page start moves us back.
+            r.position=if(reflow && point!=null && target!=null && target.first in page.span)
+                point.copy(counter=visible.counter) else visible
             shown=page
             r.cast.nativePage=page
             r.busy=false
@@ -129,7 +134,7 @@ internal fun NativePaper(r:ReadingSession,afterDraw:((section:Int,page:Int)->Uni
             coroutineScope {
                 var currentJob:Job?=launch(start=CoroutineStart.UNDISPATCHED) {
                     val anchor=r.layoutPoint
-                    place(anchor.section,point=anchor)
+                    place(anchor.section,point=anchor,reflow=shown?.text?.index==anchor.section && !r.previewing)
                 }
                 for(move in r.moves) {
                     when(move) {
