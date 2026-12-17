@@ -15,24 +15,22 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**升级到 [5.3.4](docs/releases/5.3.4.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.4.apk` 直接覆盖安装。桌面图标和[启动页](docs/screens/sunrise.png)沿用纸燕。请保留原应用、绑定和资料，无需先装中间版本。需要另存重要内容时，请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案留在原手机，暂未纳入通用 ZIP。
+**升级到 [5.3.5](docs/releases/5.3.5.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.5.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本。需要另存重要内容时，请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
 
-这一版可以先看缓存的网易云歌单，收起播放条后继续操作两侧的内容。小说按键翻页、RSS 单个订阅的同步间隔都能在设置里调整。已绑定的服务支持流量汇总时，还能把两台自有节点放在同一张桌面卡上。
+手机可以连接自己的 [BeeCount Cloud](docs/beecount.md)，查看流水，在有读写权限的个人账本中记一笔收支。共享账本只读。Windows 电脑已单独安装并授权助手时，还可从[手机或 Mac](#从手机或-mac-操作-windows-电脑)启动 RustDesk 服务或切换 Bettbox 模式。公开下载不含电脑助手。
 
 <details>
-<summary>看图找入口 · 5.3.4 的六个变化</summary>
+<summary>看图找入口 · 安卓电脑快捷操作与 Mac 菜单栏</summary>
 
-| 网易云红心 | 收起播放条 | 歌词选项 |
-| :---: | :---: | :---: |
-| ![曲目旁显示红心，点右上角刷新歌单](docs/screens/cloud-songs.png) | ![悬浮把手两侧仍能点按和滚动](docs/screens/music-floating-handle.png) | ![跟唱、校准歌词、歌词与翻译](docs/screens/lyrics-actions.png) |
+| [安卓 · 电脑快捷操作](docs/desktop-actions-android.md) | [Mac · 菜单栏](docs/mac-preview.md#从菜单栏操作自己的-windows-电脑) |
+| :---: | :---: |
+| [![安卓应用内查询状态和添加两块快捷磁贴](docs/screens/pc-actions.png)](docs/screens/pc-actions.png) | [![Mac 菜单栏底部的 RustDesk 和 Bettbox 两个操作](docs/screens/mac-computer-menu.png)](docs/screens/mac-computer-menu.png) |
 
-| 小说按键翻页 | 订阅同步间隔 | 自有节点桌面卡 |
-| :---: | :---: | :---: |
-| ![分别开启音量键和方向键](docs/screens/page-keys-layout.png) | ![设置默认间隔和例外订阅](docs/screens/rss-sync.png) | ![选择节点并交换上下顺序](docs/screens/owned-editor.png) |
-
-[这六张截图](docs/testing.md#534-的升级检查)来自 Android 15 和 17 模拟器，设备、歌单和订阅均为演示资料。
+[演示图](docs/testing.md#535-的升级检查)使用合成资料。安卓图是应用内的设置面板，添加磁贴时还需按系统提示确认。记账入口在 **设置 → 模块与底部导航 → 蜜蜂记账**，操作步骤见[记账指南](docs/beecount.md)。
 
 </details>
+
+[上一版的改动](docs/releases/5.3.4.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
 
 **切换预览**　在 **设置 → 应用更新 → 模块预览 → 查看预览版** 手动查询。每次只能安装一个版本，同批的四个预览可以互切。装上 5.3.0 或更新的正式版后仍可查看这些预览，不能再用旧预览覆盖。详见[预览说明与验证记录](docs/preview-updates.md)。
 
@@ -214,7 +212,7 @@
 
 ## 在 Mac 上看设备状态
 
-**Apple 芯片 Mac，macOS 14 或更新版本。** 下载 [Litz-5.3.4-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.4/Litz-5.3.4-macOS-arm64.zip)，无需登录 GitHub。按[图册和安装说明](docs/mac-preview.md)核对摘要、解压并安装。Mac 预览版使用临时签名，尚未经过 Apple 公证。无需连接手机，就能在菜单栏和桌面卡查看本机负载，也可以播放本地音乐。
+**Apple 芯片 Mac，macOS 14 或更新版本。** 下载 [Litz-5.3.5-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.5/Litz-5.3.5-macOS-arm64.zip)，无需登录 GitHub。按[图册和安装说明](docs/mac-preview.md)核对摘要、解压并安装。Mac 预览版使用临时签名，尚未经过 Apple 公证。无需连接手机，就能在菜单栏和桌面卡查看本机负载，也可以播放本地音乐。
 
 | 深色工作台 | 独立桌面卡 |
 | :---: | :---: |
@@ -242,7 +240,7 @@
 ## 在 Android 上查看自建账本
 
 1. 在 **设置 → 模块与底部导航** 打开 **蜜蜂记账**，点同一行的名称进入。它默认关闭，也可以放到底栏。
-2. 依照[蜜蜂记账接入说明](docs/beecount.md)填写 BeeCount Cloud 地址和单独签发给这部手机的令牌。查看账目只需 `mcp:read`。选好账本后可以看每月收支、账户和预算，点 **租金流水** 按分类、标签和备注筛选。
+2. 依照[蜜蜂记账接入说明](docs/beecount.md)填写 BeeCount Cloud 的独立 HTTPS 服务地址和单独签发给这部手机的令牌。已有专用接入点时也可选择私有直连。查看账目只需 `mcp:read`。选好账本后可以看每月收支、账户和预算，点 **租金流水** 按分类、标签和备注筛选。
 3. 在有 `mcp:write` 权限的个人账本中，点 **记一笔 → 预览这一笔**，核对账本、金额和时间后再点 **确认记入账本**。共享账本在 Litz 中只读。
 
 出现 **有一笔待核对** 时，请先查看交易当分钟的流水，必要时回原版确认。Litz 不会自动重发。换机前请在原手机完成核对，连接和待核对记录不随备份迁移。

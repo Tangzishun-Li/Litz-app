@@ -19,6 +19,10 @@ class PublishedVersions(unittest.TestCase):
             (43, "5.3.3", "6d2ab40664d18595f8da18bbe122476b49d3f9fbd551a7fb08fbc27bfc37700a"),
             releases.version_row("5.3.4", 43),
         )
+        self.assertEqual(
+            (44, "5.3.4", "3c398eca7ff1982abbfd876fe17f3c20c3235b82c4a254d49322b812f2831695"),
+            releases.version_row("5.3.5", 44),
+        )
         for version, (code, source, digest) in releases.STABLE.items():
             self.assertEqual((code, source, digest), releases.check_apk(
                 f"package: name='site.litzs.pulse' versionCode='{code}' versionName='{version}' targetSdkVersion='37'"

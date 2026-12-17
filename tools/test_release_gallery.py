@@ -18,6 +18,13 @@ class ReleaseGallery(unittest.TestCase):
                 destinations.add(name)
                 gallery.check_png(name, (gallery.ROOT / "docs" / "screens" / name).read_bytes())
 
+    def test_computer_panel_uses_only_the_synthetic_android_17_fixture(self):
+        self.assertEqual(
+            [("report-music17", "cloud-fixtures/pc-actions.png")],
+            [(report, source) for report, files in gallery.REPORTS.items()
+             for source, destination in files.items() if destination == "pc-actions.png"],
+        )
+
     def test_reused_archives_require_the_exact_report_and_image_path(self):
         png = (gallery.ROOT / "docs" / "screens" / "owned-widget.png").read_bytes()
         with TemporaryDirectory() as folder:
