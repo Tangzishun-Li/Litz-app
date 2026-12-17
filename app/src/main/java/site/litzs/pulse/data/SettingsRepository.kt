@@ -196,9 +196,11 @@ class SettingsRepository(context: Context) {
             it.remove(keyPhone)
             it.remove(keyPairing)
         }
+        CloudCache.unpair(app)
     }
 
     internal suspend fun authorizePhone(fingerprint: String) {
+        if (safeData.first()[keyPhone] != fingerprint) CloudCache.unpair(app)
         store.edit { prefs ->
             if (prefs[keyPhone] != fingerprint) prefs[keyLegacyEnabled] = false
             val known = prefs[keyPairing]?.let { runCatching { Pairing.parse(it) }.getOrNull() }

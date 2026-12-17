@@ -2,6 +2,7 @@ package site.litzs.pulse.data
 
 import android.content.Context
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
@@ -25,21 +26,31 @@ internal fun neteasePlaylistId(paste: String): String? {
 internal val Track.neteaseLikes: Boolean get() {
     val n = name.replace(" ", "")
     return n.endsWith("喜欢的音乐") || n.endsWith("喜歡的音樂") ||
-        n in setOf("我喜欢", "喜欢的歌曲", "我喜欢的歌曲", "我的红心歌曲", "LikedSongs")
+        n in setOf("我喜欢", "喜欢的歌曲", "我喜欢的歌曲", "我的红心歌曲", "红心音乐", "红心歌曲",
+            "紅心音樂", "紅心歌曲", "我喜歡的歌曲", "LikedSongs")
 }
 
-internal data class AccountCard(val title: String, val key: String? = null, val publicId: String? = null, val count: Int = 0)
+internal data class AccountCard(
+    val title: String, val key: String? = null, val publicId: String? = null, val count: Int = 0,
+    val scope: String? = null, val heartKey: String? = null,
+)
 
 internal class AccountLibrary(
     private val request: suspend (JSONObject) -> JSONObject,
     private val control: suspend (String, List<String>) -> Int,
     private val followRequest: (suspend (JSONObject) -> JSONObject)? = null,
     val issueNasCode: (suspend () -> LinkCode)? = null,
+    val cache: CloudCache = CloudCache(),
 ) {
     constructor(c: Context, p: Pairing?) : this(
         { data ->
-            check(Part.MUSIC.enabled(c))
-            withContext(Dispatchers.IO) { JSONObject(Seoul.playlists(p, data.toString())) }
+            check(Part.MUSIC.enabled(c) && Seoul.supports(p))
+            withContext(Dispatchers.IO) {
+                val result = Seoul.playlists(p, data.toString())
+                ensureActive()
+                check(Part.MUSIC.enabled(c) && Seoul.supports(p))
+                JSONObject(result)
+            }
         },
         { op, keys ->
             check(Part.MUSIC.enabled(c))
@@ -56,6 +67,7 @@ internal class AccountLibrary(
             check(Part.MUSIC.enabled(c))
             Station.pair(p, "nas", "飞牛 NAS")
         },
+        cache = CloudCache.device(c),
     )
     private fun args(op: String) = JSONObject().put("kind", "account_playlists")
         .put("source", "netease").put("op", op)
@@ -76,15 +88,92 @@ internal class AccountLibrary(
         return FollowState.parse(body)
     }
 
-    suspend fun lists(): List<Track> {
-        val body = request(args("lists"))
-        require(body.optString("state") in setOf("ready", "empty_or_signed_out"))
-        val lists = Track.parse(body)
-        require(lists.size <= 50 && lists.all { it.source == "netease" && it.kind == "playlist" && key.matches(it.key) })
-        return lists.distinctBy { it.key }.sortedByDescending { it.neteaseLikes }
+    private fun parseIndex(body: JSONObject, scope: String): CloudIndex {
+        val state = body.getString("state")
+        require(state == "ready" || state == "empty_or_signed_out")
+        require(body.getJSONArray("items").length() <= 50)
+        val lists = Track.parse(body).distinctBy { it.key }
+        require(lists.all { it.source == "netease" && it.kind == "playlist" && key.matches(it.key) })
+        require((state == "ready") == lists.isNotEmpty())
+        val heart = if (body.optString("heartKey").isNotBlank()) {
+            body.optString("heartKey").takeIf { id -> lists.any { it.key == id } }
+        } else lists.singleOrNull { it.neteaseLikes }?.key
+        return CloudIndex(lists.sortedByDescending { it.key == heart }, scope, heart, cache.time())
+    }
+
+    suspend fun directory(force: Boolean = false): CloudIndex {
+        val ticket = cache.ticket()
+        cache.restore()
+        return cache.indexLock.withLock {
+            cache.verify(ticket)
+            val previous = cache.catalog.value
+            if (!force && previous != null && previous.cards.isNotEmpty() && cache.fresh(previous.at)) {
+                return@withLock previous
+            }
+            val body = request(args("lists"))
+            currentCoroutineContext().ensureActive()
+            // A playlist ID, even the unique red-heart one, is not an authorization ID.
+            // Missing generations on old gateways allow in-memory browsing only.
+            val scope = body.opt("scope") as? String
+            if (body.has("scope") && (scope == null || scope.isNotEmpty() && !CLOUD_SCOPE.matches(scope))) {
+                cache.reject(ticket)
+                throw CloudAccountChanged()
+            }
+            val next = if (scope == "") CloudIndex(emptyList(), "", null, cache.time())
+            else try { parseIndex(body, scope.orEmpty()) }
+            catch (e: Exception) {
+                if (previous != null && scope.orEmpty() != previous.scope) cache.reject(ticket)
+                throw e
+            }
+            cache.accept(ticket, next)
+            next
+        }
+    }
+
+    suspend fun lists(): List<Track> = directory().cards
+
+    /** Shared links are never inserted in the personal cache. A new partial download must
+     * not replace a complete playlist, even for one frame. */
+    suspend fun songs(card: AccountCard, force: Boolean = false, show: (CloudSongsPage) -> Unit) {
+        val ticket = cache.ticket()
+        val old = cache.page(ticket, card)
+        if (old != null) show(old)
+        val slot = card.key ?: "public"
+        cache.pageLock(slot).withLock {
+            cache.checkCard(ticket, card)
+            val ready = cache.page(ticket, card)
+            if (ready != null && ready !== old) show(ready)
+            if (!force && ready != null && cache.fresh(ready.at)) return@withLock
+            download(card, ticket) { rows, total ->
+                if (rows.size == total) {
+                    val next = CloudSongsPage(rows, total, cache.time())
+                    cache.accept(ticket, card, next)
+                    cache.checkCard(ticket, card)
+                    show(next)
+                } else if (ready == null) show(CloudSongsPage(rows, total, 0L))
+            }
+        }
+    }
+
+    /** No periodic job. Used only by a visible player or another playlist. */
+    suspend fun syncHearts() {
+        val previous = cache.restore()
+        if (previous != null && previous.heart == null && cache.fresh(previous.at)) return
+        val page = previous?.let { index ->
+            index.cards.firstOrNull { it.key == index.heart }?.let { cache.page(cache.ticket(), index.card(it)) }
+        }
+        if (page != null && cache.fresh(page.at, 300_000L)) return
+        if (!cache.shouldSync()) return
+        val index = directory()
+        val heart = index.cards.firstOrNull { it.key == index.heart } ?: return
+        songs(index.card(heart)) {}
     }
 
     suspend fun tracks(card: AccountCard, page: (List<Track>, Int) -> Unit) {
+        download(card, cache.ticket()) { batch, count -> page(batch, count) }
+    }
+
+    private suspend fun download(card: AccountCard, ticket: Long, page: suspend (List<Track>, Int) -> Unit) {
         var next = when {
             card.key != null && key.matches(card.key) -> args("open").put("key", card.key)
             card.publicId != null && neteasePlaylistId(card.publicId) == card.publicId ->
@@ -96,10 +185,20 @@ internal class AccountLibrary(
         var size = -1
         while (true) {
             currentCoroutineContext().ensureActive()
+            cache.checkCard(ticket, card)
             val obj = request(next)
             currentCoroutineContext().ensureActive()
+            cache.checkCard(ticket, card)
+            // Shared requests never carry a personal scope, even if the server includes
+            // one on their continuation pages. Personal pages must agree with lists.
+            if (card.scope != null && (if (card.scope.isEmpty()) obj.has("scope")
+                else obj.opt("scope") != card.scope)) {
+                cache.reject(ticket)
+                throw CloudAccountChanged()
+            }
             if (size < 0) size = obj.getInt("total")
             require(size in 0..3000 && obj.getInt("total") == size && obj.getInt("offset") == tracks.size)
+            require(obj.getJSONArray("items").length() <= 120)
             val batch = withContext(Dispatchers.Default) { Track.parse(obj) }
             require(batch.size == minOf(120, size - tracks.size) && batch.all {
                 it.song && it.source == "netease" && key.matches(it.key)
@@ -109,6 +208,7 @@ internal class AccountLibrary(
             if (tracks.size < size) {
                 require(token.matches(Regex("[0-9a-f]{32}")) && (cursor.isEmpty() || cursor == token))
             } else require(token.isEmpty())
+            cache.checkCard(ticket, card)
             page(tracks.toList(), size)
             if (tracks.size == size) return
             cursor = token
