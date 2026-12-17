@@ -14,6 +14,7 @@ import site.litzs.pulse.R
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.RssRequests
 import site.litzs.pulse.ui.Destination
+import site.litzs.pulse.widget.WidgetListChanges
 
 internal data class ReaderFace(
     val enabled: Boolean = false, val mode: ViewMode = ViewMode.Unread,
@@ -27,6 +28,7 @@ internal object ReaderCards {
     private const val READING = "site.litzs.pulse.RSS_INBOX"
     private fun prefs(c: Context) = c.getSharedPreferences("rss-reader-glance", 0)
     private fun component(c: Context) = ComponentName(c, ReaderCardProvider::class.java)
+    fun count(c: Context): Int = AppWidgetManager.getInstance(c).getAppWidgetIds(component(c)).size
 
     fun open(c: Context): PendingIntent = PendingIntent.getActivity(c, 7801,
         Intent(c, MainActivity::class.java).setAction(
@@ -61,6 +63,7 @@ internal object ReaderCards {
     fun clear(c: Context) {
         prefs(c).edit().remove("account").remove("count").remove("display").apply()
         redraw(c)
+        WidgetListChanges.invalidate()
     }
 
     fun publish(c: Context, who: String, shelf: ReaderShelf) {
@@ -76,6 +79,7 @@ internal object ReaderCards {
             lines.toString() == p.getString("display", null)) return
         p.edit().putString("account", who).putInt("count", items.size).putString("display", lines.toString()).apply()
         redraw(c)
+        WidgetListChanges.invalidate()
     }
 
     fun content(c: Context, height: Int): Pair<String, String> {
@@ -83,7 +87,7 @@ internal object ReaderCards {
         val p = prefs(c)
         val who = ReaderSchedule.owner(c)
         if (who == null || who != p.getString("account", null) || !face(c, who).enabled)
-            return "最新文章" to "在阅读设置中选择展示内容"
+            return "最新文章" to "在「设置 → 桌面小组件」选择展示内容"
         val choice = face(c, who)
         val count = p.getInt("count", 0)
         val title = listOfNotNull(choice.kind?.label, if (choice.source != null) "单源" else null,
@@ -125,7 +129,11 @@ internal object ReaderCards {
 }
 
 class ReaderCardProvider : AppWidgetProvider() {
-    override fun onUpdate(c: Context, manager: AppWidgetManager, ids: IntArray) = ReaderCards.redraw(c)
+    override fun onUpdate(c: Context, manager: AppWidgetManager, ids: IntArray) {
+        ReaderCards.redraw(c)
+        WidgetListChanges.invalidate()
+    }
+    override fun onDeleted(c: Context, ids: IntArray) = WidgetListChanges.invalidate()
     override fun onAppWidgetOptionsChanged(c: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
         ReaderCards.redraw(c)
 }

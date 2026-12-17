@@ -112,13 +112,11 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                 PanelBox(pad = 7) {
                     SettingRow(Mark.SERVER, "阅读账号", "网关、本地与直连服务") { reader = ReaderStart.Accounts }
                     HorizontalDivider(color = Line)
-                    SettingRow(Mark.CLOCK, "同步与提醒", "网络条件、文章保留与通知") { reader = ReaderStart.Sync }
+                    SettingRow(Mark.CLOCK, "同步与提醒", "按订阅设置间隔、网络条件与通知") { reader = ReaderStart.Sync }
                     HorizontalDivider(color = Line)
                     SettingRow(Mark.NOTE, "显示与排版", "正文、图片和文章列表样式") { reader = ReaderStart.Style }
                     HorizontalDivider(color = Line)
                     SettingRow(Mark.SORT, "手势与操作", "滑动、切篇与自动已读") { reader = ReaderStart.Gestures }
-                    HorizontalDivider(color = Line)
-                    SettingRow(Mark.WIDGET, "文章小组件", "选择来源与桌面显示内容") { reader = ReaderStart.Cards }
                 }
             }
         }

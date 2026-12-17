@@ -47,13 +47,13 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
         }
     }
 
-    fun fetch(query: RssQuery, pages: Int) {
+    fun fetch(query: RssQuery, pages: Int, automatic: ReaderSyncScope? = null) {
         if (updating != null) return
         failed = false
         message = ""
         updating = work {
             try {
-                val result = download(query, pages)
+                val result = download(query, pages, automatic)
                 message = warning ?: if (result.items.isEmpty()) "此范围暂时没有更多文章" else "已同步 " + result.items.size + " 篇"
                 failed = warning != null
             } finally {
@@ -198,11 +198,12 @@ internal fun ReaderInbox(
             selected = loaded.lastOpened ?: readingOrder.firstOrNull()
             if (selected == null) actions.message = "还没有离线文章。请先同步文章。"
         } else if (pref.subscriptionsFirst) section = 1
-        val pages = if (syncFirst) {
+        if (syncFirst) {
             consumed()
-            3
-        } else ReaderSchedule.onStart(context, session.account)
-        if (actions.ready && pages > 0) actions.fetch(RssQuery(limit = 12), pages)
+            if (actions.ready) actions.fetch(RssQuery(limit = 12), 3)
+        } else if (actions.ready) ReaderSchedule.onStart(context, session.account)?.let { sync ->
+            actions.fetch(RssQuery(limit = 12), sync.plan.pages, sync)
+        }
     }
     LaunchedEffect(filter, brief) { list.scrollToItem(0) }
     val visibleRows by rememberUpdatedState(rows)

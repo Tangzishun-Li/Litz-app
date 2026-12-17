@@ -24,6 +24,7 @@ internal class ReaderSession(
     val canListSources get() = remote is ReaderSubscriptions
     val editable get() = (remote as? ReaderSubscriptions)?.editable == true
     val gateway get() = remote is GatewayReader
+    val fever get() = remote is FeverReader
     val hasCompanion get() = (remote as? DirectReader)?.companionApi != null
     suspend fun <T> assistant(action: suspend ReaderCompanion.() -> T): T = perform {
         val api = checkNotNull((remote as? DirectReader)?.companionApi)
@@ -248,15 +249,17 @@ internal class ReaderSession(
         else discoverFeeds(raw, url).ifEmpty { throw PulseServiceError("未在此页面发现 RSS 或 Atom 链接") }
     }
 
-    private suspend fun downloadDevice(query: RssQuery, directory: RssSnapshot, background: Boolean): RssBatch {
-        val candidates = directory.feeds.filter { query.feed == null || query.feed == it.id }
-        if (candidates.isEmpty()) throw PulseServiceError("请先添加或导入订阅")
+    private suspend fun downloadDevice(query: RssQuery, directory: RssSnapshot, candidates: List<Feed>,
+                                       automatic: ReaderSyncScope?): RssBatch {
+        val background = automatic?.period != null
+        if (candidates.isEmpty() && automatic == null) throw PulseServiceError("请先添加或导入订阅")
         val chosen = if (background) {
             val last = local { polls() }
             val rules = state.value.rules
             val now = System.currentTimeMillis() / 1000
             fun due(feed: Feed): Long {
-                val priority = rules[feed.id]?.priority
+                // Preserve the old local priority throttle only for inherited intervals.
+                val priority = rules[feed.id]?.priority?.takeUnless { automatic?.plan?.intervals?.containsKey(feed.id) == true }
                 val interval = priority?.minutes ?: 0
                 return last.getOrDefault(feed.id, 0L).coerceAtMost(now) + interval * 60L
             }
@@ -341,45 +344,93 @@ internal class ReaderSession(
         }
     }
 
-    suspend fun download(query: RssQuery, pages: Int = 1, background: Boolean = false): RssBatch = perform {
+    suspend fun download(query: RssQuery, pages: Int = 1, automatic: ReaderSyncScope? = null): RssBatch = perform {
         require(query.limit <= 12 && query.category == null && query.search.isBlank())
         require(!(query.unreadOnly && query.starredOnly) && pages in 1..10)
         require(query.cursor == null || remote.validCursor(query.cursor))
         network.withLock {
             warning = null
             val directory = remote.directory()
-            val allowed = directory.feeds.mapTo(hashSetOf()) { it.id }
-            require(query.feed == null || query.feed in allowed)
-            if (localOnly) return@withLock downloadDevice(query, directory, background)
-            val cursors = visited.getOrPut(query.pageKey) { hashSetOf() }
-            if (query.cursor == null) cursors.clear()
-            var cursor = query.cursor
-            val items = linkedMapOf<String, RssEntry>()
-            for (i in 0 until pages) {
-                currentCoroutineContext().ensureActive()
-                checkSession(account)
-                val q = query.copy(cursor = cursor)
-                val result = remote.fetch(q, directory)
-                check(result.items.size <= q.limit && result.items.all {
-                    it.id.validId() && it.feed in allowed && (q.feed == null || q.feed == it.feed) &&
-                        (localOnly || (!q.unreadOnly || it.unread) && (!q.starredOnly || it.starred))
-                })
-                val page = result.items.distinctBy { it.id }
-                check(page.size == result.items.size)
-                val next = result.next?.takeIf {
-                    it != cursor && it !in cursors && remote.validCursor(it)
-                }
-                local(true) {
-                    if (i == 0) saveSources(directory)
-                    accept(q, RssBatch(page, next), System.currentTimeMillis(), localOnly)
-                }
-                cursor?.let { cursors.add(it) }
-                for (row in page) items[row.id] = row.copy(content = null)
-                cursor = next
-                if (cursor == null) break
+            require(query.feed == null || directory.feeds.any { it.id == query.feed })
+            val feeds = directory.feeds.filter { feed ->
+                (query.feed == null || query.feed == feed.id) && automatic?.includes(feed) != false
             }
-            RssBatch(items.values.toList(), cursor)
+            if (localOnly) return@withLock downloadDevice(query, directory, feeds, automatic)
+            val budget = pages * query.limit
+            if (automatic == null || feeds.size == directory.feeds.size)
+                return@withLock stream(query, directory, budget)
+
+            // A partial refresh must not replace the cursor for the whole inbox or
+            // overwrite a source's manual pagination. Always save the full directory.
+            local { saveSources(directory) }
+            val result = when {
+                feeds.isEmpty() -> RssBatch(emptyList(), null)
+                // Fever only exposes a shared item stream. Filter before persistence.
+                remote is FeverReader -> stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id })
+                else -> selectedStreams(query, directory, feeds, budget)
+            }
+            open()
+            result
         }
+    }
+
+    /** Use the same authenticated, single-source path as a manual refresh. Limit
+     * the total item budget and rotate older sources first, including failed attempts. */
+    private suspend fun selectedStreams(query: RssQuery, directory: RssSnapshot, feeds: List<Feed>,
+                                        budget: Int): RssBatch {
+        val last = local { polls() }
+        val chosen = feeds.sortedBy { last[it.id] ?: 0L }.take(minOf(budget, 18))
+        val items = mutableListOf<RssEntry>()
+        var failures = 0
+        for ((i, feed) in chosen.withIndex()) {
+            local { polled(feed.id, System.currentTimeMillis() / 1000) }
+            val quota = budget / chosen.size + if (i < budget % chosen.size) 1 else 0
+            try {
+                items += stream(query.copy(feed = feed.id), directory, quota, setOf(feed.id)).items
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (chosen.size == 1 || e is android.database.sqlite.SQLiteException) throw e
+                failures++
+            }
+        }
+        if (failures > 0) warning = "有 " + failures + " 个来源读取失败，可选择单源重试。"
+        return RssBatch(items, null)
+    }
+
+    private suspend fun stream(query: RssQuery, directory: RssSnapshot, budget: Int,
+                               subset: Set<Long>? = null): RssBatch {
+        val allowed = directory.feeds.mapTo(hashSetOf()) { it.id }
+        val cursors = if (subset == null) visited.getOrPut(query.pageKey) { hashSetOf() } else hashSetOf<String>()
+        if (query.cursor == null) cursors.clear()
+        var cursor = query.cursor
+        val items = linkedMapOf<String, RssEntry>()
+        var remaining = budget
+        while (remaining > 0) {
+            currentCoroutineContext().ensureActive()
+            checkSession(account)
+            val q = query.copy(cursor = cursor, limit = minOf(remaining, query.limit))
+            val result = remote.fetch(q, directory)
+            check(result.items.size <= q.limit && result.items.all {
+                it.id.validId() && it.feed in allowed && (q.feed == null || q.feed == it.feed) &&
+                    (!q.unreadOnly || it.unread) && (!q.starredOnly || it.starred)
+            })
+            check(result.items.distinctBy { it.id }.size == result.items.size)
+            val page = if (subset == null) result.items else result.items.filter { it.feed in subset }
+            val next = result.next?.takeIf {
+                it != cursor && it !in cursors && remote.validCursor(it)
+            }
+            local(publish = subset == null) {
+                if (remaining == budget && subset == null) saveSources(directory)
+                accept(q, RssBatch(page, next), System.currentTimeMillis(), rememberPage = subset == null)
+            }
+            cursor?.let { cursors.add(it) }
+            for (row in page) items[row.id] = row.copy(content = null)
+            remaining -= q.limit
+            cursor = next
+            if (cursor == null) break
+        }
+        return RssBatch(items.values.toList(), cursor)
     }
 
     override fun stop() {
