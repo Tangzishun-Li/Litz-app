@@ -545,11 +545,13 @@ private fun ColumnScope.SearchResults(
     val results=state.lastResults
     LaunchedEffect(index,selected,exact) {
         snapshotFlow { state.revision }.collect {
-            val pages=state.pages.toMap().values.toList()
-            val works=withContext(Dispatchers.Default) { index.results(term,exact,selected) }
+            // Workers can index another edition before the main thread receives its page.
+            // Only show editions that can be opened from this same snapshot.
+            val pages=state.pages.toMap()
+            val works=withContext(Dispatchers.Default) { index.results(term,exact,selected,pages) }
             if(state.works===index){
                 state.lastResults=works
-                state.lastRows=pages
+                state.lastRows=pages.values.toList()
             }
             if(state.running!=null) delay(145)
         }

@@ -838,10 +838,9 @@ class ReadingPerformanceTest {
         val search=AcrossLibraries(SearchScope(all=true))
         search.sent="远山"
         search.total=sources.size
-        for(site in sources) {
-            search.pages[site.id]=SearchPage(site,Listing(listOf(hit)))
-            search.works.add(site,listOf(hit))
-        }
+        // Reproduce the gap between background indexing and delivery of the second page.
+        for(site in sources) search.works.add(site,listOf(hit))
+        search.pages[sources.first().id]=SearchPage(sources.first(),Listing(listOf(hit)))
         val actions=mutableListOf<String>()
         ui.setContent {
             Column(Modifier.size(320.dp,640.dp)) {
@@ -853,6 +852,12 @@ class ReadingPerformanceTest {
         ui.waitUntil(8000){ui.onAllNodesWithTag("result-work").fetchSemanticsNodes().size==1}
         val work=ui.onNodeWithTag("result-work")
         val resume=ui.onNodeWithTag("result-on-shelf")
+        work.assertTextContains(sources.first().name,substring=true)
+        ui.runOnIdle {
+            search.pages[sources.last().id]=SearchPage(sources.last(),Listing(listOf(hit)))
+            search.revision++
+        }
+        ui.waitUntil(8000){ui.onAllNodesWithText("2 个版本",substring=true).fetchSemanticsNodes().size==1}
         work.assertIsDisplayed().assertTextContains(hit.title).performTouchInput {click(center)}
         val alternate=ui.onNodeWithTag("result-edition-"+sources.last().id)
         alternate.assertIsDisplayed()
@@ -862,6 +867,9 @@ class ReadingPerformanceTest {
         ui.runOnIdle {assertTrue(actions.isEmpty())}
         resume.assertIsDisplayed().assertTextContains("在架").performTouchInput {click(center)}
         ui.runOnIdle {assertEquals(listOf(owned.id),actions)}
+        work.performTouchInput {click(center)}
+        alternate.assertIsDisplayed().performTouchInput {click(center)}
+        ui.runOnIdle {assertEquals(listOf(owned.id,sources.last().id),actions)}
     }
 
     @Test fun sourceToolbarWith455RowsCanFilterSeveralGroupsAndPreviewBeforeWriting() {
