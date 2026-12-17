@@ -83,13 +83,34 @@ internal class BeeState(
         }
     }
 
-    private fun showError(reason: BeeProblem) {
-        if (reason == BeeProblem.AUTH || reason == BeeProblem.DENIED || reason == BeeProblem.STOPPED) {
+    private suspend fun showError(reason: BeeProblem) {
+        if (reason.clearsContent) {
             resetContent()
             if (sheet != BeeSheet.CONNECTION) sheet = null
         }
         if (reason == BeeProblem.CHANGED) page = null
         problem = reason
+        if (reason != BeeProblem.LEDGER_UNAVAILABLE) return
+
+        // Drop all private content before a network suspension. Even a single remaining ledger
+        // must be selected explicitly, and an error in this read must not cause a retry loop.
+        sheet = null
+        try {
+            books = requireCloud().context(null).chooser()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: BeeFailure) {
+            problem = e.problem
+        } catch (_: Exception) {
+            problem = BeeProblem.RESPONSE
+        }
+    }
+
+    private fun endReview() {
+        if (filter.reviewInstant == null) return
+        filter = Filter()
+        page = null
+        detail = null
     }
 
     private fun resetContent() {
@@ -112,7 +133,8 @@ internal class BeeState(
         account = saved.connection
         val client = connect(saved.connection)
         cloud = client
-        select(client.context(null))
+        val initial = client.context(null)
+        select(if (pending == null) initial else initial.chooser())
     }
 
     fun link(address: String, token: String, website: String = "") = work {
@@ -155,31 +177,61 @@ internal class BeeState(
         loadTab()
     }
 
+    private suspend fun checkedContext(expected: Ledger): Books {
+        val fresh = requireCloud().context(expected.id)
+        val current = fresh.current
+        beeCheck(current != null && current.id == expected.id && current.ownerId == expected.ownerId &&
+            current.shared == expected.shared && current.currency == expected.currency, BeeProblem.LEDGER_UNAVAILABLE)
+        return fresh
+    }
+
+    private suspend fun verifySharedRead(expected: Ledger) {
+        if (!expected.shared) return
+        // Summary, page and budget payloads cannot identify their owner. Do not publish a
+        // shared response if the external ID has changed hands while this page was open.
+        val fresh = checkedContext(expected)
+        if (books?.verifiedOwner != null) beeCheck(fresh.verifiedOwner != null, BeeProblem.LEDGER_UNAVAILABLE)
+    }
+
     fun choose(id: String) = work {
-        beeCheck(books?.ledgers?.any { it.id == id } == true, BeeProblem.DENIED)
+        val selected = books?.ledgers?.singleOrNull { it.id == id }
+            ?: throw BeeFailure(BeeProblem.LEDGER_UNAVAILABLE)
         sheet = null
         resetContent()
-        select(requireCloud().context(id))
+        select(checkedContext(selected))
     }
 
     fun refresh() = work {
         val saved = store.read()
         if (saved == null || saved.connection.identity != account?.identity) {
             resetContent()
+            sheet = null
             account = saved?.connection
             pending = saved?.pending
             cloud = account?.let(connect)
             if (saved == null) return@work
         }
+        if (saved.pending != pending) endReview()
         pending = saved.pending
-        val oldId = ledger?.id
-        val ctx = requireCloud().context(oldId)
-        if (ctx.selected != oldId) resetContent()
-        summary = null
-        page = null
-        balances = null
-        budgets = null
-        select(ctx, window?.month)
+        val before = ledger
+        if (before == null) {
+            val ctx = requireCloud().context(null)
+            resetContent()
+            sheet = null
+            books = ctx.chooser()
+            return@work
+        }
+        val ctx = checkedContext(before)
+        if (books?.verifiedOwner != null) beeCheck(ctx.verifiedOwner != null, BeeProblem.LEDGER_UNAVAILABLE)
+        if (filter.reviewInstant != null) requireReviewOwner(ctx)
+        val month = window?.month
+        val previousFilter = filter
+        val previousTab = tab
+        resetContent()
+        sheet = null
+        filter = previousFilter
+        tab = previousTab
+        select(ctx, month)
     }
 
     private fun requireCloud(): BeeCloud = cloud ?: throw BeeFailure(BeeProblem.AUTH)
@@ -190,6 +242,7 @@ internal class BeeState(
         val target = month ?: currentMonth(set, book)
         beeCheck(target.year in 1..9998)
         sheet = null
+        endReview()
         window = MonthWindow.of(target, book.startDay, set.zone)
         page = null
         summary = null
@@ -197,11 +250,13 @@ internal class BeeState(
     }
 
     fun go(destination: BeeTab) = work {
+        if (destination != BeeTab.FLOW) endReview()
         tab = destination
         loadTab()
     }
 
     fun search(value: Filter) = work {
+        beeCheck(value.reviewInstant == null)
         sheet = null
         tab = BeeTab.FLOW
         page = null
@@ -216,16 +271,24 @@ internal class BeeState(
         val time = window ?: return
         val api = requireCloud()
         when (tab) {
-            BeeTab.SUMMARY -> if (summary == null) summary = api.summary(book, time)
+            BeeTab.SUMMARY -> if (summary == null) {
+                val next = api.summary(book, time)
+                verifySharedRead(book)
+                summary = next
+            }
             BeeTab.FLOW -> if (page == null) readPage(false)
             BeeTab.LIBRARY -> {
                 if (balances == null) try {
                     balances = api.balances(book)
                 } catch (e: BeeFailure) {
-                    if (e.problem in setOf(BeeProblem.AUTH, BeeProblem.DENIED, BeeProblem.STOPPED, BeeProblem.RATE)) throw e
+                    if (e.problem.clearsContent || e.problem == BeeProblem.RATE) throw e
                     problem = e.problem
                 }
-                if (budgets == null) budgets = api.budgets(book)
+                if (budgets == null) {
+                    val next = api.budgets(book)
+                    verifySharedRead(book)
+                    budgets = next
+                }
             }
         }
     }
@@ -233,11 +296,16 @@ internal class BeeState(
     private suspend fun readPage(append: Boolean) {
         val time = window ?: return
         val set = books ?: return
+        val book = set.current ?: return
         var previous = if (append) page else null
         if (append && previous?.cursor == null) return
         // Rent matching is local across several fields. Bound work even if no row matches.
         repeat(if (filter.rent) 4 else 1) {
+            val reviewBook = if (filter.reviewInstant != null) requireReviewOwner(set) else null
+            if (reviewBook != null && append) requireReviewOwner(checkedContext(reviewBook))
             val next = requireCloud().transactions(set, time, filter, previous?.cursor)
+            // A transaction page has only an external ID. Recheck before showing a pending match.
+            if (reviewBook != null) requireReviewOwner(checkedContext(reviewBook)) else verifySharedRead(book)
             val merged = previous?.append(next) ?: next.also {
                 beeCheck(it.cursor != null || it.entries.size == it.total, BeeProblem.CHANGED)
             }
@@ -290,7 +358,8 @@ internal class BeeState(
         if (busy || sheet != BeeSheet.PREVIEW || pending != null) return
         work {
             val api = requireCloud()
-            val checked = api.context(fixed.ledger.id)
+            val checked = checkedContext(fixed.ledger)
+            beeCheck(checked.verifiedOwner == fixed.ledger.ownerId, BeeProblem.LEDGER_UNAVAILABLE)
             beeCheck(fixed.stillValid(checked), BeeProblem.DENIED)
             currentCoroutineContext().ensureActive()
             val marker = Pending(fixed)
@@ -315,14 +384,19 @@ internal class BeeState(
             preview = null
             draft = null
             sheet = null
+            val accepted: Books
             try {
                 currentCoroutineContext().ensureActive()
                 api.create(fixed)
+                // The receipt also lacks an owner. An unverifiable acknowledgement keeps the lock.
+                accepted = checkedContext(fixed.ledger)
+                beeCheck(accepted.verifiedOwner == marker.ownerId, BeeProblem.LEDGER_UNAVAILABLE)
                 store.resolve(connection, fixed.key)
                 pending = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e is BeeFailure && e.problem.clearsContent) throw e
                 val reason = (e as? BeeFailure)?.problem
                 problem = when (reason) {
                     BeeProblem.ACCESS, BeeProblem.REDIRECT, BeeProblem.WEB_PAGE, BeeProblem.CERTIFICATE -> reason
@@ -336,21 +410,36 @@ internal class BeeState(
             }
             // Never tie a failed refresh to the outcome of an already acknowledged write.
             resetContent()
+            status = "已记入账本，请勿重复提交。"
+            val actual = fixed.instant.atZone(accepted.zone).toLocalDate()
+            select(accepted, MonthWindow.current(actual, requireNotNull(accepted.current).startDay))
             status = "已记入 ${fixed.ledger.name} · ${money(fixed.amount, fixed.ledger.currency)}"
-            val actual = fixed.instant.atZone(fixed.zone).toLocalDate()
-            select(checked, MonthWindow.current(actual, fixed.ledger.startDay))
         }
+    }
+
+    private fun requireReviewOwner(ctx: Books): Ledger {
+        val marker = pending ?: throw BeeFailure(BeeProblem.LOCKED)
+        val owner = marker.ownerId ?: throw BeeFailure(BeeProblem.EXTERNAL_REVIEW)
+        val book = ctx.current ?: throw BeeFailure(BeeProblem.LEDGER_UNAVAILABLE)
+        beeCheck(book.id == marker.ledgerId && book.currency == marker.currency &&
+            ctx.verifiedOwner == owner, BeeProblem.LEDGER_UNAVAILABLE)
+        return book
     }
 
     fun inspectPending() = work {
         val marker = pending ?: return@work
-        val source = requireCloud()
+        val owner = marker.ownerId ?: throw BeeFailure(BeeProblem.EXTERNAL_REVIEW)
+        // Do not target an ID already known to be ambiguous or owned by someone else.
+        books?.let { available ->
+            beeCheck(available.ledgers.singleOrNull { it.id == marker.ledgerId }?.ownerId == owner,
+                BeeProblem.LEDGER_UNAVAILABLE)
+        }
         sheet = null
         resetContent()
-        val ctx = source.context(marker.ledgerId)
-        val book = ctx.current ?: throw BeeFailure(BeeProblem.DENIED)
+        val ctx = requireCloud().context(marker.ledgerId)
+        val book = requireReviewOwner(ctx)
         tab = BeeTab.FLOW
-        filter = Filter(kind = marker.kind)
+        filter = Filter(kind = marker.kind, reviewInstant = marker.instant)
         val day = marker.instant.atZone(ctx.zone).toLocalDate()
         select(ctx, MonthWindow.current(day, book.startDay))
     }
@@ -363,6 +452,7 @@ internal class BeeState(
         work {
             store.resolve(connection, marker.key)
             pending = null
+            endReview()
             sheet = null
             status = "已解除待核对状态，未重新提交。"
             loadTab()

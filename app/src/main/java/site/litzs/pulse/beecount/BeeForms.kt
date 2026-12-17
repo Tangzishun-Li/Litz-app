@@ -132,7 +132,7 @@ internal fun BeeConnect(model: BeeState) {
             Spacer(Modifier.height(7.dp))
             Small("在原版网页打开头像 → 设置 → 开发者 → 新建 Token。", Print, lines = 6)
             Spacer(Modifier.height(8.dp))
-            Small("只查看请选 mcp:read。需要记账时再加 mcp:write。写权限也允许其他客户端修改或删除交易，请单独签发，妥善保存。", lines = 8)
+            Small("只查看请选 mcp:read。在自己的账本记账时再加 mcp:write。共享账本在 Litz 中只读。写权限也允许其他客户端修改或删除交易，请单独签发，妥善保存。", lines = 8)
             Spacer(Modifier.height(8.dp))
             Small("关闭模块会停止访问并保留连接。移除连接仅清理本机，撤销令牌请到原版网页操作。", lines = 6)
             Spacer(Modifier.height(8.dp))
@@ -186,6 +186,7 @@ internal fun BeeOverlay(model: BeeState) {
                             when (sheet) {
                                 BeeSheet.CONNECTION -> BeeConnect(model)
                                 BeeSheet.LEDGERS -> {
+                                    BeeConflicts(model.books?.conflicts ?: 0)
                                     model.books?.ledgers?.forEach { book ->
                                         BeeBook(book, !model.busy) { model.choose(book.id) }
                                     }
@@ -237,7 +238,7 @@ private fun MonthBee(model: BeeState) {
             }
         }
     }
-    Small("按账期开始月份选择，每月 ${book.startDay} 日起。统计使用 ${zone.id} 在期初的时差。", lines = 6)
+    Small("按账期开始月份选择，每月 ${book.startDay} 日起。流水按 ${zone.id} 的当地日期查询，云端月报使用期初时差。", lines = 6)
     BeeAction("回到当前账期", Modifier.fillMaxWidth().testTag("bee-current-month"),
         enabled = !model.busy) { model.period(null) }
 }
@@ -420,7 +421,7 @@ private fun PreviewBee(model: BeeState) {
         PairBee("计算方式", (if (d.excluded) "不计入统计" else "计入统计") + " · " +
             if (d.outsideBudget) "不计入预算" else "计入预算")
     }
-    Small("确认后向已连接的 BeeCount Cloud 提交一笔，服务可能自动添加 MCP 标签。退出或超时后请先核对结果。", lines = 5)
+    Small("确认后会再次核对账本归属，再向 BeeCount Cloud 提交一笔。服务可能自动添加 MCP 标签。提交期间请勿更换账本归属，退出或超时后请先核对结果。", lines = 7)
     BeeAction("确认记入账本", Modifier.fillMaxWidth().testTag("bee-confirm"), enabled = !model.busy,
         onClick = model::confirm)
     BeeAction("返回修改", Modifier.fillMaxWidth(), Panel, Print, !model.busy, onClick = model::dismiss)
@@ -484,8 +485,15 @@ private fun PendingBee(model: BeeState) {
         PairBee(pending.kind.title, money(pending.amount.toBigDecimal(), pending.currency))
         PairBee("交易时间", beeTime.format(pending.instant.atZone(zone)) + " · " + if (zone.id == "Z") "UTC" else zone.id)
     }
-    BeeAction("查看对应账期流水", Modifier.fillMaxWidth(), SoftBlue, Lime, !model.busy,
-        onClick = model::inspectPending)
+    val available = model.books?.ledgers?.singleOrNull { it.id == pending.ledgerId }
+    when {
+        pending.ownerId == null -> Notice(BeeProblem.EXTERNAL_REVIEW.messageText, true)
+        model.books != null && (available == null || available.ownerId != pending.ownerId ||
+            available.currency != pending.currency) ->
+            Notice("无法确认原账本的归属，请在原版核对。待核对记录仍会保留。", true)
+        else -> BeeAction("查看交易当分钟的流水", Modifier.fillMaxWidth().testTag("bee-inspect"),
+            SoftBlue, Lime, !model.busy, onClick = model::inspectPending)
+    }
     if (model.site != null) BeeAction("在原版网页核对", Modifier.fillMaxWidth(), Panel, Print, !model.busy) {
         launchOriginal(context, model, true)
     }

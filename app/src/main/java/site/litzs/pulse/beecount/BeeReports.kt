@@ -32,7 +32,7 @@ internal fun BeeTotals(summary: Summary, book: Ledger) {
     PanelBox(Modifier.testTag("bee-summary"), color = Navy, pad = 19) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Small("本期结余  ·  ${book.currency}", Cloud)
+                Small("云端月报结余  ·  ${book.currency}", Cloud)
                 Text(money(summary.balance, book.currency), fontSize = 29.sp, lineHeight = 36.sp,
                     color = Color.White, fontWeight = FontWeight.Bold)
                 Small("计入统计 ${summary.count} 笔", Cloud)
@@ -80,7 +80,7 @@ internal fun BeeTrends(summary: Summary, book: Ledger) {
     val peak = values.maxOf { maxOf(it.expense, it.income) }
     val currency = book.currency
     PanelBox {
-        Strong("收支走势", 17)
+        Strong("月报收支走势", 17)
         Small("有流水的日期 · 每组左侧为收入，右侧为支出", lines = 3)
         Spacer(Modifier.height(16.dp))
         Canvas(Modifier.fillMaxWidth().height(92.dp)) {
@@ -133,7 +133,7 @@ private fun Meter(ratio: Float, color: Color) {
 internal fun BeeRanks(summary: Summary, book: Ledger, books: Books, model: BeeState) {
     PanelBox {
         Strong("支出分类", 17)
-        Small("本期占比 · 最多列出前十项。带箭头的分类可查看本期流水。", lines = 4)
+        Small("月报占比 · 最多列出前十项。点箭头按当地日期查分类流水。", lines = 4)
         summary.ranks.forEachIndexed { index, rank ->
             val weight = ratio(rank.amount, summary.expense)
             val color = listOf(Tide, Lime, Copper, Plum)[index % 4]
@@ -202,8 +202,8 @@ internal fun BeeCoverage(page: Page, shown: List<Entry>, rent: Boolean, book: Le
     val income = ledgerAmounts.filter { it.first == EntryType.INCOME }.sumOf { it.second }
     val expense = ledgerAmounts.filter { it.first == EntryType.EXPENSE }.sumOf { it.second }
     PanelBox(color = SoftSea, pad = 15) {
-        Strong("${if (page.cursor == null) "筛选结果" else "部分结果"} · ${shown.size} 笔", 16, Tide)
-        Small("已检查 ${page.entries.size} / ${page.total} 笔 · 按已加载流水合计", Tide, lines = 4)
+        Strong("${if (page.cursor == null) "租金流水小计" else "租金流水 · 部分结果"} · ${shown.size} 笔", 16, Tide, lines = 2)
+        Small("已检查 ${page.entries.size} / ${page.total} 笔 · 仅合计已加载的匹配流水", Tide, lines = 4)
         if (ledgerAmounts.size == shown.size) {
             Spacer(Modifier.height(11.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

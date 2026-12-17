@@ -193,6 +193,8 @@ internal class BeeProtocol(private val connection: BeeConnection, private val wi
 
     companion object {
         private fun failure(message: String): BeeFailure = BeeFailure(when {
+            message.contains("Ledger not found", true) || message.contains("ledger_not_found", true) ||
+                message.contains("Ambiguous ledger identifier", true) -> BeeProblem.LEDGER_UNAVAILABLE
             "CURSOR_INVALIDATED" in message -> BeeProblem.CHANGED
             message.contains("required scope", true) || message.contains("insufficient ledger role", true) ||
                 message.contains("permission denied", true) -> BeeProblem.DENIED
@@ -201,9 +203,17 @@ internal class BeeProtocol(private val connection: BeeConnection, private val wi
 
         internal fun payload(result: JSONObject): Any {
             val content = result.optJSONArray("content")
-            val first = content?.optJSONObject(0)?.optString("text").orEmpty()
-            if (result.optBoolean("isError")) throw failure(first)
             val structured = result.optJSONObject("structuredContent")
+            if (result.optBoolean("isError")) {
+                val message = buildString {
+                    appendLine(structured?.optString("status").orEmpty())
+                    appendLine(structured?.optString("message").orEmpty())
+                    if (content != null) for (i in 0 until content.length()) {
+                        appendLine(content.optJSONObject(i)?.optString("text").orEmpty())
+                    }
+                }
+                throw failure(message)
+            }
             if (structured != null) {
                 return if (structured.length() == 1 && structured.has("result")) {
                     structured.opt("result") ?: throw BeeFailure(BeeProblem.RESPONSE)

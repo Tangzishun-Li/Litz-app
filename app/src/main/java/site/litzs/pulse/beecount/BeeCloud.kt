@@ -27,7 +27,7 @@ internal class BeeClient(private val protocol: BeeProtocol) : BeeCloud {
 
     override suspend fun summary(book: Ledger, window: MonthWindow): Summary = beeIo {
         val args = JSONObject().put("ledger_id", book.id).put("scope", "month")
-            .put("period", window.month.toString()).put("tz_offset_minutes", window.offset.totalSeconds / 60)
+            .put("period", window.month.toString()).put("tz_offset_minutes", window.report.start.offset.totalSeconds / 60)
         BeeData.summary(protocol.invoke(BeeTool.MONTH, args) as JSONObject, book, window)
     }
 
@@ -55,6 +55,9 @@ internal class BeeClient(private val protocol: BeeProtocol) : BeeCloud {
 
 private fun JSONObject.text(key: String): String = if (isNull(key)) "" else get(key).toString()
 private fun JSONObject.required(key: String): String = text(key).also { beeCheck(it.isNotBlank()) }
+internal fun JSONObject.ownerId(): String? = (opt("owner_user_id") as? String)?.takeIf {
+    it.isNotBlank() && it == it.trim()
+}
 private fun JSONObject.decimal(key: String): BigDecimal {
     val raw = required(key)
     beeCheck(raw.length <= 40)
@@ -73,20 +76,28 @@ internal object BeeData {
     fun context(data: JSONObject, requested: String?): Books {
         val scopes = data.getJSONArray("pat_scopes").strings().toSet()
         beeCheck("mcp:read" in scopes, BeeProblem.DENIED)
-        val books = data.getJSONArray("ledgers").rows {
-            Ledger(it.required("id"), it.required("name"), it.currency(),
-                it.optInt("month_start_day", 1).coerceIn(1, 28), it.optBoolean("shared"))
+        var unnamed = 0
+        val ledgers = data.getJSONArray("ledgers").rows {
+            val title = (it.opt("name") as? String)?.trim().orEmpty()
+            Ledger(it.required("id"), title.ifBlank { "未命名账本 ${++unnamed}" }, it.currency(),
+                it.optInt("month_start_day", 1).coerceIn(1, 28), it.opt("shared") != false,
+                it.ownerId(), named = title.isNotEmpty())
         }
-        beeCheck(books.distinctBy { it.id }.size == books.size)
+        // A shared ledger can reuse the external ID of another owner's ledger. Never pick the first.
+        val counts = ledgers.groupingBy { it.id }.eachCount()
+        val books = ledgers.filter { counts[it.id] == 1 }
         val zone = ZoneId.of(data.required("time_zone"))
         val selected = data.text("selected_ledger_id").ifBlank { null }
-        if (requested != null) beeCheck(requested == selected, BeeProblem.DENIED)
-        if (selected == null || (requested == null && books.size > 1)) {
-            return Books(books, null, "", scopes, zone, emptyList(), emptyList(), emptyList())
-        }
-        val book = books.singleOrNull { it.id == selected } ?: throw BeeFailure(BeeProblem.DENIED)
+        val choice = Books(books, null, "", emptySet(), zone, emptyList(), emptyList(), emptyList(),
+            dictionaryOwnerId = null, conflicts = ledgers.size - books.size)
+        if (requested == null && (ledgers.size != 1 || selected == null)) return choice
+        beeCheck(requested == null || requested == selected, BeeProblem.LEDGER_UNAVAILABLE)
+        val book = books.singleOrNull { it.id == selected } ?: throw BeeFailure(BeeProblem.LEDGER_UNAVAILABLE)
         beeCheck(book.currency == data.currency())
-        val dict = data.getJSONObject("dictionary")
+        val dict = data.optJSONObject("dictionary")
+        val owner = dict?.ownerId()
+        if (dict == null || owner == null || book.ownerId == null) return choice.copy(selected = selected)
+        beeCheck(book.ownerId == owner, BeeProblem.LEDGER_UNAVAILABLE)
         val categoryRows = dict.getJSONArray("categories").rows { it }
         val categoryNames = categoryRows.associate { it.required("sync_id") to it.text("name") }
         beeCheck(categoryNames.size == categoryRows.size)
@@ -101,15 +112,18 @@ internal object BeeData {
         val tags = dict.getJSONArray("tags").rows { BeeTag(it.required("sync_id"), it.text("name")) }
             .filter { it.name.isNotBlank() }
         beeCheck(accounts.distinctBy { it.id }.size == accounts.size && tags.distinctBy { it.id }.size == tags.size)
-        return Books(books, selected, data.text("role"), scopes, zone, categories, accounts, tags)
+        return choice.copy(selected = selected, role = data.text("role"), scopes = scopes,
+            categories = categories, accounts = accounts, tags = tags, dictionaryOwnerId = owner)
     }
 
     fun summary(data: JSONObject, book: Ledger, window: MonthWindow): Summary {
+        // Missing ledger in 1.11.0 is an empty summary, not an all-zero month.
+        beeCheck(data.length() != 0, BeeProblem.LEDGER_UNAVAILABLE)
         beeCheck(data.required("ledger_id") == book.id && data.currency() == book.currency &&
             data.required("period") == window.month.toString() && data.required("scope") == "month")
         val coverage = data.getJSONObject("range")
-        beeCheck(Instant.parse(coverage.required("start_at")) == window.startInstant &&
-            Instant.parse(coverage.required("end_at")).plusSeconds(1) == window.endExclusive, BeeProblem.CHANGED)
+        beeCheck(Instant.parse(coverage.required("start_at")) == window.report.startInstant &&
+            Instant.parse(coverage.required("end_at")).plusSeconds(1) == window.report.endExclusive, BeeProblem.CHANGED)
         val ranks = data.getJSONArray("top_categories").rows {
             Rank(it.text("name").ifBlank { "未分类" }, it.decimal("total"))
         }
@@ -125,8 +139,9 @@ internal object BeeData {
     fun query(books: Books, window: MonthWindow, filter: Filter, cursor: String?): JSONObject {
         val book = books.current ?: throw BeeFailure(BeeProblem.DENIED)
         beeCheck(filter.validRange)
+        val range = filter.rangeFor(window)
         return JSONObject().put("ledger_id", book.id)
-            .put("date_from", window.from).put("date_to", window.until).put("time_zone", books.zone.id)
+            .put("date_from", range.from).put("date_to", range.until).put("time_zone", books.zone.id)
             .put("limit", if (filter.rent) 150 else 50)
             .apply {
                 if (filter.kind != EntryType.ALL) put("tx_type", filter.kind.code)
@@ -142,19 +157,20 @@ internal object BeeData {
 
     fun page(data: JSONObject, books: Books, window: MonthWindow, filter: Filter): Page {
         val book = books.current ?: throw BeeFailure(BeeProblem.DENIED)
+        if (!data.has("ledger_id") && data.optInt("total", -1) == 0 && data.optJSONArray("items")?.length() == 0)
+            throw BeeFailure(BeeProblem.LEDGER_UNAVAILABLE)
         beeCheck(data.required("ledger_id") == book.id && data.currency() == book.currency)
         val tagNames = books.tags.associate { it.id to it.name }
         val total = data.getInt("total")
         val cursor = data.text("next_cursor").ifBlank { null }
         beeCheck(data.getBoolean("has_more") == (cursor != null))
-        val start = window.startInstant
-        val end = window.endExclusive
+        val range = filter.rangeFor(window)
         val rows = data.getJSONArray("items").rows { item ->
             beeCheck(item.required("ledger_id") == book.id)
             val type = EntryType.entries.firstOrNull { it != EntryType.ALL && it.code == item.text("tx_type") }
                 ?: throw BeeFailure(BeeProblem.RESPONSE)
             val time = Instant.parse(item.required("happened_at"))
-            beeCheck(time >= start && time < end && (filter.kind == EntryType.ALL || filter.kind == type),
+            beeCheck(time in range && (filter.kind == EntryType.ALL || filter.kind == type),
                 BeeProblem.CHANGED)
             val tags = item.text("tags").split(',').map { it.trim() } +
                 item.optJSONArray("tag_ids")?.strings().orEmpty().mapNotNull(tagNames::get)
@@ -178,6 +194,7 @@ internal object BeeData {
         val coverage = data.getJSONObject("coverage")
         beeCheck(coverage.getJSONArray("ledger_ids").strings() == listOf(book.id))
         return data.getJSONArray("accounts").rows {
+            beeCheck(book.ownerId != null && it.ownerId() == book.ownerId, BeeProblem.LEDGER_UNAVAILABLE)
             Balance(it.required("account_id"), it.text("name").ifBlank { "未命名账户" },
                 it.currency(), it.decimal("balance"), it.decimal("income"),
                 it.decimal("expense"), it.optBoolean("hidden"))
@@ -194,6 +211,7 @@ internal object BeeData {
     }
 
     fun arguments(preview: Preview) = with(preview) {
+        beeCheck(!ledger.shared && ledger.named && !ledger.ownerId.isNullOrBlank(), BeeProblem.DENIED)
         JSONObject().put("ledger_id", ledger.id).put("tx_type", draft.type.code)
             .put("amount", amount).put("currency", ledger.currency)
             .put("category_id", category.id).put("happened_at", instant.toString())
@@ -207,6 +225,7 @@ internal object BeeData {
     }
 
     fun requireReceipt(data: JSONObject, preview: Preview) {
+        beeCheck(data.text("status") != "ledger_not_found", BeeProblem.LEDGER_UNAVAILABLE)
         beeCheck(data.text("status") == "created" && data.text("ledger_id") == preview.ledger.id &&
             data.optInt("created_count") == 1 && data.text("operation_id").isNotEmpty() &&
             data.text("sync_id").isNotBlank() && data.text("tx_type") == preview.draft.type.code &&

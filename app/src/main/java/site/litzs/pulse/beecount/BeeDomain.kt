@@ -5,10 +5,12 @@ import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Currency
 import java.util.Locale
 import java.util.UUID
@@ -21,6 +23,8 @@ internal enum class BeeProblem(val messageText: String) {
     TOKEN("请填写蜜蜂记账生成的 MCP 令牌，检查前后是否混入空格。"),
     AUTH("认证未通过。请核对访问网关和蜜蜂记账的令牌。"),
     DENIED("没有相应权限。请检查访问网关、令牌授权和账本成员角色。"),
+    LEDGER_UNAVAILABLE("账本已不可用、编号冲突或归属已变化。请重新选择账本。"),
+    EXTERNAL_REVIEW("这笔待核对记录缺少原账本的归属信息，请到原版核对。"),
     ACCESS("Cloudflare Access 要求网页登录。已停止跳转，未将令牌转发到登录页。网页会话仅供原版使用。"),
     REDIRECT("服务要求跳转，已拒绝转发令牌。请使用可直接接受 MCP 请求的最终 HTTPS 地址。"),
     WEB_PAGE("接口返回网页，可能需要网关登录。请核对 MCP 端点，网页登录只对原版有效。"),
@@ -33,7 +37,9 @@ internal enum class BeeProblem(val messageText: String) {
     STORAGE("无法安全读写本机连接，请检查设备密钥和剩余空间。"),
     LOCKED("有一笔交易等待核对，请先检查原版流水。"),
     UNKNOWN("未能确认是否已入账。请先核对流水，不要再次提交。"),
-    STOPPED("模块已关闭或连接已变更。"),
+    STOPPED("模块已关闭或连接已变更。");
+
+    val clearsContent get() = this == AUTH || this == DENIED || this == STOPPED || this == LEDGER_UNAVAILABLE
 }
 
 internal class BeeFailure(val problem: BeeProblem) : Exception(problem.name)
@@ -44,6 +50,7 @@ internal fun beeCheck(ok: Boolean, reason: BeeProblem = BeeProblem.RESPONSE) {
 
 internal data class Ledger(
     val id: String, val name: String, val currency: String, val startDay: Int, val shared: Boolean,
+    val ownerId: String?, val named: Boolean = true,
 )
 
 internal data class Category(
@@ -64,8 +71,31 @@ internal data class Books(
     val categories: List<Category>,
     val accounts: List<Account>,
     val tags: List<BeeTag>,
+    val dictionaryOwnerId: String?,
+    val conflicts: Int = 0,
 ) {
     val current get() = ledgers.singleOrNull { it.id == selected }
+    val verifiedOwner get() = current?.ownerId?.takeIf { it.isNotBlank() && it == dictionaryOwnerId }
+
+    fun chooser() = copy(selected = null, role = "", scopes = emptySet(), dictionaryOwnerId = null,
+        categories = emptyList(), accounts = emptyList(), tags = emptyList())
+
+    // The server resolves an external ID among visible ledgers and has no expected_owner on CREATE.
+    val writeRestriction: String? get() {
+        val book = current ?: return "请先选择账本。"
+        return when {
+            book.shared -> "共享账本仅供查阅。服务提交时无法指定所有者，请在原版记账。"
+            verifiedOwner == null -> "无法确认账本与分类的归属，只能查看。请在原版核对。"
+            !book.named -> "未命名账本仅供查阅。请先在原版命名，再刷新账本。"
+            ledgers.count { !it.shared && it.name == book.name && it.currency == book.currency &&
+                it.startDay == book.startDay } != 1 -> "多个个人账本显示相同。请先在原版区分名称，再刷新账本。"
+            role != "owner" || "mcp:read" !in scopes || "mcp:write" !in scopes ->
+                "只读浏览。记账需要本人拥有账本，且令牌同时具备读写权限。"
+            else -> null
+        }
+    }
+    val canWrite get() = writeRestriction == null
+
     // create_transaction accepts tag names. Avoid a name that cannot identify a single tag.
     val selectableTags: List<BeeTag> by lazy {
         val counts = tags.groupingBy { it.name.trim().lowercase(Locale.ROOT) }.eachCount()
@@ -74,17 +104,25 @@ internal data class Books(
                 counts[it.name.lowercase(Locale.ROOT)] == 1
         }
     }
-    val canWrite get() = current != null && role in setOf("owner", "editor") &&
-        "mcp:write" in scopes && "mcp:read" in scopes
 }
 
-internal data class MonthWindow(
-    val month: YearMonth, val start: LocalDate, val end: LocalDate, val offset: ZoneOffset,
+internal data class BeeRange(val start: OffsetDateTime, val limit: OffsetDateTime) {
+    val startInstant: Instant = start.toInstant()
+    val endExclusive: Instant = limit.toInstant()
+    val from: String get() = start.toString()
+    val until: String get() = limit.toString()
+    operator fun contains(at: Instant) = at >= startInstant && at < endExclusive
+}
+
+internal class MonthWindow private constructor(
+    val month: YearMonth, val start: LocalDate, val end: LocalDate, val zone: ZoneId,
 ) {
-    val startInstant: Instant get() = start.atStartOfDay().toInstant(offset)
-    val endExclusive: Instant get() = end.plusDays(1).atStartOfDay().toInstant(offset)
-    val from: String get() = start.atStartOfDay().atOffset(offset).toString()
-    val until: String get() = end.plusDays(1).atStartOfDay().atOffset(offset).toString()
+    // Local days can change offset or skip midnight. Always resolve each end independently.
+    val flows = BeeRange(start.atStartOfDay(zone).toOffsetDateTime(),
+        end.plusDays(1).atStartOfDay(zone).toOffsetDateTime())
+    // Cloud 1.11.0 analytics accepts a single offset for the entire report.
+    val report = BeeRange(start.atStartOfDay().atOffset(flows.start.offset),
+        end.plusDays(1).atStartOfDay().atOffset(flows.start.offset))
     val caption: String get() = "${start.monthValue} 月 ${start.dayOfMonth} 日 至 ${end.monthValue} 月 ${end.dayOfMonth} 日"
 
     companion object {
@@ -94,9 +132,7 @@ internal data class MonthWindow(
         fun of(month: YearMonth, day: Int, zone: ZoneId): MonthWindow {
             beeCheck(day in 1..28)
             val start = month.atDay(day)
-            // Cloud analytics accepts one fixed offset for the entire reporting period.
-            val offset = start.atStartOfDay(zone).offset
-            return MonthWindow(month, start, start.plusMonths(1).minusDays(1), offset)
+            return MonthWindow(month, start, start.plusMonths(1).minusDays(1), zone)
         }
     }
 }
@@ -146,7 +182,14 @@ internal data class Filter(
     val tagId: String? = null,
     val minimum: String = "",
     val maximum: String = "",
+    val reviewInstant: Instant? = null,
 ) {
+    fun rangeFor(window: MonthWindow): BeeRange {
+        val at = reviewInstant ?: return window.flows
+        val minute = at.truncatedTo(ChronoUnit.MINUTES).atOffset(ZoneOffset.UTC)
+        return BeeRange(minute, minute.plusMinutes(1))
+    }
+
     private fun bound(raw: String): BigDecimal? = raw.trim().takeIf {
         Regex("""[0-9]{1,10}(?:\.[0-9]{1,4})?""").matches(it)
     }?.toBigDecimalOrNull()

@@ -10,8 +10,6 @@ import org.json.JSONObject
 import site.litzs.pulse.data.Part
 import java.io.File
 import java.security.KeyStore
-import java.time.Instant
-import java.time.ZoneId
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -73,21 +71,14 @@ internal class BeeVault(context: Context, private val lease: BeeLease) : BeeStor
         val website = if (json.isNull("website")) "" else json.getString("website")
         val connection = BeeConnection.of(json.getString("base"), json.getString("pat"), website,
             identity = json.getString("id"))
-        val marker = json.optJSONObject("pending")?.let {
-            Pending(it.getString("key"), it.getString("ledger"), it.getString("title"), it.getString("currency"),
-                EntryType.valueOf(it.getString("kind")), it.getString("amount"), Instant.parse(it.getString("time")),
-                ZoneId.of(it.optString("zone", "Z")))
-        }
+        val marker = json.optJSONObject("pending")?.let { Pending.fromVault(it) }
         return SavedBee(connection, marker)
     }
 
     private fun save(connection: BeeConnection, marker: Pending?) {
         val data = JSONObject().put("base", connection.service).put("pat", connection.token)
             .put("website", connection.customWebsite).put("id", connection.identity)
-        if (marker != null) data.put("pending", JSONObject()
-            .put("key", marker.key).put("ledger", marker.ledgerId).put("title", marker.ledgerTitle)
-            .put("kind", marker.kind.name).put("currency", marker.currency)
-            .put("amount", marker.amount).put("time", marker.instant.toString()).put("zone", marker.zone.id))
+        if (marker != null) data.put("pending", marker.vaultJson())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secret(true))
         cipher.updateAAD(ALIAS.toByteArray())

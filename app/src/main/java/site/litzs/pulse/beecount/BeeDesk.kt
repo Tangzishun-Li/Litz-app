@@ -130,6 +130,7 @@ internal fun BeePage(model: BeeState) {
     val summary = model.summary
     val page = model.page
     val period = model.window
+    val review = model.pending?.takeIf { model.tab == BeeTab.FLOW && model.filter.reviewInstant == it.instant }
     val ready = !model.busy
     val list = rememberLazyListState()
     val context = LocalContext.current
@@ -163,7 +164,7 @@ internal fun BeePage(model: BeeState) {
             contentPadding = PaddingValues(start = 17.dp, end = 17.dp, top = 5.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp)) {
             model.status?.let { item { Notice(it) } }
-            model.pending?.let {
+            if (model.pending != null && review == null) {
                 item {
                     PanelBox(color = SoftOrange) {
                         Strong("有一笔待核对", 17, Copper)
@@ -194,7 +195,8 @@ internal fun BeePage(model: BeeState) {
                 }
             } else if (book == null || period == null) {
                 item { Section(if (set.ledgers.isEmpty()) "还没有可用账本" else "选择账本") }
-                if (set.ledgers.isEmpty()) {
+                if (set.conflicts > 0) item { BeeConflicts(set.conflicts) }
+                if (set.ledgers.isEmpty() && set.conflicts == 0) {
                     item { Notice("请在原版创建账本或检查访问权限，再回到这里刷新。") }
                 }
                 items(set.ledgers, key = { "ledger-" + it.id }) { ledger ->
@@ -216,7 +218,8 @@ internal fun BeePage(model: BeeState) {
                         }
                     }
                 }
-                if (model.tab != BeeTab.LIBRARY) item { BeeMonth(period, model) }
+                if (review != null) item { BeeReviewMinute(review, period, model) }
+                else if (model.tab != BeeTab.LIBRARY) item { BeeMonth(period, model) }
                 when (model.tab) {
                     BeeTab.SUMMARY -> {
                         if (summary != null) {
@@ -236,12 +239,16 @@ internal fun BeePage(model: BeeState) {
                         }
                     }
                     BeeTab.FLOW -> {
-                        item { BeeQuery(model) }
+                        if (review == null) item { BeeQuery(model) }
                         if (page != null) {
                             val shown = page.entries.filter { !model.filter.rent || it.rentReason() != null }
                             item { BeeCoverage(page, shown, model.filter.rent, book) }
                             if (shown.isEmpty()) item {
-                                Notice(if (page.cursor != null) "已检查的流水中暂无匹配，可继续查找。" else "这段时间没有匹配的流水。")
+                                when {
+                                    review != null -> Notice("这一分钟暂未查到同类流水，仍有可能已经入账。请到原版核对，避免重记。", true)
+                                    page.cursor != null -> Notice("已检查的流水中暂无匹配，可继续查找。")
+                                    else -> Notice("这段时间没有匹配的流水。")
+                                }
                             }
                             items(shown, key = { "entry-" + it.id }) { entry ->
                                 BeeTransaction(entry, set, model.filter.rent) {
@@ -262,9 +269,7 @@ internal fun BeePage(model: BeeState) {
                 if (error != null && error != BeeProblem.UNKNOWN) item {
                     BeeAction("重新查询", Modifier.fillMaxWidth(), Panel, Lime, ready) { model.refresh() }
                 }
-                if (!set.canWrite) item {
-                    Small("只读浏览。记账需要令牌有写入权限，且当前账号是账本所有者或编辑者。", lines = 4)
-                }
+                set.writeRestriction?.let { reason -> item { Small(reason, lines = 6) } }
             }
             if (model.site != null) item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -286,6 +291,33 @@ internal fun BeePage(model: BeeState) {
 }
 
 @Composable
+internal fun BeeConflicts(count: Int) {
+    if (count > 0) Notice("有 $count 本账本与其他账本编号相同，已暂停访问。请在原版查看。", true)
+}
+
+@Composable
+private fun BeeReviewMinute(marker: Pending, period: MonthWindow, model: BeeState) {
+    PanelBox(Modifier.testTag("bee-review-minute"), color = SoftOrange, pad = 15) {
+        Strong("核对交易发生的这一分钟", 17, Copper, lines = 2)
+        Small("${beeTime.format(marker.instant.atZone(marker.zone))} · ${marker.zone.id}", Copper, lines = 3)
+        if (period.zone != marker.zone) {
+            Small("当前服务时间 ${beeTime.format(marker.instant.atZone(period.zone))} · ${period.zone.id}",
+                Copper, lines = 3)
+        }
+        Spacer(Modifier.height(6.dp))
+        Small("只查同一分钟的${marker.kind.title}。请逐笔核对 ${money(marker.amount.toBigDecimal(), marker.currency)}，即使金额相同也可能是其他交易。",
+            Copper, lines = 6)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BeeAction("查看整期流水", Modifier.weight(1f).testTag("bee-whole-period"),
+                Panel, Print, !model.busy) { model.search(Filter()) }
+            BeeAction("返回核对", Modifier.weight(1f).testTag("bee-pending"),
+                enabled = !model.busy) { model.sheet = BeeSheet.PENDING }
+        }
+    }
+}
+
+@Composable
 internal fun BeeBook(book: Ledger, enabled: Boolean, selected: Boolean = false, onClick: () -> Unit) {
     PanelBox(modifier = Modifier.testTag(if (selected) "bee-book" else "bee-choice"),
         pad = 13, click = if (enabled) onClick else null) {
@@ -293,7 +325,12 @@ internal fun BeeBook(book: Ledger, enabled: Boolean, selected: Boolean = false, 
             Badge(Mark.NOTE, Copper, SoftOrange, 42.dp)
             Column(Modifier.weight(1f)) {
                 Strong(book.name, 17, lines = 3)
-                Small((if (book.shared) "共享" else "个人") + " · " + book.currency + " · 每月 ${book.startDay} 日起")
+                val label = when {
+                    book.shared -> "共享 · 只读"
+                    !book.named || book.ownerId == null -> "个人 · 只读"
+                    else -> "个人"
+                }
+                Small("$label · ${book.currency} · 每月 ${book.startDay} 日起", lines = 3)
             }
             if (selected) Small("切换", Lime)
             Glyph(if (selected) Mark.DOWN else Mark.NEXT, Quiet, 18.dp)
@@ -313,6 +350,13 @@ private fun BeeMonth(period: MonthWindow, model: BeeState) {
             Small(period.caption + " · 选月份", lines = 3)
         }
         Tool(Mark.NEXT, "下一账期") { if (!model.busy) model.period(period.month.plusMonths(1)) }
+    }
+    if (period.flows != period.report) {
+        PanelBox(Modifier.testTag("bee-time-boundary"), color = SoftBlue, pad = 13) {
+            Strong("本期有时差变化", 15, Lime)
+            Small("云端月报固定使用期初时差 ${period.report.start.offset}。流水按 ${period.zone.id} 当地日期计算，期末时差 ${period.flows.limit.offset}。边界附近的交易可能计入不同账期。",
+                Print, lines = 7)
+        }
     }
 }
 

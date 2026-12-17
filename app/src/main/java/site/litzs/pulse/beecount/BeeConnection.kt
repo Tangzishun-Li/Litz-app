@@ -7,6 +7,7 @@ import java.util.UUID
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONObject
 
 /** The optional browser URL and the only endpoint authorized to receive a PAT are separate. */
 internal class BeeConnection private constructor(
@@ -62,11 +63,27 @@ internal class BeeConnection private constructor(
 internal data class Pending(
     val key: String, val ledgerId: String, val ledgerTitle: String, val currency: String,
     val kind: EntryType, val amount: String, val instant: Instant, val zone: ZoneId = ZoneOffset.UTC,
+    val ownerId: String? = null,
 ) {
     constructor(preview: Preview) : this(
         preview.key, preview.ledger.id, preview.ledger.name, preview.ledger.currency,
         preview.draft.type, preview.amount.toPlainString(), preview.instant, preview.zone,
+        requireNotNull(preview.ledger.ownerId),
     )
+
+    fun vaultJson(): JSONObject = JSONObject()
+        .put("key", key).put("ledger", ledgerId).put("title", ledgerTitle)
+        .put("kind", kind.name).put("currency", currency).put("amount", amount)
+        .put("time", instant.toString()).put("zone", zone.id).put("owner_user_id", ownerId)
+
+    companion object {
+        // An older marker is still a write lock. Never infer the original owner from a fresh response.
+        fun fromVault(data: JSONObject) = Pending(
+            data.getString("key"), data.getString("ledger"), data.getString("title"), data.getString("currency"),
+            EntryType.valueOf(data.getString("kind")), data.getString("amount"), Instant.parse(data.getString("time")),
+            ZoneId.of(data.optString("zone", "Z")), data.ownerId(),
+        )
+    }
 }
 
 internal class SavedBee(val connection: BeeConnection, val pending: Pending? = null)

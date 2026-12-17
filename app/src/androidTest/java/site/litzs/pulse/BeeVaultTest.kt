@@ -50,11 +50,14 @@ class BeeVaultTest {
             vault.replace(connection)
             assertEquals(connection.identity, vault.read()!!.connection.identity)
             assertFalse(file.readBytes().toString(Charsets.ISO_8859_1).contains(connection.token))
+            val owner = "fixture-vault-owner"
             val marker = Pending("request-test", "alpha", "离线示例", "CNY", EntryType.EXPENSE,
-                "12.30", Instant.parse("2026-04-16T01:00:00Z"), java.time.ZoneId.of("Asia/Shanghai"))
+                "12.30", Instant.parse("2026-04-16T01:00:00Z"), java.time.ZoneId.of("Asia/Shanghai"),
+                ownerId = owner)
             vault.lock(connection, marker)
             assertEquals(marker, vault.read()!!.pending)
             assertFalse(file.readBytes().toString(Charsets.UTF_8).contains(marker.ledgerTitle))
+            assertFalse(file.readBytes().toString(Charsets.ISO_8859_1).contains(owner))
             assertTrue(runCatching { vault.remove() }.isFailure)
             assertTrue(runCatching { vault.replace(BeeFixture().connection) }.isFailure)
             assertTrue(runCatching { vault.resolve(connection, "wrong-key") }.isFailure)
@@ -66,6 +69,8 @@ class BeeVaultTest {
             assertFalse(portable.toString().contains(connection.token))
             assertFalse(portable.toString().contains(connection.endpoint.host))
             assertFalse(portable.toString().contains(marker.key))
+            assertFalse(portable.toString().contains(owner))
+            assertFalse(local.toString().contains(owner))
             val call = BeeHttp.client.newCall(BeeHttp.request(connection, JSONObject(), null))
             lease.attach(call)
             part.change(context, false)

@@ -9,8 +9,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import site.litzs.pulse.beecount.BeePage
-import site.litzs.pulse.beecount.BeeState
+import site.litzs.pulse.beecount.*
 
 class BeeJourneyTest {
     @get:Rule val ui = createComposeRule()
@@ -52,6 +51,7 @@ class BeeJourneyTest {
         waitFor(hasText("选择账本"))
         ui.onNodeWithText("共享示例").performClick()
         waitFor(hasText("已连接 · 只读"))
+        scrollTo(hasText("共享账本仅供查阅", substring = true))
         ui.onNodeWithTag("bee-add").assertDoesNotExist()
         inList("bee-period")
         ui.onNodeWithTag("bee-month-2026-03").performScrollTo().performClick()
@@ -59,6 +59,7 @@ class BeeJourneyTest {
         inList("bee-period")
         ui.onNodeWithTag("bee-current-month").performScrollTo().performClick()
         inList("bee-rent")
+        scrollTo(hasText("租金流水小计", substring = true))
         scrollTo(hasText("已检查 2 / 2 笔", substring = true))
         scrollTo(hasText("命中 标签 · 租房"))
         ui.onNodeWithText("命中 标签 · 租房").performClick()
@@ -73,7 +74,7 @@ class BeeJourneyTest {
         ui.onNodeWithTag("bee-max").performTextReplacement("360")
         ui.onNodeWithTag("bee-apply").performScrollTo().performClick()
         scrollTo(hasText("已检查 2 / 2 笔", substring = true))
-        assertEquals("合成", fake.frames.last().getJSONObject("params").getJSONObject("arguments").getString("q"))
+        assertEquals("合成", fake.calls("list_transactions").last().getString("q"))
         inList("bee-tab-LIBRARY")
         scrollTo(hasText("账户余额"))
         scrollTo(hasText("超出 ¥20.50"))
@@ -106,9 +107,11 @@ class BeeJourneyTest {
     }
 
     @Test fun lostReceiptRequiresVisibleReviewAndCannotBeReplayed() {
-        val fake = BeeFixture().apply { loseReceipt = true }
+        val fake = BeeFixture().apply { fallBackNovember(); loseReceipt = true }
         mount(fake)
         waitFor(hasTestTag("bee-add") and isEnabled())
+        scrollTo(hasTestTag("bee-time-boundary"))
+        scrollTo(hasText("云端月报结余", substring = true))
         ui.onNodeWithTag("bee-add").performClick()
         waitFor(hasTestTag("bee-amount"))
         ui.onNodeWithTag("bee-amount").performTextInput("19.00")
@@ -120,6 +123,17 @@ class BeeJourneyTest {
         ui.onNodeWithTag("bee-confirm").performScrollTo().performClick()
         waitFor(hasTestTag("bee-pending") and isEnabled())
         ui.onNodeWithTag("bee-add").assertDoesNotExist()
+        inList("bee-pending")
+        waitFor(hasTestTag("bee-inspect"))
+        ui.onNodeWithTag("bee-inspect").performScrollTo().performClick()
+        scrollTo(hasTestTag("bee-review-minute"))
+        ui.onNodeWithTag("bee-period").assertDoesNotExist()
+        ui.onNodeWithTag("bee-filter").assertDoesNotExist()
+        scrollTo(hasText("已加载 1 / 1 笔", substring = true))
+        assertNotNull(fake.saved!!.pending)
+        inList("bee-whole-period")
+        scrollTo(hasTestTag("bee-period"))
+        scrollTo(hasTestTag("bee-time-boundary"))
         inList("bee-pending")
         waitFor(hasTestTag("bee-ack"))
         ui.onNodeWithTag("bee-ack").performScrollTo().assertIsNotEnabled()
@@ -155,5 +169,44 @@ class BeeJourneyTest {
         ui.onNodeWithText("打开原版 App").assertDoesNotExist()
         assertNotNull(fake.saved!!.connection.privateRoute)
         assertTrue(fake.writes.isEmpty())
+    }
+
+    @Test fun afterRevocationRechooseAnAvailableBookWithoutOldRowsOrPermissions() {
+        val fake = BeeFixture().apply { multi = true }
+        mount(fake)
+        waitFor(hasText("选择账本"))
+        ui.onNodeWithText("共享示例").performClick()
+        inList("bee-tab-FLOW")
+        scrollTo(hasText("合成记录"))
+        fake.multi = false
+        fake.intercept = { tool, args, frame ->
+            if (tool == "get_bookkeeping_context" && args.optString("ledger_id") == "beta")
+                fake.missing(frame) else null
+        }
+        ui.onNodeWithContentDescription("刷新账本").performClick()
+        waitFor(hasText("选择账本"))
+        ui.onNodeWithText("共享示例").assertDoesNotExist()
+        ui.onNodeWithText("合成记录").assertDoesNotExist()
+        ui.onNodeWithTag("bee-add").assertDoesNotExist()
+        ui.onNodeWithTag("bee-tab-FLOW").assertDoesNotExist()
+        ui.onNodeWithText("日常示例").performClick()
+        waitFor(hasTestTag("bee-add") and isEnabled())
+        assertTrue(fake.writes.isEmpty())
+    }
+
+    @Test fun legacyLockOffersExternalReviewWithoutInternalLookupOrWrite() {
+        val fake = BeeFixture().apply {
+            saved = SavedBee(connection, Pending("legacy", "alpha", "原账本示例", "CNY", EntryType.EXPENSE,
+                "12.30", java.time.Instant.parse("2026-04-16T01:00:00Z")))
+        }
+        mount(fake)
+        inList("bee-pending")
+        waitFor(hasText(BeeProblem.EXTERNAL_REVIEW.messageText))
+        ui.onNodeWithTag("bee-inspect").assertDoesNotExist()
+        ui.onNodeWithText("在原版网页核对").performScrollTo().assertIsEnabled()
+        ui.onNodeWithTag("bee-ack").performScrollTo().assertIsNotEnabled()
+        assertTrue(fake.calls("list_transactions").isEmpty())
+        assertTrue(fake.writes.isEmpty())
+        assertNotNull(fake.saved!!.pending)
     }
 }
