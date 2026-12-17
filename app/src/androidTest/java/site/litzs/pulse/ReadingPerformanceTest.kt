@@ -1,6 +1,7 @@
 package site.litzs.pulse
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.*
 import android.view.KeyEvent
@@ -25,6 +26,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.feature.reader.core.gesture.ReaderTapAction
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import org.json.*
 import org.junit.*
@@ -46,7 +49,7 @@ class ReadingPerformanceTest {
         List(3){ Leaf("章节 "+it,"part-"+it) })
 
     // Only the hosted, seeded emulator reaches these synthetic scenes.
-    private fun capture(name:String) {
+    private fun capture(name:String, verify:((Bitmap)->Unit)? = null) {
         ui.waitForIdle()
         val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.waitForIdle(250,5000)
@@ -56,6 +59,10 @@ class ReadingPerformanceTest {
             File(directory,"$name.png").outputStream().use {output->
                 check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,output))
             }
+            if (verify != null && bitmap.config == Bitmap.Config.HARDWARE) {
+                val pixels = checkNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, false))
+                try { verify(pixels) } finally { pixels.recycle() }
+            } else verify?.invoke(bitmap)
         } finally {bitmap.recycle()}
     }
 
@@ -446,17 +453,52 @@ class ReadingPerformanceTest {
             }.singleOrNull()
         ui.waitUntil(20_000) { scrolled() != null && host.pageKeys.onPress != null }
         val start = checkNotNull(scrolled())
-        ui.runOnIdle {
-            val paper = host.window.decorView.allViews.filterIsInstance<WebView>().single()
-            assertTrue(paper.requestFocus())
-            assertTrue(paper.isFocused)
+        val paper = ui.runOnIdle {
+            host.window.decorView.allViews.filterIsInstance<WebView>().single().also {
+                assertTrue(it.requestFocus())
+                assertTrue(it.isFocused)
+            }
         }
+        // The footer can update before the WebView has painted its new viewport.
+        fun awaitPaint() {
+            val drawn = CountDownLatch(1)
+            ui.runOnIdle {
+                paper.postVisualStateCallback(1L, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        paper.postOnAnimation { drawn.countDown() }
+                    }
+                })
+            }
+            assertTrue("等待滚动正文绘制超时", drawn.await(10, TimeUnit.SECONDS))
+        }
+        awaitPaint()
+        capture("page-keys-scroll-start")
         press(KeyEvent.KEYCODE_VOLUME_DOWN)
         ui.waitUntil(10_000) { (scrolled() ?: start) > start }
         val next = checkNotNull(scrolled())
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_DOWN)
         ui.waitUntil(10_000) { (scrolled() ?: next) > next }
-        capture("page-keys-scroll")
+        awaitPaint()
+        val viewport = ui.runOnIdle {
+            val bounds = android.graphics.Rect()
+            assertTrue(paper.getGlobalVisibleRect(bounds))
+            bounds
+        }
+        capture("page-keys-scroll") { frame ->
+            // The synthetic TXT uses dark text on light paper. Exclude headers and progress.
+            for (band in 1..3) {
+                var ink = 0
+                var background = 0
+                for (y in frame.height * band / 5 until frame.height * (band + 1) / 5 step 8) {
+                    for (x in frame.width / 5 until frame.width * 4 / 5 step 8) {
+                        val red = android.graphics.Color.red(frame.getPixel(x, y))
+                        if (red < 160) ink++
+                        if (red > 220) background++
+                    }
+                }
+                assertTrue("滚动后第 $band 段正文未显示，区域 $viewport，深色采样 $ink", ink > 20 && background > ink)
+            }
+        }
         press(KeyEvent.KEYCODE_DPAD_UP)
         ui.waitUntil(10_000) { (scrolled() ?: Int.MAX_VALUE) <= next }
     }
