@@ -19,11 +19,16 @@ enum class Part(val title: String, val explanation: String) {
     TRAFFIC("节点管理", "订阅流量、快速复制与到期提醒"),
     BLOG("博客工作室", "文章、草稿与发布记录"),
     INTERESTS("兴趣馆", "跨平台收藏、项目动态与兴趣时间线"),
-    READ_YOU("RSS 阅读", "最新文章、离线阅读、星标与发现");
+    READ_YOU("RSS 阅读", "最新文章、离线阅读、星标与发现"),
+    BEECOUNT("蜜蜂记账", "自建账本、收支统计、租金流水与记一笔");
 
     fun enabled(ctx: Context): Boolean {
         val parts = ctx.getSharedPreferences("sections_v3", 0)
-        return parts.getBoolean(name, this != READ_YOU || parts.getBoolean(RSS.name, true))
+        return parts.getBoolean(name, when (this) {
+            BEECOUNT -> false
+            READ_YOU -> parts.getBoolean(RSS.name, true)
+            else -> true
+        })
     }
 
     companion object {
@@ -34,6 +39,11 @@ enum class Part(val title: String, val explanation: String) {
 
     suspend fun change(ctx: Context, enabled: Boolean) {
         val app = ctx.applicationContext
+        if (this == BEECOUNT) {
+            site.litzs.pulse.beecount.BeeSessions.change(app, enabled)
+            revision.update { it + 1 }
+            return
+        }
         val repo = SettingsRepository(app)
         val wm = WorkManager.getInstance(app)
         val parts = app.getSharedPreferences("sections_v3", 0)
@@ -109,7 +119,7 @@ enum class Part(val title: String, val explanation: String) {
     }
 }
 
-internal val LocalParts = staticCompositionLocalOf { Part.entries.toSet() }
+internal val LocalParts = staticCompositionLocalOf { Part.entries.toSet() - Part.BEECOUNT }
 
 data class NodeOptions(
     val label: String = "",

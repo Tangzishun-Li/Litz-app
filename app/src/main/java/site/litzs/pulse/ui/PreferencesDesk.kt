@@ -31,6 +31,7 @@ internal val Part.mark: Mark
             Part.TRAFFIC -> Mark.TRAFFIC
             Part.BLOG -> Mark.EDIT
             Part.INTERESTS -> Mark.BOOKMARK
+            Part.BEECOUNT -> Mark.CHART
         }
 
 @Composable
@@ -151,7 +152,7 @@ internal fun ModulePreferences(open:(Destination)->Unit) {
     val c = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val active = LocalParts.current
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
+    LazyColumn(Modifier.fillMaxSize().testTag("litz-modules-list"),contentPadding=screenPadding,verticalArrangement=Arrangement.spacedBy(12.dp)) {
         item { Heading("模块与底部导航","点名称进入，右侧开关控制模块是否运行") }
         item { DockSettings() }
         item { Section("功能模块") }
