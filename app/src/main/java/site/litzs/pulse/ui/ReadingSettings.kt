@@ -266,7 +266,7 @@ private fun PageSettings(r: ReadingSession) {
     val s = r.style
     Section("按键翻页")
     PageKeySwitches(s, if (r.book.fixed) s.reverse && !s.strip else s.vertical && !s.original, r::set)
-    Small("空格下一屏，Shift + 空格上一屏。长按只翻一屏，打开菜单或输入时暂停。", lines = 4)
+    Small("空格下一屏，Shift + 空格上一屏。\n长按只翻一屏。打开菜单或输入时暂停。", lines = 4)
     if(!r.individual && !r.previewing)BookSwitch("只改本书翻页效果",r.turnsOnly,
         "独立保存分页或滚动、双页与动画。字体和纸张继续跟随同类书。"){r.separateTurns(it)}
     if (r.book.fixed) {

@@ -2,6 +2,7 @@ package site.litzs.pulse.reader
 
 import android.content.Context
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.edit
 import org.json.JSONObject
 
 internal data class PaperStock(val title: String, val color: String, val ink: String) {
@@ -171,7 +172,7 @@ internal data class ReadingStyle(
         val profile = runCatching { JSONObject(prefs.getString(key, null).orEmpty()) }
             .getOrElse { JSONObject() }
         profile.put("volume", volume).put("pageKeys", pageKeys)
-        prefs.edit().putString(key, profile.toString()).apply()
+        prefs.edit { putString(key, profile.toString()) }
     }
 
     companion object {
