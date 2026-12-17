@@ -1,6 +1,6 @@
 # Android 电脑快捷操作
 
-首次设置需在 Windows 电脑旁单独安装并授权 Litz 电脑助手。当前助手需要同一 Tailscale 账号下的这台 Windows 电脑、一部手机和一台 Mac。登录 Windows 后，确认助手已启动且手机可通过 Tailscale 访问电脑。电脑需要已有 RustDesk 服务或可用的 Bettbox。手机只发出查询状态、启动服务或选择网络模式的请求。[Mac 菜单栏](../macos/README.md#通过-tailscale-操作自己的-windows-电脑)使用单独的授权。
+首次设置需在 Windows 电脑旁单独安装并授权 Litz 电脑助手，在同一 Tailscale 账号下指定这台 Windows 电脑、一部 Android 手机和一台 Mac。配好后，使用手机时 Mac 可以离线。登录 Windows 后，确认助手已启动且手机可通过 Tailscale 访问电脑。电脑需要已有 RustDesk 服务或可用的 Bettbox。手机只发出查询状态、启动服务或选择网络模式的请求。[Mac 菜单栏](../macos/README.md#通过-tailscale-操作自己的-windows-电脑)使用单独的授权。
 
 ## 首次配对
 
