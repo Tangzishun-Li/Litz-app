@@ -63,6 +63,7 @@ internal fun CloudPlaylistEntry(
 
 private fun cloudProblem(error: Exception): String = when (error) {
     is CloudAccountChanged -> "授权或歌单已变更，请刷新网易云歌单"
+    is CloudDirectoryEmpty -> "暂未读到网易云歌单，仍显示上次内容"
     is PulseServiceError -> if (error.message.orEmpty().contains("HTTP 400") ||
         error.message.orEmpty().contains("HTTP 404")) "请更新服务器的音乐组件，再读取网易云歌单"
         else error.message ?: "暂时无法读取歌单"
@@ -84,14 +85,14 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
     var share by remember { mutableStateOf("") }
     var help by remember { mutableStateOf(false) }
     var direct by remember { mutableStateOf(likesFirst) }
-    var submitted by remember { mutableStateOf(emptySet<String>()) }
+    var submitted by remember(catalog?.scope, catalog?.heart) { mutableStateOf(emptySet<String>()) }
     var loading by remember { mutableStateOf(true) }
     var issue by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val current = card?.takeIf { selected ->
-        selected.publicId != null || (selected.scope == catalog?.scope && index.any { it.key == selected.key })
+        selected.publicId != null || catalog?.includes(selected) == true
     }
     var reloadSongs by remember(current) { mutableIntStateOf(0) }
     var tracksAt by remember(current) { mutableLongStateOf(0L) }
@@ -99,7 +100,7 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
         val selected = card
         val latest = api.cache.catalog.value
         if (selected != null && selected.publicId == null && current == null &&
-            (latest == null || latest.scope != selected.scope || latest.cards.none { it.key == selected.key })) {
+            latest?.includes(selected) != true) {
             card = null
             submitted = emptySet()
             note = "授权或歌单已变更，请刷新网易云歌单"
@@ -355,9 +356,9 @@ private fun ColumnScope.CloudSongs(
         scope.launch {
             try {
                 ListeningLibrary.like(c, song, !liked)
-                note = if (liked) "已从本机喜欢中移除" else "已加入本机喜欢，网易云歌单保持不变"
+                note = if (liked) "已从本机收藏中移除" else "已加入本机收藏，网易云歌单保持不变"
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { note = "未能更新本机喜欢，请稍后重试" }
+            catch (_: Exception) { note = "未能更新本机收藏，请稍后重试" }
             finally { savingLike = false }
         }
     }
@@ -456,7 +457,7 @@ private fun ColumnScope.CloudSongs(
                             CloudHeart(22.dp)
                         } else IconButton({ like(song, liked) }, enabled = !savingLike && copies != null) {
                             Glyph(Mark.HEART, if (liked) Color(0xff993433) else Quiet, 20.dp,
-                                (if (liked) "取消本机喜欢 " else "加入本机喜欢 ") + song.name,
+                                (if (liked) "移出本机收藏 " else "加入本机收藏 ") + song.name,
                                 Modifier.background(if (liked) SoftOrange else Color.Transparent, CircleShape).padding(7.dp))
                         }
                         IconButton({ more = i }) { Glyph(Mark.MORE, Quiet, 21.dp, "操作 " + song.name) }

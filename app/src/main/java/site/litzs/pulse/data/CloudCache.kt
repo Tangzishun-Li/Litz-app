@@ -8,12 +8,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal class CloudAccountChanged : IOException("网易云授权或歌单已变更，请重新打开歌单")
+internal class CloudDirectoryEmpty : IOException("暂未读到网易云歌单，仍显示上次内容")
+internal val CLOUD_SCOPE = Regex("[0-9a-f]{32}")
 
 internal data class CloudIndex(
     val cards: List<Track>, val scope: String, val heart: String?, val at: Long,
 ) {
     fun card(row: Track) = AccountCard(if (row.key == heart) "我喜欢的音乐" else row.name,
-        key = row.key, count = row.duration, scope = scope)
+        key = row.key, count = row.duration, scope = scope, heartKey = heart)
+
+    fun includes(card: AccountCard) =
+        scope == card.scope && heart == card.heartKey && cards.any { it.key == card.key }
 }
 
 internal data class CloudSongsPage(val rows: List<Track>, val total: Int, val at: Long) {
@@ -100,8 +105,13 @@ internal class CloudCache(
     suspend fun accept(ticket: Long, next: CloudIndex) = access {
         verify(ticket)
         val previous = catalog.value
+        // The upstream empty_or_signed_out response is ambiguous. With the same verified
+        // generation it cannot erase the last working snapshot or prove an unbind.
+        if (previous != null && previous.cards.isNotEmpty() && next.cards.isEmpty() &&
+            previous.scope == next.scope && next.scope.isNotEmpty()) throw CloudDirectoryEmpty()
         if (previous != null && (previous.scope != next.scope || previous.heart != next.heart ||
-                next.cards.isEmpty() || next.scope.isEmpty())) clear()
+                next.scope.isEmpty() && next.heart == null && previous.cards.isNotEmpty())) clear()
+        else if (previous == null && next.scope.isEmpty()) disk?.erase()
         val keep = next.cards.mapTo(hashSetOf()) { it.key }
         retained.keys.retainAll(keep)
         if (next.scope.isNotEmpty() && next.cards.isNotEmpty()) optional { disk?.store(next) }
@@ -119,7 +129,7 @@ internal class CloudCache(
         verify(ticket)
         if (card.key != null && card.scope != null) {
             val index = catalog.value
-            if (index == null || card.scope != index.scope || index.cards.none { it.key == card.key }) {
+            if (index == null || !index.includes(card)) {
                 throw CloudAccountChanged()
             }
         }

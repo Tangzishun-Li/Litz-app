@@ -32,7 +32,7 @@ internal val Track.neteaseLikes: Boolean get() {
 
 internal data class AccountCard(
     val title: String, val key: String? = null, val publicId: String? = null, val count: Int = 0,
-    val scope: String? = null,
+    val scope: String? = null, val heartKey: String? = null,
 )
 
 internal class AccountLibrary(
@@ -88,9 +88,7 @@ internal class AccountLibrary(
         return FollowState.parse(body)
     }
 
-    private val generation = Regex("[0-9a-f]{32}")
-
-    private fun parseIndex(body: JSONObject): CloudIndex {
+    private fun parseIndex(body: JSONObject, scope: String): CloudIndex {
         val state = body.getString("state")
         require(state == "ready" || state == "empty_or_signed_out")
         require(body.getJSONArray("items").length() <= 50)
@@ -100,12 +98,6 @@ internal class AccountLibrary(
         val heart = if (body.optString("heartKey").isNotBlank()) {
             body.optString("heartKey").takeIf { id -> lists.any { it.key == id } }
         } else lists.singleOrNull { it.neteaseLikes }?.key
-        // Legacy gateways have no explicit account generation. Only a unique red-heart list
-        // gives them a stable namespace. Never reuse title, artist, or list position as an ID.
-        val scope = if (body.has("scope")) body.getString("scope").also {
-            require(generation.matches(it) || it.isEmpty())
-        } else heart?.let { "legacy-" + it }.orEmpty()
-        if (body.has("scope") && scope.isEmpty()) return CloudIndex(emptyList(), "", null, cache.time())
         return CloudIndex(lists.sortedByDescending { it.key == heart }, scope, heart, cache.time())
     }
 
@@ -118,8 +110,21 @@ internal class AccountLibrary(
             if (!force && previous != null && previous.cards.isNotEmpty() && cache.fresh(previous.at)) {
                 return@withLock previous
             }
-            val next = parseIndex(request(args("lists")))
+            val body = request(args("lists"))
             currentCoroutineContext().ensureActive()
+            // A playlist ID, even the unique red-heart one, is not an authorization ID.
+            // Missing generations on old gateways allow in-memory browsing only.
+            val scope = body.opt("scope") as? String
+            if (body.has("scope") && (scope == null || scope.isNotEmpty() && !CLOUD_SCOPE.matches(scope))) {
+                cache.reject(ticket)
+                throw CloudAccountChanged()
+            }
+            val next = if (scope == "") CloudIndex(emptyList(), "", null, cache.time())
+            else try { parseIndex(body, scope.orEmpty()) }
+            catch (e: Exception) {
+                if (previous != null && scope.orEmpty() != previous.scope) cache.reject(ticket)
+                throw e
+            }
             cache.accept(ticket, next)
             next
         }
@@ -184,8 +189,10 @@ internal class AccountLibrary(
             val obj = request(next)
             currentCoroutineContext().ensureActive()
             cache.checkCard(ticket, card)
-            if (card.scope != null && (obj.has("scope") || generation.matches(card.scope)) &&
-                obj.optString("scope") != card.scope) {
+            // Shared requests never carry a personal scope, even if the server includes
+            // one on their continuation pages. Personal pages must agree with lists.
+            if (card.scope != null && (if (card.scope.isEmpty()) obj.has("scope")
+                else obj.opt("scope") != card.scope)) {
                 cache.reject(ticket)
                 throw CloudAccountChanged()
             }

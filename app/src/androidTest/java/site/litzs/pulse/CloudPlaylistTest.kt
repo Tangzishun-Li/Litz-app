@@ -65,7 +65,9 @@ class CloudPlaylistTest {
                     assertEquals(5,r.length())
                     assertEquals(120,r.getInt("offset"))
                     assertEquals("e".repeat(32),r.getString("cursor"))
-                    page(120,121,121)
+                    // Public links have no scope on the first page. A continuation can
+                    // still include the gateway's active private authorization generation.
+                    page(120,121,121).put("scope", "c".repeat(32))
                 }
                 else -> error("unexpected operation")
             }
@@ -77,6 +79,8 @@ class CloudPlaylistTest {
             assertEquals("曲目 " + batch.size, batch.last().name)
         }
         assertEquals(listOf(120,121), counts)
+        assertTrue(account.cache.hearts.value.isEmpty())
+        assertNull(account.cache.catalog.value)
         val partial = AccountLibrary({ r -> if (r.optInt("offset") == 0) page(0,120,122) else page(120,121,121) },
             { _, _ -> error("read only") })
         counts.clear()
@@ -172,7 +176,7 @@ class CloudPlaylistTest {
         }, { _, _ -> error("read only") }, cache = CloudCache(now = { time }))
         val index = api.directory()
         val card = index.card(index.cards.first())
-        assertEquals("legacy-" + card.key, index.scope)
+        assertTrue(index.scope.isEmpty())
         api.songs(card) {}
         time += 61_000L
         val display = mutableListOf<List<String>>()
@@ -186,6 +190,112 @@ class CloudPlaylistTest {
         listOf(async { api.songs(card) {} }, async { api.songs(card) {} }).awaitAll()
         assertEquals(3, opens.get())
         assertEquals(setOf(item(351, "").getString("key")), api.cache.hearts.value)
+    }
+
+    @Test fun onlyVerifiedGenerationsCanReopenAndAnEmptyDirectoryDoesNotRevokeOne(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val disk = PlaylistVault(context, "synthetic-verified-generations")
+        val scope = "f".repeat(32)
+        var directory = catalog(scope)
+        var pageScope: String? = scope
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> directory
+                "open" -> single(opens.incrementAndGet(), "海风").put("scope", pageScope)
+                else -> error("unexpected request")
+            }
+        }, { _, _ -> error("read only") }, cache = CloudCache(disk))
+        suspend fun readFirst(): CloudIndex {
+            val index = api.directory(force = true)
+            api.songs(index.card(index.cards.first())) {}
+            return index
+        }
+        disk.erase()
+        try {
+            val first = readFirst()
+            directory = JSONObject().put("state", "empty_or_signed_out").put("scope", scope)
+                .put("items", JSONArray())
+            assertTrue(runCatching { api.directory(force = true) }.exceptionOrNull() is CloudDirectoryEmpty)
+            assertEquals(first, api.cache.catalog.value)
+            assertEquals(scope, CloudCache(disk).restore()?.scope)
+            assertEquals(1, api.cache.hearts.value.size)
+            directory = catalog()
+            pageScope = null
+            val legacy = readFirst()
+            api.songs(legacy.card(legacy.cards.first())) { assertEquals("海风", it.rows.single().name) }
+            assertEquals(2, opens.get())
+            assertEquals(1, api.cache.hearts.value.size)
+            assertNull(CloudCache(disk).restore())
+            for (invalid in listOf("short", "A".repeat(32), JSONObject.NULL)) {
+                pageScope = scope
+                directory = catalog(scope)
+                readFirst()
+                assertNotNull(CloudCache(disk).restore())
+                directory = catalog().put("scope", invalid)
+                assertTrue(runCatching { api.directory(force = true) }.exceptionOrNull() is CloudAccountChanged)
+                assertNull(CloudCache(disk).restore())
+                assertTrue(api.cache.hearts.value.isEmpty())
+            }
+            directory = catalog(scope)
+            readFirst()
+            directory = catalog("")
+            assertTrue(api.directory(force = true).cards.isEmpty())
+            assertNull(CloudCache(disk).restore())
+            assertTrue(api.cache.hearts.value.isEmpty())
+        } finally { disk.erase() }
+    }
+
+    @Test fun disablingMusicDuringARefreshCannotReplaceTheLastUsableSnapshot(): Unit = runBlocking {
+        val generation = "c".repeat(32)
+        val enabled = java.util.concurrent.atomic.AtomicBoolean(true)
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> catalog(generation)
+                "open" -> {
+                    val n = opens.incrementAndGet()
+                    if (n == 2) enabled.set(false)
+                    single(n, "版本 " + n).put("scope", generation)
+                }
+                else -> error("unexpected request")
+            }
+        }, { _, _ -> error("read only") }, cache = CloudCache(active = { enabled.get() }))
+        val index = api.directory()
+        val card = index.card(index.cards.first())
+        api.songs(card) {}
+        val shown = mutableListOf<String>()
+        val refresh = runCatching {
+            api.songs(card, force = true) { shown.add(it.rows.single().name) }
+        }
+        assertTrue(refresh.exceptionOrNull() is CloudAccountChanged)
+        assertEquals(listOf("版本 1"), shown)
+        assertTrue(runCatching { api.directory() }.exceptionOrNull() is CloudAccountChanged)
+        enabled.set(true)
+        api.songs(card) { shown.add(it.rows.single().name) }
+        assertEquals(listOf("版本 1", "版本 1"), shown)
+        assertEquals(2, opens.get())
+    }
+
+    @Test fun differentOrMissingGenerationOnAContinuationDiscardsEveryPrivatePage(): Unit = runBlocking {
+        val generation = "a".repeat(32)
+        for (changed in listOf(null, "", "bad", "f".repeat(32))) {
+            val api = AccountLibrary({ request ->
+                when (request.getString("op")) {
+                    "lists" -> catalog(generation)
+                    "open" -> page(0,120,121).put("scope", generation)
+                    "more" -> page(120,121,121).put("scope", changed)
+                    else -> error("unexpected request")
+                }
+            }, { _, _ -> error("read only") })
+            val index = api.directory()
+            val result = runCatching {
+                api.songs(index.card(index.cards.first())) { assertFalse(it.complete) }
+            }
+            assertTrue(result.exceptionOrNull() is CloudAccountChanged)
+            assertNull(api.cache.catalog.value)
+            assertTrue(api.cache.hearts.value.isEmpty())
+        }
     }
 
     @Test fun accountRotationInvalidatesLatePagesAndAnUncertainRebindErasesBeforeSending(): Unit = runBlocking {
@@ -284,7 +394,7 @@ class CloudPlaylistTest {
         ui.waitUntil(8000) { ui.onAllNodesWithText("窗外").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("窗外").performClick()
         ui.waitUntil(8000) { ui.onAllNodesWithContentDescription("已在网易云红心 河岸").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithContentDescription("加入本机喜欢 河岸").assertDoesNotExist()
+        ui.onNodeWithContentDescription("加入本机收藏 河岸").assertDoesNotExist()
         ui.onNodeWithContentDescription("多选歌曲").performClick()
         ui.onNodeWithText("河岸").performClick()
         ui.onNodeWithContentDescription("刷新歌单曲目").performClick()

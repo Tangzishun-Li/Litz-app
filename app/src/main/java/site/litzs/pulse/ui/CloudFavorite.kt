@@ -62,18 +62,24 @@ internal fun rememberCloudFavorite(
     val api = account ?: remember(pairing, route) {
         if (Seoul.supports(pairing)) AccountLibrary(app, pairing) else null
     }
-    val key = key(track.key, track.source, track.document, api, route, nas, links) {
-        val id by produceState(track.cloudSongKey(emptyMap())) {
-            if (api != null && track.onNas) {
+    // Keep the verified receipt map across consecutive NAS songs. A route or receipt
+    // revision immediately drops the old map before the background read starts.
+    val needsReceipts = api != null && track.onNas
+    val pointers = key(api, route, nas, links, needsReceipts) {
+        val receipts by produceState(emptyMap<String, String>()) {
+            if (needsReceipts) {
                 value = try {
                     withContext(Dispatchers.IO) {
-                        track.cloudSongKey(DownloadReview.cloudPointers(app, NasAccess.library(app)))
+                        DownloadReview.cloudPointers(app, NasAccess.library(app))
                     }
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { null }
+                catch (_: Exception) { emptyMap() }
             }
         }
-        id
+        receipts
+    }
+    val key = remember(track.key, track.source, track.kind, track.document, pointers) {
+        track.cloudSongKey(pointers)
     }
     // Reuse an in-flight sync while skipping songs. There is no per-track HTTP request.
     LaunchedEffect(api, key != null) {

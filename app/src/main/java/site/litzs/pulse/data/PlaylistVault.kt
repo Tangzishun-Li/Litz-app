@@ -91,17 +91,18 @@ internal class PlaylistVault(c: Context, binding: String) {
         val body = read(INDEX) ?: return null
         val scope = body.getString("scope")
         val rows = Track.parse(body)
-        require(scope.isNotEmpty() && rows.size in 1..50 && rows.all { it.kind == "playlist" })
+        require(CLOUD_SCOPE.matches(scope) && rows.size in 1..50 && rows.all { it.kind == "playlist" })
         return CloudIndex(rows, scope, body.optString("heart").ifEmpty { null }, body.getLong("at"))
     }
 
     fun store(index: CloudIndex) {
-        require(index.scope.isNotEmpty() && index.cards.isNotEmpty())
+        require(CLOUD_SCOPE.matches(index.scope) && index.cards.isNotEmpty())
         save(INDEX, snapshot(index.cards, index.at).put("scope", index.scope).put("heart", index.heart))
         prune(index)
     }
 
     fun songs(scope: String, key: String): CloudSongsPage? {
+        require(CLOUD_SCOPE.matches(scope))
         val body = read(scope + "-" + key) ?: return null
         val rows = Track.parse(body)
         require(rows.size <= 3000 && rows.all { it.song && it.source == "netease" })
@@ -109,7 +110,7 @@ internal class PlaylistVault(c: Context, binding: String) {
     }
 
     fun store(index: CloudIndex, key: String, page: CloudSongsPage) {
-        require(index.scope.isNotEmpty() && page.complete)
+        require(CLOUD_SCOPE.matches(index.scope) && page.complete)
         save(index.scope + "-" + key, snapshot(page.rows, page.at))
         prune(index)
     }
