@@ -1,6 +1,7 @@
 package site.litzs.pulse.reader
 
 import android.view.KeyEvent
+import android.view.Window
 import android.webkit.WebView
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.focusable
@@ -30,6 +31,20 @@ internal val ReadingSession.acceptsPageKeys:Boolean
 internal class ReadingKeyDispatcher {
     var onPress: ((KeyEvent) -> Boolean)? = null
     private val held = mutableMapOf<Pair<Int, Int>, Long>()
+
+    /** Only wrap the reading window for the lifetime of the surface. Delegate all other events. */
+    fun attach(window: Window): () -> Unit {
+        val previous = checkNotNull(window.callback)
+        val reader = object : Window.Callback by previous {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+                dispatch(event) || previous.dispatchKeyEvent(event)
+        }
+        window.callback = reader
+        return {
+            if (window.callback === reader) window.callback = previous
+            held.clear()
+        }
+    }
 
     fun dispatch(event: KeyEvent): Boolean {
         if (onPress == null && held.isEmpty()) return false
@@ -103,6 +118,12 @@ internal fun Modifier.readingKeys(r:ReadingSession):Modifier {
         if(available() && view.rootView.findFocus() !is WebView)requester.requestFocus()
     }
     val dispatcher=activity?.pageKeys
+    if(activity!=null) {
+        DisposableEffect(activity) {
+            val detach=activity.pageKeys.attach(activity.window)
+            onDispose { detach() }
+        }
+    }
     if(dispatcher!=null && active) {
         DisposableEffect(dispatcher,r,view,lifecycle) {
             val press:(KeyEvent)->Boolean={available() && r.handlePageKey(it)}

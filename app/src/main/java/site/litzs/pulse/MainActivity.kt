@@ -72,9 +72,6 @@ class MainActivity : ComponentActivity() {
 
     internal val pageKeys = site.litzs.pulse.reader.ReadingKeyDispatcher()
 
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
-        pageKeys.dispatch(event) || super.dispatchKeyEvent(event)
-
     override fun onStop() {
         if (!isChangingConfigurations) site.litzs.pulse.reader.PrivateShelf.lock()
         super.onStop()

@@ -344,9 +344,10 @@ class ReadingPerformanceTest {
         fun press(code: Int, hold: Boolean = false) = ui.runOnIdle {
             val time = SystemClock.uptimeMillis()
             val down = KeyEvent(time, time, KeyEvent.ACTION_DOWN, code, 0)
-            assertTrue("未接收按键 $code", host.dispatchKeyEvent(down))
-            if (hold) assertTrue(host.dispatchKeyEvent(KeyEvent.changeTimeRepeat(down, time + 500, 2)))
-            assertTrue(host.dispatchKeyEvent(KeyEvent.changeAction(down, KeyEvent.ACTION_UP)))
+            val window = checkNotNull(host.window.callback)
+            assertTrue("未接收按键 $code", window.dispatchKeyEvent(down))
+            if (hold) assertTrue(window.dispatchKeyEvent(KeyEvent.changeTimeRepeat(down, time + 500, 2)))
+            assertTrue(window.dispatchKeyEvent(KeyEvent.changeAction(down, KeyEvent.ACTION_UP)))
         }
         val volume = "音量键翻页"
         val hardware = "方向键与翻页器"
@@ -358,6 +359,7 @@ class ReadingPerformanceTest {
         capture("page-keys-settings")
         ui.onNodeWithTag("dock-BOOKS").performClick()
         await(shelf)
+        val originalCallback = ui.runOnIdle { host.window.callback }
         ui.onNode(shelf).performClick()
         page(1)
         ui.runOnIdle {
@@ -398,7 +400,10 @@ class ReadingPerformanceTest {
         menu()
         ui.onNodeWithContentDescription("退出阅读").performClick()
         await(shelf)
-        ui.runOnIdle { assertNull(host.pageKeys.onPress) }
+        ui.runOnIdle {
+            assertNull(host.pageKeys.onPress)
+            assertSame(originalCallback, host.window.callback)
+        }
         assertTrue(ReaderStore.progress(ctx, book).location.isNotEmpty())
         ui.onNode(shelf).performClick()
         page(2)
@@ -434,7 +439,7 @@ class ReadingPerformanceTest {
         press(KeyEvent.KEYCODE_VOLUME_DOWN)
         ui.waitUntil(10_000) { (scrolled() ?: start) > start }
         val next = checkNotNull(scrolled())
-        press(KeyEvent.KEYCODE_PAGE_DOWN)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_DOWN)
         ui.waitUntil(10_000) { (scrolled() ?: next) > next }
         capture("page-keys-scroll")
         press(KeyEvent.KEYCODE_DPAD_UP)
