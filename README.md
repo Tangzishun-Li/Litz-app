@@ -15,7 +15,9 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**升级到 [5.3.3](docs/releases/5.3.3.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.3.apk` 直接覆盖安装。桌面图标和[启动页](docs/screens/sunrise.png)换成了纸燕。请保留原应用、绑定和资料，无需先装中间版本。需要另存重要内容时，请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案留在原手机，暂未纳入通用 ZIP。
+**升级到 [5.3.4](docs/releases/5.3.4.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.4.apk` 直接覆盖安装。桌面图标和[启动页](docs/screens/sunrise.png)沿用纸燕。请保留原应用、绑定和资料，无需先装中间版本。需要另存重要内容时，请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案留在原手机，暂未纳入通用 ZIP。
+
+这一版可以先看缓存的网易云歌单，收起播放条后继续操作两侧的内容。小说按键翻页、RSS 单个订阅的同步间隔都能在设置里调整。已绑定的服务支持流量汇总时，还能把两台自有节点放在同一张桌面卡上。
 
 **切换预览**　在 **设置 → 应用更新 → 模块预览 → 查看预览版** 手动查询。每次只能安装一个版本，同批的四个预览可以互切。装上 5.3.0 或更新的正式版后仍可查看这些预览，不能再用旧预览覆盖。详见[预览说明与验证记录](docs/preview-updates.md)。
 
@@ -190,7 +192,7 @@
 
 ## 在 Mac 上看设备状态
 
-**Apple 芯片 Mac，macOS 14 或更新版本。** 下载 [Litz-5.3.3-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.3/Litz-5.3.3-macOS-arm64.zip)，无需登录 GitHub。按[图册和安装说明](docs/mac-preview.md)核对摘要、解压并安装。Mac 预览版使用临时签名，尚未经过 Apple 公证。无需连接手机，就能在菜单栏和桌面卡查看本机负载，也可以播放本地音乐。
+**Apple 芯片 Mac，macOS 14 或更新版本。** 下载 [Litz-5.3.4-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.4/Litz-5.3.4-macOS-arm64.zip)，无需登录 GitHub。按[图册和安装说明](docs/mac-preview.md)核对摘要、解压并安装。Mac 预览版使用临时签名，尚未经过 Apple 公证。无需连接手机，就能在菜单栏和桌面卡查看本机负载，也可以播放本地音乐。
 
 | 深色工作台 | 独立桌面卡 |
 | :---: | :---: |

@@ -6,8 +6,8 @@
 
 ## 下载和安装
 
-1. 在[公开发行页](https://github.com/Tangzishun-Li/Litz-app/releases/tag/v5.3.3)选 [Litz-5.3.3-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.3/Litz-5.3.3-macOS-arm64.zip)，无需登录 GitHub。
-2. 在下载文件所在目录执行 `shasum -a 256 Litz-5.3.3-macOS-arm64.zip`。将输出的 64 位十六进制摘要与该发行页同名文件的 SHA-256 完整比对。若不一致，请勿打开该包。
+1. 在[公开发行页](https://github.com/Tangzishun-Li/Litz-app/releases/tag/v5.3.4)选 [Litz-5.3.4-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.4/Litz-5.3.4-macOS-arm64.zip)，无需登录 GitHub。
+2. 在下载文件所在目录执行 `shasum -a 256 Litz-5.3.4-macOS-arm64.zip`。将输出的 64 位十六进制摘要与该发行页同名文件的 SHA-256 完整比对。若不一致，请勿打开该包。
 3. 解压后将 `Litz.app` 放进「应用程序」。更新时先退出 Litz，再在原位置替换应用。无需删除本机设置和钥匙串条目。
 
 预览版采用临时签名（ad hoc），尚未获得 Developer ID 签名和 Apple 公证。不同构建的[临时签名身份会变化](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)，系统可能重新询问钥匙串访问权限或阻止运行。遇到系统提示时请核对来源，参阅 [Apple 应用安全说明](https://support.apple.com/zh-cn/102445)，无需关闭安全防护。

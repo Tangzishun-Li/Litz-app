@@ -5,7 +5,7 @@ Apple 芯片 Mac 专用预览。系统要求 macOS 14 或更新版本。主窗�
 ## 先试一试
 
 1. 选一种方式下载并核对文件。校验不一致时请勿打开。
-   - **公开预览包**　直接下载 [Litz-5.3.3-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.3/Litz-5.3.3-macOS-arm64.zip)，无需登录 GitHub。在下载目录执行 `shasum -a 256 Litz-5.3.3-macOS-arm64.zip`，与 [5.3.3 发行页](https://github.com/Tangzishun-Li/Litz-app/releases/tag/v5.3.3)同名文件的 SHA-256 逐位比对。
+   - **公开预览包**　直接下载 [Litz-5.3.4-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.4/Litz-5.3.4-macOS-arm64.zip)，无需登录 GitHub。在下载目录执行 `shasum -a 256 Litz-5.3.4-macOS-arm64.zip`，与 [5.3.4 发行页](https://github.com/Tangzishun-Li/Litz-app/releases/tag/v5.3.4)同名文件的 SHA-256 逐位比对。
    - **开发验证包**　登录 GitHub，在 [Verify Litz for Mac](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/macos.yml) 选已通过的提交，下载 `litz-mac-arm64`。解开外层归档，在包含 `SHA256SUMS` 的文件夹内执行 `shasum -a 256 -c SHA256SUMS`，确认 `Litz-Mac-arm64.zip` 校验成功。`commit.txt` 可用于比对源码提交。
 2. 解开核对过的 ZIP，将 `Litz.app` 放进「应用程序」。更新时先退出再原位替换。预览使用 ad hoc 临时签名，尚未获得 Apple Developer ID 签名和公证。系统可能阻止运行或再次询问钥匙串权限。参见[图文指南](../docs/mac-preview.md)和 [Apple 的应用安全说明](https://support.apple.com/zh-cn/102445)，无需关闭防护。也可以按下方步骤从已审核的源码构建。
 3. 打开「工作台」观察 CPU 和内存走势。首次采样后才能计算速率。打开「菜单栏」勾选指标、用上下箭头排序，选择常驻 1 至 3 项或轮换。单击菜单栏可以查看已选的其余项目、控制音乐、打开工作台和退出。系统菜单栏空间较窄时，建议选择一项并打开紧凑标签。
