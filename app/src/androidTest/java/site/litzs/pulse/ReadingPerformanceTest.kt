@@ -18,6 +18,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.allViews
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -316,7 +318,13 @@ class ReadingPerformanceTest {
             ActivityScenario.launch<MainActivity>(intent).use { scenario ->
                 lateinit var host: MainActivity
                 scenario.onActivity { host = it }
-                exerciseNovelKeys(host, book)
+                try {
+                    exerciseNovelKeys(host, book)
+                } catch (failure: Throwable) {
+                    // Capture the real window before the nested ActivityScenario closes.
+                    runCatching { capture("page-keys-failure") }.exceptionOrNull()?.let(failure::addSuppressed)
+                    throw failure
+                }
             }
         } finally {
             prefs.edit().putString("edition-main", previous).apply()
@@ -340,6 +348,13 @@ class ReadingPerformanceTest {
             ui.onNode(hasAnyAncestor(isDialog()) and
                 (hasContentDescription("关闭面板") or hasContentDescription("返回上一级"))).performClick()
             ui.onNodeWithText("收起").performClick()
+            ui.waitUntil(20_000) {
+                ui.runOnUiThread {
+                    val insets = ViewCompat.getRootWindowInsets(host.window.decorView)
+                    host.hasWindowFocus() && host.pageKeys.onPress != null &&
+                        insets?.isVisible(WindowInsetsCompat.Type.ime()) != true
+                }
+            }
         }
         fun press(code: Int, hold: Boolean = false) = ui.runOnIdle {
             val time = SystemClock.uptimeMillis()

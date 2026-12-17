@@ -240,7 +240,7 @@ private fun PageKeySwitches(s: ReadingStyle, rightToLeft: Boolean, change: (Read
     BookSwitch("音量键翻页", s.volume, VOLUME_PAGE_HINT) { change(s.copy(volume = it)) }
     val arrows = if (rightToLeft) "左、下" else "右、下"
     val back = if (rightToLeft) "右、上" else "左、上"
-    BookSwitch("方向键与翻页器", s.pageKeys, "$arrows 或 Page Down 下一屏，$back 或 Page Up 上一屏") {
+    BookSwitch("方向键与翻页器", s.pageKeys, "下一屏  $arrows 或 Page Down\n上一屏  $back 或 Page Up") {
         change(s.copy(pageKeys = it))
     }
 }
