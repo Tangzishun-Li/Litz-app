@@ -13,12 +13,12 @@ flags=(-target arm64-apple-macos14.0 -sdk "$(xcrun --sdk macosx --show-sdk-path)
 failed=0
 xcrun swift test || failed=1
 xcrun swiftc "${flags[@]}" -typecheck -D LITZ_CAPTURE \
-    Core/*.swift Shared/*.swift App/*.swift Tools/Capture.swift || failed=1
+    Core/*.swift Computer/*.swift Shared/*.swift App/*.swift Tools/Capture.swift || failed=1
 # Check the optional team build without granting access to a group or loading a signing key.
 xcrun swiftc "${flags[@]}" -typecheck -application-extension -D LITZ_GROUP \
     Core/*.swift Shared/*.swift Widgets/*.swift || failed=1
 if [[ $failed == 1 ]]; then
-    xcrun swiftc "${flags[@]}" -typecheck Core/*.swift Shared/*.swift App/*.swift
+    xcrun swiftc "${flags[@]}" -typecheck Core/*.swift Computer/*.swift Shared/*.swift App/*.swift
     exit 1
 fi
 bash build.sh
@@ -55,9 +55,10 @@ cp Resources/Info.plist "$proof/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier site.litzs.capture' \
     -c 'Set :CFBundleExecutable Capture' "$proof/Info.plist"
 cp "$bundle/Resources/WenKai.ttf" "$bundle/Resources/Swallow.png" "$proof/Resources/"
-xcrun swiftc "${flags[@]}" -D LITZ_CAPTURE Core/*.swift Shared/*.swift App/*.swift Tools/Capture.swift \
+xcrun swiftc "${flags[@]}" -D LITZ_CAPTURE Core/*.swift Computer/*.swift Shared/*.swift App/*.swift Tools/Capture.swift \
     -o "$proof/MacOS/Capture"
 "$proof/MacOS/Capture" "$PWD/build/previews"
-for page in home home-dark compact menu cards connection devices feeds audio menu-popover desktop standalone; do
+for page in home home-dark compact menu cards connection devices feeds audio menu-popover desktop standalone \
+            computer-setup computer computer-dark computer-menu; do
     [[ -s "build/previews/$page.png" ]]
 done

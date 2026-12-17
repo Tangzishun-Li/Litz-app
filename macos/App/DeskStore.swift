@@ -4,7 +4,7 @@ import SwiftUI
 import WidgetKit
 
 enum SectionID: String, CaseIterable, Identifiable {
-    case home, devices, feeds, audio, menu, cards, connection
+    case home, devices, feeds, audio, computer, menu, cards, connection
 
     var id: Self { self }
     var label: String {
@@ -13,6 +13,7 @@ enum SectionID: String, CaseIterable, Identifiable {
         case .devices: return "设备"
         case .feeds: return "订阅"
         case .audio: return "音乐"
+        case .computer: return "电脑工具"
         case .menu: return "菜单栏"
         case .cards: return "桌面小组件"
         case .connection: return "服务器连接"
@@ -24,6 +25,7 @@ enum SectionID: String, CaseIterable, Identifiable {
         case .devices: return "desktopcomputer"
         case .feeds: return "newspaper"
         case .audio: return "music.note"
+        case .computer: return "pc"
         case .menu: return "menubar.rectangle"
         case .cards: return "rectangle.3.group"
         case .connection: return "slider.horizontal.3"
@@ -69,6 +71,7 @@ final class DeskStore: ObservableObject {
     }
     static let preferencesKey = "LitzMac.preferences.1"
     let music = Transport()
+    let computer: PCControls
     private let panels = DesktopPanels()
     private var lastAttempt: Date?
     private var lastWidgetWrite: Date?
@@ -78,6 +81,9 @@ final class DeskStore: ObservableObject {
 
     init(capture: Bool = false) {
         isCapture = capture
+        computer = capture
+            ? PCControls(preferences: nil, exchange: { _, _ in throw PCProblem.offline }, storage: { _ in nil })
+            : PCControls()
         settings = capture ? Preferences() : Preferences.restore(UserDefaults.standard.data(forKey: Self.preferencesKey))
     }
 
@@ -103,6 +109,7 @@ final class DeskStore: ObservableObject {
     func start() {
         guard !started, !isCapture else { return }
         started = true
+        Task { await computer.restore() }
         panels.display(self)
         changing = true
         Task {

@@ -45,7 +45,7 @@ mkdir "$stage/Litz.iconset"
 "$stage/icon" Resources/Swallow.png "$stage/Litz.iconset"
 xcrun iconutil -c icns "$stage/Litz.iconset" -o "$host/Contents/Resources/Litz.icns"
 
-xcrun swiftc "${flags[@]}" -module-name Litz Core/*.swift Shared/*.swift App/*.swift \
+xcrun swiftc "${flags[@]}" -module-name Litz Core/*.swift Computer/*.swift Shared/*.swift App/*.swift \
     -o "$host/Contents/MacOS/Litz"
 # Bash 3.2 (shipped with macOS) treats an empty array as unbound with set -u.
 xcrun swiftc "${flags[@]}" -module-name LitzWidgets -application-extension \

@@ -18,6 +18,7 @@ struct Workbench: View {
                         case .devices: Devices(store: store)
                         case .feeds: Subscriptions(store: store)
                         case .audio: LibraryView(music: store.music)
+                        case .computer: ComputerPanel(controls: store.computer)
                         case .menu: MenuOptions(store: store)
                         case .cards: WidgetGallery(store: store)
                         case .connection: AccessView(store: store)
@@ -98,7 +99,7 @@ struct Workbench: View {
                     .font(.wen(15)).foregroundStyle(Color.quiet).padding(.top, 5)
             }
             Spacer()
-            if store.section != .connection {
+            if store.section != .connection && store.section != .computer {
                 Button { store.section = .connection } label: {
                     HStack(spacing: 7) {
                         Image(systemName: store.dashboard.recent ? "checkmark.icloud" : "cloud")

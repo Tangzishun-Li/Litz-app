@@ -134,6 +134,7 @@ struct QuickLookView: View {
             if store.settings.enabled.contains(.music) {
                 PlayerStrip(music: music, privateMode: store.settings.concealNames)
             }
+            ComputerQuick(controls: store.computer) { open(.computer) }
             if (store.credentials == nil && store.state.report == nil) || store.state.error == .unauthorized {
                 Button("连接我的服务器") { open(.connection) }.buttonStyle(.link)
             } else if let issue = store.state.error {
