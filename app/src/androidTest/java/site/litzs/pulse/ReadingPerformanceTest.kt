@@ -53,16 +53,25 @@ class ReadingPerformanceTest {
         ui.waitForIdle()
         val automation=InstrumentationRegistry.getInstrumentation().uiAutomation
         automation.waitForIdle(250,5000)
-        val bitmap=checkNotNull(automation.takeScreenshot())
+        readScreen(name, verify)
+    }
+
+    private fun saveFrame(name: String, frame: Bitmap) {
+        val directory = File(ctx.getExternalFilesDir(null), "reader-gallery").apply { mkdirs() }
+        File(directory, "$name.png").outputStream().use { output ->
+            check(frame.compress(Bitmap.CompressFormat.PNG, 100, output))
+        }
+    }
+
+    private fun readScreen(name: String? = null, inspect: ((Bitmap) -> Unit)?) {
+        val bitmap = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
         try {
-            val directory=File(ctx.getExternalFilesDir(null),"reader-gallery").apply {mkdirs()}
-            File(directory,"$name.png").outputStream().use {output->
-                check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,output))
-            }
-            if (verify != null && bitmap.config == Bitmap.Config.HARDWARE) {
+            if (name != null) saveFrame(name, bitmap)
+            if (inspect == null) return
+            if (bitmap.config == Bitmap.Config.HARDWARE) {
                 val pixels = checkNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, false))
-                try { verify(pixels) } finally { pixels.recycle() }
-            } else verify?.invoke(bitmap)
+                try { inspect(pixels) } finally { pixels.recycle() }
+            } else inspect(bitmap)
         } finally {bitmap.recycle()}
     }
 
@@ -471,8 +480,52 @@ class ReadingPerformanceTest {
             }
             assertTrue("等待滚动正文绘制超时", drawn.await(10, TimeUnit.SECONDS))
         }
+        fun sampleBody(frame: Bitmap, inspect: (band: Int, ink: Int, visible: Boolean) -> Unit) {
+            // The synthetic TXT uses dark text on light paper. Exclude headers and progress.
+            for (band in 1..3) {
+                var ink = 0
+                var background = 0
+                for (y in frame.height * band / 5 until frame.height * (band + 1) / 5 step 8) {
+                    for (x in frame.width / 5 until frame.width * 4 / 5 step 8) {
+                        val red = android.graphics.Color.red(frame.getPixel(x, y))
+                        if (red < 160) ink++
+                        if (red > 220) background++
+                    }
+                }
+                inspect(band, ink, ink > 20 && background > ink)
+            }
+        }
         awaitPaint()
-        capture("page-keys-scroll-start")
+        // Observe the first viewport without sending input or requesting a redraw.
+        // Save the exact frame that passed, even when it is also the first sample.
+        var initialAt = 0L
+        var waitMs = 0L
+        var samples = 0
+        var ready = false
+        val timeoutMs = 3_000L
+        do {
+            readScreen { frame ->
+                val now = SystemClock.elapsedRealtime()
+                samples++
+                if (samples == 1) {
+                    initialAt = now
+                    saveFrame("page-keys-scroll-initial", frame)
+                }
+                waitMs = now - initialAt
+                ready = waitMs <= timeoutMs
+                sampleBody(frame) { _, _, visible -> if (!visible) ready = false }
+                if (ready) saveFrame("page-keys-scroll-start", frame)
+            }
+            if (ready) break
+            val remaining = timeoutMs - (SystemClock.elapsedRealtime() - initialAt)
+            if (remaining <= 0) break
+            SystemClock.sleep(minOf(100L, remaining))
+        } while (SystemClock.elapsedRealtime() - initialAt < timeoutMs)
+        if (!ready) waitMs = SystemClock.elapsedRealtime() - initialAt
+        InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+            putString("stream", "page-keys-scroll waitMs=$waitMs samples=$samples ready=$ready")
+        })
+        assertTrue("按键前滚动正文持续空白，等待 ${waitMs}ms，采样 $samples 次", ready)
         press(KeyEvent.KEYCODE_VOLUME_DOWN)
         ui.waitUntil(10_000) { (scrolled() ?: start) > start }
         val next = checkNotNull(scrolled())
@@ -485,18 +538,8 @@ class ReadingPerformanceTest {
             bounds
         }
         capture("page-keys-scroll") { frame ->
-            // The synthetic TXT uses dark text on light paper. Exclude headers and progress.
-            for (band in 1..3) {
-                var ink = 0
-                var background = 0
-                for (y in frame.height * band / 5 until frame.height * (band + 1) / 5 step 8) {
-                    for (x in frame.width / 5 until frame.width * 4 / 5 step 8) {
-                        val red = android.graphics.Color.red(frame.getPixel(x, y))
-                        if (red < 160) ink++
-                        if (red > 220) background++
-                    }
-                }
-                assertTrue("滚动后第 $band 段正文未显示，区域 $viewport，深色采样 $ink", ink > 20 && background > ink)
+            sampleBody(frame) { band, ink, visible ->
+                assertTrue("滚动后第 $band 段正文未显示，区域 $viewport，深色采样 $ink", visible)
             }
         }
         press(KeyEvent.KEYCODE_DPAD_UP)
