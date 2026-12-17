@@ -6,7 +6,12 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkManager
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -17,6 +22,33 @@ import org.junit.*
 import org.junit.Assert.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.*
+
+internal fun syntheticOwned(now: Long): List<OwnedNode> {
+    val zone = ZoneId.of("Asia/Shanghai")
+    val day = Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
+    val start = day.atStartOfDay(zone).toEpochSecond()
+    val mib = 1024L * 1024
+    return listOf(
+        OwnedNode("coast", "海岸一号", maxOf(start, now - 18), day.toString(), 3584 * mib, 15872 * mib,
+            67584 * mib, 315392 * mib, 2 * mib, 642L * 1024, 3),
+        OwnedNode("grove", "林间二号", maxOf(start, now - 125), day.toString(), 840 * mib, 6912 * mib),
+    )
+}
+
+internal suspend fun seedOwnedTraffic(c: android.content.Context): OwnedSnapshot {
+    check(PhoneIdentity.HUB == "https://test.invalid/pulse" && Build.HARDWARE in setOf("ranchu", "goldfish"))
+    val payload = ownedJson(syntheticOwned(System.currentTimeMillis() / 1000)).toString()
+    val client = OkHttpClient.Builder().addInterceptor { chain ->
+        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+            .code(200).body(payload.toResponseBody()).build()
+    }.build()
+    try {
+        OwnedTraffic.refresh(c, OwnedTraffic.load(c).owner, client)
+        return OwnedTraffic.state.value.also { check(it.nodes.size == 2 && !it.failed) }
+    } finally {
+        client.dispatcher.executorService.shutdown()
+    }
+}
 
 class TrafficDeviceTest {
     private val c = InstrumentationRegistry.getInstrumentation().targetContext
@@ -32,6 +64,121 @@ class TrafficDeviceTest {
             InstrumentationRegistry.getArguments().getString("sandbox") == "1" &&
                 Build.HARDWARE in setOf("goldfish", "ranchu") &&
                 vault.load().all { it.address.startsWith("https://example.invalid/") }
+
+    @Test fun ownedProtocolRejectsInvalidAndAmbiguousRowsIndependently() {
+        val tick = Instant.parse("2026-03-01T16:13:00Z").epochSecond
+        val (a, b) = syntheticOwned(tick)
+        fun envelope(vararg rows: JSONObject) = JSONObject().put("version", 1)
+            .put("nodes", org.json.JSONArray(rows.toList()))
+        assertEquals(listOf(a, b), parseOwned(ownedJson(listOf(a, b)), tick))
+        assertEquals(emptyList<OwnedNode>(), parseOwned(envelope(), tick))
+        assertEquals(listOf(b), parseOwned(envelope(a.json(), a.json(), b.json()), tick))
+        for ((key, value) in listOf(
+            "at" to tick + 1, "day" to "2026-03-01", "upload" to -1, "download" to "4",
+            "upload" to 1.75, "label" to "https://example.invalid/", "id" to "Bad",
+            "label" to "hidden\u202ename", "id" to "a".repeat(33), "day" to JSONObject.NULL,
+        )) assertEquals(listOf(b), parseOwned(envelope(a.json().put(key, value), b.json()), tick))
+        val stripped = parseOwned(envelope(b.json().put("users", -1).put("rx", "3").put("link", link)), tick)
+        assertEquals(listOf(b), stripped)
+        assertFalse(ownedJson(stripped).toString().contains(secret))
+        assertTrue(runCatching { parseOwned(envelope(a.json()).put("version", "1"), tick) }.isFailure)
+        assertTrue(runCatching { parseOwned(envelope(a.json()).put("version", 2), tick) }.isFailure)
+        assertTrue(runCatching { parseOwned(ownedJson(List(9) { a.copy(id = "n" + it) }), tick) }.isFailure)
+    }
+
+    @Test fun ownedSignedQueriesAreIsolatedBoundedAndCancelled(): Unit = runBlocking {
+        if (!safe) return@runBlocking
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val prior = vault.load()
+        val plan = RefreshPlan.TRAFFIC
+        val rule = plan.clock(c)
+        val detached = plan.detached(c)
+        val start = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var slow = false
+        var code = 200
+        var reply = ownedJson(syntheticOwned(now)).toString()
+        var executed = 0
+        var signed = false
+        var slowCall: okhttp3.Call? = null
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            executed++
+            val r = chain.request()
+            signed = r.method == "GET" && r.url.toString() == PhoneIdentity.EDGE + "/traffic/owned" &&
+                r.body == null && r.header("X-Pulse-Sig") != null && r.header("Cookie") == null &&
+                r.header("Authorization") == null
+            if (slow) {
+                slowCall = chain.call()
+                start.countDown()
+                release.await(12, TimeUnit.SECONDS)
+            }
+            Response.Builder().request(r).protocol(Protocol.HTTP_1_1).message("fixture")
+                .code(code).body(reply.toResponseBody()).build()
+        }.build()
+        try {
+            val owner = OwnedTraffic.load(c).owner
+            assertTrue(owner.isNotEmpty())
+            OwnedTraffic.refresh(c, "another-scope", client)
+            assertEquals(0, executed)
+            plan.set(c, 0)
+            vault.save(emptyList())
+            OwnedTraffic.refresh(c, owner, client)
+            assertTrue(signed)
+            val first = OwnedTraffic.state.value.nodes
+            assertEquals(2, first.size)
+            assertTrue(plan.installed(c))
+            assertFalse(TrafficStore.installed(c))
+            assertFalse(plan.accept(c, androidx.work.Data.EMPTY))
+            plan.set(c, 60)
+            assertTrue(plan.accept(c, androidx.work.Data.EMPTY))
+            assertTrue(WorkManager.getInstance(c).getWorkInfosForUniqueWork(plan.work)
+                .get(8, TimeUnit.SECONDS).any { !it.state.isFinished })
+            val encrypted = File(c.noBackupFilesDir, "litz-private-owned-traffic-v1.bin").readBytes()
+            assertFalse(encrypted.decodeToString().contains(first.first().label))
+            OwnedTraffic.stop(c)
+            assertEquals(first, OwnedTraffic.load(c).nodes)
+            reply = " ".repeat(32769) + ownedJson(first)
+            OwnedTraffic.refresh(c, owner, client)
+            assertTrue(OwnedTraffic.state.value.failed)
+            assertEquals(first, OwnedTraffic.state.value.nodes)
+            val key = TrafficStore.save(c, null, "测试套餐", link, TrafficRoute.PHONE, 0)
+            code = 404
+            OwnedTraffic.refresh(c, owner, client)
+            assertTrue(OwnedTraffic.state.value.nodes.isEmpty())
+            assertFalse(OwnedTraffic.installed(c))
+            assertEquals(key, vault.load().single().line.id)
+            assertTrue(plan.installed(c))
+            code = 200
+            reply = ownedJson(first).toString()
+            slow = true
+            val running = launch(Dispatchers.IO) { OwnedTraffic.refresh(c, owner, client) }
+            assertTrue(start.await(8, TimeUnit.SECONDS))
+            try {
+                assertTrue(OwnedTraffic.state.value.loading)
+                OwnedTraffic.refresh(c, owner, client)
+                assertEquals(4, executed)
+                Part.TRAFFIC.change(c, false)
+                assertTrue(slowCall?.isCanceled() == true)
+                assertTrue(OwnedTraffic.state.value.owner.isEmpty())
+                OwnedTraffic.refresh(c, owner, client)
+                assertEquals(4, executed)
+            } finally {
+                release.countDown()
+            }
+            running.join()
+            Part.TRAFFIC.change(c, true)
+            assertTrue(OwnedTraffic.load(c).nodes.isEmpty())
+            assertEquals(key, vault.load().single().line.id)
+        } finally {
+            release.countDown()
+            client.dispatcher.executorService.shutdown()
+            OwnedTraffic.stop(c, forget = true)
+            vault.save(prior)
+            if (!Part.TRAFFIC.enabled(c)) Part.TRAFFIC.change(c, true)
+            TrafficStore.load(c)
+            plan.save(c, rule, detached)
+        }
+    }
 
     @Test
     fun routesAndSignature(): Unit = runBlocking {

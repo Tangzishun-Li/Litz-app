@@ -70,31 +70,7 @@ class MainActivity : ComponentActivity() {
 
     private var launchTarget by mutableStateOf<Launch?>(null)
 
-    internal var pageKey: ((Boolean) -> Unit)? = null
-
-    private var consumedVolume = -1
-
-    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        val page = pageKey
-        if (
-            page != null &&
-                (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
-                    keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP)
-        ) {
-            consumedVolume = keyCode
-            if (event.repeatCount == 0) page(keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (keyCode == consumedVolume) {
-            consumedVolume = -1
-            return true
-        }
-        return super.onKeyUp(keyCode, event)
-    }
+    internal val pageKeys = site.litzs.pulse.reader.ReadingKeyDispatcher()
 
     override fun onStop() {
         if (!isChangingConfigurations) site.litzs.pulse.reader.PrivateShelf.lock()
@@ -421,7 +397,9 @@ private fun RemoteControlApp(
     CompositionLocalProvider(LocalParts provides activeParts, LocalDock provides roots, LocalMusicWindow provides musicWindow) {
         val previewing = motion.active
         Column(Modifier.fillMaxSize().background(Paper)){
-        Box(Modifier.weight(1f).fillMaxWidth().background(Paper)
+        GlobalPlayback(musicWindow, rootActive, musicPage = tab == Destination.MUSIC,
+            enabled = showMusicBar, modifier = Modifier.weight(1f)) {
+        Box(Modifier.fillMaxSize().background(Paper)
             .then(if (rootActive && !previewing) Modifier.tabMotion(rootTab,roots,slide,changeTab) else Modifier)) {
             val visible = if (rootActive&&slideTarget!=null&&slideTarget!=tab) listOf(slideTarget.name,tab.name)
                 else if (previewing && path.size>1) path.takeLast(2) else path.takeLast(1)
@@ -661,7 +639,7 @@ private fun RemoteControlApp(
                 }
             }
         }
-        if (showMusicBar) GlobalPlayback(musicWindow, rootActive, musicPage = tab == Destination.MUSIC)
+        }
         if (rootActive) Box(Modifier.background(Paper).navigationBarsPadding()
             .then(if (!previewing) Modifier.tabMotion(rootTab, roots, slide, changeTab) else Modifier)) {
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl

@@ -10,6 +10,58 @@ import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.*
 
 class VisualChecks {
+    @Test fun ownedCardsBindAndConfigureIndependently(): Unit = runBlocking {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("bookWidgets") == "1")
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val data = seedOwnedTraffic(c)
+        val host = android.appwidget.AppWidgetHost(c, 4097)
+        val manager = android.appwidget.AppWidgetManager.getInstance(c)
+        val component = android.content.ComponentName(c, OwnedTrafficCard::class.java)
+        val ids = mutableListOf<Int>()
+        val subscriptions = ShelfCards.ids(c, Part.TRAFFIC).toList()
+        try {
+            repeat(2) {
+                val id = host.allocateAppWidgetId()
+                ids.add(id)
+                assertTrue(manager.bindAppWidgetIdIfAllowed(id, component))
+                assertFalse(ShelfCards.hasTrafficCard(c, id))
+            }
+            val selected = listOf("grove", "coast")
+            assertTrue(OwnedCards.configure(c, ids[0], data.owner, selected))
+            assertTrue(OwnedCards.configure(c, ids[1], data.owner, emptyList()))
+            assertFalse(OwnedCards.configure(c, ids[0], "different", emptyList()))
+            assertFalse(OwnedCards.configure(c, ids[0], data.owner, listOf("unknown")))
+            assertFalse(OwnedCards.configure(c, ids[0], data.owner, selected + "coast"))
+            assertEquals(selected, OwnedCards.selection(c, ids[0], data.owner))
+            assertEquals(emptyList<String>(), OwnedCards.selection(c, ids[1], data.owner))
+            assertNull(OwnedCards.selection(c, ids[0], "different"))
+            assertEquals(subscriptions, ShelfCards.ids(c, Part.TRAFFIC).toList())
+            assertEquals(site.litzs.pulse.ui.Destination.TRAFFIC.action, OwnedCards.open(c, true).action)
+            assertEquals(site.litzs.pulse.ui.Destination.SETTINGS.action, OwnedCards.open(c, false).action)
+            val now = System.currentTimeMillis() / 1000
+            val hidden = OwnedCards.face(data, selected, now, enabled = false)
+            assertTrue(hidden.rows.isEmpty())
+            assertFalse(hidden.description.contains("海岸一号"))
+            assertTrue(OwnedCards.face(data, null, now).rows.isEmpty())
+            assertEquals("grove", OwnedCards.face(data, selected, now).rows.first()?.id)
+            OwnedCards.redraw(c)
+            Part.TRAFFIC.change(c, false)
+            assertTrue(OwnedTraffic.state.value.nodes.isEmpty())
+            assertTrue(OwnedTraffic.installed(c))
+            Part.TRAFFIC.change(c, true)
+            assertEquals(data.nodes, OwnedTraffic.load(c).nodes)
+            OwnedCards.forget(c, intArrayOf(ids[0]))
+            assertNull(OwnedCards.selection(c, ids[0], data.owner))
+            assertEquals(emptyList<String>(), OwnedCards.selection(c, ids[1], data.owner))
+        } finally {
+            if (!Part.TRAFFIC.enabled(c)) Part.TRAFFIC.change(c, true)
+            OwnedCards.forget(c, ids.toIntArray())
+            ids.forEach { host.deleteAppWidgetId(it) }
+            host.deleteHost()
+            OwnedTraffic.stop(c, forget = true)
+        }
+    }
+
     @Test
     fun previewCards() = runBlocking {
         if (InstrumentationRegistry.getArguments().getString("sandbox") != "1") return@runBlocking

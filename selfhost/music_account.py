@@ -21,11 +21,13 @@ class AccountPlaylists:
         self.session_lock = threading.RLock()
         self.follow_epoch = secrets.token_hex(16)
         self.recent = OrderedDict()
+        self._list_batch = {}
 
-    def account_scope(self, owner):
+    def account_scope(self, owner, *, reject_changing=False):
         """Opaque local generation. Never derived from a credential or platform ID."""
         with self.session_lock, owner.connect() as conn:
             if conn.execute("SELECT 1 FROM options WHERE k='netease_changing'").fetchone():
+                check(not reject_changing, 503, "netease_review")
                 return ""
             record = conn.execute("SELECT value FROM options WHERE k='netease_scope'").fetchone()
             if record is not None:
@@ -63,7 +65,7 @@ class AccountPlaylists:
                                      "cover", "duration") if k in item}
 
     def prune(self):
-        for token, (expires, _) in list(self.recent.items()):
+        for token, (expires, _, _) in list(self.recent.items()):
             if expires <= self.clock():
                 del self.recent[token]
 
@@ -93,20 +95,36 @@ class AccountPlaylists:
                 and re.fullmatch(r"[0-9]{1,20}", i["id"])][:cls.LISTS]
 
     def request(self, owner, data):
+        batch = None
+        if data.get("op") == "lists":
+            # Join before waiting for the session, releasing the short lock first.
+            with self.lock:
+                batch = self._list_batch
         with self.session_lock:
-            with owner.connect() as conn:
-                check(not conn.execute("SELECT 1 FROM options WHERE k='netease_changing'").fetchone(),
-                      503, "netease_review")
-            return self._request(owner, data)
+            scope = self.account_scope(owner, reject_changing=True)
+            check(isinstance(scope, str) and (not scope or re.fullmatch("[a-f0-9]{32}", scope)),
+                  503, "netease_review")
+            reply = self._request(owner, data, scope, batch)
+            if data["op"] in ("lists", "open", "more"):
+                reply["scope"] = scope
+            return reply
 
-    def _request(self, owner, data):
+    def _request(self, owner, data, scope, batch):
         op = data.get("op")
         check(isinstance(op, str) and data.get("source") == "netease")
         fields = {"kind", "source", "op"}
         if op == "lists":
             check(set(data) == fields)
-            items = self.cards(owner)
-            owner.remember_tracks(items)
+            generation = (scope, self.follow_epoch)
+            items = batch.get(generation)
+            if items is None:
+                items = self.cards(owner)
+                owner.remember_tracks(items)
+                # Publish to current waiters only, even if we joined before a rebind.
+                # A later refresh always joins an empty batch. Never cache errors.
+                with self.lock:
+                    self._list_batch[generation] = items
+                    self._list_batch = {}
             # An empty upstream page does not prove the owner has no playlists.
             # No attempt to inspect administrative cookies or to infer an identity.
             return {"items": [self.safe(i) for i in items], "limit": self.LISTS,
@@ -119,7 +137,8 @@ class AccountPlaylists:
             with self.lock:
                 self.prune()
                 check(token in self.recent, 410, "playlist_expired")
-                items = self.recent[token][1]
+                _, original_scope, items = self.recent[token]
+                check(original_scope == scope, 410, "playlist_expired")
             check(offset < len(items))
             return self.page(owner, items, token, offset)
         if op == "open":
@@ -140,7 +159,7 @@ class AccountPlaylists:
             token = secrets.token_hex(16)
             with self.lock:
                 self.prune()
-                self.recent[token] = (self.clock() + 300, items)
+                self.recent[token] = (self.clock() + 300, scope, items)
                 while len(self.recent) > 3:
                     self.recent.popitem(last=False)
         return self.page(owner, items, token, 0)

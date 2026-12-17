@@ -381,6 +381,11 @@ class RssWorkflowTest {
         waitFor("自动载入图片和来源头像")
         ui.onNodeWithText("打开短文时自动补全").assertExists()
         gallery("rss-privacy")
+        tap("手势与操作")
+        waitFor("向左滑")
+        ui.onNodeWithText("手势与操作").assertIsSelected()
+        ui.onNodeWithText("正文排版").assertIsNotSelected()
+        gallery("rss-gestures")
         tap("取消")
         ui.onNodeWithTag("rss-tab-1").performClick()
         waitFor("我的订阅")
@@ -399,6 +404,12 @@ class RssWorkflowTest {
         gallery("rss-reader-settings")
         tap("同步与提醒")
         waitFor("保存同步设置")
+        gallery("rss-sync")
+        ui.onNodeWithTag("rss-source-periods").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("返回并继续设置")
+        gallery("rss-intervals")
+        tap("返回并继续设置")
+        ui.onNodeWithText("返回并继续设置").assertDoesNotExist()
         ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级")).onLast().performClick()
         ui.onNodeWithTag("rss-tab-0").performClick()
         waitFor(source.story.title)
@@ -454,6 +465,8 @@ class RssWorkflowTest {
                             Destination.HOME, Destination.LIBRARY ->
                                 Workspace(SettingsState(), PulseUi(), go, page.value == Destination.LIBRARY)
                             Destination.SETTINGS -> PreferencesDesk(open = go)
+                            Destination.WIDGETS -> WidgetLibrary(SettingsState(), {},
+                                { _, _, _ -> error("Device editor must not open") }, 0) {}
                             Destination.READ_YOU, Destination.RSS_RESUME ->
                                 RssReaderHost(null, null, embedded = true,
                                     start = if (page.value == Destination.RSS_RESUME) ReaderStart.Resume else ReaderStart.Inbox
@@ -484,9 +497,13 @@ class RssWorkflowTest {
             setting("同步与提醒")
             awaitText("保存同步设置")
             dismissSheet()
-            setting("文章小组件")
+            ui.onNodeWithText("文章小组件").assertDoesNotExist()
+            setting("桌面小组件")
+            ui.onNodeWithTag("widget-library-list").performScrollToNode(hasTestTag("rss-widget-settings"))
+            ui.onNodeWithTag("rss-widget-settings").assertIsDisplayed().performClick()
             awaitText("文章桌面卡")
             dismissSheet()
+            ui.runOnIdle { go(Destination.SETTINGS) }
             setting("阅读账号")
             awaitText("使用网关订阅")
             ui.onNodeWithContentDescription("返回订阅").performClick()
@@ -928,11 +945,22 @@ class RssWorkflowTest {
             assertTrue(requests.single().headers.size == 0)
             assertEquals(source.address, requests.single().url.toString())
             val feed = first.article(id).entry.feed
+            val manual = ReaderPlan(minutes = 17, intervals = mapOf(feed to 0))
+            assertTrue(first.download(RssQuery(limit = 12), automatic = ReaderSyncScope(manual, 17)).items.isEmpty())
+            assertEquals(1, requests.size)
             first.position(id, 780)
             first.mark(id, Marker.Iris)
             first.update(login.id, listOf(RssMutation(id, read = true, starred = true)))
             assertFalse(first.article(id).pending)
             first.saveRule(feed, Kind.Video, site.litzs.pulse.rss.SourceRule(ReaderPriority.Quiet, notify = true))
+            val separate = ReaderPlan(intervals = mapOf(feed to 37))
+            repeat(2) {
+                assertEquals(id, first.download(RssQuery(limit = 12),
+                    automatic = ReaderSyncScope(separate, 37)).items.single().id)
+            }
+            // The legacy local priority delay still applies when a source inherits the default.
+            first.download(RssQuery(limit = 12), automatic = ReaderSyncScope(ReaderPlan(minutes = 17), 17))
+            assertEquals(3, requests.size)
             first.profile(ReaderProfile("示例读者", "晨间笔记"))
             title = "河边的早晨 · 修订"
             assertEquals(1, first.refreshBodies(feed))
@@ -1150,12 +1178,106 @@ class RssWorkflowTest {
         assertTrue(calls.all { it.headers.size == 0 && it.url.host == "source.invalid" })
     }
 
+    @Test fun readYouSyncSettingsSaveTheChosenMinutesAndPerSourceExceptionsTogether() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = fixture()
+        val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+        val editing = mutableStateOf(true)
+        fun choose(node: SemanticsNodeInteraction) {
+            node.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            ui.waitForIdle()
+        }
+        fun option(label: String) = choose(ui.onNode(hasText(label) and isSelectable()))
+        fun setValue(value: String) {
+            ui.onNodeWithTag("rss-period-value").performTextReplacement(value)
+            ui.waitForIdle()
+        }
+        try {
+            ReaderSchedule.changed(c, source.account)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                seed.sync(source.account, null)
+                seed.stop()
+            }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        if (editing.value) RssReaderHost(null, null, start = ReaderStart.Sync) { editing.value = false }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("rss-default-period").fetchSemanticsNodes().isNotEmpty() }
+            choose(ui.onNodeWithTag("rss-default-period"))
+            option("按间隔")
+            setValue("14")
+            ui.onNodeWithText("使用此间隔").assertIsNotEnabled()
+            setValue("47")
+            choose(ui.onNodeWithText("使用此间隔"))
+            choose(ui.onNodeWithTag("rss-source-periods"))
+            ui.onNodeWithTag("rss-period-search").performTextReplacement("自然")
+            ui.onNodeWithTag("rss-period-82").assertDoesNotExist()
+            choose(ui.onNodeWithTag("rss-period-81"))
+            option("按间隔")
+            option("天")
+            setValue("9")
+            choose(ui.onNodeWithText("使用此间隔"))
+            ui.onNodeWithTag("rss-period-search").performTextClearance()
+            choose(ui.onNodeWithTag("rss-period-82"))
+            option("仅手动")
+            choose(ui.onNodeWithText("使用此间隔"))
+            choose(ui.onNodeWithText("返回并继续设置"))
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, source.account))
+            choose(ui.onNodeWithText("保存同步设置"))
+            ui.waitUntil(12_000) { !editing.value }
+            assertEquals(ReaderPlan(minutes = 47, intervals = mapOf(81L to 9 * 1440, 82L to 0)),
+                ReaderSchedule.plan(c, source.account))
+            assertTrue(source.writes.isEmpty())
+        } finally {
+            ReaderSchedule.save(c, source.account, ReaderPlan())
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun readYouScheduledSourcesLeaveManualRowsAndPaginationAlone(): Unit = runBlocking {
+        val source = fixture()
+        val reader = ReaderSession(c, source)
+        val query = RssQuery(limit = 12)
+        val requests = mutableListOf<Long?>()
+        val plan = ReaderPlan(minutes = 47, onStart = true, intervals = mapOf(81L to 19, 82L to 0))
+        try {
+            reader.open()
+            source.page = { RssBatch(emptyList(), "004") }
+            reader.download(query)
+            source.page = { q ->
+                requests.add(q.feed)
+                RssBatch(source.rows.filter { q.feed == null || q.feed == it.feed }, null)
+            }
+            reader.download(query, automatic = ReaderSyncScope(plan, 47))
+            assertTrue(requests.isEmpty())
+            reader.download(query, automatic = ReaderSyncScope(plan, 19))
+            reader.download(query, automatic = ReaderSyncScope(plan))
+            assertEquals(listOf(81L, 81L), requests)
+            val shelf = reader.shelf.value
+            assertEquals("004", shelf.pages[query.pageKey])
+            assertEquals(setOf("001", "003"), shelf.rows.mapTo(hashSetOf()) { it.entry.id })
+            assertEquals(setOf(81L, 82L), shelf.directory.feeds.mapTo(hashSetOf()) { it.id })
+            reader.download(query.copy(feed = 82L))
+            assertEquals(82L, requests.last())
+            assertEquals("002", reader.article("002").entry.id)
+            assertTrue(source.writes.isEmpty())
+        } finally {
+            reader.stop()
+        }
+    }
+
     @Test fun readYouCardAndPeriodicJobFollowTheSelectedAccountAndPart(): Unit = runBlocking {
         val source = fixture()
         val other = fixture()
         val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
         val wm = WorkManager.getInstance(c)
         fun jobs() = wm.getWorkInfosForUniqueWork("rss-reader-periodic").get(10, TimeUnit.SECONDS)
+            .count { !it.state.isFinished && "part-READ_YOU" in it.tags && "part-RSS" !in it.tags }
+        fun extraJobs() = wm.getWorkInfosByTag("rss-reader-cadence").get(10, TimeUnit.SECONDS)
             .count { !it.state.isFinished && "part-READ_YOU" in it.tags && "part-RSS" !in it.tags }
         try {
             ReaderSchedule.changed(c, source.account)
@@ -1167,32 +1289,42 @@ class RssWorkflowTest {
             assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
             ReaderCards.save(c, session, ReaderFace(enabled = true, titles = true, source = 81))
             assertEquals(source.story.title, ReaderCards.content(c, 150).second)
-            ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30, charging = true))
-            ui.waitUntil(10_000) { jobs() == 1 }
+            val prefs = c.getSharedPreferences("rss-reader-clock", 0)
+            ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30))
+            assertEquals(30, prefs.getInt("minutes." + source.account, -1))
+            assertFalse(prefs.contains("period." + source.account))
+            val plan = ReaderPlan(minutes = 30, charging = true, onStart = true,
+                intervals = mapOf(81L to 17, 82L to 17))
+            ReaderSchedule.save(c, source.account, plan)
+            assertEquals(0, prefs.getInt("minutes." + source.account, -1))
+            assertFalse(prefs.getBoolean("open." + source.account, true))
+            assertEquals(plan, ReaderSchedule.plan(c, source.account))
+            ui.waitUntil(10_000) { jobs() == 1 && extraJobs() == 1 }
             val retired = c.getSharedPreferences("rss-reader-clock", 0).getString("revision", null)!!
             Part.RSS.change(c, false)
             assertEquals(1, jobs())
+            assertEquals(1, extraJobs())
             assertEquals(source.story.title, ReaderCards.content(c, 150).second)
             Part.READ_YOU.change(c, false)
-            ui.waitUntil(10_000) { jobs() == 0 }
+            ui.waitUntil(10_000) { jobs() == 0 && extraJobs() == 0 }
             assertEquals("RSS 已停用", ReaderCards.content(c, 150).first)
             Part.RSS.change(c, true)
             assertEquals(0, jobs())
             Part.READ_YOU.change(c, true)
-            ui.waitUntil(10_000) { jobs() == 1 }
+            ui.waitUntil(10_000) { jobs() == 1 && extraJobs() == 1 }
             assertNotEquals(retired, c.getSharedPreferences("rss-reader-clock", 0).getString("revision", null))
             ReaderSchedule.run(c, retired)
             assertTrue(ReaderSchedule.report(c, source.account).isEmpty())
             ReaderSchedule.changed(c, other.account)
-            ui.waitUntil(10_000) { jobs() == 0 }
+            ui.waitUntil(10_000) { jobs() == 0 && extraJobs() == 0 }
             assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
             ReaderCards.publish(c, source.account, session.shelf.value)
             assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
             assertTrue(runCatching { session.open() }.exceptionOrNull() is CancellationException)
-            assertEquals(0, ReaderSchedule.plan(c, other.account).minutes)
+            assertEquals(ReaderPlan(), ReaderSchedule.plan(c, other.account))
             ReaderSchedule.run(c, retired)
             assertTrue(ReaderSchedule.report(c, other.account).isEmpty())
-            assertEquals(30, ReaderSchedule.plan(c, source.account).minutes)
+            assertEquals(plan, ReaderSchedule.plan(c, source.account))
             session.stop()
         } finally {
             if (!Part.RSS.enabled(c)) Part.RSS.change(c, true)
