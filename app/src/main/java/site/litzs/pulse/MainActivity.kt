@@ -421,7 +421,9 @@ private fun RemoteControlApp(
     CompositionLocalProvider(LocalParts provides activeParts, LocalDock provides roots, LocalMusicWindow provides musicWindow) {
         val previewing = motion.active
         Column(Modifier.fillMaxSize().background(Paper)){
-        Box(Modifier.weight(1f).fillMaxWidth().background(Paper)
+        GlobalPlayback(musicWindow, rootActive, musicPage = tab == Destination.MUSIC,
+            enabled = showMusicBar, modifier = Modifier.weight(1f)) {
+        Box(Modifier.fillMaxSize().background(Paper)
             .then(if (rootActive && !previewing) Modifier.tabMotion(rootTab,roots,slide,changeTab) else Modifier)) {
             val visible = if (rootActive&&slideTarget!=null&&slideTarget!=tab) listOf(slideTarget.name,tab.name)
                 else if (previewing && path.size>1) path.takeLast(2) else path.takeLast(1)
@@ -661,7 +663,7 @@ private fun RemoteControlApp(
                 }
             }
         }
-        if (showMusicBar) GlobalPlayback(musicWindow, rootActive, musicPage = tab == Destination.MUSIC)
+        }
         if (rootActive) Box(Modifier.background(Paper).navigationBarsPadding()
             .then(if (!previewing) Modifier.tabMotion(rootTab, roots, slide, changeTab) else Modifier)) {
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl

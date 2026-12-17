@@ -61,6 +61,20 @@ internal fun Cover(t: Track, size: Dp) {
     }
 }
 
+/** Standalone hosts use the same floating handle as the main activity. */
+@Composable
+private fun MusicFrame(
+    parent: MusicWindow?, window: MusicWindow, canShowPlayer: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (parent != null) Column(Modifier.fillMaxSize(), content = content)
+    else CompositionLocalProvider(LocalMusicWindow provides window) {
+        GlobalPlayback(window, root = true, musicPage = true, enabled = canShowPlayer) {
+            Column(Modifier.fillMaxSize(), content = content)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MusicDesk(settings: SettingsState, active: Boolean, account: AccountLibrary? = null) {
@@ -369,7 +383,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
         remote={adding=emptyList();shelf=if(it)"nas" else "lists"},
         online=p!=null,
     )
-    Column(Modifier.fillMaxSize()) {
+    MusicFrame(parentWindow, window, selection.isEmpty()) {
         MusicNavigation(tab,doors,::returnToMusic)
         if(tab>=4) {
             if(info.isNotEmpty() || issue.isNotEmpty()) {
@@ -700,7 +714,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                     Text("交给飞牛  ·  " + selection.size + " 首")
                 }
             }
-        if (parentWindow==null && selection.isEmpty()) PlayerStrip(window::queue,window::expand)
     }
     if(managing) MusicManagement(doors) { managing=false }
     queueSelection?.let { chosen ->

@@ -148,9 +148,8 @@ class GalleryTest {
                                         else LocalDensity.current
                                     key(narrowMusic) {
                                         CompositionLocalProvider(LocalDensity provides metrics, LocalMusicWindow provides musicWindow) {
-                                            Column(Modifier.fillMaxSize()) {
-                                                Box(Modifier.weight(1f)) { MusicDesk(state,active=false) }
-                                                GlobalPlayback(musicWindow, root=true)
+                                            GlobalPlayback(musicWindow, root = true, musicPage = true) {
+                                                MusicDesk(state,active=false)
                                             }
                                             if (musicWindow.page >= 0) {
                                                 PlayerRoom(null, musicWindow.page, musicWindow::close)
@@ -293,6 +292,12 @@ class GalleryTest {
         homePlaylists.performScrollToIndex(0)
         ui.onNodeWithText("夜航电台").assertIsDisplayed()
         capture("music")
+        ui.runOnIdle { musicWindow.hide() }
+        ui.waitUntil(8_000) { ui.onAllNodesWithTag("music-strip").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithTag("music-reveal").assertIsDisplayed()
+        capture("music-floating-handle")
+        ui.onNodeWithTag("music-reveal").performClick()
+        ui.waitUntil(8_000) { ui.onAllNodesWithTag("music-strip").fetchSemanticsNodes().isNotEmpty() }
         ui.runOnIdle { narrowMusic=true }
         capture("music-narrow")
         ui.runOnIdle { narrowMusic=false }
@@ -384,6 +389,12 @@ class GalleryTest {
         ui.onNodeWithContentDescription("全屏歌词").performClick()
         ui.onNodeWithContentDescription("歌词选项").performClick()
         ui.onNodeWithText("校准歌词").assertIsDisplayed()
+        ui.onNodeWithTag("player-actions").assertIsDisplayed()
+        capture("lyrics-actions")
+        ui.onNodeWithText("歌词与翻译").performClick()
+        ui.onNodeWithText("关闭副行").assertIsDisplayed()
+        capture("lyrics-translation")
+        ui.onNodeWithContentDescription("返回上一级").performClick()
         ui.onNodeWithText("跟唱").performClick()
         ui.waitUntil(8000) {ui.onAllNodesWithText("跟唱").fetchSemanticsNodes().isEmpty()}
         capture("karaoke")

@@ -100,6 +100,10 @@ class PlayerJourneyTest {
         strip.performTouchInput { swipeDown() }
         waitTag("music-reveal")
         waitTag("music-strip", false)
+        val underlay = ui.onNodeWithTag("litz-current-page").fetchSemanticsNode().boundsInRoot
+        val floating = ui.onNodeWithTag("music-reveal").fetchSemanticsNode().boundsInRoot
+        assertTrue("the host page must run behind the whole handle", underlay.bottom >= floating.bottom - 1f)
+        assertTrue("both sides must stay available", floating.width < underlay.width * .5f)
         ui.onNodeWithTag("player-stage").assertDoesNotExist()
         assertTrue(LitzPlayer.state.value.playing)
         assertEquals(original.currentId, LitzPlayer.state.value.currentId)
@@ -130,6 +134,9 @@ class PlayerJourneyTest {
         assertFalse(LitzPlayer.readQueue(saved).dismissed)
         ui.onNodeWithTag("dock-MUSIC").performClick()
         waitTag("music-restore")
+        val music = ui.onNodeWithTag("litz-current-page").fetchSemanticsNode().boundsInRoot
+        val restore = ui.onNodeWithTag("music-restore").fetchSemanticsNode().boundsInRoot
+        assertTrue("restore is also an overlay", music.bottom >= restore.bottom - 1f)
         ui.onNodeWithTag("music-restore").performClick()
         waitTag("music-strip")
         assertEquals(closed.copy(dismissed = false), LitzPlayer.state.value)
