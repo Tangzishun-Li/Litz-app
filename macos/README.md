@@ -4,8 +4,10 @@ Apple 芯片 Mac 专用预览。系统要求 macOS 14 或更新版本。主窗�
 
 ## 先试一试
 
-1. 在 [Verify Litz for Mac](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/macos.yml) 选择已通过的提交，下载 `litz-mac-arm64`。解开外层归档后，在包含 SHA256SUMS 的文件夹内执行 `shasum -a 256 -c SHA256SUMS`。下载测试产物需 GitHub 登录。`commit.txt` 可用来比对源码提交。
-2. 解开 Litz-Mac-arm64.zip，将 Litz.app 放进「应用程序」。云端预览仅有 ad hoc 代码签名，尚未获得 Apple Developer ID 签名和公证。macOS 安全检查可能阻止下载的应用运行。推荐从已审核的源码在自己的 Mac 上构建，参见下方步骤和 [Apple 的应用安全说明](https://support.apple.com/zh-cn/102445)。不需要关闭系统防护。
+1. 选一种方式下载并核对文件。校验不一致时请勿打开。
+   - **公开预览包**　直接下载 [Litz-5.3.3-macOS-arm64.zip](https://github.com/Tangzishun-Li/Litz-app/releases/download/v5.3.3/Litz-5.3.3-macOS-arm64.zip)，无需登录 GitHub。在下载目录执行 `shasum -a 256 Litz-5.3.3-macOS-arm64.zip`，与 [5.3.3 发行页](https://github.com/Tangzishun-Li/Litz-app/releases/tag/v5.3.3)同名文件的 SHA-256 逐位比对。
+   - **开发验证包**　登录 GitHub，在 [Verify Litz for Mac](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/macos.yml) 选已通过的提交，下载 `litz-mac-arm64`。解开外层归档，在包含 `SHA256SUMS` 的文件夹内执行 `shasum -a 256 -c SHA256SUMS`，确认 `Litz-Mac-arm64.zip` 校验成功。`commit.txt` 可用于比对源码提交。
+2. 解开核对过的 ZIP，将 `Litz.app` 放进「应用程序」。更新时先退出再原位替换。预览使用 ad hoc 临时签名，尚未获得 Apple Developer ID 签名和公证。系统可能阻止运行或再次询问钥匙串权限。参见[图文指南](../docs/mac-preview.md)和 [Apple 的应用安全说明](https://support.apple.com/zh-cn/102445)，无需关闭防护。也可以按下方步骤从已审核的源码构建。
 3. 打开「工作台」观察 CPU 和内存走势。首次采样后才能计算速率。打开「菜单栏」勾选指标、用上下箭头排序，选择常驻 1 至 3 项或轮换。单击菜单栏可以查看已选的其余项目、控制音乐、打开工作台和退出。系统菜单栏空间较窄时，建议选择一项并打开紧凑标签。
 4. 打开「桌面小组件」挑选内容、尺寸、颜色和设备，点「添加到桌面」。直接拖动卡片即可移动。在该页编辑、移除或暂时隐藏。关闭工作台窗口后，桌面卡与菜单栏继续运行。退出应用后桌面卡消失，下次打开会按记录恢复。
 5. 在「音乐」多选 Mac 或已挂载共享目录中的音频，使用播放、暂停、上一首、下一首、停止和进度条。文件需系统解码器支持。播放队列只在这次运行中有效。不会上传音频，不从其他播放器读取曲目信息。
