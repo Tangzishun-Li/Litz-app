@@ -65,6 +65,8 @@ AndroidX、Jetpack Compose、Kotlin、kotlinx、OkHttp、Okio、Coil 等依赖�
 
 ## 外部程序
 
+[蜜蜂记账](beecount.md)按 BeeCount Cloud [1.11.0 的 MCP 协议](https://github.com/TNT-Likely/BeeCount-Cloud/blob/1.11.0/docs/MCP.md)独立实现客户端，原版 App 和云端服务由用户单独取得。Litz 未复制或分发上游实现、图标或程序。服务使用条件见 [BeeCount Cloud 许可](https://github.com/TNT-Likely/BeeCount-Cloud/blob/1.11.0/LICENSE)。
+
 服务端镜像的 Python 依赖列在 [requirements.txt](../selfhost/requirements.txt)。可选的 [go-music-dl](https://github.com/guohuiyuan/go-music-dl) 通过单独的容器运行。RustDesk、FreshRSS、RSSHub、Codex 客户端与各用量服务由用户自行配置。请遵守其许可、账号条件和内容授权范围。
 
 [Navidrome](https://www.navidrome.org/docs/installation/docker/)、[frp](https://gofrp.org/en/docs/features/common/network/network-tls/) 和 [Caddy](https://caddyserver.com/) 由部署者自行从各自项目取得并单独运行。飞牛配置包只包含接入脚本、配置模板和文档。应用通过 [Subsonic 协议](https://www.subsonic.org/pages/api.jsp)及其[歌词扩展](https://opensubsonic.netlify.app/docs/endpoints/getlyricsbysongid/)访问兼容服务。

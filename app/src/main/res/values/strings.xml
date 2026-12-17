@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">Litz</string>
+    <string name="tile_rustdesk">启动 RustDesk</string>
+    <string name="tile_bettbox">切换 Bettbox</string>
     <string name="widget_description">自选主机与样式，查看实时负载、内存与磁盘趋势</string>
     <string name="entry_ai">AI 订阅</string>
     <string name="entry_devices">设备总览</string>

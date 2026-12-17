@@ -56,6 +56,16 @@
         <service android:name=".reader.cast.WebLibraryService"
             android:exported="false" android:stopWithTask="true"
             android:foregroundServiceType="connectedDevice" />
+        <service android:name=".desktop.RustDeskTile" android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:icon="@drawable/tile_rustdesk" android:label="@string/tile_rustdesk">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
+        <service android:name=".desktop.BettboxTile" android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:icon="@drawable/tile_bettbox" android:label="@string/tile_bettbox">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE"/></intent-filter>
+        </service>
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.install" android:grantUriPermissions="true" android:exported="false">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/litz_install"/>
         </provider>

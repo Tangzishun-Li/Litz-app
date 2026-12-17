@@ -467,6 +467,7 @@ private fun RemoteControlApp(
                                     when (tab) {
                                         Destination.ABOUT -> About(open)
                                         Destination.BLOG -> BlogDesk(!behind,settings)
+                                        Destination.BEECOUNT -> site.litzs.pulse.beecount.BeeCountDesk(active = !behind)
                                         Destination.INTERESTS -> site.litzs.pulse.interests.InterestDesk(
                                             active = !behind,
                                             shared = sharedText,

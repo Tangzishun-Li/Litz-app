@@ -158,7 +158,7 @@ internal fun RustDeskOptions(s: SettingsState) {
         }
     }
     PanelBox {
-        RouteSwitch("RustDesk 电脑通道","控制远程桌面与传文件入口。关闭不会影响独立的 CPU 和内存采样。",s.rustEnabled){save(enabled=it)}
+        RouteSwitch("RustDesk 电脑通道","控制远程桌面、传文件和启动服务。关闭后仍可切换 Bettbox 和采样。",s.rustEnabled){save(enabled=it)}
         if(s.rustEnabled){
             HorizontalDivider(color=Line)
             RouteSwitch("优先使用中继","适用于无法直连的网络。关闭后交给 RustDesk 自行选择。",s.forceRelay){save(relay=it)}

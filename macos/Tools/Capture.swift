@@ -39,7 +39,13 @@ enum Capture {
             store.section = scene
             try render(scene.rawValue, Workbench(store: store), 1080, 825)
         }
-        try render("menu-popover", QuickLookView(store: store, music: store.music), 328, 463)
+        try render("menu-popover", QuickLookView(store: store, music: store.music), 328, 508)
+        store.section = .computer
+        try render("computer-setup", Workbench(store: store), 940, 660)
+        try store.computer.fixture(clock)
+        try render("computer", Workbench(store: store), 1080, 740)
+        try render("computer-dark", Workbench(store: store), 940, 660, dark: true)
+        try render("computer-menu", QuickLookView(store: store, music: store.music), 328, 624)
         let display = TileSnapshot(store.dashboard)
         let cards = VStack(spacing: 14) {
             HStack(spacing: 14) {
