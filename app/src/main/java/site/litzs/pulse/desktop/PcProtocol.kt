@@ -160,7 +160,10 @@ internal object PcProtocol {
             409 to "rolled_back" -> PcIssue.ROLLED_BACK
             503 to "unavailable" -> PcIssue.UNAVAILABLE
             504 to "timeout" -> PcIssue.TIMEOUT
-            502 to "failed" -> PcIssue.FAILED
+            502 to "failed" -> when (op) {
+                PcRequest.SYSTEM, PcRequest.TUN -> PcIssue.MODE_FAILED
+                PcRequest.STATUS, PcRequest.START -> PcIssue.FAILED
+            }
             else -> PcIssue.UNCONFIRMED
         })
         if (code != "ok" && code != "already") invalid()

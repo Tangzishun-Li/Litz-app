@@ -233,6 +233,26 @@ class DesktopActionsTest {
         assertEquals(listOf(PcRequest.STATUS), offline.calls)
     }
 
+    @Test fun failedBettboxWriteWarnsBeforeManualRefreshAndNeverClaimsRollback() = runBlocking {
+        val phone = Phone(code())
+        val failed = ok.replace("ok", "failed")
+        phone.answer = { op ->
+            if (op == PcRequest.STATUS) PcProtocol.decode(200, ok, op)
+            else PcProtocol.decode(502, failed, op)
+        }
+        for (action in listOf(PcAction.SWITCH, PcAction.SYSTEM)) {
+            val result = phone.console.perform(action)
+            assertEquals(PcIssue.MODE_FAILED, result.issue)
+            assertNull(result.status)
+            assertEquals("模式未确认，先刷新", PcTile.BETT.subtitle(phone.console.state.value, true, true))
+        }
+        assertEquals(listOf(PcRequest.STATUS, PcRequest.TUN, PcRequest.SYSTEM), phone.calls)
+        assertEquals(PcIssue.FAILED, phone.console.perform(PcAction.START).issue)
+        phone.answer = { op -> PcProtocol.decode(502, failed, op) }
+        assertEquals(PcIssue.FAILED, phone.console.perform(PcAction.SWITCH).issue)
+        assertEquals(listOf(PcRequest.START, PcRequest.STATUS), phone.calls.drop(3))
+    }
+
     @Test fun disabledLockedAndConcurrentRequestsCannotEscapeBetweenStatusAndPost() = runBlocking {
         val phone = Phone(code())
         for (block in listOf(PcIssue.LOCKED, PcIssue.BLOCKED, PcIssue.RUST_OFF, PcIssue.LOCAL)) {
@@ -302,11 +322,13 @@ class DesktopActionsTest {
             }
         }
         ui.onNodeWithText("验证并配对").assertIsNotEnabled()
+        ui.onNodeWithText("在 Litz 电脑助手中", substring = true).assertExists()
         ui.onNodeWithTag("pc-pair-code").performTextInput(code())
         ui.onNodeWithText("验证并配对").assertIsEnabled()
         assertTrue(phone.calls.isEmpty())
         click("验证并配对")
         awaitText("已配对电脑")
+        ui.onNodeWithText("Litz 电脑助手").assertExists()
         click("启动 RustDesk 服务")
         awaitText("服务已启动")
         click("系统代理")
@@ -349,7 +371,19 @@ class DesktopActionsTest {
         click("启动 RustDesk 服务")
         awaitText("电脑拒绝了操作")
         ui.onNodeWithText("服务已启动").assertDoesNotExist()
-        assertEquals(listOf(PcRequest.STATUS, PcRequest.START), phone.calls)
+        phone.answer = { op ->
+            if (op == PcRequest.STATUS) PcProtocol.decode(200, ok, op)
+            else PcProtocol.decode(502, ok.replace("ok", "failed"), op)
+        }
+        click("虚拟网卡")
+        awaitText("模式未确认，先刷新")
+        ui.onNodeWithText("实际模式未确认。请点「查询状态」", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("上次查询", substring = true).assertDoesNotExist()
+        assertEquals(listOf(PcRequest.STATUS, PcRequest.START, PcRequest.TUN), phone.calls)
+        click("查询状态")
+        awaitText("状态已更新")
+        ui.onNodeWithText("模式未确认，先刷新").assertDoesNotExist()
+        assertEquals(listOf(PcRequest.STATUS, PcRequest.START, PcRequest.TUN, PcRequest.STATUS), phone.calls)
     }
 
     @Test fun disabledToolsHideBothAndRustSwitchLeavesBettboxUsable() {

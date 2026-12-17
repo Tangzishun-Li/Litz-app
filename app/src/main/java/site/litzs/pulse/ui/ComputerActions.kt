@@ -34,7 +34,7 @@ internal fun ComputerActionsEntry(rustEnabled: Boolean, console: PcActions = PcA
     val state by console.state.collectAsState()
     var open by remember { mutableStateOf(false) }
     Shortcut(Mark.PC, "电脑快捷操作",
-        if (state.paired) "启动 RustDesk、切换 Bettbox 和添加磁贴" else "通过 Tailscale 配对 Windows 登录助手",
+        if (state.paired) "启动 RustDesk、切换 Bettbox 和添加磁贴" else "通过 Tailscale 配对 Litz 电脑助手",
         Plum, SoftPlum) { open = true }
     if (open) ComputerActionsDialog(console, rustEnabled, { open = false })
 }
@@ -159,7 +159,7 @@ private fun PairComputer(busy: Boolean, pair: (String) -> Unit) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    Text("让手机和电脑连上同一个 Tailscale 网络。在 Windows 登录助手中为这部手机生成连接串。", color = Quiet)
+    Text("让手机和电脑连上同一个 Tailscale 网络。在 Litz 电脑助手中为这部手机生成连接串。", color = Quiet)
     FilledTonalButton({ scan = true }, Modifier.fillMaxWidth(), enabled = !busy) {
         Glyph(Mark.SCAN, Tide, 21.dp, null)
         Spacer(Modifier.width(8.dp))
@@ -176,7 +176,7 @@ private fun PairComputer(busy: Boolean, pair: (String) -> Unit) {
         focus.clearFocus()
         pair(code)
     }, Modifier.fillMaxWidth(), enabled = candidate != null && !busy) { Text("验证并配对") }
-    if (scan) CodeCamera("扫描电脑二维码", "对准 Windows 登录助手中的专属二维码。",
+    if (scan) CodeCamera("扫描电脑二维码", "对准 Litz 电脑助手中的专属二维码。",
         PcIssue.BAD_CODE.detail, { scan = false }) { raw ->
         if (PcKey.parse(raw) == null) false else {
             code = raw
@@ -189,7 +189,7 @@ private fun PairComputer(busy: Boolean, pair: (String) -> Unit) {
 @Composable
 private fun AppCommands(rustEnabled: Boolean, enabled: Boolean, perform: (PcAction) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Strong("Windows 助手", 16, modifier = Modifier.weight(1f), lines = 2)
+        Strong("Litz 电脑助手", 16, modifier = Modifier.weight(1f), lines = 2)
         TextButton({ perform(PcAction.CHECK) }, enabled = enabled) { Text("查询状态") }
     }
     Button({ perform(PcAction.START) }, Modifier.fillMaxWidth(), enabled = enabled && rustEnabled,
