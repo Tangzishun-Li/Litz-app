@@ -12,12 +12,30 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "Tangzishun-Li/Litz-app"
 SHOTS = """home sunrise library settings devices widgets books book-sources book-subscriptions
+traffic owned-nodes owned-editor owned-widget music-floating-handle lyrics-actions
 music player lyrics queue catalog albums music-search karaoke music-manage music-interrupted music-versions
 feeds rss-independent rss-stream rss-inline
 rss-article-menu rss-privacy rss-inbox rss-reader rss-find rss-typography
-rss-directory rss-source-options rss-reader-settings""".split()
-FILES = {f"gallery/{name}.png": f"{name}.png" for name in SHOTS}
-FILES["custom-dock.png"] = "dock.png"
+rss-directory rss-source-options rss-reader-settings rss-sync rss-intervals rss-gestures""".split()
+REPORTS = {
+    "report-workspace": {
+        **{f"gallery/{name}.png": f"{name}.png" for name in SHOTS},
+        "custom-dock.png": "dock.png",
+    },
+    "report-reader": {
+        "reader-gallery/reader-serial-controls.png": "reader-serial-controls.png",
+        "reader-gallery/page-preview.png": "reading-layout.png",
+        "reader-gallery/music.png": "reading-music.png",
+        "reader-gallery/tools.png": "reading-tools.png",
+    },
+    "report-music17": {
+        "cloud-fixtures/collections.png": "cloud-lists.png",
+        "cloud-fixtures/songs.png": "cloud-songs.png",
+        "cloud-fixtures/follow.png": "cloud-follow.png",
+        "reader-gallery/page-keys-layout.png": "page-keys-layout.png",
+        "reader-gallery/page-keys-settings.png": "page-keys-settings.png",
+    },
+}
 
 
 def api(path, **kwargs):
@@ -25,7 +43,7 @@ def api(path, **kwargs):
                            f"repos/{REPO}/actions/{path}"], check=True, **kwargs)
 
 
-def report(run_id, sha):
+def reports(run_id, sha):
     path = f"runs/{run_id}"
     run = json.loads(api(path, capture_output=True).stdout)
     if (not re.fullmatch(r"[a-f0-9]{40}", sha) or run["head_sha"] != sha
@@ -34,10 +52,13 @@ def report(run_id, sha):
             or run["conclusion"] != "success"):
         raise SystemExit("Expected a successful Verify Litz run on the requested commit")
     items = json.loads(api(f"{path}/artifacts?per_page=100", capture_output=True).stdout)
-    matches = [item for item in items["artifacts"] if item["name"] == "report-workspace"]
-    if len(matches) != 1 or matches[0]["expired"]:
-        raise SystemExit("Missing or ambiguous workspace report")
-    return matches[0]
+    artifacts = {}
+    for name in REPORTS:
+        matches = [item for item in items["artifacts"] if item["name"] == name]
+        if len(matches) != 1 or matches[0]["expired"]:
+            raise SystemExit(f"Missing, expired or ambiguous report: {name}")
+        artifacts[name] = matches[0]
+    return artifacts
 
 
 def check_png(name, data):
@@ -58,17 +79,17 @@ def check_png(name, data):
         raise SystemExit(f"Incomplete image: {name}")
 
 
-def gallery(archive, artifact):
+def gallery(archive, artifact, files):
     digest = hashlib.sha256()
     with archive.open("rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
             digest.update(block)
         if (stream.tell() != artifact["size_in_bytes"]
                 or f"sha256:{digest.hexdigest()}" != artifact["digest"]):
-            raise SystemExit("Workspace report checksum mismatch")
+            raise SystemExit(f"Report checksum mismatch: {archive.name}")
         images = {}
         with zipfile.ZipFile(stream) as bundle:
-            for source, name in FILES.items():
+            for source, name in files.items():
                 if bundle.namelist().count(source) != 1 or bundle.getinfo(source).file_size > 16 << 20:
                     raise SystemExit(f"Missing, duplicate or oversized image: {source}")
                 data = bundle.read(source)
@@ -82,18 +103,26 @@ def main():
     parser.add_argument("--run", type=int, required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--stage", type=Path, required=True, help="New directory outside the repository")
+    parser.add_argument("--archives", type=Path, help="Reuse previously downloaded report-*.zip files")
     parser.add_argument("--apply", action="store_true", help="Copy the exact images reviewed in --stage")
     args = parser.parse_args()
     stage = args.stage.resolve()
     if stage.is_relative_to(ROOT):
         parser.error("Keep staging files outside the repository")
-    artifact = report(args.run, args.sha)
-    archive = stage / "report-workspace.zip"
+    artifacts = reports(args.run, args.sha)
     if not args.apply:
         stage.mkdir()
-        with archive.open("xb") as output:
-            api(f"artifacts/{artifact['id']}/zip", stdout=output)
-    images = gallery(archive, artifact)
+    archives = args.archives.resolve() if args.archives else stage
+    images = {}
+    for name, artifact in artifacts.items():
+        archive = archives / f"{name}.zip"
+        if not args.apply and not args.archives:
+            with archive.open("xb") as output:
+                api(f"artifacts/{artifact['id']}/zip", stdout=output)
+        current = gallery(archive, artifact, REPORTS[name])
+        if images.keys() & current.keys() or len(current) != len(REPORTS[name]):
+            raise SystemExit(f"Duplicate screenshot destination in {name}")
+        images.update(current)
     dest = ROOT / "docs" / "screens"
     if args.apply:
         for name, data in images.items():

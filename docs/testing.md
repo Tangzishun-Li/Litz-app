@@ -23,7 +23,10 @@ CI 在构建前重复预检。遇到失败先保存具体场景、构建号和�
 
 ## 5.3.4 的升级检查
 
+本版有 52 张 Android 界面图来自 [5.3.4 集成验证](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49997898984)，对应提交 `7b33a5e`。其中 [工作台和各模块](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49997898984/artifacts/17090841824) 43 张、[Android 15 阅读](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49997898984/artifacts/17091261324) 4 张、[Android 17 歌单与按键设置](https://github.com/Tangzishun-Li/Litz-app/actions/runs/49997898984/artifacts/17091326671) 5 张。设置页上的 5.0.0 为升级测试专用的调试版本。图册使用模拟器和合成数据，未连接实体手机、真实网易云账号、家用 NAS 或私人网关。
+
 - 核对 [正式版升级记录](../.github/scripts/release_history.py) 中 5.3.3 原签名 APK 的 SHA-256，确认版本码从 42 升到 43。Mac 主程序和小组件的版本号应同为 5.3.4，构建号同为 43。
+- 核对同一发布提交的 Mac 构建产物、`commit.txt` 和 `SHA256SUMS`。只将校验后的内层 `Litz-Mac-arm64.zip` 改名为 `Litz-5.3.4-macOS-arm64.zip`，保留原始字节。发布后再次核对公开下载文件的 SHA-256。
 - 完整读取网易云歌单后重新进入，再模拟断网、分页失败和手机换绑。检查旧列表在失败时可读，换绑后旧账号的曲目与红心不再出现。同名歌曲不能冒用红心。
 - 收起播放条，分别在悬浮把手两侧点按和滚动，移动把手后恢复播放条。用窄屏和大字号核对歌词面板，清空队列前应有确认。
 - 保留原音量键翻页偏好，分别检查触屏后翻页、长按一次、打开菜单和回到正文。单独关闭方向键翻页后，音量键翻页仍按自己的设置工作。
@@ -50,7 +53,11 @@ CI 在构建前重复预检。遇到失败先保存具体场景、构建号和�
 python -B tools/release_gallery.py --run RUN_ID --sha HEAD_SHA --stage ../gallery-review
 ```
 
-工具核对 `report-workspace` 的大小和 SHA-256，只提取[截图清单](../tools/release_gallery.py)中的启动页、工作台、书房、音乐、RSS 等画面。底栏使用归档根目录的 `custom-dock.png`，对应图册的 `dock.png`。任一必需文件缺失、重复、损坏或带文本元数据时停止，不用上次图册补缺。
+工具按同一次运行的记录核对 `report-workspace.zip`、`report-reader.zip` 和 `report-music17.zip` 的大小和 SHA-256，只提取[截图清单](../tools/release_gallery.py)中的画面。工作台归档提供 `gallery/` 和底栏 `custom-dock.png`，阅读归档提供 `reader-gallery/`，Android 17 归档提供 `cloud-fixtures/` 和 `reader-gallery/`。任一必需文件缺失、重复、损坏或带文本元数据时停止，不用上次图册补缺。
+
+已有完整的三个原始 ZIP 时，在暂存和应用两步都加 `--archives ../reports`，把 `../reports` 改为原始 ZIP 所在目录。工具仍会向 GitHub 核实本次运行和摘要，直接读取本地归档。
+
+常规预检中的[离线图册测试](../tools/test_release_gallery.py)会核对目标文件名唯一、PNG 完整。另用临时 ZIP 验证摘要不符、同名文件路径不符或图像被截断时拒绝取图。
 
 逐张确认合成内容、界面状态和隐私。保留暂存目录和原始 ZIP，在上条命令后加 `--apply` 再执行一次。工具会先将全部预览与校验过的原图逐字节比对，再写入 `docs/screens`。检查更换后的图注与链接，运行 `python -B .github/scripts/preflight.py`，在发布交接中记录运行编号、提交和图册来源。切换提交时另建暂存目录。
 
