@@ -31,7 +31,7 @@
 | 点封面、上划封面或点顶栏歌词图标 | 显示歌词。手动浏览后可点“回到当前”。点时间轴预览，松开提交，上划取消 |
 | 点歌词页四角图标或右上角更多 | 全屏歌词保留时间轴和队列。底部面板显示歌曲与收藏状态，优先提供跟唱、校准、歌词与翻译，再显示分组的播放选项。默认将译文与当前行一起定位，保留手动选定的版本和副行 |
 | 点已播放时间 | 输入秒数或时分秒，支持逐秒微调 |
-| 点歌曲名、心形或换源按钮 | 分别打开歌曲详情、切换喜欢、查找其他录音版本。只有实际播放格式带来源信息时才据此显示手机副本等通道 |
+| 点歌曲名、心形或换源按钮 | 歌曲名打开详情，换源按钮查找其他录音版本。封面和选项面板共用一颗心。网易云已标红心时点击只提示如何在原平台修改，其他歌曲切换本机收藏。只有实际播放格式带来源信息时才据此显示手机副本等通道 |
 | 点模式、上一首、播放、下一首或耳机图标 | 更换播放模式、控制原会话、打开系统输出选择器。系统不提供选择器时使用声音设置 |
 | 点或上拉播放控制最右侧的队列图标 | 48 dp 按钮打开完整队列。读屏提示遵循实际播放顺序，区分单曲循环、最后一首和播完暂停。返回时回到原先的封面或歌词，保留全屏和手动浏览状态 |
 | 队列里长按序号 | 拖动调整顺序。浏览时不跟随自动切歌。编辑可撤销时才显示“撤销”。点“保存”可存为歌单或续播交接。高屏底部保留进度、播放和输出选择，搜索时将空间让给结果 |
@@ -59,7 +59,7 @@
 | 入口 | 重点 |
 | --- | --- |
 | [MusicJourneyTest](../app/src/androidTest/java/site/litzs/pulse/MusicJourneyTest.kt) | 未配对直达飞牛、管理入口、网易云歌单搜索、320 dp 宽与 1.45 倍字号、长歌名与双语歌词、常听排序和本机收藏。以触摸坐标验证把手两侧点击与滑动、横向移开后点击中间的按钮，检查大字面板所有操作的实际排版 |
-| [CloudPlaylistTest](../app/src/androidTest/java/site/litzs/pulse/CloudPlaylistTest.kt) | 红心直达真实歌单、候选重名时等待选择、保留重复曲目、入库确认 |
+| [CloudPlaylistTest](../app/src/androidTest/java/site/litzs/pulse/CloudPlaylistTest.kt) | 红心直达真实歌单、候选重名时等待选择、保留重复曲目、入库确认。核对播放器和面板共用红心状态、点击不改本机收藏、换歌后恢复本机按钮，以及缓存完整性和换绑隔离 |
 | [PlayerJourneyTest](../app/src/androidTest/java/site/litzs/pulse/PlayerJourneyTest.kt) | Android 17 合成音频，重复项、播放中换到另一文件、暂停后换回、断线后的重试动作、换源确认、随机顺序、手势取消、歌词浏览、定时与重启 |
 | [GalleryTest](../app/src/androidTest/java/site/litzs/pulse/GalleryTest.kt) | Android 15 合成画面，覆盖空库、管理、收藏首页、放大字号、封面与缺图、失败恢复、换源候选与取消、歌词和队列。把手与底部面板可在图集的 music-floating-handle、lyrics-actions 和 lyrics-translation 中核对 |
 | [MusicUpgradeTest](../app/src/androidTest/java/site/litzs/pulse/MusicUpgradeTest.kt) | 原有安装的音乐资料与续播状态跨版本恢复 |
