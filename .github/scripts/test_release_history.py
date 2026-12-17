@@ -1,4 +1,5 @@
 """Identity regression checks, with no APK, network, account or signing key."""
+import plistlib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +15,10 @@ class PublishedVersions(unittest.TestCase):
         self.assertEqual("5.3.0", releases.version_row("5.3.1", 40)[1])
         self.assertEqual("5.3.1", releases.version_row("5.3.2", 41)[1])
         self.assertEqual("5.3.2", releases.version_row("5.3.3", 42)[1])
+        self.assertEqual(
+            (43, "5.3.3", "6d2ab40664d18595f8da18bbe122476b49d3f9fbd551a7fb08fbc27bfc37700a"),
+            releases.version_row("5.3.4", 43),
+        )
         for version, (code, source, digest) in releases.STABLE.items():
             self.assertEqual((code, source, digest), releases.check_apk(
                 f"package: name='site.litzs.pulse' versionCode='{code}' versionName='{version}' targetSdkVersion='37'"
@@ -45,9 +50,18 @@ class PublishedVersions(unittest.TestCase):
         latest = next(reversed(releases.STABLE))
         code = releases.STABLE[latest][0]
         self.assertEqual((latest, code), releases.preview_target(manifest(latest, code)))
-        for row in [("5.3.2", 41), ("5.3.1", 40), ("5.3.0", 39), ("5.2.4-music", 38), (latest, code - 1)]:
+        previous = [(name, row[0]) for name, row in releases.STABLE.items() if name != latest]
+        for row in [*previous, ("5.2.4-music", 38), (latest, code - 1)]:
             with self.assertRaises(ValueError):
                 releases.preview_target(manifest(*row))
+
+    def test_mac_bundle_and_widget_share_the_same_version_and_build(self):
+        resources = Path(__file__).resolve().parents[2] / "macos" / "Resources"
+        host = plistlib.loads((resources / "Info.plist").read_bytes())
+        widget = plistlib.loads((resources / "Widget.plist").read_bytes())
+        for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+            self.assertTrue(host[key])
+            self.assertEqual(host[key], widget[key])
 
     def test_preflight_catches_truncated_code_and_broken_resources(self):
         with TemporaryDirectory() as temp:
