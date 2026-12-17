@@ -185,12 +185,12 @@ internal class BeeState(
         return fresh
     }
 
-    private suspend fun verifySharedRead(expected: Ledger) {
-        if (!expected.shared) return
-        // Summary, page and budget payloads cannot identify their owner. Do not publish a
-        // shared response if the external ID has changed hands while this page was open.
+    private suspend fun verifyRead(expected: Ledger) {
+        // Even a personal ledger can be replaced by a shared one with the same external ID.
+        // These responses omit their owner, so verify before displaying or appending them.
         val fresh = checkedContext(expected)
         if (books?.verifiedOwner != null) beeCheck(fresh.verifiedOwner != null, BeeProblem.LEDGER_UNAVAILABLE)
+        beeCheck(fresh.zone == books?.zone && fresh.current?.startDay == expected.startDay, BeeProblem.CHANGED)
     }
 
     fun choose(id: String) = work {
@@ -223,8 +223,9 @@ internal class BeeState(
         }
         val ctx = checkedContext(before)
         if (books?.verifiedOwner != null) beeCheck(ctx.verifiedOwner != null, BeeProblem.LEDGER_UNAVAILABLE)
-        if (filter.reviewInstant != null) requireReviewOwner(ctx)
-        val month = window?.month
+        // Keep a selected history month. A focused review instead follows the same instant
+        // when the service changes its time zone or the start day of the reporting period.
+        val month = filter.reviewInstant?.let { reviewMonth(ctx, it) } ?: window?.month
         val previousFilter = filter
         val previousTab = tab
         resetContent()
@@ -273,7 +274,7 @@ internal class BeeState(
         when (tab) {
             BeeTab.SUMMARY -> if (summary == null) {
                 val next = api.summary(book, time)
-                verifySharedRead(book)
+                verifyRead(book)
                 summary = next
             }
             BeeTab.FLOW -> if (page == null) readPage(false)
@@ -286,7 +287,7 @@ internal class BeeState(
                 }
                 if (budgets == null) {
                     val next = api.budgets(book)
-                    verifySharedRead(book)
+                    verifyRead(book)
                     budgets = next
                 }
             }
@@ -305,7 +306,7 @@ internal class BeeState(
             if (reviewBook != null && append) requireReviewOwner(checkedContext(reviewBook))
             val next = requireCloud().transactions(set, time, filter, previous?.cursor)
             // A transaction page has only an external ID. Recheck before showing a pending match.
-            if (reviewBook != null) requireReviewOwner(checkedContext(reviewBook)) else verifySharedRead(book)
+            if (reviewBook != null) requireReviewOwner(checkedContext(reviewBook)) else verifyRead(book)
             val merged = previous?.append(next) ?: next.also {
                 beeCheck(it.cursor != null || it.entries.size == it.total, BeeProblem.CHANGED)
             }
@@ -426,6 +427,11 @@ internal class BeeState(
         return book
     }
 
+    private fun reviewMonth(ctx: Books, at: Instant): YearMonth {
+        val book = requireReviewOwner(ctx)
+        return MonthWindow.current(at.atZone(ctx.zone).toLocalDate(), book.startDay)
+    }
+
     fun inspectPending() = work {
         val marker = pending ?: return@work
         val owner = marker.ownerId ?: throw BeeFailure(BeeProblem.EXTERNAL_REVIEW)
@@ -437,11 +443,10 @@ internal class BeeState(
         sheet = null
         resetContent()
         val ctx = requireCloud().context(marker.ledgerId)
-        val book = requireReviewOwner(ctx)
+        val month = reviewMonth(ctx, marker.instant)
         tab = BeeTab.FLOW
         filter = Filter(kind = marker.kind, reviewInstant = marker.instant)
-        val day = marker.instant.atZone(ctx.zone).toLocalDate()
-        select(ctx, MonthWindow.current(day, book.startDay))
+        select(ctx, month)
     }
 
     /** Explicit human acknowledgement only. This path never calls a remote write. */

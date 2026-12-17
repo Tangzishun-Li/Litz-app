@@ -439,7 +439,7 @@ class BeeCountTest {
         state.search(Filter(text = "示例", kind = EntryType.EXPENSE, accountId = "account1",
             categoryId = "cat1", tagId = "tag1", minimum = "300.50", maximum = "400"))
         state.idle()
-        val sent = fake.frames.last().getJSONObject("params").getJSONObject("arguments")
+        val sent = fake.calls("list_transactions").single()
         assertEquals("account1", sent.getString("account_id"))
         assertEquals("cat1", sent.getString("category_id"))
         assertEquals("tag1", sent.getString("tag_id"))
@@ -1201,5 +1201,127 @@ private suspend fun BeeState.populatePrivateData() {
             val failure = runCatching { BeeData.arguments(ok.copy(ledger = invalid)) }.exceptionOrNull()
             assertEquals(BeeProblem.DENIED, (failure as BeeFailure).problem)
         }
+    }
+
+    @Test fun expandingPendingMinuteOrPagingCannotShowReplacementLedgerUnderOriginalTitle(): Unit = runBlocking {
+        for (pageTwo in listOf(false, true)) {
+            val fake = BeeFixture().apply { loseReceipt = true }
+            val model = fake.start(this)
+            model.open()
+            model.idle()
+            model.prepare()
+            model.confirm()
+            model.idle()
+            val marker = model.pending!!
+            model.inspectPending()
+            model.idle()
+            assertEquals(marker.instant, model.page!!.entries.single().time)
+            if (pageTwo) {
+                model.search(Filter())
+                model.idle()
+                assertEquals("page-b", model.page!!.cursor)
+            }
+            fake.editContext = { data ->
+                data.getJSONArray("ledgers").getJSONObject(0).put("name", "另一本账")
+                    .put("owner_user_id", "owner-b").put("shared", true)
+                data.put("role", "editor").getJSONObject("dictionary").put("owner_user_id", "owner-b")
+            }
+            if (pageTwo) model.more() else model.search(Filter())
+            model.idle()
+            assertEquals(BeeProblem.LEDGER_UNAVAILABLE, model.problem)
+            model.assertContentCleared()
+            assertEquals(marker, model.pending)
+            assertEquals(marker, fake.saved!!.pending)
+            assertEquals(1, fake.attempts)
+
+            // Explicitly opening the replacement is allowed. It must not unlock or review the original.
+            model.choose("alpha")
+            model.idle()
+            assertEquals("另一本账", model.ledger!!.name)
+            assertEquals("owner-b", model.books!!.verifiedOwner)
+            assertFalse(model.books!!.canWrite)
+            model.go(BeeTab.FLOW)
+            model.idle()
+            assertNotNull(model.page)
+            val before = fake.calls("list_transactions").size
+            model.inspectPending()
+            model.idle()
+            assertEquals(before, fake.calls("list_transactions").size)
+            assertEquals(marker, model.pending)
+            assertEquals(1, fake.attempts)
+        }
+    }
+
+    @Test fun personalReadsAlsoRecheckOwnerWhenAResponseOmitsIt(): Unit = runBlocking {
+        for (target in listOf("get_analytics_summary", "list_transactions", "list_budgets")) {
+            val fake = BeeFixture()
+            val model = fake.start(this)
+            model.open()
+            model.idle()
+            fake.intercept = { tool, _, _ ->
+                if (tool == target) fake.editContext = { data ->
+                    data.getJSONArray("ledgers").getJSONObject(0).put("owner_user_id", "owner-b")
+                    data.getJSONObject("dictionary").put("owner_user_id", "owner-b")
+                }
+                null
+            }
+            when (target) {
+                "get_analytics_summary" -> model.period(YearMonth.of(2026, 3))
+                "list_transactions" -> model.go(BeeTab.FLOW)
+                else -> model.go(BeeTab.LIBRARY)
+            }
+            model.idle()
+            assertEquals(BeeProblem.LEDGER_UNAVAILABLE, model.problem)
+            model.assertContentCleared()
+            assertTrue(fake.writes.isEmpty())
+        }
+    }
+
+    @Test fun refreshingFocusedMinuteRecomputesPeriodAfterZoneAndStartDayChangesOnlyForReview(): Unit = runBlocking {
+        val fake = BeeFixture().apply { fallBackNovember(); loseReceipt = true }
+        val model = fake.start(this)
+        model.open()
+        model.idle()
+        model.newEntry()
+        model.draft = model.draft!!.copy(amount = "12.30", categoryId = "cat1")
+        model.review()
+        model.confirm()
+        model.idle()
+        val marker = model.pending!!
+        model.inspectPending()
+        model.idle()
+        assertEquals(YearMonth.of(2026, 11), model.window!!.month)
+        assertEquals(marker.instant, model.page!!.entries.single().time)
+        var day = 1
+        fake.editContext = { data ->
+            data.put("time_zone", "Asia/Tokyo")
+            data.getJSONArray("ledgers").getJSONObject(0).put("month_start_day", day)
+        }
+        model.refresh()
+        model.idle()
+        assertEquals(marker.instant, model.filter.reviewInstant)
+        assertEquals(YearMonth.of(2026, 12), model.window!!.month)
+        model.search(Filter())
+        model.idle()
+        assertEquals("2026-12-01T00:00+09:00", fake.calls("list_transactions").last().getString("date_from"))
+        assertEquals(marker.instant, model.page!!.entries.single().time)
+        model.inspectPending()
+        model.idle()
+        day = 10
+        model.refresh()
+        model.idle()
+        assertEquals(YearMonth.of(2026, 11), model.window!!.month)
+        model.search(Filter())
+        model.idle()
+        assertEquals("2026-11-10T00:00+09:00", fake.calls("list_transactions").last().getString("date_from"))
+        assertEquals(marker.instant, model.page!!.entries.single().time)
+        model.period(YearMonth.of(2025, 5))
+        model.idle()
+        day = 1
+        model.refresh()
+        model.idle()
+        assertEquals(YearMonth.of(2025, 5), model.window!!.month)
+        assertEquals(marker, model.pending)
+        assertEquals(1, fake.attempts)
     }
 }
