@@ -32,6 +32,7 @@ REPORTS = {
         "cloud-fixtures/collections.png": "cloud-lists.png",
         "cloud-fixtures/songs.png": "cloud-songs.png",
         "cloud-fixtures/follow.png": "cloud-follow.png",
+        "cloud-fixtures/pc-actions.png": "pc-actions.png",
         "reader-gallery/page-keys-layout.png": "page-keys-layout.png",
         "reader-gallery/page-keys-settings.png": "page-keys-settings.png",
     },

@@ -10,16 +10,19 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import site.litzs.pulse.beecount.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class BeeJourneyTest {
     @get:Rule val ui = createComposeRule()
+    private lateinit var model: BeeState
 
     @Before fun isolated() = beeSandbox()
 
     private fun mount(fake: BeeFixture) {
         ui.setContent {
             val scope = rememberCoroutineScope()
-            val state: BeeState = remember { fake.start(scope) }
+            val state = remember { fake.start(scope).also { model = it } }
             LaunchedEffect(state) { state.open() }
             BeePage(state)
         }
@@ -75,9 +78,34 @@ class BeeJourneyTest {
         ui.onNodeWithTag("bee-apply").performScrollTo().performClick()
         scrollTo(hasText("已检查 2 / 2 笔", substring = true))
         assertEquals("合成", fake.calls("list_transactions").last().getString("q"))
-        inList("bee-tab-LIBRARY")
+        // The section headers exist before either response. Hold only the fixture's IO
+        // worker until the balance is on screen, then wait for the verified budget.
+        val releaseBudget = CountDownLatch(1)
+        fake.intercept = { tool, _, _ ->
+            if (tool == "list_budgets") check(releaseBudget.await(30, TimeUnit.SECONDS))
+            null
+        }
+        try {
+            inList("bee-tab-LIBRARY")
+            ui.waitUntil(15_000) { fake.calls("list_budgets").isNotEmpty() }
+            assertEquals("beta", fake.calls("get_account_balances").single().getString("ledger_id"))
+            assertEquals("beta", fake.calls("list_budgets").single().getString("ledger_id"))
+            waitFor(hasText("¥910.00"))
+            ui.onNodeWithContentDescription("刷新账本").assertDoesNotExist()
+        } finally {
+            releaseBudget.countDown()
+        }
+        ui.waitUntil(15_000) { !model.busy }
+        ui.runOnIdle {
+            assertNull(model.problem)
+            assertEquals(BeeTab.LIBRARY, model.tab)
+            assertEquals(1, model.balances?.size)
+            assertEquals(1, model.budgets?.size)
+        }
         scrollTo(hasText("账户余额"))
+        scrollTo(hasText("已用 ¥320.50 / ¥300.00"))
         scrollTo(hasText("超出 ¥20.50"))
+        ui.onNodeWithText("超出 ¥20.50").assertIsDisplayed()
         assertTrue(fake.writes.isEmpty())
     }
 
