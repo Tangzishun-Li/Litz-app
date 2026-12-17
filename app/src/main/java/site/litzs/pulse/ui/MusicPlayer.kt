@@ -203,10 +203,10 @@ private fun Modifier.lyricTitleMarquee(): Modifier = graphicsLayer {
 @Composable
 private fun FavoriteGlyph(liked: Boolean) {
     if (!liked) {
-        Glyph(Mark.HEART, Quiet, 25.dp, "喜欢")
+        Glyph(Mark.HEART, Quiet, 25.dp)
         return
     }
-    Canvas(Modifier.size(26.dp).semantics { contentDescription = "取消喜欢" }) {
+    Canvas(Modifier.size(26.dp)) {
         val u = size.minDimension / 24f
         val heart = Path().apply {
             moveTo(12*u, 21*u)
@@ -215,6 +215,20 @@ private fun FavoriteGlyph(liked: Boolean) {
             this.close()
         }
         drawPath(heart, Copper)
+    }
+}
+
+@Composable
+internal fun PlayerFavoriteButton(favorite: CloudFavorite, closePanel: (() -> Unit)? = null) {
+    val label = if (closePanel != null || favorite.readOnly) favorite.action else if (favorite.liked) "取消喜欢" else "喜欢"
+    IconButton(onClick = {
+        closePanel?.invoke()
+        favorite.toggle()
+    }, Modifier.size(48.dp).semantics {
+        stateDescription = favorite.description
+        contentDescription = label
+    }, enabled = favorite.enabled) {
+        if (favorite.readOnly) CloudHeart(26.dp) else FavoriteGlyph(favorite.liked)
     }
 }
 
@@ -233,16 +247,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     var focusWords by rememberSaveable { mutableStateOf(false) }
     var versions by remember(deck.currentId) { mutableStateOf(false) }
     var details by remember(deck.currentId) { mutableStateOf(false) }
-    val rev by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
-    var liked by remember(t.key) { mutableStateOf<Boolean?>(null) }
-    var savingLike by remember(t.key) { mutableStateOf(false) }
-    LaunchedEffect(t.key, rev, savingLike) {
-        if (!savingLike) {
-            try { liked = ListeningLibrary.lookup(c,t.key)?.liked == true }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { liked = null }
-        }
-    }
+    val favorite = rememberCloudFavorite(pairing, t)
     val scope=rememberCoroutineScope()
     var options by remember(deck.currentId, page) { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
@@ -294,38 +299,20 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
             val short=maxHeight<536.dp || (largeText && maxHeight<700.dp)
             val controlLimit=maxHeight * .61f
             val landscape=maxWidth>maxHeight && maxWidth>540.dp
-            fun toggleLike() {
-                if (savingLike) return
-                savingLike = true
-                scope.launch {
-                    try {
-                        val wasLiked = liked ?: (ListeningLibrary.lookup(c,t.key)?.liked == true)
-                        ListeningLibrary.like(c,t,!wasLiked)
-                        liked = !wasLiked
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) {
-                        android.widget.Toast.makeText(c,"保存本机收藏时出错，请重试",android.widget.Toast.LENGTH_SHORT).show()
-                    } finally { savingLike = false }
-                }
-            }
             @Composable fun PlaybackActions() {
-                fun select(action: () -> Unit) { options=false; action() }
-                if (page == 1) DropdownMenuItem(
-                    { Text(if (liked == true) "移出本机收藏" else "加入本机收藏") },
-                    { select(::toggleLike) }, enabled = !savingLike,
-                    leadingIcon = { Glyph(Mark.HEART, Copper, 20.dp) })
-                DropdownMenuItem({ Text("歌曲详情与离线") }, { select { details=true } },
-                    leadingIcon = { Glyph(Mark.NOTE, Tide, 20.dp) })
-                DropdownMenuItem({ Text("查找其他版本") }, { select { versions=true } },
-                    leadingIcon = { Glyph(Mark.SEARCH, Tide, 20.dp) })
-                if (LitzPlayer.service != null) DropdownMenuItem({ Text("定时停止") },
-                    { select { timer=true } }, leadingIcon = { Glyph(Mark.CLOCK, Tide, 20.dp) })
-                if (page != 0) DropdownMenuItem({ Text("选择音频输出") },
-                    { select { selectMusicOutput(c) } }, leadingIcon = { Glyph(Mark.HEADSET, Tide, 20.dp) })
-                DropdownMenuItem({ Text("播放与网络设置") }, { select { controls=true } },
-                    leadingIcon = { Glyph(Mark.SETTINGS, Tide, 20.dp) })
-                DropdownMenuItem({ Text("停止并清空队列", color=Copper) }, { select { confirmClear=true } },
-                    leadingIcon = { Glyph(Mark.CLOSE, Copper, 19.dp) })
+                fun select(action: () -> Unit) { options = false; action() }
+                OptionGroup {
+                    PlayerOption(Mark.NOTE, "歌曲详情与离线") { select { details = true } }
+                    PlayerOption(Mark.SEARCH, "查找其他版本") { select { versions = true } }
+                }
+                OptionGroup {
+                    if (LitzPlayer.service != null) PlayerOption(Mark.CLOCK, "定时停止") { select { timer = true } }
+                    if (page != 0) PlayerOption(Mark.HEADSET, "选择音频输出") { select { selectMusicOutput(c) } }
+                    PlayerOption(Mark.SETTINGS, "播放与网络设置") { select { controls = true } }
+                }
+                OptionGroup {
+                    PlayerOption(Mark.CLOSE, "停止并清空队列", danger = true) { select { confirmClear = true } }
+                }
             }
             @Composable fun Centerpiece(modifier:Modifier) {
                 Box(modifier,contentAlignment=Alignment.Center) {
@@ -370,7 +357,8 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                 }
                                 1 -> lyricState.SaveableStateProvider(checkNotNull(deck.currentId)) {
                                     SongWords(t, pairing, deck, focusWords, preview?.takeUnless { it.cancel }?.target,
-                                        menu = page == 1 && options, dismiss = { options=false }) { PlaybackActions() }
+                                        menu = page == 1 && options, dismiss = { options = false },
+                                        favorite = { PlayerFavoriteButton(favorite) { options = false } }) { PlaybackActions() }
                                 }
                                 else -> QueueList(deck, browser, compact, ::leaveQueue)
                             }
@@ -390,10 +378,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                             if (credit.isNotBlank()) Text(credit, Modifier.basicMarquee(), fontSize = 16.sp,
                                 color = Quiet, maxLines = 1)
                         }
-                        IconButton(::toggleLike, Modifier.size(48.dp).semantics { stateDescription = "本机收藏" },
-                            enabled = !savingLike) {
-                            FavoriteGlyph(liked == true)
-                        }
+                        PlayerFavoriteButton(favorite)
                     }
                     if (deck.error.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
@@ -447,7 +432,9 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                             Glyph(if (scheduled && page != 1) Mark.CLOCK else Mark.MORE,
                                 if (scheduled) Tide else Print, 23.dp, if (page == 1) "歌词选项" else "播放选项")
                         }
-                        if (page != 1) DropdownMenu(options, { options=false }) { PlaybackActions() }
+                        if (page != 1 && options) {
+                            PlayerOptions(t, { options = false }, { PlayerFavoriteButton(favorite) { options = false } }) { PlaybackActions() }
+                        }
                     }
                 }
                 if (confirmClear) AlertDialog(onDismissRequest = { confirmClear=false },

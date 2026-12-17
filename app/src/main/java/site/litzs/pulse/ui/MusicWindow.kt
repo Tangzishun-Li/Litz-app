@@ -1,12 +1,15 @@
 package site.litzs.pulse.ui
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -38,6 +41,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** One control surface per activity, independent of the screen navigation back stack. */
 @Stable
@@ -68,7 +72,7 @@ private fun barMode(deck: Deck) = when {
 }
 
 @Composable
-internal fun GlobalPlayback(window: MusicWindow, root: Boolean, musicPage: Boolean = false) {
+private fun playbackMode(window: MusicWindow, musicPage: Boolean): BarMode {
     val c = LocalContext.current
     // Progress updates must not run the transition or recompose the whole host.
     val playback = LitzPlayer.state.collectAsStateWithLifecycle()
@@ -79,25 +83,40 @@ internal fun GlobalPlayback(window: MusicWindow, root: Boolean, musicPage: Boole
         if (state == BarMode.NONE) window.reveal()
         if (window.page >= 0 && state == BarMode.RESUME) LitzPlayer.showPlayer(c)
     }
-    val mode = when {
+    return when {
         state == BarMode.RESUME && !musicPage -> BarMode.NONE
         state == BarMode.STRIP && window.hidden -> BarMode.HANDLE
         else -> state
     }
-    AnimatedContent(mode, Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter,
-        transitionSpec = {
-            (fadeIn(tween(145, 35)) togetherWith fadeOut(tween(90)))
-                .using(SizeTransform(clip = false) { _, _ -> tween(175) })
-        }, label = "播放条收放") { shown ->
-        if (shown == BarMode.NONE) Spacer(Modifier.fillMaxWidth().height(0.dp))
-        else Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.systemBars.only(
-            if (root) WindowInsetsSides.Horizontal else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
-            contentAlignment = Alignment.Center) {
-            if (shown == BarMode.STRIP) PlayerStrip(queue = window::queue, open = window::expand)
-            else PlaybackHandle(shown == BarMode.RESUME) {
-                if (shown == mode) {
+}
+
+/** The expanded player reserves space. The handle alone floats over the page, outside its pager. */
+@Composable
+internal fun GlobalPlayback(
+    window: MusicWindow, root: Boolean, modifier: Modifier = Modifier,
+    musicPage: Boolean = false, enabled: Boolean = true, content: @Composable () -> Unit,
+) {
+    val c = LocalContext.current
+    val mode = if (enabled) playbackMode(window, musicPage) else BarMode.NONE
+    val sides = if (root) WindowInsetsSides.Horizontal else WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+            if (enabled) AnimatedVisibility(
+                visible = mode == BarMode.STRIP,
+                enter = expandVertically(tween(175)) + fadeIn(tween(145, 30)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(90)),
+            ) {
+                Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.systemBars.only(sides))) {
+                    PlayerStrip(queue = window::queue, open = window::expand)
+                }
+            }
+        }
+        if (mode == BarMode.HANDLE || mode == BarMode.RESUME) {
+            Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.systemBars.only(sides)).imePadding()) {
+                PlaybackHandle(mode == BarMode.RESUME) {
                     window.reveal()
-                    if (shown == BarMode.RESUME) LitzPlayer.showPlayer(c)
+                    if (mode == BarMode.RESUME) LitzPlayer.showPlayer(c)
                 }
             }
         }
@@ -113,17 +132,41 @@ private fun PlaybackHandle(stopped: Boolean, restore: () -> Unit) {
     }
     var pull by remember(id) { mutableFloatStateOf(0f) }
     val label = if (stopped) "恢复播放条" else "显示播放条"
-    Box(Modifier.heightIn(min = 48.dp).testTag(if (stopped) "music-restore" else "music-reveal")
-        .pullMusicPanel(id, thresholdDp = 19.dp, preview = { pull = (it ?: 0f).coerceAtMost(2f) }) { restore() }
-        .clip(CircleShape).clickable(role = Role.Button, onClickLabel = label, onClick = restore)
-        .padding(horizontal = 10.dp, vertical = 5.dp), contentAlignment = Alignment.Center) {
-        Row(Modifier.graphicsLayer { translationY = -5.dp.toPx() * pull }
-            .background(if (stopped) Panel else Navy, CircleShape)
-            .padding(horizontal = 14.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Glyph(Mark.MUSIC, if (stopped) Tide else Foam, 16.dp)
-            Text(label, color = if (stopped) Print else Color.White, fontSize = 13.sp, lineHeight = 18.sp)
-            Glyph(Mark.DOWN, if (stopped) Quiet else Foam, 15.dp, modifier = Modifier.rotate(180f))
+    // Keep the sides completely passive. Even on a non-scrolling page a centre action
+    // can be reached by sliding the tab aside. The fraction stays valid after rotation.
+    var position by rememberSaveable { mutableFloatStateOf(0f) }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+        val short = with(LocalDensity.current) { 78.dp + 13.sp.toDp() * label.length > maxWidth * .47f }
+        var width by remember { mutableIntStateOf(0) }
+        val travel = ((constraints.maxWidth - width) / 2f).coerceAtLeast(0f)
+        val drag = rememberDraggableState { dx ->
+            if (travel > 0f) position = (position + dx / travel).coerceIn(-1f, 1f)
+        }
+        Box(Modifier.absoluteOffset { IntOffset((position * travel).roundToInt(), 0) }
+            .onSizeChanged { width = it.width }
+            .heightIn(min = 48.dp).testTag(if (stopped) "music-restore" else "music-reveal")
+            .semantics {
+                if (short) contentDescription = label
+                customActions = listOf(
+                    CustomAccessibilityAction("移到左边") { position = -1f; true },
+                    CustomAccessibilityAction("移到右边") { position = 1f; true },
+                    CustomAccessibilityAction("移回中间") { position = 0f; true },
+                )
+            }
+            .draggable(drag, Orientation.Horizontal)
+            .pullMusicPanel(id, thresholdDp = 19.dp, preview = { pull = (it ?: 0f).coerceAtMost(2f) }) { restore() }
+            .clip(CircleShape).clickable(role = Role.Button, onClickLabel = label, onClick = restore),
+            contentAlignment = Alignment.Center) {
+            Row(Modifier.graphicsLayer { translationY = -5.dp.toPx() * pull }
+                .shadow(3.dp, CircleShape)
+                .background(if (stopped) Panel else Navy, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Glyph(Mark.MUSIC, if (stopped) Tide else Foam, 16.dp)
+                if (!short) Text(label, color = if (stopped) Print else Color.White, fontSize = 13.sp,
+                    maxLines = 1, lineHeight = 18.sp)
+                Glyph(Mark.DOWN, if (stopped) Quiet else Foam, 15.dp, modifier = Modifier.rotate(180f))
+            }
         }
     }
 }

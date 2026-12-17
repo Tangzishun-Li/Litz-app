@@ -360,19 +360,36 @@ class CloudPlaylistTest {
             }
         }, { _, _ -> error("read only") })
         val selected = androidx.compose.runtime.mutableStateOf(track)
+        var panelClosed = false
         ui.setContent { ChajianTheme {
             val favorite = rememberCloudFavorite(null, selected.value, api)
-            androidx.compose.material3.Button(favorite::toggle, enabled = favorite.enabled) {
-                androidx.compose.material3.Text(favorite.action)
+            androidx.compose.foundation.layout.Column {
+                androidx.compose.material3.Button(favorite::toggle, enabled = favorite.enabled) {
+                    androidx.compose.material3.Text(favorite.action)
+                }
+                PlayerFavoriteButton(favorite)
+                PlayerFavoriteButton(favorite) { panelClosed = true }
             }
         } }
         ui.waitUntil(8000) { ui.onAllNodesWithText("已在网易云红心").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("已在网易云红心").performClick()
+        val hearts = ui.onAllNodesWithContentDescription("已在网易云红心")
+        hearts.assertCountEquals(2)
+        hearts[0].assertIsEnabled().performClick()
+        ui.runOnIdle { assertFalse(panelClosed) }
+        hearts[1].assertIsEnabled().performClick()
+        ui.runOnIdle { assertTrue(panelClosed) }
         val c = InstrumentationRegistry.getInstrumentation().targetContext
         assertFalse(runBlocking { ListeningLibrary.lookup(c, id)?.liked == true })
         ui.runOnIdle { selected.value = track.copy(key = item(945, "").getString("key")) }
         ui.waitUntil(8000) { ui.onAllNodesWithText("加入本机收藏").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("已在网易云红心").assertDoesNotExist()
+        ui.onNodeWithContentDescription("已在网易云红心").assertDoesNotExist()
+        ui.waitUntil(8000) {
+            ui.onAllNodes(hasContentDescription("喜欢") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithContentDescription("喜欢").assertIsEnabled()
+        ui.onNodeWithContentDescription("加入本机收藏").assertIsEnabled()
     }
 
     @Test fun cloudHeartsShowInOtherListsAndRefreshDoesNotRedirectAMultiSelection() {
