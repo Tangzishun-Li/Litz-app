@@ -4,6 +4,8 @@ import os
 import time
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from urllib.parse import parse_qs
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -47,6 +49,10 @@ class AccountTest(unittest.TestCase):
 
     def test_lists_detail_order_and_repeatable_snapshot(self):
         lists = self.call("lists")
+        self.assertEqual({"scope", "items", "limit", "state"}, set(lists))
+        self.assertRegex(lists["scope"], r"^[0-9a-f]{32}$")
+        self.assertEqual(AccountPlaylists().account_scope(self.db), lists["scope"])
+        self.assertNotEqual(self.db.personal.follow_epoch, lists["scope"])
         self.assertEqual(lists["state"], "ready")
         self.assertEqual(1, len(lists["items"]))
         card = lists["items"][0]
@@ -62,6 +68,9 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(second, self.call("more", cursor=token, offset=120))
         third = self.call("more", cursor=token, offset=240)
         self.assertFalse(third["cursor"])
+        for page in (first, second, third):
+            self.assertEqual({"scope", "items", "total", "offset", "cursor"}, set(page))
+            self.assertEqual(lists["scope"], page["scope"])
         keys = [row["key"] for page in (first, second, third) for row in page["items"]]
         self.assertEqual(keys, [song["key"] for song in self.songs] + [self.songs[2]["key"]])
         self.assertEqual(2, self.db.engine.query.call_count)
@@ -75,8 +84,12 @@ class AccountTest(unittest.TestCase):
     def test_empty_missing_login_shared_and_rejected_payloads(self):
         self.cards.clear()
         self.assertEqual("empty_or_signed_out", self.call("lists")["state"])
-        self.assertEqual(315, self.call("shared", playlist="1234")["total"])
+        shared = self.call("shared", playlist="1234")
+        self.assertEqual(315, shared["total"])
+        self.assertNotIn("scope", shared)
         for op, data in [
+            ("lists", {"scope": "a"*32}), ("like", {}), ("unlike", {}),
+            ("more", {"scope": "a"*32, "cursor": shared["cursor"], "offset": 120}),
             ("lists", {"cookie": "fake"}), ("shared", {"playlist": "https://example.org"}),
             ("shared", {"playlist": 4}), ("open", {"key": "other"}), ("more", {"cursor": "0"*32, "offset": 1}),
             ("more", {"cursor": "0"*32, "offset": 120}), ("login", {}), ("qr_login", {})
@@ -88,6 +101,105 @@ class AccountTest(unittest.TestCase):
         with self.assertRaises(Problem) as too_many:
             self.call("shared", playlist="1234")
         self.assertEqual("playlist_size", too_many.exception.code)
+
+    def test_no_identity_or_heart_hint_from_metadata_or_malformed_scope(self):
+        self.cards[0].update(name="我喜欢的音乐", user_id="fixture-private", token="fixture-private",
+                             session="fixture-private", extra={"subscribed": "false", "user_id": "fixture-private"})
+        result = self.call("lists")
+        self.assertNotIn("heartKey", result)
+        self.assertNotIn("fixture-private", json.dumps(result))
+        with self.db.connect() as conn:
+            conn.execute("UPDATE options SET value='fixture-private' WHERE k='netease_scope'")
+        with self.assertRaises(Problem) as failed:
+            self.call("lists")
+        self.assertEqual((503, "netease_review"), (failed.exception.status, failed.exception.code))
+        self.assertEqual(1, self.db.engine.query.call_count)
+
+    def test_stale_snapshot_cannot_be_relabeled_even_if_still_in_memory(self):
+        card = self.call("lists")["items"][0]
+        first = self.call("open", key=card["key"])
+        # Change the persisted generation without relying on this instance clearing its cursors.
+        AccountPlaylists().finish_change(self.db, True)
+        with patch.object(self.db, "remember_tracks") as remember:
+            with self.assertRaises(Problem) as stale:
+                self.call("more", cursor=first["cursor"], offset=120)
+            self.assertEqual((410, "playlist_expired"), (stale.exception.status, stale.exception.code))
+            remember.assert_not_called()
+        fresh = self.call("open", key=card["key"])
+        self.assertNotEqual(first["scope"], fresh["scope"])
+        self.assertEqual(fresh["scope"], self.call("more", cursor=fresh["cursor"], offset=120)["scope"])
+
+    def test_review_blocks_all_reads_and_verified_rollback_preserves_snapshot(self):
+        card = self.call("lists")["items"][0]
+        first = self.call("open", key=card["key"])
+        self.db.personal.begin_change(self.db)
+        for op, params in (("lists", {}), ("open", {"key": card["key"]}),
+                           ("more", {"cursor": first["cursor"], "offset": 120})):
+            with self.subTest(op=op):
+                with self.assertRaises(Problem) as pending:
+                    self.call(op, **params)
+                self.assertEqual((503, "netease_review"), (pending.exception.status, pending.exception.code))
+        self.db.personal.cancel_change(self.db)
+        second = self.call("more", cursor=first["cursor"], offset=120)
+        self.assertEqual(first["scope"], second["scope"])
+        self.assertEqual(2, self.db.engine.query.call_count)
+
+    def overlapping_lists(self, between):
+        # Queue one reader at the real session lock, then let a second read finish first.
+        account = self.db.personal
+        lock = account.session_lock
+        queued = Event()
+
+        def enter():
+            queued.set()
+            return lock.__enter__()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with lock:
+                with patch.object(account, "session_lock") as gate:
+                    gate.__enter__.side_effect = enter
+                    gate.__exit__.side_effect = lock.__exit__
+                    waiting = pool.submit(self.call, "lists")
+                    self.assertTrue(queued.wait(5))
+                first = self.call("lists")
+                between()
+            return first, waiting.result(timeout=5)
+
+    def test_only_overlapping_lists_share_a_successful_read(self):
+        first, waiting = self.overlapping_lists(self.cards.clear)
+        self.assertEqual(1, self.db.engine.query.call_count)
+        self.assertEqual("ready", first["state"])
+        self.assertEqual(first, waiting)
+        self.assertIsNot(first["items"][0], waiting["items"][0])
+        self.assertEqual("empty_or_signed_out", self.call("lists")["state"])
+        self.db.engine.query.side_effect = Problem(503, "engine")
+        with self.assertRaises(Problem) as outage:
+            self.call("lists")
+        self.assertEqual("engine", outage.exception.code)
+        self.db.engine.query.side_effect = self.stub
+        self.assertEqual("empty_or_signed_out", self.call("lists")["state"])
+        self.assertEqual(4, self.db.engine.query.call_count)
+
+    def test_waiting_reader_rechecks_scope_and_authorization_attempt(self):
+        account = self.db.personal
+        for change in ("bind", "rollback", "unbind"):
+            with self.subTest(change=change):
+                self.cards[0]["name"] = "Before"
+
+                def replace():
+                    account.begin_change(self.db)
+                    if change == "rollback":
+                        account.cancel_change(self.db)
+                    else:
+                        account.finish_change(self.db, change == "bind")
+                    self.cards[0] = dict(self.cards[0], name="After")
+
+                first, waiting = self.overlapping_lists(replace)
+                self.assertEqual("Before", first["items"][0]["name"])
+                self.assertEqual("After", waiting["items"][0]["name"])
+                self.assertEqual(change == "rollback", first["scope"] == waiting["scope"])
+                self.assertEqual(account.account_scope(self.db), waiting["scope"])
+        self.assertEqual(6, self.db.engine.query.call_count)
 
     def test_html_parser_uses_only_ordered_song_cards_and_keeps_search_bounded(self):
         page = b'<li class="song-card" data-id="2" data-source="netease" data-name="Test"></li>' * 325
@@ -173,6 +285,11 @@ class AccountTest(unittest.TestCase):
         self.assertEqual("1", self.bound_flag())
         self.assertNotEqual(previous, self.db.personal.account_scope(self.db))
         self.assertEqual(self.db.personal.account_scope(self.db), AccountPlaylists().account_scope(self.db))
+        bound = self.call("lists")
+        self.assertEqual(self.db.personal.account_scope(self.db), bound["scope"])
+        key = bound["items"][0]["key"]
+        page = self.call("open", key=key)
+        self.assertEqual(bound["scope"], page["scope"])
         with self.assertRaises(Problem):
             self.call("more", cursor=original["cursor"], offset=120)
         with self.assertRaises(Problem):
@@ -181,6 +298,14 @@ class AccountTest(unittest.TestCase):
         self.assertEqual({"other": "other-test"}, backend)
         self.assertEqual("0", self.bound_flag())
         self.assertEqual("", AccountPlaylists().account_scope(self.db))
+        with self.assertRaises(Problem) as expired:
+            self.call("more", cursor=page["cursor"], offset=120)
+        self.assertEqual(410, expired.exception.status)
+        self.cards.clear()
+        self.assertEqual("", self.call("lists")["scope"])
+        public = self.call("open", key=key)
+        self.assertEqual("", public["scope"])
+        self.assertEqual("", self.call("more", cursor=public["cursor"], offset=120)["scope"])
         self.assertFalse(self.session()["linked"])
         self.assertNotIn(b"MUSIC_U", Path(self.db.db).read_bytes())
         self.assertNotIn(b"other-test", Path(self.db.db).read_bytes())

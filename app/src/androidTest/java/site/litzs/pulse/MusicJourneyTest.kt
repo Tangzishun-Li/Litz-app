@@ -5,9 +5,10 @@ import android.os.SystemClock
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -180,6 +181,69 @@ class MusicJourneyTest {
         }
     }
 
+    @Test fun collapsedHandleSharesTheLastRowWithRealTouchTargetsAndCanMoveAside() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val previous = LitzPlayer.state.value
+        val song = Track("d3".repeat(12), "月影", "画廊", "一封信", "本机", 188, "song",
+            "", "", 0, "", "content://fixture.invalid/shore")
+        val window = MusicWindow(-2)
+        val scroll = ScrollState(0)
+        val hits = mutableListOf<Int>()
+        var enabled by mutableStateOf(true)
+        try {
+            ui.runOnIdle { LitzPlayer.publish(c, Deck(listOf(song), position = 37_000L, duration = 188_000L)) }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalMusicWindow provides window) {
+                        Box(Modifier.size(320.dp, 360.dp).testTag("viewport")) {
+                            GlobalPlayback(window, root = true, musicPage = true, enabled = enabled) {
+                                Column(Modifier.fillMaxSize().testTag("underlay").verticalScroll(scroll)) {
+                                    repeat(18) {
+                                        Row(Modifier.fillMaxWidth().height(60.dp)) {
+                                            repeat(3) { column ->
+                                                Box(Modifier.weight(1f).fillMaxHeight().clickable { hits += column })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            val viewport = ui.onNodeWithTag("viewport")
+            val page = viewport.fetchSemanticsNode().boundsInRoot
+            val tab = ui.onNodeWithTag("music-reveal")
+            val initial = tab.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val y = initial.center.y - page.top
+            fun contentBottom() = ui.onNodeWithTag("underlay").fetchSemanticsNode().boundsInRoot.bottom
+            Assert.assertEquals(page.bottom, contentBottom(), 1f)
+            Assert.assertTrue(initial.width < page.width / 2)
+            // Inject into the host at the tab's height, not through the children's semantics.
+            viewport.performTouchInput { click(Offset(width * .1f, y)) }
+            ui.runOnIdle { Assert.assertEquals(listOf(0), hits) }
+            viewport.performTouchInput { click(Offset(width * .9f, y)) }
+            ui.runOnIdle { Assert.assertEquals(listOf(0, 2), hits) }
+            viewport.performTouchInput { swipe(Offset(center.x, y), Offset(width - 2f, y), 350) }
+            val moved = tab.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            Assert.assertTrue("tab $moved must free centre of $page", moved.left > page.center.x)
+            viewport.performTouchInput { click(Offset(center.x, y)) }
+            ui.runOnIdle { Assert.assertEquals(listOf(0, 2, 1), hits) }
+            viewport.performTouchInput { swipe(Offset(width * .1f, y), Offset(width * .1f, y * .4f), 400) }
+            ui.runOnIdle { Assert.assertTrue(scroll.value > 0) }
+            tab.performTouchInput { swipeUp() }
+            ui.onNodeWithTag("music-strip").assertIsDisplayed()
+            Assert.assertTrue(contentBottom() < page.bottom)
+            ui.runOnIdle { window.hide(); enabled = false }
+            ui.onNodeWithTag("music-strip").assertDoesNotExist()
+            tab.assertDoesNotExist()
+            Assert.assertEquals(page.bottom, contentBottom(), 1f)
+            Assert.assertEquals(37_000L, LitzPlayer.state.value.position)
+            Assert.assertFalse(LitzPlayer.state.value.playing)
+        } finally { ui.runOnIdle { LitzPlayer.publish(c, previous) } }
+    }
+
     @Test fun largeBilingualPlayerKeepsItsTitleSelectionAndControlsReachable() {
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
@@ -225,6 +289,24 @@ class MusicJourneyTest {
             ui.onNodeWithTag("seek-exact").assertIsDisplayed().assertHasClickAction()
             ui.onNodeWithText("接下来").assertDoesNotExist()
             captureMusicFrame("large-lyrics")
+            val stage = ui.onNodeWithTag("player-stage").fetchSemanticsNode().boundsInRoot
+            ui.onNodeWithContentDescription("歌词选项").performClick()
+            val options = ui.onNodeWithTag("player-actions").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            Assert.assertTrue("options $options should fill the bottom of $stage", options.width > stage.width * .8f)
+            ui.onNodeWithTag("lyric-shortcuts").assertIsDisplayed()
+            captureMusicFrame("large-lyrics-actions")
+            for (label in listOf("校准歌词", "歌词与翻译", "歌曲详情与离线", "播放与网络设置", "停止并清空队列")) {
+                ui.onNodeWithText(label).performScrollTo().assertIsDisplayed().assertHasClickAction()
+                val metrics = mutableListOf<TextLayoutResult>()
+                ui.onNodeWithText(label, useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(metrics) }
+                val result = metrics.single()
+                Assert.assertEquals(label, 1.45f, result.layoutInput.density.fontScale, .01f)
+                Assert.assertFalse(label, result.hasVisualOverflow)
+                Assert.assertEquals(label, label.length, result.getLineEnd(result.lineCount - 1, visibleEnd = true))
+            }
+            ui.onNodeWithContentDescription("收起选项").performClick()
+            ui.onNodeWithTag("player-actions").assertDoesNotExist()
             ui.onNodeWithContentDescription("返回封面").performClick()
             ui.waitUntil(12_000) { ui.onAllNodesWithTag("player-cover").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("player-song-details").assertTextContains(song.name).assertIsDisplayed()

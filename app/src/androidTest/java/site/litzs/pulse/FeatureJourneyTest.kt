@@ -2,6 +2,7 @@ package site.litzs.pulse
 
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -413,6 +414,8 @@ class FeatureJourneyTest {
                 ui.onAllNodes(hasSetTextAction()).onFirst().performTextReplacement("远山")
                 tap("搜索")
                 waitText("2 个版本",true)
+                waitText("书源 2 / 2  ·  1 本")
+                ui.onNode(hasAnyAncestor(isDialog()) and hasSetTextAction()).assertDoesNotExist()
                 Assert.assertEquals(2,local.requests.count {it=="/find"})
                 // The title is also on the resume card and cover behind the search sheet.
                 val result=hasAnyAncestor(hasTestTag("search-results"))
@@ -422,9 +425,23 @@ class FeatureJourneyTest {
                 ui.onNode(work).assertIsDisplayed().performTouchInput {click(center)}
                 val edition=result and hasTestTag("result-edition-"+sites[1].id)
                 ui.waitUntil(8000) {ui.onAllNodes(edition).fetchSemanticsNodes().size==1}
+                // The dialog can still be resizing after the search field loses focus.
+                // Wait for the actual source row to settle, then send one physical tap.
+                val target=ui.onNode(edition).assertHasClickAction().performScrollTo()
+                var bounds=target.fetchSemanticsNode().boundsInRoot
+                var settledAt=SystemClock.elapsedRealtime()
+                ui.waitUntil(6000) {
+                    val now=target.fetchSemanticsNode().boundsInRoot
+                    if(now!=bounds) {
+                        bounds=now
+                        settledAt=SystemClock.elapsedRealtime()
+                    }
+                    bounds.width>0 && bounds.height>0 && SystemClock.elapsedRealtime()-settledAt>=350
+                }
                 Assert.assertFalse(local.requests.contains("/title"))
                 Assert.assertEquals(71,ReaderStore.load(c,id).percent)
-                ui.onNode(edition).assertIsDisplayed().performClick()
+                target.assertIsDisplayed().performTouchInput {click(center)}
+                waitText("书籍与章节")
                 waitText("目录 · 2 章")
                 tap("核对换源")
                 waitText("核对新目录")

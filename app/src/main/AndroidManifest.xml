@@ -153,6 +153,10 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_remote_info" />
         </receiver>
+        <receiver android:name=".widget.OwnedTrafficCard" android:label="自有节点 · 双行流量" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_owned_traffic"/>
+        </receiver>
         <receiver android:name=".widget.TrafficGroupCard" android:label="套餐余量 · 多订阅" android:exported="false">
           <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
           <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_traffic_group"/>

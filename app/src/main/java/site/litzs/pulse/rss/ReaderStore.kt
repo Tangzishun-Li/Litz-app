@@ -98,7 +98,8 @@ internal class ReaderStore(
         }
     }
 
-    fun accept(query: RssQuery, batch: RssBatch, now: Long, keepFlags: Boolean = false) {
+    fun accept(query: RssQuery, batch: RssBatch, now: Long, keepFlags: Boolean = false,
+               rememberPage: Boolean = true) {
         for (item in batch.items) {
             if (keepFlags) {
                 run("""INSERT OR IGNORE INTO articles(id,source,seen,star)
@@ -119,7 +120,7 @@ internal class ReaderStore(
                 bit(!item.unread), bit(item.starred), item.id)
         }
         meta("synced", (now / 1000).toString())
-        meta(query.pageKey, batch.next.orEmpty())
+        if (rememberPage) meta(query.pageKey, batch.next.orEmpty())
         run("DELETE FROM interests WHERE expires<=?", now)
         val days = list("SELECT value FROM meta WHERE key='archive'") { getInt(0) }.firstOrNull() ?: 0
         if (days > 0) prune(keepFlags, now - days * 86_400_000L)

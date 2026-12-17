@@ -8,8 +8,55 @@ import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.*
+import site.litzs.pulse.ui.ReaderUnit
+import site.litzs.pulse.ui.readerInterval
 
 class ArticleToolsTest {
+    @Test fun customReaderIntervalsKeepExactMinutesAndValidateConvertedBounds() {
+        assertEquals(15, ReaderUnit.Minutes.parse("15"))
+        assertEquals(47, ReaderUnit.Minutes.parse("47"))
+        assertEquals(660, ReaderUnit.Hours.parse("11"))
+        assertEquals(12960, ReaderUnit.Days.parse("9"))
+        assertEquals(525600, ReaderUnit.Days.parse("365"))
+        assertEquals("9 天", readerInterval(12960))
+        assertEquals("11 小时", readerInterval(660))
+        assertEquals("47 分钟", readerInterval(47))
+        assertEquals("仅手动", readerInterval(0))
+        for (bad in listOf("14", "0", "-37", "17.5", "", "1 5", "525601", "99999999"))
+            assertNull(ReaderUnit.Minutes.parse(bad))
+        assertNull(ReaderUnit.Days.parse("366"))
+        assertNull(ReaderUnit.Hours.parse("999999"))
+        assertTrue(runCatching { ReaderPlan(minutes = 14) }.isFailure)
+        assertTrue(runCatching { ReaderPlan(intervals = mapOf(2L to 525601)) }.isFailure)
+    }
+
+    @Test fun readerPeriodOnlyIncludesActiveSubscriptionsThatBelongToItsGroup() {
+        fun feed(id: Long) = Feed(id, "合成来源", "", 0, false)
+        val plan = ReaderPlan(minutes = 47, onStart = true)
+            .withInterval(1, 0).withInterval(2, 19).withInterval(3, 19).withInterval(4, 47)
+        assertEquals(listOf(19, 47), plan.periods)
+        assertEquals(plan.intervals, ReaderPlan.decoded(plan.encoded()))
+        assertFalse(plan.toString().contains("19"))
+        val custom = ReaderSyncScope(plan, 19)
+        val standard = ReaderSyncScope(plan, 47)
+        val opening = ReaderSyncScope(plan)
+        assertFalse(custom.includes(feed(1)))
+        assertFalse(standard.includes(feed(1)))
+        assertFalse(opening.includes(feed(1)))
+        assertTrue(custom.includes(feed(2)))
+        assertFalse(standard.includes(feed(2)))
+        assertTrue(standard.includes(feed(4)))
+        assertTrue(standard.includes(feed(5)))
+        assertTrue(opening.includes(feed(2)))
+        assertFalse(custom.includes(feed(3).copy(disabled = true)))
+        val manualDefault = plan.copy(minutes = 0).withInterval(4, null)
+        assertEquals(listOf(19), manualDefault.periods)
+        assertTrue(ReaderSyncScope(manualDefault).includes(feed(4)))
+        assertFalse(ReaderSyncScope(manualDefault, 19).includes(feed(4)))
+        assertFalse(manualDefault.withInterval(2, null).withInterval(3, null).automatic)
+        assertTrue(runCatching { ReaderSyncScope(manualDefault, 47) }.isFailure)
+    }
+
     @Test fun readYouOpmlPreservesSelectionsButNeverResolvesCredentialsOrEntities() {
         val rows = listOf(ReaderSource("山与海 & 树", "https://source.invalid/rss?a=1&b=2", "记录 <图>", true, true),
             ReaderSource("另一份", "https://source.invalid/other", browser = true))

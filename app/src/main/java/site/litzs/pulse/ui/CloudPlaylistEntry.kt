@@ -14,6 +14,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
@@ -60,6 +62,8 @@ internal fun CloudPlaylistEntry(
 }
 
 private fun cloudProblem(error: Exception): String = when (error) {
+    is CloudAccountChanged -> "授权或歌单已变更，请刷新网易云歌单"
+    is CloudDirectoryEmpty -> "暂未读到网易云歌单，仍显示上次内容"
     is PulseServiceError -> if (error.message.orEmpty().contains("HTTP 400") ||
         error.message.orEmpty().contains("HTTP 404")) "请更新服务器的音乐组件，再读取网易云歌单"
         else error.message ?: "暂时无法读取歌单"
@@ -73,29 +77,46 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
                                   queued: suspend (List<String>) -> Unit = {},
                                   play: (List<Track>, Track?) -> Unit) {
     val scope = rememberCoroutineScope()
-    var index by remember { mutableStateOf<List<Track>>(emptyList()) }
-    val heart = remember(index) { index.singleOrNull { it.neteaseLikes } }
+    val catalog by api.cache.catalog.collectAsState()
+    val index = catalog?.cards.orEmpty()
     var refresh by remember { mutableIntStateOf(0) }
     var card by remember { mutableStateOf<AccountCard?>(null) }
     var shared by remember { mutableStateOf(false) }
     var share by remember { mutableStateOf("") }
     var help by remember { mutableStateOf(false) }
     var direct by remember { mutableStateOf(likesFirst) }
-    var submitted by remember { mutableStateOf(emptySet<String>()) }
+    var submitted by remember(catalog?.scope, catalog?.heart) { mutableStateOf(emptySet<String>()) }
     var loading by remember { mutableStateOf(true) }
     var issue by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val current = card
+    val current = card?.takeIf { selected ->
+        selected.publicId != null || catalog?.includes(selected) == true
+    }
+    var reloadSongs by remember(current) { mutableIntStateOf(0) }
+    var tracksAt by remember(current) { mutableLongStateOf(0L) }
+    LaunchedEffect(current, card) {
+        val selected = card
+        val latest = api.cache.catalog.value
+        if (selected != null && selected.publicId == null && current == null &&
+            latest?.includes(selected) != true) {
+            card = null
+            submitted = emptySet()
+            note = "授权或歌单已变更，请刷新网易云歌单"
+        }
+    }
     fun operate(op: String, rows: List<Track>) {
         if (working) return
         note = ""
         working = true
         scope.launch {
             try {
+                val ticket = api.cache.ticket()
+                current?.let { api.cache.checkCard(ticket, it) }
                 val count = api.act(op, rows)
                 ensureActive()
+                api.cache.verify(ticket)
                 note = if (op == "save") "已加入服务器收藏"
                 else if (count > 0) "已添加 " + count + " 个入库任务，可在任务里查看"
                 else "已在任务或入库记录中，未重复提交"
@@ -119,28 +140,35 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
             else -> close()
         }
     }
+    fun openHeart(directory: CloudIndex) {
+        if (!direct || directory.cards.isEmpty()) return
+        direct = false
+        val liked = directory.cards.firstOrNull { it.key == directory.heart }
+        if (liked != null) card = directory.card(liked)
+        else note = "未能唯一识别红心歌单，请按原名选择"
+    }
     LaunchedEffect(refresh, help) {
         if (help) return@LaunchedEffect
         loading = true
         issue = ""
         try {
-            val lists = api.lists()
+            api.cache.restore()?.let { openHeart(it) }
+            val directory = api.directory(force = refresh > 0)
             ensureActive()
-            index = lists
-            if (direct && lists.isNotEmpty()) {
-                direct = false
-                val liked = lists.singleOrNull { it.neteaseLikes }
-                if (liked != null) card = AccountCard("我喜欢的音乐", key = liked.key, count = liked.duration)
-                else note = "未能唯一识别红心歌单，请按原名选择"
-            }
+            openHeart(directory)
         }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { issue = cloudProblem(e) }
         finally { loading = false }
     }
+    val stamp = if (current == null) catalog?.at ?: 0L else tracksAt
+    val caption = if (current == null) "自建与收藏" else "网易云音乐"
     LibrarySheet(current?.title ?: "网易云歌单", ::back,
-        if (current == null) "自建与收藏" else "网易云音乐", initiallyFull = true,
+        if (stamp > 0) caption + " · " + minuteTime(stamp / 1000) + " 更新" else caption, initiallyFull = true,
         headerActions = {
+            if (current != null) IconButton({ reloadSongs++ }, enabled = !working) {
+                Glyph(Mark.REFRESH, Tide, 22.dp, "刷新歌单曲目")
+            }
             if (current == null && search != null) IconButton(search) {
                 Glyph(Mark.SEARCH, Tide, 22.dp, "搜索公开歌单")
             }
@@ -148,7 +176,10 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
         if (note.isNotEmpty()) Notice(note)
         if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (current != null) {
-            key(current) { CloudSongs(api, current, play, submitted, working, ::operate) }
+            key(current) {
+                CloudSongs(api, current, play, submitted, working, ::operate,
+                    current.key != null && current.key == catalog?.heart, reloadSongs) { tracksAt = it }
+            }
         } else {
             val red = Color(0xff9a3e3d)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -193,13 +224,13 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
                     }
                 }
                 itemsIndexed(index, key = { _, row -> row.key }) { _, row ->
-                    val likes = row.key == heart?.key
+                    val likes = row.key == catalog?.heart
                     val title = if (likes) "我喜欢的音乐" else row.name
                     val ink = if (likes) Color.White else Print
                     val brush = if (likes) Brush.linearGradient(listOf(Color(0xff823735), Color(0xffb15f47)))
                         else Brush.linearGradient(listOf(Paper, Paper))
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(brush)
-                        .clickable { note = ""; card = AccountCard(title, key = row.key, count = row.duration) }
+                        .clickable { note = ""; direct = false; card = catalog?.card(row) }
                         .padding(start = 12.dp, top = if (likes) 18.dp else 12.dp, bottom = if (likes) 18.dp else 12.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box {
@@ -228,7 +259,6 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
         NeteaseAuthorization(link, close = { help = false }, changing = {
             // A lost reply can still mean a committed change. Never keep old
             // private cards on screen if the subsequent refresh fails.
-            index = emptyList()
             submitted = emptySet()
             issue = ""
             note = ""
@@ -256,6 +286,7 @@ private fun ColumnScope.CloudSongs(
     api: AccountLibrary, card: AccountCard, play: (List<Track>, Track?) -> Unit,
     submitted: Set<String>, busy: Boolean,
     act: (String, List<Track>) -> Unit,
+    fromHearts: Boolean, reload: Int, displayedAt: (Long) -> Unit,
 ) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -275,22 +306,32 @@ private fun ColumnScope.CloudSongs(
     var filter by remember { mutableStateOf("") }
     var filtering by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
-    LaunchedEffect(refresh) {
+    val hearts by api.cache.hearts.collectAsState()
+    var pending by remember { mutableStateOf<CloudSongsPage?>(null) }
+    // Do not silently redirect a selected index or an open action to a different recording.
+    val hold by rememberUpdatedState(picking || more != null || approve != null || review != null || save != null)
+    fun publish(page: CloudSongsPage) {
+        rows = page.rows
+        total = page.total
+        displayedAt(page.at)
+    }
+    LaunchedEffect(hold, pending) {
+        if (!hold) pending?.let { publish(it); pending = null }
+    }
+    LaunchedEffect(refresh, reload) {
         loading = true
         issue = ""
         try {
-            api.tracks(card) { batch, count ->
-                if (batch.size <= 120) {
-                    selection = emptySet()
-                    more = null
-                    approve = null
-                }
-                rows = batch
-                total = count
+            api.songs(card, force = refresh > 0 || reload > 0) { next ->
+                if (hold && rows.isNotEmpty()) pending = next
+                else { pending = null; publish(next) }
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { issue = cloudProblem(e) }
         finally { loading = false }
+    }
+    LaunchedEffect(fromHearts, rows.isNotEmpty(), reload) {
+        if (!fromHearts && card.key != null && rows.isNotEmpty()) api.refreshHeartsQuietly()
     }
     val visible = remember(rows, filter) {
         rows.indices.filter { i -> filter.isBlank() || rows[i].let {
@@ -315,9 +356,9 @@ private fun ColumnScope.CloudSongs(
         scope.launch {
             try {
                 ListeningLibrary.like(c, song, !liked)
-                note = if (liked) "已从本机喜欢中移除" else "已加入本机喜欢，网易云歌单保持不变"
+                note = if (liked) "已从本机收藏中移除" else "已加入本机收藏，网易云歌单保持不变"
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { note = "未能更新本机喜欢，请稍后重试" }
+            catch (_: Exception) { note = "未能更新本机收藏，请稍后重试" }
             finally { savingLike = false }
         }
     }
@@ -389,6 +430,7 @@ private fun ColumnScope.CloudSongs(
                 val song = rows[i]
                 val copy = copies?.match(song)
                 val liked = copies?.likes?.contains(song.key) == true
+                val red = fromHearts || song.key in hearts
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
                     .background(if (i in selection) SoftSea else Color.Transparent)
                     .combinedClickable(onClick = { if (picking) toggle(i) else listen(i) },
@@ -410,9 +452,12 @@ private fun ColumnScope.CloudSongs(
                     }
                     if (picking) Checkbox(i in selection, null)
                     else {
-                        IconButton({ like(song, liked) }, enabled = !savingLike && copies != null) {
+                        if (red) IconButton({ note = CLOUD_HEART_HINT },
+                            Modifier.semantics { contentDescription = "已在网易云红心 " + song.name }) {
+                            CloudHeart(22.dp)
+                        } else IconButton({ like(song, liked) }, enabled = !savingLike && copies != null) {
                             Glyph(Mark.HEART, if (liked) Color(0xff993433) else Quiet, 20.dp,
-                                (if (liked) "取消本机喜欢 " else "加入本机喜欢 ") + song.name,
+                                (if (liked) "移出本机收藏 " else "加入本机收藏 ") + song.name,
                                 Modifier.background(if (liked) SoftOrange else Color.Transparent, CircleShape).padding(7.dp))
                         }
                         IconButton({ more = i }) { Glyph(Mark.MORE, Quiet, 21.dp, "操作 " + song.name) }
@@ -445,7 +490,10 @@ private fun ColumnScope.CloudSongs(
                     note = LitzPlayer.queueNext(c, copies?.preferred(song) ?: song).hint
                     more = null
                 }
-                Shortcut(Mark.HEART, "加入服务器收藏", "保留歌曲来源，不修改网易云账号") { more = null; act("save", listOf(song)) }
+                if ((fromHearts || song.key in hearts) && copies?.likes?.contains(song.key) == true) {
+                    Shortcut(Mark.BOOKMARK, "移出本机收藏", "保留网易云红心") { more = null; like(song, true) }
+                }
+                Shortcut(Mark.BOOKMARK, "加入服务器收藏", "保留歌曲来源，不修改网易云账号") { more = null; act("save", listOf(song)) }
                 Shortcut(Mark.BOOKMARK, "添加到 Litz 歌单", "可以和飞牛、本地歌曲放在一起") { more = null; save = listOf(song) }
                 if (copy == null && song.state != "done") Shortcut(Mark.SERVER, "交给飞牛", "先核对，再加入音频入库任务") {
                     more = null
