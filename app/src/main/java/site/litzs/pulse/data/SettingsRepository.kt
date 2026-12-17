@@ -10,11 +10,13 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -196,7 +198,11 @@ class SettingsRepository(context: Context) {
             it.remove(keyPhone)
             it.remove(keyPairing)
         }
-        CloudCache.unpair(app)
+        // A binding change can dismiss the screen and cancel its coroutine.
+        withContext(NonCancellable) {
+            try { CloudCache.unpair(app) }
+            finally { OwnedTraffic.stop(app, forget = true) }
+        }
     }
 
     internal suspend fun authorizePhone(fingerprint: String) {
@@ -212,6 +218,7 @@ class SettingsRepository(context: Context) {
             prefs[keyPairing] = (known?.takeIf { it.url == PhoneIdentity.HUB }
                 ?: Pairing(PhoneIdentity.HUB, "device-signature", custom?.id.orEmpty(),custom?.server.orEmpty(),custom?.key.orEmpty())).encoded()
         }
+        withContext(NonCancellable) { OwnedTraffic.stop(app, forget = true) }
     }
 
     val settings: Flow<SettingsState> =

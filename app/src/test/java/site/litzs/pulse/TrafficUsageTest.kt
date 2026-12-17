@@ -3,8 +3,48 @@ package site.litzs.pulse
 import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.data.*
+import site.litzs.pulse.widget.OwnedFace
 
 class TrafficUsageTest {
+    @Test fun ownedTrafficExpiresPerNodeAtFiveMinutesOrShanghaiMidnight() {
+        val midnight = java.time.Instant.parse("2026-03-01T16:00:00Z").epochSecond
+        val a = OwnedNode("alpha", "测试甲", midnight - 1, "2026-03-01", 1234, 1234)
+        val b = OwnedNode("beta", "测试乙", midnight, "2026-03-02", 0, 0)
+        assertTrue(a.fresh(midnight - 1))
+        assertFalse(a.fresh(midnight))
+        assertEquals(midnight, a.expires)
+        assertFalse(b.fresh(midnight - 1))
+        assertTrue(b.fresh(midnight + 300))
+        assertFalse(b.fresh(midnight + 301))
+        assertFalse(b.copy(day = a.day).fresh(midnight))
+        assertEquals("03/02 00:00", b.sampled)
+        assertEquals(Long.MAX_VALUE, b.copy(upload = Long.MAX_VALUE, download = 1).total)
+        val face = OwnedFace(listOf(a, b), midnight + 60)
+        assertTrue(face.description.contains("测试甲，等待新采样"))
+        assertFalse(face.description.contains(volume(a.total)))
+        assertTrue(face.description.contains("合计 0 B"))
+        assertFalse(face.copy(failed = true).description.contains("合计"))
+    }
+
+    @Test fun ownedChoicesKeepTheirOrderAndNeverFallBackAcrossAccounts() {
+        val a = OwnedNode("alpha", "测试甲", 1, "1970-01-01", 0, 1)
+        val b = a.copy(id = "beta", label = "测试乙")
+        val c = a.copy(id = "gamma", label = "测试丙")
+        assertEquals(listOf(a, b), ownedRows(listOf(a, b, c), emptyList()))
+        assertEquals(listOf(b, a), ownedRows(listOf(a, b, c), listOf("beta", "alpha")))
+        assertEquals(listOf(null, a), ownedRows(listOf(c, a), listOf("beta", "alpha")))
+        assertFalse(validOwnedIds(listOf("alpha", "alpha")))
+        assertFalse(validOwnedIds(listOf("alpha", "beta", "gamma")))
+        assertFalse(validOwnedIds(listOf("a".repeat(33))))
+        assertFalse(validOwnedIds(listOf("../account")))
+        val routes = ServiceRoutes("https://test.invalid/pulse", "https://test.invalid/edge")
+        val owner = ownedScope(routes, "device-a", "pair-a")
+        assertNotEquals(owner, ownedScope(routes, "device-b", "pair-a"))
+        assertNotEquals(owner, ownedScope(routes, "device-a", "pair-b"))
+        assertNotEquals(owner, ownedScope(routes.copy(edge = routes.edge + "-b"), "device-a", "pair-a"))
+        assertNotEquals(owner, ownedScope(routes.copy(hub = routes.hub + "-b"), "device-a", "pair-a"))
+    }
+
     @Test fun datedTermDoesNotGetOverwritten() {
         val z=java.time.ZoneId.of("Asia/Shanghai")
         val end=endOfTerm(java.time.LocalDate.of(2024,2,1),29,z)
