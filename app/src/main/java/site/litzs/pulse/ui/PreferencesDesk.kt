@@ -106,6 +106,7 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                 SettingRow(Mark.CLOCK,"刷新与提醒","小组件更新、采样计划与负载阈值"){open(Destination.SCHEDULE)}
             }
         }
+        if (Part.READER in active) item { NovelPageKeys() }
         if (Part.READ_YOU in active) {
             item { Section("RSS 阅读") }
             item {

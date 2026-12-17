@@ -1,8 +1,10 @@
 package site.litzs.pulse
 
+import android.content.Intent
 import android.net.Uri
 import android.os.*
 import android.view.KeyEvent
+import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -13,8 +15,13 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import android.content.res.Configuration
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.allViews
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import io.legado.app.feature.reader.core.gesture.ReaderTapAction
 import java.io.File
@@ -187,6 +194,30 @@ class ReadingPerformanceTest {
         }
     }
 
+    @Test fun pagePressFinishesWithItsDeviceEvenIfTheMenuOpens() {
+        val dispatcher = ReadingKeyDispatcher()
+        val time = SystemClock.uptimeMillis()
+        fun down(device: Int, at: Long = time) =
+            KeyEvent(at, at, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN, 0, 0, device, 0)
+        val phone = down(1)
+        val remote = down(2)
+        var turns = 0
+        assertFalse(dispatcher.dispatch(phone))
+        dispatcher.onPress = { turns++; true }
+        assertFalse(dispatcher.dispatch(KeyEvent.changeAction(phone, KeyEvent.ACTION_UP)))
+        assertFalse(dispatcher.dispatch(KeyEvent.changeTimeRepeat(phone, time + 1, 1)))
+        assertFalse(dispatcher.dispatch(KeyEvent.changeFlags(phone, KeyEvent.FLAG_CANCELED)))
+        assertTrue(dispatcher.dispatch(phone))
+        assertTrue(dispatcher.dispatch(remote))
+        dispatcher.onPress = null
+        assertTrue(dispatcher.dispatch(KeyEvent.changeTimeRepeat(phone, time + 500, 2)))
+        assertFalse(dispatcher.dispatch(KeyEvent.changeAction(down(1, time - 1), KeyEvent.ACTION_UP)))
+        assertTrue(dispatcher.dispatch(KeyEvent.changeAction(phone, KeyEvent.ACTION_UP)))
+        assertTrue(dispatcher.dispatch(KeyEvent.changeAction(remote, KeyEvent.ACTION_UP)))
+        assertFalse(dispatcher.dispatch(down(1, time + 600)))
+        assertEquals(2, turns)
+    }
+
     @Test fun physicalPageKeysRespectFocusDirectionLongPressAndBoundaries() {
         val v=volume.copy(id=digest("reader-key-fixture"),kind="PDF")
         lateinit var session:ReadingSession
@@ -258,6 +289,176 @@ class ReadingPerformanceTest {
             press(KeyEvent.KEYCODE_VOLUME_UP)
             expect(null)
         } finally {ReadingStyle.remove(ctx,v.id)}
+        // This method is also scheduled on the Android 17 emulator. The real Activity,
+        // shelf, native text and focused scrolling WebView must all agree with the fixture.
+        novelPageKeysFromSettingsToReadingRoom()
+    }
+
+    private fun novelPageKeysFromSettingsToReadingRoom() {
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val prefs = ctx.getSharedPreferences("reader_settings", 0)
+        val previous = prefs.getString("edition-main", null)
+        val file = File(ctx.cacheDir, "听潮小记.txt")
+        file.writeText("第一章　海岸\n" + List(120) { index ->
+            "海风拂过第${index + 1}排松树。林间的小径通向白色的灯塔，远处传来几声汽笛。"
+        }.joinToString("\n"))
+        val book = runBlocking {
+            ReaderStore.importBook(ctx, Uri.fromFile(file))
+            ReaderStore.books(ctx).single { it.title == "听潮小记" }
+        }
+        try {
+            val old = ReadingStyle(animate = false, original = true).json().apply {
+                remove("pageKeys")
+                put("anotherOption", 7)
+            }
+            prefs.edit().putString("edition-main", old.toString()).apply()
+            ReaderStore.rememberAt(ctx, book, opened = true)
+            val intent = Intent(ctx, MainActivity::class.java).setAction(Destination.SETTINGS.action)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+                lateinit var host: MainActivity
+                scenario.onActivity { host = it }
+                try {
+                    exerciseNovelKeys(host, book)
+                } catch (failure: Throwable) {
+                    // Capture the real window before the nested ActivityScenario closes.
+                    runCatching { capture("page-keys-failure") }.exceptionOrNull()?.let(failure::addSuppressed)
+                    throw failure
+                }
+            }
+        } finally {
+            prefs.edit().putString("edition-main", previous).apply()
+            runBlocking { ReaderStore.remove(ctx, book) }
+            file.delete()
+        }
+    }
+
+    private fun exerciseNovelKeys(host: MainActivity, book: Volume) {
+        fun await(matcher: SemanticsMatcher) {
+            ui.waitUntil(15_000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(matcher).assertIsDisplayed()
+        }
+        fun page(n: Int) = await(hasText("本节  $n / ", substring = true))
+        fun menu() {
+            ui.onNodeWithContentDescription("海风拂过", substring = true).performTouchInput { click(center) }
+            await(hasContentDescription("退出阅读"))
+            ui.runOnIdle { assertNull(host.pageKeys.onPress) }
+        }
+        fun closeSheet() {
+            ui.onNode(hasAnyAncestor(isDialog()) and
+                (hasContentDescription("关闭面板") or hasContentDescription("返回上一级"))).performClick()
+            ui.onNodeWithText("收起").performClick()
+            ui.waitUntil(20_000) {
+                ui.runOnUiThread {
+                    val insets = ViewCompat.getRootWindowInsets(host.window.decorView)
+                    host.hasWindowFocus() && host.pageKeys.onPress != null &&
+                        insets?.isVisible(WindowInsetsCompat.Type.ime()) != true
+                }
+            }
+        }
+        fun press(code: Int, hold: Boolean = false) = ui.runOnIdle {
+            val time = SystemClock.uptimeMillis()
+            val down = KeyEvent(time, time, KeyEvent.ACTION_DOWN, code, 0)
+            val window = checkNotNull(host.window.callback)
+            assertTrue("未接收按键 $code", window.dispatchKeyEvent(down))
+            if (hold) assertTrue(window.dispatchKeyEvent(KeyEvent.changeTimeRepeat(down, time + 500, 2)))
+            assertTrue(window.dispatchKeyEvent(KeyEvent.changeAction(down, KeyEvent.ACTION_UP)))
+        }
+        val volume = "音量键翻页"
+        val hardware = "方向键与翻页器"
+        val shelf = hasTestTag("shelf-volume-" + book.id)
+        await(hasTestTag("litz-settings-list"))
+        ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText(hardware))
+        ui.onNodeWithText(volume).assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+        ui.onNodeWithText(hardware).assertIsOn().performClick().assertIsOff()
+        capture("page-keys-settings")
+        ui.onNodeWithTag("dock-BOOKS").performClick()
+        await(shelf)
+        val originalCallback = ui.runOnIdle { host.window.callback }
+        ui.onNode(shelf).performClick()
+        page(1)
+        ui.runOnIdle {
+            assertFalse(host.pageKeys.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PAGE_DOWN)))
+        }
+        press(KeyEvent.KEYCODE_VOLUME_DOWN, hold = true)
+        page(2)
+        menu()
+        ui.onNodeWithText(volume).assertIsOn()
+        capture("page-keys-toolbar")
+        ui.onNodeWithContentDescription("书内搜索").performClick()
+        val field = hasSetTextAction() and hasAnyAncestor(isDialog())
+        await(field)
+        ui.onNode(field).performClick().performTextInput("灯塔")
+        ui.runOnIdle {
+            assertNull(host.pageKeys.onPress)
+            assertFalse(host.pageKeys.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP)))
+        }
+        closeSheet()
+        page(2)
+        press(KeyEvent.KEYCODE_VOLUME_UP)
+        page(1)
+        menu()
+        ui.onNodeWithText(volume).performClick()
+        await(hasText("音量键已恢复调音量"))
+        assertFalse(ReadingStyle.load(ctx).volume)
+        ui.runOnIdle {
+            assertFalse(host.pageKeys.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_DOWN)))
+        }
+        menu()
+        ui.onNodeWithText(volume).assertIsOff().performClick()
+        await(hasText(VOLUME_PAGE_HINT))
+        val profile = JSONObject(ctx.getSharedPreferences("reader_settings", 0).getString("edition-main", null)!!)
+        assertTrue(profile.getBoolean("original"))
+        assertEquals(7, profile.getInt("anotherOption"))
+        press(KeyEvent.KEYCODE_VOLUME_DOWN)
+        page(2)
+        menu()
+        ui.onNodeWithContentDescription("退出阅读").performClick()
+        await(shelf)
+        ui.runOnIdle {
+            assertNull(host.pageKeys.onPress)
+            assertSame(originalCallback, host.window.callback)
+        }
+        assertTrue(ReaderStore.progress(ctx, book).location.isNotEmpty())
+        ui.onNode(shelf).performClick()
+        page(2)
+        press(KeyEvent.KEYCODE_VOLUME_UP)
+        page(1)
+        menu()
+        ui.onNodeWithText("排版").performClick()
+        ui.onNodeWithText("翻页").performClick()
+        ui.onNodeWithText(hardware).assertIsOff().performClick().assertIsOn()
+        ui.onNode(hasText(volume) and hasAnyAncestor(isDialog())).assertIsOn()
+        capture("page-keys-layout")
+        closeSheet()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        page(2)
+        press(KeyEvent.KEYCODE_PAGE_UP)
+        page(1)
+        menu()
+        ui.onNodeWithText("排版").performClick()
+        ui.onNodeWithText("翻页").performClick()
+        ui.onNodeWithText("纵向滚动").performScrollTo().performClick()
+        closeSheet()
+        fun scrolled(): Int? = ui.onAllNodesWithText("本节  ", substring = true).fetchSemanticsNodes()
+            .flatMap { it.config[SemanticsProperties.Text] }.mapNotNull {
+                it.text.removePrefix("本节  ").removeSuffix("%").toIntOrNull()
+            }.singleOrNull()
+        ui.waitUntil(20_000) { scrolled() != null && host.pageKeys.onPress != null }
+        val start = checkNotNull(scrolled())
+        ui.runOnIdle {
+            val paper = host.window.decorView.allViews.filterIsInstance<WebView>().single()
+            assertTrue(paper.requestFocus())
+            assertTrue(paper.isFocused)
+        }
+        press(KeyEvent.KEYCODE_VOLUME_DOWN)
+        ui.waitUntil(10_000) { (scrolled() ?: start) > start }
+        val next = checkNotNull(scrolled())
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_PAGE_DOWN)
+        ui.waitUntil(10_000) { (scrolled() ?: next) > next }
+        capture("page-keys-scroll")
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        ui.waitUntil(10_000) { (scrolled() ?: Int.MAX_VALUE) <= next }
     }
 
     @Test fun realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled() {

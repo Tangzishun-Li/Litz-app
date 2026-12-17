@@ -78,6 +78,7 @@ internal data class ReadingStyle(
     val showProgress: Boolean = true,
     val folioSize: Int = 12,
     val rules: Boolean = false,
+    val pageKeys: Boolean = true,
 ) {
     val rightInset get() = if (right < 0) side else right
     val bottomInset get() = if (bottom < 0) margin else bottom
@@ -128,6 +129,7 @@ internal data class ReadingStyle(
             .put("hideBars", hideBars)
             .put("brightness", brightness)
             .put("volume", volume)
+            .put("pageKeys", pageKeys)
             .put("ruler", ruler)
             .put("footer", footer)
             .put("direction", direction)
@@ -159,6 +161,17 @@ internal data class ReadingStyle(
             .edit()
             .putString("edition-$group", json().toString())
             .apply()
+    }
+
+    // A TXT session may be using a layout override or a different EPUB typesetting default.
+    // Editing the keys from either entry point must not copy that layout into the shared profile.
+    fun saveKeys(c: Context, group: String = "main") {
+        val prefs = c.getSharedPreferences("reader_settings", 0)
+        val key = "edition-$group"
+        val profile = runCatching { JSONObject(prefs.getString(key, null).orEmpty()) }
+            .getOrElse { JSONObject() }
+        profile.put("volume", volume).put("pageKeys", pageKeys)
+        prefs.edit().putString(key, profile.toString()).apply()
     }
 
     companion object {
@@ -224,7 +237,7 @@ internal data class ReadingStyle(
                 titleScale=i("titleScale",124,100,170),titleGap=i("titleGap",125,0,220),
                 heading=i("heading",if(b("footer",true))1 else 0,0,3),
                 showTime=b("showTime",true),showPage=b("showPage",true),showProgress=b("showProgress",true),
-                folioSize=i("folioSize",12,10,16),rules=b("rules"),
+                folioSize=i("folioSize",12,10,16),rules=b("rules"),pageKeys=b("pageKeys",true),
             )
         }
     }
