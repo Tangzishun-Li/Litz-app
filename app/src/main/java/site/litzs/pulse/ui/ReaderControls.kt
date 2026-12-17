@@ -10,6 +10,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import site.litzs.pulse.rss.*
 import site.litzs.pulse.widget.SourceSchedule
@@ -21,7 +22,9 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
     val who = session.account
     var draft by remember(who) { mutableStateOf(ReaderSchedule.plan(c, who)) }
     val report = remember(who) { ReaderSchedule.report(c, who) }
-    val choices = listOf(0, 15, 30, 60, 120, 180, 360, 720, 1440)
+    val shelf by session.shelf.collectAsState()
+    var changeDefault by remember(who) { mutableStateOf(false) }
+    var bySource by remember(who) { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         draft = draft.copy(notify = granted)
@@ -30,34 +33,21 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
     LibrarySheet("同步与提醒", close, "只应用到当前阅读账号") {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Notice(if (session.localOnly) "手机会直接访问订阅的 HTTPS 来源。后台每次最多更新 18 个到期来源，按上次轮询时间轮换。"
-                else "只读取服务已收录的文章。不触发全量抓取，不发送待同步标记，也不请求 AI 简报。")
+            Strong("后台间隔", 17)
+            ReaderIntervalRow("默认间隔", readerInterval(draft.minutes), Modifier.testTag("rss-default-period")) {
+                changeDefault = true
+            }
+            ReaderIntervalRow("按订阅设置", if (draft.intervals.isEmpty()) "全部跟随默认"
+                else draft.intervals.size.toString() + " 项单独设置", Modifier.testTag("rss-source-periods")) {
+                bySource = true
+            }
+            Small("可输入分钟、小时或天数。后台最短 15 分钟，休眠或省电时可能延后。保存后按本次设置重新计时。", lines = 5)
             if (report.isNotBlank()) {
                 val time = report.substringBefore('|').toLongOrNull()
                 Small("上次后台同步  " + (time?.let { minuteTime(it) } ?: "") + "  " + report.substringAfter('|'), lines = 4)
             }
-            Strong("后台间隔", 17)
-            choices.chunked(3).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (min in row) {
-                        val label = when {
-                            min == 0 -> "手动"
-                            min < 60 -> min.toString() + " 分"
-                            else -> (min / 60).toString() + " 小时"
-                        }
-                        val active = min == draft.minutes
-                        Surface({ draft = draft.copy(minutes = min) }, Modifier.weight(1f), shape = Corners,
-                            color = if (active) Navy else Paper) {
-                            Box(Modifier.heightIn(min = 46.dp), contentAlignment = Alignment.Center) {
-                                Small(label, if (active) Panel else Navy)
-                            }
-                        }
-                    }
-                }
-            }
             PreferenceFlag("打开最新文章时同步一次", draft.onStart) { draft = draft.copy(onStart = it) }
-            if (draft.minutes > 0 || draft.onStart) {
-                Small("系统会根据省电与休眠状态调整实际执行时间。阅读器在前台时请手动同步。", lines = 4)
+            if (draft.automatic || draft.onStart) {
                 if (!session.localOnly) {
                     Strong("每次最多下载 " + draft.pages * 12 + " 篇", 15)
                     Slider(draft.pages.toFloat(), { draft = draft.copy(pages = kotlin.math.round(it).toInt()) },
@@ -66,7 +56,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                 PreferenceFlag("仅使用不计流量的网络", draft.wifi) { draft = draft.copy(wifi = it) }
                 PreferenceFlag("仅充电时同步", draft.charging) { draft = draft.copy(charging = it) }
             }
-            if (draft.minutes > 0) {
+            if (draft.automatic) {
                 PreferenceFlag("新文章提醒", draft.notify) {
                     if (it && !SourceSchedule.canNotify(c) && Build.VERSION.SDK_INT >= 33)
                         permission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -83,10 +73,15 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                     }
                 }) { Text("系统通知渠道设置") }
             }
+            Notice(when {
+                session.localOnly -> "手机直连 HTTPS 来源，后台每次轮换最多 18 个到期订阅。单独设置的间隔优先于原采集等级。"
+                session.fever -> "Fever 只提供合并文章流，手机只保存和提醒本次到期的订阅。"
+                else -> "只读服务已收录的文章。分开同步时每次轮换最多 18 个来源，不触发服务端抓取、标记写回或 AI 简报。"
+            })
             HorizontalDivider(color = Line)
             Strong("已读缓存保留时间", 17)
             val days = listOf(0, 1, 2, 3, 7, 14, 30)
-            Options(days.map { if (it == 0) "不限天数" else it.toString() + " 天" }, days.indexOf(draft.archive)) {
+            ReaderSegments(days.map { if (it == 0) "不限天数" else it.toString() + " 天" }, days.indexOf(draft.archive)) {
                 draft = draft.copy(archive = days[it])
             }
             Small("同步时清理超过期限未更新的已读文章。普通缓存上限 1,200 篇。星标、位置、下载的全文、单篇标记和待同步内容会保留。", lines = 6)
@@ -104,6 +99,11 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
             }
         }, Modifier.fillMaxWidth().padding(vertical = 12.dp)) { Text("保存同步设置") }
     }
+    if (changeDefault) ReaderIntervalEditor("默认间隔", draft.minutes, close = { changeDefault = false }) {
+        draft = draft.copy(minutes = checkNotNull(it))
+        changeDefault = false
+    }
+    if (bySource) ReaderIntervals(shelf.directory, draft, { draft = it }) { bySource = false }
 }
 
 @Composable
@@ -130,7 +130,7 @@ internal fun ReaderCardSettings(actions: ReaderActions, shelf: ReaderShelf, clos
                 Strong(if (face.enabled) face.mode.label + "   " + items.size else "最新文章", 19, Foam)
                 Spacer(Modifier.height(8.dp))
                 when {
-                    !face.enabled -> Small("在阅读设置中选择展示内容", Cloud)
+                    !face.enabled -> Small("开启后选择哪些文章出现在桌面", Cloud)
                     items.isEmpty() -> Small("暂时没有匹配的文章", Cloud)
                     !face.titles -> Small("打开最新文章", Cloud)
                     else -> for (story in items.take(3)) {
@@ -141,8 +141,8 @@ internal fun ReaderCardSettings(actions: ReaderActions, shelf: ReaderShelf, clos
             }
             PreferenceFlag("允许桌面显示当前账号的统计", face.enabled) { face = face.copy(enabled = it) }
             if (face.enabled) {
-                Options(ViewMode.entries.map { it.label }, face.mode.ordinal) { face = face.copy(mode = ViewMode.entries[it]) }
-                if (face.source == null) Options(listOf("全分区") + Kind.entries.map { it.label },
+                ReaderSegments(ViewMode.entries.map { it.label }, face.mode.ordinal) { face = face.copy(mode = ViewMode.entries[it]) }
+                if (face.source == null) ReaderSegments(listOf("全分区") + Kind.entries.map { it.label },
                     (face.kind?.ordinal ?: -1) + 1) { face = face.copy(kind = Kind.entries.getOrNull(it - 1)) }
                 val label = when {
                     face.source != null -> shelf.directory.feeds.find { it.id == face.source }?.title ?: "原订阅"

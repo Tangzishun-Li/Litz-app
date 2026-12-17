@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -99,7 +100,11 @@ internal fun ReaderDirectory(
 
 @Composable
 private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions, close: () -> Unit, show: () -> Unit) {
+    val context = LocalContext.current
     val session = actions.session
+    val original = remember(session.account, feed.id) { ReaderSchedule.plan(context, session.account) }
+    var editingInterval by remember { mutableStateOf(false) }
+    var interval by remember { mutableStateOf(original.intervals[feed.id]) }
     var kind by remember { mutableStateOf(shelf.assigned[feed.id]) }
     var rule by remember { mutableStateOf(shelf.rules[feed.id] ?: SourceRule()) }
     var pushing by remember { mutableStateOf(false) }
@@ -121,11 +126,15 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Strong("分区", 16)
-            Options(listOf("自动") + Kind.entries.map { it.label }, (kind?.ordinal ?: -1) + 1) {
+            ReaderSegments(listOf("自动") + Kind.entries.map { it.label }, (kind?.ordinal ?: -1) + 1) {
                 kind = Kind.entries.getOrNull(it - 1)
             }
             Strong("采集与提醒", 16)
-            Options(ReaderPriority.entries.map { it.label }, rule.priority.ordinal) {
+            ReaderIntervalRow("后台间隔", interval?.let(::readerInterval)
+                ?: "跟随默认 · " + readerInterval(original.minutes)) { editingInterval = true }
+            if (session.localOnly && interval == null)
+                Small("跟随默认时沿用来源的采集等级。按订阅单独设置后，等级只控制提醒方式。", lines = 4)
+            ReaderSegments(ReaderPriority.entries.map { it.label }, rule.priority.ordinal) {
                 val priority = ReaderPriority.entries[it]
                 rule = rule.copy(priority = priority, notify = priority != ReaderPriority.Off && rule.notify)
             }
@@ -169,14 +178,23 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             work {
                 val selectedKind = kind
                 val option = rule
+                val selectedInterval = interval
                 if (pushing) {
                     val changed = session.assistant { setRule(feed.id, selectedKind ?: feed.defaultKind(), option.priority) }
                     actions.message = if (changed.applied) "分区和频率已同步" else "服务器已收到更改，采集器尚未应用"
                 }
                 session.saveRule(feed.id, selectedKind, option)
+                if (selectedInterval != original.intervals[feed.id]) {
+                    val latest = ReaderSchedule.plan(context, session.account)
+                    ReaderSchedule.save(context, session.account, latest.withInterval(feed.id, selectedInterval))
+                }
                 close()
             }
         }, Modifier.fillMaxWidth().padding(vertical = 10.dp), enabled = !busy) { Text("保存来源设置") }
+    }
+    if (editingInterval) ReaderIntervalEditor(feed.title, interval, original.minutes, { editingInterval = false }) {
+        interval = it
+        editingInterval = false
     }
     if (manage) EditSubscription(feed, shelf, session, { manage = false }, close)
 }

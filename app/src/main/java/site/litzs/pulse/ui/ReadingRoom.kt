@@ -7,6 +7,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -290,6 +291,7 @@ private fun FocusBar(r: ReadingSession) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
     val dark = r.background.luminance() < .4f
@@ -337,7 +339,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
     ) {
         Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 13.dp)) {
             ReadingMusic(r,inControls=true)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if(r.browsingResults)TextButton({r.finishResults(true)}){Text("回到查找前",color=accent)}
                 else if (r.history && !fixed)
                     TextButton(
@@ -349,15 +351,29 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
                         Text("回到跳转前", color = accent)
                     }
                 else TextButton(onClick = { r.visible = false }) { Text("收起", color = accent) }
-                Spacer(Modifier.weight(1f))
-                Small(if (fixed) r.position.counter else "本节 " + r.position.counter, faint)
-                Spacer(Modifier.width(13.dp))
-                Text(
-                    ((slide ?: r.position.percent.toFloat()).roundToInt()).toString() + "%",
-                    fontFamily = FontFamily.SansSerif,
-                    fontSize = 14.sp,
-                    color = text,
-                )
+                Row(
+                    Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
+                        .toggleable(r.style.volume, role = Role.Switch) { enabled ->
+                            r.set(r.style.copy(volume = enabled))
+                            r.visible = false
+                            r.message(if (enabled) VOLUME_PAGE_HINT else "音量键已恢复调音量")
+                        }.padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("音量键翻页", color = text, fontSize = 14.sp)
+                    Switch(r.style.volume, null)
+                }
+                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Small(if (fixed) r.position.counter else "本节 " + r.position.counter, faint)
+                    Spacer(Modifier.width(13.dp))
+                    Text(
+                        ((slide ?: r.position.percent.toFloat()).roundToInt()).toString() + "%",
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 14.sp,
+                        color = text,
+                    )
+                }
             }
             val previous = r.adjacentChapter(false)
             val following = r.adjacentChapter(true)

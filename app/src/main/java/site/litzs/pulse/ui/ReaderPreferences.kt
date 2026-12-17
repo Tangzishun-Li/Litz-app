@@ -86,7 +86,8 @@ internal fun ReaderPreferences(
         }
     }
     LibrarySheet("阅读偏好", close, "仅当前账号 · 保存后生效") {
-        Options(listOf("正文排版", "图片与列表", "手势与操作"), tab) { tab = it }
+        ReaderSegments(listOf("正文排版", "图片与列表", "手势与操作"), tab) { tab = it }
+        Spacer(Modifier.height(16.dp))
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (status.isNotEmpty()) Notice(status)
@@ -96,9 +97,9 @@ internal fun ReaderPreferences(
                     .padding(18.dp), color = style.foreground, fontFamily = style.typeface(),
                     fontSize = style.size.sp, lineHeight = (style.size * style.height).sp,
                     letterSpacing = style.spacing.sp, fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Normal)
-                Options(listOf("白纸", "浅米", "夜间"), style.paper) { style = style.copy(paper = it) }
+                ReaderSegments(listOf("白纸", "浅米", "夜间"), style.paper) { style = style.copy(paper = it) }
                 val fontCodes = listOf(8, 7, 0, 1, 2, 3, 4)
-                Options(listOf("随应用", "霞鹜文楷", "系统", "衬线", "无衬线", "等宽", "手写"), fontCodes.indexOf(style.font)) {
+                ReaderSegments(listOf("随应用", "霞鹜文楷", "系统", "衬线", "无衬线", "等宽", "手写"), fontCodes.indexOf(style.font)) {
                     style = style.copy(font = fontCodes[it])
                 }
                 ReadingSlider("字号", style.size.toFloat(), 14f..32f, 1f) { style = style.copy(size = it.roundToInt()) }
@@ -110,13 +111,13 @@ internal fun ReaderPreferences(
                 ReadingSlider("朗读速度", style.readSpeed, .6f..2f, .1f) { style = style.copy(readSpeed = it) }
                 val alignments = listOf("左对齐", "右对齐", "居中", "两端对齐")
                 Small("正文对齐")
-                Options(alignments, style.align) { style = style.copy(align = it) }
+                ReaderSegments(alignments, style.align) { style = style.copy(align = it) }
                 Small("标题对齐")
-                Options(alignments, style.titleAlign) { style = style.copy(titleAlign = it) }
+                ReaderSegments(alignments, style.titleAlign) { style = style.copy(titleAlign = it) }
                 PreferenceFlag("加粗标题", style.titleBold) { style = style.copy(titleBold = it) }
                 PreferenceFlag("英文标题大写", style.titleUppercase) { style = style.copy(titleUppercase = it) }
                 Small("小标题对齐")
-                Options(alignments, style.subheadAlign) { style = style.copy(subheadAlign = it) }
+                ReaderSegments(alignments, style.subheadAlign) { style = style.copy(subheadAlign = it) }
                 PreferenceFlag("加粗小标题", style.subheadBold) { style = style.copy(subheadBold = it) }
                 PreferenceFlag("英文小标题大写", style.subheadUppercase) { style = style.copy(subheadUppercase = it) }
                 PreferenceFlag("加粗正文", style.bold) { style = style.copy(bold = it) }
@@ -148,7 +149,7 @@ internal fun ReaderPreferences(
                 }
                 HorizontalDivider(color = Line)
                 Strong("最新文章")
-                Options(listOf("不显示摘要", "短摘要", "长摘要"), if (style.compact) 0 else if (style.longSummary) 2 else 1) {
+                ReaderSegments(listOf("不显示摘要", "短摘要", "长摘要"), if (style.compact) 0 else if (style.longSummary) 2 else 1) {
                     style = style.copy(compact = it == 0, longSummary = it == 2)
                 }
                 PreferenceFlag("显示来源", style.showSource) { style = style.copy(showSource = it) }
@@ -156,33 +157,33 @@ internal fun ReaderPreferences(
                 PreferenceFlag("固定当前日期", style.stickyDate) { style = style.copy(stickyDate = it) }
                 PreferenceFlag("未读列表默认最早优先", style.oldestUnread) { style = style.copy(oldestUnread = it) }
                 Small("阅读状态提示")
-                Options(listOf("星标除外", "全部显示", "隐藏"), style.readIndicator) {
+                ReaderSegments(listOf("星标除外", "全部显示", "隐藏"), style.readIndicator) {
                     style = style.copy(readIndicator = it)
                 }
                 PreferenceFlag("启用本机简报", style.recommend) { style = style.copy(recommend = it) }
                 Small("默认喜好期限")
-                Options(InterestEngine.durations.map { it.toString() + " 天" }, InterestEngine.durations.indexOf(style.voteDays)) {
+                ReaderSegments(InterestEngine.durations.map { it.toString() + " 天" }, InterestEngine.durations.indexOf(style.voteDays)) {
                     style = style.copy(voteDays = InterestEngine.durations[it])
                 }
             }
             if (tab == 2) {
                 Strong("启动与手势")
-                Options(listOf("从首页打开", "从订阅打开"), if (style.subscriptionsFirst) 1 else 0) {
+                ReaderSegments(listOf("从首页打开", "从订阅打开"), if (style.subscriptionsFirst) 1 else 0) {
                     style = style.copy(subscriptionsFirst = it == 1)
                 }
-                Options(listOf("全部", "未读", "星标"), style.initial.ordinal) {
+                ReaderSegments(listOf("全部", "未读", "星标"), style.initial.ordinal) {
                     style = style.copy(initial = ViewMode.entries[it])
                 }
                 val gestures = SwipeAction.entries.map { it.label }
                 Small("向左滑")
-                Options(gestures, style.left.ordinal) { style = style.copy(left = SwipeAction.entries[it]) }
+                ReaderSegments(gestures, style.left.ordinal) { style = style.copy(left = SwipeAction.entries[it]) }
                 Small("向右滑")
-                Options(gestures, style.right.ordinal) { style = style.copy(right = SwipeAction.entries[it]) }
+                ReaderSegments(gestures, style.right.ordinal) { style = style.copy(right = SwipeAction.entries[it]) }
                 PreferenceFlag("打开正文时标为已读", style.markOnOpen) { style = style.copy(markOnOpen = it) }
                 PreferenceFlag("滚过整篇卡片时标为已读", style.markOnScroll) { style = style.copy(markOnScroll = it) }
                 PreferenceFlag("到顶下拉上一篇，读完上拉下一篇", style.swipeNext) { style = style.copy(swipeNext = it) }
                 Small("在来源列表末尾上拉")
-                Options(listOf("无操作", "切换下一源", "先确认已读再切换"), style.nextSource) {
+                ReaderSegments(listOf("无操作", "切换下一源", "先确认已读再切换"), style.nextSource) {
                     style = style.copy(nextSource = it)
                 }
                 Small(if (actions.session.localOnly) "已读与星标只保存在本机。长按可以打开文章操作。"

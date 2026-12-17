@@ -491,6 +491,7 @@ internal fun TrafficDesk(active: Boolean) {
     var plan by remember { mutableStateOf(false) }
     val revision by RefreshPlan.changed.collectAsState()
     val frequency = remember(revision) { RefreshPlan.TRAFFIC.clock(c) }
+    val owned = rememberOwned(active, frequency)
     fun run(block: suspend () -> Unit) {
         scope.launch {
             try {
@@ -559,7 +560,8 @@ internal fun TrafficDesk(active: Boolean) {
         item {
             Heading(
                 "节点管理",
-                if (entries.isEmpty()) "服务商订阅"
+                if (owned.nodes.isNotEmpty()) owned.nodes.size.toString() + " 台自有节点  ·  " + entries.size + " 份订阅"
+                else if (entries.isEmpty()) "服务商订阅"
                 else
                     entries.size.toString() +
                         " 份订阅  ·  " +
@@ -571,6 +573,9 @@ internal fun TrafficDesk(active: Boolean) {
                 Tool(Mark.ADD, "添加节点订阅", Color.White, Navy) { edit(null) }
             }
         }
+        if (owned.nodes.isNotEmpty() || (active && owned.owner.isNotEmpty() && (owned.failed || owned.checked == 0L)))
+            item(key = "owned-traffic") { OwnedPanel(owned) }
+        if (owned.nodes.isNotEmpty() && entries.isNotEmpty()) item { Section("服务商订阅") }
         if (issue.isNotBlank()) item { Notice(issue, true) }
         if (accounts == null && issue.isBlank())
             item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -628,6 +633,13 @@ internal fun TrafficDesk(active: Boolean) {
                 plan = true
             }
         }
+        if (active && frequency.periodSeconds == 0 && owned.owner.isNotEmpty() &&
+            owned.nodes.isEmpty() && !owned.failed && owned.checked != 0L)
+            item {
+                TextButton(onClick = { scope.launch { OwnedTraffic.refresh(c, owned.owner) } }, enabled = !owned.loading) {
+                    Text(if (owned.loading) "查询中" else "再次查询自有节点")
+                }
+            }
         item { Small("流量来自服务商的订阅响应。服务商未返回的字段会标为「未提供」，仍可以复制链接。不会在手机上建立 VPN 连接。", lines = 5) }
     }
     if (plan) PlanEditor(RefreshPlan.TRAFFIC) { plan = false }

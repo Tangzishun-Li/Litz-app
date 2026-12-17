@@ -39,7 +39,7 @@ private enum class WordTools { MAIN, LINES, SOURCE }
 @Composable
 internal fun SongWords(
     t: Track, p: Pairing?, deck: Deck, focus: Boolean, preview: Long?,
-    menu: Boolean, dismiss: () -> Unit, playbackActions: @Composable () -> Unit,
+    menu: Boolean, dismiss: () -> Unit, favorite: @Composable () -> Unit, playbackActions: @Composable () -> Unit,
 ) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -103,69 +103,74 @@ internal fun SongWords(
         confirmButton={TextButton({removing=false;install(null)}){ Text("移除副本") }},
         dismissButton={TextButton({removing=false}){Text("取消")}})
     Column(Modifier.fillMaxSize().testTag("player-lyrics")) {
-        Box(Modifier.fillMaxWidth().wrapContentSize(Alignment.TopEnd)) {
-            DropdownMenu(menu, dismiss) {
+        if (menu) {
+            val section = when (tools) {
+                WordTools.MAIN -> null
+                WordTools.LINES -> "歌词与翻译"
+                WordTools.SOURCE -> "选择主歌词"
+            }
+            val back: (() -> Unit)? = when (tools) {
+                WordTools.MAIN -> null
+                WordTools.LINES -> { { tools = WordTools.MAIN } }
+                WordTools.SOURCE -> { { tools = WordTools.LINES } }
+            }
+            PlayerOptions(t, dismiss, favorite, section, back) {
                 when (tools) {
                     WordTools.MAIN -> {
-                        if (lines.isNotEmpty()) {
-                            DropdownMenuItem(text = { Text(if (sing) "标准模式" else "跟唱") },
-                                leadingIcon = { Glyph(Mark.MUSIC, Tide, 20.dp) }, onClick = {
-                                    sing = !sing
-                                    prefs.edit().putBoolean("sing-view", sing).apply()
-                                    dismiss()
-                                })
-                            DropdownMenuItem(text = { Text("校准歌词") },
-                                leadingIcon = { Glyph(Mark.CLOCK, Tide, 20.dp) }, onClick = {
-                                    adjust = true
-                                    dismiss()
-                                })
-                        }
-                        DropdownMenuItem(text = { Text("歌词与翻译") }, onClick = { tools = WordTools.LINES },
-                            leadingIcon = { Glyph(Mark.READ, Tide, 20.dp) })
-                        HorizontalDivider()
+                        LyricShortcuts(lines.isNotEmpty(), sing,
+                            mode = {
+                                sing = !sing
+                                prefs.edit().putBoolean("sing-view", sing).apply()
+                                dismiss()
+                            },
+                            adjust = { adjust = true; dismiss() },
+                            lines = { tools = WordTools.LINES })
                         playbackActions()
                     }
                     WordTools.LINES -> {
-                        DropdownMenuItem(text = { Text("返回歌词选项") },
-                            leadingIcon = { Glyph(Mark.BACK, Navy, 20.dp) }, onClick = { tools = WordTools.MAIN })
-                        if (primary != null) DropdownMenuItem(text = { Text("主歌词 · " + primary.label) },
-                            enabled = all.size > 1, onClick = { tools = WordTools.SOURCE })
-                        if (translated || phonetic || timed.isNotEmpty()) {
-                            HorizontalDivider()
-                            fun label(i: Int, s: String) = s + if (sub == i) "  ·  已选" else ""
-                            DropdownMenuItem(text = { Text(label(-1, "自动匹配译文")) }, onClick = { companionLine(-1) })
-                            if (translated) DropdownMenuItem(text = { Text(label(-2, "副行 · 翻译")) }, onClick = { companionLine(-2) })
-                            if (phonetic) DropdownMenuItem(text = { Text(label(-3, "副行 · 音译")) }, onClick = { companionLine(-3) })
-                            timed.forEach { i ->
-                                DropdownMenuItem(text = { Text(label(i, "副行 · " + all[i].label)) }, onClick = { companionLine(i) })
+                        if (primary != null) OptionGroup {
+                            PlayerOption(Mark.MUSIC, "主歌词 · " + primary.label, enabled = all.size > 1) {
+                                tools = WordTools.SOURCE
                             }
-                            DropdownMenuItem(text = { Text(label(-4, "关闭副行")) }, onClick = { companionLine(-4) })
-                            HorizontalDivider()
                         }
-                        DropdownMenuItem(text = { Text("导入本机歌词") }, onClick = {
-                            dismiss()
-                            pickFile.launch(arrayOf("*/*"))
-                        })
-                        if (page?.custom == true) DropdownMenuItem(text = { Text("移除手选歌词") }, onClick = {
-                            dismiss()
-                            removing = true
-                        })
-                        DropdownMenuItem(text = { Text(if (page?.instrumental == true) "恢复查词" else "标为纯音乐") },
-                            onClick = { dismiss(); SongLyrics.instrumental(c, t, page?.instrumental != true) })
-                        if (page?.instrumental != true) DropdownMenuItem(text = { Text("重新读取") },
-                            onClick = { retry++; dismiss() })
+                        if (translated || phonetic || timed.isNotEmpty()) OptionGroup {
+                            @Composable fun Choice(i: Int, label: String) {
+                                PlayerOption(Mark.READ, label, selected = sub == i) { companionLine(i) }
+                            }
+                            Choice(-1, "自动匹配译文")
+                            if (translated) Choice(-2, "副行 · 翻译")
+                            if (phonetic) Choice(-3, "副行 · 音译")
+                            timed.forEach { i -> Choice(i, "副行 · " + all[i].label) }
+                            Choice(-4, "关闭副行")
+                        }
+                        OptionGroup {
+                            PlayerOption(Mark.FOLDER, "导入本机歌词") {
+                                dismiss()
+                                pickFile.launch(arrayOf("*/*"))
+                            }
+                            if (page?.custom == true) PlayerOption(Mark.CLOSE, "移除手选歌词", danger = true) {
+                                dismiss()
+                                removing = true
+                            }
+                            PlayerOption(Mark.MUSIC, if (page?.instrumental == true) "恢复查词" else "标为纯音乐") {
+                                dismiss()
+                                SongLyrics.instrumental(c, t, page?.instrumental != true)
+                            }
+                            if (page?.instrumental != true) PlayerOption(Mark.REFRESH, "重新读取") {
+                                retry++
+                                dismiss()
+                            }
+                        }
                     }
-                    WordTools.SOURCE -> {
-                        DropdownMenuItem(text = { Text("歌词与翻译") },
-                            leadingIcon = { Glyph(Mark.BACK, Navy, 20.dp) }, onClick = { tools = WordTools.LINES })
+                    WordTools.SOURCE -> OptionGroup {
                         all.forEachIndexed { i, item ->
-                            DropdownMenuItem(text = { Text(item.label) }, onClick = {
+                            PlayerOption(Mark.MUSIC, item.label, selected = choice == i) {
                                 choice = i
                                 sub = -1
                                 SongLyrics.select(c, t, item)
                                 site.litzs.pulse.widget.RecordCards.refresh(c)
                                 dismiss()
-                            })
+                            }
                         }
                     }
                 }

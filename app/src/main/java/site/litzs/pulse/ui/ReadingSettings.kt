@@ -15,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
@@ -232,9 +233,40 @@ private fun TapGrid(r:ReadingSession){
     }
 }
 
+internal const val VOLUME_PAGE_HINT = "音量减下一屏，音量加上一屏"
+
+@Composable
+private fun PageKeySwitches(s: ReadingStyle, rightToLeft: Boolean, change: (ReadingStyle) -> Unit) {
+    BookSwitch("音量键翻页", s.volume, VOLUME_PAGE_HINT) { change(s.copy(volume = it)) }
+    val arrows = if (rightToLeft) "左、下" else "右、下"
+    val back = if (rightToLeft) "右、上" else "左、上"
+    BookSwitch("方向键与翻页器", s.pageKeys, "下一屏  $arrows 或 Page Down\n上一屏  $back 或 Page Up") {
+        change(s.copy(pageKeys = it))
+    }
+}
+
+@Composable
+internal fun NovelPageKeys() {
+    val context = LocalContext.current
+    var style by remember(context) { mutableStateOf(ReadingStyle.load(context)) }
+    PanelBox(pad = 16) {
+        Strong("小说按键翻页", 17)
+        Small("适用于共用排版的文字书，单独设置的书请在正文中调整。", lines = 3)
+        Spacer(Modifier.height(6.dp))
+        PageKeySwitches(style, style.vertical) {
+            it.saveKeys(context)
+            style = it
+        }
+        Small("仅在阅读正文时生效。打开菜单后，音量键恢复调音量。", lines = 3)
+    }
+}
+
 @Composable
 private fun PageSettings(r: ReadingSession) {
     val s = r.style
+    Section("按键翻页")
+    PageKeySwitches(s, if (r.book.fixed) s.reverse && !s.strip else s.vertical && !s.original, r::set)
+    Small("空格下一屏，Shift + 空格上一屏。\n长按只翻一屏。打开菜单或输入时暂停。", lines = 4)
     if(!r.individual && !r.previewing)BookSwitch("只改本书翻页效果",r.turnsOnly,
         "独立保存分页或滚动、双页与动画。字体和纸张继续跟随同类书。"){r.separateTurns(it)}
     if (r.book.fixed) {
@@ -268,9 +300,7 @@ private fun PageSettings(r: ReadingSession) {
             r.set(s.copy(turnMs = listOf(70, 110, 220)[it]))
         }
     }
-    Section("按键翻页")
-    Small("方向键或翻页键逐屏翻页，空格向后，Shift + 空格向前。长按只翻一屏。",lines=3)
-    BookSwitch("音量键翻页", s.volume, "音量减向后，音量加向前。打开菜单后恢复系统音量键。") { r.set(s.copy(volume = it)) }
+    Section("自动翻页")
     StepSetting("自动间隔", s.rate, 5..180, " 秒", 5) { r.set(s.copy(rate = it)) }
     if(!r.previewing)Button(
         onClick = {
@@ -449,8 +479,8 @@ internal fun ReadingTools(r: ReadingSession) {
     if(guide)AlertDialog(onDismissRequest={guide=false},title={Text("阅读帮助")},text={
         Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(11.dp)){
             Strong("翻页与返回",17)
-            Text("轻点中央呼出工具栏。屏幕两侧边缘留给系统返回。在翻页设置中可改热区、方向和音量键操作。")
-            Text("可用方向键、Page Up 和 Page Down 翻页。空格下一屏，Shift + 空格上一屏。打开菜单或输入文字时暂停按键翻页。")
+            Text("轻点中央呼出工具栏，可直接开关音量键翻页。$VOLUME_PAGE_HINT。屏幕两侧边缘留给系统返回。")
+            Text("在翻页设置中可开关方向键与翻页器。Page Down 或空格下一屏，Page Up 或 Shift + 空格上一屏。打开菜单、选文或输入时暂停按键翻页。")
             if(r.book.fixed) Text("双指或双击缩放。漫画可切长条模式，PDF 可直接按页码定位。")
             else {
                 Strong("摘记与查找",17)
