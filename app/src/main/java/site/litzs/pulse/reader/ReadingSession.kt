@@ -352,7 +352,8 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
             trialPoint=position
             trialStart=style
         }
-        val adjusted=s.copy(clean=style.clean,original=s.original && book.kind !in setOf("TXT","连载"))
+        val adjusted=s.copy(clean=style.clean,original=s.original && book.kind !in setOf("TXT","连载"),
+            volume=style.volume,pageKeys=style.pageKeys)
         set(adjusted)
     }
     fun cancelPreview(){
@@ -376,6 +377,12 @@ internal class ReadingSession(val context: Context, initial: Volume, val scope: 
     }
     fun set(s: ReadingStyle) {
         if (s == style) return
+        // Key changes don't alter pagination. In particular, don't reflow a scrolling document.
+        if (s.copy(volume=style.volume,pageKeys=style.pageKeys) == style) {
+            style = s
+            if (!previewing) s.saveKeys(context, profile)
+            return
+        }
         val wasNative=native
         val rotate = style.vertical != s.vertical || style.original != s.original
         style = s

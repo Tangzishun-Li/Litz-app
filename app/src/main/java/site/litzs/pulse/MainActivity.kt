@@ -70,31 +70,10 @@ class MainActivity : ComponentActivity() {
 
     private var launchTarget by mutableStateOf<Launch?>(null)
 
-    internal var pageKey: ((Boolean) -> Unit)? = null
+    internal val pageKeys = site.litzs.pulse.reader.ReadingKeyDispatcher()
 
-    private var consumedVolume = -1
-
-    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        val page = pageKey
-        if (
-            page != null &&
-                (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
-                    keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP)
-        ) {
-            consumedVolume = keyCode
-            if (event.repeatCount == 0) page(keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)
-            return true
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (keyCode == consumedVolume) {
-            consumedVolume = -1
-            return true
-        }
-        return super.onKeyUp(keyCode, event)
-    }
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+        pageKeys.dispatch(event) || super.dispatchKeyEvent(event)
 
     override fun onStop() {
         if (!isChangingConfigurations) site.litzs.pulse.reader.PrivateShelf.lock()
