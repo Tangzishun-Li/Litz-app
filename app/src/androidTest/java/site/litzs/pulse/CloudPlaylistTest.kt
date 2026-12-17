@@ -7,7 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
@@ -87,6 +87,215 @@ class CloudPlaylistTest {
     private fun frame(name: String) {
         ui.waitForIdle()
         captureMusicFrame(name)
+    }
+
+    private fun catalog(scope: String? = null) = JSONObject().put("state", "ready")
+        .put("items", JSONArray().put(item(801, "我喜欢的音乐", "playlist"))
+            .put(item(802, "窗外", "playlist"))).put("scope", scope)
+
+    private fun single(n: Int, name: String) = JSONObject().put("total", 1).put("offset", 0)
+        .put("items", JSONArray().put(item(n, name)))
+
+    @Test fun encryptedCacheReopensWithoutNetworkAndNeverPersistsTransportFields(): Unit = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val owner = "synthetic-cloud-playlists"
+        val disk = PlaylistVault(context, owner)
+        val instant = 1_780_000_000_000L
+        val generation = "a".repeat(32)
+        val calls = CopyOnWriteArrayList<String>()
+        val api = AccountLibrary({ request ->
+            val op = request.getString("op")
+            calls.add(op)
+            when (op) {
+                "lists" -> catalog(generation)
+                "open" -> page(0, 120, 121).put("scope", generation).also {
+                    val songs = it.getJSONArray("items")
+                    songs.getJSONObject(0).put("name", "回到海边").put("state", "working").put("size", 42L)
+                        .put("stream", "discard").put("cover", "https://p1.music.126.net/a.jpg?token=discard")
+                    songs.getJSONObject(1).put("cover", "https://p2.music.126.net/album.jpg")
+                    songs.getJSONObject(2).put("cover", "https://p1.music.126.net/audio.mp3")
+                }
+                "more" -> page(120, 121, 121).put("scope", generation)
+                else -> error("unexpected request")
+            }
+        }, { _, _ -> error("read only") }, cache = CloudCache(disk, now = { instant }))
+        disk.erase()
+        try {
+            api.syncHearts()
+            repeat(5) { api.syncHearts() }
+            assertEquals(listOf("lists","open","more"), calls.toList())
+            assertEquals(121, api.cache.hearts.value.size)
+            val another = PlaylistVault(context, owner + "-other")
+            assertNull(another.index())
+            val reopened = AccountLibrary({ error("warm cache must not need a connection") },
+                { _, _ -> error("read only") },
+                cache = CloudCache(PlaylistVault(context, owner), now = { instant + 5000L }))
+            val index = reopened.directory()
+            val shown = mutableListOf<CloudSongsPage>()
+            reopened.songs(index.card(index.cards.first())) { shown.add(it) }
+            val restored = shown.single()
+            assertEquals(121, restored.rows.size)
+            assertEquals("回到海边", restored.rows.first().name)
+            assertEquals("曲目 121", restored.rows.last().name)
+            assertEquals("", restored.rows.first().state)
+            assertEquals(0L, restored.rows.first().bytes)
+            assertEquals("", restored.rows.first().cover)
+            assertEquals("https://p2.music.126.net/album.jpg", restored.rows[1].cover)
+            assertEquals("", restored.rows[2].cover)
+            assertEquals(api.cache.hearts.value, reopened.cache.hearts.value)
+            val cached = File(context.cacheDir, "netease-lists-" + site.litzs.pulse.reader.digest(owner))
+                .listFiles().orEmpty()
+            assertEquals(2, cached.size)
+            for (file in cached) {
+                val raw = file.readBytes().decodeToString()
+                assertFalse(raw.contains("回到海边") || raw.contains("我喜欢的音乐") || raw.contains(generation))
+            }
+        } finally { disk.erase() }
+    }
+
+    @Test fun refreshKeepsLastCompletePlaylistAcrossAPartialFailureAndCoalescesRequests(): Unit = runBlocking {
+        var time = 1_780_000_000_000L
+        val opens = java.util.concurrent.atomic.AtomicInteger()
+        val second = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> catalog() // previous service, without account generation
+                "open" -> when (opens.incrementAndGet()) {
+                    1 -> single(350, "上一版")
+                    2 -> { second.complete(Unit); release.await(); page(0, 120, 121) }
+                    else -> single(351, "完整新版")
+                }
+                "more" -> throw java.io.IOException()
+                else -> error("unexpected request")
+            }
+        }, { _, _ -> error("read only") }, cache = CloudCache(now = { time }))
+        val index = api.directory()
+        val card = index.card(index.cards.first())
+        assertEquals("legacy-" + card.key, index.scope)
+        api.songs(card) {}
+        time += 61_000L
+        val display = mutableListOf<List<String>>()
+        val refresh = async { runCatching { api.songs(card) { display.add(it.rows.map(Track::name)) } } }
+        withTimeout(8000) { second.await() }
+        assertEquals(listOf(listOf("上一版")), display)
+        release.complete(Unit)
+        assertTrue(refresh.await().exceptionOrNull() is java.io.IOException)
+        assertEquals(listOf(listOf("上一版")), display)
+        assertEquals(setOf(item(350, "").getString("key")), api.cache.hearts.value)
+        listOf(async { api.songs(card) {} }, async { api.songs(card) {} }).awaitAll()
+        assertEquals(3, opens.get())
+        assertEquals(setOf(item(351, "").getString("key")), api.cache.hearts.value)
+    }
+
+    @Test fun accountRotationInvalidatesLatePagesAndAnUncertainRebindErasesBeforeSending(): Unit = runBlocking {
+        var generation = "a".repeat(32)
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> catalog(generation)
+                "open" -> {
+                    val original = generation
+                    started.complete(Unit)
+                    finish.await()
+                    single(420, "仅属于之前的账号").put("scope", original)
+                }
+                else -> error("unexpected request")
+            }
+        }, { _, _ -> error("read only") })
+        val first = api.directory()
+        val stale = async { runCatching { api.songs(first.card(first.cards.first())) { fail("late result") } } }
+        withTimeout(8000) { started.await() }
+        generation = "b".repeat(32)
+        val next = api.directory(force = true)
+        finish.complete(Unit)
+        assertTrue(stale.await().exceptionOrNull() is CloudAccountChanged)
+        assertTrue(api.cache.hearts.value.isEmpty())
+        api.songs(next.card(next.cards.first())) {}
+        assertEquals(1, api.cache.hearts.value.size)
+        val link = NeteaseLink("https://fixture.invalid/pulse-edge", api.cache) {
+            assertNull(api.cache.catalog.value)
+            assertTrue(api.cache.hearts.value.isEmpty())
+            assertTrue(runCatching { api.directory() }.exceptionOrNull() is CloudAccountChanged)
+            throw java.io.IOException()
+        }
+        val status = NeteaseStatus(true, "f".repeat(64), 2L, false)
+        assertTrue(runCatching { link.change(status, null) }.exceptionOrNull() is java.io.IOException)
+        assertNull(api.cache.catalog.value)
+        generation = ""
+        assertTrue(api.directory().cards.isEmpty())
+    }
+
+    @Test fun exactProviderIdentityAndVerifiedNasCopiesOnlyUseOneRedHeart() {
+        val first = item(944, "归途")
+        val id = first.getString("key")
+        val track = Track.parse(single(944, "归途")).single()
+        val copy = track.copy(source = "飞牛", key = "nas-copy", document = "litz-nas:room:01")
+        assertEquals(id, track.cloudSongKey(emptyMap()))
+        assertNull(track.copy(source = "qq").cloudSongKey(emptyMap()))
+        assertNull(copy.cloudSongKey(emptyMap()))
+        assertEquals(id, copy.cloudSongKey(mapOf(id to copy.key)))
+        assertNull(copy.cloudSongKey(mapOf(id to copy.key, "f".repeat(24) to copy.key)))
+        val generation = "b".repeat(32)
+        val card = item(801, "", "playlist").getString("key")
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> catalog(generation).put("heartKey", card)
+                "open" -> {
+                    check(request.getString("key") == card)
+                    single(944, "归途").put("scope", generation)
+                }
+                else -> error("unexpected request")
+            }
+        }, { _, _ -> error("read only") })
+        val selected = androidx.compose.runtime.mutableStateOf(track)
+        ui.setContent { ChajianTheme {
+            val favorite = rememberCloudFavorite(null, selected.value, api)
+            androidx.compose.material3.Button(favorite::toggle, enabled = favorite.enabled) {
+                androidx.compose.material3.Text(favorite.action)
+            }
+        } }
+        ui.waitUntil(8000) { ui.onAllNodesWithText("已在网易云红心").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("已在网易云红心").performClick()
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        assertFalse(runBlocking { ListeningLibrary.lookup(c, id)?.liked == true })
+        ui.runOnIdle { selected.value = track.copy(key = item(945, "").getString("key")) }
+        ui.waitUntil(8000) { ui.onAllNodesWithText("加入本机收藏").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("已在网易云红心").assertDoesNotExist()
+    }
+
+    @Test fun cloudHeartsShowInOtherListsAndRefreshDoesNotRedirectAMultiSelection() {
+        val cards = catalog()
+        val heart = cards.getJSONArray("items").getJSONObject(0).getString("key")
+        val selected = CopyOnWriteArrayList<String>()
+        val refreshed = CompletableDeferred<Unit>()
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> cards
+                "open" -> if (request.getString("key") == heart) single(177, "河岸")
+                    else if (count.incrementAndGet() == 1) single(177, "河岸")
+                    else single(178, "长桥").also { refreshed.complete(Unit) }
+                else -> error("unexpected request")
+            }
+        }, { action, keys -> check(action == "save"); selected.addAll(keys); keys.size })
+        ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
+        ui.waitUntil(8000) { ui.onAllNodesWithText("窗外").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("窗外").performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithContentDescription("已在网易云红心 河岸").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("加入本机喜欢 河岸").assertDoesNotExist()
+        ui.onNodeWithContentDescription("多选歌曲").performClick()
+        ui.onNodeWithText("河岸").performClick()
+        ui.onNodeWithContentDescription("刷新歌单曲目").performClick()
+        ui.waitUntil(8000) { refreshed.isCompleted && api.cache.hearts.value.isNotEmpty() }
+        ui.onNodeWithText("河岸").assertIsDisplayed()
+        ui.onNodeWithContentDescription("服务器收藏所选").assertIsEnabled().performClick()
+        ui.waitUntil(8000) { selected.isNotEmpty() }
+        assertEquals(listOf(item(177, "").getString("key")), selected.toList())
+        ui.onNodeWithContentDescription("完成多选").performClick()
+        ui.waitUntil(8000) { ui.onAllNodesWithText("长桥").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("河岸").assertDoesNotExist()
     }
 
     @Test fun homeOpensAccountAndDropsPrivateResultsWhenUnpaired() {

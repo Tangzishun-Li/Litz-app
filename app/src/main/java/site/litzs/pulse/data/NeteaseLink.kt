@@ -77,7 +77,10 @@ internal class NeteaseStatus(val linked: Boolean, val ticket: String, val stamp:
 internal class NeteaseProblem(val hint: String) : IOException(hint)
 
 /** A phone is bound to one HTTPS edge. Neither a pasted value nor a response chooses its destination. */
-internal class NeteaseLink(val destination: String, private val exchange: suspend (ByteArray) -> JSONObject) {
+internal class NeteaseLink(
+    val destination: String, private val playlists: CloudCache? = null,
+    private val exchange: suspend (ByteArray) -> JSONObject,
+) {
     private suspend fun post(body: JSONObject): JSONObject {
         val bytes = body.toString().toByteArray()
         try {
@@ -104,7 +107,8 @@ internal class NeteaseLink(val destination: String, private val exchange: suspen
             .put("confirm", true).put("stamp", current.stamp).put("ticket", current.ticket)
         if (input != null) body.put("cookie", input.consume())
         try {
-            check(post(body).getBoolean("linked") == (input != null))
+            suspend fun send() { check(post(body).getBoolean("linked") == (input != null)) }
+            if (playlists != null) playlists.reauthorize { send() } else send()
         } finally {
             body.remove("cookie")
         }
@@ -139,7 +143,7 @@ internal class NeteaseLink(val destination: String, private val exchange: suspen
             val revision = ServiceProfile.revision.value
             fun attached() = Part.MUSIC.enabled(c) && Seoul.supports(p) &&
                 revision == ServiceProfile.revision.value && edge == ServiceProfile.routes.edge
-            return NeteaseLink(edge) { bytes ->
+            return NeteaseLink(edge, CloudCache.device(c)) { bytes ->
                 withContext(Dispatchers.IO) {
                     check(attached() && ServiceRoutes.endpoint(edge) == edge)
                     val signed = PhoneIdentity.request(edge, PATH, bytes)
