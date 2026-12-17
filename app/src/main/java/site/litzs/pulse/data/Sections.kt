@@ -49,6 +49,7 @@ enum class Part(val title: String, val explanation: String) {
         if (!enabled) {
             if (this == TRAFFIC) {
                 TrafficStore.cancelAll()
+                OwnedTraffic.stop(app)
                 dismissChannel(app, TrafficAlerts.CHANNEL)
             }
             if (this == BLOG) BlogStudio.forget()
@@ -85,6 +86,7 @@ enum class Part(val title: String, val explanation: String) {
                 runCatching { site.litzs.pulse.reader.RuleScheduler.schedule(app) }
             }
         }
+        if (this == TRAFFIC && enabled) OwnedCards.redraw(app)
         if (this == TRAFFIC && enabled && TrafficStore.installed(app)) {
             try {
                 TrafficStore.load(app)

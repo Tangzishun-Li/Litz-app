@@ -196,6 +196,7 @@ class SettingsRepository(context: Context) {
             it.remove(keyPhone)
             it.remove(keyPairing)
         }
+        OwnedTraffic.stop(app, forget = true)
     }
 
     internal suspend fun authorizePhone(fingerprint: String) {
@@ -210,6 +211,7 @@ class SettingsRepository(context: Context) {
             prefs[keyPairing] = (known?.takeIf { it.url == PhoneIdentity.HUB }
                 ?: Pairing(PhoneIdentity.HUB, "device-signature", custom?.id.orEmpty(),custom?.server.orEmpty(),custom?.key.orEmpty())).encoded()
         }
+        OwnedTraffic.stop(app, forget = true)
     }
 
     val settings: Flow<SettingsState> =

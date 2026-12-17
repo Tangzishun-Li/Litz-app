@@ -83,6 +83,7 @@ internal fun WidgetLibrary(
     var readingId by rememberSaveable { mutableIntStateOf(-1) }
     var readingIds by remember { mutableStateOf(emptyList<Int>()) }
     var trafficIds by remember { mutableStateOf(emptyList<Int>()) }
+    var ownedIds by remember { mutableStateOf(emptyList<Int>()) }
     val traffic = rememberHighlight(Part.TRAFFIC)
     var adding by rememberSaveable { mutableStateOf("") }
     var playbackCount by remember {mutableIntStateOf(0)}
@@ -122,6 +123,7 @@ internal fun WidgetLibrary(
                         system.getAppWidgetIds(ShelfCards.provider(context, Part.READER)).sorted()
                     trafficIds =
                         ShelfCards.ids(context, Part.TRAFFIC).sorted()
+                    ownedIds = if (Part.TRAFFIC in active) OwnedCards.ids(context).sorted() else emptyList()
                     playbackCount=system.getAppWidgetIds(ComponentName(context,PlaybackCard::class.java)).size
                     recordIds=RecordStyle.entries.associateWith { it.ids(context).sorted() }
                     counts =
@@ -175,11 +177,11 @@ internal fun WidgetLibrary(
             Heading(
                 "小组件",
                 ((if (Part.DEVICES in active) Face.entries.size else 0) +
-                        parts.size +
+                        parts.size + (if (Part.TRAFFIC in active) 1 else 0) +
                         (if (Part.READER in active) 2 else 0))
                     .toString() +
                     " 款样式  ·  " +
-                    (cards.orEmpty().size + counts.values.sum()) +
+                    (cards.orEmpty().size + counts.values.sum() + ownedIds.size) +
                     " 张已添加",
             ) {
                 if (parts.isNotEmpty() || Part.DEVICES in active)
@@ -213,6 +215,8 @@ internal fun WidgetLibrary(
                     if(p==Part.TRAFFIC){
                         Spacer(Modifier.height(12.dp))
                         FeatureCard(p,settings,trafficIds.count{ShelfCards.isGroup(context,it)}, {pin(p,group=true)},onSubscriptions,true)
+                        Spacer(Modifier.height(12.dp))
+                        OwnedWidgetEntry()
                     }
                 }
             }
@@ -275,7 +279,7 @@ internal fun WidgetLibrary(
                 val existing=recordIds[style].orEmpty()
                 if(existing.isNotEmpty()) item { RecordSample(style,existing,true){addRecord(style)} }
             }
-            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0 && recordIds.values.all { it.isEmpty() })
+            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0 && ownedIds.isEmpty() && recordIds.values.all { it.isEmpty() })
                 item { Shortcut(Mark.ADD, "还没有卡片", "浏览样式库，添加第一张") { choice = 0 } }
             if (Part.DEVICES in active)
                 items(cards.orEmpty(), key = { it.id }) { card ->
@@ -303,6 +307,7 @@ internal fun WidgetLibrary(
                         }
                     }
                 }
+            if (Part.TRAFFIC in active) items(ownedIds, key = { "owned-" + it }) { OwnedWidgetEntry(it) }
             if (Part.TRAFFIC in active)
                 items(trafficIds, key = { "traffic" + it }) { id ->
                     val rev by WidgetListChanges.revision.collectAsState()
@@ -376,6 +381,7 @@ internal fun WidgetLibrary(
                         pin(p)
                     }
                 }
+                if (Part.TRAFFIC in active) item { OwnedWidgetEntry(shortcut = true) }
                 if (Part.DEVICES in active && hosts.isNotEmpty()) {
                     item { Section("自定义设备卡") }
                     items(Face.entries.toList(), key = { it.name }) { f ->
