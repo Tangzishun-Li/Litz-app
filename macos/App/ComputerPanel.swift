@@ -34,7 +34,7 @@ struct ComputerPanel: View {
                 }
             }
         } message: { link in
-            Text("请与 Windows 助手核对地址和证书指纹。\n\n\(link.host) · \(String(PCLink.port))\n\(link.fingerprint)\n\n仅验证状态，验证通过后才保存连接。")
+            Text("请与「Litz 电脑助手」核对地址和证书指纹。\n\n\(link.host) · \(String(PCLink.port))\n\(link.fingerprint)\n\n仅验证状态，验证通过后才保存连接。")
         }
         .alert("从这台 Mac 移除电脑连接？", isPresented: $removing) {
             Button("取消", role: .cancel) {}
@@ -44,7 +44,7 @@ struct ComputerPanel: View {
                 Task { await controls.forget() }
             }
         } message: {
-            Text("本机连接和钥匙串项目会一并删除。请在 Windows 助手中撤销这台 Mac 的授权。服务器和手机配对不受影响。")
+            Text("本机连接和钥匙串项目会一并删除。请在「Litz 电脑助手」中撤销这台 Mac 的授权。服务器和手机配对不受影响。")
         }
     }
 
@@ -112,7 +112,7 @@ struct ComputerPanel: View {
     private var setup: some View {
         Block {
             Heading("登记这台 Mac", "lock.shield")
-            FinePrint("两端先连接同一 Tailscale 网络。在 Windows 助手中单独为这台 Mac 生成连接串，或复制二维码图片。")
+            FinePrint("首次设置需在 Windows 电脑上安装「Litz 电脑助手」。与电脑登录同一 Tailscale 账号的设备中，手机和 Mac 须各有一台。请使用 Mac 专属连接串或二维码。")
             SecureField("LITZPC1 连接串", text: $input)
                 .textFieldStyle(.roundedBorder).controlSize(.large)
                 .accessibilityLabel("这台 Mac 专用的电脑连接串")

@@ -110,7 +110,7 @@ final class PCControls: ObservableObject {
         do {
             _ = try await storage(.remove)
             locked = false
-            notice = "本机连接已移除。请在 Windows 上撤销这台 Mac 的授权。"
+            notice = "本机连接已移除。请在「Litz 电脑助手」中撤销这台 Mac 的授权。"
         } catch {
             locked = true
             issue = .keychain

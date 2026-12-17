@@ -116,6 +116,11 @@ final class PCChannel: @unchecked Sendable {
 
     /// Transport errors after dispatch cannot prove that the computer did nothing.
     static func report(_ issue: PCProblem, for command: PCCommand, sent: Bool) -> PCProblem {
+        // Only a 409 rolled_back confirms the previous mode. A 502 failed after
+        // a Bettbox write leaves both the change and its rollback uncertain.
+        if sent, issue == .failed, command == .system || command == .tun {
+            return .modeUnconfirmed
+        }
         if sent, command != .status, [PCProblem.timeout, .offline, .invalidReply].contains(issue) {
             return .unconfirmed
         }

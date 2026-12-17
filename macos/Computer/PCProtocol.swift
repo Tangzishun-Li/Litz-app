@@ -57,15 +57,15 @@ enum PCCommand: String, CaseIterable, Sendable {
 
 enum PCProblem: Error, Equatable, Sendable {
     case invalidLink, keychain, offline, timeout, certificate, invalidReply, unauthorized, denied
-    case busy, unavailable, failed, rolledBack, unconfirmed, unknownMode, hidden
+    case busy, unavailable, failed, rolledBack, unconfirmed, modeUnconfirmed, unknownMode, hidden
 
     var message: String {
         switch self {
-        case .invalidLink: return "请使用 Windows 端为这台 Mac 生成的连接串或二维码图片。"
+        case .invalidLink: return "请使用「Litz 电脑助手」为这台 Mac 生成的连接串或二维码图片。"
         case .keychain: return "无法访问这台 Mac 的电脑凭据，请检查钥匙串权限。"
-        case .offline: return "电脑未响应，请检查两端的 Tailscale 和 Windows 助手。"
+        case .offline: return "电脑未响应，请检查两端的 Tailscale 和「Litz 电脑助手」。"
         case .timeout: return "读取超时，请检查 Tailscale 连接。"
-        case .certificate: return "电脑证书或地址不匹配，未发送凭据。请在 Windows 上重新核对。"
+        case .certificate: return "电脑证书或地址不匹配，未发送凭据。请在「Litz 电脑助手」中重新核对。"
         case .invalidReply: return "电脑回复无法识别，请核对两端的版本。"
         case .unauthorized: return "这台 Mac 的授权已失效，请在电脑上重新登记。"
         case .denied: return "电脑拒绝了这项操作，请检查该设备的权限。"
@@ -74,6 +74,7 @@ enum PCProblem: Error, Equatable, Sendable {
         case .failed: return "电脑未能完成操作，请在 Windows 上检查服务。"
         case .rolledBack: return "切换未完成，电脑已回退，请刷新状态。"
         case .unconfirmed: return "操作结果尚未确认，未重发。请先刷新状态。"
+        case .modeUnconfirmed: return "模式未确认，请先刷新"
         case .unknownMode: return "未识别 Bettbox 模式，请在电脑工具中指定目标模式。"
         case .hidden: return "请先在电脑工具中开启此快捷操作。"
         }

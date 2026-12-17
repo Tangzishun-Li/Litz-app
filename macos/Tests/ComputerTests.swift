@@ -135,6 +135,29 @@ final class ComputerTests: XCTestCase {
         }
     }
 
+    func testOnlySentBettboxFailuresLeaveModeUnconfirmed() {
+        let failed = Data(#"{"v":1,"code":"failed"}"#.utf8)
+        let reverted = Data(#"{"v":1,"code":"rolled_back"}"#.utf8)
+        for command in PCCommand.allCases {
+            XCTAssertThrowsError(try PCStatus.decode(failed, http: 502, for: command)) { error in
+                guard let problem = error as? PCProblem else { return XCTFail("Unexpected error") }
+                XCTAssertEqual(PCChannel.report(problem, for: command, sent: false), .failed)
+                let issue = PCChannel.report(problem, for: command, sent: true)
+                switch command {
+                case .system, .tun:
+                    XCTAssertEqual(issue, .modeUnconfirmed)
+                    XCTAssertEqual(issue.message, "模式未确认，请先刷新")
+                case .start, .status:
+                    XCTAssertEqual(issue, .failed)
+                }
+            }
+            XCTAssertThrowsError(try PCStatus.decode(reverted, http: 409, for: command)) { error in
+                guard let problem = error as? PCProblem else { return XCTFail("Unexpected error") }
+                XCTAssertEqual(PCChannel.report(problem, for: command, sent: true), .rolledBack)
+            }
+        }
+    }
+
     func testTransportFailureIsAmbiguousOnlyAfterAnActionWasSent() {
         for error in [PCProblem.timeout, .offline, .invalidReply] {
             XCTAssertEqual(PCChannel.report(error, for: .status, sent: true), error)
@@ -313,6 +336,35 @@ extension ComputerTests {
         XCTAssertEqual(controls.status?.mode, .tun)
         XCTAssertNil(controls.issue)
         XCTAssertEqual(fixture.commands.count, 7)
+    }
+
+    @MainActor
+    func testModeNotConfirmedClearsStaleStatusAndWaitsForManualRefresh() async throws {
+        let fixture = SyntheticComputer()
+        fixture.stored = try PCLink(invitation())
+        let controls = fixture.app()
+        await controls.restore()
+        // The menu's initial GET succeeds. Only its subsequent POST fails.
+        fixture.statusPaused = { [weak fixture] in fixture?.failure = .modeUnconfirmed }
+        await controls.switchMode()
+        XCTAssertEqual(fixture.commands, [.status, .tun])
+        XCTAssertNil(controls.checkedAt)
+        XCTAssertNil(controls.status)
+        XCTAssertNil(controls.notice)
+        XCTAssertEqual(controls.issue?.message, "模式未确认，请先刷新")
+        fixture.statusPaused = nil
+        fixture.failure = nil
+        fixture.output = PCStatus(rustDesk: .stopped, mode: .tun)
+        await controls.perform(.status)
+        XCTAssertEqual(fixture.commands, [.status, .tun, .status])
+        XCTAssertNil(controls.issue)
+        XCTAssertEqual(controls.status?.mode, .tun)
+        // The window's explicit target uses the same feedback, without a retry.
+        fixture.failure = .modeUnconfirmed
+        await controls.perform(.system)
+        XCTAssertEqual(fixture.commands, [.status, .tun, .status, .system])
+        XCTAssertNil(controls.status)
+        XCTAssertEqual(controls.issue, .modeUnconfirmed)
     }
 
     @MainActor
