@@ -14,12 +14,24 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 
 class MusicShelfUiTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
+    // Keep the failing dialog for FailureFrame, then release it while the Compose rule is still active.
+    private var releaseNasTrail: (() -> Unit)? = null
+    @get:Rule(order = 0) val afterFrame: TestRule = object : TestWatcher() {
+        override fun finished(description: Description) {
+            val release = releaseNasTrail ?: return
+            releaseNasTrail = null
+            release()
+        }
+    }
     @get:Rule val ui = createComposeRule()
     private val key = "a".repeat(24)
     private val list = "b".repeat(24)
@@ -342,6 +354,27 @@ class MusicShelfUiTest {
         val home=NasProfile(NasRoute.HOME,"https://home.invalid","listener","offline-profile","",false)
         val cursor=NasTrail()
         val stream=androidx.compose.runtime.mutableStateOf(true)
+        var firstFailure: Throwable? = null
+        fun record(stage: String, error: Throwable) {
+            val first = firstFailure
+            if (first != null) {
+                if (first !== error) first.addSuppressed(error)
+                return
+            }
+            firstFailure = error
+            // Activity destruction can abort the runner before JUnit prints the first failure.
+            // Send only fixed stage names, exception type and a line number, never the UI tree.
+            try {
+                val line = error.stackTrace.firstOrNull { it.fileName == "MusicShelfUiTest.kt" && it.lineNumber > 0 }
+                InstrumentationRegistry.getInstrumentation().sendStatus(2, android.os.Bundle().apply {
+                    putString("nasTrailStage", stage)
+                    putString("nasTrailFailure", error.javaClass.name)
+                    putInt("nasTrailLine", line?.lineNumber ?: -1)
+                })
+            } catch (diagnostic: Throwable) {
+                if (diagnostic !== error) error.addSuppressed(diagnostic)
+            }
+        }
         val catalogCount=java.util.concurrent.atomic.AtomicInteger()
         val jacket=artPng(android.graphics.Color.BLUE)
         val artReads=java.util.concurrent.atomic.AtomicInteger()
@@ -366,6 +399,23 @@ class MusicShelfUiTest {
             okhttp3.Response.Builder().protocol(okhttp3.Protocol.HTTP_1_1).request(req).code(200).message("OK")
                 .body(JSONObject().put("subsonic-response",root).toString().toResponseBody()).build()
         }.build()
+        releaseNasTrail = {
+            val bodyFailed = firstFailure != null
+            fun clean(stage: String, action: () -> Unit) {
+                try { action() } catch (error: Throwable) { record(stage, error) }
+            }
+            // Forgetting a profile emits a new revision to every still-mounted artwork producer.
+            clean("dismiss") {
+                ui.runOnUiThread { stream.value = false }
+                ui.waitForIdle()
+                ui.onNodeWithTag("nas-recordings").assertDoesNotExist()
+            }
+            clean("forget") { NasAccess.forget(c, NasRoute.HOME) }
+            clean("radio") { PlaybackTransport.radio = null }
+            clean("fixture") { PlaybackTransport.fixture = null }
+            if (!bodyFailed) firstFailure?.let { throw it }
+        }
+        var stage = "mount"
         try {
             NasAccess.select(c,home)
             ui.setContent {ChajianTheme {
@@ -375,45 +425,56 @@ class MusicShelfUiTest {
                 ui.waitUntil(12000){ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()}
                 ui.onNodeWithText(text).assertIsDisplayed()
             }
+            stage = "albums"
             loaded("专辑")
             ui.onNodeWithText("专辑").performClick()
             loaded("唱片 0")
+            stage = "album-art"
             expectBlueCover("nas-group-art")
+            stage = "album-scroll"
             ui.onNodeWithTag("nas-recordings").performScrollToIndex(20)
             loaded("唱片 20")
+            stage = "album-open"
             ui.onNodeWithText("唱片 20").performClick()
             loaded("歌曲 0")
+            stage = "track-art"
             expectBlueCover("track-art")
             assertEquals(1,artReads.get())
+            stage = "collect"
             ui.onNodeWithContentDescription("收录飞牛曲库").performClick()
             ui.onNodeWithText("仅当前页 · 128 首").performClick()
             ui.onNodeWithText("确认收录").performClick()
             loaded("新增 128 首")
             ui.onNodeWithText("完成").performClick()
+            stage = "track-scroll"
             ui.onNodeWithTag("nas-recordings").performScrollToIndex(70)
             loaded("歌曲 70")
+            stage = "reopen"
             ui.runOnIdle {stream.value=false}
             ui.waitForIdle()
             ui.runOnIdle {stream.value=true}
             loaded("歌曲 70")
             assertEquals(1,catalogCount.get())
             repeat(3) { pass ->
+                stage = "return-$pass"
                 ui.onNodeWithContentDescription("返回专辑或歌单列表").performClick()
                 loaded("唱片 20")
                 if (pass < 2) {
+                    stage = "revisit-$pass"
                     ui.onNodeWithText("唱片 20").performClick()
                     loaded("歌曲 70")
                 }
             }
+            stage = "close"
             ui.runOnIdle {stream.value=false}
             ui.waitForIdle()
+            stage = "change-library"
             assertEquals(NasRoutePage(),cursor.read("new connection"))
             val albums=NasPage(groups=List(36){NasGroup("r"+it,"唱片 $it","",128,true)})
             assertEquals(0 to 0,cursor.place(NasRoutePage(),albums))
-        } finally {
-            NasAccess.forget(c,NasRoute.HOME)
-            PlaybackTransport.radio=null
-            PlaybackTransport.fixture=null
+        } catch (error: Throwable) {
+            record(stage, error)
+            throw error
         }
     }
 
