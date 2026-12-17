@@ -7,6 +7,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "LitzCore", path: "Core"),
-        .testTarget(name: "LitzCoreTests", dependencies: ["LitzCore"], path: "Tests"),
+        .target(name: "LitzComputer", path: "Computer"),
+        .testTarget(name: "LitzCoreTests", dependencies: ["LitzCore", "LitzComputer"], path: "Tests"),
     ]
 )
