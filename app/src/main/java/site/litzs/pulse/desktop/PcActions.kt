@@ -19,7 +19,8 @@ import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.security.GeneralSecurityException
-import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 internal enum class PcAction(val pending: String) {
     PAIR("正在核对电脑"), FORGET("正在断开"), CHECK("正在查询状态"),
@@ -101,15 +102,20 @@ internal class PcActions(
             view.value = PcView(view.value.paired, active = action)
             return withContext(Dispatchers.IO) {
                 val job = currentCoroutineContext()
-                var posting = false
+                var dispatch: PcRequest? = null
                 fun guard() {
                     job.ensureActive()
                     denied(action)?.let { throw PcFailure(it) }
                 }
                 fun request(key: PcKey, op: PcRequest): PcStatus {
                     guard()
-                    posting = op != PcRequest.STATUS
-                    return exchange(key, op, ::guard)
+                    dispatch = null
+                    return exchange(key, op) {
+                        // The interceptor calls this after pinned TLS, immediately before sending.
+                        // Once it returns, a lost response cannot tell us whether the PC acted.
+                        guard()
+                        dispatch = op
+                    }
                 }
                 val result = try {
                     guard()
@@ -150,13 +156,18 @@ internal class PcActions(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    val uncertainWrite = dispatch != null && dispatch != PcRequest.STATUS
                     val issue = when (e) {
                         is PcFailure -> e.issue
                         is InterruptedIOException -> PcIssue.TIMEOUT
-                        is SSLException -> PcIssue.CERTIFICATE
+                        is SSLHandshakeException, is SSLPeerUnverifiedException -> when {
+                            dispatch == null -> PcIssue.CERTIFICATE
+                            uncertainWrite -> PcIssue.UNCONFIRMED
+                            else -> PcIssue.OFFLINE
+                        }
                         is ConnectException, is NoRouteToHostException -> PcIssue.OFFLINE
                         is GeneralSecurityException, is IllegalStateException -> PcIssue.STORAGE
-                        is IOException -> if (posting) PcIssue.UNCONFIRMED else PcIssue.OFFLINE
+                        is IOException -> if (uncertainWrite) PcIssue.UNCONFIRMED else PcIssue.OFFLINE
                         else -> PcIssue.UNCONFIRMED
                     }
                     PcResult(action, issue = issue)

@@ -34,6 +34,9 @@ import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 class DesktopActionsTest {
     @get:Rule val ui = createComposeRule()
@@ -191,6 +194,43 @@ class DesktopActionsTest {
         phone.answer = { throw ConnectException() }
         assertEquals(PcIssue.OFFLINE, phone.console.perform(PcAction.START).issue)
         assertEquals(listOf(PcRequest.TUN, PcRequest.SYSTEM, PcRequest.START), phone.calls)
+    }
+
+    @Test fun tlsFailureBeforeAuthenticationAndLostActionRepliesHaveDifferentFeedback() = runBlocking {
+        val sent = mutableListOf<PcRequest>()
+        val attempted = mutableListOf<PcRequest>()
+        var failBeforeSend = true
+        var failure: SSLException = SSLHandshakeException("fixture")
+        val console = PcActions({ true }, { code() }, {}, { null }) { _, op, beforeSend ->
+            attempted += op
+            if (failBeforeSend && op != PcRequest.STATUS) throw failure
+            beforeSend()
+            sent += op
+            if (op == PcRequest.STATUS) PcStatus("running", "system", false) else throw failure
+        }
+        assertEquals(PcIssue.CERTIFICATE, console.perform(PcAction.START).issue)
+        failure = SSLPeerUnverifiedException("fixture")
+        // A successful status request must not leak its dispatch state into the next handshake.
+        assertEquals(PcIssue.CERTIFICATE, console.perform(PcAction.SWITCH).issue)
+        assertEquals(listOf(PcRequest.STATUS), sent)
+        assertEquals(listOf(PcRequest.START, PcRequest.STATUS, PcRequest.TUN), attempted)
+        failBeforeSend = false
+        attempted.clear()
+        sent.clear()
+        for (lost in listOf(SSLException("fixture"), SSLHandshakeException("fixture"),
+            SSLPeerUnverifiedException("fixture"))) {
+            failure = lost
+            assertEquals(PcIssue.UNCONFIRMED, console.perform(PcAction.START).issue)
+            assertEquals("结果未确认", PcTile.RUST.subtitle(console.state.value, true, true))
+        }
+        assertEquals(PcIssue.UNCONFIRMED, console.perform(PcAction.SWITCH).issue)
+        assertEquals("结果未确认", PcTile.BETT.subtitle(console.state.value, true, true))
+        assertEquals(List(3) { PcRequest.START } + listOf(PcRequest.STATUS, PcRequest.TUN), sent)
+        assertEquals(sent, attempted)
+        val offline = Phone(code())
+        offline.answer = { throw SSLException("fixture") }
+        assertEquals(PcIssue.OFFLINE, offline.console.perform(PcAction.SWITCH).issue)
+        assertEquals(listOf(PcRequest.STATUS), offline.calls)
     }
 
     @Test fun disabledLockedAndConcurrentRequestsCannotEscapeBetweenStatusAndPost() = runBlocking {
