@@ -1,11 +1,19 @@
 package site.litzs.pulse
 
+import android.content.ClipData
 import android.database.sqlite.SQLiteDatabase
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,11 +21,13 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import site.litzs.pulse.sync.*
+import site.litzs.pulse.ui.ScanLuma
 import site.litzs.pulse.ui.theme.ChajianTheme
 
 class RealtimeSyncTest {
     @get:Rule val ui = createComposeRule()
     private val address = "https://sync.example.org/litz-sync/v1/"
+    private val firstCode = "O-" + "AZ27".repeat(6) + "BC"
     private val secret = SyncCipher.generate()
     private val account = SyncAccount(address, "ac".repeat(8), true, "01".repeat(16), "t".repeat(43), secret)
     private val cipher = SyncCipher(secret)
@@ -98,6 +108,89 @@ class RealtimeSyncTest {
         ui.onNodeWithText("授权并开启同步").assertDoesNotExist()
         ui.onNodeWithText("完成").performClick()
         ui.onNodeWithText("确认配对").assertDoesNotExist()
+    }
+
+    @Test fun syntheticOwnerQrAndPlainTextShareTheExactTwoLineContract() {
+        val target = "https://sync.example.org:8443/litz-sync/v1/"
+        val text = "$target\n$firstCode"
+        val qr = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 320, 320)
+        val pixels = ByteBuffer.wrap(ByteArray(320 * 320) {
+            (if (qr[it % 320, it / 320]) 0 else 255).toByte()
+        })
+        val camera = ScanLuma()
+        val decoded = try { camera.read(pixels, 320, 1, 0, 0, 320) } finally { camera.release() }
+        assertEquals(text, decoded)
+        for (raw in listOf(checkNotNull(decoded), text + "\n", text.replace("\n", "\r\n"),
+            text.replace("\n", "\r\n") + "\r\n")) {
+            val result = checkNotNull(OwnerSetup.parse(raw))
+            assertEquals(target, result.address)
+            assertEquals(firstCode, result.code)
+            assertFalse(result.toString().contains(firstCode))
+            assertEquals(target, OwnerSetup.fromClip(ClipData.newPlainText("fixture", raw))?.address)
+        }
+    }
+
+    @Test fun ownerSetupRejectsOtherRolesHiddenFieldsAndNonTextClipboardItems() {
+        val text = "$address\n$firstCode"
+        val badAddresses = listOf(
+            "https://sync.example.org", address.dropLast(1), address.replace("https:", "http:"),
+            address.replace("://", "://member@"), address + "?x", address + "#fragment",
+            address.replace("v1/", "v1/../v1/"), address.replace("v1/", "v1%2F"),
+            address.replace("sync.example", "sync\\example"), address.replace(".org/", ".org:/"),
+            address.replace(".org/", ".org:65536/"), address.replace(".org/", ".org:0/"),
+            address.replace("sync.example", "非ASCII.example"), " $address", "$address ",
+            "https://" + "a.".repeat(240) + "example.org/litz-sync/v1/",
+        )
+        for (bad in badAddresses) assertNull(OwnerSetup.parse("$bad\n$firstCode"))
+        val badCodes = listOf(firstCode.drop(1), firstCode + "A", firstCode.lowercase(),
+            firstCode.replace("O-", "M-"), firstCode.replace("O-", "R-"), "O-" + "0".repeat(26),
+            firstCode.dropLast(1) + "8", firstCode + " ", " " + firstCode)
+        for (bad in badCodes) assertNull(OwnerSetup.parse("$address\n$bad"))
+        for (bad in listOf("", text + "\n$secret", text + "\r\n\r\n", text + "\n\n",
+            text + "\r", text.replace("\n", "\r"), "\n$text", text + "\u0000", "\uFEFF$text")) {
+            assertNull(OwnerSetup.parse(bad))
+        }
+        assertNull(OwnerSetup.fromClip(null))
+        assertNull(OwnerSetup.fromClip(ClipData.newPlainText("fixture", text).apply {
+            addItem(ClipData.Item("extra"))
+        }))
+        assertNull(OwnerSetup.fromClip(ClipData.newHtmlText("fixture", text, "<b>fixture</b>")))
+        assertNull(OwnerSetup.fromClip(ClipData.newRawUri("fixture", android.net.Uri.parse("content://example.invalid/test"))))
+    }
+
+    @Test fun pasteIsUserInitiatedClearsOldKeyAndOnlyConfirmationSubmits() {
+        var reads = 0
+        var submissions = 0
+        var clip = ClipData.newPlainText("fixture", "$address\nM-" + "A".repeat(26))
+        ui.setContent {
+            ChajianTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    JoinPanel(false, { submissions++ }, null) { reads++; clip }
+                }
+            }
+        }
+        ui.onNodeWithText("扫描首机配对码").assertExists()
+        ui.onNodeWithTag("sync-pair-secret").performScrollTo().performTextReplacement(secret)
+        ui.runOnIdle { assertEquals(0, reads) }
+        fun paste() = ui.onNodeWithText("粘贴首机配对信息").performScrollTo().performClick()
+        paste()
+        ui.onNodeWithText("原输入未变", substring = true).assertExists()
+        ui.onNodeWithText("确认配对").assertIsNotEnabled()
+        ui.runOnIdle { clip = ClipData.newPlainText("fixture", "$address\r\n$firstCode\r\n") }
+        paste()
+        ui.onNodeWithText("已填入首机配对信息", substring = true).assertExists()
+        ui.onNodeWithTag("sync-pair-secret").assertDoesNotExist()
+        ui.onNodeWithText("确认配对").assertIsEnabled()
+        ui.onNodeWithTag("sync-pair-code").performScrollTo().performTextReplacement("M-" + "B".repeat(26))
+        ui.onNodeWithTag("sync-pair-secret").assertExists()
+        ui.onNodeWithText("确认配对").assertIsNotEnabled()
+        paste()
+        ui.runOnIdle {
+            assertEquals(3, reads)
+            assertEquals(0, submissions)
+        }
+        ui.onNodeWithText("确认配对").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(1, submissions) }
     }
 
     @Test fun pairUsesOnlyCodeAndKeyCheckAndOnlyTrustedRoutes() = runBlocking {
