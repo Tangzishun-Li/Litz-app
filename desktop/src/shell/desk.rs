@@ -121,7 +121,7 @@ impl Shell {
         let target = recent.unwrap_or(Library);
         let summary = target.summary(&self.store);
         let heading = match recent {
-            Some(p) => format!("继续使用{}", p.title()),
+            Some(p) => format!("上次打开 · {}", p.title()),
             None => "从收藏馆开始".to_owned(),
         };
         let secondary = summary

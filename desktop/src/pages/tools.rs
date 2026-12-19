@@ -1,6 +1,7 @@
 mod channel;
 mod protocol;
 mod tls;
+mod view;
 
 use crate::shared::Context;
 use channel::Guard;
@@ -211,112 +212,6 @@ impl Tools {
             })
         }));
     }
-
-    pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
-        if !self.loaded {
-            self.load(cx);
-        }
-        egui::ScrollArea::vertical().id_salt("pc1").auto_shrink([false,false]).show(ui,|ui|{
-            ui.heading("电脑工具");
-            ui.weak("通过 Tailscale 连接自己的 Windows 电脑");
-            ui.add_space(12.);
-            let busy=self.work.is_some();
-            let mut start=None;
-            if let Some(host)=&self.target {
-                card(ui,|ui|{
-                    ui.horizontal_wrapped(|ui|{
-                        ui.strong(host);
-                        if ui.add_enabled(!busy,egui::Button::new(Action::Query.title())).clicked() {start=Some(Action::Query);}
-                    });
-                    if let Some((status,checked))=&self.observed {ui.weak(format!("上次查询  {checked}"));
-                        ui.horizontal_wrapped(|ui|{
-                            ui.label(match status.service {
-                                Service::Running=>"RustDesk  运行中", Service::Stopped=>"RustDesk  已停止",
-                                Service::Disabled=>"RustDesk  已禁用", Service::Missing=>"RustDesk  未登记",
-                                Service::Unknown=>"RustDesk  状态未知",
-                            });
-                            ui.separator();
-                            ui.label(match status.mode { Mode::System=>"Bettbox  系统代理",Mode::Tun=>"Bettbox  虚拟网卡", Mode::Unknown=>"Bettbox  模式未知"});
-                        });
-                    } else {ui.weak("仅在你发起操作时连接，当前没有已确认的状态。");}
-                });
-                ui.add_space(10.);
-                card(ui,|ui|{
-                    ui.strong("本次运行的快捷权限");
-                    ui.add_enabled_ui(!busy,|ui|{
-                        ui.checkbox(&mut self.allow_start,"允许启动 RustDesk 服务");
-                        if self.allow_start && ui.button(Action::Start.title()).clicked(){self.pending=Some(Action::Start);}
-                        ui.separator();
-                        ui.checkbox(&mut self.allow_mode,"允许切换 Bettbox 网络模式");
-                        if self.allow_mode {
-                            ui.horizontal_wrapped(|ui|for op in [Action::System,Action::Tun,Action::Toggle] {
-                                if ui.button(op.title()).clicked(){ self.pending=Some(op); }
-                            });
-                        }
-                        if ui.button(Action::Forget.title()).clicked(){self.pending=Some(Action::Forget);}
-                        self.pending=self.pending.filter(|a|a.permitted(self.allow_start,self.allow_mode));
-                        if let Some(a)=self.pending {
-                            ui.separator();
-                            ui.label(match a{
-                                Action::Forget=>"仅移除本机授权信息，其他客户端不受影响。",
-                                Action::Start=>"将请求启动已有服务，无法安装或启用已禁用的服务。",
-                                _=>"切换网络可能中断远程连接。请确认能重新连接到这台电脑。",
-                            });
-                            ui.horizontal_wrapped(|ui|{
-                                if ui.button(format!("确认{}",a.title())).clicked(){ start=Some(a); }
-                                if ui.button("取消").clicked(){self.pending=None;}
-                            });
-                        }
-                    });
-                });
-            } else {
-                card(ui,|ui|{
-                    ui.strong("配对自己的电脑");
-                    ui.label("在 Litz 电脑助手中为本机生成专属连接串。请勿复用手机、旧 Mac 或服务器的授权。");
-                    ui.add_enabled_ui(!busy,|ui|{
-                        let mut field=egui::TextEdit::singleline(&mut self.input).password(true).char_limit(193)
-                            .hint_text("在此粘贴 PC1 连接串").desired_width(ui.available_width()).show(ui); field.state.clear_undoer(); field.state.store(ui.ctx(),field.response.id);
-                        match Link::parse(&self.input){
-                            Ok(link)=>{
-                                ui.label(format!("核对地址   {}",link.ip));
-                                ui.label("核对电脑助手显示的完整证书指纹");
-                                for part in link.fingerprint.as_bytes().chunks(24) {
-                                    ui.monospace(String::from_utf8_lossy(part).to_string());
-                                }
-                                if ui.button(Action::Pair.title()).clicked(){start=Some(Action::Pair);}
-                            }
-                            Err(msg) if !self.input.is_empty()=>{ui.label(msg);}
-                            _=>{}
-                        }
-                        ui.weak("配对只查询状态。启动服务和改变网络模式需另行开启并确认。");
-                    });
-                });
-            }
-            ui.add_space(10.);
-            if let Some(a)=start {
-                if let Err(e)=self.begin(a,ui.ctx(),cx){self.message=Some(Err(e));}
-            }
-            if let Some(work)=&self.work {
-                ui.horizontal_wrapped(|ui|{ui.spinner();ui.label(work.action.title());});
-            }
-            match self.message {
-                Some(Ok(msg))=>{ui.label(msg);}
-                Some(Err(msg))=>{ui.colored_label(ui.visuals().error_fg_color,msg);}
-                None=>{}
-            }
-        });
-    }
-}
-
-fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .corner_radius(16)
-        .inner_margin(18)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            add(ui);
-        });
 }
 
 #[cfg(test)]
