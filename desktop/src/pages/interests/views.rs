@@ -81,7 +81,13 @@ fn tile(ui: &mut Ui, item: &Item, label: &str) -> bool {
     ui.push_id(&item.key, |ui| {
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                chip(ui, item.origin.label());
+                source_icon(ui, item.origin, 30.);
+                ui.label(
+                    RichText::new(item.origin.label())
+                        .size(13.)
+                        .strong()
+                        .color(accent(ui)),
+                );
                 if item.missing {
                     ui.small("失效或不可见");
                 }
@@ -398,21 +404,9 @@ impl Interests {
     pub(super) fn saved(&mut self, ui: &mut Ui, global: &str) -> Result<(), String> {
         let space = self.atlas.active();
         if space.rows.is_empty() {
-            card(ui, |ui| {
-                title(ui, "收藏你的第一个项目、视频或笔记");
-                ui.label("从分享链接开始，或读取自己的收藏清单。");
-                ui.horizontal_wrapped(|ui| {
-                    if action(ui, "粘贴与文件", true) {
-                        self.open_add(Source::Local);
-                    }
-                    if ui.button("GitHub Stars").clicked() {
-                        self.open_add(Source::Github);
-                    }
-                    if ui.button("B 站收藏夹").clicked() {
-                        self.open_add(Source::Bili);
-                    }
-                });
-            });
+            if let Some(source) = welcome(ui) {
+                self.open_add(source);
+            }
             return Ok(());
         }
         let previous = self.filter.clone();
@@ -434,6 +428,20 @@ impl Interests {
             });
             if self.advanced {
                 filters(ui, &mut self.filter, space, &self.history);
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for p in self.history.profiles.iter().take(6) {
+                        let mut selected = self.filter.topic == p.name;
+                        if ui.toggle_value(&mut selected, limit(&p.name, 12)).changed() {
+                            self.filter.topic = if selected {
+                                p.name.clone()
+                            } else {
+                                String::new()
+                            };
+                            self.filter.visible_dates = false;
+                        }
+                    }
+                });
             }
         });
         if self.filter != previous {
@@ -709,7 +717,7 @@ impl Interests {
         let mut analyze = !space.analysis_off;
         let mut restore = false;
         let mut hide = None;
-        card(ui, |ui| {
+        navy(ui, |ui| {
             let years = h
                 .months
                 .keys()
@@ -876,7 +884,12 @@ fn filters(ui: &mut Ui, f: &mut Filter, space: &Space, h: &History) {
             ui.checkbox(&mut f.visible_dates, "仅回顾范围");
         }
     });
-    ui.horizontal_wrapped(|ui| {
+    let layout = if ui.available_width() < 480. {
+        egui::Layout::top_down(egui::Align::Min)
+    } else {
+        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)
+    };
+    ui.with_layout(layout, |ui| {
         ComboBox::from_id_salt("interest-year")
             .width(84.)
             .selected_text(match f.year {
@@ -965,11 +978,11 @@ fn chart(ui: &mut Ui, months: &[((i32, u32), usize)], picked: &mut Option<(i32, 
         }
         let selected = *picked == Some(key);
         let color = if selected {
-            Color32::from_rgb(202, 119, 59)
+            PEACH
         } else if n == 0 {
-            ui.visuals().weak_text_color()
+            Color32::from_rgb(93, 115, 138)
         } else {
-            accent(ui)
+            MINT
         };
         let top = base - 4. - 80. * n as f32 / peak;
         let radius = (width * 0.32).min(26.);
@@ -1000,4 +1013,217 @@ fn chart(ui: &mut Ui, months: &[((i32, u32), usize)], picked: &mut Option<(i32, 
             );
         }
     }
+}
+
+const NAVY: Color32 = Color32::from_rgb(24, 40, 60);
+const MINT: Color32 = Color32::from_rgb(133, 222, 198);
+const PEACH: Color32 = Color32::from_rgb(255, 192, 153);
+
+fn navy(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(NAVY)
+        .inner_margin(20)
+        .corner_radius(18)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let visuals = ui.visuals_mut();
+            visuals.dark_mode = true;
+            visuals.override_text_color = Some(Color32::from_rgb(228, 238, 251));
+            visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(49, 67, 86);
+            visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(64, 85, 103);
+            visuals.widgets.active.weak_bg_fill = Color32::from_rgb(37, 83, 80);
+            visuals.selection.bg_fill = Color32::from_rgb(31, 95, 88);
+            visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(216, 230, 247);
+            body(ui);
+        });
+}
+
+fn source_icon(ui: &mut Ui, origin: Origin, size: f32) {
+    use egui::{vec2, Rect, Shape, Stroke};
+    let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    let (bg, ink) = match origin {
+        Origin::Github => (
+            Color32::from_rgb(230, 236, 251),
+            Color32::from_rgb(61, 88, 166),
+        ),
+        Origin::Bili => (
+            Color32::from_rgb(216, 243, 236),
+            Color32::from_rgb(16, 121, 105),
+        ),
+        Origin::Red => (
+            Color32::from_rgb(253, 232, 220),
+            Color32::from_rgb(169, 76, 38),
+        ),
+    };
+    let draw = ui.painter_at(r);
+    let p = |x: f32, y: f32| r.center() + vec2(x, y) * (size / 40.);
+    let stroke = Stroke::new(2_f32, ink);
+    draw.rect_filled(r, 10., bg);
+    match origin {
+        Origin::Github => {
+            for x in [-5., 5.] {
+                for y in [-5., 5.] {
+                    draw.rect_stroke(
+                        Rect::from_min_max(p(x - 3.8, y - 3.8), p(x + 3.8, y + 3.8)),
+                        2.,
+                        stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+        Origin::Bili => {
+            draw.add(Shape::convex_polygon(
+                vec![p(-6., -8.), p(8., 0.), p(-6., 8.)],
+                ink,
+                Stroke::NONE,
+            ));
+        }
+        Origin::Red => {
+            draw.rect_stroke(
+                Rect::from_min_max(p(-8., -9.), p(8., 9.)),
+                2.,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            for y in [-4., 0., 4.] {
+                draw.line_segment([p(-4., y), p(if y < 4. { 4. } else { 1. }, y)], stroke);
+            }
+        }
+    }
+}
+
+fn welcome(ui: &mut Ui) -> Option<Source> {
+    let mut selected = None;
+    navy(ui, |ui| {
+        let width = ui.available_width();
+        let art = width >= 400.;
+        let corner = ui.next_widget_position();
+        if art {
+            let center = corner + egui::vec2(width - 68., 58.);
+            for (degrees, color) in [
+                (-21f32, Color32::from_rgb(165, 183, 254)),
+                (-7., PEACH),
+                (12., MINT),
+            ] {
+                let rotate = egui::emath::Rot2::from_angle(degrees.to_radians());
+                let p = |x: f32, y: f32| center + rotate * egui::vec2(x, y);
+                let draw = ui.painter();
+                let corners =
+                    egui::Rect::from_min_max(egui::pos2(-34., -44.), egui::pos2(34., 44.));
+                let points = [
+                    corners.left_top(),
+                    corners.right_top(),
+                    corners.right_bottom(),
+                    corners.left_bottom(),
+                ];
+                draw.add(egui::Shape::convex_polygon(
+                    points.map(|v| p(v.x, v.y)).to_vec(),
+                    color,
+                    egui::Stroke::new(7_f32, color),
+                ));
+                if degrees > 0. {
+                    draw.circle_filled(p(15., -25.), 5., NAVY);
+                    let green = Color32::from_rgb(16, 121, 105);
+                    for points in [
+                        [(-28., 0.), (-11., -20.), (8., 0.)],
+                        [(-10., 0.), (9., -13.), (27., 0.)],
+                    ] {
+                        draw.add(egui::Shape::convex_polygon(
+                            points.map(|(x, y)| p(x, y)).to_vec(),
+                            green,
+                            egui::Stroke::NONE,
+                        ));
+                    }
+                    for y in [13., 24.] {
+                        draw.line_segment(
+                            [p(-25., y), p(if y > 20. { 0. } else { 20. }, y)],
+                            egui::Stroke::new(3_f32, NAVY),
+                        );
+                    }
+                }
+            }
+        }
+        ui.scope(|ui| {
+            ui.set_min_height(116.);
+            if art {
+                ui.set_max_width(width - 148.);
+            }
+            ui.label(
+                RichText::new("从一条收藏开始")
+                    .size(23.)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            ui.label("把项目、视频和笔记放进同一段记忆。");
+            ui.add_space(5.);
+            if ui
+                .add(
+                    Button::new(RichText::new("开始导入").strong().color(NAVY))
+                        .fill(MINT)
+                        .corner_radius(12),
+                )
+                .clicked()
+            {
+                selected = Some(Source::Local);
+            }
+        });
+    });
+    ui.add_space(6.);
+    title(ui, "选择来源");
+    let items = [
+        (
+            Source::Github,
+            Origin::Github,
+            "GitHub Stars",
+            "按加星时间读取公开项目",
+        ),
+        (
+            Source::Bili,
+            Origin::Bili,
+            "B 站收藏",
+            "读取公开收藏夹内的视频",
+        ),
+        (
+            Source::Local,
+            Origin::Red,
+            "小红书与分享",
+            "粘贴链接或导入本机清单",
+        ),
+    ];
+    let columns = if ui.available_width() >= 602. { 3 } else { 1 };
+    for group in items.chunks(columns) {
+        ui.columns(columns, |uis| {
+            for (column, &(source, origin, name, caption)) in uis.iter_mut().zip(group) {
+                let response = Frame::new()
+                    .fill(column.visuals().window_fill())
+                    .inner_margin(16)
+                    .corner_radius(16)
+                    .show(column, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            source_icon(ui, origin, 42.);
+                            title(ui, name);
+                        });
+                        ui.small(caption);
+                    })
+                    .response
+                    .interact(egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.hovered() || response.has_focus() {
+                    column.painter().rect_stroke(
+                        response.rect,
+                        16.,
+                        egui::Stroke::new(1.5_f32, accent(column)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if response.clicked() {
+                    selected = Some(source);
+                }
+            }
+        });
+    }
+    ui.small("分享与清单只在本机预览。只有主动查询公开来源时才会联网。");
+    selected
 }
