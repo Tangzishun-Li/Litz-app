@@ -274,12 +274,18 @@ impl Interests {
         let today = Local::now().date_naive();
         self.today = Some(today);
         self.history = History::of(space, today);
+        if space.rows.is_empty() {
+            store.summary(MODULE, "添加收藏", "粘贴分享链接或导入公开收藏夹");
+            return;
+        }
         let updates = space.rows.values().filter(|row| row.fresh()).count();
-        store.summary(
-            MODULE,
-            &format!("{} 条收藏", space.rows.len()),
-            &format!("{} 条有日期  ·  {} 个新版本", self.history.dated, updates),
-        );
+        let detail = match (self.history.dated, updates) {
+            (0, 0) => "浏览项目、视频和笔记".to_owned(),
+            (0, n) => format!("{n} 个新版本"),
+            (n, 0) => format!("{n} 条已收录到时光"),
+            (n, m) => format!("{n} 条有日期  ·  {m} 个新版本"),
+        };
+        store.summary(MODULE, &format!("{} 条收藏", space.rows.len()), &detail);
     }
 
     fn load(&mut self, store: &mut Store) -> Result<(), String> {
@@ -606,7 +612,9 @@ impl Interests {
             ui.label(RichText::new(title).size(26.0).strong());
             if !self.blocked && self.view == View::Main && self.job.is_none() {
                 ui.add_space(8.0);
-                if ui.button("＋ 添加收藏").clicked() {
+                if (self.shelf != Shelf::Saved || !self.atlas.active().rows.is_empty())
+                    && ui.button("＋ 添加收藏").clicked()
+                {
                     self.open_add(Source::Local);
                 }
                 if ui.button("来源与空间").clicked() {
@@ -650,18 +658,46 @@ impl Interests {
         let busy = self.job.is_some();
         ui.add_enabled_ui(!busy, |ui| {
             if self.view == View::Main {
-                ui.horizontal_wrapped(|ui| {
-                    for (shelf, label) in [
-                        (Shelf::Saved, "收藏"),
-                        (Shelf::Discover, "发现"),
-                        (Shelf::News, "动态"),
-                        (Shelf::Time, "时光"),
-                    ] {
-                        if ui.selectable_value(&mut self.shelf, shelf, label).clicked() {
-                            self.message.clear();
-                        }
-                    }
-                });
+                egui::Frame::new()
+                    .fill(ui.visuals().window_fill())
+                    .inner_margin(5)
+                    .corner_radius(19)
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().min(460.));
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        let width = ((ui.available_width() - 12.) / 4.).clamp(52., 112.);
+                        ui.horizontal_wrapped(|ui| {
+                            for (shelf, label) in [
+                                (Shelf::Saved, "收藏"),
+                                (Shelf::Discover, "发现"),
+                                (Shelf::News, "动态"),
+                                (Shelf::Time, "时光"),
+                            ] {
+                                let selected = self.shelf == shelf;
+                                let navy = egui::Color32::from_rgb(24, 40, 60);
+                                let mint = egui::Color32::from_rgb(133, 222, 198);
+                                let (bg, fg) = match (selected, ui.visuals().dark_mode) {
+                                    (true, true) => (mint, navy),
+                                    (true, false) => (navy, egui::Color32::WHITE),
+                                    _ => (egui::Color32::TRANSPARENT, ui.visuals().text_color()),
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new(label).strong().color(fg))
+                                            .selected(selected)
+                                            .fill(bg)
+                                            .stroke(egui::Stroke::NONE)
+                                            .min_size(egui::vec2(width, 32.))
+                                            .corner_radius(15),
+                                    )
+                                    .clicked()
+                                {
+                                    self.shelf = shelf;
+                                    self.message.clear();
+                                }
+                            }
+                        });
+                    });
             }
             ui.add_space(10.0);
             ScrollArea::vertical()

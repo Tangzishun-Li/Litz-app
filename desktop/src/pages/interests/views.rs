@@ -245,14 +245,22 @@ impl Interests {
         let mut save = false;
         card(ui, |ui| {
             title(ui, format!("{}  ·  {} 条可选", batch.label, count));
-            ui.label(format!(
-                "原始 {}  ·  重复 {}  ·  跳过 {}  ·  已有 {}  ·  缺日期 {}",
-                report.total,
-                report.total.saturating_sub(count + report.skipped),
-                report.skipped,
-                review.existing.len(),
-                batch.rows.values().filter(|r| r.saved.is_none()).count()
-            ));
+            let notes = [
+                ("重复", report.total.saturating_sub(count + report.skipped)),
+                ("跳过", report.skipped),
+                ("已有", review.existing.len()),
+                (
+                    "缺日期",
+                    batch.rows.values().filter(|r| r.saved.is_none()).count(),
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, n)| *n > 0)
+            .map(|(label, n)| format!("{label} {n}"))
+            .collect::<Vec<_>>();
+            if !notes.is_empty() {
+                ui.label(format!("原始 {}  ·  {}", report.total, notes.join("  ·  ")));
+            }
             if report.partial() {
                 ui.label(format!("只合并已选内容，保留未见项目。{}", report.gap));
             }
@@ -455,7 +463,11 @@ impl Interests {
         let rows = self.filter.apply(space, &self.history, global);
         ui.horizontal_wrapped(|ui| {
             chip(ui, space_label(&self.atlas.current));
-            ui.label(format!("{} / {} 条", rows.len(), space.rows.len()));
+            if rows.len() == space.rows.len() {
+                ui.label(format!("{} 条收藏", rows.len()));
+            } else if !rows.is_empty() {
+                ui.label(format!("{} / {} 条", rows.len(), space.rows.len()));
+            }
             if !self.filter.topic.is_empty() {
                 chip(ui, &self.filter.topic);
             }
@@ -522,6 +534,10 @@ impl Interests {
             ui.small("仅在点击搜索时发送关键词。保存到本机不会改变 GitHub 上的 Star。");
         });
         if let Some((rows, label)) = &self.found {
+            if rows.is_empty() {
+                ui.label("没有匹配的项目，请更换关键词。");
+                return Ok(());
+            }
             ui.label(format!("{label}  ·  {} 项", rows.len()));
             let saved = &self.atlas.active().rows;
             let index = Index::of(saved);
@@ -657,7 +673,9 @@ impl Interests {
                     if action(ui, "去发现", true) {
                         self.shelf = Shelf::Discover;
                     }
-                    if ui.button("从收藏中挑选").clicked() {
+                    if space.rows.values().any(|i| i.origin == Origin::Github)
+                        && ui.button("从收藏中挑选").clicked()
+                    {
                         self.filter = Filter {
                             origin: Some(Origin::Github),
                             ..Default::default()
@@ -681,7 +699,11 @@ impl Interests {
         let mut read = false;
         let mut refresh = false;
         card(ui, |ui| {
-            title(ui, format!("{count} 个新版本  ·  跟踪 {} / 12", rows.len()));
+            if count == 0 {
+                title(ui, format!("已跟踪 {} 个项目", rows.len()));
+            } else {
+                title(ui, format!("{count} 个新版本  ·  跟踪 {} / 12", rows.len()));
+            }
             if let Some(stamp) = space.checked {
                 ui.label(format!("{}  ·  {}", day(from_ms(stamp)), space.update_info));
             }
@@ -727,6 +749,15 @@ impl Interests {
         let mut restore = false;
         let mut hide = None;
         navy(ui, |ui| {
+            if h.dated == 0 {
+                title(ui, "按收藏日期回顾");
+                if space.rows.is_empty() {
+                    ui.label("添加带日期的收藏后，这里会按月展示收藏记录。");
+                } else {
+                    ui.label("这些收藏缺少有效日期，可在收藏页按导入日期筛选。");
+                }
+                return;
+            }
             let years = h
                 .months
                 .keys()
@@ -772,10 +803,14 @@ impl Interests {
                         });
                     }
                 }
-                ui.small(format!(
-                    "历史可用 {} 条  ·  日期未知或异常 {} 条",
-                    h.dated, h.missing
-                ));
+                if h.missing > 0 {
+                    ui.small(format!(
+                        "历史可用 {} 条  ·  日期未知或异常 {} 条",
+                        h.dated, h.missing
+                    ));
+                } else {
+                    ui.small(format!("共 {} 条收藏记录", h.dated));
+                }
             });
             if h.limited {
                 ui.label("来源有缺口，仅显示已见记录，暂停判断回归或升温。");
@@ -793,7 +828,9 @@ impl Interests {
         if !analyze {
             ui.label("本机分析已关闭，收藏与日期仍可检索。");
         } else if h.profiles.is_empty() {
-            ui.label("加入带日期和标题的收藏，即可在这里查看主题变化。");
+            if h.dated > 0 {
+                ui.label("加入带日期和标题的收藏，即可在这里查看主题变化。");
+            }
         } else {
             let range = page_range(ui, &mut self.profile_page, h.profiles.len(), 12);
             let columns = if ui.available_width() >= 760. { 2 } else { 1 };
@@ -1159,16 +1196,16 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
                 ui.set_max_width(width - 148.);
             }
             ui.label(
-                RichText::new("从一条收藏开始")
+                RichText::new("收藏项目、视频和笔记")
                     .size(23.)
                     .strong()
                     .color(Color32::WHITE),
             );
-            ui.label("把项目、视频和笔记放进同一段记忆。");
+            ui.label("粘贴小红书、B 站或 GitHub 链接，预览后再保存。");
             ui.add_space(5.);
             if ui
                 .add(
-                    Button::new(RichText::new("开始导入").strong().color(NAVY))
+                    Button::new(RichText::new("粘贴链接或导入清单").strong().color(NAVY))
                         .fill(MINT)
                         .corner_radius(12),
                 )
@@ -1179,7 +1216,7 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
         });
     });
     ui.add_space(6.);
-    title(ui, "选择来源");
+    title(ui, "导入公开收藏");
     let items = [
         (
             Source::Github,
@@ -1193,14 +1230,8 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
             "B 站收藏",
             "读取公开收藏夹内的视频",
         ),
-        (
-            Source::Local,
-            Origin::Red,
-            "小红书与分享",
-            "粘贴链接或导入本机清单",
-        ),
     ];
-    let columns = if ui.available_width() >= 602. { 3 } else { 1 };
+    let columns = if ui.available_width() >= 490. { 2 } else { 1 };
     for group in items.chunks(columns) {
         ui.columns(columns, |uis| {
             for (column, &(source, origin, name, caption)) in uis.iter_mut().zip(group) {
@@ -1233,6 +1264,5 @@ fn welcome(ui: &mut Ui) -> Option<Source> {
             }
         });
     }
-    ui.small("分享与清单只在本机预览。只有主动查询公开来源时才会联网。");
     selected
 }
