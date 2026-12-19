@@ -3,6 +3,7 @@ package site.litzs.pulse
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.junit.Assert.*
@@ -109,6 +110,18 @@ class BeeJourneyTest {
         assertTrue(fake.writes.isEmpty())
     }
 
+    private fun selectRentForReview(): SemanticsNodeInteraction {
+        ui.onNodeWithTag("bee-category").performScrollTo().performClick()
+        waitFor(hasText("居住 / 房租"))
+        ui.onNodeWithText("居住 / 房租").performClick()
+        ui.waitUntil(15_000) {
+            ui.onAllNodes(hasContentDescription("取消选择"))
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        }
+        waitFor(hasTestTag("bee-review") and isEnabled())
+        return ui.onNodeWithTag("bee-review").performScrollTo().assertIsDisplayed().assertIsEnabled()
+    }
+
     @Test fun onlyFinalConfirmationCanWrite() {
         val fake = BeeFixture()
         mount(fake)
@@ -117,10 +130,7 @@ class BeeJourneyTest {
         waitFor(hasTestTag("bee-amount"))
         ui.onNodeWithTag("bee-amount").performTextInput("12.30")
         ui.onNodeWithTag("bee-review").assertIsNotEnabled()
-        ui.onNodeWithTag("bee-category").performScrollTo().performClick()
-        waitFor(hasText("居住 / 房租"))
-        ui.onNodeWithText("居住 / 房租").performClick()
-        ui.onNodeWithTag("bee-review").performScrollTo().performClick()
+        selectRentForReview().performClick()
         waitFor(hasTestTag("bee-confirm"))
         assertTrue(fake.writes.isEmpty())
         ui.onNodeWithContentDescription("返回修改").performClick()
@@ -143,11 +153,12 @@ class BeeJourneyTest {
         ui.onNodeWithTag("bee-add").performClick()
         waitFor(hasTestTag("bee-amount"))
         ui.onNodeWithTag("bee-amount").performTextInput("19.00")
-        ui.onNodeWithTag("bee-category").performScrollTo().performClick()
-        waitFor(hasText("居住 / 房租"))
-        ui.onNodeWithText("居住 / 房租").performClick()
-        ui.onNodeWithTag("bee-review").performScrollTo().performClick()
+        // The keyboard may still be moving the form after the separate picker closes.
+        // The confirmation test above exercises touch. Here invoke the visible button
+        // once so that the lost-receipt path cannot be confused with a missed tap.
+        selectRentForReview().performSemanticsAction(SemanticsActions.OnClick)
         waitFor(hasTestTag("bee-confirm"))
+        assertTrue(fake.writes.isEmpty())
         ui.onNodeWithTag("bee-confirm").performScrollTo().performClick()
         waitFor(hasTestTag("bee-pending") and isEnabled())
         ui.onNodeWithTag("bee-add").assertDoesNotExist()
