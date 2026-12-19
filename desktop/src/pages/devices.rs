@@ -1,0 +1,769 @@
+//! Desktop device, quota and traffic panels. None of these modules publish to sync.
+mod ai;
+mod gateway;
+mod meter;
+mod net;
+mod nodes;
+mod providers;
+mod traffic;
+
+pub use ai::Ai;
+pub use nodes::Nodes;
+
+use crate::shared::{now_ms, Context, Store};
+use chrono::{DateTime, Local};
+use egui::{Color32, RichText, Ui};
+use gateway::{Credentials, Mode, Pairing, RemoteQuota, Report};
+use meter::Meter;
+use net::{Job, Result};
+use serde::{de::DeserializeOwned, Serialize};
+use std::time::{Duration, Instant};
+
+const READ_KEY: &str = "devices.read.v1";
+const AGENT_KEY: &str = "devices.agent.v1";
+const CODEX_CACHE: &str = "devices.quota.v1";
+const SAVE_ERROR: &str = "未能保存，请确认本机加密存储可用后重试";
+const READ_ERROR: &str = "无法读取已有资料，已停止写入，请检查版本和加密存储";
+
+fn now() -> i64 {
+    now_ms() / 1000
+}
+
+fn valid_text(value: &str, max_chars: usize) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= max_chars
+        && !value.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+fn valid_time(value: i64) -> bool {
+    (1..=253_402_300_799).contains(&value)
+}
+
+fn stamp(time: i64) -> String {
+    DateTime::from_timestamp(time, 0)
+        .map(|time| {
+            time.with_timezone(&Local)
+                .format("%Y/%m/%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "时间未知".into())
+}
+
+fn matched(query: &str, text: &str) -> bool {
+    text.to_lowercase().contains(&query.trim().to_lowercase())
+}
+
+fn load<T: DeserializeOwned>(store: &Store, key: &str) -> Result<Option<T>> {
+    store
+        .secret(key)
+        .map(|raw| serde_json::from_str::<T>(&raw).map_err(|_| READ_ERROR))
+        .transpose()
+}
+
+fn save<T: Serialize>(store: &mut Store, key: &str, value: Option<&T>) -> Result<()> {
+    let previous = store.secret(key);
+    let raw = value
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| SAVE_ERROR)?;
+    if store
+        .set_secret(key, raw.as_deref())
+        .and_then(|_| store.flush())
+        .is_err()
+    {
+        if store.set_secret(key, previous.as_deref()).is_err() {
+            return Err("保存中断，恢复本机记录失败。请重启核对授权");
+        }
+        return Err(SAVE_ERROR);
+    }
+    Ok(())
+}
+
+fn summary(store: &mut Store, key: &str, heading: String, detail: String) {
+    if !store
+        .get_summary(key)
+        .is_some_and(|(h, d)| h == heading && d == detail)
+    {
+        store.summary(key, &heading, &detail);
+    }
+}
+
+fn accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(99, 220, 195)
+    } else {
+        Color32::from_rgb(16, 121, 105)
+    }
+}
+
+fn tile(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
+    let bg = if ui.visuals().dark_mode {
+        ui.visuals().panel_fill
+    } else {
+        Color32::WHITE
+    };
+    egui::Frame::new()
+        .fill(bg)
+        .inner_margin(16)
+        .corner_radius(16)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width().max(1.0));
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            draw(ui);
+        });
+    ui.add_space(6.);
+}
+
+// Preserve row-major tab order. Tiles wrap to a single column at narrow widths.
+fn grid<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, usize, &T)) {
+    let count = ((ui.available_width() + 10.) / 356.).floor().clamp(1., 3.) as usize;
+    let count = count.min(items.len().max(1));
+    for (row, chunk) in items.chunks(count).enumerate() {
+        ui.columns(count, |cols| {
+            for (col, (ui, item)) in cols.iter_mut().zip(chunk.iter()).enumerate() {
+                let i = row * count + col;
+                ui.push_id(i, |ui| tile(ui, |ui| draw(ui, i, item)));
+            }
+        });
+    }
+}
+
+fn title(ui: &mut Ui, name: &str) {
+    ui.label(RichText::new(name).size(26.).strong());
+}
+
+fn sub(ui: &mut Ui, name: impl Into<String>) {
+    ui.label(RichText::new(name).size(18.).strong());
+}
+
+fn muted(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).size(13.).weak());
+}
+
+fn error(ui: &mut Ui, text: &str) {
+    ui.colored_label(ui.visuals().error_fg_color, text);
+}
+
+fn primary(ui: &mut Ui, label: &str) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
+            .fill(Color32::from_rgb(16, 121, 105))
+            .corner_radius(9)
+            .min_size(egui::vec2(72., 32.)),
+    )
+    .clicked()
+}
+
+fn gauge(ui: &mut Ui, name: &str, percent: Option<f64>) {
+    let value = percent.map_or_else(|| "未提供".into(), |v| format!("{v:.1}%"));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(name);
+        ui.label(RichText::new(value).strong().color(accent(ui)));
+    });
+    if let Some(n) = percent {
+        ui.add(
+            egui::ProgressBar::new((n / 100.) as f32)
+                .fill(accent(ui))
+                .desired_height(6.),
+        );
+    }
+}
+
+fn field(ui: &mut Ui, value: &mut String, hint: &str, max: usize, password: bool) {
+    let widget = egui::TextEdit::singleline(value)
+        .hint_text(hint)
+        .char_limit(max + usize::from(password))
+        .desired_width(f32::INFINITY);
+    if password {
+        private_field(ui, widget);
+    } else {
+        ui.add(widget);
+    }
+}
+
+fn private_field(ui: &mut Ui, widget: egui::TextEdit<'_>) {
+    let mut output = widget.password(true).show(ui);
+    output.state.clear_undoer();
+    output.state.store(ui.ctx(), output.response.id);
+}
+
+fn json_box(ui: &mut Ui, value: &mut String, hint: &str) {
+    let mut out = egui::TextEdit::multiline(value)
+        .hint_text(hint)
+        .char_limit(262_145)
+        .desired_rows(5)
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    out.state.clear_undoer();
+    out.state.store(ui.ctx(), out.response.id);
+}
+
+fn page(ui: &mut Ui, id: impl std::hash::Hash, draw: impl FnOnce(&mut Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = egui::vec2(10., 8.);
+            ui.spacing_mut().interact_size.y = 30.;
+            draw(ui);
+            ui.add_space(16.);
+        });
+}
+
+#[derive(Default)]
+struct Form {
+    address: String,
+    input: String,
+    mode: Mode,
+    confirm: Option<Pairing>,
+    error: Option<&'static str>,
+}
+
+impl Form {
+    fn ui(&mut self, ui: &mut Ui) -> Option<Pairing> {
+        let mut submit = false;
+        if let Some(pair) = &self.confirm {
+            sub(ui, "核对授权");
+            ui.label(RichText::new(&pair.origin).strong().color(accent(ui)));
+            match self.mode {
+                Mode::Pair => error(
+                    ui,
+                    "兑换成功会替换该网关现有的 Mac 只读授权。手机绑定和电脑工具授权不变。",
+                ),
+                Mode::Join => {
+                    ui.label("仅登记这台电脑。上报负载需另外开启，未开启时不会上传。");
+                }
+                Mode::Token => {
+                    ui.label("只向此网关查询一次。验证成功后将替换本机保存的只读连接。");
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                submit = primary(
+                    ui,
+                    if self.mode == Mode::Token {
+                        "验证并保存"
+                    } else {
+                        "确认兑换"
+                    },
+                );
+                if ui.button("重新填写").clicked() {
+                    self.confirm = None;
+                }
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if self.mode == Mode::Join {
+                    sub(ui, "登记这台电脑");
+                } else {
+                    for (mode, label) in [(Mode::Pair, "手机配对码"), (Mode::Token, "已有只读令牌")]
+                    {
+                        if ui.selectable_value(&mut self.mode, mode, label).changed() {
+                            self.input.clear();
+                            self.error = None;
+                        }
+                    }
+                }
+            });
+            muted(
+                ui,
+                match self.mode {
+                    Mode::Pair => {
+                        "手机设置 → 连接 Mac。可在第二栏粘贴两行配对信息，配对码 15 分钟内有效。"
+                    }
+                    Mode::Token => "使用网关为桌面单独签发的令牌。不会读取手机或旧客户端的凭据。",
+                    Mode::Join => {
+                        "手机设备管理 → 添加监控设备。这里使用主机配对码，与只读码用途不同。"
+                    }
+                },
+            );
+            field(ui, &mut self.address, "https://…  网关地址", 1024, false);
+            if self.mode == Mode::Token {
+                field(ui, &mut self.input, "43 位桌面只读令牌", 128, true);
+            } else {
+                private_field(
+                    ui,
+                    egui::TextEdit::multiline(&mut self.input)
+                        .hint_text("20 位配对码，或地址与配对码两行")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(1201),
+                );
+            }
+            if let Some(msg) = self.error {
+                error(ui, msg);
+            }
+            if primary(ui, "核对地址") {
+                match Pairing::new(&self.address, &self.input, self.mode) {
+                    Ok(pair) => {
+                        self.confirm = Some(pair);
+                        self.input.clear();
+                        self.error = None;
+                    }
+                    Err(msg) => self.error = Some(msg),
+                }
+            }
+        }
+        if submit {
+            self.confirm.take()
+        } else {
+            None
+        }
+    }
+}
+
+enum Outcome {
+    Connected(Credentials, Option<Report>),
+    Updated(Report),
+    Uploaded,
+}
+
+#[derive(Default)]
+pub struct Devices {
+    loaded: bool,
+    blocked: bool,
+    read: Option<Credentials>,
+    agent: Option<Credentials>,
+    report: Option<Report>,
+    form: Option<Form>,
+    forget: Option<bool>,
+    work: Option<Job<Outcome>>,
+    pairing: bool,
+    uploading: bool,
+    revoked: bool,
+    problem: Option<&'static str>,
+    auto_read: bool,
+    next_read: Option<Instant>,
+    auto_upload: bool,
+    next_upload: Option<Instant>,
+    last_upload: Option<i64>,
+    meter: Meter,
+}
+
+impl Devices {
+    fn restore(&mut self, store: &mut Store) -> Result<()> {
+        self.loaded = true;
+        // The live gateway snapshot never survives restart or a disabled module.
+        store.remove(CODEX_CACHE);
+        for (key, collector) in [(READ_KEY, false), (AGENT_KEY, true)] {
+            if let Some(keys) = load::<Credentials>(store, key)? {
+                if matches!(keys, Credentials::Agent { .. }) != collector || keys.checked().is_err()
+                {
+                    return Err(READ_ERROR);
+                }
+                if collector {
+                    self.agent = Some(keys);
+                } else {
+                    self.read = Some(keys);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh(&mut self, store: &Store, ctx: &egui::Context) {
+        let Some(keys) = self.read.clone() else {
+            return;
+        };
+        if self.work.is_some() {
+            return;
+        }
+        self.next_read = Some(Instant::now() + Duration::from_secs(30));
+        self.problem = None;
+        self.uploading = false;
+        self.work = Some(Job::network(store, ctx, async move {
+            keys.fetch().await.map(Outcome::Updated)
+        }));
+    }
+
+    fn report_now(&mut self, store: &Store, ctx: &egui::Context) {
+        let (Some(keys), Some(sample)) = (self.agent.clone(), self.meter.latest().cloned()) else {
+            return;
+        };
+        if self.work.is_some() {
+            return;
+        }
+        self.uploading = true;
+        self.next_upload = Some(Instant::now() + Duration::from_secs(10));
+        self.problem = None;
+        self.work = Some(Job::network(store, ctx, async move {
+            keys.upload(&sample).await?;
+            Ok(Outcome::Uploaded)
+        }));
+    }
+
+    fn apply(&mut self, store: &mut Store, report: Report) -> Result<()> {
+        store.remove(CODEX_CACHE);
+        let codex = report
+            .subscriptions
+            .iter()
+            .find(|s| s.id == "codex-local")
+            .cloned();
+        self.report = Some(report);
+        if let Some(sub) = codex {
+            store.put(CODEX_CACHE, &sub).map_err(|_| SAVE_ERROR)?;
+        }
+        Ok(())
+    }
+
+    fn complete(
+        &mut self,
+        ctx: &egui::Context,
+        cx: &mut Context<'_>,
+        outcome: Result<Outcome>,
+    ) -> Result<()> {
+        let pairing = std::mem::take(&mut self.pairing);
+        let uploading = std::mem::take(&mut self.uploading);
+        if outcome.is_err() && !pairing {
+            if uploading {
+                self.auto_upload = false;
+            } else {
+                self.auto_read = false;
+            }
+            if matches!(outcome, Err(net::REVOKED)) && !uploading {
+                self.report = None;
+                self.revoked = true;
+                cx.store.remove(CODEX_CACHE);
+            }
+        }
+        match outcome? {
+            Outcome::Connected(keys, report) => {
+                let agent = matches!(keys, Credentials::Agent { .. });
+                if !agent {
+                    self.report = None;
+                    self.auto_read = false;
+                    cx.store.remove(CODEX_CACHE);
+                }
+                save(
+                    cx.store,
+                    if agent { AGENT_KEY } else { READ_KEY },
+                    Some(&keys),
+                )
+                .map_err(|_| "未能保存授权，请先在手机核对登记状态。已兑换的配对码不能再次使用")?;
+                self.form = None;
+                if agent {
+                    self.agent = Some(keys);
+                    self.auto_upload = false;
+                    self.last_upload = None;
+                    cx.notice = Some("已登记，尚未上传本机负载".into());
+                } else {
+                    self.read = Some(keys);
+                    self.revoked = false;
+                    cx.notice = Some("只读连接已保存".into());
+                    if let Some(report) = report {
+                        self.apply(cx.store, report)?;
+                    } else {
+                        self.refresh(cx.store, ctx);
+                    }
+                }
+            }
+            Outcome::Updated(report) => {
+                self.revoked = false;
+                self.apply(cx.store, report)?;
+            }
+            Outcome::Uploaded => self.last_upload = Some(now()),
+        }
+        Ok(())
+    }
+
+    pub fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
+        if !self.loaded {
+            self.problem = self.restore(cx.store).err();
+            self.blocked = self.problem.is_some();
+        }
+        self.meter.tick(ctx);
+        if !self.meter.running() {
+            self.auto_upload = false;
+        }
+        if let Some(done) = Job::poll(&mut self.work) {
+            self.problem = self.complete(ctx, cx, done).err();
+        }
+        if self.work.is_none() && self.form.is_none() && self.forget.is_none() {
+            let due = |when: Option<Instant>| when.is_none_or(|at| Instant::now() >= at);
+            if self.auto_read && due(self.next_read) {
+                self.refresh(cx.store, ctx);
+            }
+            if self.auto_upload && due(self.next_upload) {
+                self.report_now(cx.store, ctx);
+            }
+        }
+        if self.auto_read || self.auto_upload || self.work.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        let time = now();
+        let (heading, detail) = if let Some(report) = &self.report {
+            let count = report.nodes.iter().filter(|n| n.live(time)).count();
+            if count > 0 {
+                ctx.request_repaint_after(Duration::from_secs(2));
+            }
+            (
+                format!("{count} / {} 台在线", report.nodes.len()),
+                format!("只读采样 · {}", stamp(report.generated_at)),
+            )
+        } else if let Some(sample) = self.meter.latest() {
+            (
+                format!("本机 CPU  {:.0}%", sample.cpu),
+                format!("内存 {:.0}%", sample.memory),
+            )
+        } else if self.read.is_some() {
+            (
+                "只读监控".into(),
+                if self.revoked {
+                    "需重新授权"
+                } else {
+                    "打开后手动查询"
+                }
+                .into(),
+            )
+        } else {
+            ("设备管理".into(), "本机采样与只读连接".into())
+        };
+        summary(cx.store, "devices", heading, detail);
+    }
+
+    pub fn back(&mut self) -> bool {
+        if self.pairing {
+            return false;
+        }
+        self.form.take().is_some() || self.forget.take().is_some()
+    }
+
+    pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        if self.pairing {
+            cx.notice = Some("配对已中止，服务器可能已兑换配对码，请在手机核对".into());
+        }
+        cx.store.remove(CODEX_CACHE);
+        *self = Self::default();
+    }
+
+    fn disconnect(&mut self, store: &mut Store, agent: bool) -> Result<()> {
+        if !agent {
+            store.remove(CODEX_CACHE);
+        }
+        save::<Credentials>(store, if agent { AGENT_KEY } else { READ_KEY }, None)?;
+        self.forget = None;
+        if agent {
+            self.agent = None;
+            self.last_upload = None;
+            self.auto_upload = false;
+        } else {
+            self.auto_read = false;
+            self.read = None;
+            self.report = None;
+            self.revoked = false;
+        }
+        Ok(())
+    }
+
+    fn connections(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        if let Some(form) = &mut self.form {
+            if let Some(pair) = form.ui(ui) {
+                if cx.store.flush().is_err() {
+                    self.problem = Some(SAVE_ERROR);
+                    form.confirm = Some(pair);
+                } else {
+                    self.pairing = true;
+                    self.problem = None;
+                    self.work = Some(Job::network(cx.store, ui.ctx(), async move {
+                        let (keys, report) = pair.redeem().await?;
+                        Ok(Outcome::Connected(keys, report))
+                    }));
+                }
+            }
+            if !self.pairing && ui.button("取消").clicked() {
+                self.form = None;
+            }
+            return;
+        }
+        if let Some(agent) = self.forget {
+            sub(
+                ui,
+                if agent {
+                    "忘记本机上报授权？"
+                } else {
+                    "忘记只读连接？"
+                },
+            );
+            ui.label("只删除本地保存的凭据。请在手机上另行撤销服务器授权。");
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("确认忘记").clicked() {
+                    self.problem = self.disconnect(cx.store, agent).err();
+                }
+                if ui.button("取消").clicked() {
+                    self.forget = None;
+                }
+            });
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            sub(ui, "服务器只读监控");
+            if self.read.is_some() {
+                if primary(ui, "刷新") {
+                    self.refresh(cx.store, ui.ctx());
+                }
+                ui.checkbox(&mut self.auto_read, "本次每 30 秒刷新");
+            } else if primary(ui, "连接服务器") {
+                self.form = Some(Form::default());
+            }
+        });
+        if let Some(keys) = &self.read {
+            ui.label(keys.address());
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("更换授权").clicked() {
+                    self.form = Some(Form::default());
+                }
+                if ui.button("忘记只读连接").clicked() {
+                    self.forget = Some(false);
+                }
+            });
+        } else {
+            muted(
+                ui,
+                "用手机的「连接 Mac」配对码查看设备负载、Codex 额度和 RSS 未读总数。",
+            );
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            sub(ui, "向手机上报");
+            if self.agent.is_none() && ui.button("登记这台电脑").clicked() {
+                self.form = Some(Form {
+                    mode: Mode::Join,
+                    ..Form::default()
+                });
+            }
+        });
+        if let Some(keys) = &self.agent {
+            ui.label(keys.address());
+            muted(
+                ui,
+                "仅上报 CPU、核心数、内存和磁盘用量、收发速率与运行时间。不会传送文件或程序名称。",
+            );
+            let ready = self.meter.latest().is_some_and(meter::Sample::complete);
+            if !ready {
+                muted(ui, "请先开始本地采样，等待读数齐全。");
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(ready, |ui| {
+                    if ui.button("上报一次").clicked() {
+                        self.report_now(cx.store, ui.ctx());
+                    }
+                    ui.checkbox(&mut self.auto_upload, "本次每 10 秒上报");
+                });
+                if ui.button("忘记上报授权").clicked() {
+                    self.forget = Some(true);
+                }
+            });
+            if let Some(time) = self.last_upload {
+                muted(ui, format!("上次确认  {}", stamp(time)));
+            }
+        } else {
+            muted(ui, "用「添加监控设备」的主机码单独授权，不影响已有 Mac。");
+        }
+    }
+
+    fn dashboard(&self, ui: &mut Ui, cx: &mut Context<'_>, report: &Report) {
+        let time = now();
+        let visible: Vec<_> = report
+            .nodes
+            .iter()
+            .filter(|node| matched(cx.query, &node.name))
+            .collect();
+        ui.horizontal_wrapped(|ui| {
+            sub(ui, format!("设备  {}", visible.len()));
+            muted(ui, format!("上次读取  {}", stamp(report.generated_at)));
+            if let Some(total) = report.rss_unread {
+                ui.label(format!("RSS 未读  {total}"));
+            }
+            if cx.store.enabled("ai")
+                && !report.subscriptions.is_empty()
+                && ui.button("查看 AI 额度").clicked()
+            {
+                cx.navigate = Some("ai".into());
+            }
+        });
+        if visible.is_empty() {
+            muted(
+                ui,
+                if report.nodes.is_empty() {
+                    "网关尚无监控设备"
+                } else {
+                    "没有匹配的设备"
+                },
+            );
+        }
+        grid(ui, &visible, |ui, _, host| {
+            let live = host.live(time);
+            ui.horizontal_wrapped(|ui| {
+                sub(ui, &host.name);
+                if live {
+                    ui.colored_label(accent(ui), "在线");
+                } else {
+                    muted(ui, "离线 · 上次采样");
+                }
+            });
+            gauge(ui, "CPU", host.cpu_percent);
+            gauge(ui, "内存", host.memory_percent);
+            muted(
+                ui,
+                host.measured_at.map_or_else(|| "尚无采样".into(), stamp),
+            );
+        });
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        page(
+            ui,
+            ("devices", self.form.is_some() || self.forget.is_some()),
+            |ui| {
+                title(ui, "设备管理");
+                if let Some(message) = self.problem {
+                    error(ui, message);
+                }
+                if self.work.is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spinner();
+                        if self.pairing {
+                            ui.label("正在验证授权，请勿退出…");
+                        } else {
+                            ui.label(if self.uploading {
+                                "正在上报…"
+                            } else {
+                                "正在刷新…"
+                            });
+                            if ui.button("停止").clicked() {
+                                self.auto_read = false;
+                                self.auto_upload = false;
+                                self.work = None;
+                                if self.uploading {
+                                    self.problem = Some("上报可能已经送达，未收到确认");
+                                }
+                                self.uploading = false;
+                            }
+                        }
+                    });
+                }
+                if self.form.is_none() && self.forget.is_none() {
+                    tile(ui, |ui| {
+                        ui.add_enabled_ui(!self.uploading && !cx.store.is_preview(), |ui| {
+                            self.meter.ui(ui, cx.store.dir())
+                        });
+                    });
+                    if let Some(report) = &self.report {
+                        self.dashboard(ui, cx, report);
+                    }
+                }
+                tile(ui, |ui| {
+                    ui.add_enabled_ui(self.work.is_none() && !self.blocked, |ui| {
+                        self.connections(ui, cx)
+                    });
+                });
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;
