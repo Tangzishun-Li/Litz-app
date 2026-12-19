@@ -1,0 +1,524 @@
+//! The desktop bearer and the collector bearer have disjoint endpoints and scopes.
+//! A phone signing key, its session, PC1 and the sync service never enter this module.
+use super::{
+    meter::Sample,
+    net::{self, Result, INVALID, REVOKED},
+    valid_text, valid_time,
+};
+use reqwest::{Client, RequestBuilder};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+const BAD_ADDRESS: &str = "请填 HTTPS 域名，可带端口和 /pulse-edge，不能含账号、参数或其他路径";
+const BAD_CODE: &str = "请填写手机生成的 20 位配对码，可用空格或短横线分隔";
+const LOST: &str = "未收到有效配对结果，配对码可能已使用。请在手机核实后重新生成";
+const BAD_TOKEN: &str = "凭据格式有误，桌面只读令牌应为 43 位";
+const GATEWAY: &str = "/pulse-edge/desktop";
+const COLLECTOR: &str = "/pulse-edge/agent";
+
+pub(super) fn origin(text: &str) -> Result<String> {
+    let raw = text.trim();
+    let parsed = net::https(raw).ok_or(BAD_ADDRESS)?;
+    let path = raw[8..].split_once('/').map_or("", |(_, p)| p);
+    if raw.len() > 1024
+        || parsed.query().is_some()
+        || !matches!(path, "" | "pulse-edge" | "pulse-edge/")
+    {
+        return Err(BAD_ADDRESS);
+    }
+    Ok(parsed.origin().ascii_serialization())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Mode {
+    #[default]
+    Pair,
+    Token,
+    Join,
+}
+
+pub(super) struct Pairing {
+    pub origin: String,
+    pub mode: Mode,
+    code: String,
+}
+
+impl Pairing {
+    pub fn new(address: &str, raw: &str, mode: Mode) -> Result<Self> {
+        if raw.len() > 1200 {
+            return Err(BAD_CODE);
+        }
+        let (endpoint, code) = if raw.trim().contains('\n') && mode != Mode::Token {
+            let (line, code) = raw.trim().split_once('\n').ok_or(BAD_CODE)?;
+            let merged = origin(line)?;
+            if !address.trim().is_empty() && origin(address)? != merged {
+                return Err("两行配对信息与输入的服务器不一致，请清空地址后再核对");
+            }
+            (merged, code.trim())
+        } else {
+            (origin(address)?, raw.trim())
+        };
+        let code = if mode == Mode::Token {
+            if !valid_read(code) {
+                return Err(BAD_TOKEN);
+            }
+            code.to_owned()
+        } else {
+            let clean = code.replace([' ', '-'], "").to_ascii_uppercase();
+            if code.len() > 96
+                || clean.len() != 20
+                || !clean
+                    .bytes()
+                    .all(|c| c.is_ascii_uppercase() || (b'2'..=b'7').contains(&c))
+            {
+                return Err(BAD_CODE);
+            }
+            clean
+        };
+        Ok(Self {
+            origin: endpoint,
+            mode,
+            code,
+        })
+    }
+
+    fn request(&self, client: &Client) -> Result<RequestBuilder> {
+        let (path, payload) = match self.mode {
+            Mode::Pair => (
+                format!("{GATEWAY}/pair"),
+                serde_json::json!({"code": self.code}),
+            ),
+            Mode::Join => (
+                format!("{COLLECTOR}/join"),
+                serde_json::json!({"code": self.code, "kind": "node"}),
+            ),
+            Mode::Token => return Err(BAD_TOKEN),
+        };
+        Ok(client.post(format!("{}{path}", self.origin)).json(&payload))
+    }
+
+    pub async fn redeem(self) -> Result<(Credentials, Option<Report>)> {
+        if self.mode == Mode::Token {
+            let keys = Credentials::Read {
+                origin: self.origin,
+                token: self.code,
+            };
+            let report = keys.fetch().await?;
+            return Ok((keys, Some(report)));
+        }
+        #[derive(Deserialize)]
+        struct Receipt {
+            token: String,
+        }
+        let receipt: Receipt = net::read(self.request(&net::client()?)?, 1024)
+            .await
+            .map_err(|e| {
+                if e == REVOKED {
+                    "配对码已失效，或与所选授权类型不符"
+                } else {
+                    LOST
+                }
+            })?;
+        let keys = if self.mode == Mode::Join {
+            Credentials::Agent {
+                origin: self.origin,
+                token: receipt.token,
+            }
+        } else {
+            Credentials::Read {
+                origin: self.origin,
+                token: receipt.token,
+            }
+        };
+        keys.checked().map_err(|_| LOST)?;
+        Ok((keys, None))
+    }
+}
+
+fn valid_read(token: &str) -> bool {
+    token.len() == 43
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) enum Credentials {
+    Read { origin: String, token: String },
+    Agent { origin: String, token: String },
+}
+
+impl Credentials {
+    pub fn checked(&self) -> Result<()> {
+        match self {
+            Self::Read { origin: url, token } if origin(url)? == *url && valid_read(token) => {
+                Ok(())
+            }
+            Self::Agent { origin: url, token }
+                if origin(url)? == *url
+                    && token.len() == 64
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+            {
+                Ok(())
+            }
+            _ => Err(BAD_TOKEN),
+        }
+    }
+
+    pub fn address(&self) -> &str {
+        match self {
+            Self::Read { origin, .. } | Self::Agent { origin, .. } => origin,
+        }
+    }
+
+    fn read_request(&self, client: &Client) -> Result<RequestBuilder> {
+        self.checked()?;
+        let Self::Read { origin, token } = self else {
+            return Err(BAD_TOKEN);
+        };
+        Ok(client.get(format!("{origin}{GATEWAY}")).bearer_auth(token))
+    }
+
+    pub async fn fetch(&self) -> Result<Report> {
+        let report: Report = net::read(self.read_request(&net::client()?)?, 256 * 1024).await?;
+        report.checked()?;
+        Ok(report)
+    }
+
+    fn upload_request(&self, client: &Client, sample: &Sample) -> Result<RequestBuilder> {
+        self.checked()?;
+        let Self::Agent { origin, token } = self else {
+            return Err(BAD_TOKEN);
+        };
+        if !sample.complete() {
+            return Err("读数不完整，未上报。请检查本机采样权限");
+        }
+        Ok(client
+            .post(format!("{origin}{COLLECTOR}/report"))
+            .bearer_auth(token)
+            .json(sample))
+    }
+
+    pub async fn upload(&self, sample: &Sample) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Reply {
+            ok: bool,
+        }
+        let reply: Reply = net::read(self.upload_request(&net::client()?, sample)?, 4096).await?;
+        reply.ok.then_some(()).ok_or("服务器未确认上报")
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Host {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+    pub measured_at: Option<i64>,
+    pub cpu_percent: Option<f64>,
+    pub memory_percent: Option<f64>,
+}
+
+impl Host {
+    pub fn live(&self, now: i64) -> bool {
+        self.online
+            && self.measured_at.is_some_and(|at| at.abs_diff(now) <= 35)
+            && (self.cpu_percent.is_some() || self.memory_percent.is_some())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Window {
+    pub label: String,
+    pub remaining: f64,
+    pub resets_at: Option<i64>,
+}
+
+impl Window {
+    pub fn valid(&self) -> bool {
+        valid_text(&self.label, 64)
+            && (0.0..=100.0).contains(&self.remaining)
+            && self.resets_at.is_none_or(valid_time)
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RemoteQuota {
+    pub id: String,
+    pub name: String,
+    pub measured_at: i64,
+    pub windows: Vec<Window>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Report {
+    version: u32,
+    pub generated_at: i64,
+    pub nodes: Vec<Host>,
+    pub subscriptions: Vec<RemoteQuota>,
+    pub rss_unread: Option<i32>,
+}
+
+impl Report {
+    pub fn checked(&self) -> Result<()> {
+        if self.version != 1
+            || !valid_time(self.generated_at)
+            || self.nodes.len() > 256
+            || self.subscriptions.len() > 128
+            || self.rss_unread.is_some_and(|n| n < 0)
+        {
+            return Err(INVALID);
+        }
+        let mut ids = HashSet::new();
+        for node in &self.nodes {
+            if !valid_text(&node.id, 128)
+                || !valid_text(&node.name, 128)
+                || !ids.insert(&node.id)
+                || !node.measured_at.is_none_or(valid_time)
+                || [node.cpu_percent, node.memory_percent]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| !(0.0..=100.0).contains(&v))
+            {
+                return Err(INVALID);
+            }
+        }
+        ids.clear();
+        for sub in &self.subscriptions {
+            if !valid_text(&sub.id, 128)
+                || !valid_text(&sub.name, 128)
+                || !ids.insert(&sub.id)
+                || !valid_time(sub.measured_at)
+                || sub.windows.len() > 32
+                || !sub.windows.iter().all(Window::valid)
+            {
+                return Err(INVALID);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn secure_paste_and_fixed_desktop_origin() {
+        let good = "abcde-fghij-klmno pqrst";
+        let p = Pairing::new(
+            "",
+            &format!("https://FIXTURE.invalid:8443/pulse-edge/\r\n{good}"),
+            Mode::Pair,
+        )
+        .unwrap();
+        assert_eq!(p.origin, "https://fixture.invalid:8443");
+        assert_eq!(p.code, "ABCDEFGHIJKLMNOPQRST");
+        for bad in [
+            "http://fixture.invalid",
+            "https://",
+            "https://fixture.invalid?a",
+            "https://x@y.invalid",
+            "https://@fixture.invalid/",
+            "https://x#",
+            "https://fixture.invalid/%2e%2e/pulse-edge",
+            "https://x.invalid:0",
+            "https://x.invalid/..",
+            "https://x.invalid/pulse-edge/desktop",
+            "https://x.invalid\\other",
+            "https://%78.invalid",
+            "https://fixture.invalid//",
+            "https://a b/",
+        ] {
+            assert!(origin(bad).is_err(), "{bad}");
+        }
+        assert!(Pairing::new(
+            "https://one.invalid",
+            &format!("https://two.invalid\n{good}"),
+            Mode::Pair
+        )
+        .is_err());
+        assert!(Pairing::new("https://one.invalid", "11111111111111111111", Mode::Join).is_err());
+        assert!(Pairing::new("https://one.invalid", &"a".repeat(64), Mode::Token).is_err());
+    }
+
+    fn sample() -> Sample {
+        Sample {
+            cpu: 5.,
+            cores: 2,
+            memory: 50.,
+            memory_gb: 8.,
+            disk: Some(10.),
+            disk_gb: Some(100.),
+            rx: Some(1.),
+            tx: Some(2.),
+            uptime: 3,
+        }
+    }
+
+    #[test]
+    fn read_and_upload_are_not_interchangeable() {
+        let client = net::client().unwrap();
+        let url = "https://unit.invalid";
+        let read = Credentials::Read {
+            origin: url.into(),
+            token: "r".repeat(43),
+        };
+        let agent = Credentials::Agent {
+            origin: url.into(),
+            token: "f".repeat(64),
+        };
+        assert!(read.upload_request(&client, &sample()).is_err());
+        assert!(agent.read_request(&client).is_err());
+        let mut sparse = sample();
+        sparse.rx = None;
+        assert!(agent.upload_request(&client, &sparse).is_err());
+        let item = Pairing::new(url, &"g".repeat(20), Mode::Join)
+            .unwrap()
+            .request(&client)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(item.url().path(), "/pulse-edge/agent/join");
+        let data =
+            serde_json::from_slice::<Value>(item.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(data, json!({"code":"G".repeat(20),"kind":"node"}));
+        assert!(!item.headers().contains_key("authorization"));
+        let manual = Pairing::new(url, &"r".repeat(43), Mode::Token).unwrap();
+        assert!(manual.request(&client).is_err());
+    }
+
+    // The sole live network fixture listens on loopback with a one-test CA.
+    // The normal client remains strict and never sees this trust root.
+    #[tokio::test(flavor = "current_thread")]
+    async fn loopback_tls_checks_paths_payloads_no_redirects_and_bounded_reads() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let ca = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let client = net::builder()
+            .add_root_certificate(reqwest::Certificate::from_der(ca.cert.der()).unwrap())
+            .build()
+            .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![ca.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(ca.key_pair.serialize_der()).into(),
+        )
+        .unwrap();
+        let config = std::sync::Arc::new(config);
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in [
+                ("200 OK", json!({"token": "r".repeat(43)}).to_string()),
+                ("200 OK", json!({"version":1,"generatedAt":1,"nodes":[],"subscriptions":[],"rssUnread":0}).to_string()),
+                ("200 OK", json!({"ok":true}).to_string()),
+                ("302 Found", String::new()),
+                ("401 Unauthorized", String::new()),
+                ("200 OK", "x".repeat(1100)),
+            ] {
+                let until = Instant::now() + Duration::from_secs(8);
+                let stream = loop {
+                    if let Ok((stream, _)) = listener.accept() { break stream; }
+                    assert!(Instant::now() < until, "fixture timeout");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut socket = rustls::StreamOwned::new(rustls::ServerConnection::new(config.clone()).unwrap(), stream);
+                let mut request = Vec::new();
+                loop {
+                    let mut bytes = [0;1024];
+                    let n = socket.read(&mut bytes).unwrap();
+                    assert!(n > 0 && request.len() < 8192);
+                    request.extend_from_slice(&bytes[..n]);
+                    let plain = std::str::from_utf8(&request).unwrap();
+                    if let Some((fields,body)) = plain.split_once("\r\n\r\n") {
+                        let fields = fields.to_ascii_lowercase();
+                        let expected = fields.lines().find_map(|s| s.strip_prefix("content-length: "))
+                            .unwrap_or("0").parse::<usize>().unwrap();
+                        if body.len() == expected {
+                            requests.push((fields, body.to_string()));
+                            break;
+                        }
+                    }
+                }
+                write!(&mut socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\nLocation: /elsewhere\r\n\r\n{}", body.len(), body).unwrap();
+                socket.flush().unwrap();
+            }
+            requests
+        });
+        let pair = Pairing::new(&url, &"q".repeat(20), Mode::Pair).unwrap();
+        let receipt: Value = net::read(pair.request(&client).unwrap(), 1024)
+            .await
+            .unwrap();
+        let read = Credentials::Read {
+            origin: url.clone(),
+            token: receipt["token"].as_str().unwrap().into(),
+        };
+        let view: Report = net::read(read.read_request(&client).unwrap(), 256 * 1024)
+            .await
+            .unwrap();
+        assert!(view.checked().is_ok());
+        let agent = Credentials::Agent {
+            origin: url,
+            token: "f".repeat(64),
+        };
+        let receipt: Value = net::read(agent.upload_request(&client, &sample()).unwrap(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(receipt["ok"], true);
+        for error in ["已拒绝重定向，请使用最终 HTTPS 地址", REVOKED, INVALID] {
+            assert_eq!(
+                net::read::<Value>(read.read_request(&client).unwrap(), 1024)
+                    .await
+                    .unwrap_err(),
+                error
+            );
+        }
+        let requests = server.join().unwrap();
+        assert!(requests[0]
+            .0
+            .starts_with("post /pulse-edge/desktop/pair http/1.1"));
+        assert!(!requests[0].0.contains("authorization"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&requests[0].1).unwrap(),
+            json!({"code":"Q".repeat(20)})
+        );
+        assert!(requests[1]
+            .0
+            .starts_with("get /pulse-edge/desktop http/1.1"));
+        assert!(requests[1]
+            .0
+            .contains(&format!("authorization: bearer {}", "r".repeat(43))));
+        assert!(requests[1].1.is_empty());
+        assert!(requests[2]
+            .0
+            .starts_with("post /pulse-edge/agent/report http/1.1"));
+        assert!(requests[2]
+            .0
+            .contains(&format!("authorization: bearer {}", "f".repeat(64))));
+        let report: Value = serde_json::from_str(&requests[2].1).unwrap();
+        assert_eq!(report.as_object().unwrap().len(), 9);
+        assert!(report.get("manualProcesses").is_none());
+        assert!(report.get("name").is_none());
+    }
+}

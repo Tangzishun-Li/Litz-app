@@ -1,0 +1,713 @@
+use super::{
+    accent, error, field,
+    gateway::Window,
+    gauge, grid, json_box, load, matched, muted, now, page, primary,
+    providers::{Provider, Reading},
+    save, stamp, sub, summary, tile, title, valid_text, Context, Job, RemoteQuota, Result, Store,
+    CODEX_CACHE,
+};
+use chrono::{Local, NaiveDate};
+use egui::{RichText, Ui};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashSet, VecDeque},
+    time::{Duration, Instant},
+};
+
+const KEY: &str = "ai.accounts.v1";
+const INVALID: &str = "请检查 v1 快照的固定 ID、名称、到期日期、采样时间、周期及币种";
+const QWEN: &str =
+    "https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal/usage-detail";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Account {
+    id: String,
+    name: String,
+    expiry: String,
+    note: String,
+    reading: Reading,
+    hidden: bool,
+    direct: Option<(Provider, String)>,
+}
+
+impl Account {
+    fn valid(&self) -> bool {
+        valid_text(&self.name, 80)
+            && valid_text(&self.id, 160)
+            && self.note.len() <= 4096
+            && self.reading.valid()
+            && (self.expiry.is_empty() || self.expiry.parse::<NaiveDate>().is_ok())
+    }
+
+    fn due(&self) -> bool {
+        self.expiry
+            .parse::<NaiveDate>()
+            .is_ok_and(|d| (d - Local::now().date_naive()).num_days() <= 3)
+    }
+
+    fn source(&self) -> &'static str {
+        if self.direct.is_some() {
+            "官方直连"
+        } else if self.id.starts_with("import/") {
+            "导入快照"
+        } else {
+            "手动记录"
+        }
+    }
+}
+
+fn import(raw: &str) -> Result<Vec<Account>> {
+    // This import type deliberately cannot carry keys or create network accounts.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Import {
+        id: String,
+        name: String,
+        #[serde(default)]
+        expire_date: String,
+        #[serde(default)]
+        note: String,
+        #[serde(flatten)]
+        reading: Reading,
+    }
+    #[derive(Deserialize)]
+    struct Payload {
+        version: u32,
+        subscriptions: Vec<Import>,
+    }
+    if raw.len() > 262144 {
+        return Err("快照不能超过 256 KiB");
+    }
+    let payload: Payload = serde_json::from_str(raw).map_err(|_| INVALID)?;
+    if payload.version != 1 || !(1..=100).contains(&payload.subscriptions.len()) {
+        return Err("需包含 1 至 100 项订阅的 v1 快照");
+    }
+    let mut ids = HashSet::new();
+    let mut accounts = Vec::new();
+    for row in payload.subscriptions {
+        if !valid_text(row.id.trim(), 128) || !ids.insert(row.id.trim().to_owned()) {
+            return Err("服务 ID 无效或重复");
+        }
+        let account = Account {
+            id: format!("import/{}", row.id.trim()),
+            name: row.name.trim().into(),
+            expiry: row.expire_date.trim().into(),
+            note: row.note,
+            reading: row.reading,
+            ..Default::default()
+        };
+        if !account.valid() {
+            return Err(INVALID);
+        }
+        accounts.push(account);
+    }
+    Ok(accounts)
+}
+
+fn merge(target: &mut Vec<Account>, records: Vec<Account>) -> Result<()> {
+    for mut new in records {
+        if let Some(i) = target.iter().position(|a| a.id == new.id) {
+            if target[i].id.starts_with("import/")
+                && target[i].reading.measured_at > new.reading.measured_at
+            {
+                return Err("导入中包含更早的读数，未覆盖本地订阅");
+            }
+            new.hidden = target[i].hidden;
+            target[i] = new;
+        } else {
+            target.push(new);
+        }
+    }
+    if target.len() > 200 {
+        return Err("本机最多保存 200 项服务");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Direct,
+    Manual,
+    Import,
+}
+
+#[derive(Default)]
+struct Editor {
+    tab: Tab,
+    provider: Provider,
+    api_key: String,
+    text: String,
+    account: Account,
+    manual_quota: bool,
+}
+
+impl Editor {
+    fn manual(&mut self) -> Result<Account> {
+        let mut account = self.account.clone();
+        if account.id.is_empty() {
+            account.id = format!("local/{}", uuid::Uuid::new_v4());
+        }
+        account.name = account.name.trim().to_string();
+        let r = &mut account.reading;
+        r.currency = r.currency.trim().to_ascii_uppercase();
+        r.balance = r.balance.trim().into();
+        if r.balance.is_empty() {
+            r.currency.clear();
+        }
+        if !self.manual_quota {
+            r.windows.clear();
+        }
+        r.measured_at = (!r.windows.is_empty() || !r.balance.is_empty()).then(now);
+        if !account.valid() {
+            return Err("请检查名称、日期、金额、三位币种及周期名称");
+        }
+        Ok(account)
+    }
+
+    fn ui(&mut self, ui: &mut Ui) -> Result<Option<Edit>> {
+        let mut confirm = false;
+        if self.account.id.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Direct, "连接服务");
+                ui.selectable_value(&mut self.tab, Tab::Manual, "手动记录");
+                ui.selectable_value(&mut self.tab, Tab::Import, "导入快照");
+            });
+        }
+        match self.tab {
+            Tab::Direct => {
+                ui.horizontal_wrapped(|ui| {
+                    for p in Provider::ALL {
+                        if ui
+                            .selectable_value(&mut self.provider, p, p.name())
+                            .changed()
+                        {
+                            self.api_key.clear();
+                        }
+                    }
+                });
+                muted(
+                    ui,
+                    "此电脑将直连下方官方地址，验证成功后替换该服务的本机密钥。不会通过手机网关。",
+                );
+                ui.label(self.provider.url());
+                field(ui, &mut self.api_key, "API Key", 4096, true);
+                if primary(ui, "验证并保存") {
+                    if self.api_key.trim().is_empty() {
+                        return Err("请输入 API Key");
+                    }
+                    return Ok(Some(Edit::Connect(
+                        self.provider,
+                        self.api_key.trim().into(),
+                    )));
+                }
+            }
+            Tab::Import => {
+                muted(ui, "粘贴 v1 subscriptions JSON。同一导入 ID 将更新，不影响直连账户。只需额度记录，请勿粘贴登录资料。");
+                json_box(ui, &mut self.text, "粘贴额度快照");
+                if primary(ui, "导入到本机") {
+                    return Ok(Some(Edit::Local(import(&self.text)?)));
+                }
+            }
+            Tab::Manual => {
+                let a = &mut self.account;
+                field(ui, &mut a.name, "服务名称", 80, false);
+                field(ui, &mut a.expiry, "到期日 · YYYY-MM-DD，可留空", 10, false);
+                field(ui, &mut a.note, "备注", 400, false);
+                ui.columns(2, |cols| {
+                    field(
+                        &mut cols[0],
+                        &mut a.reading.balance,
+                        "余额，可留空",
+                        38,
+                        false,
+                    );
+                    field(
+                        &mut cols[1],
+                        &mut a.reading.currency,
+                        "币种，如 CNY",
+                        3,
+                        false,
+                    );
+                });
+                ui.checkbox(&mut self.manual_quota, "记录单个额度周期");
+                if self.manual_quota {
+                    if a.reading.windows.is_empty() {
+                        a.reading.windows.push(Window {
+                            label: "本月".into(),
+                            remaining: 0.,
+                            resets_at: None,
+                        });
+                    }
+                    let w = &mut a.reading.windows[0];
+                    field(ui, &mut w.label, "周期", 30, false);
+                    ui.add(
+                        egui::Slider::new(&mut w.remaining, 0.0..=100.)
+                            .text("剩余 %")
+                            .fixed_decimals(1),
+                    );
+                }
+                confirm = primary(ui, "保存记录");
+            }
+        }
+        if confirm {
+            Ok(Some(Edit::Local(vec![self.manual()?])))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+enum Edit {
+    Connect(Provider, String),
+    Local(Vec<Account>),
+}
+enum Action {
+    Refresh(usize),
+    Edit(usize),
+    Hidden(usize),
+    Remove(usize),
+    Delete(usize),
+    Cancel,
+}
+
+#[derive(Default)]
+pub struct Ai {
+    initialized: bool,
+    blocked: bool,
+    items: Vec<Account>,
+    edit: Option<Editor>,
+    remove: Option<usize>,
+    pending: Option<Job<Account>>,
+    queue: VecDeque<Account>,
+    problem: Option<&'static str>,
+    show_hidden: bool,
+    auto: bool,
+    next: Option<Instant>,
+}
+
+impl Ai {
+    fn commit(&mut self, store: &mut Store, new: Vec<Account>) -> Result<()> {
+        save(store, KEY, Some(&new))?;
+        self.items = new;
+        Ok(())
+    }
+
+    fn add(&mut self, store: &mut Store, records: Vec<Account>) -> Result<()> {
+        let mut updated = self.items.clone();
+        merge(&mut updated, records)?;
+        self.commit(store, updated)?;
+        self.edit = None;
+        Ok(())
+    }
+
+    fn start(&mut self, store: &Store, ctx: &egui::Context, mut account: Account) {
+        self.pending = Some(Job::network(store, ctx, async move {
+            let (provider, key) = account.direct.as_ref().ok_or("尚未连接")?;
+            account.reading = provider.fetch(key).await?;
+            Ok(account)
+        }));
+    }
+
+    fn refresh_all(&mut self) {
+        self.problem = None;
+        self.next = Some(Instant::now() + Duration::from_secs(15 * 60));
+        self.queue = self
+            .items
+            .iter()
+            .filter(|i| i.direct.is_some() && !i.hidden)
+            .cloned()
+            .collect();
+    }
+
+    fn busy(&self) -> bool {
+        self.pending.is_some() || !self.queue.is_empty()
+    }
+
+    pub fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
+        if !self.initialized {
+            self.initialized = true;
+            match load(cx.store, KEY) {
+                Ok(items) => self.items = items.unwrap_or_default(),
+                Err(e) => {
+                    self.problem = Some(e);
+                    self.blocked = true;
+                }
+            }
+        }
+        if let Some(result) = Job::poll(&mut self.pending) {
+            if let Err(e) = result.and_then(|account| self.add(cx.store, vec![account])) {
+                self.problem = Some(e);
+                self.auto = false;
+            }
+        }
+        if self.auto
+            && !self.busy()
+            && self.edit.is_none()
+            && self.remove.is_none()
+            && self.next.is_none_or(|at| at <= Instant::now())
+        {
+            self.refresh_all();
+        }
+        if self.pending.is_none() {
+            if let Some(item) = self.queue.pop_front() {
+                self.start(cx.store, ctx, item);
+            }
+        }
+        let remote = remote(cx.store);
+        let visible =
+            self.items.iter().filter(|a| !a.hidden).count() + usize::from(remote.is_some());
+        let due = self.items.iter().filter(|a| !a.hidden && a.due()).count();
+        let detail = if due > 0 {
+            format!("{due} 项临近到期或已到期")
+        } else if visible == 0 {
+            "连接服务或导入快照".into()
+        } else {
+            "查看余额与重置周期".into()
+        };
+        summary(cx.store, "ai", format!("{visible} 项 AI 订阅"), detail);
+        if self.busy() || self.auto || visible > 0 {
+            ctx.request_repaint_after(Duration::from_secs(if self.busy() { 1 } else { 60 }));
+        }
+    }
+
+    pub fn deactivate(&mut self, _: &mut Context<'_>) {
+        *self = Self::default();
+    }
+    pub fn back(&mut self) -> bool {
+        if self.edit.take().is_some() {
+            self.pending = None;
+            self.problem = None;
+            true
+        } else {
+            self.remove.take().is_some()
+        }
+    }
+
+    fn act(&mut self, action: Action, ctx: &egui::Context, store: &mut Store) -> Result<()> {
+        let mut changed = self.items.clone();
+        match action {
+            Action::Refresh(i) => self.start(store, ctx, changed[i].clone()),
+            Action::Edit(i) => {
+                let account = changed[i].clone();
+                self.edit = Some(Editor {
+                    tab: Tab::Manual,
+                    manual_quota: !account.reading.windows.is_empty(),
+                    account,
+                    ..Editor::default()
+                });
+            }
+            Action::Hidden(i) => {
+                changed[i].hidden = !changed[i].hidden;
+                self.commit(store, changed)?;
+            }
+            Action::Remove(i) => self.remove = Some(i),
+            Action::Delete(i) => {
+                changed.remove(i);
+                self.commit(store, changed)?;
+                self.remove = None;
+            }
+            Action::Cancel => self.remove = None,
+        }
+        Ok(())
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        page(ui, ("ai", self.edit.is_some()), |ui| {
+            let busy = self.busy();
+            ui.horizontal_wrapped(|ui| {
+                title(ui, "AI 订阅");
+                if busy {
+                    ui.spinner();
+                    if ui.button("停止查询").clicked() {
+                        self.pending = None;
+                        self.queue.clear();
+                        self.auto = false;
+                    }
+                } else if self.edit.is_none() && self.remove.is_none() && !self.blocked {
+                    if primary(ui, "添加订阅") {
+                        self.problem = None;
+                        self.edit = Some(Editor::default());
+                    }
+                    if self.items.iter().any(|a| a.direct.is_some() && !a.hidden) {
+                        if ui.button("刷新直连").clicked() {
+                            self.refresh_all();
+                            ui.ctx().request_repaint();
+                        }
+                        ui.checkbox(&mut self.auto, "本次每 15 分钟刷新");
+                    }
+                }
+            });
+            if let Some(message) = self.problem {
+                error(ui, message);
+            }
+            if self.blocked {
+                return;
+            }
+            if self.edit.is_some() {
+                tile(ui, |ui| {
+                    let result = ui
+                        .add_enabled_ui(!busy, |ui| self.edit.as_mut().unwrap().ui(ui))
+                        .inner;
+                    match result {
+                        Ok(Some(Edit::Local(records))) => {
+                            self.problem = self.add(cx.store, records).err()
+                        }
+                        Ok(Some(Edit::Connect(p, k))) => {
+                            self.problem = None;
+                            self.start(
+                                cx.store,
+                                ui.ctx(),
+                                Account {
+                                    id: format!("api/{}", p.name()),
+                                    name: p.name().into(),
+                                    direct: Some((p, k)),
+                                    ..Account::default()
+                                },
+                            );
+                        }
+                        Err(e) => self.problem = Some(e),
+                        _ => (),
+                    }
+                    if ui.button("返回").clicked() {
+                        self.back();
+                    }
+                });
+                return;
+            }
+            if let Some(r) = remote(cx.store).filter(|r| matched(cx.query, &r.name)) {
+                tile(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        sub(ui, "Codex");
+                        muted(ui, format!("只读网关 · {}", stamp(r.measured_at)));
+                        if ui.button("前往设备刷新").clicked() {
+                            cx.navigate = Some("devices".to_string());
+                        }
+                    });
+                    show_windows(ui, &r.windows);
+                });
+            }
+            if self.items.iter().any(|i| i.hidden) {
+                ui.checkbox(&mut self.show_hidden, "显示已隐藏服务");
+            }
+            let visible: Vec<_> = self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| {
+                    (self.show_hidden || !a.hidden)
+                        && (matched(cx.query, &a.name) || matched(cx.query, &a.note))
+                })
+                .collect();
+            let mut action = None;
+            grid(ui, &visible, |ui, _, &(i, a)| {
+                sub(ui, &a.name);
+                muted(
+                    ui,
+                    format!(
+                        "{}  ·  {}",
+                        a.source(),
+                        a.reading.measured_at.map_or_else(|| "无采样".into(), stamp)
+                    ),
+                );
+                if a.hidden {
+                    muted(ui, "已隐藏 · 不参与自动刷新");
+                }
+                let r = &a.reading;
+                if !r.balance.is_empty() {
+                    ui.label(
+                        RichText::new(format!("{}  {}", r.balance, r.currency))
+                            .size(23.)
+                            .strong()
+                            .color(accent(ui)),
+                    );
+                }
+                show_windows(ui, &r.windows);
+                if !r.detail.is_empty() {
+                    ui.label(&r.detail);
+                }
+                if !a.expiry.is_empty() {
+                    if a.due() {
+                        error(ui, &format!("请核对到期日  {}", a.expiry));
+                    } else {
+                        ui.label(format!("到期  {}", a.expiry));
+                    }
+                }
+                if !a.note.is_empty() {
+                    muted(ui, &a.note);
+                }
+                if self.remove == Some(i) {
+                    ui.label("删除这项订阅和本机保存的密钥？");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("确认删除").clicked() {
+                            action = Some(Action::Delete(i));
+                        }
+                        if ui.button("取消").clicked() {
+                            action = Some(Action::Cancel);
+                        }
+                    });
+                } else if self.remove.is_none() && !busy && self.queue.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        if a.direct.is_some() && ui.button("刷新").clicked() {
+                            action = Some(Action::Refresh(i));
+                        }
+                        if a.id.starts_with("local/") && ui.button("编辑").clicked() {
+                            action = Some(Action::Edit(i));
+                        }
+                        if ui.button(if a.hidden { "显示" } else { "隐藏" }).clicked() {
+                            action = Some(Action::Hidden(i));
+                        }
+                        if ui.button("删除").clicked() {
+                            action = Some(Action::Remove(i));
+                        }
+                    });
+                }
+            });
+            if visible.is_empty() && !cx.query.is_empty() {
+                muted(ui, "没有匹配的本机订阅");
+            }
+            if let Some(act) = action {
+                self.problem = self.act(act, ui.ctx(), cx.store).err();
+            }
+            tile(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    sub(ui, "更多用量来源");
+                    if cx.store.enabled("devices") && ui.button("Codex · 连接设备").clicked() {
+                        cx.navigate = Some("devices".into());
+                    }
+                    ui.add_enabled_ui(!cx.store.is_preview(), |ui| {
+                        ui.hyperlink_to("Qwen · 百炼控制台", QWEN)
+                    });
+                });
+                if self.items.is_empty() {
+                    muted(
+                        ui,
+                        "可添加 DeepSeek、OpenCode Go、GLM、MiniMax、MiMo 或离线记录。",
+                    );
+                }
+            });
+        });
+    }
+}
+
+fn remote(store: &Store) -> Option<RemoteQuota> {
+    if !store.enabled("devices") {
+        return None;
+    }
+    let r = store.get::<RemoteQuota>(CODEX_CACHE)?;
+    let time = now();
+    (r.id == "codex-local" && (time - 7200..=time + 60).contains(&r.measured_at)).then_some(r)
+}
+
+fn show_windows(ui: &mut Ui, windows: &[Window]) {
+    for w in windows {
+        let label = match w.label.as_str() {
+            "5h" => "5 小时",
+            "7d" => "7 天",
+            other => other,
+        };
+        gauge(ui, &format!("{label} 剩余"), Some(w.remaining));
+        if let Some(reset) = w.resets_at {
+            let state = if reset <= now() {
+                "已到重置时间，请刷新"
+            } else {
+                "重置"
+            };
+            muted(ui, format!("{state}  {}", stamp(reset)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{context, layout, ui_context};
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn snapshots_cannot_create_connections_or_overwrite_newer_readings() {
+        let item = json!({"id":"api/GLM","name":"示例账单","expireDate":"2030-05-12",
+            "measuredAt":200, "windows":[{"label":"5h","remaining":34.5}],
+            "direct":["Glm","fixture"],"api_key":"ignored"});
+        let doc = |rows| json!({"version":1, "subscriptions":rows}).to_string();
+        let mut rows = import(&doc(json!([item]))).unwrap();
+        assert_eq!(rows[0].reading.windows[0].remaining, 34.5);
+        assert!(rows[0].direct.is_none());
+        assert!(rows[0].id.starts_with("import/"));
+        assert!(import(&doc(json!([item, item]))).is_err());
+        let mut older = item.clone();
+        older["measuredAt"] = json!(100);
+        assert!(merge(&mut rows, import(&doc(json!([older]))).unwrap()).is_err());
+        assert_eq!(rows[0].reading.measured_at, Some(200));
+        for bad in [
+            json!({"name":"A"}),
+            json!({"name":"B","id":"b","expireDate":"2031-02-29"}),
+            json!({"name":"C","id":"c","balance":"2","currency":"EUR"}),
+            json!({"name":"D","id":"d","measuredAt":1,"windows":[{"label":"5h","remaining":105}]}),
+        ] {
+            assert!(import(&doc(json!([bad]))).is_err());
+        }
+    }
+
+    #[test]
+    fn records_survive_disabling_and_removing_a_key_is_local() {
+        let mut store = Store::memory();
+        let ctx = egui::Context::default();
+        let mut cx = context(&mut store);
+        let mut page = Ai::default();
+        page.tick(&ctx, &mut cx);
+        let mut editor = Editor::default();
+        editor.account.name = "离线服务".into();
+        editor.account.reading.balance = "0.30".into();
+        editor.account.reading.currency = "cny".into();
+        let local = editor.manual().unwrap();
+        assert_eq!(local.reading.currency, "CNY");
+        page.add(
+            cx.store,
+            vec![
+                local,
+                Account {
+                    name: "GLM".into(),
+                    id: "api/GLM".into(),
+                    direct: Some((Provider::Glm, "fixture".into())),
+                    ..Account::default()
+                },
+            ],
+        )
+        .unwrap();
+        page.act(Action::Hidden(1), &ctx, cx.store).unwrap();
+        page.refresh_all();
+        assert!(page.queue.is_empty());
+        page.deactivate(&mut cx);
+        page.tick(&ctx, &mut cx);
+        assert_eq!(page.items.len(), 2);
+        assert!(page.items[1].hidden);
+        page.act(Action::Delete(1), &ctx, cx.store).unwrap();
+        assert!(!cx.store.secret(KEY).unwrap().contains("fixture"));
+        assert!(cx.store.pending().is_empty());
+    }
+
+    #[test]
+    fn populated_cards_and_editors_fit() {
+        let mut store = Store::memory();
+        let mut cx = context(&mut store);
+        let ctx = ui_context();
+        let mut ai = Ai::default();
+        ai.tick(&ctx, &mut cx);
+        ai.add(cx.store, import(&json!({"version":1,"subscriptions":[
+            {"name":"一段较长的服务名称与混合符号 Example Test 123","id":"alpha","balance":"500.13","currency":"CNY","measuredAt":123},
+            {"name":"测试额度","id":"beta","windows":[{"label":"5h","remaining":20.5}],"measuredAt":123}
+        ]}).to_string()).unwrap()).unwrap();
+        for width in [330., 1120.] {
+            layout(&ctx, width, |ui| ai.ui(ui, &mut cx));
+            for tab in [Tab::Direct, Tab::Manual, Tab::Import] {
+                ai.edit = Some(Editor {
+                    tab,
+                    ..Editor::default()
+                });
+                layout(&ctx, width, |ui| ai.ui(ui, &mut cx));
+                assert!(ai.back());
+            }
+        }
+    }
+}
