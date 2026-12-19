@@ -3,36 +3,23 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Only the three values actually displayed by main-menu commands can
-/// invalidate that menu. In particular neither playback nor clock ticks can.
-@MainActor
-final class CommandState: ObservableObject {
-    struct Display: Equatable {
-        var showBar = true
-        var showCards = true
-        var canRefresh = false
-    }
-    @Published private(set) var display = Display()
-
-    func update(_ next: Display) {
-        if next != display { display = next }
-    }
-}
-
 @MainActor
 final class DesktopLifecycle: NSObject, NSApplicationDelegate {
     let store = DeskStore()
-    let commands = CommandState()
     private static let barKey = "LitzMac.showBar"
     private var bindings = Set<AnyCancellable>()
     private var item: NSStatusItem?
     private var panel: NSPopover?
     private var pending = false
-    private var openWorkspace: (() -> Void)?
+    private var workspace: MainWindow?
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        startupSignal("launch")
+        workspace = MainWindow(self)
+        startupSignal("layout")
+        workspace?.present()
         store.objectWillChange.sink { [weak self] _ in
             self?.scheduleUpdate()
         }.store(in: &bindings)
@@ -40,16 +27,26 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.scheduleUpdate() }
             .store(in: &bindings)
+        store.start()
         scheduleUpdate()
+        startupSignal("running")
         if ProcessInfo.processInfo.arguments.contains("--verify-startup") {
             verifyResponsiveness()
         }
     }
 
-    func attachWorkspace(open: @escaping () -> Void) {
-        openWorkspace = open
-        store.start()
-        scheduleUpdate()
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        workspace?.present()
+        return true
+    }
+
+    @objc func show(_ sender: Any?) { workspace?.present() }
+    @objc func refresh(_ sender: Any?) { store.refresh() }
+    @objc func toggleCards(_ sender: Any?) { store.settings.showCards.toggle() }
+    @objc func toggleBar(_ sender: Any?) { setBar(!barEnabled) }
+    @objc func preferences(_ sender: Any?) {
+        store.section = .menu
+        workspace?.present()
     }
 
     func setBar(_ enabled: Bool) {
@@ -73,8 +70,7 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
     private func applySnapshot() {
         pending = false
         let enabled = barEnabled
-        commands.update(.init(showBar: enabled, showCards: store.settings.showCards,
-                              canRefresh: store.canRefresh))
+        workspace?.update(enabled: enabled, cards: store.settings.showCards, canRefresh: store.canRefresh)
         guard enabled else {
             panel?.close()
             panel = nil
@@ -102,7 +98,7 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
         }
         let view = QuickLookView(store: store, music: store.music, reveal: { [weak self] in
             self?.panel?.close()
-            self?.openWorkspace?()
+            self?.workspace?.present()
         })
         let next = NSPopover()
         next.behavior = .transient
@@ -113,23 +109,23 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
 
     // This hook observes a normal packaged launch (including the actual
     // window and status item). No fixture or alternate view is installed.
+    private func startupSignal(_ stage: String) {
+        if ProcessInfo.processInfo.arguments.contains("--verify-startup") {
+            FileHandle.standardOutput.write(Data(("startup-" + stage + "\n").utf8))
+        }
+    }
+
     private func verifyResponsiveness() {
-        guard let started = NSApp.mainMenu else {
+        guard let window = workspace?.window, window.isVisible, window.canBecomeMain,
+              (window.contentView?.bounds.width ?? 0) > 250,
+              let menu = NSApp.mainMenu, !menu.items.isEmpty,
+              (item?.button != nil) == barEnabled else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                 self?.verifyResponsiveness()
             }
             return
         }
-        guard !started.items.isEmpty, openWorkspace != nil,
-              NSApp.windows.contains(where: { window in
-                  window.isVisible && window.canBecomeMain && !(window is NSPanel)
-                    && (window.contentView?.bounds.width ?? 0) > 250
-              }), !barEnabled || item?.button != nil else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                self?.verifyResponsiveness()
-            }
-            return
-        }
+        startupSignal("visible")
         observeMenu(remaining: 24)
     }
 
@@ -139,24 +135,10 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, self.openWorkspace != nil,
-                  self.barEnabled == self.commands.display.showBar,
+            guard let self, self.workspace?.window.isVisible == true,
                   (self.item?.button != nil) == self.barEnabled,
                   let menu = NSApp.mainMenu, !menu.items.isEmpty else { return }
             self.observeMenu(remaining: remaining - 1)
-        }
-    }
-}
-
-@MainActor
-struct WorkspaceRoot: View {
-    let lifecycle: DesktopLifecycle
-    @Environment(\.openWindow) private var openWindow
-    var body: some View {
-        Workbench(store: lifecycle.store).onAppear {
-            lifecycle.attachWorkspace { [openWindow] in
-                openWindow(id: Position.main, value: Position.main)
-            }
         }
     }
 }

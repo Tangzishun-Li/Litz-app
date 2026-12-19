@@ -28,6 +28,10 @@ def exercise(executable, visible):
                     break
                 time.sleep(0.4)
             else:
+                events = output.read_bytes().splitlines()
+                seen = [i for i in ("launch", "layout", "running", "visible")
+                        if f"startup-{i}".encode() in events]
+                print(f"Startup checkpoints {seen}, recent CPU samples {cpu[-8:]}")
                 raise RuntimeError("No visible, responsive workspace before the launch deadline")
             # A live process that perpetually re-evaluates its menu also fails.
             if len(cpu) >= 8 and min(cpu[-8:]) >= 85:
