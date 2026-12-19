@@ -170,3 +170,41 @@ fn blog_layout_fits_narrow_wide_and_dark_with_long_synthetic_text() {
         render(&mut blog, &mut store);
     }
 }
+
+#[test]
+fn oversized_draft_prevents_shutdown_and_disable_until_it_is_safely_saved() {
+    let mut blog = Blog::default();
+    let mut store = Store::memory();
+    blog.load(&mut store).unwrap();
+    blog.create("post");
+    let key = blog.editor.as_ref().unwrap().draft.local.clone();
+    blog.editor.as_mut().unwrap().draft.body = "上次成功的副本".into();
+    blog.save_local(&mut store).unwrap();
+    let editor = blog.editor.as_mut().unwrap();
+    editor.draft.body = "x".repeat(16_000_001);
+    editor.dirty = Some(Instant::now());
+    editor.close = true;
+    assert!(blog.prepare_close(&mut store).is_err());
+    assert!(!blog.editor.as_ref().unwrap().close);
+    let mut context = cx(&mut store);
+    blog.deactivate(&mut context);
+    assert!(context.notice.is_some());
+    let editor = blog
+        .editor
+        .as_mut()
+        .expect("unsaved text survives refusal to close");
+    assert_eq!(editor.draft.body.len(), 16_000_001);
+    assert_eq!(
+        store.get::<BTreeMap<String, Article>>(KEY).unwrap()[&key].body,
+        "上次成功的副本"
+    );
+    editor.draft.body = "缩短后的正文".into();
+    blog.prepare_close(&mut store).unwrap();
+    assert!(blog.editor.as_ref().unwrap().dirty.is_none());
+    assert_eq!(
+        store.get::<BTreeMap<String, Article>>(KEY).unwrap()[&key].body,
+        "缩短后的正文"
+    );
+    blog.deactivate(&mut cx(&mut store));
+    assert!(blog.editor.is_none());
+}
