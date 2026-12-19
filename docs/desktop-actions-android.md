@@ -45,6 +45,8 @@
 
 ## 数据边界与验证
 
-PC1 只接受 Tailscale 地址段内的规范 IPv4 和固定 HTTPS 端口 `47126`。手机核对配对时取得的叶证书 SHA-256 指纹、证书有效期和 IP 地址，随后才发送专属凭据。不经过 Litz 服务器、系统代理或 HTTP 重定向。连接串由 Android Keystore 保护，保存在本机不备份目录。不会自动读取剪贴板，扫码画面不保存。原有手机绑定、服务器设置和本机资料与此授权相互独立。升级后默认未配对，新手机需单独登记。
+PC1 只接受 Tailscale 地址段内的规范 IPv4 和固定 HTTPS 端口 `47126`。手机核对配对时取得的叶证书 SHA-256 指纹、证书有效期和 IP 地址，随后才发送专属凭据。不经过 Litz 服务器、系统代理或 HTTP 重定向。连接串由 Android Keystore 保护，保存在本机不备份目录。不会自动读取剪贴板，扫码画面不保存。原有手机绑定、服务器设置和本机资料与此授权相互独立。
+
+从尚无电脑快捷操作的版本升级后，首次使用需配对。已在 5.3.5 配对的手机原地升级会保留现有配对。换手机需单独登记。
 
 [DesktopActionsTest](../app/src/androidTest/java/site/litzs/pulse/DesktopActionsTest.kt) 使用合成凭据、测试证书和替身，覆盖入口、配对、两块磁贴的注册与反馈、服务未登记与禁用、已停止后启动、模式选择、失败响应、锁定和停用期间的请求限制。Android 17 托管模拟器会在 `report-music17/cloud-fixtures/` 生成 `pc-actions.png` 和 `pc-service-missing.png`。系统添加对话框、真实锁屏、相机取景、Windows 服务权限、Bettbox 和 Tailscale 链路需另做真机联测。
