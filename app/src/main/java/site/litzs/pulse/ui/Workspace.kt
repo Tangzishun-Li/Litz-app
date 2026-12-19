@@ -566,6 +566,8 @@ internal fun Workspace(
             item { ActivityTimeCard(open) }
         if (!library && Part.AI in active)
             item {
+                val now = quotaDisplayTime(subs)
+                val failures = settings.quotaFailures
                 PanelBox(click = { open(Destination.AI) }, pad = 16) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -580,12 +582,16 @@ internal fun Workspace(
                         })
                         Glyph(Mark.NEXT, Quiet, 15.dp)
                     }
-                    if (subs.size == 1 && subs[0].windows.isNotEmpty()) {
-                        val s = subs[0]
-                        val t = System.currentTimeMillis() / 1000
-                        s.windows.take(2).forEachIndexed { i, window ->
-                            val color = if (i == 0) Lime else Tide
-                            val outdated = window.resetsAt?.let { it <= t } == true
+                    val single = subs.singleOrNull()
+                    val windows = single?.currentQuotaWindows(now).orEmpty()
+                    if (single != null && windows.isNotEmpty()) {
+                        val failed = single.id in failures
+                        if (failed) {
+                            val lastSample = single.measuredAt?.let { " · 上次采样 " + minuteTime(it) }.orEmpty()
+                            Small("最近同步失败" + lastSample, Copper, Modifier.padding(top = 6.dp))
+                        }
+                        windows.take(2).forEachIndexed { i, window ->
+                            val color = if (failed) Quiet else if (i == 0) Lime else Tide
                             Row(
                                 Modifier.padding(top = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -622,22 +628,20 @@ internal fun Workspace(
                                             style = d,
                                         )
                                     }
-                                    Strong(value(window.remaining), 14, color)
+                                    Strong(quotaPercent(window.remaining), 14, color)
                                 }
                                 Column(Modifier.weight(1f)) {
-                                    Strong(s.name + "  ·  " + quotaPeriod(window.label), 15)
+                                    Strong(single.name + "  ·  " + quotaPeriod(window.label), 15)
                                     Small(
-                                        if (outdated) "上次读数  ·  等待更新"
-                                        else if (window.resetsAt != null)
-                                            resetHint(window.resetsAt, t)
-                                        else "采样于 " + minuteTime(s.measuredAt),
+                                        if (window.resetsAt != null) resetHint(window.resetsAt, now)
+                                        else "采样于 " + minuteTime(single.measuredAt),
                                         lines = 1,
                                     )
                                 }
                             }
                         }
                     } else if (subs.isNotEmpty()) {
-                        SubscriptionPages(subs)
+                        SubscriptionPages(subs, now, failures)
                     }
                 }
             }
@@ -748,7 +752,11 @@ internal fun Workspace(
 
 /** A bounded-height overview. Buttons also work for people who do not use horizontal gestures. */
 @Composable
-internal fun SubscriptionPages(subscriptions: List<Subscription>) {
+internal fun SubscriptionPages(
+    subscriptions: List<Subscription>,
+    now: Long = System.currentTimeMillis() / 1000,
+    failures: Set<String> = emptySet(),
+) {
     if (subscriptions.isEmpty()) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
@@ -772,9 +780,13 @@ internal fun SubscriptionPages(subscriptions: List<Subscription>) {
                             Spacer(Modifier.weight(1f))
                             continue
                         }
-                        val slot = item.windows.firstOrNull()
-                        val color = if (slot != null && slot.remaining < 15) Copper else accents[i]
-                        val old = slot?.resetsAt?.let { it <= System.currentTimeMillis()/1000 } == true
+                        val slot = item.currentQuotaWindows(now).firstOrNull()
+                        val failed = item.id in failures
+                        val color = when {
+                            failed -> Quiet
+                            slot != null && slot.remaining < 15 -> Copper
+                            else -> accents[i]
+                        }
                         Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
                             .background(fills[i]).padding(horizontal = 10.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -788,11 +800,15 @@ internal fun SubscriptionPages(subscriptions: List<Subscription>) {
                                 }
                             } else Spacer(Modifier.height(5.dp))
                             Small(when {
-                                old -> "上次读数"
                                 slot != null -> slot.label + "剩余"
                                 item.balance.isNotBlank() -> "余额 " + item.currency
-                                else -> "尚无读数"
-                            }, color, lines=1)
+                                item.id == AiProvider.QWEN.id -> "官方控制台"
+                                else -> "暂无有效读数"
+                            }, color)
+                            if (failed) {
+                                Small("同步失败", Copper, lines = 1)
+                                item.measuredAt?.let { Small("上次采样 " + minuteTime(it)) }
+                            }
                         }
                     }
                 }

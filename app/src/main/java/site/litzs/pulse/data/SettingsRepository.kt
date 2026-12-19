@@ -47,6 +47,8 @@ data class SettingsState(
     val localDesktop: DesktopRoute? = null,
     val servicesReady: Boolean = false,
     val serverLabels: Map<String,String> = emptyMap(),
+    val quotaProviderFailures: Set<String> = emptySet(),
+    val quotaDocumentFailed: Boolean = false,
 )
 
 val SettingsState.deviceToMeasure: String
@@ -114,6 +116,9 @@ class SettingsRepository(context: Context) {
     private val keyQuotaDocument = stringPreferencesKey("quota_document")
     private val keyHiddenQuotaIds =
         androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_quota_ids")
+    private val keyQuotaProviderFailures =
+        androidx.datastore.preferences.core.stringSetPreferencesKey("quota_provider_failures")
+    private val keyQuotaDocumentFailed = booleanPreferencesKey("quota_document_failed")
     private val keySubscriptions = stringPreferencesKey("subscriptions")
     private val keyReminders = stringPreferencesKey("reminders")
     private val keyWidgetState = stringPreferencesKey("widget_state")
@@ -242,6 +247,8 @@ class SettingsRepository(context: Context) {
                 subscriptions = decodeSubscriptions(prefs[keySubscriptions]),
                 quotaDocument = prefs[keyQuotaDocument].orEmpty(),
                 hiddenSubscriptions = prefs[keyInvisible].orEmpty(),
+                quotaProviderFailures = prefs[keyQuotaProviderFailures].orEmpty(),
+                quotaDocumentFailed = prefs[keyQuotaDocumentFailed] == true,
                 reminders = decodeReminders(prefs[keyReminders]),
                 sampleNote = prefs[keySampleNote].orEmpty(),
                 loaded = true,
@@ -361,9 +368,9 @@ class SettingsRepository(context: Context) {
         reconnect: Boolean,
     ) {
         store.edit { prefs ->
+            if (!reconnect && (!Part.AI.enabled(app) || prefs[keyQuotaDocument] != document)) return@edit
             val merged =
                 decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
-            if (!reconnect && prefs[keyQuotaDocument] != document) return@edit
             val hidden = if (reconnect) emptySet() else prefs[keyHiddenQuotaIds].orEmpty()
             if (reconnect) {
                 prefs[keyQuotaDocument] = document
@@ -380,6 +387,15 @@ class SettingsRepository(context: Context) {
                     )
             }
             prefs[keySubscriptions] = encodeSubscriptions(merged.values.toList())
+            prefs.remove(keyQuotaDocumentFailed)
+        }
+    }
+
+    internal suspend fun markQuotaDocumentFailed(document: String) {
+        store.edit { prefs ->
+            if (Part.AI.enabled(app) && prefs[keyQuotaDocument] == document) {
+                prefs[keyQuotaDocumentFailed] = true
+            }
         }
     }
 
@@ -395,8 +411,13 @@ class SettingsRepository(context: Context) {
         }
     }
 
-    suspend fun saveProviderReading(record: Subscription) {
+    suspend fun saveProviderReading(record: Subscription) = saveProviderReading(record, null)
+
+    internal suspend fun saveProviderReading(record: Subscription, pairing: Pairing?) {
         store.edit { prefs ->
+            if (pairing != null && (!Part.AI.enabled(app) || prefs[keyPairing]?.let(Pairing::parse) != pairing)) {
+                return@edit
+            }
             val rows =
                 decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
             val old = rows[record.id]
@@ -404,6 +425,15 @@ class SettingsRepository(context: Context) {
             rows[record.id] =
                 record.copy(expireDate = old?.expireDate.orEmpty(), note = old?.note.orEmpty())
             prefs[keySubscriptions] = encodeSubscriptions(rows.values.toList())
+            prefs[keyQuotaProviderFailures] = prefs[keyQuotaProviderFailures].orEmpty() - record.id
+        }
+    }
+
+    internal suspend fun markQuotaProviderFailed(id: String, pairing: Pairing?) {
+        store.edit { prefs ->
+            if (Part.AI.enabled(app) && prefs[keyPairing]?.let(Pairing::parse) == pairing) {
+                prefs[keyQuotaProviderFailures] = prefs[keyQuotaProviderFailures].orEmpty() + id
+            }
         }
     }
 
@@ -411,6 +441,7 @@ class SettingsRepository(context: Context) {
         store.edit {
             it.remove(keyQuotaDocument)
             it.remove(keyHiddenQuotaIds)
+            it.remove(keyQuotaDocumentFailed)
         }
     }
 
@@ -420,6 +451,7 @@ class SettingsRepository(context: Context) {
                 prefs[keyHiddenQuotaIds] = prefs[keyHiddenQuotaIds].orEmpty() + id
             val list = decodeSubscriptions(prefs[keySubscriptions]).filterNot { it.id == id }
             prefs[keySubscriptions] = encodeSubscriptions(list)
+            prefs[keyQuotaProviderFailures] = prefs[keyQuotaProviderFailures].orEmpty() - id
         }
     }
 

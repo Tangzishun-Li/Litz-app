@@ -3,7 +3,10 @@ package site.litzs.pulse.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal class QuotaDocument(context: Context) {
@@ -13,41 +16,53 @@ internal class QuotaDocument(context: Context) {
 
     suspend fun connect(uri: Uri) =
         withContext(Dispatchers.IO) {
-            require(uri.scheme == "content") { "请选择系统文件选择器中的文件" }
-            val records = read(uri)
-            val old = repo.current().quotaDocument
-            val persisted =
+            lock.withLock {
+                require(uri.scheme == "content") { "请选择系统文件选择器中的文件" }
+                val records = read(uri)
+                val old = repo.current().quotaDocument
+                val persisted =
+                    try {
+                        resolver.takePersistableUriPermission(uri, readFlag)
+                        true
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                val document = if (persisted) uri.toString() else ""
                 try {
-                    resolver.takePersistableUriPermission(uri, readFlag)
-                    true
-                } catch (_: SecurityException) {
-                    false
+                    repo.importSubscriptions(records, document, true)
+                } catch (e: Exception) {
+                    if (persisted && old != document) release(document)
+                    throw e
                 }
-            val document = if (persisted) uri.toString() else ""
-            try {
-                repo.importSubscriptions(records, document, true)
-            } catch (e: Exception) {
-                if (persisted && old != document) release(document)
-                throw e
+                if (old != document) release(old)
+                persisted
             }
-            if (old != document) release(old)
-            persisted
         }
 
     suspend fun refresh(): Boolean =
         withContext(Dispatchers.IO) {
-            val uri = repo.current().quotaDocument
-            if (uri.isEmpty()) return@withContext false
-            val records = read(Uri.parse(uri))
-            repo.importSubscriptions(records, uri, false)
-            true
+            lock.withLock {
+                val uri = repo.current().quotaDocument
+                if (uri.isEmpty()) return@withLock false
+                try {
+                    repo.importSubscriptions(read(Uri.parse(uri)), uri, false)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    repo.markQuotaDocumentFailed(uri)
+                    throw e
+                }
+            }
         }
 
     suspend fun disconnect() =
         withContext(Dispatchers.IO) {
-            val old = repo.current().quotaDocument
-            repo.unlinkQuotaDocument()
-            release(old)
+            lock.withLock {
+                val old = repo.current().quotaDocument
+                repo.unlinkQuotaDocument()
+                release(old)
+            }
         }
 
     private fun release(raw: String) {
@@ -71,5 +86,9 @@ internal class QuotaDocument(context: Context) {
                 buffer.decodeToString(0, count).removePrefix("\uFEFF")
             } ?: error("无法读取快照文件")
         return importQuotaSnapshot(raw)
+    }
+
+    private companion object {
+        val lock = Mutex()
     }
 }

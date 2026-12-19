@@ -16,7 +16,11 @@ internal data class SubscriptionTask(
     val busy: Boolean = false,
     val message: String = "",
     val revision: Long = 0,
-)
+    val failedProvider: String? = null,
+) {
+    fun messageFor(settings: SettingsState): String =
+        message.takeIf { failedProvider == null || failedProvider in settings.quotaProviderFailures }.orEmpty()
+}
 
 internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = SettingsRepository(app)
@@ -25,13 +29,15 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connected() = service.configured()
 
-    fun queryCodex() = run {
+    fun queryCodex() = run(failedProvider = AiProvider.CODEX.id) {
         service.codex()
         repo.setQuotaVisibility(AiProvider.CODEX.id, "Codex", true)
         "已从服务器读取 Codex 用量"
     }
 
-    fun visibility(id: String, name: String, show: Boolean) = run {
+    fun visibility(id: String, name: String, show: Boolean) = run(
+        failedProvider = id.takeIf { show && it == AiProvider.CODEX.id },
+    ) {
         if (show && id == AiProvider.CODEX.id && Seoul.supports(repo.current().pairing)) {
             repo.setQuotaVisibility(id, name, true)
             service.codex()
@@ -52,43 +58,54 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateVisible() = run {
-        val failed = service.refreshVisible().toMutableList()
-        try {
+        val failed = service.refreshVisible()
+        val fileOk = try {
             document.refresh()
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            failed += "快照文件"
+            false
         }
-        if (failed.isEmpty()) "已完成用量更新" else "保留上次读数，暂时无法更新：" + failed.joinToString("、")
+        if (failed.isEmpty() && fileOk) "已查询用量" else ""
     }
 
     private val mutable = MutableStateFlow(SubscriptionTask())
     val state = mutable.asStateFlow()
 
-    private fun run(action: suspend () -> String) {
+    private fun run(failedProvider: String? = null, action: suspend () -> String) {
         if (!Part.AI.enabled(getApplication()) || mutable.value.busy) return
         val previous = mutable.value
         mutable.value = previous.copy(busy = true, message = "")
         viewModelScope.launch {
-            try {
+            val result = try {
                 val message = action()
-                QuotaWidgetProvider.update(getApplication())
-                mutable.value =
-                    SubscriptionTask(message = message, revision = previous.revision + 1)
+                SubscriptionTask(message = message, revision = previous.revision + 1)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 val detail =
                     when (e) {
                         is PulseServiceError -> e.message.orEmpty()
-                        is JSONException -> "服务未返回可识别的用量，请核对套餐与密钥。"
+                        is JSONException -> "服务未返回可识别的用量，请稍后重试。"
                         is SecurityException -> "无法读取原来的用量文件，请检查文件权限"
-                        is java.io.IOException -> connectionMessage(e) + "，已保留上次读数"
+                        is java.io.IOException -> connectionMessage(e)
                         else -> e.message ?: "操作失败，请重试。"
                     }
-                mutable.value = previous.copy(message = detail)
+                previous.copy(
+                    message = if (failedProvider == null) detail else "同步失败 · $detail",
+                    failedProvider = failedProvider,
+                )
             }
+            try {
+                QuotaWidgetProvider.update(getApplication())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                mutable.value = result.copy(message = result.message.ifBlank { "暂时无法更新桌面小组件" })
+                return@launch
+            }
+            mutable.value = result
         }
     }
 

@@ -54,9 +54,13 @@ private fun Board.dial(
     if (detail) center(key, x, y + r * .36f, min(13.5f, r * .32f), Grey, k * r)
 }
 
-internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
+internal fun Board.quota(
+    all: List<Subscription>,
+    linked: Boolean,
+    now: Long = System.currentTimeMillis() / 1000,
+    failures: Set<String> = emptySet(),
+) {
     base(Glass)
-    val now = System.currentTimeMillis() / 1000
     val top = min(20f, h * .172f)
     val hasTime = linked && all.isNotEmpty()
     val cap = if (hasTime && w >= 203) 74f else 21f
@@ -79,11 +83,11 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
         label("额度与余额", x, y + available * .2f, min(12f, available * .20f), Grey, w - pad - x)
         return
     }
-    val ordered = single?.windows.orEmpty()
+    val ordered = single?.currentQuotaWindows(now).orEmpty()
     if (single != null && ordered.size == 1 && w >= 184 && h >= 85) {
         val win = ordered.first()
-        val late = win.resetsAt?.let { it <= now } == true
-        val tint = if (late) Grey else if (win.remaining <= 25) Apricot else Foam
+        val failed = single.id in failures
+        val tint = if (failed) Grey else if (win.remaining <= 25) Apricot else Foam
         val r = min(available * .425f, room * .197f)
         val y = start + available * .48f
         val x = pad + r * 2.47f
@@ -96,7 +100,7 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
             win,
             null,
             quotaPercent(win.remaining),
-            if (late) "上次剩余" else "剩余",
+            if (failed) "上次剩余" else "剩余",
         )
         val details = win.resetsAt != null && available >= 130f
         label(
@@ -108,7 +112,7 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
             space,
         )
         label(
-            "已用 " + quotaPercent(100 - win.remaining),
+            (if (failed) "上次已用 " else "已用 ") + quotaPercent(100 - win.remaining),
             x,
             start + available * if (details) .395f else .47f,
             min(26f, available * .258f),
@@ -119,8 +123,8 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
         val reset = win.resetsAt
         val hint =
             when {
+                failed -> "同步失败"
                 reset == null -> "暂无重置时间"
-                late -> "重置后待更新"
                 else -> resetHint(reset, now)
             }
         label(
@@ -128,7 +132,7 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
             x,
             start + available * if (details) .64f else .805f,
             min(15f, available * .162f),
-            tint,
+            if (failed) Apricot else tint,
             space,
             true,
         )
@@ -166,11 +170,18 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
         items.forEachIndexed { i, sub ->
             val x = pad + (i % slots) * cw
             val y = start + row * (i / slots + .5f)
-            val low = sub.windows.minByOrNull { it.remaining }
-            val text = low?.let { quotaPercent(it.remaining) } ?: sub.balance.ifBlank { "—" }
+            val failed = sub.id in failures
+            val low = sub.currentQuotaWindows(now).minByOrNull { it.remaining }
+            val text = when {
+                failed -> "同步失败"
+                !split && low != null && (low.label == "5h" || low.label == "7d") ->
+                    quotaPercent(low.remaining) + " · " + low.label
+                low != null -> quotaPercent(low.remaining)
+                else -> sub.balance.ifBlank { "—" }
+            }
             val sz = min(14f, row * .72f)
             label(sub.name, x, y, sz, Grey, cw * .51f, true)
-            right(text, x + cw - 5, y, sz, Series[i % Series.size], cw * .45f, true)
+            right(text, x + cw - 5, y, sz, if (failed) Apricot else Series[i % Series.size], cw * .45f, true)
         }
         return
     }
@@ -180,34 +191,37 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
         val cw = room / columns
         val x = pad + cw * (i % cols + .5f)
         val y = start + (cellH + gap) * row
-        val windows = sub.windows.sortedBy { it.remaining }
+        val windows = sub.currentQuotaWindows(now).sortedBy { it.remaining }
         val win = windows.firstOrNull()
-        val late = win?.resetsAt?.let { it <= now } == true
+        val failed = sub.id in failures
         val extra = windows.getOrNull(1)
         val tint =
-            if (late) Grey
+            if (failed) Grey
             else if (win != null && win.remaining <= 25) Apricot else Series[i % Series.size]
         val amount =
             when {
                 win != null -> quotaPercent(win.remaining)
                 sub.balance.isNotEmpty() -> sub.balance
+                failed || sub.windows.isNotEmpty() -> "—"
                 else -> sub.daysLeft()?.let { if (it < 0) "已到期" else it.toString() + "天" } ?: "—"
             }
         val key =
             when {
-                late -> "上次剩余"
-                win != null && extra != null ->
+                failed && win != null -> "上次剩余"
+                failed && sub.balance.isNotEmpty() -> "上次余额"
+                win != null && !split ->
                     when (win.label) {
                         "7d" -> "周剩余"
                         "5h" -> "5h 剩余"
-                        else -> win.label
+                        else -> if (extra != null) win.label else "剩余"
                     }
                 win != null -> "剩余"
+                failed || sub.windows.isNotEmpty() -> "暂无读数"
                 else -> sub.currency.ifBlank { if (sub.expireDate.isNotEmpty()) "到期" else "待连接" }
             }
         val hint =
             when {
-                late -> "重置后待更新"
+                failed -> "同步失败"
                 extra != null -> extra.label + "  " + quotaPercent(extra.remaining)
                 win?.resetsAt != null -> {
                     val until = (win.resetsAt - now).coerceAtLeast(0)
@@ -229,6 +243,7 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
                 }
                 win != null -> quotaPeriod(win.label)
                 sub.balance.isNotEmpty() -> "账户余额"
+                sub.windows.isNotEmpty() -> "暂无有效读数"
                 sub.expireDate.isNotEmpty() -> sub.expireDate
                 sub.id == "qwen" -> "官方控制台"
                 else -> "待连接"
@@ -243,7 +258,7 @@ internal fun Board.quota(all: List<Subscription>, linked: Boolean) {
             x,
             y + cellH * .928f,
             min(12f, cellH * .126f),
-            if (late) Apricot else Grey,
+            if (failed) Apricot else Grey,
             cw - 5,
         )
     }

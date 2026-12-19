@@ -16,9 +16,30 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.QuotaWidgetProvider
+
+@Composable
+internal fun quotaDisplayTime(subscriptions: List<Subscription>, countdown: Boolean = false): Long {
+    val owner = LocalLifecycleOwner.current
+    var time by remember(subscriptions) { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+    LaunchedEffect(owner, subscriptions, countdown) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val millis = System.currentTimeMillis()
+                time = millis / 1000
+                val reset = subscriptions.nextQuotaReset(time) ?: break
+                val wait = reset * 1000 - millis
+                delay(if (countdown) minOf(wait, 60_000L) else wait)
+            }
+        }
+    }
+    return time
+}
 
 @Composable
 internal fun SubscriptionDesk(
@@ -31,15 +52,17 @@ internal fun SubscriptionDesk(
     val task by model.state.collectAsState()
     val busy = task.busy
     val list = settings.visibleSubscriptions
+    val failures = settings.quotaFailures
 
     val connected = remember(task.revision) { model.connected() }
 
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     var status by rememberSaveable { mutableStateOf("") }
 
-    var now by remember { mutableLongStateOf(System.currentTimeMillis() / 1000) }
+    val now = quotaDisplayTime(list, countdown = true)
     LaunchedEffect(settings.loaded, settings.pairing, settings.servicesReady, active) {
         if (!active) return@LaunchedEffect
+        val openedAt = System.currentTimeMillis() / 1000
         val clock = site.litzs.pulse.widget.RefreshPlan.QUOTA.clock(context)
         val minutes = clock.minutes
         if (
@@ -49,16 +72,10 @@ internal fun SubscriptionDesk(
                     val online =
                         connected.any { it.id == row.id } ||
                             (row.id == AiProvider.CODEX.id && Seoul.supports(settings.pairing))
-                    online && now - (row.measuredAt ?: 0L) >= minutes * 60
+                    online && openedAt - (row.measuredAt ?: 0L) >= minutes * 60
                 }
         )
             model.updateVisible()
-    }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis() / 1000
-            delay(60_000)
-        }
     }
     var handled by rememberSaveable { mutableLongStateOf(task.revision) }
     LaunchedEffect(task.revision) {
@@ -115,9 +132,13 @@ internal fun SubscriptionDesk(
                     }
                 }
             }
-        if (status.isNotBlank() || task.message.isNotBlank())
-            item { Text(status.ifBlank { task.message }, color = Quiet) }
+        val notice = status.ifBlank { task.messageFor(settings) }
+        if (notice.isNotBlank()) item { Text(notice, color = Quiet) }
+        if (settings.quotaDocumentFailed && list.none { it.source == QUOTA_DOCUMENT_SOURCE })
+            item { Text("关联快照文件同步失败", color = MaterialTheme.colorScheme.error) }
         items(list, key = { it.id }) { s ->
+            val windows = s.currentQuotaWindows(now)
+            val failed = s.id in failures
             Surface(
                 onClick = {
                     when (s.id) {
@@ -155,18 +176,14 @@ internal fun SubscriptionDesk(
                             color = Quiet,
                         )
                     }
+                    if (failed) Text("最近同步失败", color = MaterialTheme.colorScheme.error)
                     if (s.id == "qwen") Text("个人套餐用量在百炼查看", color = Quiet)
-                    else if (s.measuredAt == null)
-                        Text(
-                            if (s.id == AiProvider.CODEX.id) "点此从服务器读取额度" else "连接后自动读取官方用量",
-                            color = Quiet,
-                        )
-                    for (win in s.windows) {
-                        val expired = win.resetsAt?.let { it <= now } == true
+                    else if (windows.isEmpty() && s.balance.isBlank()) Text("暂无有效读数", color = Quiet)
+                    for (win in windows) {
                         val remaining = win.remaining
                         val tone =
                             when {
-                                expired -> Quiet
+                                failed -> Quiet
                                 remaining <= 10 -> Color(0xff9e3d2a)
                                 remaining <= 30 -> Color(0xff93502a)
                                 else -> Color(0xff285e48)
@@ -181,15 +198,15 @@ internal fun SubscriptionDesk(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                (if (expired) "上次剩余 " else "剩余 ") + quotaPercent(remaining),
+                                (if (failed) "上次剩余 " else "剩余 ") + quotaPercent(remaining),
                                 Modifier.weight(1f),
-                                fontSize = if (expired) 22.sp else 28.sp,
+                                fontSize = 28.sp,
                                 lineHeight = 36.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = tone,
                             )
                             Text(
-                                "已用 " + quotaPercent(100 - remaining),
+                                (if (failed) "上次已用 " else "已用 ") + quotaPercent(100 - remaining),
                                 color = Quiet,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -203,7 +220,7 @@ internal fun SubscriptionDesk(
                         )
                         win.resetsAt?.let { reset ->
                             Text(
-                                if (expired) "已过重置时间，请刷新用量" else resetHint(reset, now),
+                                resetHint(reset, now),
                                 color = tone,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(top = 6.dp),
@@ -216,13 +233,18 @@ internal fun SubscriptionDesk(
                         }
                     }
                     if (s.balance.isNotBlank())
-                        Text("余额  " + s.balance + " " + s.currency, fontWeight = FontWeight.Medium)
+                        Text(
+                            (if (failed) "上次余额  " else "余额  ") + s.balance + " " + s.currency,
+                            fontWeight = FontWeight.Medium,
+                        )
                     if (s.expireDate.isNotBlank()) Text("到期  " + s.expireDate)
-                    if (s.providerDetail.isNotBlank()) Text(s.providerDetail, color = Quiet)
+                    if (s.providerDetail.isNotBlank() && (s.windows.isEmpty() || windows.isNotEmpty())) {
+                        Text(s.providerDetail, color = Quiet)
+                    }
                     if (s.note.isNotBlank()) Text(s.note, color = Quiet)
                     if (s.measuredAt != null)
                         Text(
-                            (s.source.ifBlank { "手动记录" }) + " · 更新于 " + quotaTime(s.measuredAt),
+                            (s.source.ifBlank { "手动记录" }) + " · 采样于 " + quotaTime(s.measuredAt),
                             color = Quiet,
                             style = MaterialTheme.typography.labelMedium,
                         )

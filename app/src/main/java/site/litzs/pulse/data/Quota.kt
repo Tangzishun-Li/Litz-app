@@ -12,6 +12,19 @@ import org.json.JSONObject
 
 data class QuotaWindow(val label: String, val remaining: Double, val resetsAt: Long? = null)
 
+internal fun Subscription.currentQuotaWindows(now: Long): List<QuotaWindow> =
+    windows.filter { it.remaining in 0.0..100.0 && (it.resetsAt == null || it.resetsAt > now) }
+
+internal fun List<Subscription>.nextQuotaReset(now: Long): Long? =
+    asSequence().flatMap { it.currentQuotaWindows(now) }.mapNotNull { it.resetsAt }.minOrNull()
+
+internal const val QUOTA_DOCUMENT_SOURCE = "文件导入"
+
+internal val SettingsState.quotaFailures: Set<String>
+    get() = if (quotaDocumentFailed) {
+        quotaProviderFailures + subscriptions.filter { it.source == QUOTA_DOCUMENT_SOURCE }.map { it.id }
+    } else quotaProviderFailures
+
 val quotaDateFormat: DateTimeFormatter =
     DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT)
         .withResolverStyle(ResolverStyle.STRICT)
@@ -136,7 +149,7 @@ fun importQuotaSnapshot(raw: String): List<Subscription> {
         (0 until array.length()).map { i ->
             val item = array.getJSONObject(i)
             require(!item.isNull("id")) { "每项服务需要固定 ID" }
-            val s = item.record("").copy(source = "文件导入")
+            val s = item.record("").copy(source = QUOTA_DOCUMENT_SOURCE)
             require(
                 s.expireDate.isBlank() || runCatching { LocalDate.parse(s.expireDate) }.isSuccess
             ) {

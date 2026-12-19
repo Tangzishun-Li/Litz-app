@@ -5,8 +5,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.work.*
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.QuotaDocument
+import site.litzs.pulse.data.QuotaService
 
 class QuotaRefreshReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -16,38 +19,41 @@ class QuotaRefreshReceiver : BroadcastReceiver() {
 
 class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result =
-        try {
-            if (
-                !site.litzs.pulse.data.Part.AI.enabled(applicationContext) ||
-                    if (inputData.getString("schedule") != null)
-                        !RefreshPlan.QUOTA.accept(applicationContext, inputData)
-                    else AppWidgetManager.getInstance(applicationContext)
-                        .getAppWidgetIds(QuotaWidgetProvider.component(applicationContext)).isEmpty()
-            ) {
-                Result.success()
-            } else {
-                val failed = site.litzs.pulse.data.QuotaService(applicationContext).refreshVisible()
-                val fileOk =
-                    try {
-                        QuotaDocument(applicationContext).refresh()
-                        true
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        false
-                    }
-                QuotaWidgetProvider.update(applicationContext)
-                if (failed.isEmpty() && fileOk) Result.success() else Result.failure()
+    override suspend fun doWork(): Result {
+        val context = applicationContext
+        if (!Part.AI.enabled(context)) return Result.success()
+        return try {
+            if (inputData.getBoolean("redraw", false)) {
+                QuotaWidgetProvider.update(context, afterReset = true)
+                return Result.success()
             }
+            val shouldRefresh = if (inputData.getString("schedule") != null) {
+                RefreshPlan.QUOTA.accept(context, inputData)
+            } else {
+                AppWidgetManager.getInstance(context)
+                    .getAppWidgetIds(QuotaWidgetProvider.component(context)).isNotEmpty()
+            }
+            if (!shouldRefresh) return Result.success()
+            val failed = QuotaService(context).refreshVisible()
+            val fileOk = try {
+                QuotaDocument(context).refresh()
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            QuotaWidgetProvider.update(context)
+            if (failed.isEmpty() && fileOk) Result.success() else Result.failure()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure()
         }
+    }
 
     companion object {
-        private const val PERIODIC_NAME = "quota_widget_periodic_refresh"
+        private const val REDRAW_WORK = "quota_widget_redraw"
 
         fun ensurePeriodic(context: Context) = RefreshPlan.QUOTA.schedule(context)
 
@@ -56,13 +62,30 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
         }
 
         fun enqueue(context: Context) {
-            if (!site.litzs.pulse.data.Part.AI.enabled(context)) return
+            if (!Part.AI.enabled(context)) return
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(
                     "quota_document_refresh",
                     ExistingWorkPolicy.KEEP,
                     OneTimeWorkRequestBuilder<QuotaRefreshWorker>().build(),
                 )
+        }
+
+        internal fun scheduleRedraw(context: Context, resetAt: Long?, afterReset: Boolean = false) {
+            val wm = WorkManager.getInstance(context)
+            if (resetAt == null) {
+                if (!afterReset) wm.cancelUniqueWork(REDRAW_WORK)
+                return
+            }
+            val delay = (resetAt * 1000 - System.currentTimeMillis()).coerceAtLeast(0L)
+            val request = OneTimeWorkRequestBuilder<QuotaRefreshWorker>()
+                .setInputData(workDataOf("redraw" to true))
+                .setInitialDelay(delay, TimeUnit.MILLISECONDS)
+                .addTag("part-" + Part.AI.name)
+                .build()
+            // A reset redraw appends the next boundary without cancelling its own work.
+            val policy = if (afterReset) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE
+            wm.enqueueUniqueWork(REDRAW_WORK, policy, request)
         }
     }
 }
