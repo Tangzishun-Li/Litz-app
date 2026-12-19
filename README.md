@@ -15,7 +15,11 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**升级到 [5.3.5](docs/releases/5.3.5.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.5.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本。需要另存重要内容时，请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
+**安卓升级到 [5.3.6](docs/releases/5.3.6.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.6.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本。升级前请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
+
+**网易云在线播放**　打开 **音乐 → 管理 → 音乐设置 → 播放网络**，可以查看当前线路并开关[网易云优先加速](docs/music.md#网易云在线播放的可选线路)。需要已配对的内容服务提供加速入口。加速首段不可用时，手机会尝试原线路。
+
+**RustDesk 连不上时**　在 **设置 → 连接设置 → 电脑快捷操作** 点「查询状态」，区分[运行中、已停止、未登记或已禁用](docs/desktop-actions-android.md#rustdesk-服务状态)。若启动结果未确认，先查询再决定是否重试。
 
 手机可以连接自己的 [BeeCount Cloud](docs/beecount.md)，查看流水，在有读写权限的个人账本中记一笔收支。共享账本只读。Windows 电脑已单独安装并授权助手时，还可从[手机或 Mac](#从手机或-mac-操作-windows-电脑)启动 RustDesk 服务或切换 Bettbox 模式。公开下载不含电脑助手。
 
@@ -30,7 +34,7 @@
 
 </details>
 
-[上一版的改动](docs/releases/5.3.4.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
+[上一版的改动](docs/releases/5.3.5.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
 
 **切换预览**　在 **设置 → 应用更新 → 模块预览 → 查看预览版** 手动查询。每次只能安装一个版本，同批的四个预览可以互切。装上 5.3.0 或更新的正式版后仍可查看这些预览，不能再用旧预览覆盖。详见[预览说明与验证记录](docs/preview-updates.md)。
 
