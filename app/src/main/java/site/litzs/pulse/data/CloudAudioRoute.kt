@@ -5,7 +5,10 @@ import android.os.SystemClock
 import android.util.JsonReader
 import android.util.JsonToken
 import java.io.IOException
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.Proxy
+import java.net.UnknownHostException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -79,13 +83,33 @@ internal object CloudAudioRoute {
 
 internal class AudioRouteChanged : IOException("播放线路已变更，请重新播放")
 
-/** No URL from a song or its metadata may select a server. Accept only a bare DNS origin.
- * Check the actual addresses in OkHttp's resolver as well, including mixed DNS answers. */
+/** No destination from a song or its metadata. OkHttp may bypass DNS for IP literals,
+ * so check their raw spelling and address before constructing the playback request. */
 internal object AudioOrigin {
     private val root = Regex("https://[a-zA-Z0-9.-]{3,253}(?::443)?/?")
     private val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     private val local = setOf("local", "localhost", "home", "lan", "internal", "onion", "arpa")
     private val proof = listOf("X-Pulse-Key", "X-Pulse-Time", "X-Pulse-Nonce", "X-Pulse-Sig")
+
+    private fun publicAddress(ip: InetAddress): Boolean {
+        if (!ReaderWeb.routable(ip)) return false
+        val b = ip.address
+        // Exclude the dedicated AS112 and AMT anycast networks too.
+        if (b.size == 4 && b[0] == 192.toByte() &&
+            ((b[1] == 31.toByte() && b[2] == 196.toByte()) ||
+             (b[1] == 52.toByte() && b[2] == 193.toByte()) ||
+             (b[1] == 175.toByte() && b[2] == 48.toByte()))) return false
+        return try { NetworkInterface.getByInetAddress(ip) == null } catch (_: Exception) { false }
+    }
+
+    // Check the actual connection records. Never validate one lookup and connect using another.
+    fun publicDns(resolver: Dns = Dns.SYSTEM) = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val answers = resolver.lookup(hostname)
+            if (answers.isEmpty() || !answers.all { publicAddress(it) }) throw UnknownHostException()
+            return answers
+        }
+    }
 
     fun parse(bytes: ByteArray): String? {
         require(bytes.size in 1..2048)
@@ -111,8 +135,18 @@ internal object AudioOrigin {
             require(root.matches(text))
             val host = requireNotNull(text.toHttpUrlOrNull()).host
             val labels = host.split('.')
-            require(labels.size > 1 && labels.all(label::matches) && labels.last().first() in 'a'..'z' &&
-                labels.last() !in local && !host.startsWith("0x"))
+            if (host.all { it == '.' || it in '0'..'9' }) {
+                require(text.removePrefix("https://").removeSuffix("/") == host && labels.size == 4)
+                val octets = ByteArray(4) { i ->
+                    val n = labels[i].toInt()
+                    require(n in 0..255 && labels[i] == n.toString())
+                    n.toByte()
+                }
+                require(publicAddress(InetAddress.getByAddress(octets)))
+            } else {
+                require(labels.size > 1 && labels.all(label::matches) && labels.last().first() in 'a'..'z' &&
+                    labels.last() !in local && !host.startsWith("0x"))
+            }
             return "https://" + host
         }
     }
@@ -124,7 +158,8 @@ internal object AudioOrigin {
     }
 
     val client: OkHttpClient by lazy {
-        OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(ReaderWeb.publicDns())
+        // Keep the platform TLS chain and OkHttp's normal IP subjectAltName checks.
+        OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(publicDns())
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .connectTimeout(3, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
             // Block OkHttp's transparent 503 Retry-After: 0 replay of a one-use proof.

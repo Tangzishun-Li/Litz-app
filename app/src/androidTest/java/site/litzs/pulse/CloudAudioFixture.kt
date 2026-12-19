@@ -16,12 +16,11 @@ import site.litzs.pulse.data.OnlineAudio
 
 /** All calls terminate in a local interceptor. No Android credentials, DNS or account data. */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class CloudAudioFixture {
+internal class CloudAudioFixture(val origin: String = "https://fast.invalid") {
     val id = "a".repeat(24)
     val original = "/edge/music/preview/" + id
     val fast = "/music/accelerated/" + id
     val discovery = "/edge/music/audio-route"
-    val origin = "https://fast.invalid"
     var advertisement = """{"v":1,"enabled":true,"base":"$origin"}"""
     var status = 200
     var allowed = true

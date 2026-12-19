@@ -44,16 +44,29 @@ class MusicFastStartTest {
             "https://localhost", "https://[::1]", "https://127.0.0.1", "https://2130706433"
         ).forEach { assertNull(it, advertised(it)) }
         val public = java.net.InetAddress.getByAddress(byteArrayOf(8, 8, 4, 4))
+        val ipOrigin = "https://" + public.hostAddress
+        assertEquals(ipOrigin, advertised(ipOrigin))
+        val literal = CloudAudioFixture(ipOrigin)
+        assertArrayEquals(literal.contents, literal.read())
+        assertEquals(listOf(literal.discovery, literal.fast), literal.paths)
+        assertEquals(public.hostAddress, literal.requests.last().url.host)
+        assertEquals(443, literal.requests.last().url.port)
+        listOf("0.0.0.0", "10.0.0.1", "100.64.0.1", "169.254.0.1", "172.18.0.1",
+            "192.168.0.1", "192.0.2.1", "192.31.196.1", "192.52.193.1", "192.88.99.1",
+            "192.175.48.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1",
+            "240.0.0.1", "255.255.255.255", "8.8.4.256", "08.8.4.4", "8.8.4", "8.8.4.4.",
+            "8.8.4.4:444", "0x08080404", "0x8.8.4.4", "8.8.4.0x4", "134743044"
+        ).forEach { assertNull(it, advertised("https://" + it)) }
         val privateIp = java.net.InetAddress.getByAddress(byteArrayOf(10, 0, 0, 1))
         val resolver = object : Dns {
             override fun lookup(hostname: String) = listOf(public, privateIp)
         }
         assertTrue(runCatching {
-            AudioOrigin.client.newBuilder().dns(site.litzs.pulse.rss.ReaderWeb.publicDns(resolver))
-                .build().dns.lookup("mixed.invalid")
+            AudioOrigin.publicDns(resolver).lookup("mixed.invalid")
         }.exceptionOrNull() is java.net.UnknownHostException)
         assertFalse(AudioOrigin.client.followRedirects)
         assertFalse(AudioOrigin.client.retryOnConnectionFailure)
+        assertSame(OkHttpClient().hostnameVerifier, AudioOrigin.client.hostnameVerifier)
         assertEquals(java.net.Proxy.NO_PROXY, AudioOrigin.client.proxy)
     }
 
