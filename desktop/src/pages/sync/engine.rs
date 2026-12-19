@@ -97,6 +97,12 @@ pub(super) struct Plan {
     pub force: bool,
 }
 impl Plan {
+    pub fn live_books(&self) -> Vec<String> {
+        self.writes
+            .iter()
+            .filter_map(|(c, _)| live_book_id(c).map(str::to_owned))
+            .collect()
+    }
     pub fn count(&self) -> usize {
         self.writes.len()
     }
@@ -112,9 +118,35 @@ pub(super) struct Delivery {
     pub held: usize,
 }
 
+// The reader owns publication rights. A missing key is a legacy host. An empty or
+// malformed list publishes no live books. Inbound records may precede import of the book.
+// Only a deliberate delete published by the module can create a tombstone.
+fn live_book_id(c: &Change) -> Option<&str> {
+    if c.module == "books" && !c.deleted {
+        c.id.split_once('-').map(|(_, id)| id)
+    } else {
+        None
+    }
+}
+fn allowed_books(store: &Store) -> Option<BTreeSet<String>> {
+    store
+        .get::<serde_json::Value>("books.sync.ids.v1")
+        .map(|v| {
+            serde_json::from_value::<Vec<String>>(v)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|id| schema::hex(id, 32))
+                .collect()
+        })
+}
+pub(super) fn still_public(store: &Store, ids: &[String]) -> bool {
+    ids.is_empty()
+        || allowed_books(store).is_none_or(|allowed| ids.iter().all(|id| allowed.contains(id)))
+}
 struct Filter<'a> {
     grants: &'a Grants,
     feeds: BTreeSet<String>,
+    books: Option<BTreeSet<String>>,
 }
 impl<'a> Filter<'a> {
     fn new(store: &Store, grants: &'a Grants) -> Self {
@@ -123,7 +155,21 @@ impl<'a> Filter<'a> {
         } else {
             BTreeSet::new()
         };
-        Self { grants, feeds }
+        let books = if grants.contains_key("book") || grants.contains_key("position") {
+            allowed_books(store)
+        } else {
+            None
+        };
+        Self {
+            grants,
+            feeds,
+            books,
+        }
+    }
+    fn outbound(&self, journal: &Journal, c: &Change) -> bool {
+        self.allows(journal, c)
+            && live_book_id(c)
+                .is_none_or(|id| self.books.as_ref().is_none_or(|books| books.contains(id)))
     }
     fn allows(&self, journal: &Journal, c: &Change) -> bool {
         let Some(k) = schema::kind(c) else {
@@ -224,7 +270,7 @@ impl Journal {
         let mut held = 0;
         let mut more = false;
         for (id, c) in items {
-            if !filter.allows(self, &c) || self.conflicts.contains_key(&id) {
+            if !filter.outbound(self, &c) || self.conflicts.contains_key(&id) {
                 continue;
             }
             if !schema::valid(&c)
@@ -284,7 +330,7 @@ impl Journal {
             self.retry.insert(id);
         }
         for (c, rev) in d.sent {
-            if !filter.allows(self, &c) {
+            if !filter.outbound(self, &c) {
                 continue;
             }
             if let Some(s) = c.value.get("scope").and_then(|v| v.as_str()) {
@@ -341,7 +387,20 @@ impl Journal {
         let filter = Filter::new(store, grants);
         self.conflicts
             .iter()
-            .filter(|(_, c)| filter.allows(self, &c.remote))
+            .filter(|(_, c)| {
+                filter.allows(self, &c.remote)
+                    && (c.remote.module != "books"
+                        || filter.books.as_ref().is_none_or(|ids| {
+                            c.remote
+                                .id
+                                .split_once('-')
+                                .is_some_and(|(_, id)| ids.contains(id))
+                        })
+                        || store
+                            .snapshot("books")
+                            .iter()
+                            .any(|local| local.id == c.remote.id && local.deleted))
+            })
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -353,7 +412,8 @@ impl Journal {
         use_remote: bool,
     ) -> Result<()> {
         let conflict = self.conflicts.get(id).ok_or(Fault::Data)?;
-        if !Filter::new(store, grants).allows(self, &conflict.remote) {
+        let filter = Filter::new(store, grants);
+        if !filter.allows(self, &conflict.remote) {
             return Err(Fault::Access);
         }
         if use_remote {
@@ -365,7 +425,7 @@ impl Journal {
             if !store
                 .snapshot(&conflict.remote.module)
                 .iter()
-                .any(|c| c.id == id)
+                .any(|c| c.id == id && filter.outbound(self, c))
             {
                 return Err(Fault::Data);
             }

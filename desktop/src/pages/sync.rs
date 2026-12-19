@@ -63,11 +63,16 @@ async fn execute(session: Option<Session>, cmd: Command) -> Result<Output> {
 }
 struct Job {
     grants: Option<Grants>,
+    live_books: Vec<String>,
     _cancel: oneshot::Sender<()>,
     result: oneshot::Receiver<Result<Output>>,
 }
 impl Job {
     fn start(session: Option<Session>, cmd: Command, grants: Grants) -> Result<Self> {
+        let live_books = match &cmd {
+            Command::Round(plan) => plan.live_books(),
+            _ => Vec::new(),
+        };
         let grants = matches!(&cmd, Command::Round(_)).then_some(grants);
         let (stop, cancel) = oneshot::channel();
         let (send, result) = oneshot::channel();
@@ -91,6 +96,7 @@ impl Job {
             .map_err(|_| Fault::Network)?;
         Ok(Self {
             grants,
+            live_books,
             _cancel: stop,
             result,
         })
@@ -288,7 +294,10 @@ impl SyncPage {
             self.force = true;
         }
         if let Some(job) = &mut self.job {
-            if job.grants.as_ref().is_some_and(|g| *g != active) {
+            if job.grants.as_ref().is_some_and(|g| *g != active)
+                || !engine::still_public(store, &job.live_books)
+            {
+                self.force = true;
                 self.job = None;
             } else {
                 let result = match job.result.try_recv() {

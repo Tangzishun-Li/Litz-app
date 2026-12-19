@@ -619,3 +619,76 @@ fn pasting_a_ticket_prefills_but_does_not_connect_or_reuse_a_key() {
     );
     assert!(!field.undoer().has_undo(&empty) && !field.undoer().has_redo(&empty));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn reader_allowlist_covers_initial_snapshot_retry_and_explicit_removal_but_not_incoming() {
+    let relay = Relay::start();
+    let http = wire::client().unwrap();
+    let key = wire::new_secret().unwrap();
+    let owner = wire::pair(&http, relay.root.clone(), relay.first.clone(), key.clone())
+        .await
+        .unwrap();
+    let admin = Remote::new(&http, &owner).unwrap();
+    let second = wire::pair(
+        &http,
+        relay.root.clone(),
+        admin.invite().await.unwrap().code,
+        key,
+    )
+    .await
+    .unwrap();
+    let mut a = Client::new(owner.clone());
+    let mut b = Client::new(second);
+    let book = "01".repeat(16);
+    let private = "02".repeat(16);
+    let title = |s: &str| json!({"version":1,"title":s,"author":"","kind":"TXT","favorite":false});
+    let position =
+        json!({"version":1,"page":0,"section":"txt-data","offset":8,"percent":4,"finished":false});
+    for id in [&book, &private] {
+        a.store
+            .publish("books", &format!("book-{id}"), Some(title("合成资料")))
+            .unwrap();
+        a.store
+            .publish("books", &format!("position-{id}"), Some(position.clone()))
+            .unwrap();
+    }
+    for c in a.store.pending() {
+        a.store.ack(&c)
+    }
+    let plan = a
+        .journal
+        .plan(&a.store, &a.grants, true, &a.session)
+        .unwrap();
+    assert_eq!(plan.count(), 4); // legacy host
+    a.store.put("books.sync.ids.v1", &vec![&book]).unwrap();
+    assert!(!engine::still_public(&a.store, &plan.live_books()));
+    // Archived book has a previously staged ciphertext and a subsequent local edit.
+    a.store
+        .publish("books", &format!("book-{private}"), Some(title("已归档")))
+        .unwrap();
+    b.store
+        .put("books.sync.ids.v1", &Vec::<String>::new())
+        .unwrap();
+    a.run(&http, false).await.unwrap();
+    b.run(&http, false).await.unwrap();
+    let received = b.store.take_incoming("books");
+    assert_eq!(received.len(), 2);
+    assert!(received.iter().all(|c| c.id.ends_with(&book)));
+    a.store
+        .put("books.sync.ids.v1", &Vec::<String>::new())
+        .unwrap();
+    a.store
+        .publish("books", &format!("book-{book}"), Some(title("不应上传")))
+        .unwrap();
+    a.run(&http, false).await.unwrap();
+    assert_eq!(
+        admin.pull("book", 0).await.unwrap().changes[0].1.value,
+        title("合成资料")
+    );
+    a.store
+        .publish("books", &format!("book-{book}"), None)
+        .unwrap();
+    a.run(&http, false).await.unwrap();
+    assert!(admin.pull("book", 0).await.unwrap().changes[0].1.deleted);
+    assert_eq!(admin.pull("position", 0).await.unwrap().changes.len(), 1);
+}
