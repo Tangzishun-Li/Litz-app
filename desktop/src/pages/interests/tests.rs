@@ -322,9 +322,32 @@ fn invalid_archive_and_stopped_work_never_overwrite_the_store() {
 fn synthetic_views_cover_narrow_wide_and_dark_windows() {
     let ctx = egui::Context::default();
     let mut store = Store::memory();
+    let mut fonts = egui::FontDefinitions::default();
+    let wenkai = include_bytes!("../../../../app/src/main/res/font/lxgw_wenkai_regular.ttf");
+    fonts.font_data.insert(
+        "LXGW".into(),
+        std::sync::Arc::new(egui::FontData::from_static(wenkai)),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("LXGW".into());
+    ctx.set_fonts(fonts);
+    ctx.style_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(16.));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(15.));
+        style.spacing.item_spacing = egui::vec2(10., 9.);
+        style.spacing.button_padding = egui::vec2(12., 7.);
+        style.spacing.interact_size = egui::vec2(38., 32.);
+    });
     let mut page = Interests::default();
     page.tick(&ctx, &mut cx(&mut store));
-    for width in [340., 840., 1250.] {
+    for width in [340., 465., 568., 840., 1250.] {
         if width == 840. {
             ctx.set_visuals(egui::Visuals::dark());
         }
@@ -372,4 +395,67 @@ fn synthetic_views_cover_narrow_wide_and_dark_windows() {
         render(&mut page, &mut store);
         assert!(page.back());
     }
+}
+
+fn public_change(id: &str, modified_ms: i64) -> Change {
+    let row = import::link(&format!("https://github.com/demo/{id}"), 1).unwrap();
+    Change {
+        module: MODULE.into(),
+        id: transfer::id("", &row.key),
+        modified_ms,
+        deleted: false,
+        value: transfer::public(&row, &transfer::scope("")).unwrap(),
+    }
+}
+
+#[test]
+fn new_sync_data_does_not_reset_a_partial_preview() {
+    let mut store = Store::memory();
+    let ctx = egui::Context::default();
+    let mut page = Interests::default();
+    page.tick(&ctx, &mut cx(&mut store));
+    page.finish(&mut store, Event::Preview(import::parse(CSV, 1).unwrap()))
+        .unwrap();
+    let review = page.review.as_mut().unwrap();
+    review.selected.remove("b:BV0000000002");
+    review.search = "木工".into();
+    assert!(store.receive(public_change("incoming", 1)));
+    page.tick(&ctx, &mut cx(&mut store));
+    let review = page.review.as_ref().unwrap();
+    assert_eq!(review.selected.len(), 1);
+    assert_eq!(review.search, "木工");
+    page.save_review(&mut store).unwrap();
+    assert!(!page.atlas.active().rows.contains_key("b:BV0000000002"));
+    assert!(page.atlas.active().rows.contains_key("g:demo/incoming"));
+}
+
+#[test]
+fn failed_delivery_survives_restart_and_never_replays_over_a_new_version() {
+    let mut store = Store::memory();
+    let mut page = Interests::default();
+    page.load(&mut store).unwrap();
+    for i in 1..=MAX_ROWS {
+        let item = import::link(&format!("https://www.bilibili.com/video/av{i}"), 1).unwrap();
+        page.atlas.edit().rows.insert(item.key.clone(), item);
+    }
+    assert!(store.receive(public_change("one", 1)));
+    let changed = public_change("two", 1);
+    assert!(store.receive(changed.clone()));
+    let rows = store.take_incoming(MODULE);
+    page.receive(&mut store, rows).unwrap();
+    assert_eq!(page.retries[""].len(), 2);
+    assert_eq!(page.atlas.active().rows.len(), MAX_ROWS);
+    // The stored archive now has room. A newer edit invalidates only its own queued revision.
+    store.publish(MODULE, &changed.id, None).unwrap();
+    let mut restored = Interests::default();
+    restored.load(&mut store).unwrap();
+    assert_eq!(restored.retries[""].len(), 2);
+    restored.retry(&mut store).unwrap();
+    assert_eq!(restored.atlas.active().rows.len(), 1);
+    assert!(restored.atlas.active().rows.contains_key("g:demo/one"));
+    assert!(store.get::<serde_json::Value>(RETRIES).is_none());
+    assert!(store
+        .pending()
+        .iter()
+        .any(|c| c.id == changed.id && c.deleted));
 }

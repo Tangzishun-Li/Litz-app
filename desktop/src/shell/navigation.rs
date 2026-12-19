@@ -155,6 +155,18 @@ impl Shell {
             page.title(),
         );
         let chosen = self.current == page;
+        if chosen && page != Settings {
+            let key = egui::Id::new("litz.active-nav");
+            let current = (page, ui.clip_rect().height() as u32, compact);
+            let changed = ui.data_mut(|data| {
+                let prev = data.get_temp::<(Page, u32, bool)>(key);
+                data.insert_temp(key, current);
+                prev != Some(current)
+            });
+            if changed {
+                response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
+        }
         let color = if chosen {
             accent(ui)
         } else {

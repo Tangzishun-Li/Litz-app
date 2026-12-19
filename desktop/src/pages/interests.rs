@@ -22,6 +22,7 @@ use std::{
 use transfer::{MODULE, SCOPE};
 
 const KEY: &str = "interests.atlas.v1";
+const RETRIES: &str = "interests.retries.v1";
 
 #[derive(Default, PartialEq, Eq, Clone, Copy, Hash)]
 enum Shelf {
@@ -241,6 +242,7 @@ struct Job {
 pub struct Interests {
     atlas: Atlas,
     history: History,
+    retries: BTreeMap<String, BTreeMap<String, i64>>,
     today: Option<NaiveDate>,
     loaded: bool,
     preview_mode: bool,
@@ -289,6 +291,7 @@ impl Interests {
             atlas.validate()?;
             self.atlas = atlas;
         }
+        self.retries = store.get(RETRIES).unwrap_or_default();
         store.put(SCOPE, &transfer::scope(&self.atlas.current))?;
         self.refresh(store);
         Ok(())
@@ -403,18 +406,68 @@ impl Interests {
         }
         let incoming = cx.store.take_incoming(MODULE);
         if !incoming.is_empty() {
-            let mut next = self.atlas.clone();
-            let applied = transfer::apply(&mut next, &incoming, now_ms());
-            if applied > 0 {
-                self.message = match self.commit(cx.store, next, false) {
-                    Ok(()) => format!("已接收 {applied} 条收藏变更"),
-                    Err(e) => format!("同步收藏写入失败 · {e}"),
-                };
-                if let Some(old) = self.review.take() {
-                    self.review = Some(Review::new(old.batch, &self.atlas));
-                }
+            if let Err(e) = self.receive(cx.store, incoming) {
+                self.message = e;
             }
         }
+    }
+
+    // Store keeps the latest row for each id. Record only its version, so a retry
+    // cannot overwrite edits made after this failed delivery.
+    fn receive(
+        &mut self,
+        store: &mut Store,
+        incoming: Vec<crate::shared::Change>,
+    ) -> Result<(), String> {
+        let user = self.atlas.current.clone();
+        let mut waiting = self.retries.remove(&user).unwrap_or_default();
+        for c in &incoming {
+            waiting.remove(&c.id);
+        }
+        let mut next = self.atlas.clone();
+        let applied = transfer::apply(&mut next, &incoming, now_ms());
+        if applied > 0 {
+            self.message = match self.commit(store, next, false) {
+                Ok(()) => format!("已接收 {applied} 条收藏变更"),
+                Err(error) => {
+                    for c in incoming {
+                        waiting.insert(c.id, c.modified_ms);
+                    }
+                    format!("同步收藏写入失败 · {error}")
+                }
+            };
+            if let Some(previous) = self.review.take() {
+                let mut updated = Review::new(previous.batch, &self.atlas);
+                updated.selected = previous.selected;
+                updated.search = previous.search;
+                updated.page = previous.page;
+                self.review = Some(updated);
+            }
+        }
+        if !waiting.is_empty() {
+            self.retries.insert(user, waiting);
+        }
+        if self.retries.is_empty() {
+            store.remove(RETRIES);
+        } else {
+            store.put(RETRIES, &self.retries)?;
+        }
+        store.flush()
+    }
+
+    fn retry(&mut self, store: &mut Store) -> Result<(), String> {
+        let Some(waiting) = self.retries.remove(&self.atlas.current) else {
+            return Ok(());
+        };
+        let incoming = store
+            .snapshot(MODULE)
+            .into_iter()
+            .filter(|c| waiting.get(&c.id) == Some(&c.modified_ms))
+            .collect::<Vec<_>>();
+        if incoming.is_empty() {
+            self.message = "已跳过被新版本替代的记录".into();
+        }
+        self.receive(store, incoming)
     }
 
     pub fn back(&mut self) -> bool {
@@ -571,6 +624,14 @@ impl Interests {
                 *self = Self::default();
             }
             return;
+        }
+        if self.job.is_none()
+            && self.retries.contains_key(&self.atlas.current)
+            && ui.button("重试未写入的收藏").clicked()
+        {
+            if let Err(e) = self.retry(cx.store) {
+                self.message = e;
+            }
         }
         if let Some(job) = &self.job {
             let n = job.step;
