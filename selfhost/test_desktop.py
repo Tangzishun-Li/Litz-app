@@ -417,14 +417,25 @@ class UnreadTests(unittest.TestCase):
                 return 8
             return 9
         get_count = Mock(side_effect=fetch)
-        counter = desktop.UnreadCount(lambda: dict(cfg), get_count)
+        probe = threading.current_thread()
+
+        # The fetch can start before the first caller reads WAIT. Only the
+        # concurrent probe should time out immediately, never the first caller.
+        class ProbeCounter(desktop.UnreadCount):
+            @property
+            def WAIT(self):
+                if threading.current_thread() is probe and not finish.is_set():
+                    return 0
+                return super().WAIT
+
+        counter = ProbeCounter(lambda: dict(cfg), get_count)
         with ThreadPoolExecutor(max_workers=1) as pool:
             first = pool.submit(counter.get)
             try:
                 self.assertTrue(started.wait(2))
-                with patch.object(counter, "WAIT", 0):
-                    self.assertIsNone(counter.get())
-                    self.assertEqual(1, get_count.call_count)
+                self.assertIsNone(counter.get())
+                self.assertEqual(1, get_count.call_count)
+                self.assertFalse(first.done())
                 cfg["user"] = "another"
             finally:
                 finish.set()
