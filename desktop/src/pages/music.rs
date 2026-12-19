@@ -1,0 +1,471 @@
+//! The desktop player keeps one queue alive while the user changes pages.
+//! Only an explicit transport action opens an audio device.
+mod art;
+mod bridge;
+mod controls;
+mod files;
+mod library;
+mod lyrics;
+mod nas;
+mod play;
+mod screens;
+mod tasks;
+#[cfg(test)]
+mod tests;
+mod views;
+mod work;
+
+use crate::shared::{now_ms, Context, Store};
+use bridge::{Inbox, Snapshot};
+use library::{Library, Mode, Queue, Removed, Source, Track};
+use nas::Profile;
+use play::Player;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, Instant},
+};
+use work::{Job, Outcome};
+use zeroize::{Zeroize, Zeroizing};
+
+const KEY: &str = "music.library.v1";
+const PROGRESS: &str = "music.resume.v1";
+
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
+enum Tab {
+    #[default]
+    Home,
+    All,
+    Recent,
+    Frequent,
+    Hearts,
+    Lists,
+    List(String),
+    Nas,
+    Settings,
+    Queue,
+    Player,
+    Handoff,
+    Match(String),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct State {
+    db: Library,
+    incoming: Inbox,
+    imports: BTreeMap<String, Snapshot>,
+}
+
+#[derive(Default)]
+enum Timer {
+    #[default]
+    Off,
+    End,
+    At(Instant),
+}
+
+#[derive(Default)]
+struct Remote {
+    profile: Option<Profile>,
+    edit: Profile,
+    verify: Option<Job<Profile>>,
+    load: Option<Job<nas::Page>>,
+    page: Option<nas::Page>,
+    query: nas::Query,
+    parent: Option<nas::Query>,
+    search: String,
+    replace: bool,
+    disconnect: bool,
+}
+
+/// Owned by the shell, including while a different module is in front.
+#[derive(Default)]
+pub struct Music {
+    db: Library,
+    incoming: Inbox,
+    imports: BTreeMap<String, Snapshot>,
+    loaded: bool,
+    unreadable: bool,
+    dirty: bool,
+    export: BTreeSet<String>,
+    checkpoint: Option<Instant>,
+    published: Option<Instant>,
+    player: Option<Player>,
+    started: bool,
+    drag_ms: Option<u64>,
+    timer: Timer,
+    undo: Option<Removed>,
+    remote: Remote,
+    tasks: tasks::ImportTasks,
+    art: art::Art,
+    words: art::Words,
+    tab: Tab,
+    previous: Vec<Tab>,
+    search: String,
+    list_title: String,
+    creating_for: Option<String>,
+    matched: Option<bridge::Matching>,
+    player_page: bool,
+    focus_words: bool,
+    follow: bool,
+    notice: Option<String>,
+}
+
+impl Music {
+    fn restore(&mut self, store: &Store) {
+        if self.loaded {
+            return;
+        }
+        let state = store.get::<State>(KEY);
+        if state.is_none() && store.get::<serde_json::Value>(KEY).is_some() {
+            // Leave the original record and queued sync messages intact.
+            self.loaded = true;
+            self.unreadable = true;
+            return;
+        }
+        let State {
+            mut db,
+            incoming,
+            imports,
+        } = state.unwrap_or_default();
+        db.repair();
+        if let Some((uid, ms)) = store.get::<(String, u64)>(PROGRESS) {
+            if db.queue.active().is_some_and(|slot| slot.uid == uid) {
+                db.queue.ms = ms.min(library::MAX_MS);
+            }
+        }
+        self.remote.profile = store
+            .secret(nas::SECRET)
+            .map(Zeroizing::new)
+            .and_then(|s| Profile::restore(&s, db.nas_account.as_deref()));
+        if self.remote.profile.is_none() && db.nas_account.is_some() {
+            self.tell("请在飞牛音乐中重新验证当前连接");
+        }
+        self.db = db;
+        self.incoming = incoming;
+        self.imports = imports;
+        self.loaded = true;
+        self.follow = true;
+    }
+
+    fn tell(&mut self, message: impl Into<String>) {
+        self.notice = Some(message.into());
+    }
+
+    fn go(&mut self, dest: Tab) {
+        if dest == self.tab {
+            return;
+        }
+        if dest == Tab::Home {
+            self.previous.clear();
+        } else {
+            if self.previous.len() >= 12 {
+                self.previous.remove(0);
+            }
+            self.previous.push(self.tab.clone());
+        }
+        self.set_page(dest);
+    }
+    fn set_page(&mut self, dest: Tab) {
+        self.matched = None;
+        self.creating_for = None;
+        self.tab = dest;
+        self.focus_words = false;
+        self.follow = true;
+        self.search.clear();
+        self.list_title.clear();
+        if self.tab != Tab::Settings {
+            self.remote.edit = Profile::default();
+            self.remote.disconnect = false;
+            self.remote.replace = false;
+            self.remote.verify = None;
+        }
+    }
+    pub fn back(&mut self) -> bool {
+        if self.focus_words {
+            self.focus_words = false;
+            return true;
+        }
+        if self.tab == Tab::Nas && self.remote.parent.is_some() {
+            if let Some(q) = self.remote.parent.take() {
+                self.browse(q);
+            }
+            return true;
+        }
+        if self.tab == Tab::Home {
+            return false;
+        }
+        let next = self.previous.pop().unwrap_or_default();
+        self.set_page(next);
+        true
+    }
+
+    fn changed(&mut self, key: &str) {
+        self.dirty = true;
+        // A new queue from the phone waits for explicit adoption. Local
+        // ticks must never overwrite it while the decision is pending.
+        if !self.incoming.pending.contains_key(key) {
+            self.export.insert(key.to_string());
+        }
+    }
+
+    fn save(&mut self, cx: &mut Context<'_>) {
+        if !self.loaded || self.unreadable {
+            return;
+        }
+        let full = self.dirty;
+        if full {
+            #[derive(Serialize)]
+            struct View<'a> {
+                db: &'a Library,
+                incoming: &'a Inbox,
+                imports: &'a BTreeMap<String, Snapshot>,
+            }
+            if let Err(e) = cx.store.put(
+                KEY,
+                &View {
+                    db: &self.db,
+                    incoming: &self.incoming,
+                    imports: &self.imports,
+                },
+            ) {
+                cx.notice = Some(e);
+                return;
+            }
+            self.dirty = false;
+            let title = self.db.current().map_or("音乐", |s| s.title.as_str());
+            cx.store.summary(
+                "music",
+                title,
+                &format!(
+                    "{} 首音乐 · {} 张歌单",
+                    self.db.tracks.len(),
+                    self.db.playlists.len()
+                ),
+            );
+        }
+        if full
+            || self.player.is_some() && self.checkpoint.is_none_or(|t| t.elapsed().as_secs() >= 3)
+        {
+            if let Some(active) = self.db.queue.active() {
+                if let Err(e) = cx.store.put(PROGRESS, &(&active.uid, self.db.queue.ms)) {
+                    cx.notice = Some(e);
+                    return;
+                }
+            } else {
+                cx.store.remove(PROGRESS);
+            }
+            self.checkpoint = Some(Instant::now());
+        }
+        for key in std::mem::take(&mut self.export) {
+            if self.incoming.pending.contains_key(&key) {
+                continue;
+            }
+            let outcome = match key.as_str() {
+                "queue" => {
+                    self.published = Some(Instant::now());
+                    bridge::publish_queue(cx.store, &self.db)
+                }
+                "favorites" => bridge::publish_favorites(cx.store, &self.db),
+                _ => bridge::publish_playlist(cx.store, &self.db, &key),
+            };
+            if let Err(e) = outcome {
+                self.tell(e);
+            }
+        }
+        if self.notice.is_some() && cx.notice.is_none() {
+            cx.notice = self.notice.take();
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| !p.paused())
+    }
+    fn cancel_player(&mut self) {
+        self.player = None;
+        self.drag_ms = None;
+        self.started = false;
+    }
+    fn start(&mut self) {
+        self.cancel_player();
+        let Some(t) = self.db.current().cloned() else {
+            return;
+        };
+        let profile = if matches!(&t.source, Source::Nas { .. }) {
+            if !t.accessible(self.remote.profile.as_ref().map(Profile::scope)) {
+                self.tell("请先连接这首歌所属的飞牛曲库");
+                return;
+            }
+            self.remote.profile.clone()
+        } else {
+            None
+        };
+        if self.db.queue.ms >= t.duration && t.duration > 0 {
+            self.db.queue.ms = 0;
+        }
+        self.player = Some(Player::start(t, profile, self.db.queue.ms, self.db.volume));
+        self.db.hidden = false;
+        self.follow = true;
+        self.dirty = true;
+    }
+    fn toggle(&mut self) {
+        if let Some(p) = self.player.as_ref() {
+            let pause = !p.paused();
+            p.pause(pause);
+            self.changed("queue");
+        } else {
+            self.start()
+        }
+    }
+    fn advance(&mut self, back: bool, automatic: bool) {
+        if self.db.queue.advance(back, automatic) {
+            self.start();
+            self.changed("queue");
+        } else if automatic {
+            self.cancel_player();
+            self.db.queue.ms = 0;
+            self.changed("queue");
+        }
+    }
+    fn play_list(&mut self, ids: Vec<String>, index: usize) {
+        if self.db.queue.replace(ids, index, 0, &[]) {
+            self.undo = None;
+            self.start();
+            self.changed("queue");
+        } else {
+            self.tell("当前列表没有可播放的曲目，或已超过队列上限");
+        }
+    }
+    fn seek(&mut self, ms: u64) {
+        let Some(t) = self.db.current() else { return };
+        let stop = if t.duration == 0 {
+            library::MAX_MS
+        } else {
+            t.duration
+        };
+        self.db.queue.ms = ms.min(stop);
+        if let Some(p) = &self.player {
+            p.seek(self.db.queue.ms);
+        }
+        self.follow = true;
+        self.changed("queue");
+    }
+    fn clear(&mut self) {
+        self.cancel_player();
+        self.timer = Timer::Off;
+        self.undo = None;
+        self.db.queue = Queue::default();
+        self.changed("queue");
+    }
+    fn remove_slot(&mut self, index: usize) {
+        let active = self.db.queue.index == index;
+        let playing = self.running();
+        let Some(item) = self.db.queue.remove(index) else {
+            return;
+        };
+        self.undo = Some(item);
+        if active {
+            self.cancel_player();
+            if playing {
+                self.start();
+            }
+        }
+        self.changed("queue");
+    }
+
+    fn pulse(&mut self, store: &mut Store) {
+        if matches!(self.timer,Timer::At(t) if Instant::now()>=t) {
+            self.timer = Timer::Off;
+            if self.running() {
+                self.toggle();
+            }
+            self.tell("定时结束，已保留队列进度");
+        }
+        let Some(p) = self.player.as_ref() else {
+            return;
+        };
+        let pos = p.position();
+        let delta = pos.saturating_sub(self.db.queue.ms);
+        self.db.queue.ms = pos.min(library::MAX_MS);
+        let ready = p.ready() && !p.paused();
+        let ended = p.ended();
+        if ready {
+            if let Some(track) = self.db.current().cloned() {
+                let stat = self.db.stats.entry(track.id.clone()).or_default();
+                if !self.started {
+                    self.started = true;
+                    stat.last = now_ms();
+                    stat.count = stat.count.saturating_add(1);
+                    if let Err(e) = bridge::publish_history(store, &track, stat.last) {
+                        self.tell(e);
+                    }
+                    self.changed("queue");
+                } else {
+                    if delta < 5000 {
+                        stat.played = stat.played.saturating_add(delta);
+                    }
+                    if self.published.is_none_or(|t| t.elapsed().as_secs() >= 15)
+                        && !self.incoming.pending.contains_key("queue")
+                    {
+                        self.export.insert("queue".into());
+                    }
+                }
+            }
+        }
+        if let Some(end) = ended {
+            self.cancel_player();
+            self.changed("queue");
+            match end {
+                Err(e) => self.tell(e),
+                Ok(()) if matches!(self.timer, Timer::End) => {
+                    self.timer = Timer::Off;
+                    self.db.queue.ms = 0;
+                    self.tell("本曲已播完，已停止");
+                }
+                Ok(()) => self.advance(false, true),
+            }
+        }
+    }
+
+    pub fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
+        self.restore(cx.store);
+        if self.unreadable {
+            return;
+        }
+        let (changed, warning) = self
+            .incoming
+            .apply(&mut self.db, cx.store.take_incoming("music"));
+        if changed {
+            self.matched = None;
+        }
+        self.dirty |= changed;
+        if let Some(e) = warning {
+            self.tell(e);
+        }
+        self.poll_tasks(cx.store);
+        self.pulse(cx.store);
+        let drawing = self.art.poll(ctx) | self.words.poll();
+        if drawing
+            || self.tasks.busy()
+            || self.remote.load.is_some()
+            || self.remote.verify.is_some()
+        {
+            ctx.request_repaint_after(Duration::from_millis(75));
+        } else if self.running() {
+            ctx.request_repaint_after(Duration::from_millis(170));
+        } else if matches!(self.timer, Timer::At(_)) {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        self.save(cx);
+    }
+
+    pub fn deactivate(&mut self, cx: &mut Context<'_>) {
+        if self.loaded && !self.unreadable {
+            self.cancel_player();
+            self.dirty = true;
+            self.save(cx);
+        }
+        *self = Self::default();
+    }
+}
