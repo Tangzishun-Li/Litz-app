@@ -11,7 +11,7 @@ groups = {
     "navigation": "NavigationTest PhoneStudioTest PreviewDeskTest",
     "feeds": "RssWorkflowTest",
     "features": "FeatureJourneyTest",
-    "interactions": "InteractionRegressionTest MacPairingTest DesktopActionsTest",
+    "interactions": "InteractionRegressionTest MacPairingTest DesktopActionsTest RealtimeSyncTest",
     "tools": "PhoneProofTest DistributionTest FeedAndWidgetTest QuotaProvidersTest QuotaStorageTest MobileShelfTest MusicShelfUiTest MusicSetupTest TrafficDeviceTest ArchiveAndStudioTest",
     "data": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
     "widgets": "ReadingWidgetTest VisualChecks",
@@ -40,7 +40,7 @@ groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsF
 # Exercise the same RSS interactions on the existing API 37 device. The synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
 groups["music17"] += " RssWorkflowTest CloudPlaylistTest"
-groups["music17"] += " DesktopActionsTest"
+groups["music17"] += " DesktopActionsTest RealtimeSyncTest"
 groups["screens"] += " RssWorkflowTest#sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch"
 groups["transport17"] += " ReadingPerformanceTest#physicalPageKeysRespectFocusDirectionLongPressAndBoundaries"
 groups["transport17"] += " ReadingPerformanceTest#realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled"

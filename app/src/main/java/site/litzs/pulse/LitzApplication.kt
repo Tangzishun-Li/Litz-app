@@ -11,6 +11,7 @@ class LitzApplication : Application() {
         super.onCreate()
         // Runs for widget, worker and UI processes alike. No network on startup.
         ServiceProfile.initialize(this)
+        site.litzs.pulse.sync.SyncRuntime.install(this)
         site.litzs.pulse.data.UpdatePoints.afterUpgrade(this)
         site.litzs.pulse.data.LocalArchive.reap(this)
     }
