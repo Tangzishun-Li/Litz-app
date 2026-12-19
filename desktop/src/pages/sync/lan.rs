@@ -10,11 +10,11 @@ use rustls::{
 use std::{
     fs::File,
     io::{self, Read, Write},
-    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream},
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -37,6 +37,17 @@ fn require(ok: bool) -> Result<()> {
 }
 fn private(ip: Ipv4Addr) -> bool {
     ip.is_private() || (cfg!(test) && ip.is_loopback())
+}
+fn private_addresses(addrs: impl Iterator<Item = IpAddr>) -> Vec<Ipv4Addr> {
+    let mut ips: Vec<_> = addrs
+        .filter_map(|ip| match ip {
+            IpAddr::V4(ip) if ip.is_private() => Some(ip),
+            _ => None,
+        })
+        .collect();
+    ips.sort_unstable();
+    ips.dedup();
+    ips
 }
 fn suffix(path: &Path) -> Result<String> {
     let s = path
@@ -108,8 +119,32 @@ fn roots(cert: &CertificateDer<'static>) -> Result<RootCertStore> {
 struct Progress {
     stop: Arc<AtomicBool>,
     bytes: Arc<AtomicU64>,
+    socket: Arc<Mutex<Option<TcpStream>>>,
+}
+// A blocked read must not outlive a user's Stop, or keep a rejected peer open.
+struct SocketGuard<'a>(&'a Progress);
+impl Drop for SocketGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.socket.lock() {
+            guard.take();
+        }
+    }
 }
 impl Progress {
+    fn track(&self, stream: &TcpStream) -> Result<SocketGuard<'_>> {
+        let mut guard = self.socket.lock().map_err(|_| invalid())?;
+        self.check()?;
+        *guard = Some(stream.try_clone()?);
+        Ok(SocketGuard(self))
+    }
+    fn cancel(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Ok(mut guard) = self.socket.lock() {
+            if let Some(s) = guard.take() {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        }
+    }
     fn check(&self) -> Result<()> {
         require(!self.stop.load(Ordering::Acquire))
     }
@@ -229,11 +264,51 @@ impl Host {
     fn serve(self, path: &Path, p: &Progress) -> Result<()> {
         require(suffix(path)? == self.link.ext)?;
         let end = Instant::now() + Duration::from_secs(180);
-        let incoming = loop {
+        let (mut stream, _socket) = loop {
             p.check()?;
             require(Instant::now() < end)?;
             match self.listener.accept() {
-                Ok((stream, _)) => break stream,
+                Ok((incoming, _)) => {
+                    incoming.set_nonblocking(false)?;
+                    if socket(&incoming).is_err() {
+                        continue;
+                    }
+                    // On Windows shutdown on a cloned handle may not immediately
+                    // unblock an outstanding read. Poll while waiting for authentication.
+                    incoming.set_read_timeout(Some(Duration::from_millis(350)))?;
+                    let guard = p.track(&incoming)?;
+                    let tls = ServerConnection::new(self.config.clone()).map_err(|_| invalid())?;
+                    let mut stream = StreamOwned::new(tls, incoming);
+                    let mut token = [0; 32];
+                    let deadline = end.min(Instant::now() + Duration::from_secs(12));
+                    let mut filled = 0;
+                    while filled < token.len() && Instant::now() < deadline {
+                        p.check()?;
+                        match stream.read(&mut token[filled..]) {
+                            Ok(0) => break,
+                            Ok(n) => filled += n,
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                                ) =>
+                            {
+                                ()
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    if filled == token.len()
+                        && token == self.link.token
+                        && Instant::now() < deadline
+                    {
+                        stream
+                            .sock
+                            .set_read_timeout(Some(Duration::from_secs(12)))?;
+                        break (stream, guard);
+                    }
+                    // An unrelated connection must not consume the only valid invitation.
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(80))
                 }
@@ -241,13 +316,7 @@ impl Host {
             }
         };
         drop(self.listener);
-        incoming.set_nonblocking(false)?;
-        socket(&incoming)?;
-        let tls = ServerConnection::new(self.config).map_err(|_| invalid())?;
-        let mut stream = StreamOwned::new(tls, incoming);
-        let mut token = [0; 32];
-        stream.read_exact(&mut token)?;
-        require(token == self.link.token && Instant::now() < end)?;
+        require(Instant::now() < end)?;
         p.check()?;
         stream.write_all(&[1])?;
         stream.flush()?;
@@ -270,6 +339,7 @@ fn join(link: Link, path: &Path, p: &Progress) -> Result<()> {
     p.check()?;
     let stream = TcpStream::connect_timeout(&link.addr.into(), Duration::from_secs(6))?;
     socket(&stream)?;
+    let _socket = p.track(&stream)?;
     let mut tls = StreamOwned::new(tls, stream);
     tls.write_all(&link.token)?;
     tls.flush()?;
@@ -291,6 +361,8 @@ enum Route {
 #[derive(Default)]
 pub(super) struct Panel {
     ip: String,
+    addresses: Vec<Ipv4Addr>,
+    lookup: Option<mpsc::Receiver<Vec<Ipv4Addr>>>,
     pasted: String,
     code: Option<(String, qrcode::QrCode)>,
     work: Option<mpsc::Receiver<Update>>,
@@ -303,8 +375,28 @@ impl Drop for Panel {
     }
 }
 impl Panel {
+    pub fn busy(&self) -> bool {
+        self.work.is_some()
+    }
+    fn find_addresses(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.lookup = Some(rx);
+        self.addresses.clear();
+        self.message.clear();
+        thread::spawn(move || {
+            let interfaces = sysinfo::Networks::new_with_refreshed_list();
+            let ips = private_addresses(
+                interfaces
+                    .values()
+                    .flat_map(|net| net.ip_networks().iter().map(|n| n.addr)),
+            );
+            let _ = tx.send(ips);
+        });
+    }
     pub fn stop(&mut self) {
-        self.progress.stop.store(true, Ordering::Release);
+        self.progress.cancel();
+        self.lookup = None;
+        self.addresses.clear();
         self.code = None;
         self.work = None;
         zeroize::Zeroize::zeroize(&mut self.pasted);
@@ -318,6 +410,21 @@ impl Panel {
         true
     }
     pub fn tick(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = self.lookup.as_ref() {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(90))
+                }
+                result => {
+                    self.lookup = None;
+                    self.addresses = result.unwrap_or_default();
+                    if self.addresses.is_empty() {
+                        self.message = "未找到私网地址，请检查网络后填写本机局域网 IPv4。".into();
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        }
         let Some(rx) = self.work.as_ref() else { return };
         ctx.request_repaint_after(Duration::from_millis(180));
         match rx.try_recv() {
@@ -387,8 +494,8 @@ impl Panel {
         });
         Ok(())
     }
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        super::card(ui, "局域网互传", |ui| {
+    pub fn ui(&mut self, ui: &mut egui::Ui, preview: bool) {
+        super::card(ui, "传原书或音乐", |ui| {
             ui.label("无需中转账号。两端请接入同一可信局域网的同一 /24 网段。一次只传一个文件，最大 4 GiB。");
             if !self.message.is_empty() {
                 ui.label(&self.message);
@@ -417,55 +524,83 @@ impl Panel {
                 });
                 return;
             }
-            ui.label("在此电脑发起，填写本机私网 IPv4。接收时请选择新文件名并带正确扩展名。");
-            super::private_edit(
-                ui,
-                egui::TextEdit::singleline(&mut self.ip)
-                    .char_limit(32)
-                    .hint_text("本机局域网 IPv4"),
-            );
-            ui.horizontal_wrapped(|ui| {
-                for (sending, label) in [(true, "选择文件发送"), (false, "选择位置接收")]
-                {
-                    if ui.button(label).clicked() {
-                        let ip = self
-                            .ip
-                            .trim()
-                            .parse::<Ipv4Addr>()
-                            .ok()
-                            .filter(|&ip| private(ip));
-                        if ip.is_none_or(|ip| self.begin(Route::Local(ip, sending)).is_err()) {
-                            self.message = "请填写本机私网地址，选择支持的文件或空白位置。".into()
+            ui.label("在电脑选择地址和传输方向，再用手机的跨设备同步页扫码。接收时请选择新文件名并带正确扩展名。");
+            super::controls(ui, !preview, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(self.lookup.is_none(), egui::Button::new("查找本机地址"))
+                        .clicked()
+                    {
+                        self.find_addresses();
+                    }
+                    if self.lookup.is_some() {
+                        ui.spinner();
+                    }
+                    for ip in &self.addresses {
+                        let label = ip.to_string();
+                        if ui
+                            .selectable_label(self.ip == label, label.as_str())
+                            .clicked()
+                        {
+                            self.ip = label;
                         }
                     }
-                }
+                })
             });
-            ui.weak("支持 EPUB、TXT、CBZ、PDF、MP3、FLAC、WAV、M4A、OGG、AAC、OPUS。");
+            ui.label("只读取本机网卡地址。选择与手机同一网络的地址，也可手动填写。");
+            super::controls(ui, !preview, |ui| {
+                super::private_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.ip)
+                        .char_limit(32)
+                        .hint_text("本机局域网 IPv4"),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for (sending, label) in [(true, "选择文件发送"), (false, "选择位置接收")]
+                    {
+                        if ui.button(label).clicked() {
+                            let ip = self
+                                .ip
+                                .trim()
+                                .parse::<Ipv4Addr>()
+                                .ok()
+                                .filter(|&ip| private(ip));
+                            if ip.is_none_or(|ip| self.begin(Route::Local(ip, sending)).is_err()) {
+                                self.message =
+                                    "请填写本机私网地址，选择支持的文件或空白位置。".into()
+                            }
+                        }
+                    }
+                });
+            });
+            ui.label("支持 EPUB、TXT、CBZ、PDF、MP3、FLAC、WAV、M4A、OGG、AAC、OPUS。");
             ui.separator();
             ui.label("或加入另一台电脑的传输");
-            super::private_edit(
-                ui,
-                egui::TextEdit::singleline(&mut self.pasted)
-                    .password(true)
-                    .char_limit(2048)
-                    .hint_text("粘贴临时配对串"),
-            );
-            if let Ok(peer) = Link::parse(self.pasted.trim()) {
-                ui.label(format!("{} · {}", peer.addr, peer.ext.to_ascii_uppercase()));
-                if ui
-                    .button(if peer.sending {
-                        "选择位置并接收"
-                    } else {
-                        "选择文件并发送"
-                    })
-                    .clicked()
-                    && self.begin(Route::Peer(peer)).is_err()
-                {
-                    self.message = "请核对文件类型和保存位置。".into()
+            super::controls(ui, !preview, |ui| {
+                super::private_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.pasted)
+                        .password(true)
+                        .char_limit(2048)
+                        .hint_text("粘贴临时配对串"),
+                );
+                if let Ok(peer) = Link::parse(self.pasted.trim()) {
+                    ui.label(format!("{} · {}", peer.addr, peer.ext.to_ascii_uppercase()));
+                    if ui
+                        .button(if peer.sending {
+                            "选择位置并接收"
+                        } else {
+                            "选择文件并发送"
+                        })
+                        .clicked()
+                        && self.begin(Route::Peer(peer)).is_err()
+                    {
+                        self.message = "请核对文件类型和保存位置。".into()
+                    }
+                } else if !self.pasted.is_empty() {
+                    ui.weak("配对串或地址无效。");
                 }
-            } else if !self.pasted.is_empty() {
-                ui.weak("配对串或地址无效。");
-            }
+            });
         });
     }
 }
@@ -499,20 +634,73 @@ mod tests {
     #[test]
     fn paired_file_in_both_directions() {
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("a.epub");
         let bytes = vec![0x55; 165537];
-        std::fs::write(&src, &bytes).unwrap();
-        for send in [true, false] {
-            let dst = dir.path().join(format!("{send}.epub"));
-            let host = Host::open(Ipv4Addr::LOCALHOST, send, "epub".into()).unwrap();
-            let link = Link::parse(&host.link.code()).unwrap();
-            let server = if send { src.clone() } else { dst.clone() };
-            let worker = thread::spawn(move || host.serve(&server, &Progress::default()));
-            join(link, if send { &dst } else { &src }, &Progress::default()).unwrap();
-            worker.join().unwrap().unwrap();
-            assert_eq!(std::fs::read(&dst).unwrap(), bytes);
+        for ext in ["epub", "mp3"] {
+            let src = dir.path().join(format!("a.{ext}"));
+            std::fs::write(&src, &bytes).unwrap();
+            for send in [true, false] {
+                let dst = dir.path().join(format!("{send}.{ext}"));
+                let host = Host::open(Ipv4Addr::LOCALHOST, send, ext.into()).unwrap();
+                let link = Link::parse(&host.link.code()).unwrap();
+                let server = if send { src.clone() } else { dst.clone() };
+                let worker = thread::spawn(move || host.serve(&server, &Progress::default()));
+                join(link, if send { &dst } else { &src }, &Progress::default()).unwrap();
+                worker.join().unwrap().unwrap();
+                assert_eq!(std::fs::read(&dst).unwrap(), bytes);
+            }
         }
     }
+    #[test]
+    fn address_picker_only_offers_unique_private_v4_and_does_not_choose_a_route() {
+        let ips = private_addresses(
+            [
+                "192.168.77.8",
+                "192.168.77.8",
+                "10.1.2.3",
+                "0.0.0.0",
+                "127.0.0.1",
+                "203.0.113.5",
+                "169.254.1.2",
+                "::1",
+                "fe80::a",
+            ]
+            .into_iter()
+            .map(|s| s.parse().unwrap()),
+        );
+        assert_eq!(
+            ips,
+            [Ipv4Addr::new(10, 1, 2, 3), Ipv4Addr::new(192, 168, 77, 8)]
+        );
+        let (tx, rx) = mpsc::channel();
+        tx.send(ips).unwrap();
+        let mut panel = Panel::default();
+        panel.lookup.replace(rx);
+        panel.tick(&egui::Context::default());
+        assert_eq!(panel.addresses.len(), 2);
+        assert!(panel.ip.is_empty() && !panel.busy());
+    }
+
+    #[test]
+    fn stopping_during_handshake_closes_the_socket_before_any_payload() {
+        let host = Host::open(Ipv4Addr::LOCALHOST, true, "epub".into()).unwrap();
+        let link = Link::parse(&host.link.code()).unwrap();
+        let p = Progress::default();
+        let control = p.clone();
+        let worker = thread::spawn(move || host.serve(Path::new("never-opened.epub"), &p));
+        let mut idle = TcpStream::connect(link.addr).unwrap();
+        idle.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while control.socket.lock().unwrap().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let before = Instant::now();
+        control.cancel();
+        assert!(worker.join().unwrap().is_err());
+        assert!(before.elapsed() < Duration::from_secs(4));
+        assert!(matches!(idle.read(&mut [0]), Ok(0) | Err(_)));
+        assert_eq!(control.bytes.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn rejects_public_addresses_wrong_peer_and_partial_files() {
         assert!(Host::open(Ipv4Addr::UNSPECIFIED, true, "epub".into()).is_err());
@@ -527,7 +715,11 @@ mod tests {
         link.token[0] ^= 1;
         let worker = thread::spawn(move || host.serve(&src, &Progress::default()));
         assert!(join(link, &dst, &Progress::default()).is_err());
-        assert!(worker.join().unwrap().is_err());
+        assert!(!dst.exists());
+        let accepted = dir.path().join("authorized.epub");
+        join(Link::parse(&code).unwrap(), &accepted, &Progress::default()).unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(std::fs::read(accepted).unwrap(), [1, 2]);
         let mut truncated = io::Cursor::new(vec![0, 0, 0, 5, 1, 2]);
         assert!(receive_file(&mut truncated, &dst, &Progress::default()).is_err());
         assert!(!dst.exists());

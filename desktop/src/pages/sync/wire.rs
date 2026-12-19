@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fault {
     Address,
+    PairCode,
     Credentials,
     Access,
     Capacity,
@@ -30,7 +31,8 @@ impl Fault {
     pub fn message(self) -> &'static str {
         match self {
             Self::Address => "请填写自己的 HTTPS 地址，路径为 /litz-sync/v1/。",
-            Self::Credentials => "配对码失效或此设备已被撤销。请核对设备授权。",
+            Self::PairCode => "配对码已使用或已过期，请重新获取。",
+            Self::Credentials => "设备授权失效。请保留同步密钥和待同步内容，先不要移除本机连接。如服务刚从备份恢复，请在「设备与邀请」中选择「服务恢复后重新配对」。否则请联系管理员核对设备授权。",
             Self::Access => "权限不足或同步密钥不匹配。请核对密钥与设备。",
             Self::Capacity => "中转空间已满或设备数已达上限。",
             Self::Busy => "请求较多，稍后重试。",
@@ -39,7 +41,7 @@ impl Fault {
             Self::Recovery => "中转版本已变化。请核对备份并重新检查远端版本。",
             Self::Store => "本机资料未能安全保存，已停止交换。请检查可用空间和系统密钥库。",
             Self::Key => "请检查一次码和 86 位同步密钥。",
-            Self::TooLarge => "单条内容过大，已留在本机。请拆分歌单或缩短队列。",
+            Self::TooLarge => "单项上限为 48 KiB，超限内容完整保留在本机。可手动分成多个较小的歌单分批同步，或缩短播放队列。",
         }
     }
 }
@@ -306,6 +308,7 @@ async fn post(
     let status = resp.status().as_u16();
     match status {
         200 => (),
+        401 if route == "pair" => return Err(Fault::PairCode),
         401 => return Err(Fault::Credentials),
         403 => return Err(Fault::Access),
         409 if route == "push" => (),

@@ -2,7 +2,7 @@ use super::*;
 use crate::shared::{Change, Store};
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::Path,
     process::{Child, Command as Process, Stdio},
 };
@@ -142,7 +142,7 @@ impl Relay {
         let source = Path::new(file!()).canonicalize().unwrap();
         let dir = source.ancestors().nth(5).unwrap().join("selfhost/sync");
         let temp = tempfile::tempdir().unwrap();
-        let mut child = Process::new(if cfg!(windows) { "python" } else { "python3" })
+        let child = Process::new(if cfg!(windows) { "python" } else { "python3" })
             .current_dir(dir)
             .args([
                 "-B",
@@ -157,20 +157,33 @@ s.serve_forever()"#,
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        // Install Drop before touching the pipe, including the timeout and panic paths.
+        let mut relay = Self {
+            child,
+            _dir: temp,
+            root: String::new(),
+            first: String::new(),
+        };
+        let stdout = relay.child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let result = BufReader::new(stdout.take(128)).read_line(&mut line);
+            let _ = tx.send(result.map(|_| line));
+        });
+        let line = rx
+            .recv_timeout(std::time::Duration::from_secs(12))
+            .expect("test relay startup timed out")
+            .expect("could not read test relay startup");
+        assert!(line.ends_with('\n'), "incomplete test relay startup");
         let (port, code) = line
             .trim()
             .split_once(' ')
             .expect("test relay did not start");
-        Self {
-            child,
-            _dir: temp,
-            root: format!("http://127.0.0.1:{}/", port.parse::<u16>().unwrap()),
-            first: code.into(),
-        }
+        assert!(wire::valid_code(code) && code.starts_with("O-"));
+        relay.root = format!("http://127.0.0.1:{}/", port.parse::<u16>().unwrap());
+        relay.first = code.into();
+        relay
     }
 }
 struct Client {
@@ -245,6 +258,16 @@ async fn real_relay_three_devices_nine_kinds_conflict_lost_ack_and_revoke() {
     .await
     .unwrap();
     let admin = Remote::new(&http, &owner).unwrap();
+    assert!(matches!(
+        wire::pair(
+            &http,
+            server.root.clone(),
+            server.first.clone(),
+            secret.clone()
+        )
+        .await,
+        Err(Fault::PairCode)
+    ));
     let ticket = admin.invite().await.unwrap();
     assert!(matches!(
         wire::pair(
@@ -366,6 +389,9 @@ async fn real_relay_three_devices_nine_kinds_conflict_lost_ack_and_revoke() {
         .any(|row| row.id == id() && row.deleted));
     admin.revoke(&b.session.device).await.unwrap();
     assert_eq!(b.run(&http, false).await, Err(Fault::Credentials));
+    assert!(Fault::Credentials.message().contains("服务恢复后重新配对"));
+    assert!(Fault::Credentials.message().contains("保留同步密钥"));
+    assert!(Fault::TooLarge.message().contains("手动分成"));
     c.run(&http, false).await.unwrap();
     assert_eq!(admin.devices().await.unwrap().len(), 2);
 }

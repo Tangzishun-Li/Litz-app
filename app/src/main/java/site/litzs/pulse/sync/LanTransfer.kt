@@ -1,8 +1,10 @@
 package site.litzs.pulse.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import java.io.Closeable
 import java.io.DataInputStream
@@ -28,6 +30,16 @@ import site.litzs.pulse.reader.cast.ReadingAddress
 
 private val types = setOf("epub", "txt", "cbz", "pdf", "mp3", "flac", "wav", "m4a", "ogg", "aac", "opus")
 private const val LIMIT = 4L * 1024 * 1024 * 1024
+
+// Keep the physical LAN selected by readingLinks even on API 26–27. Never
+// switch to the default route if the link disappears during file selection.
+internal fun lanNetwork(context: Context, handle: Long): Network {
+    require(handle != 0L)
+    if (Build.VERSION.SDK_INT >= 28) return Network.fromNetworkHandle(handle)
+    val manager = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
+    @Suppress("DEPRECATION") // Only used below API 28.
+    return manager.allNetworks.first { it.networkHandle == handle }
+}
 
 /** Capabilities never go in a URL, saved state, log or remote control request. */
 internal class LanPeer private constructor(
@@ -139,7 +151,7 @@ internal class LanTransfer : Closeable {
         }
         val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(roots) }
         val tls = SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }
-        Network.fromNetworkHandle(local.networkHandle).socketFactory.createSocket().use { raw ->
+        lanNetwork(context, local.networkHandle).socketFactory.createSocket().use { raw ->
             socket = raw
             checkProgress(0)
             raw.soTimeout = 12000

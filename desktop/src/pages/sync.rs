@@ -129,6 +129,7 @@ pub struct SyncPage {
     devices: Vec<Device>,
     confirm: Option<String>,
     lan: lan::Panel,
+    show_lan: bool,
 }
 impl SyncPage {
     fn load(&mut self, store: &Store) -> Result<()> {
@@ -396,11 +397,15 @@ impl SyncPage {
             self.reveal = false;
             return true;
         }
-        self.lan.back()
+        if self.lan.back() {
+            return true;
+        }
+        std::mem::take(&mut self.show_lan)
     }
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
         self.job = None;
         self.lan.stop();
+        self.show_lan = false;
         self.initial_input.zeroize();
         self.reveal = false;
         self.invite = None;
@@ -414,25 +419,43 @@ impl SyncPage {
     pub fn ui(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
         ui.heading(egui::RichText::new("同步与互传").size(26.0));
         ui.add_space(6.0);
-        ui.label(
-            "进度和列表经自己的服务加密同步。原书和音乐可在同一局域网传送，也可在音乐里连接飞牛。",
-        );
-        ui.add_space(14.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.show_lan, false, "进度与列表");
+            let label = if self.lan.busy() {
+                "局域网互传 · 进行中"
+            } else {
+                "局域网互传"
+            };
+            if ui
+                .selectable_value(&mut self.show_lan, true, label)
+                .clicked()
+            {
+                self.reveal = false;
+                self.invite = None;
+            }
+        });
+        ui.add_space(8.0);
         egui::ScrollArea::vertical()
-            .id_salt("sync.scroll")
+            .id_salt(("sync.scroll", self.show_lan))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let store = &mut *cx.store;
+                let preview = store.is_preview() && !cfg!(test);
+                if preview {
+                    ui.label("预览模式 · 可以切换查看两种方式，连接与文件操作已停用。");
+                }
+                if self.show_lan {
+                    self.lan.ui(ui, preview);
+                    return;
+                }
+                ui.label("进度和列表通过自建服务加密同步。原书和音乐可用局域网互传，飞牛曲库请在音乐里连接。");
                 if let Some(e) = self.fault {
                     ui.colored_label(ui.visuals().warn_fg_color, e.message());
                 }
                 if !self.note.is_empty() {
                     ui.label(&self.note);
                 }
-                if store.is_preview() && !cfg!(test) {
-                    ui.label("预览状态仅展示设置，不发起连接。");
-                }
-                ui.add_enabled_ui(!store.is_preview() || cfg!(test), |ui| {
+                ui.scope(|ui| {
                     let busy = self.job.as_ref().is_some_and(|j| j.grants.is_none());
                     if busy {
                         ui.horizontal(|ui| {
@@ -450,7 +473,6 @@ impl SyncPage {
                             self.fail(e)
                         }
                     });
-                    self.lan.ui(ui);
                     if self.job.is_some() {
                         ui.ctx().request_repaint_after(Duration::from_millis(150));
                     }
@@ -500,73 +522,78 @@ impl SyncPage {
         Ok(())
     }
     fn pair_form(&mut self, ui: &mut egui::Ui, store: &mut Store) -> Result<()> {
-        card(ui, "自建中转", |ui| {
-            ui.label("配对只登记这台电脑。其他设备需要管理员的一次邀请和同一份密钥。");
-            self.first_device_input(ui)?;
-            ui.separator();
-            if private_edit(
-                ui,
-                egui::TextEdit::singleline(&mut self.root)
-                    .char_limit(480)
-                    .hint_text("https://你的域名/litz-sync/v1/")
-                    .desired_width(420.0_f32.min(ui.available_width())),
-            )
-            .changed()
-            {
-                self.saved = false
-            }
-            if private_edit(
-                ui,
-                egui::TextEdit::singleline(&mut self.code)
-                    .char_limit(64)
-                    .hint_text("一次配对码")
-                    .password(true),
-            )
-            .changed()
-            {
-                self.saved = false
-            }
-            if self.code.trim().starts_with("O-")
-                && self.key.is_empty()
-                && ui.button("为新空间生成密钥").clicked()
-            {
-                self.key = wire::new_secret()?;
-                self.saved = false;
-                self.reveal = true;
-            }
+        let interactive = !store.is_preview() || cfg!(test);
+        card(ui, "首台设备", |ui| {
+            ui.label("粘贴自建服务生成的两行配对信息，核对地址后再连接。已有管理设备可直接填写下方邀请。");
+            controls(ui, interactive, |ui| self.first_device_input(ui))
+        })?;
+        card(ui, "连接自建服务", |ui| {
+            ui.label("配对只登记这台电脑。新成员需要一次邀请码和同一份同步密钥。");
+            controls(ui, interactive, |ui| -> Result<()> {
+                if private_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.root)
+                        .char_limit(480)
+                        .hint_text("https://你的域名/litz-sync/v1/")
+                        .desired_width(420.0_f32.min(ui.available_width())),
+                )
+                .changed()
+                {
+                    self.saved = false
+                }
+                if private_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.code)
+                        .char_limit(64)
+                        .hint_text("一次配对码")
+                        .password(true),
+                )
+                .changed()
+                {
+                    self.saved = false
+                }
+                if self.code.trim().starts_with("O-")
+                    && self.key.is_empty()
+                    && ui.button("为新空间生成密钥").clicked()
+                {
+                    self.key = wire::new_secret()?;
+                    self.saved = false;
+                    self.reveal = true;
+                }
+                Ok(())
+            })?;
             ui.label("同步密钥仅在设备间传递。请先离线备份，服务无法代为找回。");
-            if private_edit(
-                ui,
-                egui::TextEdit::singleline(&mut self.key)
-                    .char_limit(128)
-                    .hint_text("86 位同步密钥")
-                    .password(!self.reveal)
-                    .desired_width(520.0_f32.min(ui.available_width())),
-            )
-            .changed()
-            {
-                self.saved = false
-            }
-            ui.checkbox(&mut self.reveal, "显示密钥");
-            ui.checkbox(&mut self.saved, "我信任此服务，已妥善保管同步密钥");
-            let can = self.saved
-                && !self.root.trim().is_empty()
-                && !self.key.is_empty()
-                && !self.code.is_empty();
-            if ui
-                .add_enabled(can, egui::Button::new("仅配对此设备"))
-                .clicked()
-            {
-                self.start(
-                    store,
-                    Command::Pair(
-                        self.root.trim().into(),
-                        self.code.trim().into(),
-                        self.key.trim().into(),
-                    ),
-                )?;
-            }
-            Ok(())
+            controls(ui, interactive, |ui| -> Result<()> {
+                if private_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.key)
+                        .char_limit(128)
+                        .hint_text("86 位同步密钥")
+                        .password(!self.reveal)
+                        .desired_width(520.0_f32.min(ui.available_width())),
+                )
+                .changed()
+                {
+                    self.saved = false
+                }
+                ui.checkbox(&mut self.reveal, "显示密钥");
+                ui.checkbox(&mut self.saved, "我信任此服务，已妥善保管同步密钥");
+                let can = self.saved
+                    && !self.root.trim().is_empty()
+                    && !self.key.is_empty()
+                    && !self.code.is_empty();
+                if controls(ui, can, |ui| ui.button("仅配对此设备").clicked()) {
+                    self.start(
+                        store,
+                        Command::Pair(
+                            self.root.trim().into(),
+                            self.code.trim().into(),
+                            self.key.trim().into(),
+                        ),
+                    )?;
+                }
+                Ok(())
+            })
         })
     }
     fn connected(&mut self, ui: &mut egui::Ui, store: &mut Store) -> Result<()> {
@@ -675,7 +702,7 @@ impl SyncPage {
             }
             if self.held != 0 {
                 ui.label(format!(
-                    "另有 {} 条超出大小或字段范围，留在本机。",
+                    "另有 {} 条超出大小或字段范围，完整保留在本机。单项上限为 48 KiB，可手动分成多个较小的歌单分批同步，或缩短播放队列。",
                     self.held
                 ));
             }
@@ -881,9 +908,28 @@ fn when(ms: i64) -> String {
         })
         .unwrap_or_else(|| "时间未知".into())
 }
+// Keep explanatory text at full contrast. Only inactive controls are tinted.
+fn controls<R>(ui: &mut egui::Ui, enabled: bool, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        if !enabled && ui.is_enabled() {
+            let v = ui.visuals_mut();
+            let (fg, tint) = if v.dark_mode {
+                (egui::Color32::WHITE, egui::Color32::from_rgb(60, 77, 85))
+            } else {
+                (egui::Color32::BLACK, egui::Color32::from_rgb(163, 178, 190))
+            };
+            v.override_text_color = Some(fg);
+            v.widgets.noninteractive.weak_bg_fill = tint;
+            ui.disable();
+        }
+        draw(ui)
+    })
+    .inner
+}
 fn card<R>(ui: &mut egui::Ui, title: &str, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let response = egui::Frame::new()
         .fill(ui.visuals().panel_fill)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(15.0)
         .inner_margin(16.0)
         .show(ui, |ui| {
