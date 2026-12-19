@@ -47,6 +47,7 @@ wgpu = { version = "=24.0.5", default-features = false, features = ["dx12", "wgs
 windows = { version = "=0.58.0", features = ["Media_SpeechSynthesis", "Storage_Streams", "Foundation_Collections", "Win32_System_WinRT"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+metal = "=0.31.0"
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString"] }
 

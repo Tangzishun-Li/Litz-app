@@ -16,17 +16,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn renderer() -> eframe::Renderer {
+    if std::env::args_os().skip(1).any(|s| s == "--opengl") {
+        return eframe::Renderer::Glow;
+    }
+    // Some Apple Silicon VMs expose a software GL context but no Metal
+    // device. Pick a backend before creating the one native event loop.
+    #[cfg(target_os = "macos")]
+    if metal::Device::system_default().is_none() {
+        return eframe::Renderer::Glow;
+    }
+    eframe::Renderer::Wgpu
+}
+
 fn main() -> eframe::Result<()> {
     let preview = std::env::args_os().skip(1).any(|s| s == "--smoke");
     let done = Arc::new(AtomicBool::new(false));
     let completed = done.clone();
     let small = preview && std::env::var_os("LITZ_PREVIEW_COMPACT").is_some();
     let options = eframe::NativeOptions {
-        renderer: if std::env::args_os().skip(1).any(|s| s == "--opengl") {
-            eframe::Renderer::Glow
-        } else {
-            eframe::Renderer::Wgpu
-        },
+        renderer: renderer(),
         viewport: egui::ViewportBuilder::default()
             .with_app_id("site.litzs.desktop")
             .with_title(if preview {
@@ -39,6 +48,9 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([680., 490.]),
         ..Default::default()
     };
+    if preview {
+        eprintln!("Synthetic workspace renderer: {:?}", options.renderer);
+    }
     eframe::run_native(
         "Litz",
         options,
