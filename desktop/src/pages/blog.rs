@@ -437,7 +437,12 @@ impl Blog {
                 .size(26.)
                 .strong(),
             );
-            if !self.blocked && self.pending.is_none() && self.editor.is_none() && !self.login {
+            if !self.blocked
+                && self.pending.is_none()
+                && self.editor.is_none()
+                && !self.login
+                && (!self.local.is_empty() || self.session.is_some())
+            {
                 if ui.button("＋ 写文章").clicked() {
                     self.create("post");
                 }

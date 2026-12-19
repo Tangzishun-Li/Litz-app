@@ -122,8 +122,31 @@ fn blog_layout_fits_narrow_wide_and_dark_with_long_synthetic_text() {
     let mut store = Store::memory();
     let mut blog = Blog::default();
     let ctx = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    let wenkai = include_bytes!("../../../../app/src/main/res/font/lxgw_wenkai_regular.ttf");
+    fonts.font_data.insert(
+        "LXGW".into(),
+        std::sync::Arc::new(egui::FontData::from_static(wenkai)),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("LXGW".into());
+    ctx.set_fonts(fonts);
+    ctx.style_mut(|style| {
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(16.));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(15.));
+        style.spacing.item_spacing = egui::vec2(10., 9.);
+        style.spacing.button_padding = egui::vec2(12., 7.);
+        style.spacing.interact_size = egui::vec2(38., 32.);
+    });
     blog.tick(&ctx, &mut cx(&mut store));
-    for width in [340., 860., 1280.] {
+    for width in [340., 465., 568., 860., 1280.] {
         if width == 860. {
             ctx.set_visuals(egui::Visuals::dark());
         }
