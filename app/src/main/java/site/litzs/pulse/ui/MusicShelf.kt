@@ -406,7 +406,7 @@ internal fun PlaylistsPanel(
     fun close() {
         if (current.isEmpty()) back() else if (!busy) load(id = "", to = 0)
     }
-    val playlistReturn = localReturn(current.isNotEmpty(), current, ::close)
+    val playlistReturn = rememberLocalReturn(current.isNotEmpty(), current, ::close)
     if(selected!=null)ordering?.let {songs->
         ServerMixOrder(api,selected,songs,{ordering=null}){result->
             ordering=null;issue="";response=result;page=0;open=""
@@ -414,7 +414,7 @@ internal fun PlaylistsPanel(
         }
     }
     Column(
-        Modifier.fillMaxWidth().fillMaxHeight(.92f).then(playlistReturn).imePadding().padding(horizontal = 17.dp),
+        Modifier.fillMaxWidth().fillMaxHeight(.92f).localReturn(playlistReturn).imePadding().padding(horizontal = 17.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         PanelHeading(

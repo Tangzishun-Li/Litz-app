@@ -104,11 +104,15 @@ internal fun rememberReturnMotion(target: Any = Unit): ReturnMotion {
 
 /** Selection, filters and controls return within a page. Keep the underlying content in place. */
 @Composable
-internal fun localReturn(enabled: Boolean, target: Any = Unit, commit: () -> Unit): Modifier {
+internal fun rememberLocalReturn(enabled: Boolean, target: Any = Unit, commit: () -> Unit): ReturnMotion? {
     val motion = rememberReturnMotion(target)
     FollowBack(motion, enabled, commit = commit)
-    if (!enabled) return Modifier
-    return Modifier.graphicsLayer {
+    return motion.takeIf { enabled }
+}
+
+internal fun Modifier.localReturn(motion: ReturnMotion?): Modifier {
+    if (motion == null) return this
+    return graphicsLayer {
         val f = motion.fraction
         translationX = motion.edge * size.width * .075f * f
         scaleX = 1f - .055f * f

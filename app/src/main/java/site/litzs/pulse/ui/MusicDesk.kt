@@ -63,13 +63,13 @@ internal fun Cover(t: Track, size: Dp) {
 /** Standalone hosts use the same floating handle as the main activity. */
 @Composable
 private fun MusicFrame(
-    parent: MusicWindow?, window: MusicWindow, canShowPlayer: Boolean, preview: Modifier,
+    parent: MusicWindow?, window: MusicWindow, canShowPlayer: Boolean, preview: ReturnMotion?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (parent != null) Column(Modifier.fillMaxSize().then(preview), content = content)
+    if (parent != null) Column(Modifier.fillMaxSize().localReturn(preview), content = content)
     else CompositionLocalProvider(LocalMusicWindow provides window) {
         GlobalPlayback(window, root = true, musicPage = true, enabled = canShowPlayer) {
-            Column(Modifier.fillMaxSize().then(preview), content = content)
+            Column(Modifier.fillMaxSize().localReturn(preview), content = content)
         }
     }
 }
@@ -362,7 +362,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
         if(detail!=null){detail=null;selection=emptySet();collection=""}
         else selectTab(if(tab<4)previousMain else 4)
     }
-    val tabReturn = localReturn(active && tab != 4, tab to (detail != null), ::returnToMusic)
+    val tabReturn = rememberLocalReturn(active && tab != 4, tab to (detail != null), ::returnToMusic)
     LaunchedEffect(p) { if(p==null && tab<4)selectTab(4) }
     val doors=MusicDoors(
         choose={selectTab(it)},
