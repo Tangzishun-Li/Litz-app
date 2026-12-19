@@ -340,20 +340,39 @@ struct Form {
     input: String,
     mode: Mode,
     confirm: Option<Pairing>,
+    allow_replacement: bool,
     error: Option<&'static str>,
 }
 
 impl Form {
+    // The legacy gateway rotates its one read-only credential on redemption.
+    // A collector registration or validation of an existing token never does.
+    fn can_submit(&self) -> bool {
+        self.confirm.as_ref().is_some_and(|p| {
+            self.mode == p.mode && (p.mode != Mode::Pair || self.allow_replacement)
+        })
+    }
+
     fn ui(&mut self, ui: &mut Ui) -> Option<Pairing> {
         let mut submit = false;
         if let Some(pair) = &self.confirm {
             sub(ui, "核对授权");
             ui.label(RichText::new(&pair.origin).strong().color(accent(ui)));
             match self.mode {
-                Mode::Pair => error(
-                    ui,
-                    "兑换成功会替换该网关现有的 Mac 只读授权。手机绑定和电脑工具授权不变。",
-                ),
+                Mode::Pair => {
+                    error(
+                        ui,
+                        "此网关只保留一个桌面只读授权。兑换新码后，原 Mac 将无法再读取这个网关。",
+                    );
+                    ui.checkbox(&mut self.allow_replacement, "允许替换此网关的旧只读授权");
+                    if ui.link("保留旧授权，改用已有只读令牌").clicked() {
+                        self.address = pair.origin.clone();
+                        self.mode = Mode::Token;
+                        self.confirm = None;
+                        self.allow_replacement = false;
+                        return None;
+                    }
+                }
                 Mode::Join => {
                     ui.label("仅登记这台电脑。上报负载需另外开启，未开启时不会上传。");
                 }
@@ -362,16 +381,17 @@ impl Form {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                submit = primary(
-                    ui,
-                    if self.mode == Mode::Token {
-                        "验证并保存"
-                    } else {
-                        "确认兑换"
-                    },
-                );
+                let label = match self.mode {
+                    Mode::Token => "验证并保存",
+                    Mode::Pair => "替换授权并兑换",
+                    Mode::Join => "确认登记",
+                };
+                submit = ui
+                    .add_enabled_ui(self.can_submit(), |ui| primary(ui, label))
+                    .inner;
                 if ui.button("重新填写").clicked() {
                     self.confirm = None;
+                    self.allow_replacement = false;
                 }
             });
         } else {
@@ -420,6 +440,7 @@ impl Form {
                 match Pairing::new(&self.address, &self.input, self.mode) {
                     Ok(pair) => {
                         self.confirm = Some(pair);
+                        self.allow_replacement = false;
                         self.input.clear();
                         self.error = None;
                     }
@@ -427,7 +448,8 @@ impl Form {
                 }
             }
         }
-        if submit {
+        if submit && self.can_submit() {
+            self.allow_replacement = false;
             self.confirm.take()
         } else {
             None
@@ -930,4 +952,81 @@ fn first_launch_guides_fit_both_shell_widths_and_hide_empty_totals() {
         tests::layout(&ctx, width, |ui| nodes.ui(ui, &mut cx));
     }
     assert!(cx.store.pending().is_empty() && devices.work.is_none());
+}
+
+#[test]
+fn replacing_legacy_read_access_is_optional_and_specific_to_one_exchange() {
+    let ctx = tests::ui_context();
+    let mut form = Form::default();
+    let pair =
+        |mode| Pairing::new("https://device.example.invalid", &"A".repeat(20), mode).unwrap();
+    form.confirm = Some(pair(Mode::Pair));
+    assert!(!form.can_submit());
+    for width in [330., 660., 1008.] {
+        tests::layout(&ctx, width, |ui| assert!(form.ui(ui).is_none()));
+        assert!(!form.allow_replacement && !form.can_submit());
+    }
+    // Drive the confirmation form itself. No HTTP client or session is involved.
+    let click = |form: &mut Form, label: &str| {
+        let frame = |form: &mut Form, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(660., 600.),
+                    )),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| assert!(form.ui(ui).is_none()));
+                },
+            )
+        };
+        let pos = frame(form, vec![])
+            .shapes
+            .into_iter()
+            .find_map(|shape| match shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        for pressed in [true, false] {
+            frame(
+                form,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    click(&mut form, "替换授权并兑换");
+    assert!(form.confirm.is_some() && !form.can_submit());
+    click(&mut form, "允许替换此网关的旧只读授权");
+    assert!(form.can_submit());
+    click(&mut form, "保留旧授权，改用已有只读令牌");
+    assert!(form.confirm.is_none() && !form.allow_replacement && !form.can_submit());
+    assert!(form.mode == Mode::Token && form.input.is_empty());
+    assert_eq!(form.address, "https://device.example.invalid");
+    form.confirm = Some(
+        Pairing::new(
+            "https://device.example.invalid",
+            &"A".repeat(43),
+            Mode::Token,
+        )
+        .unwrap(),
+    );
+    assert!(form.can_submit());
+    form.mode = Mode::Join;
+    form.confirm = Some(pair(Mode::Join));
+    assert!(form.can_submit());
 }
