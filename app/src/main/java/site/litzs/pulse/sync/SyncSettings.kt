@@ -7,12 +7,14 @@ import android.content.Context
 import android.os.PersistableBundle
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -324,15 +326,21 @@ private fun PairedPanel(account: SyncAccount, available: Map<String, String>, bu
         Text("仅在应用前台自动同步。断网后保留本地修改，联网时重试。关闭模块或切换账号后请重新确认范围。")
         for ((kind, label) in syncKinds) {
             val grant = available[kind]
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val enabled = !busy && grant != null
+            Row(
+                Modifier.fillMaxWidth()
+                    .toggleable(kind in selected, enabled = enabled, role = Role.Checkbox) { checked ->
+                        if (grant != null) selected = if (checked) selected + (kind to grant) else selected - kind
+                    }
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(label, style = MaterialTheme.typography.titleSmall)
                     Text(if (grant == null) "模块未开启或未连接账号。" else explanations.getValue(kind),
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Checkbox(kind in selected, { checked ->
-                    if (grant != null) selected = if (checked) selected + (kind to grant) else selected - kind
-                }, enabled = !busy && grant != null)
+                Checkbox(kind in selected, onCheckedChange = null, enabled = enabled)
             }
         }
         Button({
