@@ -22,6 +22,11 @@ fn main() -> eframe::Result<()> {
     let completed = done.clone();
     let small = preview && std::env::var_os("LITZ_PREVIEW_COMPACT").is_some();
     let options = eframe::NativeOptions {
+        renderer: if std::env::args_os().skip(1).any(|s| s == "--opengl") {
+            eframe::Renderer::Glow
+        } else {
+            eframe::Renderer::Wgpu
+        },
         viewport: egui::ViewportBuilder::default()
             .with_app_id("site.litzs.desktop")
             .with_title(if preview {

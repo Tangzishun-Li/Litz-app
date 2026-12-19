@@ -17,6 +17,7 @@ use std::{
 use zeroize::Zeroizing;
 
 #[cfg(test)]
+#[path = "shared/tests.rs"]
 mod tests;
 
 const HEADER: &[u8; 8] = b"LITZDB01";

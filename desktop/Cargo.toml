@@ -6,7 +6,7 @@ publish = false
 description = "Litz native desktop preview"
 
 [dependencies]
-eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11"] }
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "wgpu", "x11"] }
 egui = "=0.31.1"
 qrcode = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -40,6 +40,19 @@ directories = "6.0"
 fs2 = "0.4"
 tempfile = "3"
 zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Ensure native D3D12 (including WARP on headless Windows) is available.
+wgpu = { version = "=24.0.5", default-features = false, features = ["dx12", "wgsl"] }
+
+[target.'cfg(windows)'.build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+winresource = { version = "=0.1.34", default-features = false }
+
+[profile.test.package.litz-desktop]
+debug = 0
+codegen-units = 1
+incremental = false
 
 [profile.release]
 strip = "debuginfo"
