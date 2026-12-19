@@ -88,6 +88,10 @@ impl Tools {
     pub(crate) fn leave(&mut self) {
         self.pending = None;
         self.input.zeroize();
+        if self.work.take().is_some() {
+            self.message = Some(Err(CANCELLED));
+            self.observed = None;
+        }
     }
     pub fn back(&mut self) -> bool {
         self.pending.take().is_some()
@@ -131,7 +135,8 @@ impl Tools {
     }
 
     fn begin(&mut self, action: Action, ctx: &egui::Context, cx: &mut Context<'_>) -> Result<()> {
-        if cx.store.is_preview()
+        if !ctx.input(|i| i.focused)
+            || cx.store.is_preview()
             || self.work.is_some()
             || !cx.store.enabled("tools")
             || !action.permitted(self.allow_start, self.allow_mode)
@@ -173,15 +178,13 @@ impl Tools {
     }
 
     pub fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
+        if !ctx.input(|i| i.focused) || !cx.store.enabled("tools") {
+            self.leave();
+            return;
+        }
         let Some(work) = self.work.as_ref() else {
             return;
         };
-        if !ctx.input(|i| i.focused) || !cx.store.enabled("tools") {
-            self.work = None;
-            self.message = Some(Err(CANCELLED));
-            self.observed = None;
-            return;
-        }
         let reply = match work.result.try_recv() {
             Ok(r) => r,
             Err(mpsc::TryRecvError::Disconnected) => Err(UNKNOWN),
@@ -271,8 +274,8 @@ impl Tools {
                     ui.strong("配对自己的电脑");
                     ui.label("在 Litz 电脑助手中为本机生成专属连接串。请勿复用手机、旧 Mac 或服务器的授权。");
                     ui.add_enabled_ui(!busy,|ui|{
-                        ui.add(egui::TextEdit::singleline(&mut self.input).password(true).char_limit(193)
-                            .hint_text("在此粘贴 PC1 连接串").desired_width(ui.available_width()));
+                        let mut field=egui::TextEdit::singleline(&mut self.input).password(true).char_limit(193)
+                            .hint_text("在此粘贴 PC1 连接串").desired_width(ui.available_width()).show(ui); field.state.clear_undoer(); field.state.store(ui.ctx(),field.response.id);
                         match Link::parse(&self.input){
                             Ok(link)=>{
                                 ui.label(format!("核对地址   {}",link.ip));

@@ -1,0 +1,369 @@
+use super::{
+    navigation::MOD,
+    pages::{Page, DEFAULT_DOCK, MODULES},
+    paint::*,
+    prefs::{live, toggle, Theme},
+    Shell,
+};
+use crate::platform::{self, Login};
+use egui::{RichText, Ui};
+use Page::*;
+
+#[derive(PartialEq, Copy, Clone, Default)]
+pub(super) enum Section {
+    #[default]
+    General,
+    Modules,
+    Cards,
+    Keys,
+}
+
+#[derive(Default)]
+pub(super) struct Settings {
+    pub section: Section,
+    login: Option<Result<Login, &'static str>>,
+    clear: bool,
+}
+
+impl Shell {
+    pub(super) fn settings_ui(&mut self, ui: &mut Ui) {
+        ui.heading("设置");
+        ui.horizontal_wrapped(|ui| {
+            for (section, title) in [
+                (Section::General, "常规"),
+                (Section::Modules, "模块与入口"),
+                (Section::Cards, "工作台与小组件"),
+                (Section::Keys, "快捷键与关于"),
+            ] {
+                if ui
+                    .selectable_value(&mut self.settings.section, section, title)
+                    .changed()
+                {
+                    self.settings.login = None;
+                    self.settings.clear = false;
+                }
+            }
+        });
+        ui.add_space(5.);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt(("settings", self.settings.section as u8))
+            .show(ui, |ui| match self.settings.section {
+                Section::General => self.general(ui),
+                Section::Modules => self.modules(ui),
+                Section::Cards => self.cards(ui),
+                Section::Keys => self.keys(ui),
+            });
+    }
+
+    fn general(&mut self, ui: &mut Ui) {
+        group(ui, "外观", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("主题");
+                for (choice, text) in [
+                    (Theme::Auto, "跟随系统"),
+                    (Theme::Light, "浅色"),
+                    (Theme::Dark, "深色"),
+                ] {
+                    ui.selectable_value(&mut self.prefs.theme, choice, text);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("界面比例");
+                ui.add(
+                    egui::Slider::new(&mut self.prefs.zoom, 85..=140)
+                        .suffix("%")
+                        .step_by(5.),
+                );
+                if ui.small_button("还原").clicked() {
+                    self.prefs.zoom = 100;
+                }
+            });
+            ui.checkbox(&mut self.prefs.compact, "始终使用窄侧栏");
+        });
+        group(ui, "打开 Litz", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("起始页面");
+                let p = self.prefs.start;
+                if let Some(page) = self.page_menu(ui, p, "start", true) {
+                    self.prefs.start = page;
+                }
+                if !live(&self.store, p) {
+                    ui.label("当前停用，打开时进入工作台");
+                }
+            });
+            ui.separator();
+            ui.strong("开机后随登录启动");
+            if self.store.is_preview() {
+                ui.label("合成预览不会读取或修改系统登录项。");
+            } else {
+                let state = *self
+                    .settings
+                    .login
+                    .get_or_insert_with(|| platform::login(None));
+                let mut action = None;
+                match state {
+                    Ok(Login::Registered) => {
+                        if ui.button("已登记，关闭登录启动").clicked() {
+                            action = Some(Some(false));
+                        }
+                    }
+                    Ok(Login::Off) => {
+                        if ui.button("开启登录启动").clicked() {
+                            action = Some(Some(true));
+                        }
+                    }
+                    Ok(Login::Moved) => {
+                        ui.label("原来的登录项指向其他位置。");
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("更新为当前位置").clicked() {
+                                action = Some(Some(true));
+                            }
+                            if ui.button("移除旧项").clicked() {
+                                action = Some(Some(false));
+                            }
+                        });
+                    }
+                    Err(msg) => {
+                        ui.colored_label(ui.visuals().error_fg_color, msg);
+                    }
+                }
+                if ui.small_button("重新读取系统状态").clicked() {
+                    action = Some(None);
+                }
+                if let Some(change) = action {
+                    self.settings.login = Some(platform::login(change));
+                }
+                ui.weak("默认关闭。只为当前用户登记，下次登录时生效。系统若禁用了该项，仍需在系统设置允许。");
+            }
+        });
+        group(ui, "本机与连接", |ui| {
+            ui.label("无需账户即可使用本机功能，连接和同步按需设置。每台设备需独立授权。");
+            ui.horizontal_wrapped(|ui| {
+                for (p, title) in [
+                    (Devices, "服务器只读配对"),
+                    (Tools, "配对电脑助手"),
+                    (Sync, "同步与设备"),
+                    (Feeds, "RSS 订阅"),
+                ] {
+                    if ui
+                        .add_enabled(live(&self.store, p), egui::Button::new(title))
+                        .clicked()
+                    {
+                        self.go(p);
+                    }
+                }
+            });
+        });
+    }
+
+    fn page_menu(
+        &self,
+        ui: &mut Ui,
+        current: Page,
+        id: impl std::hash::Hash,
+        start: bool,
+    ) -> Option<Page> {
+        let mut choice = None;
+        egui::ComboBox::from_id_salt(id)
+            .width(142.)
+            .selected_text(current.title())
+            .show_ui(ui, |ui| {
+                for p in Page::all() {
+                    if !start && matches!(p, Home | Settings) || !live(&self.store, p) {
+                        continue;
+                    }
+                    if ui.selectable_label(p == current, p.title()).clicked() {
+                        choice = Some(p);
+                    }
+                }
+            });
+        choice
+    }
+
+    fn modules(&mut self, ui: &mut Ui) {
+        group(ui, "三个常用入口", |ui| {
+            ui.label("选中已有入口会交换位置，暂时停用的入口重新开启后仍在原位。");
+            ui.horizontal_wrapped(|ui| {
+                for (index, page) in self.prefs.dock.into_iter().enumerate() {
+                    ui.vertical(|ui| {
+                        ui.small(format!(
+                            "{MOD}{}{}",
+                            index + 2,
+                            if live(&self.store, page) {
+                                ""
+                            } else {
+                                "  已停用"
+                            }
+                        ));
+                        if let Some(choice) = self.page_menu(ui, page, index, false) {
+                            self.prefs.pin(index, choice);
+                        }
+                    });
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        [Books, Feeds, Music].iter().all(|&p| live(&self.store, p)),
+                        egui::Button::new("书房 · RSS 阅读 · 音乐"),
+                    )
+                    .clicked()
+                {
+                    self.prefs.dock = [Books, Feeds, Music];
+                }
+                if ui.button("恢复默认").clicked() {
+                    self.prefs.dock = DEFAULT_DOCK;
+                }
+            });
+        });
+        group(ui, "功能模块", |ui| {
+            ui.weak(
+                "停用会停止任务并隐藏入口和小组件，保留本机资料。已经送达服务的操作仍可能完成。",
+            );
+            for p in MODULES {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let mut enabled = live(&self.store, p);
+                    if ui.checkbox(&mut enabled, p.title()).changed() {
+                        self.enable(p, enabled);
+                    }
+                    if enabled && ui.small_button("打开").clicked() {
+                        self.go(p);
+                    }
+                    ui.label(RichText::new(p.hint()).size(14.).color(quiet(ui)));
+                });
+            }
+        });
+    }
+
+    fn cards(&mut self, ui: &mut Ui) {
+        group(ui, "首页卡片与独立小组件", |ui| {
+            ui.weak("选择首页卡片后可上下移动。独立小组件会在应用运行时置顶展示摘要，最多四张。");
+            let mut rows = self.prefs.cards.clone();
+            rows.extend(
+                MODULES
+                    .into_iter()
+                    .filter(|p| !self.prefs.cards.contains(p)),
+            );
+            for p in rows {
+                if !live(&self.store, p) {
+                    continue;
+                }
+                ui.separator();
+                ui.push_id(p.id(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut pinned = self.prefs.cards.contains(&p);
+                        if ui.checkbox(&mut pinned, p.title()).changed() {
+                            toggle(&mut self.prefs.cards, p);
+                        }
+                        if let Some(i) = self.prefs.cards.iter().position(|q| *q == p) {
+                            if ui
+                                .add_enabled(i > 0, egui::Button::new("上移").small())
+                                .clicked()
+                            {
+                                self.prefs.cards.swap(i, i - 1);
+                            }
+                            if ui
+                                .add_enabled(
+                                    i + 1 < self.prefs.cards.len(),
+                                    egui::Button::new("下移").small(),
+                                )
+                                .clicked()
+                            {
+                                self.prefs.cards.swap(i, i + 1);
+                            }
+                        }
+                        if p != Ledger {
+                            let mut show = self.prefs.floating.contains(&p);
+                            let allowed =
+                                !self.store.is_preview() && (show || self.prefs.floating.len() < 4);
+                            if ui
+                                .add_enabled(allowed, egui::Checkbox::new(&mut show, "独立窗口"))
+                                .changed()
+                            {
+                                toggle(&mut self.prefs.floating, p);
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        group(ui, "最近打开与使用时长", |ui| {
+            if ui
+                .checkbox(&mut self.prefs.show_recent, "在工作台保留最近打开的模块")
+                .changed()
+                && !self.prefs.show_recent
+            {
+                self.prefs.recent.clear();
+            }
+            ui.checkbox(
+                &mut self.prefs.focus_time,
+                "统计书房、RSS 和音乐页面前台时长",
+            );
+            ui.weak("只在本机按天统计页面使用，不含后台播放。离开窗口或 90 秒无操作即暂停，最多保留 366 天。");
+            if self.settings.clear {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("确认清空使用时长").clicked() {
+                        self.activity.clear(&mut self.store);
+                        self.settings.clear = false;
+                    }
+                    if ui.button("取消").clicked() {
+                        self.settings.clear = false;
+                    }
+                });
+            } else if ui.button("清空使用时长").clicked() {
+                self.settings.clear = true;
+            }
+        });
+    }
+
+    fn keys(&mut self, ui: &mut Ui) {
+        group(ui, "键盘导航", |ui| {
+            for (key, action) in [
+                ("K", "搜索模块与内容"),
+                ("1", "工作台"),
+                ("2", self.prefs.dock[0].title()),
+                ("3", self.prefs.dock[1].title()),
+                ("4", self.prefs.dock[2].title()),
+                ("5", "设置"),
+                ("0", "收藏馆"),
+                (",", "设置"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.monospace(format!("{MOD}{key}"));
+                    ui.label(action);
+                });
+            }
+            ui.label("Esc 或 Alt+← 返回，搜索时用方向键选择，回车打开。");
+        });
+        group(ui, "关于 Litz", |ui| {
+            ui.label(format!(
+                "Litz {}  ·  Rust / egui",
+                env!("CARGO_PKG_VERSION")
+            ));
+            ui.label(
+                "本机凭据由系统凭据库保护，不通过模块同步。关闭连接前，请先核对还未同步的更改。",
+            );
+            ui.collapsing("霞鹜文楷 · SIL Open Font License", |ui| {
+                ui.label(include_str!(
+                    "../../../app/src/main/assets/licenses/LXGWWenKai-OFL.txt"
+                ));
+            });
+        });
+    }
+}
+
+fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(ui.visuals().window_fill)
+        .corner_radius(16)
+        .inner_margin(18)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(RichText::new(title).size(19.).strong());
+            ui.add_space(3.);
+            add(ui);
+        });
+    ui.add_space(3.);
+}

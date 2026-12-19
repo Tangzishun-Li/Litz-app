@@ -206,3 +206,20 @@ fn pinned_tls_sends_credentials_only_to_valid_exact_leaf_and_ip() {
     assert_eq!(handshake("100.64.1.3", true, false), (false, false));
     assert_eq!(handshake("100.64.1.2", true, true), (false, false));
 }
+
+#[test]
+fn malformed_mode_never_selects_toggle_target() {
+    for bad in [
+        r#"[1,"ok","running","system"]"#,
+        r#"{"v":1,"code":"ok","rustdesk":"running","mode":{"tun":null}}"#,
+        r#"{"v":1,"code":"ok","rustdesk":{"running":null},"mode":"system"}"#,
+    ] {
+        let mut requests = Vec::new();
+        let result = Action::Toggle.perform(|cmd| {
+            requests.push(cmd);
+            response(packet(200, bad, "").as_bytes(), cmd)?.ok_or(INVALID)
+        });
+        assert_eq!(result, Err(INVALID));
+        assert_eq!(requests, [Command::Status]);
+    }
+}

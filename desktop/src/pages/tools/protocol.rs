@@ -12,7 +12,7 @@ const BAD: &str = "请粘贴电脑助手为本机单独生成的 PC1 连接串�
 pub(super) struct Link {
     pub ip: Ipv4Addr,
     pub fingerprint: String,
-    token: String,
+    token: zeroize::Zeroizing<String>,
 }
 
 impl Link {
@@ -42,7 +42,7 @@ impl Link {
         Ok(Self {
             ip,
             fingerprint: fingerprint.to_string(),
-            token: token.to_string(),
+            token: zeroize::Zeroizing::new(token.to_string()),
         })
     }
 
@@ -58,7 +58,7 @@ impl Link {
         } else {
             ("POST", "Content-Length: 0\r\n")
         };
-        format!("{method} {path} HTTP/1.1\r\nHost: {}:{PORT}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\n{body}Connection: close\r\n\r\n", self.ip, self.token)
+        format!("{method} {path} HTTP/1.1\r\nHost: {}:{PORT}\r\nAuthorization: Bearer {}\r\nAccept: application/json\r\nAccept-Encoding: identity\r\n{body}Connection: close\r\n\r\n", self.ip, self.token.as_str())
     }
 }
 
@@ -116,10 +116,14 @@ struct Reply {
 fn non_null<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
+    let text = String::deserialize(d)?;
+    T::deserialize(serde::de::value::StringDeserializer::<D::Error>::new(text)).map(Some)
 }
 
 fn decode(body: &[u8], http: u16, cmd: Command) -> Result<Status> {
+    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(INVALID);
+    }
     let r: Reply = serde_json::from_slice(body).map_err(|_| INVALID)?;
     if r.v != 1 {
         return Err(INVALID);
