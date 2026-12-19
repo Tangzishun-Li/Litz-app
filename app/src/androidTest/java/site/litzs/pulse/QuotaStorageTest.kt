@@ -176,10 +176,12 @@ class QuotaStorageTest {
         )
         try {
             repo.saveSubscriptions(listOf(unrelated))
+            repo.saveProviderReading(cached)
             repo.markQuotaProviderFailed(id, staleScope)
             repo.markQuotaProviderFailed("fixture-glm", staleScope)
-            repo.saveProviderReading(cached)
-            assertTrue(repo.current().quotaProviderFailures.containsAll(setOf(id, "fixture-glm")))
+            val seeded = repo.current()
+            assertEquals(cached, seeded.subscriptions.single { it.id == id })
+            assertTrue(seeded.quotaProviderFailures.containsAll(setOf(id, "fixture-glm")))
 
             repo.lockPhone()
             val locked = SettingsRepository(context).current()
