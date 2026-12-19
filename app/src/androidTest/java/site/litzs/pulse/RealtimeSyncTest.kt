@@ -2,12 +2,18 @@ package site.litzs.pulse
 
 import android.content.ClipData
 import android.database.sqlite.SQLiteDatabase
+import android.os.SystemClock
+import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -25,7 +31,8 @@ import site.litzs.pulse.ui.ScanLuma
 import site.litzs.pulse.ui.theme.ChajianTheme
 
 class RealtimeSyncTest {
-    @get:Rule val ui = createComposeRule()
+    @get:Rule(order = 1) val failureFrame = FailureFrame()
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
     private val address = "https://sync.example.org/litz-sync/v1/"
     private val firstCode = "O-" + "AZ27".repeat(6) + "BC"
     private val secret = SyncCipher.generate()
@@ -101,12 +108,43 @@ class RealtimeSyncTest {
     private fun enabled(kind: String = "playlist") = account.withAccess(mapOf(kind to local), true)
 
     @Test fun entryMakesPairingExplicitAndNeverEnablesDataOnItsOwn() {
-        ui.setContent { ChajianTheme { RealtimeSyncEntry() } }
-        ui.onNodeWithText("跨设备同步").performClick()
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("确认配对").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("确认配对").performScrollTo().assertIsNotEnabled()
+        // The real entry sits inside the settings page, clear of system touch targets.
+        val host = ui.activity
+        ui.runOnUiThread { host.enableEdgeToEdge() }
+        ui.setContent {
+            ChajianTheme { Column(Modifier.systemBarsPadding()) { RealtimeSyncEntry() } }
+        }
+        // Share the original wall-clock budget across focus, one touch and the account read.
+        val deadline = SystemClock.elapsedRealtime() + 10_000L
+        fun await(stage: String, ready: () -> Boolean) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            check(remaining > 0) { "Timed out waiting for $stage" }
+            ui.waitUntil(stage, remaining, ready)
+        }
+        await("sync entry window focus") {
+            ui.runOnUiThread { host.hasWindowFocus() && host.window.decorView.isShown }
+        }
+        val entry = ui.onNodeWithText("跨设备同步").assertIsDisplayed().assertIsEnabled().assertHasClickAction()
+        val node = entry.fetchSemanticsNode()
+        ui.runOnUiThread {
+            val decor = host.window.decorView
+            val bars = checkNotNull(ViewCompat.getRootWindowInsets(decor)).getInsets(WindowInsetsCompat.Type.systemBars())
+            val tap = node.boundsInWindow.center
+            check(tap.x >= bars.left && tap.x < decor.width - bars.right &&
+                tap.y >= bars.top && tap.y < decor.height - bars.bottom) { "Sync entry touch overlaps system bars" }
+        }
+        entry.performTouchInput { click(center) }
+        // The dialog header is present even while the IO-backed account lookup is pending.
+        val done = ui.onNode(hasText("完成") and hasAnyAncestor(isDialog()))
+        await("sync dialog after entry touch") { done.isDisplayed() }
+        await("unpaired form after account lookup") {
+            ui.onAllNodesWithText("确认配对").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("确认配对").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
         ui.onNodeWithText("授权并开启同步").assertDoesNotExist()
-        ui.onNodeWithText("完成").performClick()
+        done.assertIsDisplayed().assertIsEnabled().performClick()
+        ui.waitForIdle()
+        done.assertDoesNotExist()
         ui.onNodeWithText("确认配对").assertDoesNotExist()
     }
 
