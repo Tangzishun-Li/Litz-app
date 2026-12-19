@@ -152,6 +152,33 @@ fn only_explicit_resolution_can_replace_an_unsent_local_edit() {
 }
 
 #[test]
+fn retired_snapshots_stay_local_across_reopen_and_late_acks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = synthetic(tmp.path());
+    store
+        .publish("music", "queue", Some(json!({"index": 1})))
+        .unwrap();
+    let old = store.pending().pop().unwrap();
+    store
+        .publish("books", "keep", Some(json!({"page": 2})))
+        .unwrap();
+    store.flush().unwrap();
+    store.forget_snapshots("music", |_| true);
+    assert!(store.dirty());
+    store.flush().unwrap();
+    drop(store);
+    let mut store = synthetic(tmp.path());
+    assert!(store.snapshot("music").is_empty());
+    assert_eq!(store.pending(), store.snapshot("books"));
+    assert_eq!(store.pending().len(), 1);
+    store
+        .publish("music", "queue", Some(json!({"index": 2})))
+        .unwrap();
+    store.ack(&old);
+    assert_eq!(store.pending().len(), 2);
+}
+
+#[test]
 fn only_bounded_public_changes_enter_the_outbox() {
     let mut s = Store::memory();
     for (page, id, value) in [

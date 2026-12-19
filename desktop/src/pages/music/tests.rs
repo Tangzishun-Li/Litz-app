@@ -142,6 +142,74 @@ fn disconnect_revokes_late_callbacks_and_retains_local_files() {
 }
 
 #[test]
+fn removing_nas_retires_pending_and_acknowledged_exports_without_remote_deletes() {
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut player = Music::default();
+    player.restore(cx.store);
+    let old = library::fresh();
+    let mut nas = recording("远方");
+    nas.source = Source::Nas {
+        account: old.clone(),
+        song: "song-1".into(),
+        album_art: "art".into(),
+        cover: "cover".into(),
+    };
+    let local = recording("海风");
+    player.db.nas_account = Some(old);
+    player.index_tracks(vec![nas.clone(), local.clone()]);
+    player.db.like(&nas.id);
+    player.db.stats.entry(local.id.clone()).or_default().last = 7654;
+    let mixed = format!("playlist-{}", library::fresh());
+    let pure = format!("playlist-{}", library::fresh());
+    for (key, songs) in [
+        (&mixed, vec![nas.id.clone(), local.id.clone()]),
+        (&pure, vec![local.id.clone()]),
+    ] {
+        player.db.playlists.insert(
+            key.clone(),
+            library::List {
+                title: "示例".into(),
+                songs,
+                ..Default::default()
+            },
+        );
+        player.changed(key);
+    }
+    assert!(player.db.queue.replace(vec![nas.id.clone()], 0, 100, &[]));
+    player.changed("queue");
+    player.changed("favorites");
+    player.save(&mut cx);
+    bridge::publish_history(cx.store, &nas, 1234).unwrap();
+    bridge::publish_history(cx.store, &local, 7654).unwrap();
+    assert_eq!(cx.store.pending().len(), 6);
+    // A fresh pairing can resend acknowledged records as well.
+    let ack = cx
+        .store
+        .pending()
+        .into_iter()
+        .find(|c| c.id == "favorites")
+        .unwrap();
+    cx.store.ack(&ack);
+    for key in ["queue", "favorites", &mixed, &pure] {
+        player.changed(key);
+    }
+    player.connection(cx.store, None).unwrap();
+    assert_eq!(player.export, BTreeSet::from([pure.clone()]));
+    player.deactivate(&mut cx);
+    player.restore(cx.store);
+    assert_eq!(player.db.playlists[&mixed].songs, [local.id.clone()]);
+    assert_eq!(player.db.playlists[&pure].songs, [local.id.clone()]);
+    assert_eq!(player.db.stats[&local.id].last, 7654);
+    let rows = cx.store.snapshot("music");
+    assert_eq!(rows, cx.store.pending());
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|c| c.id == pure));
+    assert!(rows.iter().any(|c| c.value["song"]["title"] == local.title));
+    assert!(rows.iter().all(|c| !c.deleted));
+}
+
+#[test]
 fn address_login_and_masked_fields_forget_previous_undo_buffers() {
     let ctx = egui::Context::default();
     for (label, masked) in [

@@ -389,6 +389,22 @@ impl Store {
             .cloned()
             .collect()
     }
+    // Forget projections after a module loses access. Publishing None would
+    // instead request a deletion on every other device. A fresh pairing also
+    // enumerates acknowledged snapshots, so clearing the outbox alone is unsafe.
+    pub(crate) fn forget_snapshots(&mut self, module: &str, matches: impl Fn(&Change) -> bool) {
+        let data = &mut self.data;
+        let previous = data.latest.len();
+        data.latest.retain(|key, change| {
+            if change.module != module || !matches(change) {
+                return true;
+            }
+            data.outgoing.remove(key);
+            data.incoming.remove(key);
+            false
+        });
+        self.dirty |= data.latest.len() != previous;
+    }
     pub fn ack(&mut self, change: &Change) {
         let k = object_key(&change.module, &change.id);
         if self.data.latest.get(&k) == Some(change) {

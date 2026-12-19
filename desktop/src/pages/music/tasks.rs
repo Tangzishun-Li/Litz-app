@@ -227,6 +227,7 @@ impl Music {
                     self.cancel_player();
                 }
                 self.undo = None;
+                bridge::detach_nas(store, &self.db, &mut self.export);
                 self.db.forget_account(&old);
             }
         }

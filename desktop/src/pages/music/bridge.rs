@@ -5,7 +5,7 @@ use super::work::Outcome;
 use crate::shared::{Change, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const BAD: &str = "忽略了不符合格式的音乐同步内容";
 const PRIVATE: &str = "曲目信息含路径、链接或凭据，仅保存在本机";
@@ -150,6 +150,33 @@ fn publish(store: &mut Store, id: &str, value: Option<Value>) -> Outcome<()> {
         .publish("music", id, value)
         .map_err(|_| "音乐变更仍在本机，请在同步设置检查待同步项目")
 }
+// Portable songs intentionally omit the NAS account. On replacement we cannot
+// attribute any old NAS snapshot to the new login, including mixed lists.
+pub(super) fn detach_nas(store: &mut Store, lib: &Library, export: &mut BTreeSet<String>) {
+    store.forget_snapshots("music", |change| {
+        let nas = |song: &Value| song["kind"] == "nas";
+        nas(&change.value["song"])
+            || change.value["songs"]
+                .as_array()
+                .is_some_and(|songs| songs.iter().any(nas))
+    });
+    // A pending save must not publish a shortened list or an empty queue
+    // after Library::forget_account removes the old tracks.
+    let local = |id: &String| {
+        lib.tracks
+            .get(id)
+            .is_some_and(|t| matches!(t.source, Source::Local(_)))
+    };
+    export.retain(|id| match id.as_str() {
+        "queue" => lib.queue.slots.iter().all(|slot| local(&slot.track)),
+        "favorites" => lib.hearts.iter().all(local),
+        _ => lib
+            .playlists
+            .get(id)
+            .is_none_or(|p| p.songs.iter().all(local)),
+    });
+}
+
 pub(super) fn publish_queue(store: &mut Store, lib: &Library) -> Outcome<()> {
     let q = &lib.queue;
     if q.slots.is_empty() {
