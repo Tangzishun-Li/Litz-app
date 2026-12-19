@@ -100,7 +100,7 @@ fn accent(ui: &Ui) -> Color32 {
 
 fn tile(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
     let bg = if ui.visuals().dark_mode {
-        ui.visuals().panel_fill
+        ui.visuals().window_fill
     } else {
         Color32::WHITE
     };
@@ -129,6 +129,126 @@ fn grid<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, usize, &T)) {
             }
         });
     }
+}
+
+// A choice stays with its description when the two paths stack on a narrow window.
+#[derive(Clone, Copy)]
+enum Mark {
+    Screen,
+    Phone,
+    Server,
+    Meter,
+    Calendar,
+    Import,
+    Pen,
+}
+
+fn guide(ui: &mut Ui, mark: Mark, label: &str, explanation: &str) {
+    ui.horizontal_wrapped(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(36., 36.), egui::Sense::hover());
+        let ink = accent(ui);
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 10., ink.gamma_multiply(0.12));
+        let point = |x: f32, y: f32| rect.center() + egui::vec2(x, y);
+        let stroke = egui::Stroke::new(1.7_f32, ink);
+        let line = |x1, y1, x2, y2| {
+            painter.line_segment([point(x1, y1), point(x2, y2)], stroke);
+        };
+        let outline = |x1, y1, x2, y2| {
+            painter.rect_stroke(
+                egui::Rect::from_two_pos(point(x1, y1), point(x2, y2)),
+                2.,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+        };
+        match mark {
+            Mark::Screen => {
+                outline(-10., -8., 10., 5.);
+                line(0., 5., 0., 9.);
+                line(-5., 9., 5., 9.);
+            }
+            Mark::Server => {
+                for y in [-9., 1.] {
+                    outline(-10., y, 10., y + 8.);
+                    painter.circle_filled(point(-6., y + 4.), 1.4, ink);
+                }
+            }
+            Mark::Phone => {
+                outline(-6., -10., 6., 10.);
+                line(-2., 7., 2., 7.);
+            }
+            Mark::Meter => {
+                painter.circle_stroke(rect.center(), 10., stroke);
+                line(0., 0., 0., -10.);
+                line(0., 0., 8., 6.);
+            }
+            Mark::Calendar => {
+                outline(-10., -7., 10., 10.);
+                line(-10., -2., 10., -2.);
+                for x in [-5., 5.] {
+                    line(x, -10., x, -5.);
+                }
+                line(-4., 4., -1., 7.);
+                line(-1., 7., 5., 1.);
+            }
+            Mark::Import => {
+                line(0., -10., 0., 4.);
+                line(0., 4., -5., -1.);
+                line(0., 4., 5., -1.);
+                line(-9., 3., -9., 9.);
+                line(-9., 9., 9., 9.);
+                line(9., 9., 9., 3.);
+            }
+            Mark::Pen => {
+                line(-9., 9., -8., 4.);
+                line(-8., 4., 5., -9.);
+                line(5., -9., 9., -5.);
+                line(9., -5., -4., 8.);
+                line(-4., 8., -9., 9.);
+                line(0., 9., 10., 9.);
+            }
+        }
+        sub(ui, label);
+    });
+    ui.label(RichText::new(explanation).size(15.));
+    ui.add_space(2.);
+}
+
+fn options(ui: &mut Ui, cards: [(Mark, &str, &str, &str); 2]) -> Option<usize> {
+    let mut choice = None;
+    let wide = ui.available_width() >= 592.;
+    let mut card = |ui: &mut Ui, i: usize| {
+        let (mark, title, desc, button) = cards[i];
+        ui.push_id(i, |ui| {
+            tile(ui, |ui| {
+                let top = ui.cursor().top();
+                guide(ui, mark, title, desc);
+                if wide {
+                    ui.add_space((98. - (ui.cursor().top() - top)).max(0.));
+                }
+                let clicked = if matches!(mark, Mark::Server) {
+                    primary(ui, button)
+                } else {
+                    ui.add(egui::Button::new(button).min_size(egui::vec2(72., 32.)))
+                        .clicked()
+                };
+                if clicked {
+                    choice = Some(i);
+                }
+            })
+        });
+    };
+    if wide {
+        ui.columns(2, |cols| {
+            card(&mut cols[0], 0);
+            card(&mut cols[1], 1);
+        });
+    } else {
+        card(ui, 0);
+        card(ui, 1);
+    }
+    choice
 }
 
 fn title(ui: &mut Ui, name: &str) {
@@ -500,7 +620,11 @@ impl Devices {
                 ctx.request_repaint_after(Duration::from_secs(2));
             }
             (
-                format!("{count} / {} 台在线", report.nodes.len()),
+                if report.nodes.is_empty() {
+                    "网关已连接".into()
+                } else {
+                    format!("{count} / {} 台在线", report.nodes.len())
+                },
                 format!("只读采样 · {}", stamp(report.generated_at)),
             )
         } else if let Some(sample) = self.meter.latest() {
@@ -519,7 +643,7 @@ impl Devices {
                 .into(),
             )
         } else {
-            ("设备管理".into(), "本机采样与只读连接".into())
+            ("查看本机负载".into(), "也可连接手机网关".into())
         };
         summary(cx.store, "devices", heading, detail);
     }
@@ -672,7 +796,9 @@ impl Devices {
             .filter(|node| matched(cx.query, &node.name))
             .collect();
         ui.horizontal_wrapped(|ui| {
-            sub(ui, format!("设备  {}", visible.len()));
+            if !visible.is_empty() {
+                sub(ui, format!("设备  {}", visible.len()));
+            }
             muted(ui, format!("上次读取  {}", stamp(report.generated_at)));
             if let Some(total) = report.rss_unread {
                 ui.label(format!("RSS 未读  {total}"));
@@ -718,7 +844,7 @@ impl Devices {
             ui,
             ("devices", self.form.is_some() || self.forget.is_some()),
             |ui| {
-                title(ui, "设备管理");
+                title(ui, "设备监控");
                 if let Some(message) = self.problem {
                     error(ui, message);
                 }
@@ -747,13 +873,29 @@ impl Devices {
                 }
                 if self.form.is_none() && self.forget.is_none() {
                     tile(ui, |ui| {
-                        ui.add_enabled_ui(!self.uploading && !cx.store.is_preview(), |ui| {
-                            self.meter.ui(ui, cx.store.dir())
+                        ui.add_enabled_ui(!self.uploading, |ui| {
+                            self.meter.ui(ui, cx.store.dir(), cx.store.is_preview())
                         });
                     });
                     if let Some(report) = &self.report {
                         self.dashboard(ui, cx, report);
                     }
+                }
+                if self.form.is_none()
+                    && self.forget.is_none()
+                    && self.read.is_none()
+                    && self.agent.is_none()
+                    && self.report.is_none()
+                    && !self.blocked
+                    && self.work.is_none()
+                {
+                    if let Some(index) = options(ui, [
+                        (Mark::Server,"查看其他设备","用手机「连接 Mac」的配对码，只读查看负载、Codex 额度和 RSS 未读数。","连接服务器"),
+                        (Mark::Phone,"在手机上查看本机","在手机选择「添加监控设备」获取主机码。登记后可单独开启上报。","登记这台电脑"),
+                    ]) {
+                        self.form = Some(Form { mode: if index == 0 { Mode::Pair } else { Mode::Join }, ..Form::default() });
+                    }
+                    return;
                 }
                 tile(ui, |ui| {
                     ui.add_enabled_ui(self.work.is_none() && !self.blocked, |ui| {
@@ -767,3 +909,25 @@ impl Devices {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn first_launch_guides_fit_both_shell_widths_and_hide_empty_totals() {
+    let ctx = tests::ui_context();
+    let mut store = Store::memory();
+    let mut cx = tests::context(&mut store);
+    let mut devices = Devices::default();
+    let mut ai = Ai::default();
+    let mut nodes = Nodes::default();
+    devices.tick(&ctx, &mut cx);
+    ai.tick(&ctx, &mut cx);
+    nodes.tick(&ctx, &mut cx);
+    for module in ["devices", "ai", "nodes"] {
+        assert!(!cx.store.get_summary(module).unwrap().0.starts_with('0'));
+    }
+    for width in [330., 610., 660., 1008.] {
+        tests::layout(&ctx, width, |ui| devices.ui(ui, &mut cx));
+        tests::layout(&ctx, width, |ui| ai.ui(ui, &mut cx));
+        tests::layout(&ctx, width, |ui| nodes.ui(ui, &mut cx));
+    }
+    assert!(cx.store.pending().is_empty() && devices.work.is_none());
+}

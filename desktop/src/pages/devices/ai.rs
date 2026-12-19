@@ -365,7 +365,14 @@ impl Ai {
         } else {
             "查看余额与重置周期".into()
         };
-        summary(cx.store, "ai", format!("{visible} 项 AI 订阅"), detail);
+        let title = if visible > 0 {
+            format!("{visible} 项 AI 订阅")
+        } else if self.items.is_empty() {
+            "添加用量来源".into()
+        } else {
+            "订阅已隐藏".into()
+        };
+        summary(cx.store, "ai", title, detail);
         if self.busy() || self.auto || visible > 0 {
             ctx.request_repaint_after(Duration::from_secs(if self.busy() { 1 } else { 60 }));
         }
@@ -415,6 +422,7 @@ impl Ai {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         page(ui, ("ai", self.edit.is_some()), |ui| {
             let busy = self.busy();
+            let first = self.items.is_empty() && remote(cx.store).is_none();
             ui.horizontal_wrapped(|ui| {
                 title(ui, "AI 订阅");
                 if busy {
@@ -424,7 +432,7 @@ impl Ai {
                         self.queue.clear();
                         self.auto = false;
                     }
-                } else if self.edit.is_none() && self.remove.is_none() && !self.blocked {
+                } else if !first && self.edit.is_none() && self.remove.is_none() && !self.blocked {
                     if primary(ui, "添加订阅") {
                         self.problem = None;
                         self.edit = Some(Editor::default());
@@ -474,6 +482,63 @@ impl Ai {
                     }
                 });
                 return;
+            }
+            if first {
+                use super::{guide, options, Mark};
+                tile(ui, |ui| {
+                    guide(
+                        ui,
+                        Mark::Meter,
+                        "选择用量来源",
+                        "查看账户余额或套餐剩余额度。选择服务后，核对官方地址并填写密钥。",
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for provider in Provider::ALL {
+                            let tone = accent(ui);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(provider.name()).color(tone).strong(),
+                                    )
+                                    .fill(tone.gamma_multiply(0.10))
+                                    .stroke(egui::Stroke::new(1_f32, tone.gamma_multiply(0.35)))
+                                    .corner_radius(9)
+                                    .min_size(egui::vec2(72., 34.)),
+                                )
+                                .clicked()
+                            {
+                                self.edit = Some(Editor {
+                                    provider,
+                                    ..Editor::default()
+                                });
+                                self.problem = None;
+                            }
+                        }
+                    });
+                });
+                if let Some(index) = options(
+                    ui,
+                    [
+                        (
+                            Mark::Pen,
+                            "离线记录",
+                            "手动填写余额、额度周期或到期日，无需提供密钥。",
+                            "手动添加",
+                        ),
+                        (
+                            Mark::Import,
+                            "已有用量快照",
+                            "粘贴 v1 JSON，一次导入多项订阅，只更新同一来源的记录。",
+                            "导入快照",
+                        ),
+                    ],
+                ) {
+                    self.edit = Some(Editor {
+                        tab: if index == 0 { Tab::Manual } else { Tab::Import },
+                        ..Editor::default()
+                    });
+                    self.problem = None;
+                }
             }
             if let Some(r) = remote(cx.store).filter(|r| matched(cx.query, &r.name)) {
                 tile(ui, |ui| {
@@ -563,7 +628,7 @@ impl Ai {
                     });
                 }
             });
-            if visible.is_empty() && !cx.query.is_empty() {
+            if !first && visible.is_empty() && !cx.query.is_empty() {
                 muted(ui, "没有匹配的本机订阅");
             }
             if let Some(act) = action {
@@ -571,20 +636,17 @@ impl Ai {
             }
             tile(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    sub(ui, "更多用量来源");
-                    if cx.store.enabled("devices") && ui.button("Codex · 连接设备").clicked() {
+                    sub(ui, "其他服务");
+                    if cx.store.enabled("devices")
+                        && remote(cx.store).is_none()
+                        && ui.button("Codex · 设备监控").clicked()
+                    {
                         cx.navigate = Some("devices".into());
                     }
                     ui.add_enabled_ui(!cx.store.is_preview(), |ui| {
                         ui.hyperlink_to("Qwen · 百炼控制台", QWEN)
                     });
                 });
-                if self.items.is_empty() {
-                    muted(
-                        ui,
-                        "可添加 DeepSeek、OpenCode Go、GLM、MiniMax、MiMo 或离线记录。",
-                    );
-                }
             });
         });
     }

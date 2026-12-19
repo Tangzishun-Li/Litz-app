@@ -23,65 +23,79 @@ pub(super) struct Settings {
     pub section: Section,
     login: Option<Result<Login, &'static str>>,
     clear: bool,
+    reveal_startup: bool,
+}
+
+impl Settings {
+    pub fn show_startup(&mut self) {
+        self.section = Section::General;
+        self.login = None;
+        self.reveal_startup = true;
+    }
 }
 
 impl Shell {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui) {
         ui.heading("设置");
-        ui.horizontal_wrapped(|ui| {
-            for (section, title) in [
-                (Section::General, "常规"),
-                (Section::Modules, "模块与入口"),
-                (Section::Cards, "工作台与小组件"),
-                (Section::Keys, "快捷键与关于"),
-            ] {
-                if ui
-                    .selectable_value(&mut self.settings.section, section, title)
-                    .changed()
-                {
-                    self.settings.login = None;
-                    self.settings.clear = false;
-                }
-            }
-        });
-        ui.add_space(5.);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .id_salt(("settings", self.settings.section as u8))
-            .show(ui, |ui| match self.settings.section {
-                Section::General => self.general(ui),
-                Section::Modules => self.modules(ui),
-                Section::Cards => self.cards(ui),
-                Section::Keys => self.keys(ui),
+        let narrow = ui.available_width() < 530.;
+        let fill = ui.visuals().window_fill;
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(ui.visuals().window_stroke)
+            .corner_radius(13)
+            .inner_margin(5)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    if narrow {
+                        ui.spacing_mut().button_padding.x = 8.;
+                    }
+                    for (section, title) in [
+                        (Section::General, "常规"),
+                        (Section::Modules, if narrow { "模块" } else { "模块与入口" }),
+                        (
+                            Section::Cards,
+                            if narrow {
+                                "工作台"
+                            } else {
+                                "工作台与小组件"
+                            },
+                        ),
+                        (
+                            Section::Keys,
+                            if narrow {
+                                "快捷键"
+                            } else {
+                                "快捷键与关于"
+                            },
+                        ),
+                    ] {
+                        if ui
+                            .selectable_value(&mut self.settings.section, section, title)
+                            .changed()
+                        {
+                            self.settings.login = None;
+                            self.settings.clear = false;
+                        }
+                    }
+                });
             });
+        let mut scroll = egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt(("settings", self.settings.section as u8));
+        if std::mem::take(&mut self.settings.reveal_startup) {
+            scroll = scroll.vertical_scroll_offset(0.);
+        }
+        scroll.show(ui, |ui| match self.settings.section {
+            Section::General => self.general(ui),
+            Section::Modules => self.modules(ui),
+            Section::Cards => self.cards(ui),
+            Section::Keys => self.keys(ui),
+        });
     }
 
     fn general(&mut self, ui: &mut Ui) {
-        group(ui, "外观", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("主题");
-                for (choice, text) in [
-                    (Theme::Auto, "跟随系统"),
-                    (Theme::Light, "浅色"),
-                    (Theme::Dark, "深色"),
-                ] {
-                    ui.selectable_value(&mut self.prefs.theme, choice, text);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("界面比例");
-                ui.add(
-                    egui::Slider::new(&mut self.prefs.zoom, 85..=140)
-                        .suffix("%")
-                        .step_by(5.),
-                );
-                if ui.small_button("还原").clicked() {
-                    self.prefs.zoom = 100;
-                }
-            });
-            ui.checkbox(&mut self.prefs.compact, "始终使用窄侧栏");
-        });
-        group(ui, "打开 Litz", |ui| {
+        group(ui, "启动与登录", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("起始页面");
                 let p = self.prefs.start;
@@ -95,7 +109,14 @@ impl Shell {
             ui.separator();
             ui.strong("开机后随登录启动");
             if self.store.is_preview() {
-                ui.label("合成预览不会读取或修改系统登录项。");
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled(false, egui::Button::new("开启登录启动"));
+                    ui.label(
+                        RichText::new("预览时不读取或更改登录项")
+                            .size(14.)
+                            .color(quiet(ui)),
+                    );
+                });
             } else {
                 let state = *self
                     .settings
@@ -134,8 +155,36 @@ impl Shell {
                 if let Some(change) = action {
                     self.settings.login = Some(platform::login(change));
                 }
-                ui.weak("默认关闭。只为当前用户登记，下次登录时生效。系统若禁用了该项，仍需在系统设置允许。");
+                ui.label(
+                    RichText::new("默认关闭。仅当前用户生效，系统禁用时需在系统设置中允许。")
+                        .size(14.)
+                        .color(quiet(ui)),
+                );
             }
+        });
+        group(ui, "外观", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("主题");
+                for (choice, text) in [
+                    (Theme::Auto, "跟随系统"),
+                    (Theme::Light, "浅色"),
+                    (Theme::Dark, "深色"),
+                ] {
+                    ui.selectable_value(&mut self.prefs.theme, choice, text);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("界面比例");
+                ui.add(
+                    egui::Slider::new(&mut self.prefs.zoom, 85..=140)
+                        .suffix("%")
+                        .step_by(5.),
+                );
+                if ui.small_button("还原").clicked() {
+                    self.prefs.zoom = 100;
+                }
+            });
+            ui.checkbox(&mut self.prefs.compact, "始终使用窄侧栏");
         });
         group(ui, "本机与连接", |ui| {
             ui.label("无需账户即可使用本机功能，连接和同步按需设置。每台设备需独立授权。");
@@ -357,11 +406,12 @@ impl Shell {
 fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(ui.visuals().window_fill)
+        .stroke(ui.visuals().window_stroke)
         .corner_radius(16)
-        .inner_margin(18)
+        .inner_margin(if ui.available_width() < 540. { 13 } else { 18 })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(title).size(19.).strong());
+            ui.label(RichText::new(title).size(19.).strong().color(accent(ui)));
             ui.add_space(3.);
             add(ui);
         });

@@ -120,12 +120,18 @@ pub struct Blog {
 
 impl Blog {
     fn summary(local: &BTreeMap<String, Article>, store: &mut Store) {
+        if local.is_empty() {
+            store.summary("blog", "本机写作", "新建文章或知识库");
+            return;
+        }
         let docs = local.values().filter(|a| a.kind == "wiki").count();
-        store.summary(
-            "blog",
-            &format!("{} 篇本机副本", local.len()),
-            &format!("文章 {}  ·  知识库 {docs}", local.len() - docs),
-        );
+        let posts = local.len() - docs;
+        let detail = match (posts, docs) {
+            (0, _) => "知识库".to_owned(),
+            (_, 0) => "博客文章".to_owned(),
+            _ => format!("文章 {posts}  ·  知识库 {docs}"),
+        };
+        store.summary("blog", &format!("{} 篇本机副本", local.len()), &detail);
     }
 
     fn load(&mut self, store: &mut Store) -> Result<(), String> {

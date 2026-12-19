@@ -17,12 +17,17 @@ impl Shell {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                let narrow = ui.available_width() < 480.;
                 ui.horizontal_wrapped(|ui| {
                     ui.heading(self.current.title());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button(if home {
-                                "编辑工作台"
+                                if narrow {
+                                    "编辑"
+                                } else {
+                                    "编辑工作台"
+                                }
                             } else {
                                 "管理模块"
                             })
@@ -35,8 +40,22 @@ impl Shell {
                             };
                             self.go(Settings);
                         }
-                        if home && ui.button("收藏馆").clicked() {
-                            self.go(Library);
+                        if home
+                            && live(&self.store, Sync)
+                            && ui
+                                .button(if narrow { "同步" } else { "同步与互传" })
+                                .clicked()
+                        {
+                            self.go(Sync);
+                        }
+                        if home
+                            && ui
+                                .button("开机自启")
+                                .on_hover_text("查看登录启动设置")
+                                .clicked()
+                        {
+                            self.settings.show_startup();
+                            self.go(Settings);
                         }
                     });
                 });
@@ -54,7 +73,7 @@ impl Shell {
                         .filter(|&p| live(&self.store, p))
                         .collect();
                     ui.add_space(8.);
-                    section(ui, "我的工作台", &format!("{} 项", cards.len()));
+                    section(ui, "常用模块");
                     if cards.is_empty() {
                         if ui.button("挑选工作台卡片").clicked() {
                             self.settings.section = Section::Cards;
@@ -72,7 +91,7 @@ impl Shell {
                         .collect();
                     if self.prefs.show_recent && !recent.is_empty() {
                         ui.add_space(8.);
-                        section(ui, "最近打开", "");
+                        section(ui, "最近打开");
                         ui.horizontal_wrapped(|ui| {
                             for page in recent {
                                 if ui.button(page.title()).clicked() {
@@ -88,7 +107,7 @@ impl Shell {
                             .filter(|p| p.section() == group && live(&self.store, *p))
                             .collect();
                         if !rows.is_empty() {
-                            section(ui, group, "");
+                            section(ui, group);
                             self.grid(ui, &rows);
                             ui.add_space(10.);
                         }
@@ -119,7 +138,15 @@ impl Shell {
             .copied()
             .find(|&p| live(&self.store, p) && self.prefs.show_recent);
         let target = recent.unwrap_or(Library);
-        let summary = target.summary(&self.store);
+        let summary = target.card_summary(&self.store);
+        let action_text = match (target, summary.is_some()) {
+            (Books, true) => "返回书架",
+            (Music, true) => "返回音乐",
+            (Feeds, true) => "阅读文章",
+            (Library, _) => "浏览全部",
+            (Sync, _) => "同步设置",
+            _ => "进入模块",
+        };
         let heading = match recent {
             Some(p) => format!("上次打开 · {}", p.title()),
             None => "从收藏馆开始".to_owned(),
@@ -196,11 +223,7 @@ impl Shell {
             88.,
             15.,
             NAVY,
-            if recent.is_some() {
-                "进入模块"
-            } else {
-                "浏览全部"
-            },
+            action_text,
         );
         let p = action.right_center() - vec2(19., 0.);
         ui.painter().add(egui::Shape::line(
@@ -223,9 +246,14 @@ impl Shell {
             ui.spacing_mut().item_spacing = vec2(14., 14.);
             for row in items.chunks(columns) {
                 ui.columns(columns, |cells| {
-                    for (&page, ui) in row.iter().zip(cells) {
-                        let data = page.summary(&self.store);
-                        if tile(ui, page, data.as_ref(), false) {
+                    let cards: Vec<_> = row.iter().map(|p| p.card_summary(&self.store)).collect();
+                    let height = if cards.iter().flatten().any(|(_, detail)| !detail.is_empty()) {
+                        128.
+                    } else {
+                        106.
+                    };
+                    for ((&page, data), ui) in row.iter().zip(&cards).zip(cells) {
+                        if tile(ui, page, data.as_ref(), height) {
                             self.go(page);
                         }
                     }
@@ -242,7 +270,7 @@ impl Shell {
             if !live(&self.store, p) || p == Ledger {
                 continue;
             }
-            let summary = p.summary(&self.store);
+            let summary = p.card_summary(&self.store);
             let id = egui::ViewportId::from_hash_of(("litz-card", p.id()));
             let mut close = false;
             let mut enter = false;
@@ -260,7 +288,7 @@ impl Shell {
                     }
                     close = widget.input(|i| i.viewport().close_requested());
                     egui::CentralPanel::default().show(widget, |ui| {
-                        enter = tile(ui, p, summary.as_ref(), true);
+                        enter = tile(ui, p, summary.as_ref(), ui.available_height().max(110.));
                     });
                 },
             );
@@ -276,32 +304,33 @@ impl Shell {
     }
 }
 
-fn section(ui: &mut Ui, title: &str, detail: &str) {
+fn section(ui: &mut Ui, title: &str) {
     ui.horizontal(|ui| {
+        let (mark, _) = ui.allocate_exact_size(vec2(4., 16.), egui::Sense::hover());
+        ui.painter().rect_filled(mark, 2, accent(ui));
         ui.label(RichText::new(title).size(19.).strong());
-        ui.label(RichText::new(detail).size(13.).color(quiet(ui)));
     });
 }
 
-fn tile(ui: &mut Ui, page: Page, summary: Option<&(String, String)>, small: bool) -> bool {
+fn tile(ui: &mut Ui, page: Page, summary: Option<&(String, String)>, height: f32) -> bool {
     let (a, b) = summary
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .unwrap_or((page.hint(), ""));
-    let height = if small {
-        ui.available_height().max(110.)
-    } else {
-        128.
-    };
     let (r, resp) = button(ui, ui.available_width(), height, page.title());
     let p = ui.painter();
     let focus = resp.hovered() || resp.has_focus();
     let tint = tone(page, ui.visuals().dark_mode);
-    let bg = ui.visuals().window_fill;
+    let surface = ui.visuals().window_fill;
+    let bg = if focus {
+        surface.lerp_to_gamma(tint, 0.06)
+    } else {
+        surface
+    };
     p.rect_filled(r, 16, bg);
     let border = if focus {
         tint
     } else {
-        bg.lerp_to_gamma(quiet(ui), 0.14)
+        bg.lerp_to_gamma(quiet(ui), 0.21)
     };
     p.rect_stroke(
         r,
@@ -326,6 +355,24 @@ fn tile(ui: &mut Ui, page: Page, summary: Option<&(String, String)>, small: bool
         fg,
         page.title(),
     );
+    if summary.is_some() && r.width() >= 226. {
+        let caption = match page {
+            Books => "去书架",
+            Music => "去播放",
+            Feeds => "去阅读",
+            _ => "",
+        };
+        if !caption.is_empty() {
+            label(
+                ui,
+                r.right_top() + vec2(-82., 33.),
+                46.,
+                13.5,
+                tint,
+                caption,
+            );
+        }
+    }
     let end = r.right_top() + vec2(-23., 33.);
     p.add(egui::Shape::line(
         vec![end - vec2(2., 5.), end + vec2(3., 0.), end + vec2(-2., 5.)],
@@ -336,7 +383,7 @@ fn tile(ui: &mut Ui, page: Page, summary: Option<&(String, String)>, small: bool
         l + vec2(
             0.,
             if b.is_empty() {
-                height * 0.69
+                height * 0.73
             } else {
                 height - 49.
             },

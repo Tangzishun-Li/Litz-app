@@ -54,25 +54,25 @@ impl Page {
             Books => (
                 "books",
                 "书房",
-                "打开书架，继续阅读",
+                "导入电子书或查找书源",
                 "阅读 小说 书源 电子书 漫画 笔记 txt epub",
             ),
             Music => (
                 "music",
                 "音乐",
-                "本地曲库、歌单与播放",
+                "添加本地音乐或连接飞牛",
                 "网易云 飞牛 歌词 播放器 本机 歌曲 nas",
             ),
             Feeds => (
                 "feeds",
                 "RSS 阅读",
-                "文章、星标与订阅维护",
+                "添加订阅源或连接 FreshRSS",
                 "订阅源 新闻 博文 未读 视频 freshrss 维护",
             ),
             Interests => (
                 "interests",
                 "兴趣馆",
-                "收藏、项目与时间线",
+                "保存链接或导入公开收藏夹",
                 "收藏夹 导入 回顾 github b站 哔哩哔哩",
             ),
             Blog => (
@@ -90,14 +90,19 @@ impl Page {
             Devices => (
                 "devices",
                 "设备监控",
-                "本机负载与只读监控",
+                "查看本机负载或连接只读监控",
                 "服务器 主机 手机 配对 连接 mac cpu 内存",
             ),
-            Ai => ("ai", "AI 订阅", "查看额度与用量", "余额 codex 用量 模型"),
+            Ai => (
+                "ai",
+                "AI 订阅",
+                "连接服务或导入用量快照",
+                "余额 codex 用量 模型",
+            ),
             Nodes => (
                 "nodes",
                 "节点管理",
-                "订阅流量与到期时间",
+                "添加套餐，跟踪流量和到期时间",
                 "流量 自有节点 订阅",
             ),
             Tools => (
@@ -109,7 +114,7 @@ impl Page {
             Sync => (
                 "sync",
                 "同步",
-                "管理设备与同步范围",
+                "配对设备或在局域网传文件",
                 "云端 授权 配对 局域网 同步设置",
             ),
         }
@@ -139,6 +144,49 @@ impl Page {
     }
     pub fn is_module(self) -> bool {
         MODULES.contains(&self)
+    }
+
+    // Summaries belong to the source pages. Only collapse their known empty
+    // states in the UI, never a title that happens to contain zeros.
+    pub fn card_summary(self, store: &Store) -> Option<(String, String)> {
+        let (title, detail) = self.summary(store)?;
+        let title = title.trim();
+        if matches!(
+            (self, title),
+            (Interests, "0 条收藏" | "添加收藏")
+                | (Ai, "0 项 AI 订阅" | "添加用量来源")
+                | (Blog, "0 篇本机副本" | "本机写作")
+                | (Nodes, "0 个套餐" | "添加订阅或到期日")
+                | (Devices, "设备管理" | "查看本机负载")
+                | (Sync, "尚未配对")
+        ) {
+            return None;
+        }
+        let placeholder = title == self.title();
+        let info = detail
+            .split('·')
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty()
+                    && !matches!(
+                        (self, *value),
+                        (Books, "0 本藏书" | "读完 0 本")
+                            | (Music, "0 首音乐" | "0 张歌单")
+                            | (Feeds, "0 篇未读" | "0 个来源")
+                            | (Interests, "0 条有日期" | "0 个新版本")
+                            | (Blog, "文章 0" | "知识库 0")
+                            | (Sync, "0 类内容" | "0 项待核对")
+                    )
+            })
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        if placeholder {
+            return (!info.is_empty()).then_some((info, String::new()));
+        }
+        Some((
+            title.to_owned(),
+            if info == title { String::new() } else { info },
+        ))
     }
 
     pub fn summary(self, store: &Store) -> Option<(String, String)> {

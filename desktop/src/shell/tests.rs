@@ -234,3 +234,79 @@ fn focused_text_editor_keeps_option_left_and_time_is_local() {
         .get::<serde_json::Value>("shell.focus.v1")
         .is_none());
 }
+
+#[test]
+fn shelf_hides_only_known_empty_counts_and_preserves_content() {
+    let mut store = Store::memory();
+    for (p, title, detail) in [
+        (Books, "书房", "0 本藏书 · 读完 0 本"),
+        (Music, "音乐", "0 首音乐 · 0 张歌单"),
+        (Feeds, "RSS 阅读", "0 篇未读 · 0 个来源"),
+        (Interests, "0 条收藏", "0 条有日期  ·  0 个新版本"),
+        (Blog, "0 篇本机副本", "文章 0  ·  知识库 0"),
+        (Ai, "0 项 AI 订阅", "连接服务或导入快照"),
+        (Nodes, "0 个套餐", "流量与到期提醒"),
+        (Devices, "设备管理", "本机采样与只读连接"),
+        (Sync, "尚未配对", "0 类内容 · 0 项待核对"),
+    ] {
+        store.summary(p.id(), title, detail);
+        assert_eq!(p.card_summary(&store), None, "{p:?}");
+        assert_ne!(p.hint(), p.title());
+        assert_eq!(store.get_summary(p.id()).unwrap().0, title);
+    }
+    for (p, title, detail, want) in [
+        (Books, "书房", "3 本藏书 · 读完 0 本", "3 本藏书"),
+        (Feeds, "RSS 阅读", "0 篇未读 · 2 个来源", "2 个来源"),
+        (Music, "0 点的歌", "12 首音乐 · 0 张歌单", "0 点的歌"),
+        (Devices, "0 / 2 台在线", "只读采样", "0 / 2 台在线"),
+        (Sync, "等待重试", "0 类内容 · 2 项待核对", "等待重试"),
+    ] {
+        store.summary(p.id(), title, detail);
+        let (main, sub) = p.card_summary(&store).unwrap();
+        assert_eq!(main, want);
+        assert!(!sub.starts_with("0 "));
+    }
+    set_enabled(&mut store, Music, false).unwrap();
+    assert!(Music.card_summary(&store).is_none());
+}
+
+#[test]
+fn startup_shortcut_only_navigates_and_sync_respects_disabled_state() {
+    let (ctx, mut app) = fixture();
+    let size = [760., 570.];
+    app.settings.section = settings::Section::Cards;
+    set_enabled(&mut app.store, Sync, false).unwrap();
+    let find = |frame: egui::FullOutput, title: &str| {
+        frame.shapes.into_iter().find_map(|item| match item.shape {
+            egui::Shape::Text(t) if t.galley.text() == title => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+    };
+    let _ = frame(&ctx, &mut app, size, vec![]);
+    assert!(find(frame(&ctx, &mut app, size, vec![]), "同步与互传").is_none());
+    let pos = find(frame(&ctx, &mut app, size, vec![]), "开机自启").unwrap();
+    for pressed in [true, false] {
+        frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(app.current, Settings);
+    assert!(app.settings.section == settings::Section::General);
+    assert!(find(frame(&ctx, &mut app, size, vec![]), "启动与登录").is_some());
+    app.go(Home);
+    set_enabled(&mut app.store, Sync, true).unwrap();
+    assert!(find(frame(&ctx, &mut app, size, vec![]), "同步与互传").is_some());
+}
