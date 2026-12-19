@@ -247,7 +247,7 @@ class RealtimeSyncTest {
             SyncEngine(account, data, db, relay).step()
             data.active = "other"
             val engine = SyncEngine(enabled(), data, db, relay)
-            engine.step()
+            assertTrue(runCatching { engine.step() }.exceptionOrNull() is SyncScopeChanged)
             assertEquals(0, relay.requests)
             data.active = local
             relay.onPull = { data.active = null }
@@ -257,6 +257,64 @@ class RealtimeSyncTest {
             engine.step()
             assertTrue(relay.uploads.isEmpty())
             assertEquals(0, data.applied)
+        }
+    }
+
+    @Test fun disablingRecordingRevokesOnlyHistoryAcrossRapidResumeAndLateResponses() = journal { file ->
+        val driver = InstrumentationRegistry.getInstrumentation()
+        val app = driver.targetContext
+        val prefs = app.getSharedPreferences(file.name, 0)
+        var events = 0
+        val recording = RecordingGrant(prefs) { events++ }
+        prefs.registerOnSharedPreferenceChangeListener(recording)
+        try {
+            val both = account.withAccess(linkedMapOf("history" to local, "playlist" to local), true)
+            val library = Library()
+            var record = true
+            val source = object : SyncSource by library {
+                override suspend fun scope(kind: String) = if (kind == "history" && !record) null else local
+                override suspend fun scan(kind: String, scope: String) =
+                    if (kind == "history") emptyList() else library.scan(kind, scope)
+            }
+            driver.runOnMainSync {
+                prefs.edit().putBoolean("record", false).apply()
+                prefs.edit().putBoolean("record", true).apply()
+            }
+            assertEquals(2, events)
+            val fresh = RecordingGrant(prefs) {}
+            assertTrue(fresh.revoked)
+            val trimmed = both.reviewGrants(source, fresh)
+            assertEquals(enabled().grants, trimmed.grants)
+            assertTrue(trimmed.running)
+            assertFalse(enabled("history").reviewGrants(source, fresh).running)
+            val paused = both.withAccess(both.grants, false).reviewGrants(source, fresh)
+            assertFalse(paused.running)
+            assertEquals(enabled().grants, paused.grants)
+            assertTrue(runCatching { fresh.approve(both) }.exceptionOrNull() is SyncScopeChanged)
+            fresh.approve(trimmed)
+            assertFalse(fresh.revoked)
+            val relay = Relay()
+            SyncJournal(file).use { db ->
+                val engine = SyncEngine(both, source, db, relay)
+                record = false
+                assertTrue(runCatching { engine.waitForChanges() }.exceptionOrNull() is SyncScopeChanged)
+                assertEquals(0, relay.requests)
+                record = true
+                library.current = item("Still authorized")
+                relay.onPull = { record = false }
+                val failure = runCatching { engine.step() }.exceptionOrNull() as SyncScopeChanged
+                assertEquals("history", failure.kind)
+                assertTrue(relay.uploads.isEmpty())
+                record = true
+                val retained = both.reviewGrants(source, fresh, failure.kind)
+                assertEquals(enabled().grants, retained.grants)
+                relay.onPull = {}
+                SyncEngine(retained, source, db, relay).step()
+                assertEquals("playlist", relay.uploads.single().getString("kind"))
+            }
+        } finally {
+            prefs.unregisterOnSharedPreferenceChangeListener(recording)
+            app.deleteSharedPreferences(file.name)
         }
     }
 
