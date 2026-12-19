@@ -103,6 +103,21 @@ impl Shell {
         if self.current == Page::Ledger && page != self.current {
             self.stop(Page::Ledger);
         }
+        if page != self.current {
+            match self.current {
+                Page::Books => {
+                    if let Some(books) = self.sessions.books.as_mut() {
+                        books.leave_page();
+                    }
+                }
+                Page::Feeds => {
+                    if let Some(feeds) = self.sessions.feeds.as_mut() {
+                        feeds.leave_page();
+                    }
+                }
+                _ => {}
+            }
+        }
         if self.current == Page::Tools && page != self.current {
             if let Some(tools) = self.sessions.tools.as_mut() {
                 tools.leave();

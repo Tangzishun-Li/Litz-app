@@ -1,5 +1,7 @@
 # 代码来源与许可
 
+Windows 和 Apple 芯片 Mac 的 Rust 桌面版随包提供[按目标平台汇总的许可与源码索引](../desktop/docs/open-source.md)。原生 Mac 菜单栏版和安卓应用继续保留各自的授权文件。
+
 [回到首页](../README.md) · [构建说明](architecture.md#开发验证) · [APK 内的许可原文](../app/src/main/assets/licenses)
 
 Litz 应用按 [GNU General Public License v3.0](../LICENSE) 发布。开发者为 [Tangzishun-Li](https://github.com/Tangzishun-Li)。每个公开版本附带指向对应 Git 标签下源码的链接，包含应用源文件、修改后的组件、Gradle Wrapper、依赖版本与构建说明。软件按许可证提供，不附带担保。再发布修改版本时请保留原有版权与许可声明，注明修改和日期，依照许可证向接收者提供相应源码。第三方独立作品保留各自条款。

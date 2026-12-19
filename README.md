@@ -3,15 +3,18 @@
 </p>
 
 <h1 align="center">Litz</h1>
-<p align="center">在 Android 上看书、读订阅、听家里的歌，也能在 Mac 菜单栏查看设备近况。</p>
+<p align="center">在手机和电脑上看书、读订阅、听家里的歌，也能在 Mac 菜单栏查看设备近况。</p>
 <p align="center">
   <a href="https://github.com/Tangzishun-Li/Litz-app/releases/latest">下载 Android 安装包</a> ·
-  <a href="docs/mac-preview.md">Mac 预览版</a> ·
+  <a href="desktop/README.md">Windows 与 Mac 桌面预览</a> ·
+  <a href="docs/mac-preview.md">Mac 菜单栏版</a> ·
   <a href="docs/server.md">部署自己的服务器</a> ·
   <a href="docs/architecture.md">架构与存档</a> ·
   <a href="docs/privacy.md">隐私与备份</a> ·
   <a href="docs/open-source.md">开源组件</a>
 </p>
+
+**跨设备接续**　在新版手机的「设置 → 连接设置 → 跨设备同步」和桌面侧栏的「同步」分别授权。可以[部署自己的中转](selfhost/sync/README.md)，也可以[在局域网互传原书和音乐](desktop/docs/sync.md)。手机端的[配置、授权范围和冲突处理](docs/realtime-sync-android.md)独立于原有的监控配对。
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
