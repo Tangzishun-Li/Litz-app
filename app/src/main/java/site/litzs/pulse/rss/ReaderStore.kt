@@ -33,6 +33,9 @@ internal class ArticlePage(
     val entry: RssEntry, val saved: ReaderContent?, val automatic: Boolean, val dismissed: Boolean,
 )
 
+// The native ID is local-only. The relay receives its account-scoped digest.
+internal class LocalFlag(val id: String, val value: Boolean, val touched: Long, val pending: Boolean, val known: Boolean)
+
 /** All calls run in an IO transaction. Article IDs remain opaque text. The server's
  * last observation and the user's pending intent are separate until an exact ack.
  */
@@ -87,6 +90,40 @@ internal class ReaderStore(
     }
     private fun bit(flag: Boolean) = if (flag) 1 else 0
 
+    /** A fresh unread/unstarred article has no local intent. Explicit changes,
+     * including false, stay distinguishable after a provider acknowledgement. */
+    fun relayFlags(field: Flag, nativeId: String? = null): List<LocalFlag> {
+        val (base, intent) = if (field == Flag.Read) "seen" to "want_read" else "star" to "want_star"
+        val key = "sync." + field.wire + "."
+        val args = if (nativeId == null) arrayOf(key) else arrayOf(key, nativeId)
+        val sql = """SELECT a.id,COALESCE($intent,$base),a.touched,$intent IS NOT NULL,
+            EXISTS(SELECT 1 FROM meta WHERE key=?||a.id)
+            FROM articles a JOIN sources s ON a.source=s.feed WHERE s.subscribed=1""" +
+            if (nativeId == null) "" else " AND a.id=?"
+        return list(sql, *args) {
+            LocalFlag(getString(0), getInt(1) != 0, getLong(2), getInt(3) != 0, getInt(4) != 0)
+        }
+    }
+
+    // No enqueue here. A sync change updates the local reader without creating
+    // a FreshRSS mutation. Keep a local override until the provider catches up
+    // or this reader makes its own explicit choice.
+    fun receiveFlag(field: Flag, id: String, enabled: Boolean) {
+        val base = if (field == Flag.Read) "seen" else "star"
+        meta("sync." + field.wire + "." + id, bit(enabled).toString())
+        run("UPDATE articles SET $base=? WHERE id=?", bit(enabled), id)
+        if (field == Flag.Read && !enabled) run("DELETE FROM read_local WHERE id=?", id)
+    }
+
+    private fun observed(field: Flag, id: String, enabled: Boolean): Int {
+        val key = "sync." + field.wire + "." + id
+        val stored = list("SELECT value FROM meta WHERE key=?", key) { getString(0) }.firstOrNull()
+        val localValue = stored?.toIntOrNull()
+        if (localValue != null && localValue != bit(enabled)) return localValue
+        if (localValue != null || enabled && stored == null) meta(key, "changed")
+        return bit(enabled)
+    }
+
     fun saveSources(directory: RssSnapshot) {
         val folders = directory.categories.associate { it.id to it.title }
         db.execSQL("UPDATE sources SET subscribed=0")
@@ -117,7 +154,7 @@ internal class ReaderStore(
                 item.title, item.link, item.published, item.summary, item.content.orEmpty(), bit(item.truncated),
                 now, item.thumbnail, item.id, item.feed)
             if (!keepFlags) run("UPDATE articles SET seen=?,star=? WHERE id=?",
-                bit(!item.unread), bit(item.starred), item.id)
+                observed(Flag.Read, item.id, !item.unread), observed(Flag.Star, item.id, item.starred), item.id)
         }
         meta("synced", (now / 1000).toString())
         if (rememberPage) meta(query.pageKey, batch.next.orEmpty())
@@ -139,6 +176,13 @@ internal class ReaderStore(
         db.execSQL("DELETE FROM articles WHERE id IN (" + targets + ")")
         db.execSQL("DELETE FROM meta WHERE key GLOB 'byline.*' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,8))")
         db.execSQL("DELETE FROM meta WHERE key GLOB 'auto.*' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,6))")
+        for (flag in Flag.entries) {
+            val prefix = "sync." + flag.wire + "."
+            // A 0 or 1 still overrides the provider when the article returns.
+            // Only the acknowledged change marker belongs to the transient cache.
+            run("DELETE FROM meta WHERE key GLOB ? AND value='changed' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,?))",
+                prefix + "*", prefix.length + 1)
+        }
         db.execSQL("DELETE FROM meta WHERE key GLOB 'cover.*' AND NOT EXISTS (SELECT 1 FROM fulltext WHERE id=substr(key,7))")
         db.execSQL("DELETE FROM meta WHERE key='last-opened' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=value)")
     }
@@ -252,7 +296,8 @@ internal class ReaderStore(
 
     fun shelf(now: Long): ReaderShelf {
         val values = list("""SELECT key,value FROM meta WHERE key NOT GLOB 'byline.*'
-            AND key NOT GLOB 'icon.*' AND key NOT GLOB 'auto.*' AND key NOT GLOB 'cover.*'""") {
+            AND key NOT GLOB 'icon.*' AND key NOT GLOB 'auto.*' AND key NOT GLOB 'cover.*'
+            AND key NOT GLOB 'sync.*'""") {
             getString(0) to getString(1)
         }.toMap()
         val rules = values.filterKeys { it.startsWith("rule.") }.entries.associate { (key, value) ->
@@ -284,8 +329,14 @@ internal class ReaderStore(
     fun enqueue(changes: List<RssMutation>) {
         for (change in changes) {
             check(list("SELECT 1 FROM articles WHERE id=?", change.entryId) { getInt(0) }.isNotEmpty())
-            change.read?.let { run("UPDATE articles SET want_read=? WHERE id=?", bit(it), change.entryId) }
-            change.starred?.let { run("UPDATE articles SET want_star=? WHERE id=?", bit(it), change.entryId) }
+            change.read?.let {
+                meta("sync.read." + change.entryId, "changed")
+                run("UPDATE articles SET want_read=? WHERE id=?", bit(it), change.entryId)
+            }
+            change.starred?.let {
+                meta("sync.starred." + change.entryId, "changed")
+                run("UPDATE articles SET want_star=? WHERE id=?", bit(it), change.entryId)
+            }
         }
     }
 

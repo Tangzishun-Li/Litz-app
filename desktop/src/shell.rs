@@ -1,0 +1,385 @@
+mod activity;
+mod desk;
+mod navigation;
+mod pages;
+mod paint;
+mod prefs;
+mod settings;
+
+use crate::shared::{Context, Store};
+use activity::Activity;
+use navigation::Search;
+use pages::{Page, Sessions, MODULES};
+use paint::Art;
+pub(crate) use paint::{configure, icon};
+use prefs::{live, Prefs, DESK};
+use settings::Settings;
+use std::time::{Duration, Instant};
+
+#[derive(Default, Copy, Clone, PartialEq, Debug)]
+enum Exit {
+    #[default]
+    Running,
+    Blocked,
+    Saved,
+    Discarded,
+}
+
+pub struct Shell {
+    store: Store,
+    sessions: Sessions,
+    art: Art,
+    current: Page,
+    history: Vec<(Page, String)>,
+    query: String,
+    search: Option<Search>,
+    prefs: Prefs,
+    settings: Settings,
+    activity: Activity,
+    notice: Option<(String, Instant)>,
+    save_error: Option<String>,
+    last_flush: Instant,
+    exit: Exit,
+}
+
+impl Shell {
+    pub fn new(ctx: &egui::Context, store: Store) -> Self {
+        let prefs = Prefs::load(&store);
+        prefs.apply(ctx);
+        let current = if live(&store, prefs.start) {
+            prefs.start
+        } else {
+            Page::Home
+        };
+        let activity = Activity::load(&store);
+        Self {
+            store,
+            sessions: Sessions::default(),
+            art: Art::load(ctx),
+            current,
+            history: vec![],
+            query: String::new(),
+            search: None,
+            prefs,
+            settings: Settings::default(),
+            activity,
+            notice: None,
+            save_error: None,
+            last_flush: Instant::now(),
+            exit: Exit::Running,
+        }
+    }
+
+    fn notify(&mut self, msg: impl Into<String>) {
+        self.notice = Some((msg.into(), Instant::now() + Duration::from_secs(5)));
+    }
+    fn stop(&mut self, p: Page) {
+        if let Some(msg) = self.sessions.stop(p, &mut self.store) {
+            self.notify(msg);
+        }
+    }
+
+    fn go(&mut self, page: Page) {
+        self.open(page, String::new(), true);
+    }
+    fn open(&mut self, page: Page, query: String, record: bool) {
+        if !live(&self.store, page) {
+            self.notify("该模块已停用，可在设置中重新开启。");
+            return;
+        }
+        if self.current == page && self.query == query {
+            return;
+        }
+        if self.current == Page::Ledger {
+            self.query.clear();
+        }
+        if record {
+            if self.history.len() == 32 {
+                self.history.remove(0);
+            }
+            self.history
+                .push((self.current, std::mem::take(&mut self.query)));
+        }
+        if self.current == Page::Ledger && page != self.current {
+            self.stop(Page::Ledger);
+        }
+        if page != self.current {
+            match self.current {
+                Page::Books => {
+                    if let Some(books) = self.sessions.books.as_mut() {
+                        books.leave_page();
+                    }
+                }
+                Page::Feeds => {
+                    if let Some(feeds) = self.sessions.feeds.as_mut() {
+                        feeds.leave_page();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.current == Page::Tools && page != self.current {
+            if let Some(tools) = self.sessions.tools.as_mut() {
+                tools.leave();
+            }
+        }
+        self.current = page;
+        self.query = query;
+        self.prefs.visit(page);
+        self.search = None;
+    }
+
+    fn back(&mut self) {
+        if self.search.take().is_some() || self.sessions.back(self.current) {
+            return;
+        }
+        if !self.query.is_empty() {
+            self.query.clear();
+            return;
+        }
+        while let Some((page, query)) = self.history.pop() {
+            if live(&self.store, page) && (self.current != page || self.query != query) {
+                self.open(page, query, false);
+                return;
+            }
+        }
+        self.open(Page::Home, String::new(), false);
+    }
+
+    fn enable(&mut self, page: Page, active: bool) {
+        if !active && page == Page::Blog {
+            if let Err(err) = self.prepare_draft() {
+                self.notify(err);
+                return;
+            }
+        }
+        if let Err(e) = prefs::set_enabled(&mut self.store, page, active) {
+            self.save_error = Some(e);
+            return;
+        }
+        if !active {
+            self.stop(page);
+            self.history.retain(|(p, _)| *p != page);
+            if self.current == page {
+                self.query.clear();
+                self.search = None;
+                self.back();
+            }
+        }
+        self.flush();
+    }
+
+    fn process(&mut self, request: Option<String>, notice: Option<String>) {
+        if let Some(msg) = notice {
+            self.notify(msg);
+        }
+        if let Some(page) = request.as_deref().and_then(Page::parse) {
+            self.go(page);
+        }
+    }
+
+    fn flush(&mut self) {
+        self.last_flush = Instant::now();
+        self.save_error = self.store.flush().err();
+    }
+
+    fn prepare_draft(&mut self) -> Result<(), String> {
+        if let Some(blog) = self.sessions.blog.as_mut() {
+            blog.prepare_close(&mut self.store)?;
+        }
+        Ok(())
+    }
+
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        if matches!(self.exit, Exit::Saved | Exit::Discarded) {
+            return Ok(());
+        }
+        self.exit = Exit::Blocked;
+        self.prepare_draft()?;
+        self.activity.save(&mut self.store)?;
+        for page in MODULES {
+            self.stop(page);
+        }
+        self.store.flush()?;
+        self.exit = Exit::Saved;
+        Ok(())
+    }
+
+    fn closing(&mut self, ctx: &egui::Context) -> bool {
+        let requested = ctx.input(|i| i.viewport().close_requested());
+        if matches!(self.exit, Exit::Saved | Exit::Discarded) {
+            return true;
+        }
+        if self.exit == Exit::Running {
+            if !requested {
+                return false;
+            }
+            match self.shutdown() {
+                Ok(()) => return true,
+                Err(e) => self.save_error = Some(e),
+            }
+        }
+        if requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("退出前有更改未保存");
+            if let Some(e) = &self.save_error {
+                ui.label(e);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("重试保存并退出").clicked() {
+                    match self.shutdown() {
+                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.save_error = Some(e),
+                    }
+                }
+                if ui.button("返回应用").clicked() {
+                    self.exit = Exit::Running;
+                    self.save_error = None;
+                    if self.sessions.blog.is_some() {
+                        self.go(Page::Blog);
+                    }
+                    ctx.request_repaint();
+                }
+                if ui.button("放弃未保存的更改并退出").clicked() {
+                    self.exit = Exit::Discarded;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+        true
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) {
+        if self.closing(ctx) {
+            return;
+        }
+        let before = self.prefs.clone();
+        let previous = self.current;
+        self.shortcuts(ctx);
+        self.sidebar(ctx);
+        self.top(ctx);
+        self.messages(ctx);
+        let mut cx = Context {
+            store: &mut self.store,
+            query: &self.query,
+            navigate: None,
+            notice: None,
+        };
+        self.sessions.prepare(ctx, &mut cx, self.current);
+        if let Some(player) = self.sessions.music.as_mut() {
+            egui::TopBottomPanel::bottom("player")
+                .min_height(0.)
+                .show_separator_line(false)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| player.mini(ui, &mut cx));
+        }
+        let (route, notice) = (cx.navigate, cx.notice);
+        self.process(route, notice);
+        let gap = if ctx.screen_rect().width() < 820. {
+            14
+        } else {
+            24
+        };
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(ctx.style().visuals.panel_fill)
+                    .inner_margin(egui::Margin::symmetric(gap, 14)),
+            )
+            .show(ctx, |ui| {
+                ui.push_id(self.current.id(), |ui| match self.current {
+                    Page::Home | Page::Library => self.desk(ui),
+                    Page::Settings => self.settings_ui(ui),
+                    page => {
+                        let mut cx = Context {
+                            store: &mut self.store,
+                            query: &self.query,
+                            navigate: None,
+                            notice: None,
+                        };
+                        self.sessions.ui(page, ui, &mut cx);
+                        let (route, notice) = (cx.navigate, cx.notice);
+                        self.process(route, notice);
+                    }
+                });
+            });
+        self.palette(ctx);
+        self.widgets(ctx);
+        if self.prefs.focus_time && !self.store.is_preview() {
+            self.activity.update(ctx, self.current);
+        } else {
+            self.activity.pause();
+        }
+        if before != self.prefs {
+            if before.zoom != self.prefs.zoom || before.theme != self.prefs.theme {
+                self.prefs.apply(ctx);
+            }
+            if let Err(e) = self.store.put(DESK, &self.prefs) {
+                self.save_error = Some(e);
+            }
+            ctx.request_repaint();
+        }
+        if previous != self.current {
+            ctx.request_repaint();
+        }
+        if self.store.dirty() || self.activity.needs_save() {
+            let due = Duration::from_millis(750).saturating_sub(self.last_flush.elapsed());
+            if self.save_error.is_none() && due.is_zero() {
+                if let Err(e) = self.activity.save(&mut self.store) {
+                    self.save_error = Some(e);
+                } else {
+                    self.flush();
+                }
+            } else if self.save_error.is_none() {
+                ctx.request_repaint_after(due);
+            }
+        }
+    }
+
+    fn messages(&mut self, ctx: &egui::Context) {
+        if let Some(e) = self.save_error.clone() {
+            egui::TopBottomPanel::top("save-error").show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                    if ui.button("重试保存").clicked() {
+                        self.flush();
+                    }
+                });
+            });
+        }
+        if let Some((msg, until)) = &self.notice {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.notice = None;
+                return;
+            }
+            ctx.request_repaint_after(left);
+            let mut dismiss = false;
+            egui::TopBottomPanel::top("notice").show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    dismiss = ui.small_button("关闭").clicked();
+                    ui.add(egui::Label::new(msg).truncate()).on_hover_text(msg);
+                });
+            });
+            if dismiss {
+                self.notice = None;
+            }
+        }
+    }
+
+    pub fn smoke_step(&mut self, id: &str) -> bool {
+        let Some(page) = Page::parse(id) else {
+            return false;
+        };
+        if !self.store.is_preview() || !live(&self.store, page) {
+            return false;
+        }
+        self.go(page);
+        self.current == page
+    }
+}
+
+#[cfg(test)]
+mod tests;

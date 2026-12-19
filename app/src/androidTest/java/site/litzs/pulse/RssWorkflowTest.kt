@@ -7,16 +7,25 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -1674,6 +1683,81 @@ class RssWorkflowTest {
         assertEquals("周末读物", actions.single().title)
     }
 
+    @Test fun nestedReaderWindowsFollowTheirOwnBackDispatcherBeforeRelease() {
+        lateinit var list: OnBackPressedDispatcher
+        lateinit var article: OnBackPressedDispatcher
+        lateinit var listFrame: LayoutCoordinates
+        lateinit var articleFrame: LayoutCoordinates
+        var listCloses = 0
+        var articleCloses = 0
+        val reading = mutableStateOf(true)
+        ui.setContent {
+            ChajianTheme {
+                LibrarySheet("最新文章", { listCloses++ }) {
+                    val parent = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+                    SideEffect { list = parent.onBackPressedDispatcher }
+                    Box(Modifier.fillMaxSize().onGloballyPositioned { listFrame = it })
+                    if (reading.value) {
+                        ReturnDialog({ articleCloses++; reading.value = false },
+                            properties = DialogProperties(usePlatformDefaultWidth = false,
+                                decorFitsSystemWindows = false)) {
+                            val child = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+                            SideEffect { article = child.onBackPressedDispatcher }
+                            Box(Modifier.fillMaxSize().onGloballyPositioned { articleFrame = it })
+                        }
+                    }
+                }
+            }
+        }
+        ui.waitForIdle()
+        ui.runOnIdle {
+            assertNotSame(ui.activity.onBackPressedDispatcher, list)
+            assertNotSame(list, article)
+        }
+        fun event(f: Float) = BackEventCompat(890f - f * 300f, 350f, f, BackEventCompat.EDGE_RIGHT,
+            SystemClock.uptimeMillis())
+        fun listOrigin() = ui.runOnIdle { listFrame.localToRoot(Offset.Zero) }
+        fun articleOrigin() = ui.runOnIdle { articleFrame.localToRoot(Offset.Zero) }
+        val base = listOrigin()
+        val before = articleOrigin()
+        ui.runOnIdle {
+            article.dispatchOnBackStarted(event(0f))
+            article.dispatchOnBackProgressed(event(.63f))
+        }
+        val dragged = articleOrigin()
+        assertTrue(dragged.x < before.x && dragged.y > before.y)
+        assertEquals(base, listOrigin())
+        ui.runOnIdle { article.dispatchOnBackProgressed(event(.24f)) }
+        val back = articleOrigin()
+        assertTrue(back.x > dragged.x && back.x < before.x)
+        ui.runOnIdle { article.dispatchOnBackCancelled() }
+        assertEquals(before, articleOrigin())
+        assertEquals(0, articleCloses)
+        ui.runOnIdle {
+            article.dispatchOnBackStarted(event(0f))
+            article.dispatchOnBackProgressed(event(.68f))
+            article.onBackPressed()
+            assertEquals(1, articleCloses)
+        }
+        ui.waitForIdle()
+        ui.onAllNodesWithTag("litz-back-dialog").assertCountEquals(1)
+        assertEquals(base, listOrigin())
+        assertEquals(0, listCloses)
+        ui.runOnIdle {
+            list.dispatchOnBackStarted(event(0f))
+            list.dispatchOnBackProgressed(event(.56f))
+        }
+        assertTrue(listOrigin().y > base.y)
+        ui.runOnIdle { list.dispatchOnBackCancelled() }
+        assertEquals(base, listOrigin())
+        assertEquals(0, listCloses)
+        // Button / accessibility back requests can arrive with no gesture events.
+        ui.runOnIdle { list.onBackPressed() }
+        ui.waitForIdle()
+        assertEquals(1, listCloses)
+        assertEquals(1, articleCloses)
+    }
+
     @Test fun articlePreviewRetriesSamePageReturnsFromTextAndIsReadOnly() {
         val calls = mutableListOf<RssQuery>()
         val feed = index.value.feeds.first { it.id == 81L }
@@ -1688,8 +1772,10 @@ class RssWorkflowTest {
         ui.setContent { ChajianTheme { RssPreviewSheet("fixture", feed, source) {} } }
         ui.waitForIdle()
         tap("春日漫游")
+        ui.onAllNodesWithTag("litz-back-dialog").assertCountEquals(2)
         ui.onNodeWithContentDescription("返回文章列表").assertIsDisplayed().performClick()
         ui.waitForIdle()
+        ui.onAllNodesWithTag("litz-back-dialog").assertCountEquals(1)
         tap("加载下一页")
         ui.onNodeWithText("春日漫游").assertExists()
         tap("重试读取这一页")

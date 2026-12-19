@@ -74,7 +74,17 @@ internal data class Cabinet(
     val hidden: Set<String> = emptySet(),
     val lastChecked: Long? = null,
     val updateInfo: String = "",
+    // A missing import row is not a delete. Only an explicit local removal
+    // leaves an identifier in this cabinet's encrypted storage.
+    val removed: Map<String, Long> = emptyMap(),
 ) {
+    fun removeKey(key: String, at: Long): Cabinet {
+        val rest = entries.filterNot { it.key == key }
+        val ids = if (key.startsWith("g:") || key.startsWith("b:") || key.startsWith("x:"))
+            (removed + (key to at)).entries.toList().takeLast(MAX_ROWS).associate { it.key to it.value }
+        else removed
+        return copy(entries = rest, removed = ids)
+    }
     val limited get() = imports.any { it.partial }
     fun report(summary: Capture): Cabinet {
         val before = imports.firstOrNull { it.label == summary.label }

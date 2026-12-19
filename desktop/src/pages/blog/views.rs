@@ -1,0 +1,653 @@
+use super::*;
+use chrono::{DateTime, Local};
+use egui::{Button, Color32, Frame, RichText, ScrollArea, TextEdit};
+
+fn accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(130, 221, 207)
+    } else {
+        Color32::from_rgb(16, 121, 105)
+    }
+}
+
+fn card<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let fill = if ui.visuals().dark_mode {
+        ui.visuals().faint_bg_color
+    } else {
+        Color32::WHITE
+    };
+    Frame::new()
+        .corner_radius(16)
+        .inner_margin(16)
+        .fill(fill)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            contents(ui)
+        })
+        .inner
+}
+
+fn primary(ui: &mut Ui, text: &str, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        Button::new(RichText::new(text).color(Color32::WHITE).strong())
+            .fill(Color32::from_rgb(16, 121, 105))
+            .corner_radius(12)
+            .min_size(egui::vec2(90., 32.)),
+    )
+    .clicked()
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).strong().size(18.));
+}
+
+fn document_rows(ui: &mut Ui, rows: &[&Article], remote: bool) -> Option<Article> {
+    let mut selected = None;
+    let section = if remote {
+        "站点文档"
+    } else {
+        "本机副本"
+    };
+    if rows.is_empty() {
+        heading(ui, section);
+        ui.small("暂无匹配的文档");
+        return None;
+    }
+    heading(ui, &format!("{section}  ·  {}", rows.len()));
+    for row in rows {
+        ui.push_id((remote, &row.local), |ui| {
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(row.label())
+                            .color(accent(ui))
+                            .strong()
+                            .size(13.),
+                    );
+                    if remote {
+                        ui.small(format!(
+                            "{}  ·  第 {} 版",
+                            if row.published { "已发布" } else { "草稿" },
+                            row.version
+                        ));
+                    } else {
+                        if let Some(date) = DateTime::from_timestamp_millis(row.updated) {
+                            ui.small(
+                                date.with_timezone(&Local)
+                                    .format("%Y-%m-%d %H:%M")
+                                    .to_string(),
+                            );
+                        }
+                        ui.small(format!("{} 字", row.body.chars().count()));
+                    }
+                });
+                if ui
+                    .add(
+                        Button::new(RichText::new(row.name()).strong().size(17.))
+                            .frame(false)
+                            .wrap(),
+                    )
+                    .clicked()
+                {
+                    selected = Some((*row).clone());
+                }
+                if !row.folder.is_empty() || !row.slug.is_empty() {
+                    ui.small(format!("{}/{}", row.folder.trim_end_matches('/'), row.slug));
+                }
+                if !remote && !row.site.is_empty() {
+                    ui.small(&row.site);
+                }
+                if ui
+                    .link(if remote {
+                        "读取站点版本"
+                    } else {
+                        "继续编辑"
+                    })
+                    .clicked()
+                {
+                    selected = Some((*row).clone());
+                }
+            });
+        });
+    }
+    selected
+}
+
+fn password(ui: &mut Ui, input: &mut String, id: &'static str) -> egui::Id {
+    let mut field = TextEdit::singleline(input)
+        .id_salt(id)
+        .password(true)
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    let id = field.response.id;
+    field.state.clear_undoer();
+    field.state.store(ui.ctx(), id);
+    id
+}
+
+impl Blog {
+    pub(super) fn login_form(&mut self, ui: &mut Ui) -> Result<(), String> {
+        let mut login = false;
+        ScrollArea::vertical().id_salt("blog-login").show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(610.));
+            card(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 10.;
+                heading(ui, "登录博客工作室");
+                ui.label("站点首页");
+                ui.add(
+                    TextEdit::singleline(&mut self.site)
+                        .hint_text("https://")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label("工作室密码");
+                password(ui, &mut self.password, "studio-password");
+                ui.label("动态码（若启用）");
+                password(ui, &mut self.otp, "studio-code");
+                ui.small("密码与动态码只发给你填写的站点。会话仅存在内存，停用博客后清除。");
+                let valid =
+                    !self.preview && !self.site.trim().is_empty() && !self.password.is_empty();
+                login = primary(ui, "登录站点", valid);
+            });
+        });
+        if login {
+            self.login()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn shelf(&mut self, ui: &mut Ui, global: &str) -> Result<(), String> {
+        let mut refresh = false;
+        let mut logout = false;
+        let mut local = None;
+        let mut remote = None;
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt("blog-shelf")
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 9.;
+                if self.session.is_none() && self.local.is_empty() {
+                    if let Some(kind) = welcome(ui, self.preview) {
+                        if kind == "login" {
+                            self.login = true;
+                            self.message.clear();
+                        } else {
+                            self.create(kind);
+                        }
+                    }
+                    return;
+                }
+                card(ui, |ui| {
+                    if let Some(session) = &self.session {
+                        heading(ui, &session.site);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("工作室已连接");
+                            refresh = ui.button("刷新站点文档").clicked();
+                            logout = ui.button("退出登录").clicked();
+                        });
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            heading(ui, "本机写作");
+                            if ui
+                                .add_enabled(!self.preview, Button::new("登录站点"))
+                                .clicked()
+                            {
+                                self.login = true;
+                                self.message.clear();
+                            }
+                        });
+                    }
+                });
+                if self.local.is_empty() && self.remote.is_empty() {
+                    return;
+                }
+                ui.add(
+                    TextEdit::singleline(&mut self.query)
+                        .hint_text("搜索标题、链接名或目录")
+                        .desired_width(f32::INFINITY),
+                );
+                let query = self.query.trim().to_lowercase();
+                let global = global.trim().to_lowercase();
+                let matched = |a: &&Article| a.matches(&query) && a.matches(&global);
+                let mut drafts = self.local.values().filter(matched).collect::<Vec<_>>();
+                drafts.sort_by_key(|a| std::cmp::Reverse(a.updated));
+                let site = self.remote.iter().filter(matched).collect::<Vec<_>>();
+                if self.session.is_some() && ui.available_width() >= 720. {
+                    ui.columns(2, |columns| {
+                        local = document_rows(&mut columns[0], &drafts, false);
+                        remote = document_rows(&mut columns[1], &site, true);
+                    });
+                } else {
+                    local = document_rows(ui, &drafts, false);
+                    if self.session.is_some() {
+                        remote = document_rows(ui, &site, true);
+                    }
+                }
+            });
+        if logout {
+            self.logout()?;
+        } else if let Some(row) = local {
+            self.editor = Some(Editor::new(row));
+            self.message.clear();
+        } else if let Some(session) = self.session.clone() {
+            if let Some(row) = remote {
+                self.begin(Job::Read(session, row))?;
+            } else if refresh {
+                self.begin(Job::List(session))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn edit(&mut self, ui: &mut Ui, store: &mut Store) -> Result<(), String> {
+        let mut save = false;
+        let mut versions = false;
+        let mut restore = None;
+        let mut submit = None;
+        let editor = self.editor.as_mut().ok_or("请重新打开草稿")?;
+        let allowed = self
+            .session
+            .as_ref()
+            .filter(|s| editor.draft.site.is_empty() || s.site == editor.draft.site);
+        let site = allowed.map_or("", |s| s.site.as_str());
+        let row = &editor.draft;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(row.label()).strong().color(accent(ui)));
+            ui.small(format!("{} 字", row.body.chars().count()));
+            if editor.dirty.is_some() {
+                ui.small("正在保存");
+            } else if self.local.contains_key(&row.local) {
+                ui.small("已存本机");
+            }
+            if !row.id.is_empty() {
+                ui.small(format!("站点第 {} 版", row.version));
+            }
+        });
+        ui.add_space(6.);
+        if let Some(confirm) = editor.confirm {
+            let (label, detail) = match confirm {
+                Confirm::Discard => ("移除本机副本", "只移除当前副本，站点文档会保留。"),
+                Confirm::Save => ("存为站点草稿", "访客仍可看到上次公开的版本。"),
+                Confirm::Publish => ("发布到网站", "确认后此版本将公开。"),
+            };
+            let mut cancel = false;
+            ScrollArea::vertical()
+                .id_salt("blog-confirm")
+                .show(ui, |ui| {
+                    card(ui, |ui| {
+                        heading(ui, label);
+                        ui.label(row.name());
+                        if confirm != Confirm::Discard {
+                            ui.label(site);
+                        }
+                        ui.label(detail);
+                        ui.horizontal_wrapped(|ui| {
+                            if primary(ui, label, confirm == Confirm::Discard || allowed.is_some())
+                            {
+                                submit = Some(confirm);
+                            }
+                            cancel = ui.button("取消").clicked();
+                        });
+                    });
+                });
+            if cancel {
+                editor.confirm = None;
+            }
+        } else if let Some(history) = &editor.versions {
+            let mut close = false;
+            ScrollArea::vertical()
+                .id_salt("blog-history")
+                .show(ui, |ui| {
+                    card(ui, |ui| {
+                        heading(ui, "读取为独立副本");
+                        ui.small("保留当前草稿与站点链接。历史正文与元数据将存入新的本机副本。");
+                        if history.is_empty() {
+                            ui.label("没有更早的版本");
+                        }
+                        for (id, version) in history {
+                            if ui.button(format!("第 {version} 版")).clicked() {
+                                restore = Some(*id);
+                            }
+                        }
+                        close = ui.button("返回编辑").clicked();
+                    });
+                });
+            if close {
+                editor.versions = None;
+            }
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut editor.mode, Mode::Write, "正文");
+                ui.selectable_value(&mut editor.mode, Mode::Preview, "排版预览");
+                ui.selectable_value(&mut editor.mode, Mode::Details, "文档设置");
+                save = ui.button("存本机").on_hover_text("Ctrl / ⌘ + S").clicked();
+                if allowed.is_some() {
+                    let enabled = !row.title.trim().is_empty();
+                    if ui.add_enabled(enabled, Button::new("存到站点")).clicked() {
+                        editor.confirm = Some(Confirm::Save);
+                    }
+                    if primary(ui, "发布", enabled) {
+                        editor.confirm = Some(Confirm::Publish);
+                    }
+                    if !row.id.is_empty() {
+                        versions = ui.button("历史版本").clicked();
+                    }
+                }
+                if ui.button("移除副本").clicked() {
+                    editor.confirm = Some(Confirm::Discard);
+                }
+            });
+            if self.pending.is_none()
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+            {
+                save = true;
+            }
+            if allowed.is_none() && !row.site.is_empty() {
+                ui.small(format!("登录原站点 {} 后可同步", row.site));
+            }
+            ui.add_space(8.);
+            if editor.confirm.is_none() {
+                edit_content(ui, editor);
+            }
+        }
+        if let Some(action) = submit {
+            self.perform(store, action)?;
+        } else if save {
+            self.save_local(store)?;
+            self.message = "本机副本已保存".into();
+        } else if versions || restore.is_some() {
+            self.save_local(store)?;
+            let session = self.session.clone().ok_or("请重新登录工作室")?;
+            let draft = self.editor.as_ref().ok_or("请重新打开草稿")?.draft.clone();
+            if let Some(id) = restore {
+                self.begin(Job::Restore(session, draft, id))?;
+            } else {
+                self.begin(Job::Versions(session, draft))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn edit_content(ui: &mut Ui, editor: &mut Editor) {
+    let row = &mut editor.draft;
+    let mut changed = false;
+    let rows = (ui.available_height() / ui.text_style_height(&egui::TextStyle::Body)).clamp(5., 60.)
+        as usize;
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .id_salt(("blog-document", &row.local, editor.mode as u8))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.;
+            card(ui, |ui| match editor.mode {
+                Mode::Write => {
+                    changed |= ui
+                        .add(
+                            TextEdit::singleline(&mut row.title)
+                                .id_salt(("blog-title", &row.local))
+                                .hint_text("标题")
+                                .font(egui::TextStyle::Heading)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            TextEdit::multiline(&mut row.body)
+                                .id_salt(("blog-body", &row.local))
+                                .hint_text("正文 · Markdown")
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(rows.saturating_sub(4).max(5)),
+                        )
+                        .changed();
+                }
+                Mode::Preview => {
+                    heading(ui, row.name());
+                    ui.separator();
+                    markdown(ui, &row.body);
+                }
+                Mode::Details => {
+                    if row.id.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            changed |= ui
+                                .selectable_value(&mut row.kind, "post".to_string(), "文章")
+                                .changed();
+                            changed |= ui
+                                .selectable_value(&mut row.kind, "wiki".to_string(), "知识库")
+                                .changed();
+                        });
+                    }
+                    ui.label("链接名");
+                    changed |= ui
+                        .add_enabled(
+                            !row.published,
+                            TextEdit::singleline(&mut row.slug)
+                                .id_salt(("blog-slug", &row.local))
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed();
+                    ui.label("目录");
+                    changed |= ui
+                        .add_enabled(
+                            !row.published,
+                            TextEdit::singleline(&mut row.folder)
+                                .id_salt(("blog-folder", &row.local))
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed();
+                    ui.small(if row.published {
+                        "已发布，目录和链接名固定。"
+                    } else {
+                        "保存时保留标签和其他元数据。"
+                    });
+                    if row.meta.as_object().is_some_and(|m| !m.is_empty()) {
+                        ui.collapsing("元数据", |ui| {
+                            ui.label(row.meta.to_string());
+                        });
+                    }
+                }
+            });
+        });
+    if changed {
+        editor.dirty = Some(Instant::now());
+        ui.ctx().request_repaint_after(AUTO_DELAY);
+    }
+}
+
+// A non-executing native outline. Never load Markdown images, embeds or scripts.
+fn markdown(ui: &mut Ui, body: &str) {
+    let mut code = false;
+    for line in body.lines() {
+        if line.starts_with("~~~") || line.starts_with("```") {
+            code = !code;
+            continue;
+        }
+        if code {
+            ui.label(RichText::new(line).monospace().code());
+        } else if matches!(line, "---" | "***") {
+            ui.separator();
+        } else if let Some(s) = line.strip_prefix("# ") {
+            ui.label(RichText::new(s).strong().size(25.));
+        } else if let Some(s) = line.strip_prefix("## ") {
+            ui.label(RichText::new(s).strong().size(21.));
+        } else if let Some(s) = line.strip_prefix("### ") {
+            heading(ui, s);
+        } else if let Some(s) = line.strip_prefix("> ") {
+            ui.label(RichText::new(s).italics().color(accent(ui)));
+        } else if let Some(s) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            ui.label(format!("•  {s}"));
+        } else if line.trim().is_empty() {
+            ui.add_space(6.);
+        } else {
+            ui.label(line);
+        }
+    }
+}
+
+#[test]
+fn password_and_one_time_code_have_no_undo_or_redo_state() {
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            for salt in ["studio-password", "studio-code"] {
+                let id = password(ui, &mut "synthetic".to_string(), salt);
+                let state = TextEdit::load_state(ctx, id).unwrap();
+                let empty = (
+                    egui::text::CCursorRange::one(Default::default()),
+                    String::new(),
+                );
+                assert!(!state.undoer().has_undo(&empty));
+                assert!(!state.undoer().has_redo(&empty));
+                assert!(!state.undoer().is_in_flux());
+            }
+        });
+    });
+}
+
+fn welcome(ui: &mut Ui, preview: bool) -> Option<&'static str> {
+    use egui::{vec2, Rect, Stroke};
+    const NAVY: Color32 = Color32::from_rgb(24, 40, 60);
+    const MINT: Color32 = Color32::from_rgb(133, 222, 198);
+    const PAPER: Color32 = Color32::from_rgb(236, 243, 251);
+    let mut choice = None;
+    Frame::new()
+        .fill(NAVY)
+        .corner_radius(18)
+        .inner_margin(22)
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.set_min_width(width);
+            let art = width >= 460.;
+            if art {
+                let center = ui.next_widget_position() + vec2(width - 82., 65.);
+                let p = |x: f32, y: f32| center + vec2(x, y);
+                let draw = ui.painter();
+                let shape = Rect::from_min_max(p(-50., -50.), p(32., 50.));
+                draw.rect_filled(shape.translate(vec2(-12., -6.)), 8., MINT);
+                draw.rect_filled(shape, 8., PAPER);
+                draw.rect_filled(Rect::from_min_max(p(-37., -35.), p(-8., -27.)), 2., NAVY);
+                for row in 0..5 {
+                    let y = -13. + row as f32 * 11.;
+                    draw.line_segment(
+                        [p(-37., y), p(if row == 4 { -8. } else { 17. }, y)],
+                        Stroke::new(2_f32, Color32::from_rgb(117, 144, 169)),
+                    );
+                }
+                let nib = p(8., 37.);
+                let end = p(48., -20.);
+                draw.line_segment(
+                    [nib, end],
+                    Stroke::new(12_f32, Color32::from_rgb(255, 191, 146)),
+                );
+                draw.circle_filled(end, 6., Color32::from_rgb(251, 166, 114));
+                draw.line_segment([nib, nib + vec2(-5., 7.)], Stroke::new(4_f32, NAVY));
+            }
+            ui.scope(|ui| {
+                if art {
+                    ui.set_max_width(width - 154.);
+                }
+                ui.set_min_height(130.);
+                ui.label(
+                    RichText::new("本机写作")
+                        .size(24.)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.label(RichText::new("离线编辑 Markdown，草稿自动保存在本机。").color(PAPER));
+                ui.add_space(5.);
+                if ui
+                    .add(
+                        Button::new(RichText::new("写新文章").strong().color(NAVY))
+                            .fill(MINT)
+                            .corner_radius(12)
+                            .min_size(vec2(112., 34.)),
+                    )
+                    .clicked()
+                {
+                    choice = Some("post");
+                }
+            });
+        });
+    ui.add_space(6.);
+    let templates = [
+        ("wiki", "新建知识库", "按目录整理笔记与参考资料"),
+        ("login", "登录站点", "管理站点草稿与发布文章"),
+    ];
+    let n = if ui.available_width() >= 540. { 2 } else { 1 };
+    for chunk in templates.chunks(n) {
+        ui.columns(n, |cols| {
+            for (column, &(kind, title, subtitle)) in cols.iter_mut().zip(chunk) {
+                let enabled = kind != "login" || !preview;
+                let response = Frame::new()
+                    .corner_radius(16)
+                    .inner_margin(16)
+                    .fill(column.visuals().window_fill())
+                    .show(column, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        if !enabled {
+                            ui.disable();
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(vec2(40., 40.), egui::Sense::hover());
+                            let p = |x: f32, y: f32| r.center() + vec2(x, y);
+                            let (bg, ink) = if kind == "login" {
+                                (
+                                    Color32::from_rgb(255, 233, 219),
+                                    Color32::from_rgb(175, 79, 41),
+                                )
+                            } else {
+                                (
+                                    Color32::from_rgb(226, 240, 250),
+                                    Color32::from_rgb(66, 87, 164),
+                                )
+                            };
+                            let draw = ui.painter_at(r);
+                            draw.rect_filled(r, 10., bg);
+                            if kind == "login" {
+                                let line = Stroke::new(1.8_f32, ink);
+                                draw.circle_stroke(r.center(), 11., line);
+                                draw.add(egui::Shape::ellipse_stroke(
+                                    r.center(),
+                                    vec2(5., 11.),
+                                    line,
+                                ));
+                                draw.line_segment([p(-11., 0.), p(11., 0.)], line);
+                            } else {
+                                for x in [-9., -3., 3.] {
+                                    draw.rect_filled(
+                                        Rect::from_min_max(p(x, -8.), p(x + 4., 8.)),
+                                        1.,
+                                        ink,
+                                    );
+                                }
+                                draw.line_segment(
+                                    [p(9., -6.), p(12., 7.)],
+                                    Stroke::new(3_f32, ink),
+                                );
+                            }
+                            heading(ui, title);
+                        });
+                        ui.small(subtitle);
+                    })
+                    .response;
+                if enabled {
+                    let response = response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if response.hovered() || response.has_focus() {
+                        column.painter().rect_stroke(
+                            response.rect,
+                            16.,
+                            Stroke::new(1.5_f32, accent(column)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if response.clicked() {
+                        choice = Some(kind);
+                    }
+                }
+            }
+        });
+    }
+    choice
+}

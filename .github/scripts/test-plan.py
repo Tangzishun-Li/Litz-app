@@ -11,7 +11,7 @@ groups = {
     "navigation": "NavigationTest PhoneStudioTest PreviewDeskTest",
     "feeds": "RssWorkflowTest",
     "features": "FeatureJourneyTest",
-    "interactions": "InteractionRegressionTest MacPairingTest DesktopActionsTest",
+    "interactions": "InteractionRegressionTest MacPairingTest DesktopActionsTest RealtimeSyncTest",
     "tools": "PhoneProofTest DistributionTest FeedAndWidgetTest QuotaProvidersTest QuotaStorageTest MobileShelfTest MusicShelfUiTest MusicSetupTest TrafficDeviceTest ArchiveAndStudioTest",
     "data": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
     "widgets": "ReadingWidgetTest VisualChecks",
@@ -36,17 +36,19 @@ groups = {
 }
 groups["navigation"] += " BeeNavigationTest"
 groups["transport17"] += " BeeCountTest BeeJourneyTest BeeVaultTest BeePrivateTest"
+groups["transport17"] += " SyncMappingTest"
 groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit"
 # Exercise the same RSS interactions on the existing API 37 device. The synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
 groups["music17"] += " RssWorkflowTest CloudPlaylistTest"
-groups["music17"] += " DesktopActionsTest"
+groups["music17"] += " DesktopActionsTest RealtimeSyncTest"
 groups["screens"] += " RssWorkflowTest#sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch"
 groups["transport17"] += " ReadingPerformanceTest#physicalPageKeysRespectFocusDirectionLongPressAndBoundaries"
 groups["transport17"] += " ReadingPerformanceTest#realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled"
 groups["transport17"] += " ReadingPerformanceTest#previewOnTheRealPageThenResetCancelAndSaveOnlyThisBook"
 groups["transport17"] += " ReadingPerformanceTest#keepReadingDuringEditionDiscoveryThenAlignTheNewCurrentChapter"
 groups["transport17"] += " ReadingPerformanceTest#compactEditionPickerKeepsMatchAndActionsAtReducedHeight"
+groups["transport17"] += " LanExchangeTest"
 
 # Check the job log set as well as each method. Removing a whole invocation
 # from the shell script must not turn an unexecuted group into a passing run.

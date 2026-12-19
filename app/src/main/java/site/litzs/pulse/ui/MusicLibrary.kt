@@ -1,6 +1,5 @@
 package site.litzs.pulse.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.core.content.edit
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
@@ -84,8 +83,8 @@ internal fun MusicLibrary(
     LaunchedEffect(term, origin) {
         if (term.isNotEmpty() || origin != MusicOrigin.ALL) toTop()
     }
-    BackHandler(active && filter) { filter = false; term = "" }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("music-catalog")) {
+    val searchReturn = rememberLocalReturn(active && filter) { filter = false; term = "" }
+    Column(Modifier.fillMaxSize().localReturn(searchReturn).padding(horizontal = 16.dp).testTag("music-catalog")) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             LocalFavorites(doors, revision, play)
@@ -444,9 +443,9 @@ private fun ColumnScope.SongIndex(
         chosen = if (t.key in chosen) chosen - t.key else chosen + t.key
     }
     val batch = remember(chosen, marking, songs) { if (marking) songs.filter { it.key in chosen } else songs }
-    BackHandler(marking && active) { clear() }
+    val markingReturn = rememberLocalReturn(marking && active) { clear() }
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().localReturn(markingReturn), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween) {
         if (marking) {
             TextButton({ clear() }) { Text("取消") }

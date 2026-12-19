@@ -248,7 +248,6 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     var versions by remember(deck.currentId) { mutableStateOf(false) }
     var details by remember(deck.currentId) { mutableStateOf(false) }
     val favorite = rememberCloudFavorite(pairing, t)
-    val scope=rememberCoroutineScope()
     var options by remember(deck.currentId, page) { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
     var confirmClear by remember { mutableStateOf(false) }
@@ -273,7 +272,8 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
     }
     val playing=(deck.playing || deck.loading) && deck.error.isBlank()
     val pos=deck.position
-    val motion=remember(scope){ ReturnMotion(scope) }
+    val motion = rememberReturnMotion()
+    val lyricsPreview = remember(deck.currentId) { LyricsPreview() }
     val bounds=remember { SleeveBounds() }
     val edition=t.album.ifBlank {t.name}.hashCode()
     val tint=remember(t.key, t.cover, t.pressing.art, t.nasCover, edition){ mutableStateOf(sleeveTone(edition)) }
@@ -292,8 +292,9 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
         }
     }
     fun up() { motion.complete(::exitPage) }
+    val samePage = page == 1 && focusWords || page == 2 && (browser.searching || browser.drag != null)
     PlayerStage(motion,page,!versions && !details && !controls && !options && !timer && !confirmClear,
-        ::exitPage,tint.value,bounds) {
+        ::exitPage,tint.value,bounds, samePage = samePage) {
             val compact=maxHeight<675.dp || maxWidth<340.dp
             val largeText=androidx.compose.ui.platform.LocalDensity.current.fontScale>1.3f
             val short=maxHeight<536.dp || (largeText && maxHeight<700.dp)
@@ -316,19 +317,28 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
             }
             @Composable fun Centerpiece(modifier:Modifier) {
                 Box(modifier,contentAlignment=Alignment.Center) {
-                    if (page!=0 && motion.active && (page!=2 || queueParent==0)) {
-                        key(t.key, "preview") { Sleeve(t,false,bounds){tint.value=it} }
+                    if (page != 0 && motion.active && !samePage) {
+                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = motion.fraction }
+                            .clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                            if (page == 2 && queueParent == 1) lyricsPreview.Show(deck.position, t.name)
+                            else key(t.key, "preview") { Sleeve(t, false, bounds) { tint.value = it } }
+                        }
                     }
-                    Crossfade(page,animationSpec=tween(170),label="播放内容") { section ->
-                        val nested=section!=0 && section==page
+                    AnimatedContent(page, Modifier.fillMaxSize(), transitionSpec = {
+                        // The gesture has already revealed the previous layer. Never replay it.
+                        if (targetState > initialState) fadeIn(tween(170)) togetherWith fadeOut(tween(170))
+                        else EnterTransition.None togetherWith ExitTransition.None
+                    }, label = "播放内容") { section ->
+                        val nested = section != 0 && section == page
                         Box(Modifier.fillMaxSize().graphicsLayer {
-                            if(nested) {
-                                val frame=returnFrame(motion.fraction,motion.edge,false)
-                                translationX=frame.x*size.width
-                                translationY=frame.y*size.height
-                                scaleX=frame.scale
-                                scaleY=frame.scale
-                                alpha=1f-motion.fraction
+                            if (nested) {
+                                val f = motion.fraction
+                                val frame = returnFrame(f, motion.edge, false)
+                                translationX = frame.x * size.width * if (samePage) .08f else 1f
+                                translationY = frame.y * size.height
+                                scaleX = if (samePage) 1f - .07f * f else frame.scale
+                                scaleY = scaleX
+                                alpha = 1f - f * if (samePage) .2f else 1f
                             }
                         },contentAlignment=Alignment.Center) {
                             when(section) {
@@ -357,7 +367,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                 }
                                 1 -> lyricState.SaveableStateProvider(checkNotNull(deck.currentId)) {
                                     SongWords(t, pairing, deck, focusWords, preview?.takeUnless { it.cancel }?.target,
-                                        menu = page == 1 && options, dismiss = { options = false },
+                                        lyricsPreview, menu = page == 1 && options, dismiss = { options = false },
                                         favorite = { PlayerFavoriteButton(favorite) { options = false } }) { PlaybackActions() }
                                 }
                                 else -> QueueList(deck, browser, compact, ::leaveQueue)

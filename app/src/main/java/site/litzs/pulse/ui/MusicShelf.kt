@@ -1,6 +1,5 @@
 package site.litzs.pulse.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -407,7 +406,7 @@ internal fun PlaylistsPanel(
     fun close() {
         if (current.isEmpty()) back() else if (!busy) load(id = "", to = 0)
     }
-    BackHandler(enabled = current.isNotEmpty()) { close() }
+    val playlistReturn = rememberLocalReturn(current.isNotEmpty(), current, ::close)
     if(selected!=null)ordering?.let {songs->
         ServerMixOrder(api,selected,songs,{ordering=null}){result->
             ordering=null;issue="";response=result;page=0;open=""
@@ -415,7 +414,7 @@ internal fun PlaylistsPanel(
         }
     }
     Column(
-        Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding().padding(horizontal = 17.dp),
+        Modifier.fillMaxWidth().fillMaxHeight(.92f).localReturn(playlistReturn).imePadding().padding(horizontal = 17.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         PanelHeading(

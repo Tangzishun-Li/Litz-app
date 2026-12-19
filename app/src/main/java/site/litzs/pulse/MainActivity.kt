@@ -2,10 +2,8 @@ package site.litzs.pulse
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.platform.testTag
@@ -199,8 +197,7 @@ private fun RemoteControlApp(
         open(Destination.CARD)
     }
     val scope = rememberCoroutineScope()
-    val motion = remember(path) { ReturnMotion(scope) }
-    DisposableEffect(motion) { onDispose { motion.reset() } }
+    val motion = rememberReturnMotion(path)
     val haptics = LocalHapticFeedback.current
     val changeTab: (Destination) -> Unit = { dest ->
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -260,19 +257,10 @@ private fun RemoteControlApp(
                 }
             }
     }
-    PredictiveBackHandler(enabled = path.size > 1) { events ->
-        val expected = path
+    val currentPath = path
+    FollowBack(motion, enabled = path.size > 1, start = {
         if (slide.preview != null) slide.reset()
-        try {
-            events.collect { e ->
-                if (path == expected) motion.drag(e.swipeEdge == BackEventCompat.EDGE_RIGHT, e.progress)
-            }
-            if (path == expected) motion.complete { pop(expected) }
-        } catch (cancelled: CancellationException) {
-            if (path == expected) motion.cancel()
-            throw cancelled
-        }
-    }
+    }) { pop(currentPath) }
     var tool by rememberSaveable { mutableIntStateOf(0) }
     val ui by appViewModel.ui.collectAsStateWithLifecycle()
     val settings by appViewModel.settings.collectAsStateWithLifecycle()
@@ -478,7 +466,7 @@ private fun RemoteControlApp(
                                             Workspace(settings, status, open, true)
                                         Destination.TRAFFIC -> TrafficDesk(active = !behind)
                                         Destination.MUSIC -> MusicDesk(settings, active = !behind)
-                                        Destination.BOOKS -> Bookshelf { open(Destination.READING) }
+                                        Destination.BOOKS -> Bookshelf(active = !behind) { open(Destination.READING) }
                                         Destination.READING ->
                                             key(bookEntry) { ReadingRoom(back, bookWidget) }
                                         Destination.UPDATES -> UpdatesPage()

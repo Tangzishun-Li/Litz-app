@@ -28,7 +28,6 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import kotlinx.coroutines.*
@@ -195,7 +194,7 @@ internal fun ReaderArticle(
             status = "系统未允许此操作"
         }
     }
-    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    ReturnDialog(close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         PanelSystemBars(lightTop = style.paper != 2)
         Column(Modifier.fillMaxSize().background(style.page).safeDrawingPadding(),
             horizontalAlignment = Alignment.CenterHorizontally) {

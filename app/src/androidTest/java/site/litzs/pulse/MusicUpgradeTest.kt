@@ -82,6 +82,7 @@ class MusicUpgradeTest {
         assertEquals(2, deck.index)
         assertEquals(83_000L, deck.position)
         assertFalse(deck.playing)
+        assertSyncUnpairedAfterUpdate(c)
     }
 
     private suspend fun waitForSavedOrder(expected: List<Long>) {

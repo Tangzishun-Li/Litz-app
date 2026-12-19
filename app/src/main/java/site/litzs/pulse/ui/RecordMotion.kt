@@ -1,9 +1,7 @@
 package site.litzs.pulse.ui
 
-import androidx.activity.BackEventCompat
 import androidx.core.graphics.get
 import androidx.core.graphics.scale
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -29,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 
 /** Measure the source in the room's local coordinates, so its own animation never moves the target. */
@@ -46,14 +43,20 @@ internal class SleeveBounds {
 @Composable
 internal fun PlayerStage(
     motion: ReturnMotion, page: Int, enabled: Boolean, exit: () -> Unit,
-    tone: Color, bounds: SleeveBounds, content: @Composable BoxWithConstraintsScope.() -> Unit
+    tone: Color, bounds: SleeveBounds, samePage: Boolean = false,
+    content: @Composable BoxWithConstraintsScope.() -> Unit
 ) {
     val dock = LocalMusicWindow.current
     val origin = remember { dock?.lifted }
     val entrance = remember { Animatable(1f) }
     val onExit by rememberUpdatedState(exit)
     val hostScale = LocalDensity.current.fontScale
-    Dialog(onDismissRequest = { if (enabled) motion.complete(onExit) },
+    Dialog(onDismissRequest = {
+        if (enabled && !motion.finishing) {
+            motion.reset()
+            onExit()
+        }
+    },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
             dismissOnClickOutside = false)) {
         PanelSystemBars(lightTop = true)
@@ -71,15 +74,7 @@ internal fun PlayerStage(
             snapshotFlow { if (page != 0) 1f else ((motion.fraction - .72f) / .28f).coerceIn(0f, 1f) }
                 .collect { dock?.coverAlpha = it }
         }
-        PredictiveBackHandler(enabled = enabled) { events ->
-            try {
-                events.collect { e -> motion.drag(e.swipeEdge == BackEventCompat.EDGE_RIGHT, e.progress) }
-                motion.complete(onExit)
-            } catch (e: CancellationException) {
-                motion.cancel()
-                throw e
-            }
-        }
+        FollowBack(motion, enabled = enabled, target = page to samePage, commit = onExit)
         val color by animateColorAsState(tone, tween(510), label = "唱片色调")
         BoxWithConstraints(Modifier.fillMaxSize().testTag("player-stage").onGloballyPositioned { bounds.room = it }
             .graphicsLayer {

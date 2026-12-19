@@ -200,7 +200,7 @@ internal object ReaderStore {
         notify: Boolean = true,
     ) = rememberAt(c, v, page, offset, notify)
 
-    fun rememberAt(
+    @Synchronized fun rememberAt(
         c: Context,
         v: Volume,
         page: Int = v.page,
@@ -271,10 +271,12 @@ internal object ReaderStore {
     suspend fun remove(c: Context, v: Volume) =
         withContext(Dispatchers.IO) {
             Serials.exclusive(v.id) {
+                val publicCopy = progress(c, v).let { !it.online && ProgressReview.enabled(it) }
                 ChapterCache.forget(c,v.id)
                 val dir = folder(c, v.id)
                 require(dir.canonicalFile.parentFile == root(c).canonicalFile)
                 require(dir.deleteRecursively()) { "移除失败" }
+                if (publicCopy) site.litzs.pulse.sync.bookRemoved(c, v.id)
                 if(v.online)site.litzs.pulse.reader.RuleVariables.removed(c,v.id)
             indices.remove(meta(c,v.id).path)
             BookFiles.invalidateCover(v.id)
