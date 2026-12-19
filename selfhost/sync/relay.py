@@ -156,11 +156,18 @@ def production():
 
 def local_server(state, port):
     """Loopback-only HTTP adapter for isolated synthetic client tests."""
-    from socketserver import ThreadingMixIn
+    from socketserver import TCPServer, ThreadingMixIn
     from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
     class Threaded(ThreadingMixIn, WSGIServer):
         daemon_threads = True
+
+        def server_bind(self):
+            # HTTPServer resolves the host name before reporting readiness.
+            # This test adapter only binds numeric loopback and needs no DNS.
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+            self.setup_environ()
 
         def handle_error(self, request, client_address):
             pass  # Never print client addresses, request data or raw exceptions.

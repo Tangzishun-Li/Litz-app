@@ -314,9 +314,13 @@ class RelayTests(unittest.TestCase):
         command = [sys.executable, "-B", str(Path(relay.__file__).absolute()), "--state", str(state)]
         result = subprocess.run([*command, "owner"], capture_output=True, check=True, text=True)
         self.assertEqual("", result.stderr)
-        server = relay.local_server(state, 0)
-        self.addCleanup(server.server_close)
+        with patch("socket.getfqdn") as resolve:
+            server = relay.local_server(state, 0)
+            self.addCleanup(server.server_close)
+            resolve.assert_not_called()
         self.assertEqual("127.0.0.1", server.server_address[0])
+        self.assertEqual("127.0.0.1", server.base_environ["SERVER_NAME"])
+        self.assertEqual(str(server.server_address[1]), server.base_environ["SERVER_PORT"])
         logs = io.StringIO()
         with redirect_stderr(logs), redirect_stdout(logs):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
