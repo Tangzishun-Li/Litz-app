@@ -43,14 +43,14 @@ internal fun PlayerOptions(
             if (density.fontScale == textScale) density else Density(density.density, textScale)
         }
         CompositionLocalProvider(LocalDensity provides panelDensity) {
-            val optionsReturn = localReturn(back != null, section ?: Unit) { back?.invoke() }
+            val optionsReturn = rememberLocalReturn(back != null, section ?: Unit) { back?.invoke() }
             val height = with(density) { screenHeight.toDp() }
             val limit = when {
                 height <= 0.dp -> Dp.Unspecified
                 height < 500.dp -> height
                 else -> height * .82f
             }
-            Column(Modifier.fillMaxWidth().heightIn(max = limit).then(optionsReturn).testTag("player-actions")
+            Column(Modifier.fillMaxWidth().heightIn(max = limit).localReturn(optionsReturn).testTag("player-actions")
                 .padding(horizontal = 16.dp)) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (section == null) {

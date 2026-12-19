@@ -316,7 +316,7 @@ internal fun Bookshelf(active: Boolean = true, read: () -> Unit) {
         }
     }
     fun refresh()=check(if(!keywords && (category=="文件夹" || category=="系列")) visibleBooks else show)
-    val shelfReturn = localReturn(
+    val shelfReturn = rememberLocalReturn(
         enabled = active && panel == null && (managing || keywords || category !in setOf("全部","文件夹") ||
             controls.folders && category != "文件夹"),
         target = when {
@@ -334,7 +334,7 @@ internal fun Bookshelf(active: Boolean = true, read: () -> Unit) {
             else -> filter=if(controls.folders)"文件夹" else "全部"
         }
     }
-    Column(Modifier.fillMaxSize().then(shelfReturn)) {
+    Column(Modifier.fillMaxSize().localReturn(shelfReturn)) {
         ShelfHeader(visibleBooks,show,category,tabs,controls,style,managing,sorting,selected,keywords,query,unlocked,
             select={selected=it},manage={if(managing)exitManagement() else {
                 if(category=="文件夹" || category=="系列")filter="全部"

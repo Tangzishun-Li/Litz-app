@@ -174,6 +174,8 @@ class ReadingPerformanceTest {
             ui.runOnIdle { r.visible = true }
             val exit = ui.onNodeWithContentDescription("退出阅读")
             val button = exit.getUnclippedBoundsInRoot()
+            val footer = ui.onNodeWithText("音量键翻页")
+            val bottom = footer.getUnclippedBoundsInRoot()
             capture("back-controls-start")
             fun event(f: Float) = BackEventCompat(f * 300f, 350f, f, BackEventCompat.EDGE_LEFT,
                 SystemClock.uptimeMillis())
@@ -182,10 +184,20 @@ class ReadingPerformanceTest {
                 dispatcher.dispatchOnBackProgressed(event(.62f))
             }
             assertTrue(exit.getUnclippedBoundsInRoot().left > button.left)
+            val raised = exit.getUnclippedBoundsInRoot().top
+            val lowered = footer.getUnclippedBoundsInRoot().top
+            assertTrue(raised < button.top && lowered > bottom.top)
             capture("back-controls-during")
+            ui.runOnIdle { dispatcher.dispatchOnBackProgressed(event(.25f)) }
+            val returningTop = exit.getUnclippedBoundsInRoot().top
+            val returningBottom = footer.getUnclippedBoundsInRoot().top
+            assertTrue(returningTop > raised && returningTop < button.top)
+            assertTrue(returningBottom < lowered && returningBottom > bottom.top)
             ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
             ui.waitForIdle()
             assertEquals(button.left.value, exit.getUnclippedBoundsInRoot().left.value, 1f)
+            assertEquals(button.top.value, exit.getUnclippedBoundsInRoot().top.value, 1f)
+            assertEquals(bottom.top.value, footer.getUnclippedBoundsInRoot().top.value, 1f)
             ui.runOnIdle {
                 assertTrue(r.visible)
                 assertEquals(point.cfi, r.position.cfi)

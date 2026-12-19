@@ -120,7 +120,7 @@ internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
         r.visible -> ReaderReturn.CONTROLS
         else -> null
     }
-    val preview = localReturn(action != null, action ?: Unit) {
+    val preview = rememberLocalReturn(action != null, action ?: Unit) {
         when (action) {
             ReaderReturn.INSPECT -> r.inspecting = false
             ReaderReturn.PICTURE -> r.port.send("close-picture")
@@ -134,8 +134,8 @@ internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
     // Preserve text, selection and the live reading position throughout an overlay preview.
     val overPage = action == ReaderReturn.CONTROLS || action == ReaderReturn.RESULTS ||
         action == ReaderReturn.SELECTION && !r.visible
-    val paper = if (overPage) Modifier else preview
-    Box(Modifier.fillMaxSize().then(paper).background(r.background).systemBarsPadding().readingKeys(r)) {
+    val paper = if (overPage) null else preview
+    Box(Modifier.fillMaxSize().localReturn(paper).background(r.background).systemBarsPadding().readingKeys(r)) {
         Column(Modifier.fillMaxSize()) {
             if (r.style.heading!=0 && !v.fixed) RunningHead(r, false)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -203,14 +203,15 @@ internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
                 drawPath(path, Color(0xffbc6041))
             }
         }
-        if (r.visible && !r.inspecting) Controls(r, back,
-            if (action == ReaderReturn.CONTROLS) preview else Modifier)
+        if (r.visible && !r.inspecting) Box(Modifier.matchParentSize().clipToBounds()) {
+            Controls(r, back, if (action == ReaderReturn.CONTROLS) preview else null)
+        }
         if(r.browsingResults && !r.visible && r.selection==null && r.page==null && r.error.isBlank() && !r.viewingPicture)
             SearchNavigator(r,Modifier.align(Alignment.BottomCenter)
-                .then(if (action == ReaderReturn.RESULTS) preview else Modifier))
+                .localReturn(if (action == ReaderReturn.RESULTS) preview else null))
         if (r.selection != null && !r.visible)
             SelectionTools(r, Modifier.align(Alignment.BottomCenter)
-                .then(if (action == ReaderReturn.SELECTION) preview else Modifier))
+                .localReturn(if (action == ReaderReturn.SELECTION) preview else null))
         if (r.notice.isNotBlank() && r.page == null && r.selection == null) {
             Text(
                 r.notice,
@@ -309,9 +310,20 @@ private fun FocusBar(r: ReadingSession) {
     }
 }
 
+// Keep these panels opaque. Text below a translucent control is hard to read, and moving
+// only the controls lets the reader keep their place. Both follow a single reversible frame.
+private fun Modifier.readerControlReturn(motion: ReturnMotion?, top: Boolean): Modifier {
+    if (motion == null) return this
+    return graphicsLayer {
+        val f = motion.fraction
+        translationY = (if (top) -size.height else size.height) * f
+        translationX = motion.edge * 8.dp.toPx() * f * (1f - f)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit, preview: Modifier) {
+private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit, preview: ReturnMotion?) {
     val dark = r.background.luminance() < .4f
     val panel = if (dark) Color(0xff222934) else Color(0xfffcfbf7)
     val text = if (dark) Color(0xffeeeeeb) else Color(0xff2a3735)
@@ -319,7 +331,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit, preview: Modi
     val accent = if (dark) Foam else Iris
     val fixed = r.book.fixed
     Surface(
-        Modifier.fillMaxWidth().align(Alignment.TopCenter).then(preview),
+        Modifier.fillMaxWidth().align(Alignment.TopCenter).readerControlReturn(preview, top = true),
         color = panel,
         shadowElevation = 6.dp,
     ) {
@@ -351,7 +363,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit, preview: Modi
     }
     var slide by remember { mutableStateOf<Float?>(null) }
     Surface(
-        Modifier.fillMaxWidth().align(Alignment.BottomCenter).then(preview),
+        Modifier.fillMaxWidth().align(Alignment.BottomCenter).readerControlReturn(preview, top = false),
         color = panel,
         shadowElevation = 7.dp,
     ) {
