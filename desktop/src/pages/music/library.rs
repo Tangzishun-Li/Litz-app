@@ -362,6 +362,8 @@ pub(super) struct Stats {
 pub(super) struct List {
     pub title: String,
     pub songs: Vec<String>,
+    #[serde(default)]
+    pub netease: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -377,6 +379,7 @@ pub(super) struct Library {
     pub hidden: bool,
     pub nas_art: bool,
     pub nas_account: Option<String>,
+    pub heart_entry: Option<String>,
 }
 impl Default for Library {
     fn default() -> Self {
@@ -391,6 +394,7 @@ impl Default for Library {
             hidden: false,
             nas_art: true,
             nas_account: None,
+            heart_entry: None,
         }
     }
 }

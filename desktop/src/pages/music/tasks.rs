@@ -36,6 +36,16 @@ impl ImportTasks {
     pub fn count(&self) -> usize {
         self.progress.load(Ordering::Relaxed)
     }
+    pub fn dropped(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() || self.busy() {
+            return;
+        }
+        self.progress = Arc::default();
+        let progress = self.progress.clone();
+        self.pick = Some(Job::run(move |stop| {
+            files::scan(paths, progress, stop).map(ResultOfPick::Local)
+        }));
+    }
     pub fn open(&mut self, which: Pick) {
         if self.busy() {
             return;
