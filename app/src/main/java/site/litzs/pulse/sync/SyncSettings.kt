@@ -114,7 +114,9 @@ private fun SyncDialog(close: () -> Unit) {
         }
     }
 
-    Dialog(onDismissRequest = close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
+    var savingFile by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = { if (!savingFile) close() },
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
         Surface(shape = RoundedCornerShape(26.dp)) {
             Column(
                 Modifier.fillMaxWidth().imePadding().padding(18.dp),
@@ -122,22 +124,22 @@ private fun SyncDialog(close: () -> Unit) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("跨设备同步", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = close) { Text("完成") }
+                    TextButton(enabled = !savingFile, onClick = close) { Text("完成") }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                 val current = account
-                key(current?.device) {
-                    Column(
-                        Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
+                Column(
+                    Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    LanExchange { savingFile = it }
+                    HorizontalDivider()
+                    key(current?.device) {
                         if (loaded) {
                             if (current == null) JoinPanel(busy, submit, recovery)
                             else PairedPanel(current, available, busy, submit)
                         }
-                        HorizontalDivider()
-                        LanExchange()
                     }
                 }
             }
@@ -355,7 +357,7 @@ private fun PendingPanel(account: SyncAccount, report: SyncReport, busy: Boolean
     val context = LocalContext.current.applicationContext
     var expanded by remember { mutableStateOf(false) }
     var titles by remember { mutableStateOf<List<String>>(emptyList()) }
-    if (report.oversized > 0) Text("有 ${report.oversized} 项超过单项 48 KiB，保留在本机，未截断。")
+    if (report.oversized > 0) Text("有 ${report.oversized} 项超过单项 48 KiB，完整保留在本机。可手动分成多个较小的歌单分批同步，或缩短播放队列。")
     if (report.held > 0) Text("待匹配 ${report.held} 项。请导入同版原书、授权曲库或载入当前账号的文章。")
     if (report.books.isNotEmpty()) {
         TextButton({ expanded = !expanded }) { Text(if (expanded) "收起书目" else "查看待补原书") }

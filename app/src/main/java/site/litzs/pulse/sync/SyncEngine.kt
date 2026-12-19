@@ -15,12 +15,11 @@ internal class SyncReport {
     var blocked = 0
     var oversized = 0
     var more = false
-    var inactive = 0
     val issues = mutableListOf<SyncIssue>()
     val books = mutableListOf<SyncItem>()
 }
 
-internal class SyncScopeChanged : Exception()
+internal class SyncScopeChanged(val kind: String? = null) : Exception()
 
 /** No timers or Android callbacks here. Each worker owns a single journal and source.
  * Pull, push confirmation, and decisions are serialized. Every network operation is
@@ -44,7 +43,7 @@ internal class SyncEngine(
         suspend fun guard() {
             currentCoroutineContext().ensureActive()
             if (!account.running || account.grants[kind] != scope || source.scope(kind) != scope)
-                throw SyncScopeChanged()
+                throw SyncScopeChanged(kind)
         }
 
         suspend fun capture() {
@@ -197,17 +196,16 @@ internal class SyncEngine(
 
     private suspend fun active(): List<Stream> {
         if (!account.running) return emptyList()
-        val result = mutableListOf<Stream>()
-        for ((kind, scope) in account.grants) {
-            if (source.scope(kind) == scope) result += Stream(kind, scope)
+        // A grant that disappeared between rounds must be revoked, even when
+        // there is no local edit and the only operation would be a long poll.
+        return account.grants.map { (kind, scope) ->
+            Stream(kind, scope).also { it.guard() }
         }
-        return result
     }
 
     suspend fun step(pull: Boolean = true, staged: (Int) -> Unit = {}): SyncReport {
         val report = SyncReport()
         val streams = active()
-        report.inactive = account.grants.size - streams.size
         // Enqueue every category before the first connection, including while offline.
         for (stream in streams) stream.capture()
         staged(streams.sumOf { db.outstanding(it.space) })

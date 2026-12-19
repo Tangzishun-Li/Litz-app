@@ -226,7 +226,8 @@ internal class HttpsRelay(endpoint: String, private val token: String?) : SyncRe
         val pairing = action == "pair"
         when (response.code) {
             200 -> Unit
-            401 -> throw SyncFault(if (pairing) "配对码已用过或失效，请重新获取。" else "同步授权已撤销，请移除本机连接后重新配对。", true)
+            401 -> throw SyncFault(if (pairing) "配对码已用过或失效，请重新获取。" else
+                "设备授权失效。请保留空间密钥和待同步内容，先不要移除本机连接。如服务刚从备份恢复，请在「设备与密钥」中选择「服务恢复后重新配对」。否则请联系管理员核对设备授权。", true)
             403 -> throw SyncFault(if (pairing) "请核对原空间密钥和配对码。" else "这台设备没有此操作权限。", true)
             409 -> when (action) {
                 "pair", "invite" -> throw SyncFault("同步空间已达设备上限，请先撤销不用的设备。")

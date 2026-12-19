@@ -24,7 +24,7 @@ import site.litzs.pulse.ui.CodeCamera
 
 /** Independent from the relay. No connection until the user picks a file or accepts receipt. */
 @Composable
-internal fun LanExchange() {
+internal fun LanExchange(onSaving: (Boolean) -> Unit) {
     val app = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
@@ -55,7 +55,7 @@ internal fun LanExchange() {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); task?.close() }
     }
-    TextButton(onClick = {
+    TextButton(enabled = !(active && ready), onClick = {
         expanded = !expanded
         if (!expanded) { stop(); code = ""; status = "" }
     }) { Text(if (expanded) "收起并结束互传" else "局域网互传") }
@@ -120,6 +120,7 @@ internal fun LanExchange() {
         val session = task
         if (session != null && uri != null && ready && !active) {
             active = true
+            onSaving(true)
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) { session.save(app, uri) }
@@ -131,13 +132,19 @@ internal fun LanExchange() {
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (_: Exception) {
-                    if (session === task) { active = false; status = "保存失败，请重新选择位置。" }
+                    if (session === task) {
+                        active = false
+                        status = "保存失败。所选位置可能有不完整的文件，请检查后另选位置重试。"
+                    }
+                } finally {
+                    onSaving(false)
                 }
             }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("无需中转账号。在电脑的同步页发起传输，两端须处于同一可信局域网的同一 /24 网段。每次一个文件，最大 4 GiB。")
+        Text("无需中转账号。在电脑的同步页打开局域网互传，选择发送或接收。两端须在同一可信局域网的同一 /24 网段。每次一个文件，最大 4 GiB。")
+        if (ready && active) Text("正在保存，请保持本页打开。")
         if (!active && !ready) {
             TextButton(onClick = { scanning = true }) { Text("扫描电脑配对码") }
             OutlinedTextField(

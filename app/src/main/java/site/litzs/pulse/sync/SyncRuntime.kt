@@ -3,6 +3,7 @@ package site.litzs.pulse.sync
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import java.io.File
@@ -24,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import site.litzs.pulse.MainActivity
+import site.litzs.pulse.data.MusicRoutes
 import site.litzs.pulse.data.NasAccess
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.RssRequests
@@ -44,6 +46,40 @@ internal fun syncMessage(error: Exception): String = when (error) {
     else -> "无法核对同步资料，请检查本机存储、数据和服务版本。"
 }
 
+/** Remember the off edge even across a fast off/on, a paused worker or a
+ * process restart. Only a fresh approval can clear this local veto. */
+internal class RecordingGrant(
+    private val prefs: SharedPreferences,
+    private val changed: () -> Unit,
+) : SharedPreferences.OnSharedPreferenceChangeListener {
+    private val veto = "sync.history.revoked"
+    val revoked get() = !prefs.getBoolean("record", true) || prefs.getBoolean(veto, false)
+
+    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
+        if (key != null && key != "record") return
+        if (key == null || !prefs.getBoolean("record", true)) prefs.edit().putBoolean(veto, true).apply()
+        changed()
+    }
+
+    fun approve(account: SyncAccount) {
+        if (!prefs.getBoolean("record", true)) throw SyncScopeChanged("history")
+        if (!prefs.getBoolean(veto, false)) return
+        // A stale settings page cannot resume the old grant.
+        if ("history" in account.grants) throw SyncScopeChanged("history")
+        prefs.edit().remove(veto).apply()
+    }
+}
+
+internal suspend fun SyncAccount.reviewGrants(
+    source: SyncSource, recording: RecordingGrant, denied: String? = null,
+): SyncAccount {
+    val valid = grants.filter { (kind, granted) ->
+        kind != denied && (kind != "history" || !recording.revoked) &&
+            (!running || source.scope(kind) == granted)
+    }
+    return if (valid == grants) this else withAccess(valid, running)
+}
+
 internal object SyncRuntime {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -54,8 +90,16 @@ internal object SyncRuntime {
     private var foreground: Context? = null
     private var worker: Job? = null
     private var editing = 0
+    // SharedPreferences holds listeners weakly. Keep this one for the app lifetime.
+    private lateinit var recording: RecordingGrant
 
     fun install(app: Application) {
+        val prefs = MusicRoutes.prefs(app)
+        recording = RecordingGrant(prefs) {
+            restart()
+            configChanged.update { it + 1L }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(recording)
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 if (activity is MainActivity) onVisibility(app)
@@ -109,18 +153,21 @@ internal object SyncRuntime {
     private suspend fun run(app: Context) {
         val store = SyncAccountStore(app)
         var account = store.load() ?: return
-        if (!account.running) return
         val source = SyncMapping(app)
-        val valid = account.grants.filter { (kind, granted) -> source.scope(kind) == granted }
-        if (valid != account.grants) {
-            account = account.withAccess(valid, true)
+        suspend fun review(denied: String? = null): Boolean {
+            val next = account.reviewGrants(source, recording, denied)
+            if (next === account) return false
+            currentCoroutineContext().ensureActive()
+            account = next
             store.save(account)
             configChanged.update { it + 1L }
-            latest.value = SyncStatus("已移除停用模块或变更账号的同步授权。")
-            if (!account.running) return
+            latest.value = SyncStatus("已撤销不可用内容的同步授权，恢复后请重新勾选。")
+            return true
         }
+        review()
+        if (!account.running) return
         SyncJournal(file(app)).use { db ->
-            val engine = SyncEngine(account, source, db)
+            var engine = SyncEngine(account, source, db)
             var retry = 5L
             var pull = true
             var last = 0L
@@ -148,6 +195,17 @@ internal object SyncRuntime {
                     throw cancelled
                 } catch (failure: Exception) {
                     currentCoroutineContext().ensureActive()
+                    // A mapper can also detect a changed scope inside its own
+                    // transaction and fail a check before the next engine guard.
+                    if ((failure is SyncScopeChanged || failure is IllegalStateException) &&
+                        review((failure as? SyncScopeChanged)?.kind)) {
+                        if (!account.running) return
+                        engine = SyncEngine(account, source, db)
+                        retry = 5L
+                        queued = 0
+                        pull = true
+                        continue
+                    }
                     val stop = failure !is java.io.IOException && (failure !is SyncFault || failure.stop)
                     if (stop) {
                         store.save(account.withAccess(account.grants, false))
@@ -214,11 +272,13 @@ internal object SyncRuntime {
 
     suspend fun permissions(context: Context, expected: SyncAccount, selected: Map<String, String>, run: Boolean) = edit {
         val account = checkSession(context, expected)
+        if (account.grants != expected.grants || account.running != expected.running) throw SyncScopeChanged()
         if (run) {
             val source = SyncMapping(context)
             for ((kind, approved) in selected) {
                 if (source.scope(kind) != approved) throw SyncScopeChanged()
             }
+            if ("history" in selected) recording.approve(account)
         }
         SyncAccountStore(context).save(account.withAccess(selected, run))
     }
@@ -245,6 +305,7 @@ internal object SyncRuntime {
 
     suspend fun choose(context: Context, expected: SyncAccount, issue: SyncIssue, localWins: Boolean) = edit {
         val account = checkSession(context, expected)
+        if (issue.kind == "history" && recording.revoked) throw SyncScopeChanged("history")
         SyncJournal(file(context)).use { db ->
             SyncEngine(account, SyncMapping(context), db).choose(issue, localWins)
         }
