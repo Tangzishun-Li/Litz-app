@@ -474,6 +474,9 @@ private fun RemoteControlApp(
                                         Destination.MODULES -> ModulePreferences(open)
                                         Destination.SCHEDULE -> SchedulePreferences()
                                         Destination.DETAIL -> DeviceDetail(settings, node, open)
+                                        Destination.GATEWAY ->
+                                            if (behind) Heading("飞牛网关")
+                                            else GatewayDesk(settings) { open(Destination.CONNECTION) }
                                         Destination.MANAGE ->
                                             ManageDevices(settings, {open(Destination.CONNECTION)}) {
                                                 scope.launch {

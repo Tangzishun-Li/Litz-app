@@ -52,6 +52,27 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((204,b""), self.api("/device/check"))
         return code
 
+    def test_gateway_status_requires_an_activated_phone_and_signed_edge_get(self):
+        path = "/gateway/status"
+        with patch.object(gateway.gateway_status, "read", return_value=b'{"now":1}') as read:
+            self.assertEqual((401, b""), self.send("/pulse-edge" + path))
+            self.assertEqual((401, b""), self.api(path))
+            self.activate()
+            self.assertEqual(404, self.api(path, hub=True)[0])
+            self.assertEqual(405, self.api(path, body={})[0])
+            self.assertEqual((401, b""), self.api(path, key=ec.generate_private_key(ec.SECP256R1())))
+            req = signed(self.key, path, None, audience="seoul")
+            req.headers["Authorization"] = "Bearer synthetic"
+            self.assertEqual(400, self.send("/pulse-edge" + path, headers=req.headers)[0])
+            read.assert_not_called()
+            req = signed(self.key, path, None, audience="seoul")
+            self.assertEqual((200, b'{"now":1}'), self.send("/pulse-edge" + path, headers=req.headers))
+            self.assertEqual((401, b""), self.send("/pulse-edge" + path, headers=req.headers))
+            read.assert_called_once_with()
+        with patch.dict("os.environ", {"LITZ_GATEWAY_URL": "", "LITZ_GATEWAY_TOKEN_FILE": ""}):
+            self.assertEqual(404, self.api(path)[0])
+            self.assertEqual((204, b""), self.api("/device/check"))
+
     def test_authenticated_audio_range_and_upstream_fallback(self):
         from contextlib import contextmanager
         from email.message import Message
