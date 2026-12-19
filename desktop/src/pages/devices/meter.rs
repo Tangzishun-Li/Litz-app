@@ -144,30 +144,35 @@ impl Meter {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, volume: &std::path::Path) {
-        ui.horizontal_wrapped(|ui| {
-            sub(ui, "这台电脑");
-            if self.running() {
-                if ui.button("停止采样和上报").clicked() {
-                    *self = Self::default();
-                }
-            } else if ui.button("开始本地采样").clicked() {
+    pub fn ui(&mut self, ui: &mut Ui, volume: &std::path::Path, preview: bool) {
+        if !self.running() {
+            super::guide(
+                ui,
+                super::Mark::Screen,
+                "这台电脑",
+                "查看 CPU、内存、磁盘与网速。采样每 2 秒更新，默认只保留在本机。",
+            );
+            if preview {
+                muted(ui, "合成预览已暂停本机采样");
+            } else if super::primary(ui, "开始本地采样") {
                 self.sampler = Some(Sampler::start(ui.ctx().clone(), volume.to_owned()));
                 self.failed = false;
             }
-        });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                sub(ui, "这台电脑");
+                if ui.button("停止采样和上报").clicked() {
+                    *self = Self::default();
+                }
+            });
+        }
         if self.failed {
             super::error(ui, "本机负载不可用，请检查权限后重试");
         }
         let Some(s) = self.latest() else {
-            muted(
-                ui,
-                if self.running() {
-                    "正在等待新的读数…"
-                } else {
-                    "每 2 秒采样 CPU、内存、资料所在卷和网速，仅本次运行有效。默认不上传。"
-                },
-            );
+            if self.running() {
+                muted(ui, "正在等待新的读数…");
+            }
             return;
         };
         let mut labels = vec![
