@@ -33,10 +33,15 @@ def exercise(executable, visible):
                         if f"startup-{i}".encode() in events]
                 print(f"Startup checkpoints {seen}, recent CPU samples {cpu[-8:]}")
                 raise RuntimeError("No visible, responsive workspace before the launch deadline")
+            events = output.read_bytes().splitlines()
+            actual = [evt for evt in events if evt.startswith(b"startup-status-")]
+            expected = b"startup-status-shown" if visible else b"startup-status-hidden"
+            if actual != [expected] or events.count(b"startup-reopened") != 1:
+                raise RuntimeError("Wrong status item state or missing workspace reopen")
             # A live process that perpetually re-evaluates its menu also fails.
             if len(cpu) >= 8 and min(cpu[-8:]) >= 85:
                 raise RuntimeError("Sustained high CPU during the packaged startup check")
-            print(f"Responsive workspace, status item {'shown' if visible else 'hidden'}")
+            print(f"Responsive workspace reopened, status item {actual[0].split(b'-')[-1].decode()}")
         finally:
             if process.poll() is None:
                 process.terminate()

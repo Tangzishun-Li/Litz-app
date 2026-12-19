@@ -56,7 +56,8 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
     }
 
     private var barEnabled: Bool {
-        UserDefaults.standard.object(forKey: Self.barKey) as? Bool ?? true
+        let defaults = UserDefaults.standard
+        return defaults.object(forKey: Self.barKey) == nil || defaults.bool(forKey: Self.barKey)
     }
 
     private func scheduleUpdate() {
@@ -131,7 +132,23 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
 
     private func observeMenu(remaining: Int) {
         if remaining == 0 {
-            FileHandle.standardOutput.write(Data("LITZ_WORKSPACE_RESPONSIVE\n".utf8))
+            // Exercise the actual close and reopen path. A menu bar or a
+            // retained desktop card may outlive the workspace window.
+            guard let main = workspace?.window else { return }
+            main.close()
+            guard !main.isVisible else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard self.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true) else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    guard let self, self.workspace?.window === main,
+                          main.isVisible, (main.contentView?.bounds.width ?? 0) > 250 else { return }
+                    let actual = self.item?.button != nil ? "shown" : "hidden"
+                    self.startupSignal("status-" + actual)
+                    self.startupSignal("reopened")
+                    FileHandle.standardOutput.write(Data("LITZ_WORKSPACE_RESPONSIVE\n".utf8))
+                }
+            }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
