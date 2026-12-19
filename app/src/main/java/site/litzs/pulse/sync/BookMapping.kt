@@ -96,14 +96,31 @@ internal class BookMapping(private val app: Context) {
     }
 
     suspend fun scan(kind: String): List<SyncItem> {
-        val result = ReaderStore.books(app).filter(::eligible).mapNotNull { current(kind, it) }.toMutableList()
-        for ((id, at) in removed.all) {
+        val snapshot = ReaderStore.books(app).filter(::eligible).mapNotNull { current(kind, it) }
+        return mergeRemovals(kind, snapshot)
+    }
+
+    // A local removal can finish after the shelf snapshot but before we read
+    // its marker. Emit exactly one row per id, even across that boundary.
+    internal suspend fun mergeRemovals(kind: String, snapshot: List<SyncItem>): List<SyncItem> {
+        val result = snapshot.associateByTo(linkedMapOf()) { it.id }
+        val markers = removed
+        for ((id, at) in markers.all) {
             if (at !is Long || !id.matches(Regex("[a-f0-9]{32}"))) continue
-            // A reimport, including a reimport into a private shelf, cancels the old delete.
-            if (ReaderStore.folder(app, id).exists()) removed.edit().remove(id).apply()
-            else result.add(SyncItem("$kind-$id", at, null))
+            val folder = ReaderStore.folder(app, id)
+            // Only stale markers need a lock. Serialize cleanup with ReaderStore.remove
+            // so a second deletion cannot be erased by a concurrent reimport check.
+            val time = if (!folder.exists()) at else Serials.exclusive(id) {
+                if (folder.exists()) {
+                    markers.edit().remove(id).apply()
+                    null
+                } else markers.getLong(id, 0L)
+            }
+            if (time == null || time <= 0L) continue
+            val key = "$kind-$id"
+            result[key] = SyncItem(key, time, null)
         }
-        return result
+        return result.values.toList()
     }
 
     suspend fun apply(kind: String, item: SyncItem, expected: SyncItem?): SyncItem? {

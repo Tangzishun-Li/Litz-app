@@ -178,7 +178,9 @@ internal class ReaderStore(
         db.execSQL("DELETE FROM meta WHERE key GLOB 'auto.*' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,6))")
         for (flag in Flag.entries) {
             val prefix = "sync." + flag.wire + "."
-            run("DELETE FROM meta WHERE key GLOB ? AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,?))",
+            // A 0 or 1 still overrides the provider when the article returns.
+            // Only the acknowledged change marker belongs to the transient cache.
+            run("DELETE FROM meta WHERE key GLOB ? AND value='changed' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,?))",
                 prefix + "*", prefix.length + 1)
         }
         db.execSQL("DELETE FROM meta WHERE key GLOB 'cover.*' AND NOT EXISTS (SELECT 1 FROM fulltext WHERE id=substr(key,7))")

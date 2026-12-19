@@ -8,6 +8,8 @@ import java.io.File
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -20,6 +22,7 @@ import site.litzs.pulse.interests.Cabinet
 import site.litzs.pulse.interests.InterestVault
 import site.litzs.pulse.interests.ShareLinks
 import site.litzs.pulse.reader.digest
+import site.litzs.pulse.rss.Flag
 import site.litzs.pulse.rss.ReaderSchedule
 import site.litzs.pulse.rss.ReaderStore as FeedStore
 import site.litzs.pulse.rss.readerDatabase
@@ -85,6 +88,10 @@ class SyncMappingTest {
             assertTrue(ReaderStore.file(c, id).isFile)
             assertTrue(ReaderStore.load(c, id).archived)
             prefs.edit().remove(id + "archived").apply()
+            // A reimport already has its original and must cancel any stale marker.
+            bookRemoved(c, id)
+            assertNotNull(source.scan("book", scope).single { it.id == remote.id }.value)
+            assertFalse(c.getSharedPreferences("removed-public-books-v1", 0).contains(id))
             ReaderStore.remove(c, ReaderStore.load(c, id))
             assertNull(source.scan("book", scope).single { it.id == remote.id }.value)
         } finally {
@@ -95,8 +102,72 @@ class SyncMappingTest {
         }
     }
 
+    @Test fun completedRemovalWinsOverAnEarlierShelfSnapshot(): Unit = runBlocking {
+        val id = digest(UUID.randomUUID().toString())
+        val other = digest(UUID.randomUUID().toString())
+        val markers = c.getSharedPreferences("removed-public-books-v1", 0)
+        val mapping = BookMapping(c)
+        check(!ReaderStore.folder(c, id).exists() && !markers.contains(id))
+        // Reproduce removal between inventory and marker lookup without a timing race.
+        val snapshots = listOf("book", "position").associateWith { kind ->
+            listOf(SyncItem("$kind-$id", time, syncValue()), SyncItem("$kind-$other", time, syncValue()))
+        }
+        try {
+            bookRemoved(c, id)
+            for ((kind, snapshot) in snapshots) {
+                val merged = mapping.mergeRemovals(kind, snapshot)
+                assertNull(merged.single { it.id == "$kind-$id" }.value)
+                assertSame(snapshot.last(), merged.single { it.id == "$kind-$other" })
+            }
+        } finally {
+            markers.edit().remove(id).apply()
+        }
+    }
+
     private fun track(tag: String) = Track("sync-$tag", "潮汐$tag", "青山", "海浪", "本机",
         220, "song", "", "", 0L, "https://media.invalid/cover", "content://fixture.invalid/music/$tag")
+
+    // transport17 shares the catalog with other emulator tests. A normal user
+    // removal creates another tombstone, so clean only this fixture's exact ids.
+    private suspend fun cleanCatalog(
+        tracks: List<Track>, mix: String? = null, likes: Pair<List<String>, Long?>? = null,
+    ) = withContext(NonCancellable + Dispatchers.IO) {
+        val file = c.getDatabasePath("listening.db")
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.setForeignKeyConstraintsEnabled(true)
+            db.beginTransaction()
+            try {
+                if (mix != null) {
+                    db.delete("members", "mix=?", arrayOf(mix))
+                    db.delete("mixes", "uid=?", arrayOf(mix))
+                }
+                for (t in tracks) {
+                    check(t.document.startsWith("content://fixture.invalid/music/"))
+                    db.delete("listening", "uid=?", arrayOf(t.key))
+                    db.delete("songs", "uid=?", arrayOf(t.key))
+                }
+                if (likes != null) {
+                    for (key in likes.first) db.execSQL("UPDATE songs SET liked=1 WHERE uid=?", arrayOf(key))
+                }
+                val hasEdits = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_edits'",
+                    null).use { it.moveToFirst() }
+                if (hasEdits) {
+                    if (mix != null) db.delete("personal_edits", "uid=?", arrayOf(mix))
+                    if (likes != null) {
+                        val previous = likes.second
+                        if (previous == null) db.delete("personal_edits", "uid=?", arrayOf("favorites"))
+                        else db.execSQL("UPDATE personal_edits SET changed=? WHERE uid='favorites'", arrayOf(previous))
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+        ListeningLibrary.catalogRevision.update { it + 1 }
+        ListeningLibrary.revision.update { it + 1 }
+        for (t in tracks) assertNull(ListeningLibrary.lookup(c, t.key))
+    }
 
     @Test fun orderedPlaylistsAndLatestListeningDoNotGrantMediaAccess(): Unit = runBlocking {
         val source = SyncMapping(c)
@@ -105,11 +176,15 @@ class SyncMappingTest {
         val id = "playlist-" + mix.replace("-", "")
         val a = track(UUID.randomUUID().toString())
         val b = track(UUID.randomUUID().toString())
+        val duplicate = a.copy(key = "another-" + a.key, document = b.document)
         val songs = listOf(a, b, a)
         val portable = MusicHandoff.encode(Deck(songs)).getJSONArray("songs")
         val playlist = SyncItem(id, time, syncValue().put("title", "交替").put("songs", portable))
         val prefs = MusicRoutes.prefs(c)
-        val recorded = prefs.getBoolean("record", true)
+        val recorded = prefs.all["record"] as? Boolean
+        val fixtures = listOf(a, b, duplicate)
+        for (t in fixtures) assertNull(ListeningLibrary.lookup(c, t.key))
+        assertFalse(source.scan("playlist", scope).any { it.id == id })
         prefs.edit().putBoolean("record", true).apply()
         try {
             ListeningLibrary.register(c, listOf(a))
@@ -139,12 +214,14 @@ class SyncMappingTest {
             val latest = ListeningLibrary.mixes(c).single { it.id == mix }
             ListeningLibrary.remove(c, latest)
             assertNull(source.scan("playlist", scope).single { it.id == id }.value)
-            ListeningLibrary.register(c, listOf(a.copy(key = "another-" + a.key, document = b.document)))
+            ListeningLibrary.register(c, listOf(duplicate))
             assertFalse(source.apply("playlist", scope, playlist, SyncItem(id, time, null)))
         } finally {
-            prefs.edit().putBoolean("record", recorded).apply()
-            ListeningLibrary.mixes(c).firstOrNull { it.id == mix }?.let { ListeningLibrary.remove(c, it) }
+            if (recorded == null) prefs.edit().remove("record").apply()
+            else prefs.edit().putBoolean("record", recorded).apply()
+            cleanCatalog(fixtures, mix = mix)
         }
+        assertFalse(source.scan("playlist", scope).any { it.id == id })
     }
 
     @Test fun favoriteAndConfirmedQueueKeepDuplicatesPausedAndRefuseInvalidShuffle(): Unit = runBlocking {
@@ -152,10 +229,19 @@ class SyncMappingTest {
         val scope = checkNotNull(source.scope("queue"))
         val a = track(UUID.randomUUID().toString())
         val b = track(UUID.randomUUID().toString())
-        val before = LitzPlayer.state.value
-        val likes = ListeningLibrary.entries(c, MusicView.FAVORITES)
+        val fixtures = listOf(a, b)
+        for (t in fixtures) assertNull(ListeningLibrary.lookup(c, t.key))
+        val before = withContext(Dispatchers.Main.immediate) {
+            LitzPlayer.restore(c)
+            LitzPlayer.state.value
+        }
+        val likes = checkNotNull(ListeningLibrary.personal(c, false, { true }) {
+            songs(liked = true).map { it.track.key } to edits()["favorites"]
+        })
         try {
-            ListeningLibrary.register(c, listOf(a, b))
+            withContext(Dispatchers.Main.immediate) { LitzPlayer.stop(c, true) }
+            ListeningLibrary.personal(c, true, { true }) { replaceLikes(emptySet()) }
+            ListeningLibrary.register(c, fixtures)
             val favorite = SyncItem("favorites", time, syncValue().put("songs", JSONArray().put(MusicHandoff.song(a))))
             val original = source.scan("favorites", scope).singleOrNull()
             assertTrue(source.apply("favorites", scope, favorite, original))
@@ -173,11 +259,43 @@ class SyncMappingTest {
             assertEquals(listOf(a, b, a), actual.songs)
             assertEquals(3, actual.ids.distinct().size)
         } finally {
-            ListeningLibrary.like(c, a, false)
-            likes.forEach { ListeningLibrary.like(c, it.track, true) }
-            withContext(Dispatchers.Main.immediate) {
-                if (before.track == null) LitzPlayer.stop(c, true) else LitzPlayer.adopt(c, before)
+            try {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    LitzPlayer.stop(c, true)
+                    if (before.track != null) LitzPlayer.publish(c, before, force = true)
+                }
+            } finally {
+                cleanCatalog(fixtures, likes = likes)
             }
+        }
+        assertEquals(likes, ListeningLibrary.personal(c, false, { true }) {
+            songs(liked = true).map { it.track.key } to edits()["favorites"]
+        })
+    }
+
+    @Test fun feedOverridesSurviveEvictionUntilTheProviderCatchesUp() {
+        val owner = readerScope("direct", "https://reader.invalid/api/greader.php", UUID.randomUUID().toString())
+        val stale = RssEntry("0012", 9, "合成缓存", "https://article.invalid/", time / 1000, "示例", true, true)
+        SQLiteDatabase.create(null).use { db ->
+            val store = FeedStore(db, owner)
+            store.saveSources(RssSnapshot(emptyList(), listOf(Feed(9, "湖畔", "", 0, false, 1)), time / 1000))
+            fun accept(entry: RssEntry) = store.accept(RssQuery(), RssBatch(listOf(entry), null), time)
+            accept(stale)
+            store.receiveFlag(Flag.Read, stale.id, true)
+            store.receiveFlag(Flag.Star, stale.id, false)
+            store.clearRead(false)
+            assertTrue(store.relayFlags(Flag.Read).isEmpty())
+            accept(stale)
+            val restored = store.article(stale.id).entry
+            assertFalse(restored.unread)
+            assertFalse(restored.starred)
+            assertTrue(store.pending(null).isEmpty())
+            accept(stale.copy(unread = false, starred = false))
+            store.clearRead(false)
+            db.rawQuery("SELECT key FROM meta WHERE key GLOB 'sync.*'", null).use { assertFalse(it.moveToFirst()) }
+            accept(stale)
+            assertTrue(store.article(stale.id).entry.unread)
+            assertTrue(store.article(stale.id).entry.starred)
         }
     }
 
