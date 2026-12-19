@@ -22,6 +22,19 @@
 
 锁屏时先解锁，取消验证不会执行操作。磁贴使用副标题和系统文字提示，应用也会显示上一次操作结果。不需要开启通知。一次只处理一项操作，后续点击不会排队。切换网络可能影响已有远控连接，请确认电脑上的助手和 Tailscale 仍可用。
 
+## RustDesk 服务状态
+
+**查询状态** 显示 Windows 登记的 RustDesk 服务状态。即使电脑上已经打开 RustDesk 窗口，服务也可能尚未登记。
+
+| 手机提示 | 如何处理 |
+| --- | --- |
+| 服务已停止 | 在手机点 **启动 RustDesk 服务** 或下拉栏的 **启动 RustDesk**，无需先在电脑操作 |
+| 服务未登记 | 在电脑上的 RustDesk 中安装服务，再回到手机查询状态 |
+| 服务已禁用 | 在 Windows 的 **服务** 中启用 RustDesk，再从手机启动 |
+| 启动未确认，请查状态 | 点 **查询状态** 查看实际结果，手机不会自动重发启动请求 |
+
+手机只在本次启动收到完整的 PC1 `503 unavailable` 或 `502 failed` 回复时，依据其中的 `rustdesk` 字段区分未登记和禁用。查询与配对仍可成功显示服务状态。旧回复缺少状态时不会用上次记录推断原因，Bettbox 操作和网络错误单独处理。手机不会安装服务或更改 Windows 启动类型。
+
 ## 失败与恢复
 
 - 电脑离线或无法直连时，检查 Windows 登录状态、Litz 电脑助手、两端 Tailscale 和访问规则。无需打开公网入口。
@@ -32,6 +45,8 @@
 
 ## 数据边界与验证
 
-PC1 只接受 Tailscale 地址段内的规范 IPv4 和固定 HTTPS 端口 `47126`。手机核对配对时取得的叶证书 SHA-256 指纹、证书有效期和 IP 地址，随后才发送专属凭据。不经过 Litz 服务器、系统代理或 HTTP 重定向。连接串由 Android Keystore 保护，保存在本机不备份目录。不会自动读取剪贴板，扫码画面不保存。原有手机绑定、服务器设置和本机资料与此授权相互独立。升级后默认未配对，新手机需单独登记。
+PC1 只接受 Tailscale 地址段内的规范 IPv4 和固定 HTTPS 端口 `47126`。手机核对配对时取得的叶证书 SHA-256 指纹、证书有效期和 IP 地址，随后才发送专属凭据。不经过 Litz 服务器、系统代理或 HTTP 重定向。连接串由 Android Keystore 保护，保存在本机不备份目录。不会自动读取剪贴板，扫码画面不保存。原有手机绑定、服务器设置和本机资料与此授权相互独立。
 
-[DesktopActionsTest](../app/src/androidTest/java/site/litzs/pulse/DesktopActionsTest.kt) 使用合成凭据、测试证书和替身，覆盖入口、配对、两块磁贴的注册与反馈、模式选择、失败响应、锁定和停用期间的请求限制。Android 17 托管模拟器的合成面板图在 `report-music17/cloud-fixtures/pc-actions.png`。系统添加对话框、真实锁屏、相机取景、Windows 服务权限、Bettbox 和 Tailscale 链路需另做真机联测。
+从尚无电脑快捷操作的版本升级后，首次使用需配对。已在 5.3.5 配对的手机原地升级会保留现有配对。换手机需单独登记。
+
+[DesktopActionsTest](../app/src/androidTest/java/site/litzs/pulse/DesktopActionsTest.kt) 使用合成凭据、测试证书和替身，覆盖入口、配对、两块磁贴的注册与反馈、服务未登记与禁用、已停止后启动、模式选择、失败响应、锁定和停用期间的请求限制。Android 17 托管模拟器会在 `report-music17/cloud-fixtures/` 生成 `pc-actions.png` 和 `pc-service-missing.png`。系统添加对话框、真实锁屏、相机取景、Windows 服务权限、Bettbox 和 Tailscale 链路需另做真机联测。

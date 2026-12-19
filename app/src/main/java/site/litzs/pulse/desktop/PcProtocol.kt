@@ -153,6 +153,14 @@ internal object PcProtocol {
         } catch (_: Exception) { invalid() }
         if (values["v"] != "1") invalid()
         val code = values["code"]
+        val desk = values["rustdesk"]
+        val mode = values["mode"]?.takeIf { it in setOf("system", "tun", "unknown") }
+        // Only a complete PC1 reply to this start attempt can diagnose the service.
+        // Neither a cached status nor a Bettbox error describes that attempt.
+        if (op == PcRequest.START && mode != null &&
+            (http == 503 && code == "unavailable" || http == 502 && code == "failed")) {
+            rustServiceIssue(desk)?.let { throw PcFailure(it) }
+        }
         if (http != 200) throw PcFailure(when (http to code) {
             401 to "unauthorized" -> PcIssue.REVOKED
             403 to "denied" -> PcIssue.DENIED
@@ -167,10 +175,7 @@ internal object PcProtocol {
             else -> PcIssue.UNCONFIRMED
         })
         if (code != "ok" && code != "already") invalid()
-        val desk = values["rustdesk"] ?: invalid()
-        val mode = values["mode"] ?: invalid()
-        if (desk !in setOf("running", "stopped", "disabled", "missing", "unknown") ||
-            mode !in setOf("system", "tun", "unknown")) invalid()
+        if (mode == null || desk == null || desk !in setOf("running", "stopped", "disabled", "missing", "unknown")) invalid()
         when (op) {
             PcRequest.START -> if (desk != "running") invalid()
             PcRequest.SYSTEM -> if (mode != "system") invalid()

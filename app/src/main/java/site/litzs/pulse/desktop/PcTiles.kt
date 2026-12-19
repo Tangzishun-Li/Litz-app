@@ -31,6 +31,15 @@ internal enum class PcTile(val label: String, @DrawableRes val icon: Int, val ac
     fun component(context: Context) =
         ComponentName(context, if (this == RUST) RustDeskTile::class.java else BettboxTile::class.java)
 
+    fun toastText(result: PcResult): String {
+        val reason = result.issue
+        if (this == RUST && result.action == action && reason != null &&
+            (reason == PcIssue.RUST_MISSING || reason == PcIssue.RUST_DISABLED)) {
+            return reason.title + "。" + reason.detail
+        }
+        return result.title
+    }
+
     fun subtitle(view: PcView, tools: Boolean, rust: Boolean): String {
         if (!tools) return PcIssue.BLOCKED.title
         if (this == RUST && !rust) return PcIssue.RUST_OFF.title
@@ -140,7 +149,7 @@ internal abstract class ComputerTile(private val tile: PcTile) : TileService() {
         fun dispatch(app: Context, choice: PcTile) {
             actions.launch {
                 val result = PcActions.get(app).perform(choice.action)
-                feedback(app, choice, result.title)
+                feedback(app, choice, choice.toastText(result))
             }
         }
 

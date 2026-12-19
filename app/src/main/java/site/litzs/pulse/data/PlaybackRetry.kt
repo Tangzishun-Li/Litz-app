@@ -14,7 +14,7 @@ internal class PlaybackRetry : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo:LoadErrorHandlingPolicy.LoadErrorInfo):Long {
         if(loadErrorInfo.errorCount>2)return C.TIME_UNSET
         for (e in generateSequence<Throwable>(loadErrorInfo.exception){it.cause}) {
-            if(e is RecordingConflict || e is StreamRestricted || e is NasError ||
+            if(e is AudioRouteChanged || e is RecordingConflict || e is StreamRestricted || e is NasError ||
                 e is javax.net.ssl.SSLException || e is java.security.cert.CertificateException ||
                 e is java.io.FileNotFoundException || e is SecurityException)return C.TIME_UNSET
             if(e is HttpDataSource.InvalidResponseCodeException &&
