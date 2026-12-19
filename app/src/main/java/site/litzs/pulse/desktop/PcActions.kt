@@ -31,6 +31,8 @@ internal enum class PcIssue(val title: String, val detail: String) {
     LOCKED("请先解锁", "解锁手机后再试。"),
     BLOCKED("电脑工具已停用", "在设置的功能模块中启用电脑工具。"),
     RUST_OFF("RustDesk 通道已关闭", "在连接设置中开启 RustDesk 电脑通道。"),
+    RUST_MISSING("服务未登记", "请在电脑上的 RustDesk 中安装服务。"),
+    RUST_DISABLED("服务已禁用", "请在电脑的「服务」中启用 RustDesk。"),
     LOCAL("请先打开 Litz", "完成本机设置后再试。"),
     UNPAIRED("未配对电脑", "在连接设置中扫描 Litz 电脑助手的专属二维码。"),
     BAD_CODE("连接串无效", "请使用 Litz 电脑助手为这部手机生成的完整连接串。"),
@@ -49,12 +51,17 @@ internal enum class PcIssue(val title: String, val detail: String) {
     UNCONFIRMED("结果未确认", "请查询状态，操作不会自动重发。")
 }
 
+// PC1 describes the Windows service, independently of the desktop application.
+internal fun rustServiceIssue(state: String?): PcIssue? = when (state) {
+    "missing" -> PcIssue.RUST_MISSING
+    "disabled" -> PcIssue.RUST_DISABLED
+    else -> null
+}
+
 internal val PcStatus.deskText get() = when (rustdesk) {
     "running" -> "运行中"
-    "stopped" -> "已停止"
-    "disabled" -> "已禁用"
-    "missing" -> "未安装"
-    else -> "状态未知"
+    "stopped" -> "服务已停止"
+    else -> rustServiceIssue(rustdesk)?.title ?: "状态未知"
 }
 
 internal val PcStatus.modeText get() = when (mode) {
@@ -64,13 +71,23 @@ internal val PcStatus.modeText get() = when (mode) {
 }
 
 internal data class PcResult(val action: PcAction, val status: PcStatus? = null, val issue: PcIssue? = null) {
-    val title: String get() = issue?.title ?: when (action) {
+    private val checkStart get() = action == PcAction.START && (issue == PcIssue.UNAVAILABLE || issue == PcIssue.FAILED)
+
+    val title: String get() = if (checkStart) "启动未确认，请查状态" else issue?.title ?: when (action) {
         PcAction.FORGET -> "已断开电脑"
         PcAction.PAIR -> "已配对电脑"
         PcAction.CHECK -> "状态已更新"
         PcAction.START -> if (status?.already == true) "服务已在运行" else "服务已启动"
         else -> if (status == null) PcIssue.UNCONFIRMED.title else
             (if (status.already) "已是" else "已切到") + status.modeText
+    }
+
+    fun guidance(rustEnabled: Boolean): String? = when {
+        checkStart -> "请点「查询状态」确认 RustDesk 服务状态。"
+        issue != null -> issue.detail
+        !rustEnabled || (action != PcAction.CHECK && action != PcAction.PAIR) -> null
+        status?.rustdesk == "stopped" -> "可直接点「启动 RustDesk 服务」。"
+        else -> rustServiceIssue(status?.rustdesk)?.detail
     }
 }
 

@@ -46,6 +46,8 @@ class DesktopActionsTest {
     private fun code(ip: String = "100.64.0.1", hash: String = pin) = "LITZPC1|$ip|47126|$hash|$token"
     private val key get() = requireNotNull(PcKey.parse(code()))
     private val ok = """{"v":1,"code":"ok","rustdesk":"running","mode":"system"}"""
+    private fun serviceReply(code: String, state: String) =
+        """{"v":1,"code":"$code","rustdesk":"$state","mode":"unknown"}"""
 
     private class Phone(var secret: String?) {
         var denied: PcIssue? = null
@@ -141,6 +143,58 @@ class DesktopActionsTest {
         reply(ok).newBuilder().addHeader("Content-Length", ok.length.toString()).build().use {
             assertTrue(runCatching { PcProtocol.read(it, PcRequest.STATUS) }.isFailure)
         }
+    }
+
+    @Test fun onlyCurrentStartRepliesDiagnoseServiceRegistrationAndTellTheTileWhatToDo() = runBlocking {
+        val phone = Phone(code())
+        for ((state, reason) in listOf("missing" to PcIssue.RUST_MISSING, "disabled" to PcIssue.RUST_DISABLED)) {
+            phone.answer = { op -> PcProtocol.decode(200, serviceReply("ok", state), op) }
+            val check = phone.console.perform(PcAction.CHECK)
+            assertNull(check.issue)
+            assertEquals(reason.title, check.status?.deskText)
+            assertEquals(reason.detail, check.guidance(true))
+            assertEquals("上次 · " + reason.title, PcTile.RUST.subtitle(phone.console.state.value, true, true))
+            for ((http, code) in listOf(503 to "unavailable", 502 to "failed")) {
+                phone.answer = { op -> PcProtocol.decode(http, serviceReply(code, state), op) }
+                val result = phone.console.perform(PcAction.START)
+                assertEquals(reason, result.issue)
+                assertNull(result.status)
+                assertEquals(reason.title, PcTile.RUST.subtitle(phone.console.state.value, true, true))
+                assertTrue(PcTile.RUST.toastText(result).contains(reason.detail))
+                assertEquals("系统代理 ⇄ 虚拟网卡", PcTile.BETT.subtitle(phone.console.state.value, true, true))
+            }
+        }
+        assertEquals(List(2) { listOf(PcRequest.STATUS, PcRequest.START, PcRequest.START) }.flatten(), phone.calls)
+    }
+
+    @Test fun incompleteOrUnrelatedErrorsNeverReuseAServiceDiagnosisOrRetry() = runBlocking {
+        val phone = Phone(code())
+        phone.answer = { op -> PcProtocol.decode(200, serviceReply("ok", "missing"), op) }
+        phone.console.perform(PcAction.CHECK)
+        val missing = serviceReply("unavailable", "missing")
+        val fallback = listOf("""{"v":1,"code":"unavailable"}""",
+            """{"v":1,"code":"unavailable","rustdesk":"missing"}""",
+            missing.replace("unknown", "bad"), serviceReply("unavailable", "unknown"))
+        for (reply in fallback) {
+            phone.answer = { op -> PcProtocol.decode(503, reply, op) }
+            val result = phone.console.perform(PcAction.START)
+            assertEquals(PcIssue.UNAVAILABLE, result.issue)
+            assertEquals("启动未确认，请查状态", PcTile.RUST.subtitle(phone.console.state.value, true, true))
+            assertTrue(result.guidance(true).orEmpty().contains("查询状态"))
+        }
+        phone.answer = { op -> PcProtocol.decode(503, missing, op) }
+        assertEquals(PcIssue.UNAVAILABLE, phone.console.perform(PcAction.CHECK).issue)
+        assertEquals(PcIssue.UNAVAILABLE, phone.console.perform(PcAction.TUN).issue)
+        phone.answer = { op -> PcProtocol.decode(502, serviceReply("failed", "disabled"), op) }
+        assertEquals(PcIssue.MODE_FAILED, phone.console.perform(PcAction.SYSTEM).issue)
+        phone.answer = { op -> PcProtocol.decode(403, serviceReply("denied", "missing"), op) }
+        assertEquals(PcIssue.DENIED, phone.console.perform(PcAction.START).issue)
+        phone.answer = { op -> PcProtocol.decode(502, missing, op) }
+        assertEquals(PcIssue.UNCONFIRMED, phone.console.perform(PcAction.START).issue)
+        phone.answer = { throw ConnectException() }
+        assertEquals(PcIssue.OFFLINE, phone.console.perform(PcAction.START).issue)
+        assertEquals(listOf(PcRequest.STATUS) + List(fallback.size) { PcRequest.START } +
+            listOf(PcRequest.STATUS, PcRequest.TUN, PcRequest.SYSTEM) + List(3) { PcRequest.START }, phone.calls)
     }
 
     @Test fun pairingReadsBeforeSavingAndDisconnectIsLocal() = runBlocking {
@@ -350,6 +404,32 @@ class DesktopActionsTest {
         awaitText("已断开电脑")
         assertNull(phone.secret)
         assertEquals(listOf(PcRequest.STATUS, PcRequest.START, PcRequest.SYSTEM, PcRequest.TUN), phone.calls)
+    }
+
+    @Test fun desktopAppPresenceIsIndependentOfRegistrationAndStoppedServicesCanStartDirectly() {
+        val phone = Phone(code())
+        ui.setContent { ChajianTheme { ComputerActionsPanel(phone.console, true, {}) } }
+        phone.answer = { op -> PcProtocol.decode(200, serviceReply("ok", "missing"), op) }
+        click("查询状态")
+        awaitText("上次查询  ·  RustDesk 服务未登记  ·  Bettbox 模式未知")
+        ui.onNodeWithText("请在电脑上的 RustDesk 中安装服务。").assertIsDisplayed()
+        ui.onNodeWithText("未安装", substring = true).assertDoesNotExist()
+        if (android.os.Build.VERSION.SDK_INT >= 37 &&
+            InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+            captureMusicFrame("pc-service-missing")
+        phone.answer = { op -> PcProtocol.decode(503, serviceReply("unavailable", "disabled"), op) }
+        click("启动 RustDesk 服务")
+        awaitText("服务已禁用")
+        ui.onNodeWithText("请在电脑的「服务」中启用 RustDesk。").assertIsDisplayed()
+        ui.onNodeWithText("服务未登记", substring = true).assertDoesNotExist()
+        phone.answer = { op -> PcProtocol.decode(200, serviceReply("ok", "stopped"), op) }
+        click("查询状态")
+        awaitText("可直接点「启动 RustDesk 服务」。")
+        ui.onNodeWithText("启动 RustDesk 服务").assertIsEnabled()
+        phone.answer = { op -> PcProtocol.decode(200, ok, op) }
+        click("启动 RustDesk 服务")
+        awaitText("服务已启动")
+        assertEquals(listOf(PcRequest.STATUS, PcRequest.START, PcRequest.STATUS, PcRequest.START), phone.calls)
     }
 
     @Test fun lastStatusHasAnExplicitCheckAndCanBeReadWithoutANotification() {

@@ -97,11 +97,11 @@ internal fun ComputerActionsPanel(
                     val issue = result.issue
                     PanelBox(color = if (issue == null) SoftSea else SoftOrange, pad = 12) {
                         Strong(result.title, 15, if (issue == null) Tide else Copper, lines = 2)
-                        if (issue != null) Small(issue.detail, Copper, lines = 4)
-                        else result.status?.let { status ->
+                        if (issue == null) result.status?.let { status ->
                             Small("上次查询  ·  RustDesk " + status.deskText + "  ·  Bettbox " + status.modeText,
                                 Tide, lines = 4)
                         }
+                        result.guidance(rustEnabled)?.let { Small(it, if (issue == null) Tide else Copper, lines = 4) }
                     }
                 }
                 if (confirm) {
