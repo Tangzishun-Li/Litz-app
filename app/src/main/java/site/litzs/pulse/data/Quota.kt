@@ -18,6 +18,22 @@ internal fun Subscription.currentQuotaWindows(now: Long): List<QuotaWindow> =
 internal fun List<Subscription>.nextQuotaReset(now: Long): Long? =
     asSequence().flatMap { it.currentQuotaWindows(now) }.mapNotNull { it.resetsAt }.minOrNull()
 
+/** Binding and pairing identity captured when a quota request starts. */
+internal data class QuotaScope(
+    val pairing: Pairing?,
+    val binding: String,
+    val authEpoch: Long,
+) {
+    fun sameAccount(pairing: Pairing?, binding: String?, authEpoch: Long): Boolean =
+        this.authEpoch == authEpoch &&
+            this.binding == binding.orEmpty() &&
+            this.pairing.quotaAccount() == pairing.quotaAccount()
+}
+
+/** Relay and desktop fields can change without changing the quota account. */
+internal fun Pairing?.quotaAccount(): Pair<String, String>? =
+    this?.let { it.url to it.token }
+
 internal const val QUOTA_DOCUMENT_SOURCE = "文件导入"
 
 internal val SettingsState.quotaFailures: Set<String>

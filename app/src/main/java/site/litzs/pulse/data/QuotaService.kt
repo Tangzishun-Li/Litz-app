@@ -269,11 +269,17 @@ internal class QuotaService(
             require(key.length in 1..4096 && key.all { it.code in 33..126 }) { "请输入有效的 API Key" }
             lock.withLock {
                 check(Part.AI.enabled(ctx)) { "AI 订阅已关闭" }
-                val pairing = repo.current().pairing
-                val record = fetch(p, pairing, key)
-                checkRefreshScope(pairing)
+                val scope = repo.quotaScope()
+                val record = fetch(p, scope, key)
+                checkRefreshScope(scope)
+                val hadKey = keys.configured(p)
+                val previousKey = if (hadKey) runCatching { keys.read(p) }.getOrNull() else null
                 keys.write(p, key)
-                repo.saveProviderReading(record, pairing)
+                if (!repo.saveProviderReading(record, scope)) {
+                    if (previousKey != null) runCatching { keys.write(p, previousKey) }
+                    else runCatching { keys.remove(p) }
+                    throw IllegalStateException("配对或授权已更改，请重新验证")
+                }
             }
         }
 
@@ -316,28 +322,39 @@ internal class QuotaService(
     }
 
     private suspend fun refreshReading(p: AiProvider) {
-        val pairing = repo.current().pairing
+        val scope = repo.quotaScope()
         val record = try {
-            fetch(p, pairing, if (p.requiresKey) keys.read(p) else null)
+            fetch(p, scope, if (p.requiresKey) keys.read(p) else null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            repo.markQuotaProviderFailed(p.id, pairing)
+            repo.markQuotaProviderFailed(p.id, scope)
             throw e
         }
-        checkRefreshScope(pairing)
-        repo.saveProviderReading(record, pairing)
+        checkRefreshScope(scope)
+        if (!repo.saveProviderReading(record, scope)) {
+            throw IllegalStateException("配对或授权已更改，请重新查询")
+        }
     }
 
-    private suspend fun checkRefreshScope(pairing: Pairing?) {
+    private suspend fun checkRefreshScope(scope: QuotaScope) {
         currentCoroutineContext().ensureActive()
         check(Part.AI.enabled(ctx)) { "AI 订阅已关闭" }
-        check(repo.current().pairing == pairing) { "配对已更改，请重新查询" }
+        val current = repo.quotaScope()
+        check(scope.sameAccount(current.pairing, current.binding, current.authEpoch)) {
+            "配对或授权已更改，请重新查询"
+        }
     }
 
-    private suspend fun fetch(p: AiProvider, pairing: Pairing?, key: String?): Subscription {
+    private suspend fun fetch(p: AiProvider, scope: QuotaScope, key: String?): Subscription {
+        val before = repo.quotaScope()
+        check(scope.sameAccount(before.pairing, before.binding, before.authEpoch)) {
+            "配对或授权已更改，请重新查询"
+        }
         val profile = repo.networkPairing()
-        check(profile == pairing) { "配对已更改，请重新查询" }
+        check(profile.quotaAccount() == scope.pairing.quotaAccount()) {
+            "配对已更改，请重新查询"
+        }
         val body = readQuota(profile, if (p == AiProvider.CODEX) "/codex" else "/quota/" + p.id, key)
         return providerReading(p, JSONObject(body), System.currentTimeMillis() / 1000)
             .copy(source = "官方用量 · 服务器")

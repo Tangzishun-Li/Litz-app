@@ -20,6 +20,12 @@ internal data class SubscriptionTask(
 ) {
     fun messageFor(settings: SettingsState): String =
         message.takeIf { failedProvider == null || failedProvider in settings.quotaProviderFailures }.orEmpty()
+
+    fun withFailure(detail: String, provider: String?, marked: Boolean): SubscriptionTask =
+        copy(
+            message = if (provider == null) detail else "同步失败 · $detail",
+            failedProvider = provider.takeIf { marked },
+        )
 }
 
 internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
@@ -67,7 +73,11 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             false
         }
-        if (failed.isEmpty() && fileOk) "已查询用量" else ""
+        when {
+            failed.isEmpty() && fileOk -> "已查询用量"
+            failed.isNotEmpty() -> "保留上次读数，暂时无法更新：" + failed.joinToString("、")
+            else -> "快照文件未更新，已保留现有记录"
+        }
     }
 
     private val mutable = MutableStateFlow(SubscriptionTask())
@@ -92,10 +102,20 @@ internal class SubscriptionViewModel(app: Application) : AndroidViewModel(app) {
                         is java.io.IOException -> connectionMessage(e)
                         else -> e.message ?: "操作失败，请重试。"
                     }
-                previous.copy(
-                    message = if (failedProvider == null) detail else "同步失败 · $detail",
-                    failedProvider = failedProvider,
-                )
+                val marked =
+                    if (failedProvider == null) false
+                    else {
+                        val failures =
+                            try {
+                                repo.current().quotaProviderFailures
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                emptySet()
+                            }
+                        failedProvider in failures
+                    }
+                previous.withFailure(detail, failedProvider, marked)
             }
             try {
                 QuotaWidgetProvider.update(getApplication())
