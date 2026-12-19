@@ -17,6 +17,7 @@ STABLE = {
     "5.3.3": (42, "5.3.2",  "9bc89d8474425a80c9a1012fb00b33effc4f9246fe187b234431c661c96d3d3c"),
     "5.3.4": (43, "5.3.3",  "6d2ab40664d18595f8da18bbe122476b49d3f9fbd551a7fb08fbc27bfc37700a"),
     "5.3.5": (44, "5.3.4",  "3c398eca7ff1982abbfd876fe17f3c20c3235b82c4a254d49322b812f2831695"),
+    "5.3.6": (45, "5.3.5",  "72610ca168153f16e05a73f9c0be1b786af06dc4c898f31eeaae529b8c01a228"),
 }
 PREVIEWS = {f"5.2.4-{module}": (38, *STABLE["5.3.0"][1:])
             for module in ("music", "reader", "interests", "rss")}
