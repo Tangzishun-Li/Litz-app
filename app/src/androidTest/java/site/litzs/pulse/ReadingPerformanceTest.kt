@@ -6,6 +6,9 @@ import android.net.Uri
 import android.os.*
 import android.view.KeyEvent
 import android.webkit.WebView
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -150,12 +153,15 @@ class ReadingPerformanceTest {
         }
         val shared=ReadingStyle.load(ctx)
         lateinit var r:ReadingSession
+        lateinit var dispatcher: OnBackPressedDispatcher
         try {
             ReadingStyle().save(ctx,v.id)
             ui.setContent {
                 ChajianTheme {
                     val scope=rememberCoroutineScope()
                     r=remember {ReadingSession(ctx,v,scope)}
+                    val owner = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+                    SideEffect { dispatcher = owner.onBackPressedDispatcher }
                     ReaderSurface(r){}
                     ReadingPanels(r)
                 }
@@ -165,6 +171,30 @@ class ReadingPerformanceTest {
             ui.runOnIdle {r.turn(true)}
             ui.waitUntil(6000){r.position!=first}
             val point=ui.runOnIdle {r.position}
+            ui.runOnIdle { r.visible = true }
+            val exit = ui.onNodeWithContentDescription("退出阅读")
+            val button = exit.getUnclippedBoundsInRoot()
+            capture("back-controls-start")
+            fun event(f: Float) = BackEventCompat(f * 300f, 350f, f, BackEventCompat.EDGE_LEFT,
+                SystemClock.uptimeMillis())
+            ui.runOnIdle {
+                dispatcher.dispatchOnBackStarted(event(0f))
+                dispatcher.dispatchOnBackProgressed(event(.62f))
+            }
+            assertTrue(exit.getUnclippedBoundsInRoot().left > button.left)
+            capture("back-controls-during")
+            ui.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+            ui.waitForIdle()
+            assertEquals(button.left.value, exit.getUnclippedBoundsInRoot().left.value, 1f)
+            ui.runOnIdle {
+                assertTrue(r.visible)
+                assertEquals(point.cfi, r.position.cfi)
+                dispatcher.dispatchOnBackStarted(event(0f))
+                dispatcher.dispatchOnBackProgressed(event(.66f))
+                dispatcher.onBackPressed()
+                assertFalse(r.visible)
+                assertEquals(point.cfi, r.position.cfi)
+            }
             ui.runOnIdle {r.page=ReaderSheet.SETTINGS}
             ui.onNodeWithText("开始试调").performClick()
             ui.onNodeWithText("页面").performClick()

@@ -623,7 +623,11 @@ class MusicJourneyTest {
         for (edge in listOf(BackEventCompat.EDGE_LEFT, BackEventCompat.EDGE_RIGHT, BackEventCompat.EDGE_LEFT)) {
             fun event(f: Float) = BackEventCompat(if (edge == BackEventCompat.EDGE_LEFT) 310f*f else 900f-310f*f,
                 400f, f, edge, SystemClock.uptimeMillis())
-            ui.runOnIdle { dispatcher.dispatchOnBackStarted(event(0f)) }
+            ui.runOnIdle {
+                dispatcher.dispatchOnBackStarted(event(0f))
+                Assert.assertTrue(motion.active)
+                Assert.assertEquals(0f, motion.fraction, 0f)
+            }
             for (p in listOf(.12f, .39f, .62f)) ui.runOnIdle { dispatcher.dispatchOnBackProgressed(event(p)) }
             ui.waitUntil(5_000) { motion.fraction >= .6f }
             Assert.assertEquals(if (edge == BackEventCompat.EDGE_LEFT) 1 else -1, motion.edge)
@@ -636,7 +640,22 @@ class MusicJourneyTest {
             Assert.assertEquals(0, completed)
             Assert.assertEquals(before, corners())
         }
+        ui.runOnIdle {
+            fun event(f: Float) = BackEventCompat(300f * f, 400f, f, BackEventCompat.EDGE_LEFT,
+                SystemClock.uptimeMillis())
+            dispatcher.dispatchOnBackStarted(event(0f))
+            dispatcher.dispatchOnBackProgressed(event(.67f))
+            dispatcher.dispatchOnBackProgressed(event(.28f))
+            Assert.assertEquals(.28f, motion.fraction, .001f)
+            Assert.assertEquals(0, completed)
+            dispatcher.onBackPressed()
+            // No delayed pop, no settle animation after the navigation event.
+            Assert.assertEquals(1, completed)
+            Assert.assertFalse(motion.active)
+        }
+        ui.waitForIdle()
+        Assert.assertEquals(1, completed)
         ui.runOnIdle { dispatcher.onBackPressed() }
-        ui.waitUntil(5_000) { completed == 1 }
+        ui.waitUntil(5_000) { completed == 2 }
     }
 }

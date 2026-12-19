@@ -72,7 +72,7 @@ internal fun SourceWebsite(site:ReadingSource,visit:String?,close:()->Unit) {
             dismissButton={TextButton(close){Text("取消")}})
         return
     }
-    Dialog(onDismissRequest={leave()},properties=properties) {
+    ReturnDialog(onDismissRequest={leave()},properties=properties) {
         Surface(color=Panel,modifier=Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                 Row(verticalAlignment=Alignment.CenterVertically) {

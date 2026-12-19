@@ -1,7 +1,6 @@
 package site.litzs.pulse.ui
 
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -60,7 +59,7 @@ private class ShelfInventory(c:android.content.Context,val books:List<Volume>) {
 }
 
 @Composable
-internal fun Bookshelf(read: () -> Unit) {
+internal fun Bookshelf(active: Boolean = true, read: () -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val p = remember { c.getSharedPreferences("library_edition", 0) }
@@ -317,8 +316,16 @@ internal fun Bookshelf(read: () -> Unit) {
         }
     }
     fun refresh()=check(if(!keywords && (category=="文件夹" || category=="系列")) visibleBooks else show)
-    BackHandler(panel==null && (managing || keywords || category !in setOf("全部","文件夹") ||
-        (controls.folders && category!="文件夹"))) {
+    val shelfReturn = localReturn(
+        enabled = active && panel == null && (managing || keywords || category !in setOf("全部","文件夹") ||
+            controls.folders && category != "文件夹"),
+        target = when {
+            reviewing -> "review"
+            managing -> "manage"
+            keywords -> "search"
+            else -> "category:$category"
+        },
+    ) {
         when {
             reviewing -> review=false
             managing -> exitManagement()
@@ -327,7 +334,7 @@ internal fun Bookshelf(read: () -> Unit) {
             else -> filter=if(controls.folders)"文件夹" else "全部"
         }
     }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().then(shelfReturn)) {
         ShelfHeader(visibleBooks,show,category,tabs,controls,style,managing,sorting,selected,keywords,query,unlocked,
             select={selected=it},manage={if(managing)exitManagement() else {
                 if(category=="文件夹" || category=="系列")filter="全部"

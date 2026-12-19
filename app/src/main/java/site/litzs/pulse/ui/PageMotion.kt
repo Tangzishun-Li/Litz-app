@@ -34,7 +34,7 @@ internal fun commitTab(distance: Float, velocityDp: Float): Boolean =
     distance > .025f && (velocityDp > 780f || distance > .24f && velocityDp > -650f)
 
 /** One per navigation path. A new drag can interrupt a cancelled gesture's spring back.
- * The event flow is consumed by PredictiveBackHandler, never by a separate screen. */
+ * The system commits synchronously. Only explicit UI exits and drags settle to the end. */
 @Stable internal class ReturnMotion(private val scope: CoroutineScope) {
     var fraction by mutableFloatStateOf(0f)
         private set

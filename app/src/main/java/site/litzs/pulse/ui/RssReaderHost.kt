@@ -11,7 +11,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import kotlinx.coroutines.*
@@ -204,7 +203,7 @@ private fun ReaderWelcome(
 
 @Composable
 private fun ReaderWindow(back: () -> Unit, secure: Boolean, content: @Composable () -> Unit) {
-    Dialog(back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+    ReturnDialog(back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
         securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit)) {
         PanelSystemBars(lightTop = true)
         Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding().imePadding(),

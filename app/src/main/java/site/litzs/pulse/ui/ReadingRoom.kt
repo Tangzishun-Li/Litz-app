@@ -1,7 +1,6 @@
 package site.litzs.pulse.ui
 
 import android.content.Intent
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -81,15 +80,6 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
             r.page = ReaderSheet.LOOKUP
         }
     }
-    BackHandler(enabled = r.viewingPicture || r.visible || r.selection != null || r.auto || r.browsingResults) {
-        when {
-            r.viewingPicture -> r.port.send("close-picture")
-            r.selection != null -> r.endSelection()
-            r.auto -> r.auto = false
-                !r.visible && r.browsingResults -> r.finishResults(true)
-            else -> r.visible = false
-        }
-    }
     val settings = remember { c.getSharedPreferences("reader_settings", 0) }
     LaunchedEffect(r.busy, r.version) {
         if (r.busy) {
@@ -116,10 +106,36 @@ internal fun ReadingRoom(back: () -> Unit, widgetId: Int = 0) {
     r.filterSeed?.let { FilterDesk(r,it){ r.filterSeed=null } }
 }
 
+private enum class ReaderReturn { INSPECT, PICTURE, SELECTION, AUTO, RESULTS, CONTROLS }
+
 @Composable
 internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
     val v=r.book
-    Box(Modifier.fillMaxSize().background(r.background).systemBarsPadding().readingKeys(r)) {
+    val action = when {
+        r.inspecting -> ReaderReturn.INSPECT
+        r.viewingPicture -> ReaderReturn.PICTURE
+        r.selection != null -> ReaderReturn.SELECTION
+        r.auto -> ReaderReturn.AUTO
+        !r.visible && r.browsingResults -> ReaderReturn.RESULTS
+        r.visible -> ReaderReturn.CONTROLS
+        else -> null
+    }
+    val preview = localReturn(action != null, action ?: Unit) {
+        when (action) {
+            ReaderReturn.INSPECT -> r.inspecting = false
+            ReaderReturn.PICTURE -> r.port.send("close-picture")
+            ReaderReturn.SELECTION -> r.endSelection()
+            ReaderReturn.AUTO -> r.auto = false
+            ReaderReturn.RESULTS -> r.finishResults(true)
+            ReaderReturn.CONTROLS -> r.visible = false
+            null -> Unit
+        }
+    }
+    // Preserve text, selection and the live reading position throughout an overlay preview.
+    val overPage = action == ReaderReturn.CONTROLS || action == ReaderReturn.RESULTS ||
+        action == ReaderReturn.SELECTION && !r.visible
+    val paper = if (overPage) Modifier else preview
+    Box(Modifier.fillMaxSize().then(paper).background(r.background).systemBarsPadding().readingKeys(r)) {
         Column(Modifier.fillMaxSize()) {
             if (r.style.heading!=0 && !v.fixed) RunningHead(r, false)
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -187,11 +203,14 @@ internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
                 drawPath(path, Color(0xffbc6041))
             }
         }
-        if (r.visible && !r.inspecting) Controls(r, back)
+        if (r.visible && !r.inspecting) Controls(r, back,
+            if (action == ReaderReturn.CONTROLS) preview else Modifier)
         if(r.browsingResults && !r.visible && r.selection==null && r.page==null && r.error.isBlank() && !r.viewingPicture)
-            SearchNavigator(r,Modifier.align(Alignment.BottomCenter))
+            SearchNavigator(r,Modifier.align(Alignment.BottomCenter)
+                .then(if (action == ReaderReturn.RESULTS) preview else Modifier))
         if (r.selection != null && !r.visible)
-            SelectionTools(r, Modifier.align(Alignment.BottomCenter))
+            SelectionTools(r, Modifier.align(Alignment.BottomCenter)
+                .then(if (action == ReaderReturn.SELECTION) preview else Modifier))
         if (r.notice.isNotBlank() && r.page == null && r.selection == null) {
             Text(
                 r.notice,
@@ -206,7 +225,6 @@ internal fun ReaderSurface(r:ReadingSession,back:()->Unit) {
             )
         }
         if(r.inspecting) {
-            BackHandler {r.inspecting=false}
             Box(Modifier.fillMaxSize().semantics {contentDescription="返回试调"}.clickable {r.inspecting=false},
                 contentAlignment=Alignment.TopCenter) {
                 var hint by remember {mutableStateOf(true)}
@@ -293,7 +311,7 @@ private fun FocusBar(r: ReadingSession) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
+private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit, preview: Modifier) {
     val dark = r.background.luminance() < .4f
     val panel = if (dark) Color(0xff222934) else Color(0xfffcfbf7)
     val text = if (dark) Color(0xffeeeeeb) else Color(0xff2a3735)
@@ -301,7 +319,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
     val accent = if (dark) Foam else Iris
     val fixed = r.book.fixed
     Surface(
-        Modifier.fillMaxWidth().align(Alignment.TopCenter),
+        Modifier.fillMaxWidth().align(Alignment.TopCenter).then(preview),
         color = panel,
         shadowElevation = 6.dp,
     ) {
@@ -333,7 +351,7 @@ private fun BoxScope.Controls(r: ReadingSession, back: () -> Unit) {
     }
     var slide by remember { mutableStateOf<Float?>(null) }
     Surface(
-        Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+        Modifier.fillMaxWidth().align(Alignment.BottomCenter).then(preview),
         color = panel,
         shadowElevation = 7.dp,
     ) {
