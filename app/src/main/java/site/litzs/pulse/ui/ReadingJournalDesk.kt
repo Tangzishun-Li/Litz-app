@@ -40,7 +40,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import org.json.JSONObject
 
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import java.time.format.DateTimeFormatter
@@ -113,7 +112,7 @@ internal fun ReadingJournalDesk(close:()->Unit,public:Set<String>?=null,book:Str
 internal fun LocalResponse(title:String,pages:List<ResponseWindow.Sample>,close:()->Unit) {
     var num by remember {mutableIntStateOf(0)}
     val page=pages.getOrNull(num)?:return
-    Dialog(onDismissRequest=close,properties=DialogProperties(
+    ReturnDialog(onDismissRequest=close,properties=DialogProperties(
         usePlatformDefaultWidth=false,securePolicy=SecureFlagPolicy.SecureOn)) {
         Surface(Modifier.fillMaxSize(),color=Panel) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){

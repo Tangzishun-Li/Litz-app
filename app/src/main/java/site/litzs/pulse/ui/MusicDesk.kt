@@ -2,7 +2,6 @@ package site.litzs.pulse.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -64,13 +63,13 @@ internal fun Cover(t: Track, size: Dp) {
 /** Standalone hosts use the same floating handle as the main activity. */
 @Composable
 private fun MusicFrame(
-    parent: MusicWindow?, window: MusicWindow, canShowPlayer: Boolean,
+    parent: MusicWindow?, window: MusicWindow, canShowPlayer: Boolean, preview: Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (parent != null) Column(Modifier.fillMaxSize(), content = content)
+    if (parent != null) Column(Modifier.fillMaxSize().then(preview), content = content)
     else CompositionLocalProvider(LocalMusicWindow provides window) {
         GlobalPlayback(window, root = true, musicPage = true, enabled = canShowPlayer) {
-            Column(Modifier.fillMaxSize(), content = content)
+            Column(Modifier.fillMaxSize().then(preview), content = content)
         }
     }
 }
@@ -363,7 +362,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
         if(detail!=null){detail=null;selection=emptySet();collection=""}
         else selectTab(if(tab<4)previousMain else 4)
     }
-    BackHandler(enabled=active && tab!=4) { returnToMusic() }
+    val tabReturn = localReturn(active && tab != 4, tab to (detail != null), ::returnToMusic)
     LaunchedEffect(p) { if(p==null && tab<4)selectTab(4) }
     val doors=MusicDoors(
         choose={selectTab(it)},
@@ -384,7 +383,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
         remote={adding=emptyList();shelf=if(it)"nas" else "lists"},
         online=p!=null,
     )
-    MusicFrame(parentWindow, window, selection.isEmpty()) {
+    MusicFrame(parentWindow, window, selection.isEmpty(), tabReturn) {
         MusicNavigation(tab,doors,::returnToMusic)
         if(tab>=4) {
             if(info.isNotEmpty() || issue.isNotEmpty()) {

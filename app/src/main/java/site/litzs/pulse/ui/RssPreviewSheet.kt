@@ -10,7 +10,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.time.Instant
 import java.time.ZoneId
@@ -119,7 +118,7 @@ internal fun RssPreviewSheet(
 
 @Composable
 private fun ArticleDetail(feed: Feed, row: RssEntry, back: () -> Unit) {
-    Dialog(back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    ReturnDialog(back, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         PanelSystemBars(lightTop = true)
         Column(Modifier.fillMaxSize().background(Panel).safeDrawingPadding(),
             horizontalAlignment = Alignment.CenterHorizontally) {

@@ -150,6 +150,8 @@ class InteractionRegressionTest {
             val current = ui.onNodeWithTag("litz-current-page")
             val before = current.getUnclippedBoundsInRoot()
             ui.runOnIdle { ui.activity.onBackPressedDispatcher.dispatchOnBackStarted(event(0f)) }
+            // START alone prepares the real previous page. Do not wait for release or a first drag.
+            ui.onNodeWithTag("litz-return-destination").assertExists()
             for (value in listOf(.15f, .35f, .62f)) {
                 ui.runOnIdle { ui.activity.onBackPressedDispatcher.dispatchOnBackProgressed(event(value)) }
             }
@@ -159,6 +161,12 @@ class InteractionRegressionTest {
             assertTrue("The current page should move down", during.top > before.top)
             if (right) assertTrue("Right edge should reveal the right side", during.left < before.left)
             else assertTrue("Left edge should reveal the left side", during.left > before.left)
+            if (cancel) {
+                ui.runOnIdle { ui.activity.onBackPressedDispatcher.dispatchOnBackProgressed(event(.24f)) }
+                val returning = current.getUnclippedBoundsInRoot()
+                assertTrue("Motion follows a reversal before release",
+                    returning.top > before.top && returning.top < during.top)
+            }
             ui.runOnIdle {
                 val back = ui.activity.onBackPressedDispatcher
                 if (cancel) back.dispatchOnBackCancelled() else back.onBackPressed()

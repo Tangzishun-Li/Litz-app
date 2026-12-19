@@ -36,10 +36,36 @@ import site.litzs.pulse.data.*
 
 private enum class WordTools { MAIN, LINES, SOURCE }
 
+/** A queue gesture must not launch another lyrics request or change playback. */
+internal class LyricsPreview {
+    private var lines: List<LyricLine> = emptyList()
+    private var first = ""
+    private var offset = 0
+
+    fun save(version: WordsVersion?, adjustment: Int) {
+        lines = version?.lines.orEmpty()
+        first = if (lines.isEmpty()) version?.raw?.take(180).orEmpty() else ""
+        offset = adjustment
+    }
+
+    @Composable
+    fun Show(position: Long, song: String) {
+        val time = (position + offset).coerceIn(-1, Int.MAX_VALUE.toLong()).toInt()
+        val index = LyricTimeline.index(lines, time).coerceAtLeast(0)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            lines.getOrNull(index - 1)?.let { Small(it.text, Quiet, lines = 2) }
+            Strong(lines.getOrNull(index)?.text ?: first.ifBlank { song }, 21, Navy, lines = 3)
+            lines.getOrNull(index + 1)?.let { Small(it.text, Quiet, lines = 2) }
+        }
+    }
+}
+
 @Composable
 internal fun SongWords(
     t: Track, p: Pairing?, deck: Deck, focus: Boolean, preview: Long?,
-    menu: Boolean, dismiss: () -> Unit, favorite: @Composable () -> Unit, playbackActions: @Composable () -> Unit,
+    lyricsPreview: LyricsPreview, menu: Boolean, dismiss: () -> Unit,
+    favorite: @Composable () -> Unit, playbackActions: @Composable () -> Unit,
 ) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -88,6 +114,7 @@ internal fun SongWords(
         prefs.edit().putString("sub:"+t.key,all.getOrNull(which)?.label ?: which.toString()).apply()
     }
     val primary=all.getOrNull(choice) ?: all.firstOrNull()
+    SideEffect { lyricsPreview.save(primary, offset) }
     val lines=primary?.lines.orEmpty()
     val translated=remember(lines) { lines.any { it.translation.isNotBlank() } }
     val phonetic=remember(lines) { lines.any { it.phonetic.isNotBlank() } }

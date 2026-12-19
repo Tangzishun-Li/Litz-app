@@ -21,7 +21,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -263,7 +262,7 @@ internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: Re
     val index = album.index
     val url = urls.getOrNull(index)
     if (url == null) return
-    Dialog(album::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    ReturnDialog(album::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         key(url) {
             val c = LocalContext.current
             val scope = rememberCoroutineScope()

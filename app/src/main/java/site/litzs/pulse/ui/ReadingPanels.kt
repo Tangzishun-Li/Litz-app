@@ -15,7 +15,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -94,8 +93,9 @@ internal fun LibrarySheet(
             }
         }
     }
-    Dialog(
+    ReturnDialog(
         onDismissRequest = close,
+        sheet = !full,
         properties = DialogProperties(usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
