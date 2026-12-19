@@ -34,6 +34,8 @@ pub(super) struct Session {
     last_tick: i64,
     note: String,
     query: String,
+    focus_find: bool,
+    searched: bool,
     hits: Vec<(usize, usize)>,
     find: Option<usize>,
     jump: Option<usize>,
@@ -41,6 +43,8 @@ pub(super) struct Session {
     toc_filter: String,
     follow_toc: bool,
     shapes: HashMap<String, Vec2>,
+    pub speech: super::speech::Speech,
+    visible_line: usize,
 }
 
 impl Session {
@@ -63,6 +67,8 @@ impl Session {
             last_tick: now_ms(),
             note: String::new(),
             query: String::new(),
+            focus_find: false,
+            searched: false,
             hits: vec![],
             find: None,
             jump: None,
@@ -70,6 +76,8 @@ impl Session {
             toc_filter: String::new(),
             follow_toc: true,
             shapes: HashMap::new(),
+            speech: Default::default(),
+            visible_line: 0,
         }
     }
     pub fn remote(&mut self, book: &Book) {
@@ -90,12 +98,15 @@ impl Session {
     }
     fn toggle(&mut self, p: Panel) {
         self.panel = if self.panel == p { Panel::Closed } else { p };
+        self.focus_find = self.panel == Panel::Search;
         self.follow_toc = true;
     }
     fn show_page(&mut self, page: usize, fraction: f32) {
         if page >= self.doc.chapters.len() {
             return;
         }
+        self.speech.stop();
+        self.visible_line = 0;
         self.page = page;
         self.fraction = fraction;
         self.extent = 0.;
@@ -129,19 +140,20 @@ impl Session {
         }
     }
     fn search(&mut self) {
+        self.searched = true;
         self.hits.clear();
         self.find = None;
         let needle = self.query.trim().to_lowercase();
         if needle.is_empty() {
             return;
         }
-        for (n, chapter) in self.doc.chapters.iter().enumerate() {
+        'chapters: for (n, chapter) in self.doc.chapters.iter().enumerate() {
             for (k, line) in chapter.lines.iter().enumerate() {
                 if line.to_lowercase().contains(&needle) {
                     self.hits.push((n, k));
                 }
                 if self.hits.len() >= 2000 {
-                    return;
+                    break 'chapters;
                 }
             }
         }
@@ -175,18 +187,23 @@ impl Session {
             Panel::Chapters => {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.toc_filter)
-                        .hint_text("按章节名查找")
+                        .hint_text("按章节名或序号查找")
+                        .char_limit(128)
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(6.);
                 let mut page = None;
+                let filter = self.toc_filter.trim().to_lowercase();
+                let number = filter.parse::<usize>().ok();
                 let rows: Vec<_> = self
                     .doc
                     .chapters
                     .iter()
                     .enumerate()
-                    .filter(|(_, c)| {
-                        self.toc_filter.is_empty() || c.title.contains(self.toc_filter.trim())
+                    .filter(|(i, c)| {
+                        filter.is_empty()
+                            || number == Some(*i + 1)
+                            || c.title.to_lowercase().contains(&filter)
                     })
                     .collect();
                 let mut scroll = ScrollArea::vertical()
@@ -337,12 +354,26 @@ impl Session {
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
                         .hint_text("查找本书")
+                        .char_limit(128)
                         .desired_width(f32::INFINITY),
                 );
-                if (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                    || ui.button("查找").clicked()
-                {
+                if self.focus_find {
+                    field.request_focus();
+                    self.focus_find = false;
+                }
+                if field.changed() {
+                    self.hits.clear();
+                    self.find = None;
+                    self.searched = false;
+                }
+                let next = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if next {
+                    field.request_focus();
+                }
+                if ui.button("查找").clicked() || next && self.hits.is_empty() {
                     self.search();
+                } else if next {
+                    self.find((self.find.unwrap_or(0) + 1) % self.hits.len());
                 }
                 if book.web.is_some() {
                     ui.weak("仅查找已打开的章节");
@@ -363,8 +394,11 @@ impl Session {
                             self.find((self.find.unwrap_or(0) + 1) % self.hits.len());
                         }
                     });
-                } else if !self.query.trim().is_empty() {
+                } else if self.searched && !self.query.trim().is_empty() {
                     ui.weak("没有查到结果");
+                }
+                if self.hits.len() >= 2000 {
+                    ui.weak("仅检索前 2000 处，请缩小搜索范围。");
                 }
                 let mut jump = None;
                 ScrollArea::vertical()
@@ -398,6 +432,7 @@ impl Session {
         prefs: &mut Preferences,
         pictures: &mut Pictures,
         changes: &mut Changes,
+        preview: bool,
     ) -> bool {
         let now = now_ms();
         let initial = (self.page, self.fraction);
@@ -435,12 +470,26 @@ impl Session {
             if book.web.is_some() && ui.button("离线缓存").clicked() {
                 self.cache_range = 10;
             }
+            if book.kind != "CBZ" {
+                self.speech.toolbar(
+                    ui,
+                    &self.doc.chapters[self.page].lines,
+                    self.visible_line,
+                    preview,
+                );
+            }
             if prefs.auto_turn > 0 && ui.button("暂停翻页").clicked() {
                 prefs.auto_turn = 0;
                 changes.dirty = true;
             }
         });
+        self.speech.feedback(ui);
         ui.add_space(8.);
+        if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            self.panel = Panel::Search;
+            self.focus = false;
+            self.focus_find = true;
+        }
         if prefs.keys && !ui.ctx().wants_keyboard_input() {
             let dir = ui.input(|i| {
                 if i.key_pressed(Key::PageDown)
@@ -463,6 +512,7 @@ impl Session {
         }
         if prefs.auto_turn > 0
             && self.panel == Panel::Closed
+            && self.speech.paragraph().is_none()
             && !self.failed
             && ui.input(|i| i.focused)
         {
@@ -625,6 +675,8 @@ impl Session {
         let w = ui.available_width();
         let page = &self.doc.chapters[self.page];
         let pending = self.pending;
+        let mut first = None;
+        let jumping = self.speech.jump();
         let scroll = egui::Frame::default()
             .fill(fill)
             .inner_margin(14)
@@ -718,7 +770,9 @@ impl Session {
                                     .size(prefs.font)
                                     .line_height(Some(prefs.font * prefs.leading))
                                     .color(ink);
-                                if self.find.and_then(|n| self.hits.get(n)) == Some(&(self.page, i))
+                                if self.speech.paragraph() == Some(i)
+                                    || self.find.and_then(|n| self.hits.get(n))
+                                        == Some(&(self.page, i))
                                 {
                                     text = text.background_color(if dark {
                                         Color32::from_rgb(59, 82, 92)
@@ -727,7 +781,10 @@ impl Session {
                                     });
                                 }
                                 let r = ui.add(egui::Label::new(text).wrap().selectable(true));
-                                if self.jump == Some(i) {
+                                if first.is_none() && ui.is_rect_visible(r.rect) {
+                                    first = Some(i);
+                                }
+                                if self.jump == Some(i) || jumping == Some(i) {
                                     r.scroll_to_me(Some(Align::Center));
                                 }
                                 ui.add_space(prefs.font * 0.38);
@@ -751,6 +808,9 @@ impl Session {
             })
             .inner;
         self.delta = 0.;
+        if let Some(i) = first {
+            self.visible_line = i;
+        }
         if book.web.is_some() && page.lines.is_empty() {
             return;
         }
@@ -783,4 +843,45 @@ pub(super) fn trim_title(value: &str, n: usize) -> String {
         result.push('…');
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::content::Chapter;
+    use super::*;
+
+    #[test]
+    fn capped_search_still_navigates_and_input_takes_focus() {
+        let doc = Document {
+            chapters: vec![
+                Chapter {
+                    lines: vec!["起点".into()],
+                    ..Default::default()
+                },
+                Chapter {
+                    lines: vec!["两处 Match".into(); 2100],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut reader = Session::open(&Book::default(), doc);
+        reader.toggle(Panel::Search);
+        assert!(reader.focus_find);
+        reader.query = "match".into();
+        reader.search();
+        assert_eq!(reader.hits.len(), 2000);
+        assert_eq!(
+            (reader.page, reader.jump, reader.find),
+            (1, Some(0), Some(0))
+        );
+        reader.find(1999);
+        assert_eq!(reader.jump, Some(1999));
+        reader.query = "起点".into();
+        reader.search();
+        assert_eq!(
+            (reader.page, reader.jump, reader.hits.len()),
+            (0, Some(0), 1)
+        );
+    }
 }

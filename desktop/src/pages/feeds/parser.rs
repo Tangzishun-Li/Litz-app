@@ -172,7 +172,7 @@ pub(super) fn site_title(url: &Url) -> String {
 pub(super) fn icon(raw: &str, site: &str, base: &Url) -> String {
     media(raw, Some(base))
         .or_else(|| {
-            let url = media(site, Some(base))?;
+            let url = address(site, Some(base))?;
             media("/favicon.ico", Some(&url))
         })
         .map(String::from)

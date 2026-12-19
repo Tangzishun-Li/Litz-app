@@ -241,30 +241,165 @@ pub(crate) fn address(input: &str, base: Option<&Url>) -> Option<Url> {
 }
 
 pub(crate) fn media(input: &str, base: Option<&Url>) -> Option<Url> {
-    let url = address(input, base)?;
-    if !matches!(url.host()?, url::Host::Domain(_)) || url.port().is_some() {
+    passive(address(input, base)?, true)
+}
+
+pub(crate) fn article(input: &str) -> Option<Url> {
+    passive(address(input, None)?, false)
+}
+
+// Match the phone reader's boundaries for automatic, unauthenticated image
+// and article requests. Explicitly configured sites use address() instead.
+fn passive(mut url: Url, image: bool) -> Option<Url> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static TRACK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?i)(?:^|[./_-])(?:1x1|pixel|beacon|track(?:ing|er)?|analytics|spacer|webbug|clear\.gif|open\.gif)(?:[./_-]|$)").unwrap()
+    });
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?i)(?:^|[/?&;._-])(?:(?:api[_-]?)?key|auth|access[_-]?token|token|session|cookie|password|passwd|sig|signature|credential|secret|unsubscribe|optout|login|logout|redirect)(?:[=/:;._-]|$)").unwrap()
+    });
+    static FRESH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^(?:[a-fA-F0-9]{6,64}|h=(?:[0-9a-fA-F]{6,64}|[A-Za-z0-9_-]{11})(?:&t=[0-9]{1,12})?)$",
+        )
+        .unwrap()
+    });
+    static RESIZE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?i)\.(?:png|jpe?g|webp|avif|gif)@[0-9]{1,4}[wh](?:_[0-9]{1,4}[a-z]){0,6}\.(?:png|jpe?g|webp|avif)$").unwrap()
+    });
+    let host = url.domain()?;
+    let suffix = host.rsplit('.').next()?;
+    if url.port().is_some()
+        || host.starts_with("0x")
+        || !suffix.starts_with(|c: char| c.is_ascii_alphabetic())
+        || matches!(
+            suffix,
+            "lan" | "local" | "localhost" | "internal" | "onion" | "home" | "arpa"
+        )
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        || TRACK.is_match(host)
+    {
         return None;
     }
-    if url.query_pairs().any(|(k, _)| {
-        matches!(
-            k.to_ascii_lowercase().as_str(),
-            "token"
-                | "key"
-                | "secret"
-                | "auth"
-                | "password"
-                | "access_token"
-                | "apikey"
-                | "api_key"
-                | "auth_token"
-                | "session"
-                | "cookie"
-                | "signature"
-                | "sig"
-                | "x-amz-signature"
-        )
-    }) {
+    let mut buf = Vec::with_capacity(url.path().len());
+    let mut chars = url.path().bytes();
+    while let Some(c) = chars.next() {
+        if c == b'%' {
+            let hi = (chars.next()? as char).to_digit(16)?;
+            let lo = (chars.next()? as char).to_digit(16)?;
+            buf.push((hi * 16 + lo) as u8);
+        } else {
+            buf.push(c);
+        }
+    }
+    let path = std::str::from_utf8(&buf).ok()?;
+    if path.contains(['%', '\\'])
+        || path.chars().any(char::is_control)
+        || TRACK.is_match(path)
+        || SECRET.is_match(path)
+        || path.contains('@')
+            && (!image || path.matches('@').count() != 1 || !RESIZE.is_match(path))
+    {
         return None;
+    }
+    if path.split('/').any(|p| p.eq_ignore_ascii_case("f.php")) {
+        return (image && url.path().ends_with("/f.php") && FRESH.is_match(url.query()?))
+            .then_some(url);
+    }
+    let mut safe = Vec::new();
+    for (i, (key, value)) in url.query_pairs().enumerate() {
+        if i >= 12 {
+            return None;
+        }
+        let k = key.to_ascii_lowercase();
+        if k.starts_with("utm_")
+            || matches!(
+                k.as_str(),
+                "fbclid" | "gclid" | "ref" | "referrer" | "mc_cid" | "mc_eid"
+            )
+        {
+            continue;
+        }
+        let allowed = if image {
+            matches!(
+                k.as_str(),
+                "w" | "h"
+                    | "width"
+                    | "height"
+                    | "q"
+                    | "quality"
+                    | "fit"
+                    | "crop"
+                    | "auto"
+                    | "format"
+                    | "fm"
+                    | "dpr"
+                    | "resize"
+                    | "size"
+                    | "ver"
+                    | "v"
+                    | "id"
+                    | "x-oss-process"
+                    | "imageview2"
+                    | "type"
+                    | "name"
+                    | "wx_fmt"
+                    | "wx_lazy"
+                    | "webp"
+            )
+        } else {
+            matches!(
+                k.as_str(),
+                "id" | "p"
+                    | "page"
+                    | "article"
+                    | "article_id"
+                    | "articleid"
+                    | "post"
+                    | "postid"
+                    | "v"
+                    | "lang"
+                    | "item"
+                    | "story"
+                    | "mid"
+                    | "aid"
+                    | "tid"
+                    | "sid"
+                    | "idx"
+                    | "no"
+            )
+        };
+        if !allowed
+            || value.is_empty()
+            || value.len() > 112
+            || value.contains("://")
+            || SECRET.is_match(&value)
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".,~_:+/-".contains(&b))
+            || (image
+                && matches!(k.as_str(), "w" | "h" | "height" | "width" | "size")
+                && value.parse::<u16>().is_ok_and(|v| v <= 2))
+        {
+            return None;
+        }
+        safe.push((key.into_owned(), value.into_owned()));
+    }
+    url.set_query(None);
+    if !safe.is_empty() {
+        url.query_pairs_mut().extend_pairs(safe);
     }
     Some(url)
 }
@@ -327,8 +462,26 @@ pub(crate) fn read_reply(r: Response, cap: usize, cancel: &Cancel) -> Result<Vec
 }
 
 pub(crate) fn get(url: &Url, cap: usize, cancel: &Cancel) -> Result<(Url, Vec<u8>), String> {
+    fetch(url, cap, cancel, None)
+}
+pub(crate) fn get_article(
+    url: &Url,
+    cap: usize,
+    cancel: &Cancel,
+) -> Result<(Url, Vec<u8>), String> {
+    fetch(url, cap, cancel, Some(false))
+}
+fn fetch(
+    url: &Url,
+    cap: usize,
+    cancel: &Cancel,
+    passive_image: Option<bool>,
+) -> Result<(Url, Vec<u8>), String> {
     let mut next = url.clone();
     for _ in 0..4 {
+        if let Some(image) = passive_image {
+            next = passive(next, image).ok_or("暂不支持该图片或文章地址")?;
+        }
         let http = client(&next, cancel)?;
         cancel.check()?;
         let r = http.get(next.clone()).send().map_err(|_| OFFLINE)?;
@@ -480,7 +633,7 @@ impl Picture {
                         return Ok(image);
                     }
                 }
-                let (_, bytes) = get(&url, 4 << 20, &cancel)?;
+                let (_, bytes) = fetch(&url, 4 << 20, &cancel, Some(true))?;
                 let picture = decode_bitmap(&bytes, size)?;
                 if dir.save(&target, &bytes, &cancel).is_ok() {
                     dir.prune();
@@ -632,6 +785,20 @@ mod tests {
             "https://read.example.invalid/article.jpg"
         );
         assert!(media("../pixel.png?TOKEN=hidden", Some(&base)).is_none());
+        assert!(media("../pixel.png", Some(&base)).is_none());
+        assert!(media("../avatar.png?width=1", Some(&base)).is_none());
+        assert!(media("/f.php?h=q2-Yx7_xo4s&t=12", Some(&base)).is_some());
+        assert!(media("/f.php?h=q2-Yx7_xo4s&t=12&t=32", Some(&base)).is_none());
+        assert!(media("/f.php?w=32", Some(&base)).is_none());
+        assert!(media("/token%2Ffeed", Some(&base)).is_none());
+        assert!(media("/%2574oken", Some(&base)).is_none());
+        assert!(article("https://example.org/sign/redirect?a=1").is_none());
+        assert_eq!(
+            article("https://example.org/article?id=23&utm_source=a")
+                .unwrap()
+                .as_str(),
+            "https://example.org/article?id=23"
+        );
         let cancel = Cancel::default();
         cancel.0.store(true, Ordering::Release);
         assert!(client(&base, &cancel).is_err());
