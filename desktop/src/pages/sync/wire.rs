@@ -52,7 +52,8 @@ pub(super) fn random<const N: usize>() -> Result<[u8; N]> {
 pub(super) fn endpoint(s: &str) -> Result<String> {
     let mut url = Url::parse(s.trim()).map_err(|_| Fault::Address)?;
     let local_test = cfg!(test) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
-    if !(url.scheme() == "https" || local_test)
+    if url.port() == Some(0)
+        || !(url.scheme() == "https" || local_test)
         || url.host_str().is_none()
         || url.password().is_some()
         || !url.username().is_empty()
@@ -68,6 +69,43 @@ pub(super) fn endpoint(s: &str) -> Result<String> {
     url.set_path("/litz-sync/v1/");
     Ok(url.to_string())
 }
+/// A short-lived first-owner ticket, never a URL containing a token or a secret.
+/// Reject extra lines before any value is allowed to change the pairing form.
+pub(super) fn initial_pair(input: &str) -> Result<(String, String)> {
+    if input.len() > 512 || !input.is_ascii() {
+        return Err(Fault::Key);
+    }
+    let normalized = input.replace("\r\n", "\n");
+    let body = normalized.strip_suffix('\n').unwrap_or(&normalized);
+    let (root, code) = body.split_once('\n').ok_or(Fault::Key)?;
+    let host = root
+        .strip_prefix("https://")
+        .and_then(|v| v.strip_suffix("/litz-sync/v1/"))
+        .filter(|s| {
+            !s.is_empty()
+                && !s.ends_with(':')
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+        })
+        .ok_or(Fault::Address)?;
+    let url = Url::parse(root).map_err(|_| Fault::Address)?;
+    let authority = format!(
+        "{}{}",
+        url.host_str().ok_or(Fault::Address)?,
+        url.port().map_or(String::new(), |p| format!(":{p}"))
+    );
+    if url.port() == Some(0)
+        || !(host.eq_ignore_ascii_case(&authority)
+            || (url.port().is_none() && host.eq_ignore_ascii_case(&format!("{authority}:443"))))
+    {
+        return Err(Fault::Address);
+    }
+    if !code.starts_with("O-") || !valid_code(code) {
+        return Err(Fault::Key);
+    }
+    Ok((endpoint(root)?, code.to_owned()))
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Session {
     pub root: String,

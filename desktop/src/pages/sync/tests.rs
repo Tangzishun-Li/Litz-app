@@ -549,3 +549,73 @@ fn native_scheduler_stays_private_until_opt_in_wakes_on_change_and_stops_with_mo
     ));
     assert_eq!(restart.settings.device, old.device);
 }
+
+#[test]
+fn owner_import_is_exactly_two_lines_never_a_url_with_credentials() {
+    let url = "https://sync.example.invalid:8443/litz-sync/v1/";
+    let code = format!("O-{}", "A".repeat(26));
+    for sep in ["\r\n", "\n"] {
+        for end in ["", sep] {
+            let (root, actual) = wire::initial_pair(&format!("{url}{sep}{code}{end}")).unwrap();
+            assert_eq!(root, url);
+            assert_eq!(actual, code);
+        }
+    }
+    for other in [
+        format!("{url}\n{code}\nsecret"),
+        format!("{url}\n{code}\n\n"),
+        format!("{url}\n{code} "),
+        format!("{url}\n{}", code.replace("O-", "M-")),
+        format!("{url}\n{}", code.replace("O-", "R-")),
+        format!("{url}\n{}", code.replace("A", "1")),
+        format!("http://127.0.0.1/litz-sync/v1/\n{code}"),
+        format!("https://sync.example.invalid/\n{code}"),
+        format!("https://sync.example.invalid/else/../litz-sync/v1/\n{code}"),
+        format!("https://user@sync.example.invalid/litz-sync/v1/\n{code}"),
+        format!("https://sync.example.invalid:0/litz-sync/v1/\n{code}"),
+        format!("{url}?code={code}\n{code}"),
+        format!("{url}#code\n{code}"),
+    ] {
+        assert!(wire::initial_pair(&other).is_err())
+    }
+}
+
+#[test]
+fn pasting_a_ticket_prefills_but_does_not_connect_or_reuse_a_key() {
+    let ctx = egui::Context::default();
+    let id = egui::Id::new("sync.initial.v1");
+    let mut page = SyncPage {
+        saved: true,
+        key: "synthetic-old-key".into(),
+        ..Default::default()
+    };
+    let mut store = Store::memory();
+    let code = format!("O-{}", "A".repeat(26));
+    let root = "https://sync.example.invalid/litz-sync/v1/";
+    for events in [
+        vec![],
+        vec![egui::Event::Paste(format!("{root}\r\n{code}\r\n"))],
+    ] {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                page.pair_form(ui, &mut store).unwrap();
+                ctx.memory_mut(|m| m.request_focus(id));
+            });
+        });
+    }
+    assert_eq!(page.root, root);
+    assert_eq!(page.code, code);
+    assert!(wire::Keys::parse(&page.key).is_ok());
+    assert!(!page.saved && !page.reveal && page.initial_input.is_empty());
+    assert!(page.job.is_none() && page.session.is_none() && store.secret(SECRET).is_none());
+    let field = egui::TextEdit::load_state(&ctx, id).unwrap();
+    let empty = (
+        egui::text::CCursorRange::one(Default::default()),
+        String::new(),
+    );
+    assert!(!field.undoer().has_undo(&empty) && !field.undoer().has_redo(&empty));
+}

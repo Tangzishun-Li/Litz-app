@@ -113,6 +113,7 @@ pub struct SyncPage {
     force: bool,
     staged: Grants,
     active: Grants,
+    initial_input: String,
     root: String,
     code: String,
     key: String,
@@ -220,6 +221,7 @@ impl SyncPage {
                 self.staged.clear();
                 self.session = Some(s);
                 self.save(store)?;
+                self.initial_input.zeroize();
                 self.root.zeroize();
                 self.code.zeroize();
                 self.key.zeroize();
@@ -390,6 +392,7 @@ impl SyncPage {
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
         self.job = None;
         self.lan.stop();
+        self.initial_input.zeroize();
         self.reveal = false;
         self.invite = None;
         self.code.zeroize();
@@ -445,9 +448,53 @@ impl SyncPage {
                 });
             });
     }
+    fn first_device_input(&mut self, ui: &mut egui::Ui) -> Result<()> {
+        // RequestPaste raises the same event as Ctrl/Cmd+V only after a user click.
+        let field = private_edit(
+            ui,
+            egui::TextEdit::singleline(&mut self.initial_input)
+                .id(egui::Id::new("sync.initial.v1"))
+                .char_limit(1024)
+                .password(true)
+                .desired_width(420.0_f32.min(ui.available_width()))
+                .hint_text("首次连接可在这里粘贴地址和 O- 码两行"),
+        );
+        if ui.button("粘贴首台配对信息").clicked() {
+            field.request_focus();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+        if field.changed() && !self.initial_input.is_empty() {
+            let parsed = wire::initial_pair(&self.initial_input);
+            self.initial_input.zeroize();
+            self.saved = false;
+            self.reveal = false;
+            match parsed {
+                Ok((root, code)) => {
+                    let generated = wire::new_secret()?;
+                    self.code.zeroize();
+                    self.key.zeroize();
+                    self.root = root;
+                    self.code = code;
+                    self.key = generated;
+                    self.fault = None;
+                    self.note =
+                        "已在本机生成密钥，尚未联网。请核对下方地址，显示并备份密钥后再确认。"
+                            .into();
+                }
+                Err(_) => {
+                    self.note="仅接受两行首台信息，请核对完整 HTTPS 地址与 O- 码。其他设备请使用下方独立输入框。".into();
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        Ok(())
+    }
     fn pair_form(&mut self, ui: &mut egui::Ui, store: &mut Store) -> Result<()> {
         card(ui, "自建中转", |ui| {
             ui.label("配对只登记这台电脑。其他设备需要管理员的一次邀请和同一份密钥。");
+            self.first_device_input(ui)?;
+            ui.separator();
             if private_edit(
                 ui,
                 egui::TextEdit::singleline(&mut self.root)
