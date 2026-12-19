@@ -97,6 +97,7 @@ internal object ServiceProfile {
         val local = checkNotNull(prefs)
         check(local.edit().putString("hub", value.hub).putString("edge", value.edge).commit())
         routes = value
+        CloudAudioRoute.forget()
         revision.value++
     }
 }
