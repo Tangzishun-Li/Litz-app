@@ -131,14 +131,19 @@ impl Shell {
                             if !live(&self.store, page) || self.prefs.dock.contains(&page) {
                                 continue;
                             }
+                            if section != page.section() && compact && !section.is_empty() {
+                                ui.separator();
+                            }
                             if section != page.section() && !compact {
-                                section = page.section();
                                 ui.add_space(7.);
                                 ui.horizontal(|ui| {
                                     ui.add_space(12.);
-                                    ui.label(RichText::new(section).size(12.5).color(quiet(ui)));
+                                    ui.label(
+                                        RichText::new(page.section()).size(12.5).color(quiet(ui)),
+                                    );
                                 });
                             }
+                            section = page.section();
                             self.nav_row(ui, page, compact, None);
                         }
                     });
