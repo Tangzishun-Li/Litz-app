@@ -1,5 +1,6 @@
 package site.litzs.pulse
 
+import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import androidx.test.platform.app.InstrumentationRegistry
@@ -12,10 +13,20 @@ import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.data.*
 import site.litzs.pulse.reader.*
+import site.litzs.pulse.sync.SyncAccountStore
 import site.litzs.pulse.ui.sample
 import site.litzs.pulse.widget.RefreshPlan
 import site.litzs.pulse.widget.Schedule
 import site.litzs.pulse.widget.SourceSchedule
+
+// Only call on the upgraded APK. The old phone and music credentials must
+// never become a sync session (which also holds all grants and the run flag).
+internal fun assertSyncUnpairedAfterUpdate(context: Context) {
+    val store = SyncAccountStore(context)
+    assertNull("Unexpected cross-device pairing or grants", store.load())
+    assertNull("Unexpected pending sync key", store.staged())
+    assertFalse(File(context.noBackupFilesDir, "sync-journal-v1.sqlite").exists())
+}
 
 /** This class also loads on the released binary. Keep the seed calls ABI-compatible. */
 class DirectUpgradeTest {
@@ -105,6 +116,7 @@ class DirectUpgradeTest {
         assertEquals("旧唱片", deck.track?.name)
         assertEquals(12345L, deck.position)
         assertFalse(deck.playing)
+        assertSyncUnpairedAfterUpdate(c)
     }
 
     /** This is the same source ID with different permissions in two accounts at the same endpoint. */
