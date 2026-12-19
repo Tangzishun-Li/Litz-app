@@ -248,60 +248,100 @@ impl Music {
             return;
         }
         let key = format!("playlist-{}", library::fresh());
-        self.db.playlists.insert(key.clone(), List { title, songs });
+        self.db.playlists.insert(
+            key.clone(),
+            List {
+                title,
+                songs,
+                netease: false,
+            },
+        );
         self.changed(&key);
         self.go(Tab::List(key));
     }
     pub(super) fn lists(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical().id_salt("music.playlists").auto_shrink([false,false]).show(ui,|ui|{
-            section(ui,"我的歌单");
-            if let Some(track)=self.creating_for.as_ref().and_then(|id|self.db.tracks.get(id)){
-                muted(ui,format!("新歌单会包含《{}》",track.title));
-            }
-            ui.horizontal_wrapped(|ui|{
-                let field=ui.add(TextEdit::singleline(&mut self.list_title).hint_text("给歌单起名").desired_width(180.).char_limit(80));
-                if primary(ui,"新建歌单").clicked()||field.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter)){
-                    let ids=self.creating_for.iter().filter(|id|self.db.tracks.contains_key(*id)).cloned().collect();
-                    self.new_list(self.list_title.clone(),ids);
+        ScrollArea::vertical()
+            .id_salt("music.playlists")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                section(ui, "我的歌单");
+                if let Some(track) = self
+                    .creating_for
+                    .as_ref()
+                    .and_then(|id| self.db.tracks.get(id))
+                {
+                    muted(ui, format!("新歌单会包含《{}》", track.title));
                 }
-                if self.db.current().is_some()&&link(ui,"将队列存为歌单").clicked(){self.new_list(self.list_title.clone(),self.db.queue.ids());}
-                if link(ui,"本机收藏").clicked(){self.go(Tab::Hearts);}
-            });
-            if self.db.playlists.is_empty(){ui.label("在歌曲的「更多」里添加到歌单，或直接把播放队列存下来。");}
-            let mut open=None;
-            let mut remove=None;
-            for (id,list) in &self.db.playlists{
-                ui.push_id(id,|ui|{
-                    card(ui).inner_margin(10).show(ui,|ui|{
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal_wrapped(|ui|{
-                            if link(ui,&list.title).clicked(){open=Some(id.clone());}
-                            muted(ui,format!("{} 首",list.songs.len()));
-                            ui.menu_button("管理",|ui|{
-                                ui.label("删除会同步至关联设备，音频文件会保留");
-                                if ui.button("确认删除歌单").clicked(){remove=Some(id.clone());ui.close_menu();}
+                ui.horizontal_wrapped(|ui| {
+                    let field = ui.add(
+                        TextEdit::singleline(&mut self.list_title)
+                            .hint_text("给歌单起名")
+                            .desired_width(180.)
+                            .char_limit(80),
+                    );
+                    if primary(ui, "新建歌单").clicked()
+                        || field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        let ids = self
+                            .creating_for
+                            .iter()
+                            .filter(|id| self.db.tracks.contains_key(*id))
+                            .cloned()
+                            .collect();
+                        self.new_list(self.list_title.clone(), ids);
+                    }
+                    if self.db.current().is_some() && link(ui, "将队列存为歌单").clicked() {
+                        self.new_list(self.list_title.clone(), self.db.queue.ids());
+                    }
+                    if link(ui, "本机收藏").clicked() {
+                        self.go(Tab::Hearts);
+                    }
+                });
+                if self.db.playlists.is_empty() {
+                    ui.label("在歌曲的「更多」里添加到歌单，或直接把播放队列存下来。");
+                }
+                let mut open = None;
+                let mut remove = None;
+                for (id, list) in &self.db.playlists {
+                    ui.push_id(id, |ui| {
+                        card(ui).inner_margin(10).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                if link(ui, &list.title).clicked() {
+                                    open = Some(id.clone());
+                                }
+                                muted(ui, format!("{} 首", list.songs.len()));
+                                ui.menu_button("管理", |ui| {
+                                    ui.label("删除会同步至关联设备，音频文件会保留");
+                                    if ui.button("确认删除歌单").clicked() {
+                                        remove = Some(id.clone());
+                                        ui.close_menu();
+                                    }
+                                });
                             });
                         });
                     });
+                }
+                if let Some(id) = open {
+                    self.go(Tab::List(id));
+                }
+                if let Some(id) = remove {
+                    if self.incoming.pending.contains_key(&id) {
+                        self.tell("请先处理接续里同一歌单的待匹配版本");
+                    } else {
+                        self.db.playlists.remove(&id);
+                        self.changed(&id);
+                    }
+                }
+                section(ui, "网易云歌单");
+                card(ui).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if primary(ui, "打开网易云歌单").clicked() {
+                        self.go(Tab::Cloud);
+                    }
+                    muted(ui, "导入公开链接，或查看从手机同步的歌单");
                 });
-            }
-            if let Some(id)=open{self.go(Tab::List(id));}
-            if let Some(id)=remove{
-                if self.incoming.pending.contains_key(&id){self.tell("请先处理接续里同一歌单的待匹配版本");}
-                else{self.db.playlists.remove(&id);self.changed(&id);}
-            }
-            section(ui,"网易云歌单");
-            ui.label("导入已有歌单的 JSON 明细，电脑会查找同一版本的本地或飞牛音频。导入不改变云端红心。");
-            if link(ui,"选择歌单文件").clicked(){self.tasks.open(Pick::Playlist);}
-            let mut selected=None;
-            for (key,list) in &self.imports{
-                ui.horizontal_wrapped(|ui|{
-                    if link(ui,&list.title).clicked(){selected=Some(key.clone());}
-                    muted(ui,format!("{} 首 · 本机导入",list.songs.len()));
-                });
-            }
-            if let Some(id)=selected{self.go(Tab::Match(id));}
-        });
+            });
     }
 
     pub(super) fn handoff(&mut self, ui: &mut Ui) {

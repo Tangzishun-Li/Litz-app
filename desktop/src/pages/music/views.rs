@@ -92,25 +92,7 @@ pub(super) fn sleeve(ui: &mut Ui, id: &str, tex: Option<TextureHandle>, side: f3
     } else {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
         let i = id.bytes().fold(0usize, |a, b| a + usize::from(b)) % 4;
-        let tint = [
-            (183, 213, 212),
-            (232, 195, 179),
-            (179, 196, 226),
-            (226, 211, 184),
-        ][i];
-        let brush = ui.painter();
-        let c = rect.center();
-        brush.rect_filled(
-            rect,
-            (side * 0.13).round() as u8,
-            Color32::from_rgb(tint.0, tint.1, tint.2),
-        );
-        brush.circle_filled(c, 0.36 * side, Color32::from_rgb(28, 45, 61));
-        for fraction in [0.21, 0.245, 0.28, 0.315] {
-            brush.circle_stroke(c, fraction * side, (0.6, Color32::from_white_alpha(38)));
-        }
-        brush.circle_filled(c, 0.125 * side, Color32::from_rgb(137, 222, 199));
-        brush.circle_filled(c, 0.033 * side, Color32::WHITE);
+        super::landing::paper_sleeve(ui.painter(), rect, i);
         response
     }
 }
@@ -178,7 +160,9 @@ impl Music {
                     self.dirty = true;
                 }
             }
-            self.import_menu(ui);
+            if self.tab != Tab::Cloud && (self.tab != Tab::Home || !self.db.tracks.is_empty()) {
+                self.import_menu(ui);
+            }
         });
         ui.add_space(9.);
         if self.tasks.busy() {
@@ -208,11 +192,12 @@ impl Music {
     fn import_menu(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(!self.tasks.busy(), |ui| {
             ui.menu_button("导入", |ui| {
-                for (title, kind) in [
-                    ("音乐文件", Pick::Files),
-                    ("整个文件夹", Pick::Folder),
-                    ("网易云歌单 JSON", Pick::Playlist),
-                ] {
+                if ui.button("网易云歌单").clicked() {
+                    self.go(Tab::Cloud);
+                    ui.close_menu();
+                }
+                for (title, kind) in [("音乐文件", Pick::Files), ("整个文件夹", Pick::Folder)]
+                {
                     if ui.button(title).clicked() {
                         self.tasks.open(kind);
                         ui.close_menu();
@@ -261,6 +246,7 @@ impl Music {
                 | Tab::List(_)
                 | Tab::Queue => self.catalog(ui),
                 Tab::Home => self.home(ui),
+                Tab::Cloud => self.cloud_page(ui, cx),
                 Tab::Nas => self.nas_view(ui),
                 Tab::Settings => self.nas_settings(ui, cx.store),
                 Tab::Lists => self.lists(ui),
@@ -273,118 +259,7 @@ impl Music {
         self.save(cx);
     }
 
-    fn home(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical()
-            .id_salt("music.home")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let n = self.db.tracks.len();
-                let liked = self.db.hearts.len();
-                ui.columns(2, |cols| {
-                    let c = &mut cols[0];
-                    card(c).fill(soft(c)).show(c, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        muted(
-                            ui,
-                            if self.remote.profile.is_some() {
-                                "已连接 · Subsonic"
-                            } else {
-                                "独立连接你的音乐库"
-                            },
-                        );
-                        if link(ui, "飞牛音乐").clicked() {
-                            self.open_nas();
-                        }
-                    });
-                    let c = &mut cols[1];
-                    card(c).show(c, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        let mut likes = self
-                            .imports
-                            .iter()
-                            .filter(|(_, s)| s.title == "我喜欢的音乐");
-                        let one = likes
-                            .next()
-                            .filter(|_| likes.next().is_none())
-                            .map(|(k, s)| (k.clone(), s.songs.len()));
-                        if let Some((key, count)) = one {
-                            muted(ui, format!("网易云 · 已导入 {count} 首"));
-                            if ui
-                                .add(
-                                    Button::new(
-                                        RichText::new("♥  我喜欢的音乐")
-                                            .strong()
-                                            .color(Color32::from_rgb(213, 52, 82)),
-                                    )
-                                    .frame(false)
-                                    .min_size(vec2(24., 30.)),
-                                )
-                                .clicked()
-                            {
-                                self.go(Tab::Match(key));
-                            }
-                        } else {
-                            muted(ui, format!("{liked} 首 · 关联已有音频"));
-                            if link(ui, "本机收藏").clicked() {
-                                self.go(Tab::Hearts);
-                            }
-                        }
-                    });
-                });
-                ui.add_space(6.);
-                card(ui).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        if primary(ui, "添加文件夹").clicked() {
-                            self.tasks.open(Pick::Folder);
-                        }
-                        if link(ui, "选择音乐").clicked() {
-                            self.tasks.open(Pick::Files);
-                        }
-                        if link(ui, "导入网易云歌单").clicked() {
-                            self.tasks.open(Pick::Playlist);
-                        }
-                        if link(ui, &format!("本机收藏 {liked}")).clicked() {
-                            self.go(Tab::Hearts);
-                        }
-                        if link(ui, "连接设置").clicked() {
-                            self.go(Tab::Settings);
-                        }
-                    });
-                    if n == 0 {
-                        ui.label("先选一首歌、添加本机音乐文件夹，或连接飞牛。原文件会留在原处。");
-                    } else {
-                        muted(
-                            ui,
-                            format!("曲库 {n} 首 · {} 张歌单", self.db.playlists.len()),
-                        );
-                    }
-                });
-                let recent = self.db.recent(false);
-                if !recent.is_empty() {
-                    self.preview_section(ui, "最近播放", Tab::Recent, &recent);
-                    let frequent = self.db.recent(true);
-                    if self.db.stats.values().any(|s| s.played > 0) {
-                        self.preview_section(ui, "常听音乐", Tab::Frequent, &frequent);
-                    }
-                } else if n > 0 {
-                    self.preview_section(ui, "我的曲库", Tab::All, &self.db.sort_ids.clone());
-                }
-                if !self.incoming.pending.is_empty() {
-                    ui.add_space(4.);
-                    if link(
-                        ui,
-                        &format!("查看 {} 条待接续或待匹配记录", self.incoming.pending.len()),
-                    )
-                    .clicked()
-                    {
-                        self.go(Tab::Handoff);
-                    }
-                }
-            });
-    }
-
-    fn preview_section(&mut self, ui: &mut Ui, title: &str, tab: Tab, ids: &[String]) {
+    pub(super) fn preview_section(&mut self, ui: &mut Ui, title: &str, tab: Tab, ids: &[String]) {
         ui.push_id(&tab, |ui| {
             ui.horizontal(|ui| {
                 section(ui, title);

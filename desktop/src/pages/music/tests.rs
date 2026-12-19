@@ -177,6 +177,65 @@ fn address_login_and_masked_fields_forget_previous_undo_buffers() {
 }
 
 #[test]
+fn mobile_saved_station_playlist_finds_existing_nas_once_the_library_arrives() {
+    let mut db = Store::memory();
+    let mut cx = context(&mut db);
+    let mut app = Music::default();
+    app.restore(cx.store);
+    // Same fields as CloudPlaylistEntry -> SaveMix -> MusicMapping.mix and
+    // MusicHandoff.song. Only portable station metadata crosses devices.
+    let key = format!("playlist-{}", library::fresh());
+    let audio = json!({"kind":"station","provider":"netease","ref":"a".repeat(24),
+        "title":"海风","artist":"乐手","album":"有声","seconds":191});
+    let record = Change {
+        module: "music".into(),
+        id: key.clone(),
+        deleted: false,
+        modified_ms: now_ms(),
+        value: json!({"version":1,"title":"我喜欢的音乐","songs":[audio,audio]}),
+    };
+    assert!(cx.store.receive(record.clone()));
+    app.tick(&egui::Context::default(), &mut cx);
+    let candidates = app.cloud_items();
+    assert!(app
+        .heart(&candidates)
+        .is_some_and(|item| item.destination == Tab::Match(key.clone())));
+    let mut t = recording("海风");
+    let account = library::fresh();
+    app.db.nas_account = Some(account.clone());
+    t.source = Source::Nas {
+        account: account.clone(),
+        song: "song-1".into(),
+        album_art: "album-1".into(),
+        cover: "cover-1".into(),
+    };
+    t.id = library::hash(format!("nas|{account}|song-1"));
+    app.index_tracks(vec![t.clone()]);
+    assert_eq!(
+        app.db.playlists[&key].songs,
+        [&t.id, &t.id].map(String::from)
+    );
+    assert!(app.incoming.pending.is_empty());
+    let candidates = app.cloud_items();
+    assert_eq!(app.heart(&candidates).unwrap().place, "手机歌单");
+    assert!(app
+        .heart(&candidates)
+        .is_some_and(|item| item.destination == Tab::List(key.clone())));
+    assert!(cx.store.pending().is_empty());
+    // Two matching list names should require choosing, never silently picking one.
+    let mut another = record;
+    another.id = format!("playlist-{}", library::fresh());
+    assert!(cx.store.receive(another));
+    app.tick(&egui::Context::default(), &mut cx);
+    let candidates = app.cloud_items();
+    assert!(app.heart(&candidates).is_none());
+    app.db.heart_entry = Some(key.clone());
+    assert_eq!(app.heart(&candidates).unwrap().id, key);
+    assert!(app.player.is_none());
+    assert!(cx.store.pending().is_empty());
+}
+
+#[test]
 fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
     let ctx = egui::Context::default();
     let mut store = Store::memory();
@@ -202,6 +261,7 @@ fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
             Tab::Queue,
             Tab::Settings,
             Tab::Lists,
+            Tab::Cloud,
             Tab::Recent,
             Tab::Frequent,
             Tab::Hearts,

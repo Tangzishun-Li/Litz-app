@@ -201,6 +201,13 @@ pub(super) struct Snapshot {
     pub played: i64,
 }
 impl Snapshot {
+    pub fn is_netease(&self) -> bool {
+        !self.songs.is_empty()
+            && self
+                .songs
+                .iter()
+                .all(|s| s.kind == "station" && s.provider == "netease")
+    }
     // Import one user-selected export. Paths, IDs, cover URLs and any account
     // details in the source document are deliberately not retained.
     pub fn netease(bytes: &[u8], when: i64) -> Outcome<Self> {
@@ -520,6 +527,7 @@ impl Inbox {
                         lib.playlists.insert(
                             id,
                             List {
+                                netease: s.is_netease(),
                                 title: s.title,
                                 songs: m.playable,
                             },
@@ -563,6 +571,7 @@ impl Inbox {
                 lib.playlists.insert(
                     id,
                     List {
+                        netease: s.is_netease(),
                         title: s.title,
                         songs: m.playable,
                     },

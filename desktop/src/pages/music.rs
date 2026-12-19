@@ -4,9 +4,11 @@ mod art;
 mod bridge;
 mod controls;
 mod files;
+mod landing;
 mod library;
 mod lyrics;
 mod nas;
+mod netease;
 mod play;
 mod screens;
 mod tasks;
@@ -40,6 +42,7 @@ enum Tab {
     Frequent,
     Hearts,
     Lists,
+    Cloud,
     List(String),
     Nas,
     Settings,
@@ -98,6 +101,7 @@ pub struct Music {
     undo: Option<Removed>,
     remote: Remote,
     tasks: tasks::ImportTasks,
+    share: netease::Share,
     art: art::Art,
     words: art::Words,
     tab: Tab,
@@ -168,6 +172,9 @@ impl Music {
         self.set_page(dest);
     }
     fn set_page(&mut self, dest: Tab) {
+        if self.tab == Tab::Cloud && dest != Tab::Cloud {
+            self.share = Default::default();
+        }
         self.matched = None;
         self.creating_for = None;
         self.tab = dest;
@@ -444,10 +451,12 @@ impl Music {
             self.tell(e);
         }
         self.poll_tasks(cx.store);
+        self.poll_share();
         self.pulse(cx.store);
         let drawing = self.art.poll(ctx) | self.words.poll();
         if drawing
             || self.tasks.busy()
+            || self.share.busy()
             || self.remote.load.is_some()
             || self.remote.verify.is_some()
         {
