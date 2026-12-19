@@ -428,14 +428,18 @@ fn edit_content(ui: &mut Ui, editor: &mut Editor) {
                     changed |= ui
                         .add_enabled(
                             !row.published,
-                            TextEdit::singleline(&mut row.slug).desired_width(f32::INFINITY),
+                            TextEdit::singleline(&mut row.slug)
+                                .id_salt(("blog-slug", &row.local))
+                                .desired_width(f32::INFINITY),
                         )
                         .changed();
                     ui.label("目录");
                     changed |= ui
                         .add_enabled(
                             !row.published,
-                            TextEdit::singleline(&mut row.folder).desired_width(f32::INFINITY),
+                            TextEdit::singleline(&mut row.folder)
+                                .id_salt(("blog-folder", &row.local))
+                                .desired_width(f32::INFINITY),
                         )
                         .changed();
                     ui.small(if row.published {

@@ -445,6 +445,33 @@ pub(super) fn parse(text: &str, now: i64) -> Result<Batch, String> {
             .strip_prefix('[')
             .is_some_and(|s| s.trim_start().starts_with(['{', '"', '[', ']']))
     {
+        // Bound structural expansion before creating an in-memory value tree.
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut depth = 0usize;
+        let mut fields = 0usize;
+        for b in text.bytes() {
+            if quoted {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    quoted = false;
+                }
+            } else {
+                match b {
+                    b'"' => quoted = true,
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => depth = depth.saturating_sub(1),
+                    b',' => fields += 1,
+                    _ => {}
+                }
+                if depth > 32 || fields > 350_000 {
+                    return Err("JSON 层次或字段过多，请拆分清单".into());
+                }
+            }
+        }
         let json: Value =
             serde_json::from_str(text).map_err(|_| "JSON 格式错误，请检查原始清单")?;
         visit(&json, "", now, &mut add, 0)?;
@@ -468,6 +495,9 @@ pub(super) fn parse(text: &str, now: i64) -> Result<Batch, String> {
         let mut header: Vec<String> = vec![];
         csv(text, delimiter, |parts| {
             if header.is_empty() {
+                if parts.iter().any(|field| field.len() > 512) {
+                    return Err("表头太长，请检查分隔符或使用短标题".into());
+                }
                 header = parts
                     .into_iter()
                     .map(|part| part.trim().to_lowercase())

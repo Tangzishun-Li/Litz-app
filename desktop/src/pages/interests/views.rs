@@ -176,6 +176,7 @@ impl Interests {
                 Source::Local => {
                     ui.add(
                         TextEdit::multiline(&mut self.paste)
+                            .id_salt(("interest-import", &self.atlas.current))
                             .desired_rows(7)
                             .desired_width(f32::INFINITY)
                             .char_limit(MAX_BYTES)
@@ -206,6 +207,7 @@ impl Interests {
                     title(ui, "公开 Stars");
                     ui.add(
                         TextEdit::singleline(&mut self.user)
+                            .id_salt(("interest-user", &self.atlas.current))
                             .desired_width(360.)
                             .hint_text("GitHub 公开用户名"),
                     );
@@ -219,6 +221,7 @@ impl Interests {
                     title(ui, "公开收藏夹");
                     ui.add(
                         TextEdit::singleline(&mut self.folder)
+                            .id_salt(("interest-folder", &self.atlas.current))
                             .desired_width(f32::INFINITY)
                             .hint_text("编号或含 fid 的收藏夹地址"),
                     );
@@ -262,6 +265,7 @@ impl Interests {
             if ui
                 .add(
                     TextEdit::singleline(&mut review.search)
+                        .id_salt(("interest-preview-search", &self.atlas.current))
                         .hint_text("筛选预览清单")
                         .desired_width(f32::INFINITY),
                 )
@@ -413,6 +417,7 @@ impl Interests {
         card(ui, |ui| {
             ui.add(
                 TextEdit::singleline(&mut self.filter.query)
+                    .id_salt(("interest-filter", &self.atlas.current))
                     .hint_text("搜索标题、作者、仓库、语言、专题或备注")
                     .desired_width(f32::INFINITY),
             );
@@ -489,6 +494,7 @@ impl Interests {
             title(ui, "探索 GitHub 公开项目");
             ui.add(
                 TextEdit::singleline(&mut self.query)
+                    .id_salt(("interest-discover", &self.atlas.current))
                     .desired_width(f32::INFINITY)
                     .char_limit(100)
                     .hint_text("项目关键词"),
@@ -590,6 +596,7 @@ impl Interests {
             } else {
                 ui.add(
                     TextEdit::singleline(&mut row.custom)
+                        .id_salt(("interest-custom", &self.atlas.current, &row.key))
                         .char_limit(180)
                         .hint_text("本机标题")
                         .desired_width(f32::INFINITY),
@@ -597,11 +604,13 @@ impl Interests {
             }
             ui.add(
                 TextEdit::singleline(&mut d.topics)
+                    .id_salt(("interest-topics", &self.atlas.current, &row.key))
                     .hint_text("专题，用逗号隔开")
                     .desired_width(f32::INFINITY),
             );
             ui.add(
                 TextEdit::multiline(&mut row.note)
+                    .id_salt(("interest-note", &self.atlas.current, &row.key))
                     .desired_rows(4)
                     .hint_text("本机备注")
                     .desired_width(f32::INFINITY),
