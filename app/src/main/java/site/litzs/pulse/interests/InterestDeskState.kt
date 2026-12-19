@@ -6,6 +6,8 @@ import androidx.compose.runtime.*
 import java.time.LocalDate
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import site.litzs.pulse.data.Part
 
 /** Only foreground, explicitly requested work. Stopping this Part never touches another module's client. */
@@ -73,6 +75,18 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
     var latest by mutableStateOf(false)
     var found by mutableStateOf<List<Keepsake>?>(null)
     var foundLabel by mutableStateOf("")
+
+    init {
+        scope.launch {
+            InterestVault.incomingRevision.collect { revision ->
+                if (revision == 0L || gallery == null) return@collect
+                // Wait for the editor to close. Its original revision still
+                // protects the newer disk contents if the user tries to save.
+                snapshotFlow { busy.isEmpty() && overlay == null }.first { it }
+                if ((gallery?.atlas?.revision ?: Long.MAX_VALUE) < revision) load()
+            }
+        }
+    }
 
     fun hint(text: String, error: Boolean = false) {
         failed = error
@@ -284,7 +298,7 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
     }
 
     fun remove(item: Keepsake) = edit("已从本机移除，原平台收藏不变。") { before ->
-        before.copy(entries = before.entries.filterNot { it.key == item.key })
+        before.removeKey(item.key, System.currentTimeMillis())
     }
 
     fun analysis(enabled: Boolean) = edit(if (enabled) "已开启本机分析。" else "分析已关闭，收藏仍保留。") {

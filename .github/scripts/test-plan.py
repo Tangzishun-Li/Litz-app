@@ -36,6 +36,7 @@ groups = {
 }
 groups["navigation"] += " BeeNavigationTest"
 groups["transport17"] += " BeeCountTest BeeJourneyTest BeeVaultTest BeePrivateTest"
+groups["transport17"] += " SyncMappingTest"
 groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit"
 # Exercise the same RSS interactions on the existing API 37 device. The synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.

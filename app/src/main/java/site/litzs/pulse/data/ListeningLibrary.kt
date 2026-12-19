@@ -195,6 +195,7 @@ internal object ListeningLibrary {
     suspend fun like(c:Context,t:Track,on:Boolean)=change(c){db->
         store(db,t,on)
         db.execSQL("UPDATE songs SET liked=? WHERE uid=?",arrayOf<Any>(if(on)1 else 0,t.key))
+        edited(db, "favorites")
     }
 
     fun heard(c:Context,t:Track,ms:Long) {
@@ -340,7 +341,115 @@ internal object ListeningLibrary {
     suspend fun remove(c:Context,m:Mix)=change(c){db->
         checkVersion(db,m)
         db.execSQL("DELETE FROM mixes WHERE uid=?",arrayOf(m.id))
+        if (m.id !in AudioBooks.ids(c)) edited(db, m.id)
     }.also {AudioBooks.mark(c,m.id,false)}
+
+    // Optional additive metadata. Older installations can continue reading all
+    // existing tables. Only explicit removals, never partial scans, yield deletes.
+    private fun edited(db: SQLiteDatabase, key: String) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS personal_edits(uid TEXT PRIMARY KEY,changed INTEGER NOT NULL)")
+        db.execSQL("INSERT OR REPLACE INTO personal_edits(uid,changed) VALUES(?,?)",
+            arrayOf<Any>(key, System.currentTimeMillis()))
+    }
+
+    internal class PersonalMix(val id: String, val title: String, val changed: Long, val songs: List<Track>)
+
+    /** One local snapshot for identity matching, compare-and-set and ordered
+     * membership. This API accepts only already cataloged recording keys. */
+    internal class PersonalLibrary(private val db: SQLiteDatabase) {
+        fun songs(key: String? = null, played: Boolean = false, liked: Boolean = false): List<CollectionEntry> {
+            val filter = when {
+                key != null -> " WHERE uid=?"
+                played -> " WHERE played>0"
+                liked -> " WHERE liked=1"
+                else -> ""
+            }
+            return with(ListeningLibrary) {
+                db.rawQuery("SELECT meta,liked,added,played,heard,copy FROM songs" + filter +
+                    " ORDER BY added DESC,rowid DESC", key?.let { arrayOf(it) }).rows(::item)
+            }
+        }
+
+        fun edits(): Map<String, Long> {
+            val present = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_edits'",
+                null).use { it.moveToFirst() }
+            if (!present) return emptyMap()
+            return with(ListeningLibrary) {
+                db.rawQuery("SELECT uid,changed FROM personal_edits", null).rows {
+                    it.getString(0) to it.getLong(1)
+                }.toMap()
+            }
+        }
+
+        fun mixes(id: String? = null): List<PersonalMix> = with(ListeningLibrary) {
+            val where = if (id == null) "" else " WHERE uid=?"
+            db.rawQuery("SELECT uid,title,changed FROM mixes" + where,
+                id?.let { arrayOf(it) }).rows { cursor ->
+                val key = cursor.getString(0)
+                val songs = db.rawQuery("""SELECT songs.meta FROM members JOIN songs ON songs.uid=members.song
+                    WHERE mix=? ORDER BY ord""", arrayOf(key)).rows { parse(it.getString(0)) }
+                PersonalMix(key, cursor.getString(1), cursor.getLong(2), songs)
+            }
+        }
+
+        fun replaceMix(id: String, title: String, keys: List<String>, at: Long) {
+            db.execSQL("INSERT OR IGNORE INTO mixes(uid,title,rev,pinned,changed) VALUES(?,?,0,0,?)",
+                arrayOf<Any>(id, title, at))
+            db.execSQL("UPDATE mixes SET rev=rev+1,title=?,changed=? WHERE uid=?", arrayOf<Any>(title, at, id))
+            db.execSQL("DELETE FROM members WHERE mix=?", arrayOf(id))
+            db.compileStatement("INSERT INTO members(mix,ord,song) VALUES(?,?,?)").use { stmt ->
+                keys.forEachIndexed { i, key ->
+                    stmt.bindString(1, id)
+                    stmt.bindLong(2, i.toLong())
+                    stmt.bindString(3, key)
+                    stmt.executeInsert()
+                }
+            }
+        }
+
+        fun removeMix(id: String) {
+            db.execSQL("DELETE FROM mixes WHERE uid=?", arrayOf(id))
+            ListeningLibrary.edited(db, id)
+        }
+
+        fun replaceLikes(keys: Set<String>) {
+            db.execSQL("UPDATE songs SET liked=0 WHERE liked=1")
+            keys.forEach { db.execSQL("UPDATE songs SET liked=1 WHERE uid=?", arrayOf(it)) }
+            ListeningLibrary.edited(db, "favorites")
+        }
+
+        fun lastPlayed(key: String, at: Long) {
+            // Remote listening never fabricates heard milliseconds or local statistics.
+            db.execSQL("UPDATE songs SET played=? WHERE uid=?", arrayOf<Any>(at, key))
+        }
+    }
+
+    suspend fun <T> personal(c: Context, write: Boolean, active: () -> Boolean, catalogChange: Boolean = true,
+                             body: PersonalLibrary.() -> T?): T? =
+        withContext(Dispatchers.IO) {
+            val db = db(c)
+            val job = currentCoroutineContext()
+            db.beginTransactionNonExclusive()
+            try {
+                check(active())
+                val result = PersonalLibrary(db).body() ?: return@withContext null
+                if (write) {
+                    synchronized(RssRequests) {
+                        synchronized(NasAccess) {
+                            job.ensureActive()
+                            check(active())
+                            db.setTransactionSuccessful()
+                            db.endTransaction()
+                        }
+                    }
+                    if (catalogChange) catalogRevision.update { it + 1 }
+                    revision.update { it + 1 }
+                }
+                result
+            } finally {
+                if (db.inTransaction()) db.endTransaction()
+            }
+        }
 
     private const val details="""SELECT s.meta,n.locks,s.lyrics,n.source,n.changed
         FROM songs s LEFT JOIN label_notes n USING(uid)"""
