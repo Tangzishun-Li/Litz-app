@@ -596,7 +596,7 @@ impl Feeds {
                 "本地".to_string()
             };
             if ui
-                .link(format!("{}  ▾", parser::clean(&label, 24)))
+                .link(format!("{}  ▼", parser::clean(&label, 24)))
                 .on_hover_text("选择账号")
                 .clicked()
             {

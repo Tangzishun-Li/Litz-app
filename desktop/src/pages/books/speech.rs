@@ -311,7 +311,7 @@ impl Speech {
                     Err(e) => self.fail(e),
                 }
             }
-            ui.menu_button("⌄", |ui| {
+            ui.menu_button("▼", |ui| {
                 ui.strong("本机语音");
                 ui.add(
                     egui::Slider::new(&mut self.rate, 0.6..=1.6)
