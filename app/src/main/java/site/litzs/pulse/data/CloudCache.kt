@@ -72,6 +72,7 @@ internal class CloudCache(
     }
 
     private fun clear() {
+        if (disk != null) CloudAudioRoute.forget()
         epoch++
         loaded = true
         catalog.value = null

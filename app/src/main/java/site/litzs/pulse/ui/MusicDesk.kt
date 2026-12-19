@@ -163,6 +163,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
         }
     }
     LaunchedEffect(active, parentWindow) { if(active && parentWindow == null) LitzPlayer.restore(c) }
+    LaunchedEffect(active, p) { if (active && account == null) CloudAudioRoute.warm(c, p) }
     val nas = queue.optJSONObject("nas")
     var revision by remember { mutableIntStateOf(0) }
     val paused = queue.optBoolean("paused")

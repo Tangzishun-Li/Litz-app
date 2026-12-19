@@ -501,6 +501,9 @@ internal fun MusicPreferences(close:()->Unit) {
     val c=LocalContext.current
     val prefs=remember {MusicRoutes.prefs(c)}
     var wifi by remember {mutableStateOf(MusicRoutes.onlyWifi(c))}
+    var preferFast by remember { mutableStateOf(CloudAudioRoute.enabled(c)) }
+    val recent by CloudAudioRoute.recent.collectAsStateWithLifecycle()
+    val deck by LitzPlayer.state.collectAsStateWithLifecycle()
     var record by remember {mutableStateOf(prefs.getBoolean("record",true))}
     var follow by remember {mutableStateOf(InboxMonitor.enabled(c))}
     var sleeves by remember {mutableStateOf(prefs.getBoolean("showNasArt",true))}
@@ -515,6 +518,17 @@ internal fun MusicPreferences(close:()->Unit) {
                 Strong("播放网络",17,Tide)
                 BookSwitch("仅 Wi-Fi 或有线播放",wifi,"播放网络音频时生效。切到移动数据会暂停，手机文件仍可播放。") {
                     wifi=it;prefs.edit().putBoolean("wifiOnly",it).apply()
+                }
+                val usingFast = deck.track?.takeIf { it.routeOnlineAudio }?.let { recent[it.key] }
+                val hint = when {
+                    !preferFast -> "已关闭，网易云在线播放使用原线路。"
+                    usingFast == true -> "当前使用加速线路。关闭后按当前进度切回原线路。"
+                    usingFast == false -> "当前使用原线路。下次播放时自动选择。"
+                    else -> "只用于网易云在线播放，加速不可用时自动走原线路。"
+                }
+                BookSwitch("网易云优先加速", preferFast, hint) {
+                    preferFast = it
+                    CloudAudioRoute.setEnabled(c, it)
                 }
             }
             Shortcut(Mark.FOLDER,"手机文件与空间","添加文件夹、重新授权、管理副本"){folders=true}

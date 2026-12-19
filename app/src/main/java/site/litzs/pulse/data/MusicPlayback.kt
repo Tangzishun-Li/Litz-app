@@ -338,6 +338,7 @@ internal object LitzPlayer {
 
     fun stop(c:Context,forget:Boolean=false) {
         pending=null
+        CloudAudioRoute.forget()
         service?.finishPlayback()
         c.stopService(Intent(c,LitzPlaybackService::class.java))
         if (forget) {undoPoint(null);publish(c,Deck(),true)}
@@ -518,9 +519,19 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
     fun reloadConnection() {
         val d=LitzPlayer.state.value
         if(d.track?.onNas==true && !stopping) {
-            val position=failedPosition?.position?:pendingPosition?.position?:player.currentPosition.coerceAtLeast(0)
-            load(d.copy(position=position),recovering?.autoplay?:pendingPosition?.autoplay?:player.playWhenReady)
+            reloadAtPosition(d)
         }
+    }
+    fun reloadOnlineAudio() {
+        val d = LitzPlayer.state.value
+        val song = d.track ?: return
+        if (!stopping && song.routeOnlineAudio && !offlinePlaying.contains(song.key) &&
+            player.currentMediaItem?.mediaId == d.currentId?.toString())
+            reloadAtPosition(d)
+    }
+    private fun reloadAtPosition(d: Deck) {
+        val position=failedPosition?.position?:pendingPosition?.position?:player.currentPosition.coerceAtLeast(0)
+        load(d.copy(position=position),recovering?.autoplay?:pendingPosition?.autoplay?:player.playWhenReady)
     }
     private var end=0L
     private var notice=""
@@ -532,10 +543,11 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val http=PlaybackTransport.use(NasMusic.playerHttp)
         val transport=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(http))
         val upstream=DataSource.Factory {
-            RelayAudioSource(NasBufferSource(transport.createDataSource(), networkBuffer) {
+            val source = RelayAudioSource(NasBufferSource(transport.createDataSource(), networkBuffer) {
                 if (!Part.MUSIC.enabled(this)) throw StreamRestricted()
                 MusicRoutes.ensureNetwork(this)
             })
+            CloudAudioSource(source) { CloudAudioRoute.session(this) }
         }
         val resolver=ResolvingDataSource.Factory(upstream) { spec ->
             try { resolve(spec) }
@@ -581,8 +593,9 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         }
         require(spec.uri.scheme=="litz" && spec.uri.host=="station")
         val id=requireNotNull(spec.uri.lastPathSegment)
-        if(id.startsWith("nas-")){
-            val copy=PhoneAudio.offline(this,playlist.first {it.key==id && it.onNas})
+        val candidate = playlist.firstOrNull { it.key == id }
+        if (candidate != null && (candidate.onNas || candidate.routeOnlineAudio)) {
+            val copy = PhoneAudio.offline(this, candidate)
             if(copy.isFile){
                 offlinePlaying.add(id);attempts.remove(id)
                 return spec.withUri(Uri.fromFile(copy))
@@ -613,6 +626,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
                 .build()
         }
         require(id.matches(Regex("[a-f0-9]{24}")))
+        if (candidate?.routeOnlineAudio == true)
+            return spec.buildUpon().setCustomData(OnlineAudio).build()
         val request=PhoneIdentity.request(PhoneIdentity.EDGE,"/music/preview/"+id)
         return spec.withUri(Uri.parse(request.url.toString()))
             .withRequestHeaders(request.headers.toMap())
@@ -890,8 +905,10 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
         val causes=generateSequence<Throwable>(error){it.cause}.toList()
         val upstream=causes.filterIsInstance<NasError>().firstOrNull()
         val mismatch=causes.any {it is RecordingConflict}
+        val routeChanged=causes.any {it is AudioRouteChanged}
         val tls=causes.any {it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException}
         failure=when {
+            routeChanged->PlaybackIssue.OTHER
             tls->PlaybackIssue.OTHER
             causes.any {it is StreamRestricted}->PlaybackIssue.LIMITED
             mismatch->PlaybackIssue.TRACK
@@ -911,7 +928,8 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
                 error.errorCode==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackIssue.NETWORK
             else -> PlaybackIssue.OTHER
         }
-        notice=if(tls)"无法验证 HTTPS 连接，请检查播放地址与证书"
+        notice=if(routeChanged)"播放线路或音频已变更，请重新播放"
+        else if(tls)"无法验证 HTTPS 连接，请检查播放地址与证书"
         else if(mismatch)"另一条连接返回的歌曲不一致，未切换" else when(failure){
             PlaybackIssue.LIMITED->"仅限 Wi-Fi 或有线网络，已暂停"
             PlaybackIssue.ACCOUNT->"连接授权已失效，请重新连接"
