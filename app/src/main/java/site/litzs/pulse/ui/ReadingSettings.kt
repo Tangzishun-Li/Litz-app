@@ -16,6 +16,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
@@ -34,6 +36,7 @@ internal fun BookSwitch(
     label: String,
     on: Boolean,
     explain: String = "",
+    showFullText: Boolean = false,
     changed: (Boolean) -> Unit,
 ) {
     Row(
@@ -45,8 +48,8 @@ internal fun BookSwitch(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Strong(label, 16)
-            if (explain.isNotBlank()) Small(explain, lines = 3)
+            Strong(label, 16, lines = if (showFullText) Int.MAX_VALUE else 1)
+            if (explain.isNotBlank()) Small(explain, lines = if (showFullText) Int.MAX_VALUE else 3)
         }
         Switch(on, null)
     }
@@ -237,27 +240,45 @@ internal const val VOLUME_PAGE_HINT = "音量减下一屏，音量加上一屏"
 
 @Composable
 private fun PageKeySwitches(s: ReadingStyle, rightToLeft: Boolean, change: (ReadingStyle) -> Unit) {
-    BookSwitch("音量键翻页", s.volume, VOLUME_PAGE_HINT) { change(s.copy(volume = it)) }
+    BookSwitch("音量键翻页", s.volume, VOLUME_PAGE_HINT, showFullText = true) {
+        change(s.copy(volume = it))
+    }
     val arrows = if (rightToLeft) "左、下" else "右、下"
     val back = if (rightToLeft) "右、上" else "左、上"
-    BookSwitch("方向键与翻页器", s.pageKeys, "下一屏  $arrows 或 Page Down\n上一屏  $back 或 Page Up") {
+    BookSwitch(
+        "方向键与翻页器",
+        s.pageKeys,
+        "下一屏  $arrows 或 Page Down\n上一屏  $back 或 Page Up",
+        showFullText = true,
+    ) {
         change(s.copy(pageKeys = it))
     }
 }
 
 @Composable
-internal fun NovelPageKeys() {
+internal fun ReaderSettingsSheet(close: () -> Unit) {
     val context = LocalContext.current
     var style by remember(context) { mutableStateOf(ReadingStyle.load(context)) }
-    PanelBox(pad = 16) {
-        Strong("小说按键翻页", 17)
-        Small("适用于共用排版的文字书，单独设置的书请在正文中调整。", lines = 3)
-        Spacer(Modifier.height(6.dp))
-        PageKeySwitches(style, style.vertical) {
-            it.saveKeys(context)
-            style = it
+    val windowWidth = LocalWindowInfo.current.containerSize.width
+    val initiallyFull = with(LocalDensity.current) {
+        windowWidth in 1 until 320.dp.roundToPx() || fontScale >= 1.5f
+    }
+    LibrarySheet("阅读器设置", close, initiallyFull = initiallyFull) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Section("按键翻页")
+            Small(
+                "适用于共用排版的文字书。启用「本书单独设置」后，请在正文的「排版 → 翻页」调整。",
+                lines = Int.MAX_VALUE,
+            )
+            PageKeySwitches(style, style.vertical) {
+                it.saveKeys(context)
+                style = it
+            }
+            Small("仅在阅读正文时翻页。打开菜单后，音量键照常调音量。", lines = Int.MAX_VALUE)
         }
-        Small("仅在阅读正文时生效。打开菜单后，音量键恢复调音量。", lines = 3)
     }
 }
 
