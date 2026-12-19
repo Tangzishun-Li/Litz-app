@@ -1,0 +1,511 @@
+//! Decode on a worker rather than in the operating system's audio callback.
+//! The sink sees only bounded, ready-to-play PCM. A slow NAS must never hold
+//! a CoreAudio/WASAPI callback or the main window hostage.
+use super::{
+    library::{Source as Location, Track, MAX_MS},
+    nas::{Profile, MAX_AUDIO},
+    work::{Outcome, Stop},
+};
+use rodio::{buffer::SamplesBuffer, Decoder, OutputStream, Sink, Source};
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::{self, BufReader, Read, Seek, SeekFrom},
+    sync::{
+        atomic::{
+            AtomicBool, AtomicU32, AtomicU64,
+            Ordering::{Acquire, Release},
+        },
+        mpsc::{self, Receiver, TryRecvError},
+        Arc, Condvar, Mutex,
+    },
+    thread,
+    time::Duration,
+};
+
+const BAD_FILE: &str = "无法解码这首音乐，请检查音频格式或重新选择文件";
+const OUTPUT: &str = "暂时没有可用的音频输出，请连接扬声器或耳机后重试";
+const NET: &str = "飞牛播放中断，已保留进度";
+const IDLE: u64 = u64::MAX;
+
+#[derive(Default)]
+struct Buffer {
+    bytes: Vec<u8>,
+    total: Option<u64>,
+    finished: Option<Outcome<()>>,
+}
+#[derive(Default)]
+struct BufferSlot {
+    state: Mutex<Buffer>,
+    changed: Condvar,
+}
+impl BufferSlot {
+    fn extend(&self, part: &[u8], length: Option<u64>) -> Outcome<()> {
+        let mut buf = self.state.lock().map_err(|_| NET)?;
+        if buf.bytes.len().saturating_add(part.len()) > MAX_AUDIO
+            || length.is_some_and(|v| v > MAX_AUDIO as u64)
+        {
+            return Err(NET);
+        }
+        buf.total = length;
+        buf.bytes
+            .try_reserve(part.len())
+            .map_err(|_| "没有足够的内存缓冲音频")?;
+        buf.bytes.extend_from_slice(part);
+        self.changed.notify_all();
+        Ok(())
+    }
+    fn finish(&self, result: Outcome<()>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.finished = Some(result);
+        }
+        self.changed.notify_all();
+    }
+    fn failure(&self) -> Option<&'static str> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|b| b.finished.and_then(Result::err))
+    }
+}
+struct RemoteReader {
+    data: Arc<BufferSlot>,
+    pos: u64,
+    stop: Stop,
+}
+impl RemoteReader {
+    fn wait<T>(&self, mut ready: impl FnMut(&Buffer) -> Option<T>) -> io::Result<T> {
+        let invalid = || io::Error::other(NET);
+        let mut state = self.data.state.lock().map_err(|_| invalid())?;
+        loop {
+            if self.stop.check().is_err() {
+                return Err(invalid());
+            }
+            if let Some(v) = ready(&state) {
+                return Ok(v);
+            }
+            if state.finished.is_some() {
+                return Err(invalid());
+            }
+            state = self
+                .data
+                .changed
+                .wait_timeout(state, Duration::from_millis(100))
+                .map_err(|_| invalid())?
+                .0;
+        }
+    }
+}
+impl Read for RemoteReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let pos = self.pos as usize;
+        let written = self.wait(|b| {
+            if let Some(slice) = b.bytes.get(pos..).filter(|v| !v.is_empty()) {
+                let len = slice.len().min(out.len());
+                out[..len].copy_from_slice(&slice[..len]);
+                Some(len)
+            } else if b.finished == Some(Ok(())) {
+                Some(0)
+            } else {
+                None
+            }
+        })?;
+        self.pos += written as u64;
+        Ok(written)
+    }
+}
+impl Seek for RemoteReader {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let at = match from {
+            SeekFrom::Current(n) => self.pos.checked_add_signed(n),
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::End(n) => self
+                .wait(|b| {
+                    b.total
+                        .or_else(|| (b.finished == Some(Ok(()))).then_some(b.bytes.len() as u64))
+                })?
+                .checked_add_signed(n),
+        };
+        self.pos = at
+            .filter(|&p| p <= MAX_AUDIO as u64)
+            .ok_or_else(|| io::Error::other(NET))?;
+        Ok(self.pos)
+    }
+}
+
+struct Control {
+    stop: Stop,
+    sink: Mutex<Option<Arc<Sink>>>,
+    paused: AtomicBool,
+    volume: AtomicU32,
+    seek: AtomicU64,
+    position: AtomicU64,
+    ready: AtomicBool,
+    waiting: AtomicBool,
+}
+impl Control {
+    fn new(ms: u64, volume: f32) -> Self {
+        Self {
+            stop: Stop::default(),
+            sink: Mutex::new(None),
+            paused: AtomicBool::new(false),
+            volume: AtomicU32::new(volume.to_bits()),
+            seek: AtomicU64::new(if ms > 0 { ms } else { IDLE }),
+            position: AtomicU64::new(ms),
+            ready: AtomicBool::new(false),
+            waiting: AtomicBool::new(true),
+        }
+    }
+    fn sync(&self) {
+        if let Ok(dest) = self.sink.lock() {
+            if let Some(out) = dest.as_ref() {
+                out.set_volume(f32::from_bits(self.volume.load(Acquire)));
+                if self.stop.check().is_err() {
+                    out.stop();
+                } else if self.paused.load(Acquire) {
+                    out.pause();
+                } else {
+                    out.play();
+                }
+            }
+        }
+    }
+    fn detach(&self) {
+        if let Ok(mut dest) = self.sink.lock() {
+            if let Some(old) = dest.take() {
+                old.stop();
+            }
+        }
+    }
+    fn open(&self, create: &mut impl FnMut() -> Outcome<Sink>) -> Outcome<Arc<Sink>> {
+        self.stop.check()?;
+        let sink = Arc::new(create()?);
+        sink.pause();
+        *self.sink.lock().map_err(|_| OUTPUT)? = Some(sink.clone());
+        self.sync();
+        Ok(sink)
+    }
+    fn enqueue(&self, sink: &Arc<Sink>, chunk: SamplesBuffer<i16>) -> Outcome<bool> {
+        // A seek can retire a sink while a slow decoder is preparing the
+        // previous chunk. Never append to a stopped sink (which restarts it).
+        let active = self.sink.lock().map_err(|_| OUTPUT)?;
+        self.stop.check()?;
+        if self.seek.load(Acquire) != IDLE || active.as_ref().is_none_or(|s| !Arc::ptr_eq(s, sink))
+        {
+            return Ok(false);
+        }
+        sink.append(chunk);
+        Ok(true)
+    }
+}
+
+pub(super) struct Player {
+    ctrl: Arc<Control>,
+    events: Receiver<Outcome<()>>,
+}
+impl Player {
+    pub fn start(t: Track, profile: Option<Profile>, pos: u64, volume: f32) -> Self {
+        let ctrl = Arc::new(Control::new(pos, volume));
+        let shared = ctrl.clone();
+        let (tx, events) = mpsc::sync_channel(1);
+        let _ = thread::Builder::new()
+            .name("music-decoder".into())
+            .spawn(move || {
+                let outcome = run(&t, profile, &shared);
+                shared.detach();
+                shared.stop.cancel();
+                let _ = tx.send(outcome);
+            });
+        Self { ctrl, events }
+    }
+    pub fn ready(&self) -> bool {
+        self.ctrl.ready.load(Acquire)
+    }
+    pub fn paused(&self) -> bool {
+        self.ctrl.paused.load(Acquire)
+    }
+    pub fn waiting(&self) -> bool {
+        self.ctrl.waiting.load(Acquire)
+    }
+    pub fn position(&self) -> u64 {
+        self.ctrl.position.load(Acquire)
+    }
+    pub fn pause(&self, paused: bool) {
+        self.ctrl.paused.store(paused, Release);
+        self.ctrl.sync();
+    }
+    pub fn volume(&self, v: f32) {
+        self.ctrl.volume.store(v.clamp(0., 1.).to_bits(), Release);
+        self.ctrl.sync();
+    }
+    pub fn seek(&self, ms: u64) {
+        self.ctrl.seek.store(ms.min(MAX_MS), Release);
+        self.ctrl.position.store(ms.min(MAX_MS), Release);
+        self.ctrl.waiting.store(true, Release);
+        self.ctrl.detach();
+    }
+    pub fn ended(&self) -> Option<Outcome<()>> {
+        match self.events.try_recv() {
+            Ok(x) => Some(x),
+            Err(TryRecvError::Disconnected) => Some(Err(BAD_FILE)),
+            Err(TryRecvError::Empty) => None,
+        }
+    }
+}
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.ctrl.stop.cancel();
+        self.ctrl.detach();
+    }
+}
+
+fn run(t: &Track, profile: Option<Profile>, ctrl: &Arc<Control>) -> Outcome<()> {
+    match &t.source {
+        Location::Local(path) => {
+            let file = File::open(path).map_err(|_| "没有找到音频，请重新挂载磁盘或导入文件")?;
+            render(BufReader::new(file), ctrl, None, t.duration)
+        }
+        Location::Nas { .. } => {
+            let user = profile.ok_or("请重新连接飞牛曲库")?;
+            let buffer = Arc::new(BufferSlot::default());
+            let feed = buffer.clone();
+            let track = t.clone();
+            let stop = ctrl.stop.clone();
+            thread::Builder::new()
+                .name("music-stream".into())
+                .spawn(move || {
+                    let status = user.stream(&track, &stop, |part, size| feed.extend(part, size));
+                    feed.finish(status);
+                })
+                .map_err(|_| NET)?;
+            let source = RemoteReader {
+                data: buffer.clone(),
+                pos: 0,
+                stop: ctrl.stop.clone(),
+            };
+            render(source, ctrl, Some(&buffer), t.duration)
+        }
+    }
+}
+
+fn render<R: Read + Seek + Send + Sync + 'static>(
+    reader: R,
+    ctrl: &Control,
+    remote: Option<&BufferSlot>,
+    duration: u64,
+) -> Outcome<()> {
+    let decoder = Decoder::new(reader)
+        .map_err(|_| remote.and_then(BufferSlot::failure).unwrap_or(BAD_FILE))?;
+    ctrl.stop.check()?;
+    let (_stream, handle) = OutputStream::try_default().map_err(|_| OUTPUT)?;
+    feed_audio(decoder, ctrl, remote, duration, || {
+        Sink::try_new(&handle).map_err(|_| OUTPUT)
+    })
+}
+
+fn feed_audio(
+    mut decoder: impl Source<Item = i16>,
+    ctrl: &Control,
+    remote: Option<&BufferSlot>,
+    duration: u64,
+    mut create: impl FnMut() -> Outcome<Sink>,
+) -> Outcome<()> {
+    let mut sink = ctrl.open(&mut create)?;
+    let mut queued = VecDeque::<u64>::new();
+    let mut end = false;
+    let mut cursor = 0u64;
+    let mut base = 0u64;
+    loop {
+        ctrl.stop.check()?;
+        let target = ctrl.seek.swap(IDLE, Acquire);
+        if target != IDLE {
+            ctrl.waiting.store(true, Release);
+            ctrl.detach();
+            queued.clear();
+            decoder
+                .try_seek(Duration::from_millis(target))
+                .map_err(|_| {
+                    remote
+                        .and_then(BufferSlot::failure)
+                        .unwrap_or("当前音频无法定位，请从头播放或更换文件")
+                })?;
+            base = target;
+            cursor = 0;
+            end = false;
+            sink = ctrl.open(&mut create)?;
+        }
+        let left = sink.len();
+        while queued.len() > left {
+            queued.pop_front();
+        }
+        if let Some(at) = queued.front() {
+            let now = at
+                .saturating_add(sink.get_pos().as_millis() as u64)
+                .min(MAX_MS);
+            if ctrl.seek.load(Acquire) == IDLE {
+                ctrl.position.fetch_max(now, Release);
+            }
+        }
+        if end && left == 0 {
+            if let Some(failure) = remote.and_then(BufferSlot::failure) {
+                return Err(failure);
+            }
+            if cursor == 0 && base == 0 {
+                return Err(BAD_FILE);
+            }
+            if duration > 0 && base.saturating_add(cursor / 1000).saturating_add(5000) < duration {
+                return Err(if remote.is_some() { NET } else { BAD_FILE });
+            }
+            return Ok(());
+        }
+        if ctrl.paused.load(Acquire) || left >= 4 || end {
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+        let channels = decoder.channels();
+        let rate = decoder.sample_rate();
+        if !(1..=16).contains(&channels) || !(4_000..=384_000).contains(&rate) {
+            return Err(BAD_FILE);
+        }
+        let count = (rate as usize / 8) * channels as usize;
+        let chunk = decoder.by_ref().take(count).collect::<Vec<_>>();
+        ctrl.stop.check()?;
+        if ctrl.seek.load(Acquire) != IDLE {
+            continue;
+        }
+        if chunk.is_empty() {
+            end = true;
+            continue;
+        }
+        let at = base + cursor / 1000;
+        cursor += chunk.len() as u64 * 1_000_000 / u64::from(channels) / u64::from(rate);
+        if !ctrl.enqueue(&sink, SamplesBuffer::new(channels, rate, chunk))? {
+            continue;
+        }
+        queued.push_back(at);
+        ctrl.ready.store(true, Release);
+        ctrl.waiting.store(false, Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::files::sample_wav;
+    use super::super::work::CANCELLED;
+    use super::*;
+    #[test]
+    fn decoded_samples_seek_and_finish_on_an_in_memory_sink() {
+        let mut wav = sample_wav();
+        for pair in wav[44..].as_chunks_mut::<2>().0 {
+            pair.copy_from_slice(&8192_i16.to_le_bytes());
+        }
+        let decoder = Decoder::new(io::Cursor::new(wav)).unwrap();
+        let ctrl = Arc::new(Control::new(500, 0.5));
+        let output = ctrl.clone();
+        let (send, receive) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let result = feed_audio(decoder, &output, None, 1000, || {
+                let (sink, rx) = Sink::new_idle();
+                send.send(rx).map_err(|_| OUTPUT)?;
+                Ok(sink)
+            });
+            output.detach();
+            result
+        });
+        // Initial seek replaces the pre-seek output before the first sample.
+        let _unused = receive.recv_timeout(Duration::from_secs(3)).unwrap();
+        let mut audio = receive.recv_timeout(Duration::from_secs(3)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut samples = 0;
+        while !handle.is_finished() {
+            if std::time::Instant::now() > deadline {
+                ctrl.stop.cancel();
+                panic!("synthetic output did not finish");
+            }
+            for value in audio.by_ref().take(400) {
+                if value != 0. {
+                    assert!((value - 0.125).abs() < 0.001);
+                    samples += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        handle.join().unwrap().unwrap();
+        assert!(ctrl.ready.load(Acquire));
+        assert_eq!(samples, 4000);
+    }
+    #[test]
+    fn a_retired_sink_never_receives_late_audio() {
+        let ctrl = Control::new(0, 1.);
+        let sink = ctrl.open(&mut || Ok(Sink::new_idle().0)).unwrap();
+        ctrl.detach();
+        assert!(!ctrl
+            .enqueue(&sink, SamplesBuffer::new(1, 8000, vec![1_i16; 512]))
+            .unwrap());
+        assert!(sink.empty());
+    }
+    #[test]
+    fn progressive_reader_seeks_received_audio_and_checks_range() {
+        let bytes = sample_wav();
+        let data = Arc::new(BufferSlot::default());
+        let mut r = RemoteReader {
+            data: data.clone(),
+            pos: 0,
+            stop: Stop::default(),
+        };
+        data.extend(&bytes[..100], Some(bytes.len() as u64))
+            .unwrap();
+        assert_eq!(r.seek(SeekFrom::End(-10)).unwrap(), bytes.len() as u64 - 10);
+        assert!(r.seek(SeekFrom::Start(MAX_AUDIO as u64 + 1)).is_err());
+        data.extend(&bytes[100..], Some(bytes.len() as u64))
+            .unwrap();
+        data.finish(Ok(()));
+        let mut tail = Vec::new();
+        r.read_to_end(&mut tail).unwrap();
+        assert_eq!(tail, &bytes[bytes.len() - 10..]);
+        r.seek(SeekFrom::Start(0)).unwrap();
+        let mut decoder = Decoder::new(r).unwrap();
+        assert_eq!(decoder.channels(), 1);
+        assert_eq!(decoder.sample_rate(), 8_000);
+        assert_eq!(decoder.next(), Some(0));
+        decoder.try_seek(Duration::from_millis(500)).unwrap();
+        assert_eq!(decoder.next(), Some(0));
+    }
+    #[test]
+    fn incomplete_body_or_cancelled_read_is_not_eof() {
+        let data = Arc::new(BufferSlot::default());
+        let mut r = RemoteReader {
+            data: data.clone(),
+            pos: 0,
+            stop: Stop::default(),
+        };
+        data.finish(Err(NET));
+        assert!(r.read(&mut [0; 10]).is_err());
+        let mut r = RemoteReader {
+            data: Arc::new(BufferSlot::default()),
+            pos: 0,
+            stop: Stop::default(),
+        };
+        r.stop.cancel();
+        assert!(r.read(&mut [0; 1]).is_err());
+    }
+    #[test]
+    fn stop_and_seek_do_not_need_a_device() {
+        let ctrl = Arc::new(Control::new(0, 0.5));
+        let (_tx, events) = mpsc::sync_channel(1);
+        let p = Player {
+            ctrl: ctrl.clone(),
+            events,
+        };
+        p.pause(true);
+        p.seek(6000);
+        p.volume(0.25);
+        assert_eq!(p.position(), 6000);
+        assert!(p.paused());
+        drop(p);
+        assert_eq!(ctrl.stop.check(), Err(CANCELLED));
+    }
+}
