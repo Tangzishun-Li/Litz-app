@@ -44,21 +44,17 @@ fn heading(ui: &mut Ui, text: &str) {
 
 fn document_rows(ui: &mut Ui, rows: &[&Article], remote: bool) -> Option<Article> {
     let mut selected = None;
-    heading(
-        ui,
-        &format!(
-            "{}  ·  {}",
-            if remote {
-                "站点文档"
-            } else {
-                "本机副本"
-            },
-            rows.len()
-        ),
-    );
+    let section = if remote {
+        "站点文档"
+    } else {
+        "本机副本"
+    };
     if rows.is_empty() {
+        heading(ui, section);
         ui.small("暂无匹配的文档");
+        return None;
     }
+    heading(ui, &format!("{section}  ·  {}", rows.len()));
     for row in rows {
         ui.push_id((remote, &row.local), |ui| {
             card(ui, |ui| {
@@ -185,17 +181,13 @@ impl Blog {
                     if let Some(session) = &self.session {
                         heading(ui, &session.site);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(format!("工作室已连接  ·  {} 篇", self.remote.len()));
+                            ui.label("工作室已连接");
                             refresh = ui.button("刷新站点文档").clicked();
                             logout = ui.button("退出登录").clicked();
                         });
                     } else {
-                        heading(ui, "本机写作");
-                        ui.label("离线写 Markdown，自动保留草稿。登录后可保存站点版本或确认发布。");
                         ui.horizontal_wrapped(|ui| {
-                            if primary(ui, "写新文章", true) {
-                                self.create("post");
-                            }
+                            heading(ui, "本机写作");
                             if ui
                                 .add_enabled(!self.preview, Button::new("登录站点"))
                                 .clicked()
@@ -517,84 +509,143 @@ fn welcome(ui: &mut Ui, preview: bool) -> Option<&'static str> {
     const MINT: Color32 = Color32::from_rgb(133, 222, 198);
     const PAPER: Color32 = Color32::from_rgb(236, 243, 251);
     let mut choice = None;
-    Frame::new().fill(NAVY).corner_radius(18).inner_margin(22).show(ui,|ui|{
-        let width=ui.available_width();
-        ui.set_min_width(width);
-        let art=width>=460.;
-        if art {
-            let center=ui.next_widget_position()+vec2(width-82.,65.);
-            let p=|x:f32,y:f32| center+vec2(x,y);
-            let draw=ui.painter();
-            let shape=Rect::from_min_max(p(-50.,-50.),p(32.,50.));
-            draw.rect_filled(shape.translate(vec2(-12.,-6.)),8.,MINT);
-            draw.rect_filled(shape,8.,PAPER);
-            draw.rect_filled(Rect::from_min_max(p(-37.,-35.),p(-8.,-27.)),2.,NAVY);
-            for row in 0..5 {
-                let y=-13.+row as f32*11.;
-                draw.line_segment([p(-37.,y),p(if row==4 {-8.}else{17.},y)],Stroke::new(2_f32,Color32::from_rgb(117,144,169)));
+    Frame::new()
+        .fill(NAVY)
+        .corner_radius(18)
+        .inner_margin(22)
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.set_min_width(width);
+            let art = width >= 460.;
+            if art {
+                let center = ui.next_widget_position() + vec2(width - 82., 65.);
+                let p = |x: f32, y: f32| center + vec2(x, y);
+                let draw = ui.painter();
+                let shape = Rect::from_min_max(p(-50., -50.), p(32., 50.));
+                draw.rect_filled(shape.translate(vec2(-12., -6.)), 8., MINT);
+                draw.rect_filled(shape, 8., PAPER);
+                draw.rect_filled(Rect::from_min_max(p(-37., -35.), p(-8., -27.)), 2., NAVY);
+                for row in 0..5 {
+                    let y = -13. + row as f32 * 11.;
+                    draw.line_segment(
+                        [p(-37., y), p(if row == 4 { -8. } else { 17. }, y)],
+                        Stroke::new(2_f32, Color32::from_rgb(117, 144, 169)),
+                    );
+                }
+                let nib = p(8., 37.);
+                let end = p(48., -20.);
+                draw.line_segment(
+                    [nib, end],
+                    Stroke::new(12_f32, Color32::from_rgb(255, 191, 146)),
+                );
+                draw.circle_filled(end, 6., Color32::from_rgb(251, 166, 114));
+                draw.line_segment([nib, nib + vec2(-5., 7.)], Stroke::new(4_f32, NAVY));
             }
-            let nib=p(8.,37.);
-            let end=p(48.,-20.);
-            draw.line_segment([nib,end],Stroke::new(12_f32,Color32::from_rgb(255,191,146)));
-            draw.circle_filled(end,6.,Color32::from_rgb(251,166,114));
-            draw.line_segment([nib,nib+vec2(-5.,7.)],Stroke::new(4_f32,NAVY));
-        }
-        ui.scope(|ui|{
-            if art {ui.set_max_width(width-154.);}
-            ui.set_min_height(130.);
-            ui.label(RichText::new("本机写作").size(24.).strong().color(Color32::WHITE));
-            ui.label(RichText::new("用 Markdown 写文章和知识库。离线自动保存，登录后可提交站点草稿或确认发布。").color(PAPER));
-            ui.add_space(5.);
-            if ui.add_enabled(!preview,Button::new(RichText::new("登录站点").strong().color(NAVY)).fill(MINT).corner_radius(12)).clicked(){choice=Some("login");}
+            ui.scope(|ui| {
+                if art {
+                    ui.set_max_width(width - 154.);
+                }
+                ui.set_min_height(130.);
+                ui.label(
+                    RichText::new("本机写作")
+                        .size(24.)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.label(RichText::new("离线编辑 Markdown，草稿自动保存在本机。").color(PAPER));
+                ui.add_space(5.);
+                if ui
+                    .add(
+                        Button::new(RichText::new("写新文章").strong().color(NAVY))
+                            .fill(MINT)
+                            .corner_radius(12)
+                            .min_size(vec2(112., 34.)),
+                    )
+                    .clicked()
+                {
+                    choice = Some("post");
+                }
+            });
         });
-    });
     ui.add_space(6.);
-    heading(ui, "新建文档");
     let templates = [
-        ("post", "写新文章", "记录想法，整理成博客文章"),
-        ("wiki", "写知识库", "分目录整理笔记与参考资料"),
+        ("wiki", "新建知识库", "按目录整理笔记与参考资料"),
+        ("login", "登录站点", "管理站点草稿与发布文章"),
     ];
     let n = if ui.available_width() >= 540. { 2 } else { 1 };
     for chunk in templates.chunks(n) {
         ui.columns(n, |cols| {
             for (column, &(kind, title, subtitle)) in cols.iter_mut().zip(chunk) {
-                card(column, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(40., 40.), egui::Sense::hover());
-                        let p = |x: f32, y: f32| r.center() + vec2(x, y);
-                        let (bg, ink) = if kind == "post" {
-                            (
-                                Color32::from_rgb(255, 233, 219),
-                                Color32::from_rgb(175, 79, 41),
-                            )
-                        } else {
-                            (
-                                Color32::from_rgb(226, 240, 250),
-                                Color32::from_rgb(66, 87, 164),
-                            )
-                        };
-                        let draw = ui.painter_at(r);
-                        draw.rect_filled(r, 10., bg);
-                        if kind == "post" {
-                            draw.line_segment([p(-7., 7.), p(7., -7.)], Stroke::new(5_f32, ink));
-                            draw.circle_filled(p(-9., 9.), 1.6, ink);
-                            draw.line_segment([p(-2., 9.), p(10., 9.)], Stroke::new(2_f32, ink));
-                        } else {
-                            for x in [-9., -3., 3.] {
-                                draw.rect_filled(
-                                    Rect::from_min_max(p(x, -8.), p(x + 4., 8.)),
-                                    1.,
-                                    ink,
+                let enabled = kind != "login" || !preview;
+                let response = Frame::new()
+                    .corner_radius(16)
+                    .inner_margin(16)
+                    .fill(column.visuals().window_fill())
+                    .show(column, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        if !enabled {
+                            ui.disable();
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            let (r, _) =
+                                ui.allocate_exact_size(vec2(40., 40.), egui::Sense::hover());
+                            let p = |x: f32, y: f32| r.center() + vec2(x, y);
+                            let (bg, ink) = if kind == "login" {
+                                (
+                                    Color32::from_rgb(255, 233, 219),
+                                    Color32::from_rgb(175, 79, 41),
+                                )
+                            } else {
+                                (
+                                    Color32::from_rgb(226, 240, 250),
+                                    Color32::from_rgb(66, 87, 164),
+                                )
+                            };
+                            let draw = ui.painter_at(r);
+                            draw.rect_filled(r, 10., bg);
+                            if kind == "login" {
+                                let line = Stroke::new(1.8_f32, ink);
+                                draw.circle_stroke(r.center(), 11., line);
+                                draw.add(egui::Shape::ellipse_stroke(
+                                    r.center(),
+                                    vec2(5., 11.),
+                                    line,
+                                ));
+                                draw.line_segment([p(-11., 0.), p(11., 0.)], line);
+                            } else {
+                                for x in [-9., -3., 3.] {
+                                    draw.rect_filled(
+                                        Rect::from_min_max(p(x, -8.), p(x + 4., 8.)),
+                                        1.,
+                                        ink,
+                                    );
+                                }
+                                draw.line_segment(
+                                    [p(9., -6.), p(12., 7.)],
+                                    Stroke::new(3_f32, ink),
                                 );
                             }
-                            draw.line_segment([p(9., -6.), p(12., 7.)], Stroke::new(3_f32, ink));
-                        }
-                        if ui.button(RichText::new(title).size(17.).strong()).clicked() {
-                            choice = Some(kind);
-                        }
-                    });
-                    ui.small(subtitle);
-                });
+                            heading(ui, title);
+                        });
+                        ui.small(subtitle);
+                    })
+                    .response;
+                if enabled {
+                    let response = response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if response.hovered() || response.has_focus() {
+                        column.painter().rect_stroke(
+                            response.rect,
+                            16.,
+                            Stroke::new(1.5_f32, accent(column)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if response.clicked() {
+                        choice = Some(kind);
+                    }
+                }
             }
         });
     }
