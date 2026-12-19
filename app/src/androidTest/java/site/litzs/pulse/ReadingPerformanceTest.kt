@@ -19,9 +19,11 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import android.content.res.Configuration
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.allViews
@@ -50,6 +52,12 @@ class ReadingPerformanceTest {
     }
     private val volume=Volume(digest("bench-book"),"山野札记","星河","TXT",1L,
         List(3){ Leaf("章节 "+it,"part-"+it) })
+    private val volumePageKey = "音量键翻页"
+    private val hardwarePageKey = "方向键与翻页器"
+    private val pageKeySwitches = isToggleable() and (hasText(volumePageKey) or hasText(hardwarePageKey))
+    private val settingsHome = hasTestTag("litz-settings-list")
+    private val inSettingsHome = hasAnyAncestor(settingsHome)
+    private val pageKeyPanelTitle = hasText("按键翻页") and !inSettingsHome
 
     // Only the hosted, seeded emulator reaches these synthetic scenes.
     private fun capture(name:String, verify:((Bitmap)->Unit)? = null) {
@@ -350,6 +358,166 @@ class ReadingPerformanceTest {
         // This method is also scheduled on the Android 17 emulator. The real Activity,
         // shelf, native text and focused scrolling WebView must all agree with the fixture.
         novelPageKeysFromSettingsToReadingRoom()
+        compactPageKeySettings()
+    }
+
+    private fun withSettingsActivity(failureFrameName: String, block: (MainActivity) -> Unit) {
+        val intent = Intent(ctx, MainActivity::class.java).setAction(Destination.SETTINGS.action)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+            try {
+                ui.waitUntil(15_000) {
+                    ui.onAllNodes(settingsHome).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+                }
+                lateinit var host: MainActivity
+                scenario.onActivity { host = it }
+                block(host)
+            } catch (failure: Throwable) {
+                // Capture the real window before the nested ActivityScenario closes.
+                runCatching { capture(failureFrameName) }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+        }
+    }
+
+    private fun settingOnHome(label: String): SemanticsNodeInteraction {
+        ui.onNode(settingsHome).performScrollToNode(hasText(label))
+        return ui.onNode(inSettingsHome and hasText(label)).assertIsDisplayed()
+    }
+
+    private fun assertSettingsHomeOmits(matcher: SemanticsMatcher) {
+        val list = ui.onNode(settingsHome).assertIsDisplayed()
+        list.performScrollToIndex(0)
+        // A LazyColumn only composes nearby items. Check overlapping viewports all the way down.
+        repeat(24) {
+            ui.onNode(inSettingsHome and matcher).assertDoesNotExist()
+            val node = list.fetchSemanticsNode()
+            val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
+            if (ui.runOnIdle { range.value() >= range.maxValue() }) return
+            val step = node.boundsInRoot.height * .7f
+            list.performSemanticsAction(SemanticsActions.ScrollBy) { scroll -> assertTrue(scroll(0f, step)) }
+        }
+        fail("未能滚动到设置首页底部")
+    }
+
+    private fun openPageKeySettings(entry: SemanticsNodeInteraction = settingOnHome("阅读器设置")) {
+        entry.assertIsEnabled().assertHasClickAction().performTouchInput { click(center) }
+        ui.onNode(pageKeyPanelTitle).assertIsDisplayed()
+    }
+
+    private fun backFromPageKeySettings() {
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        awaitPageKeySettingsClosed()
+    }
+
+    private fun awaitPageKeySettingsClosed() {
+        ui.waitUntil(8_000) {
+            ui.onAllNodes(pageKeyPanelTitle or pageKeySwitches)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty() &&
+                ui.onAllNodes(settingsHome).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
+        ui.onNode(settingsHome).assertIsDisplayed()
+    }
+
+    private fun exercisePageKeySettings() {
+        assertSettingsHomeOmits(pageKeySwitches or hasText("小说按键翻页"))
+        settingOnHome("RSS 阅读")
+        settingOnHome("数据与版本")
+        settingOnHome("阅读")
+        val entry = settingOnHome("阅读器设置").assertHasClickAction()
+        capture("page-keys-entry")
+        openPageKeySettings(entry)
+        val volumeSwitch = ui.onNodeWithText(volumePageKey)
+        val hardwareSwitch = ui.onNodeWithText(hardwarePageKey)
+        volumeSwitch.assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+        hardwareSwitch.assertIsDisplayed().assertIsOn().performClick().assertIsOff()
+        volumeSwitch.assertIsOn()
+        capture("page-keys-settings")
+
+        backFromPageKeySettings()
+        val saved = ReadingStyle.load(ctx)
+        assertTrue(saved.volume)
+        assertFalse(saved.pageKeys)
+        openPageKeySettings()
+        volumeSwitch.assertIsDisplayed().assertIsOn()
+        hardwareSwitch.assertIsDisplayed().assertIsOff()
+
+        val parts = ctx.getSharedPreferences("sections_v3", 0)
+        val hadReaderFlag = parts.contains(Part.READER.name)
+        try {
+            runBlocking { Part.READER.change(ctx, false) }
+            awaitPageKeySettingsClosed()
+            assertSettingsHomeOmits(pageKeySwitches or hasText("阅读") or hasText("阅读器设置"))
+            settingOnHome("RSS 阅读")
+            settingOnHome("数据与版本")
+        } finally {
+            runBlocking { Part.READER.change(ctx, true) }
+            if (!hadReaderFlag) parts.edit().remove(Part.READER.name).apply()
+        }
+        awaitPageKeySettingsClosed()
+        openPageKeySettings()
+        volumeSwitch.assertIsDisplayed().assertIsOn()
+        hardwareSwitch.assertIsDisplayed().assertIsOff()
+        backFromPageKeySettings()
+    }
+
+    private fun compactPageKeySettings() {
+        val driver = InstrumentationRegistry.getInstrumentation()
+        fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+            driver.uiAutomation.executeShellCommand(command),
+        ).bufferedReader().use { it.readText().trim() }
+
+        // Apply the fixture to the whole hosted display so dialog windows receive the same configuration.
+        val original = Configuration(ctx.resources.configuration)
+        val sizeOverride = shell("wm size").lineSequence()
+            .firstOrNull { it.startsWith("Override size: ") }?.substringAfter(": ")
+        val fontOverride = shell("settings get system font_scale").toFloatOrNull()
+        val density = ctx.resources.displayMetrics.density
+        val widthDp = 312
+        val heightDp = 512
+        val fontScale = 1.5f
+        fun awaitDisplay(widthDp: Int, scale: Float) {
+            ui.waitUntil(10_000) {
+                val config = ctx.resources.configuration
+                config.screenWidthDp == widthDp && config.fontScale == scale
+            }
+        }
+        fun assertReadable(label: String, within: SemanticsMatcher) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            ui.onNode(hasText(label) and within, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertEquals(label, fontScale, layout.layoutInput.density.fontScale, .01f)
+            assertFalse(label, layout.hasVisualOverflow)
+            assertEquals(label, label.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        }
+        try {
+            shell("wm size ${(widthDp * density).toInt()}x${(heightDp * density).toInt()}")
+            shell("settings put system font_scale $fontScale")
+            awaitDisplay(widthDp, fontScale)
+            withSettingsActivity("page-keys-settings-large-type-failure") { host ->
+                assertEquals(widthDp, host.resources.configuration.screenWidthDp)
+                val entry = settingOnHome("阅读器设置")
+                assertReadable("阅读器设置", inSettingsHome)
+                openPageKeySettings(entry)
+                assertReadable("按键翻页", !inSettingsHome)
+                for (label in listOf(volumePageKey, hardwarePageKey)) {
+                    val switch = ui.onNode(pageKeySwitches and hasText(label))
+                    val node = switch.fetchSemanticsNode()
+                    if (node.boundsInRoot.height + 1f < node.size.height) switch.performScrollTo()
+                    val shown = switch.assertIsDisplayed().assertIsEnabled().assertHasClickAction().fetchSemanticsNode()
+                    assertTrue("$label 开关显示不完整", shown.boundsInRoot.height + 1f >= shown.size.height &&
+                        shown.boundsInRoot.width + 1f >= shown.size.width)
+                    assertReadable(label, !inSettingsHome)
+                }
+                capture("page-keys-settings-large-type")
+                backFromPageKeySettings()
+            }
+        } finally {
+            shell(sizeOverride?.let { "wm size $it" } ?: "wm size reset")
+            shell(fontOverride?.let { "settings put system font_scale $it" } ?: "settings delete system font_scale")
+            awaitDisplay(original.screenWidthDp, original.fontScale)
+        }
     }
 
     private fun novelPageKeysFromSettingsToReadingRoom() {
@@ -371,19 +539,7 @@ class ReadingPerformanceTest {
             }
             prefs.edit().putString("edition-main", old.toString()).apply()
             ReaderStore.rememberAt(ctx, book, opened = true)
-            val intent = Intent(ctx, MainActivity::class.java).setAction(Destination.SETTINGS.action)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ActivityScenario.launch<MainActivity>(intent).use { scenario ->
-                lateinit var host: MainActivity
-                scenario.onActivity { host = it }
-                try {
-                    exerciseNovelKeys(host, book)
-                } catch (failure: Throwable) {
-                    // Capture the real window before the nested ActivityScenario closes.
-                    runCatching { capture("page-keys-failure") }.exceptionOrNull()?.let(failure::addSuppressed)
-                    throw failure
-                }
-            }
+            withSettingsActivity("page-keys-failure") { host -> exerciseNovelKeys(host, book) }
         } finally {
             prefs.edit().putString("edition-main", previous).apply()
             runBlocking { ReaderStore.remove(ctx, book) }
@@ -422,14 +578,10 @@ class ReadingPerformanceTest {
             if (hold) assertTrue(window.dispatchKeyEvent(KeyEvent.changeTimeRepeat(down, time + 500, 2)))
             assertTrue(window.dispatchKeyEvent(KeyEvent.changeAction(down, KeyEvent.ACTION_UP)))
         }
-        val volume = "音量键翻页"
-        val hardware = "方向键与翻页器"
+        val volume = volumePageKey
+        val hardware = hardwarePageKey
         val shelf = hasTestTag("shelf-volume-" + book.id)
-        await(hasTestTag("litz-settings-list"))
-        ui.onNodeWithTag("litz-settings-list").performScrollToNode(hasText(hardware))
-        ui.onNodeWithText(volume).assertIsDisplayed().assertIsOff().performClick().assertIsOn()
-        ui.onNodeWithText(hardware).assertIsOn().performClick().assertIsOff()
-        capture("page-keys-settings")
+        exercisePageKeySettings()
         ui.onNodeWithTag("dock-BOOKS").performClick()
         await(shelf)
         val originalCallback = ui.runOnIdle { host.window.callback }
