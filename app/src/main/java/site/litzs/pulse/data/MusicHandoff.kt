@@ -39,6 +39,17 @@ internal object MusicHandoff {
     private fun code(t:Track)=t.document.substringAfter("litz-nas:","").substringAfter(':',"")
         .takeIf {it.matches(identity)}.orEmpty()
     private fun kind(t:Track)=when {t.onNas->"nas";t.phoneAudio->"local";else->"station"}
+    internal fun song(t: Track): JSONObject {
+        val kind = kind(t)
+        val data = JSONObject().put("kind", kind).put("title", safe(t.originalLabel.title).ifBlank { "无标题" })
+            .put("artist", safe(t.originalLabel.artist)).put("album", safe(t.originalLabel.album)).put("seconds", t.duration)
+        if (kind == "station" && t.key.matches(remote)) {
+            data.put("ref", t.key).put("provider", t.source.takeIf { it in Track.origins }.orEmpty())
+        }
+        // Only a device with a separately opened recording can resolve this reference.
+        if (kind == "nas" && code(t).isNotEmpty()) data.put("ref", digest("nas|" + code(t)))
+        return data
+    }
     fun encode(d:Deck):JSONObject {
         require(d.index in d.songs.indices && d.songs.size<=QueueIds.LIMIT)
         return JSONObject().put("version",1).put("position",if(d.ended)0 else d.position)
@@ -46,18 +57,7 @@ internal object MusicHandoff {
             // Optional zero-based slots. The sender's occurrence IDs never leave the phone.
             .also {if(d.mode==QueueMode.RANDOM && d.shuffled.isNotEmpty())it.put("shuffle",JSONArray(d.playbackIndices()))}
             .put("songs",JSONArray().apply {
-                for(t in d.songs){
-                    val kind=kind(t)
-                    val data=JSONObject().put("kind",kind).put("title",safe(t.originalLabel.title).ifBlank {"无标题"})
-                        .put("artist",safe(t.originalLabel.artist)).put("album",safe(t.originalLabel.album)).put("seconds",t.duration)
-                    if(kind=="station" && t.key.matches(remote)) {
-                        data.put("ref",t.key).put("provider",t.source.takeIf {it in Track.origins}.orEmpty())
-                    }
-                    // Hash personal library IDs. Only a phone that has independently opened
-                    // this recording can use this fast path. No foreign path becomes a URI.
-                    if(kind=="nas" && code(t).isNotEmpty()) data.put("ref",digest("nas|"+code(t)))
-                    put(data)
-                }
+                for (t in d.songs) put(song(t))
             })
     }
     private fun matchKey(t:Track)=t.originalLabel.title.musicKey()+"\u0000"+t.originalLabel.artist.musicKey()

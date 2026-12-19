@@ -90,6 +90,10 @@ internal class ReaderSession(
     }
 
     suspend fun open() = local(true) { Unit }
+
+    // Reuse the foreground session's account fence, disk mutex and publication
+    // path, including widget privacy. No network or provider outbox is involved.
+    internal suspend fun <T> relayTransaction(publish: Boolean, block: ReaderStore.() -> T) = local(publish, block)
     suspend fun article(id: String) = local { this.article(id) }
     suspend fun openArticle(id: String) = local { this.openArticle(id) }
     suspend fun page(id: String) = local { this.page(id) }
