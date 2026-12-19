@@ -5,6 +5,7 @@ mod content;
 pub(crate) mod markup;
 mod reader;
 mod sources;
+pub(crate) mod speech;
 pub(crate) use content::{decode, digest, read_binary};
 pub(crate) mod runtime;
 mod state;
@@ -175,6 +176,11 @@ impl Books {
         self.close_book();
         self.pictures.reset();
         self.save(cx);
+    }
+    pub fn leave_page(&mut self) {
+        if let Some(r) = self.reader.as_mut() {
+            r.speech.stop();
+        }
     }
     fn close_book(&mut self) {
         if let Some(session) = self.reader.take() {
@@ -496,7 +502,14 @@ impl Books {
                 books, preferences, ..
             } = &mut self.shelf;
             let leave = if let Some(book) = books.iter_mut().find(|v| v.id == r.id) {
-                r.ui(ui, book, preferences, &mut self.pictures, &mut self.changes)
+                r.ui(
+                    ui,
+                    book,
+                    preferences,
+                    &mut self.pictures,
+                    &mut self.changes,
+                    cx.store.is_preview(),
+                )
             } else {
                 true
             };

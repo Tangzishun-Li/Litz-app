@@ -33,11 +33,14 @@ pub(super) struct Reader {
     fraction: f32,
     saved: i64,
     find: Option<String>,
+    focus_find: bool,
     anchor: Option<usize>,
     goto: bool,
     /// Keep image heights even after texture eviction to stop scroll jumps.
     shapes: HashMap<String, Vec2>,
     focus: Option<String>,
+    pub speech: super::super::books::speech::Speech,
+    visible_line: usize,
 }
 
 impl Reader {
@@ -61,15 +64,19 @@ impl Reader {
             fraction: entry.progress,
             saved: now_ms(),
             find: None,
+            focus_find: false,
             anchor: None,
             goto: false,
             shapes: HashMap::new(),
             focus: None,
+            speech: Default::default(),
+            visible_line: 0,
         };
         reader.load(ctx, entry, cache, requested_full);
         reader
     }
     fn load(&mut self, ctx: &egui::Context, e: &Entry, cache: &Cache, prefer: bool) {
+        self.speech.stop();
         let cache = cache.clone();
         let key = e.body.clone();
         let full = e.full.clone();
@@ -95,7 +102,7 @@ impl Reader {
     }
 
     fn fetch(&mut self, ctx: &egui::Context, e: &Entry, cache: &Cache) {
-        let Some(url) = media(&e.link, None) else {
+        let Some(url) = runtime::article(&e.link) else {
             self.status = "原文地址不可用，继续显示订阅内容".into();
             return;
         };
@@ -104,7 +111,7 @@ impl Reader {
         self.status = "正在补全正文".into();
         self.supplement = false;
         self.task = Some(Job::launch(ctx, move |cancel| {
-            let (url, raw) = get(&url, 3 << 20, &cancel)?;
+            let (url, raw) = runtime::get_article(&url, 3 << 20, &cancel)?;
             let body = parser::body(&decode(&raw)?, Some(&url), true);
             if body.chars() <= len || body.chars() < 60 {
                 return Err("未找到更完整的正文，已保留订阅内容".into());
@@ -146,6 +153,10 @@ impl Reader {
                     .desired_width(190.)
                     .char_limit(128),
             );
+            if self.focus_find {
+                input.request_focus();
+                self.focus_find = false;
+            }
             let text = q.trim().to_lowercase();
             let hits: Vec<_> = if text.is_empty() {
                 vec![]
@@ -158,7 +169,7 @@ impl Reader {
                     .map(|(i, _)| i)
                     .collect()
             };
-            if input.changed() {
+            if input.changed() || self.anchor.is_none() && !hits.is_empty() {
                 self.anchor = hits.first().copied();
                 self.goto = true;
             }
@@ -169,15 +180,20 @@ impl Reader {
                     self.anchor = Some(hits[(current.unwrap_or(0) + hits.len() - 1) % hits.len()]);
                     self.goto = true;
                 }
-                if ui.button("下一个").clicked()
-                    || input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                {
+                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if enter {
+                    input.request_focus();
+                }
+                if ui.button("下一个").clicked() || enter {
                     self.anchor = Some(hits[current.map_or(0, |i| (i + 1) % hits.len())]);
                     self.goto = true;
                 }
             }
             close = ui.button("完成").clicked();
         });
+        if self.goto {
+            self.speech.stop();
+        }
         if close {
             self.find = None;
             self.anchor = None;
@@ -316,6 +332,7 @@ impl Feeds {
                         row.full = hash;
                         self.dirty = true;
                     }
+                    r.speech.stop();
                     r.body = done.body;
                     r.full = done.full;
                     r.status.clear();
@@ -672,8 +689,20 @@ impl Feeds {
         let preview = cx.store.is_preview();
         ui.horizontal_wrapped(|ui| {
             close = ui.button("‹  返回").clicked();
+            if let Some(s) =
+                source.filter(|_| prefs.images && !preview && ui.available_width() > 650.)
+            {
+                thumb(
+                    ui,
+                    &mut self.pictures,
+                    Some(cache),
+                    &s.icon,
+                    &s.title,
+                    Vec2::splat(22.),
+                );
+            }
             ui.label(
-                RichText::new(source.map_or("RSS", |s| s.title.as_str()))
+                RichText::new(source.map_or_else(|| "RSS".into(), |s| parser::clean(&s.title, 18)))
                     .strong()
                     .color(accent(ui)),
             );
@@ -681,7 +710,10 @@ impl Feeds {
                 ui.weak(time_label(row.date));
             }
             if !row.author.is_empty() {
-                ui.weak(&row.author);
+                ui.weak(parser::clean(&row.author, 18));
+            }
+            if r.task.is_none() {
+                r.speech.toolbar(ui, &r.body.lines, r.visible_line, preview);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button("•••", |ui| {
@@ -698,9 +730,11 @@ impl Feeds {
                     }
                     if ui.button("查找正文").clicked() {
                         r.find = Some(String::new());
+                        r.anchor = None;
+                        r.focus_find = true;
                         ui.close_menu();
                     }
-                    if let Some(url) = media(&row.link, None).filter(|_| !preview) {
+                    if let Some(url) = runtime::article(&row.link).filter(|_| !preview) {
                         if ui.button("在浏览器中打开原文").clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(url.to_string()));
                             ui.close_menu();
@@ -756,14 +790,18 @@ impl Feeds {
                 }
             });
         });
+        r.speech.feedback(ui);
         if request_full {
+            r.speech.stop();
             r.fetch(ui.ctx(), row, cache);
         }
         if request_body {
+            r.speech.stop();
             r.load(ui.ctx(), row, cache, false);
         }
         if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
-            r.find = Some(String::new());
+            r.find.get_or_insert_with(String::new);
+            r.focus_find = true;
         }
         r.search(ui);
         ui.add_space(5.);
@@ -777,8 +815,21 @@ impl Feeds {
         };
         if r.body.lines.is_empty() && r.body.pictures.is_empty() && r.task.is_some() {
             ui.spinner();
+            let key = row.key.clone();
+            let change = mark.map(|flag| (flag, !row.value(flag)));
+            let queue = jump.as_ref().map(|_| r.queue.clone());
+            if let Some((flag, value)) = change {
+                self.mark(cx.store, &key, flag, value);
+            }
+            if close {
+                self.leave_article();
+            } else if let Some((id, q)) = jump.zip(queue) {
+                self.open_article(ui.ctx(), cx.store, &id, q);
+            }
             return;
         }
+        let mut first = None;
+        let speaking_jump = r.speech.jump();
         let w = ui.available_width();
         let content = surface(ui)
             .show(ui, |ui| {
@@ -874,13 +925,20 @@ impl Feeds {
                                     let mut text = RichText::new(line)
                                         .size(prefs.font)
                                         .line_height(Some(prefs.font * prefs.spacing));
-                                    if r.anchor == Some(line_number) {
+                                    if r.anchor == Some(line_number)
+                                        || r.speech.paragraph() == Some(line_number)
+                                    {
                                         text =
                                             text.background_color(accent(ui).gamma_multiply(0.2));
                                     }
                                     let response =
                                         ui.add(egui::Label::new(text).wrap().selectable(true));
-                                    if r.goto && r.anchor == Some(line_number) {
+                                    if first.is_none() && ui.is_rect_visible(response.rect) {
+                                        first = Some(line_number);
+                                    }
+                                    if r.goto && r.anchor == Some(line_number)
+                                        || speaking_jump == Some(line_number)
+                                    {
                                         response.scroll_to_me(Some(Align::Center));
                                     }
                                     ui.add_space(6.);
@@ -907,6 +965,9 @@ impl Feeds {
                 })
             })
             .inner;
+        if let Some(i) = first {
+            r.visible_line = i;
+        }
         let extent = (content.content_size.y - content.inner_rect.height()).max(0.);
         if r.seek.is_some() && !r.goto && (extent - r.extent).abs() > 1. {
             ui.ctx().request_repaint();

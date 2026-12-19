@@ -342,6 +342,11 @@ impl Feeds {
         };
         self.task.clear();
     }
+    pub fn leave_page(&mut self) {
+        if let Some(r) = self.reader.as_mut() {
+            r.speech.stop();
+        }
+    }
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
         self.cancel();
         self.leave_article();
