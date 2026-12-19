@@ -1,7 +1,9 @@
 package site.litzs.pulse.sync
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.Context
 import android.os.PersistableBundle
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -12,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -30,6 +33,7 @@ import site.litzs.pulse.data.NasAccess
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.RssRequests
 import site.litzs.pulse.interests.InterestVault
+import site.litzs.pulse.ui.CodeCamera
 import site.litzs.pulse.ui.Mark
 import site.litzs.pulse.ui.Shortcut
 import site.litzs.pulse.ui.SoftSea
@@ -141,13 +145,54 @@ private fun SyncDialog(close: () -> Unit) {
     }
 }
 
+/** Strict transport for the first owner only. Do not trim, case-fold, or accept
+ * the abbreviated URLs supported by the separate manual fields. */
+internal class OwnerSetup private constructor(val address: String, val code: String) {
+    companion object {
+        private val route = Regex("""https://(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]{1,5})?/litz-sync/v1/""")
+
+        fun parse(text: CharSequence?): OwnerSetup? {
+            if (text == null || text.length > 480 + 2 + 28 + 2) return null
+            val lines = text.toString().replace("\r\n", "\n").removeSuffix("\n")
+            val split = lines.indexOf('\n')
+            if (split !in 1..480) return null
+            val address = lines.substring(0, split)
+            val code = lines.substring(split + 1)
+            if (code.length != 28 || !code.startsWith("O-") || !code.matches(syncCode) || !address.matches(route)) return null
+            if (runCatching { syncAddress(address) }.isFailure) return null
+            return OwnerSetup(address, code)
+        }
+
+        fun fromClip(clip: ClipData?): OwnerSetup? {
+            if (clip == null || clip.itemCount != 1 ||
+                !clip.description.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)) return null
+            val item = clip.getItemAt(0)
+            // Never resolve a clipboard URI, open an intent or interpret markup.
+            if (item.intent != null || item.uri != null || item.htmlText != null) return null
+            return parse(item.text)
+        }
+    }
+}
+
 @Composable
-private fun JoinPanel(busy: Boolean, submit: Submit, staged: StagedKey?) {
+internal fun JoinPanel(
+    busy: Boolean, submit: (suspend () -> String) -> Unit, staged: StagedKey?,
+    readClip: (Context) -> ClipData? = { it.getSystemService(ClipboardManager::class.java)?.primaryClip },
+) {
     val context = LocalContext.current.applicationContext
     var address by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var review by remember(staged) { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf("") }
+    fun prefill(setup: OwnerSetup) {
+        address = setup.address
+        code = setup.code
+        key = ""
+        review = false
+        preview = "已填入首机配对信息。请先核对服务地址，再点确认配对。\n" + setup.address
+    }
     val validAddress = remember(address) { runCatching { syncAddress(address) }.isSuccess }
     val first = code.startsWith("O-")
     val recovery = code.startsWith("R-")
@@ -156,13 +201,31 @@ private fun JoinPanel(busy: Boolean, submit: Submit, staged: StagedKey?) {
     Text("连接自建中转", style = MaterialTheme.typography.titleMedium)
     Text("手机离线时，电脑可继续使用已同步的内容。中转保存加密记录，能看到类别、时间和大小。原书与音频请走局域网或飞牛。")
     Text("与手机监控、Mac 只读配对相互独立。配对后还需选择范围并开启同步。", style = MaterialTheme.typography.bodySmall)
+    OutlinedButton({ scanning = true }, Modifier.fillMaxWidth(), enabled = !busy) { Text("扫描首机配对码") }
+    OutlinedButton({
+        val setup = runCatching { OwnerSetup.fromClip(readClip(context)) }.getOrNull()
+        if (setup == null) preview = "请复制完整的两行首机配对信息。原输入未变。"
+        else prefill(setup)
+    }, Modifier.fillMaxWidth(), enabled = !busy) { Text("粘贴首机配对信息") }
+    if (preview.isNotEmpty()) Text(preview, style = MaterialTheme.typography.bodySmall)
+    if (scanning) CodeCamera(
+        title = "扫描首机配对码", help = "对准自建服务提供的二维码。扫码仅填入地址和一次码。",
+        invalid = "请扫描首台管理设备的配对码。", close = { scanning = false },
+    ) { raw ->
+        val setup = OwnerSetup.parse(raw)
+        if (setup == null || busy) false else {
+            prefill(setup)
+            scanning = false
+            true
+        }
+    }
     OutlinedTextField(
-        address, { address = it.trim().take(2048) }, Modifier.fillMaxWidth(),
+        address, { address = it.trim().take(2048); preview = "" }, Modifier.fillMaxWidth(),
         label = { Text("HTTPS 服务地址") }, placeholder = { Text("https://sync.example.org/litz-sync/v1/") },
         singleLine = true, enabled = !busy, isError = address.isNotBlank() && !validAddress,
     )
     OutlinedTextField(
-        code, { code = it.trim().uppercase().take(64) }, Modifier.fillMaxWidth(),
+        code, { code = it.trim().uppercase().take(64); preview = "" }, Modifier.fillMaxWidth().testTag("sync-pair-code"),
         label = { Text("一次性配对码") }, singleLine = true, enabled = !busy,
         visualTransformation = PasswordVisualTransformation(),
     )
@@ -171,7 +234,7 @@ private fun JoinPanel(busy: Boolean, submit: Submit, staged: StagedKey?) {
     } else {
         Text("成员请用 M- 邀请码和原空间密钥。恢复请用 R- 码和原密钥。密钥只在设备间离线传递。")
         OutlinedTextField(
-            key, { key = it.trim().take(128) }, Modifier.fillMaxWidth(),
+            key, { key = it.trim().take(128) }, Modifier.fillMaxWidth().testTag("sync-pair-secret"),
             label = { Text("空间密钥") }, singleLine = true, enabled = !busy,
             visualTransformation = PasswordVisualTransformation(),
         )
