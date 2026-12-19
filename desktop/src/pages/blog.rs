@@ -396,12 +396,29 @@ impl Blog {
         false
     }
 
+    /// The host calls this before removing a session from its slot, including on exit.
+    pub(crate) fn prepare_close(&mut self, store: &mut Store) -> Result<(), String> {
+        if self.editor.as_ref().is_some_and(|e| e.dirty.is_some()) {
+            if let Err(error) = self.save_local(store) {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.close = false;
+                }
+                self.message = format!("博客草稿尚未保存。{error}");
+                return Err(self.message.clone());
+            }
+        }
+        Ok(())
+    }
+
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
         self.pending = None;
-        if self.editor.as_ref().is_some_and(|e| e.dirty.is_some()) {
-            if let Err(e) = self.save_local(cx.store) {
-                cx.notice = Some(format!("博客草稿尚未保存。{e}"));
-            }
+        self.session = None;
+        self.remote.clear();
+        self.password = Zeroizing::default();
+        self.otp = Zeroizing::default();
+        if let Err(error) = self.prepare_close(cx.store) {
+            cx.notice = Some(error);
+            return;
         }
         *self = Self::default();
     }
