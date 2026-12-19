@@ -210,6 +210,8 @@ impl Edit {
         field(ui, &mut self.plan.label, "套餐别名", 40, false);
         if !self.plan.link.is_empty() {
             ui.checkbox(&mut self.remove_link, "移除原链接和用量，仅记录到期日");
+        } else {
+            ui.checkbox(&mut self.remove_link, "仅记录到期日");
         }
         if !self.remove_link {
             field(
@@ -432,12 +434,22 @@ impl Nodes {
         } else if active > 0 {
             format!("{active} 个自有节点有新采样")
         } else {
-            "流量与到期提醒".into()
+            if self.data.plans.is_empty() && !self.data.owned.is_empty() {
+                "请更新流量快照".into()
+            } else {
+                "查看流量与到期提醒".into()
+            }
         };
         summary(
             cx.store,
             "nodes",
-            format!("{} 个套餐", self.data.plans.len()),
+            if !self.data.plans.is_empty() {
+                format!("{} 个套餐", self.data.plans.len())
+            } else if !self.data.owned.is_empty() {
+                format!("{} 个自有节点", self.data.owned.len())
+            } else {
+                "添加订阅或到期日".into()
+            },
             details.clone(),
         );
         if !due.is_empty() && cx.notice.is_none() {
@@ -535,7 +547,10 @@ impl Nodes {
                             self.active = None;
                             self.auto = false;
                         }
-                    } else if !self.blocked && self.browse() {
+                    } else if !self.blocked
+                        && self.browse()
+                        && (!self.data.plans.is_empty() || !self.data.owned.is_empty())
+                    {
                         if primary(ui, "添加套餐") {
                             self.edit = Some(Edit::new(None, &self.data.plans));
                             self.problem = None;
@@ -580,6 +595,44 @@ impl Nodes {
                     });
                     return;
                 }
+                if self.data.plans.is_empty() && self.data.owned.is_empty() {
+                    use super::{guide, options, Mark};
+                    tile(ui, |ui| {
+                        guide(ui, Mark::Meter, "查看套餐剩余流量", "添加服务商提供的 HTTPS 订阅地址。查询时由本机直连服务商，只读取流量和到期信息。");
+                        if primary(ui, "添加套餐") {
+                            self.edit = Some(Edit::new(None, &self.data.plans));
+                            self.problem = None;
+                        }
+                        muted(ui, "订阅链接仅保存在本机加密区。");
+                    });
+                    if let Some(index) = options(
+                        ui,
+                        [
+                            (
+                                Mark::Calendar,
+                                "到期提醒",
+                                "只填写套餐名称和日期，运行 Litz 时即可收到提醒。",
+                                "记录到期日",
+                            ),
+                            (
+                                Mark::Import,
+                                "自有节点",
+                                "粘贴 v1 流量快照，查看今日用量、月累计和收发速率。",
+                                "导入节点快照",
+                            ),
+                        ],
+                    ) {
+                        if index == 0 {
+                            let mut edit = Edit::new(None, &self.data.plans);
+                            edit.remove_link = true;
+                            self.edit = Some(edit);
+                        } else {
+                            self.import = Some(String::new());
+                        }
+                        self.problem = None;
+                    }
+                    return;
+                }
                 self.owned(ui, cx.query);
                 let rows: Vec<_> = self
                     .data
@@ -589,12 +642,9 @@ impl Nodes {
                     .filter(|(_, p)| matched(cx.query, &p.label))
                     .collect();
                 if self.data.plans.is_empty() {
-                    tile(ui, |ui| {
-                        sub(ui, "套餐流量与到期日");
-                        ui.label("添加 HTTPS 订阅，或只记录到期日。没有账户也可使用。");
-                        muted(ui, "链接保存在本机加密区，不会上传到只读网关。");
-                    });
-                } else if rows.is_empty() {
+                    return;
+                }
+                if rows.is_empty() {
                     muted(ui, "没有匹配的套餐");
                 } else {
                     sub(ui, format!("服务商套餐  {}", rows.len()));
