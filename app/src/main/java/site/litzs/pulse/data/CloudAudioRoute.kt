@@ -49,6 +49,10 @@ internal object CloudAudioRoute {
         recent.value = emptyMap()
     }
 
+    @Synchronized fun interruptTransfers() {
+        current?.interruptTransfers()
+    }
+
     @Synchronized fun session(c: Context): AudioLane {
         val app = c.applicationContext
         val routes = ServiceProfile.routes
@@ -82,6 +86,13 @@ internal object CloudAudioRoute {
 }
 
 internal class AudioRouteChanged : IOException("播放线路已变更，请重新播放")
+internal class AudioNetworkDelay : IOException()
+
+private fun Exception.redacted(): IOException = when (this) {
+    is AudioNetworkDelay, is java.net.SocketTimeoutException, is java.net.SocketException,
+    is java.net.UnknownHostException, is java.io.EOFException -> AudioNetworkDelay()
+    else -> IOException()
+}
 
 /** No destination from a song or its metadata. OkHttp may bypass DNS for IP literals,
  * so check their raw spelling and address before constructing the playback request. */
@@ -167,11 +178,14 @@ internal object AudioOrigin {
                 val result = chain.proceed(chain.request())
                 if (result.code != 200 && result.code != 206) {
                     result.close()
+                    if (result.code in transientCodes) throw AudioNetworkDelay()
                     throw IOException()
                 }
                 result
             }.build()
     }
+
+    val transientCodes = setOf(408, 500, 502, 503, 504)
 }
 
 /** A single account generation. No lock is held over DNS, discovery or audio I/O. */
@@ -195,6 +209,10 @@ internal class AudioLane(
         stopped = true
         cached = null
         fetching?.complete(null)
+        interruptTransfers()
+    }
+
+    @Synchronized fun interruptTransfers() {
         calls.forEach { it.cancel() }
         calls.clear()
     }
@@ -281,15 +299,16 @@ internal class AudioLane(
         try {
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    ready.completeExceptionally(IOException())
+                    ready.completeExceptionally(e.redacted())
                 }
                 override fun onResponse(call: Call, response: Response) {
                     try {
+                        if (response.code in AudioOrigin.transientCodes) throw AudioNetworkDelay()
                         validate(response)
                         if (!ready.complete(response)) response.close()
-                    } catch (_: Exception) {
+                    } catch (failure: Exception) {
                         response.close()
-                        ready.completeExceptionally(IOException())
+                        ready.completeExceptionally(failure.redacted())
                     }
                 }
             })
@@ -300,6 +319,8 @@ internal class AudioLane(
             call.cancel()
             if (!ready.cancel(false)) ready.thenAccept { it.close() }
             if (failure is InterruptedException) Thread.currentThread().interrupt()
+            if (failure is java.util.concurrent.TimeoutException || failure.cause is AudioNetworkDelay)
+                throw AudioNetworkDelay()
             throw IOException()
         }
     }

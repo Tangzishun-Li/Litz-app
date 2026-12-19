@@ -7,6 +7,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.media3.common.C
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.test.platform.app.InstrumentationRegistry
@@ -80,6 +82,7 @@ class MusicFastStartTest {
         assertArrayEquals(f.contents, f.read())
         assertEquals(listOf(f.discovery, f.fast, f.fast, f.fast, f.fast), f.paths)
         assertEquals(listOf(null, null, "bytes=41-84", "bytes=128-", null), f.requests.map { it.header("Range") })
+        assertEquals(listOf(null, null, f.etag, f.etag, null), f.requests.map { it.header("If-Match") })
         assertEquals(5, f.requests.map { it.header("X-Pulse-Nonce") }.distinct().size)
         for (request in f.requests) {
             val discovery = request.url.encodedPath == f.discovery
@@ -87,7 +90,7 @@ class MusicFastStartTest {
             assertEquals(if (discovery) "/music/audio-route" else f.fast, request.header("X-Pulse-Sig"))
             assertEquals("GET", request.method)
             assertEquals("identity", request.header("Accept-Encoding"))
-            assertTrue(request.headers.names().all { it in setOf("Accept-Encoding", "Range",
+            assertTrue(request.headers.names().all { it in setOf("Accept-Encoding", "Range", "If-Match",
                 "X-Pulse-Key", "X-Pulse-Sig", "X-Pulse-Time", "X-Pulse-Nonce") })
         }
         f.time += 181_000
@@ -95,10 +98,82 @@ class MusicFastStartTest {
         assertEquals(2, f.paths.count { it == f.discovery })
     }
 
+    @Test fun cloudAudioHandlesExactEndOutOfBoundsAndShortFinalRange() {
+        val f = CloudAudioFixture()
+        val source = f.source()
+        assertEquals(256, f.contents.size)
+        f.read(source)
+        val buffer = ByteArray(12)
+        for (request in listOf(f.spec(256), f.spec(256, 12))) {
+            try {
+                assertEquals(if (request.length < 0) 0L else 12L, source.open(request))
+                assertEquals(request.uri, source.uri)
+                assertEquals(0, source.read(buffer, 0, 0))
+                assertEquals(C.RESULT_END_OF_INPUT, source.read(buffer, 0, buffer.size))
+            } finally { source.close() }
+        }
+        try {
+            val failure = runCatching { source.open(f.spec(257)) }.exceptionOrNull()
+            assertTrue(failure is java.io.IOException && DataSourceException.isCausedByPositionOutOfRange(failure))
+        } finally { source.close() }
+        assertEquals(listOf(f.discovery, f.fast), f.paths)
+        f.adjust = { it.header("X-Private", "not-for-the-player") }
+        try {
+            assertEquals(12L, source.open(f.spec(250, 12)))
+            assertEquals(listOf("6"), source.responseHeaders["Content-Length"])
+            assertEquals(listOf("6"), source.responseHeaders["CONTENT-length"])
+            assertEquals(listOf("bytes 250-255/256"), source.responseHeaders["CONTENT-RANGE"])
+            assertNull(source.responseHeaders["X-Private"])
+            assertEquals(6, source.read(buffer, 0, buffer.size))
+            assertArrayEquals(f.contents.copyOfRange(250, 256), buffer.copyOf(6))
+            assertEquals(C.RESULT_END_OF_INPUT, source.read(buffer, 0, buffer.size))
+        } finally { source.close() }
+        assertNull(source.uri)
+        assertTrue(source.responseHeaders.isEmpty())
+        assertEquals(listOf("bytes=250-255"), f.requests.last().headers("Range"))
+        assertEquals(listOf(f.etag), f.requests.last().headers("If-Match"))
+        assertEquals(listOf(f.discovery, f.fast, f.fast), f.paths)
+    }
+
+    @Test fun timeoutRetainsTheRecordingAcrossRetryAndServiceRebuild() {
+        val f = CloudAudioFixture()
+        val first = f.source()
+        f.read(first)
+        f.before = { throw java.net.SocketTimeoutException() }
+        val failure = runCatching { f.read(first, f.spec(96)) }.exceptionOrNull()
+        assertTrue(failure is AudioInterrupted)
+        f.before = {}
+        f.session.failed() // Even a cooldown must not switch an active recording to preview.
+        assertArrayEquals(f.contents.copyOfRange(96, 256), f.read(first, f.spec(96)))
+        val resume = f.spec(128).buildUpon().setCustomData((failure as AudioInterrupted).recording).build()
+        assertArrayEquals(f.contents.copyOfRange(128, 256), f.read(f.source(), resume))
+        f.etag = "\"replacement\""
+        assertTrue(runCatching { f.read(f.source(), resume) }.exceptionOrNull() is AudioRouteChanged)
+        assertFalse(f.paths.contains(f.original))
+        assertTrue(f.requests.drop(2).all { it.header("If-Match") == "\"one\"" })
+        assertEquals(f.requests.size, f.requests.map { it.header("X-Pulse-Nonce") }.distinct().size)
+    }
+
+    @Test fun cloudAudioStopsBufferingImmediatelyWhenWifiOnlyDisallowsTheNewNetwork() {
+        val f = CloudAudioFixture()
+        val source = f.source()
+        try {
+            source.open(f.spec())
+            val bytes = ByteArray(4)
+            assertEquals(4, source.read(bytes, 0, 4))
+            f.connected = false
+            f.session.interruptTransfers()
+            assertTrue(runCatching { source.read(bytes, 0, 4) }.exceptionOrNull() is StreamRestricted)
+            assertEquals(listOf(f.discovery, f.fast), f.paths)
+        } finally { source.close() }
+        f.connected = true
+        assertArrayEquals(f.contents.copyOfRange(4, 256), f.read(source, f.spec(4)))
+    }
+
     @Test fun cloudAudioFallsBackOnceBeforeFirstByteThenCoolsDown() {
         val bad = listOf<(Response.Builder) -> Unit>(
             { it.code(302).header("Location", "https://elsewhere.invalid") },
-            { it.code(503) }, { it.code(206) }, { it.header("Content-Encoding", "gzip") },
+            { it.code(412) }, { it.code(503) }, { it.code(206) }, { it.header("Content-Encoding", "gzip") },
             { it.header("Content-Type", "application/octet-stream") },
             { it.header("Content-Length", "2") }, { it.addHeader("Content-Length", "256") },
             { it.body("<html>".repeat(42).plus("....").toResponseBody()) },
@@ -131,7 +206,7 @@ class MusicFastStartTest {
 
     @Test fun cloudAudioNeverSplicesSeekBytesWhenTheRepresentationChanges() {
         val changed = listOf<(Response.Builder) -> Unit>(
-            { it.header("ETag", "\"two\"") }, { it.removeHeader("ETag") },
+            { it.header("ETag", "\"two\"") }, { it.removeHeader("ETag") }, { it.code(412) },
             { it.header("Content-Range", "bytes 63-254/256") }, { it.code(200) },
             { it.header("Content-Range", "bytes 64-255/257") }, { it.header("Content-Type", "audio/flac") },
         )
@@ -149,6 +224,7 @@ class MusicFastStartTest {
         val source = f.source()
         f.read(source)
         assertArrayEquals(f.contents.copyOfRange(64, 256), f.read(source, f.spec(64)))
+        assertNull(f.requests.last().header("If-Match"))
         val changedRoute = f.spec(64).buildUpon().setCustomData(null).build()
         assertTrue(runCatching { f.read(source, changedRoute) }.exceptionOrNull() is AudioRouteChanged)
         assertEquals(listOf(f.discovery, f.fast, f.fast), f.paths)
