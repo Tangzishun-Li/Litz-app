@@ -6,6 +6,8 @@
 
 ## 分工
 
+多人或多代理协作时，按[分工、任务单与交接回执](team-workflow.md)确定当批职责。下表按用户路径列出常用入口，多个模块可以由同一人负责。遇到新功能，先判断它能否独立验证和回退，再决定是否拆分。
+
 | 负责人 | 分支示例 | 负责的用户路径 | 从这里开始 |
 | --- | --- | --- | --- |
 | 总控 | `docs/parallel-development`、`integration/<topic>` | 需求拆分、共享接口、升级验证、审查和发布协调 | [架构](../architecture.md) · [自动测试](../testing.md) · [待审 PR](https://github.com/Tangzishun-Li/Litz-app/pulls) |
@@ -24,7 +26,7 @@
 
 ### 2. 确认工作目录
 
-在 Codex 为同一 Git 项目新建独立 Worktree，或打开已有的任务工作树。侧栏项目名称不能证明工作目录正确。在目标目录核对下面四项。
+优先打开已有的任务工作树。新任务可通过 Orca、Codex 或 Git 建立独立工作树。侧栏项目名称不能证明工作目录正确。在目标目录核对下面四项。
 
 ```sh
 git rev-parse --show-toplevel
@@ -69,7 +71,7 @@ git worktree add --no-track -b feature/music ../litz-music origin/main
 
 ## 交接记录
 
-把下列短记录放在任务的 Issue 或 PR 中。纯本地调研可直接在对话里交接。下一位接手者据此核验代码，无需转发完整聊天记录。
+把下列要点写入任务的 Issue 或 PR，或直接使用[交接回执](team-workflow.md#交接回执)。按接手人复现和判断所需的细节展开。纯本地调研可直接在对话里交接。
 
 ```text
 模块与目标
