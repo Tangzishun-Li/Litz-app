@@ -14,18 +14,10 @@ func loadType() {
 }
 
 #if !LITZ_CAPTURE
-@MainActor
-private final class DesktopLifecycle: NSObject, NSApplicationDelegate {
-    // Closing the workspace must not interrupt a track or remove desktop meters.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-}
-
 @main
 @MainActor
 struct LitzApp: App {
     @NSApplicationDelegateAdaptor(DesktopLifecycle.self) private var lifecycle
-    @StateObject private var store = DeskStore()
-    @AppStorage("LitzMac.showBar") private var showBar = true
 
     init() { loadType() }
 
@@ -33,7 +25,7 @@ struct LitzApp: App {
         // A single Window scene quits on close. A keyed group keeps meters running,
         // while openWindow(value:) raises the same workspace on every menu click.
         WindowGroup("Litz", id: Position.main, for: String.self) { _ in
-            Workbench(store: store).onAppear { store.start() }
+            WorkspaceRoot(lifecycle: lifecycle)
         } defaultValue: {
             Position.main
         }
@@ -41,41 +33,35 @@ struct LitzApp: App {
         .defaultSize(width: 1080, height: 735)
         .commands {
             CommandGroup(replacing: .newItem) {}
-            DeskCommands(store: store, showBar: $showBar)
+            DeskCommands(lifecycle: lifecycle, menu: lifecycle.commands)
         }
-
-        MenuBarExtra(isInserted: $showBar) {
-            QuickLookView(store: store, music: store.music).onAppear { store.start() }
-        } label: {
-            Text(verbatim: store.menu)
-        }
-        .menuBarExtraStyle(.window)
     }
 }
 
 @MainActor
 private struct DeskCommands: Commands {
     @Environment(\.openWindow) private var openWindow
-    @ObservedObject var store: DeskStore
-    @Binding var showBar: Bool
+    let lifecycle: DesktopLifecycle
+    @ObservedObject var menu: CommandState
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
             Button("设置菜单栏…") {
-                store.section = .menu
+                lifecycle.store.section = .menu
                 openWindow(id: Position.main, value: Position.main)
                 NSApp.activate()
             }
             .keyboardShortcut(",", modifiers: .command)
         }
         CommandMenu("工作台") {
-            Button("刷新服务器") { store.refresh() }
+            Button("刷新服务器") { lifecycle.store.refresh() }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!store.canRefresh)
-            Button(store.settings.showCards ? "隐藏桌面卡" : "显示桌面卡") {
-                store.settings.showCards.toggle()
+                .disabled(!menu.display.canRefresh)
+            Button(menu.display.showCards ? "隐藏桌面卡" : "显示桌面卡") {
+                lifecycle.store.settings.showCards.toggle()
             }
-            Toggle("显示菜单栏", isOn: $showBar)
+            Toggle("显示菜单栏", isOn: Binding(
+                get: { menu.display.showBar }, set: { lifecycle.setBar($0) }))
         }
     }
 }
@@ -85,10 +71,12 @@ struct QuickLookView: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: DeskStore
     @ObservedObject var music: Transport
+    var reveal: (() -> Void)? = nil
 
     private func open(_ section: SectionID) {
         store.section = section
-        openWindow(id: Position.main, value: Position.main)
+        if let reveal { reveal() }
+        else { openWindow(id: Position.main, value: Position.main) }
         NSApp.activate()
     }
 

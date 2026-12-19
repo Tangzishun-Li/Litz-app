@@ -1,0 +1,48 @@
+"""Observe the packaged app, including the live SwiftUI / AppKit run loop."""
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def exercise(executable, visible):
+    # Override UserDefaults only in the launched process's argument domain.
+    args = [str(executable), "--verify-startup", "-LitzMac.showBar", "YES" if visible else "NO"]
+    with tempfile.TemporaryDirectory() as tmp:
+        output = pathlib.Path(tmp) / "signal"
+        with output.open("wb") as stream:
+            process = subprocess.Popen(args, stdout=stream)
+        try:
+            deadline = time.monotonic() + 30
+            cpu = []
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise RuntimeError("The packaged app exited during launch")
+                load = subprocess.run(
+                    ["ps", "-p", str(process.pid), "-o", "%cpu="],
+                    check=True, text=True, capture_output=True, timeout=3,
+                )
+                cpu.append(float(load.stdout.strip().replace(",", ".")))
+                if b"LITZ_WORKSPACE_RESPONSIVE" in output.read_bytes().splitlines():
+                    break
+                time.sleep(0.4)
+            else:
+                raise RuntimeError("No visible, responsive workspace before the launch deadline")
+            # A live process that perpetually re-evaluates its menu also fails.
+            if len(cpu) >= 8 and min(cpu[-8:]) >= 85:
+                raise RuntimeError("Sustained high CPU during the packaged startup check")
+            print(f"Responsive workspace, status item {'shown' if visible else 'hidden'}")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    for mode in (True, False):
+        exercise(pathlib.Path(sys.argv[1]).resolve(strict=True), mode)
