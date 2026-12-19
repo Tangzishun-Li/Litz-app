@@ -518,6 +518,7 @@ internal fun MusicPreferences(close:()->Unit) {
                 Strong("播放网络",17,Tide)
                 BookSwitch("仅 Wi-Fi 或有线播放",wifi,"播放网络音频时生效。切到移动数据会暂停，手机文件仍可播放。") {
                     wifi=it;prefs.edit().putBoolean("wifiOnly",it).apply()
+                    if (it && !MusicRoutes.wifi(c)) CloudAudioRoute.interruptTransfers()
                 }
                 val usingFast = deck.track?.takeIf { it.routeOnlineAudio }?.let { recent[it.key] }
                 val hint = when {
