@@ -96,7 +96,7 @@ internal object ShelfFolders {
         ReaderStore.rev.value++
     }
 
-    fun privateGroup(c:Context,name:String,enable:Boolean) {
+    @Synchronized fun privateGroup(c:Context,name:String,enable:Boolean) {
         require(name.isNotBlank() && PrivateShelf.unlocked.value)
         val before=confidential(c)
         prefs(c).edit().putStringSet(PRIVATE,if(enable)before+name else before-name).apply()
@@ -117,7 +117,7 @@ internal object ShelfFolders {
         else site.litzs.pulse.widget.ShelfCards.redraw(c,Part.READER)
         ReaderStore.rev.value++
     }
-    fun flags(c:Context,books:List<Volume>,key:String,on:Boolean) {
+    @Synchronized fun flags(c:Context,books:List<Volume>,key:String,on:Boolean) {
         require(key in setOf("private","archived","quiet","noRecord","noSync","noWatch","favorite","finished","pinned"))
         if(key=="private") require(PrivateShelf.unlocked.value)
         val e=prefs(c).edit()
@@ -166,7 +166,7 @@ internal object ShelfFolders {
     }
 
     /** Public 5.1 method descriptor is also used by the direct-install fixture. */
-    fun move(c:Context,books:List<Volume>,destination:String,replace:String?=null) {
+    @Synchronized fun move(c:Context,books:List<Volume>,destination:String,replace:String?=null) {
         if(replace.isNullOrBlank()) {assign(c,books,destination,Membership.MOVE);return}
         val name=destination.trim().take(40)
         val p=prefs(c)
@@ -199,7 +199,7 @@ internal object ShelfFolders {
             entries.forEach { name->put(style(c,name).json().put("name",name)) }
         })
     }
-    fun restore(c:Context,block:JSONObject) {
+    @Synchronized fun restore(c:Context,block:JSONObject) {
         val known=names(c)
         val names=block.optJSONArray("order").strings(5000)
         val e=prefs(c).edit()

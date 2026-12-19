@@ -1,0 +1,29 @@
+name: litz-sync
+services:
+  relay:
+    build: .
+    image: litz-sync:1
+    pull_policy: never
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 35s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    pids_limit: 64
+    mem_limit: 256m
+    volumes:
+      - state:/data
+    logging:
+      driver: none
+    healthcheck:
+      test: ["CMD", "python", "-B", "-c", "from http.client import HTTPConnection; c=HTTPConnection('127.0.0.1',17847,timeout=3); c.request('GET','/healthz'); assert c.getresponse().status == 200"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+volumes:
+  state:

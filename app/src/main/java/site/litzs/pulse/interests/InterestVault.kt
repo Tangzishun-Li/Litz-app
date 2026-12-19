@@ -16,6 +16,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -64,6 +66,7 @@ internal object InterestCodec {
                     .put("rows", saved.rows).put("skipped", saved.skipped).put("gap", saved.gap).put("full", saved.lastFull)
             })
             spaces.put(JSONObject().put("name", name).put("user", github).put("entries", JSONArray(entries.map { entry(it) }))
+                .put("removed", JSONObject(removed))
                 .put("reports", batches).put("analyze", analyze).put("hidden", JSONArray(hidden))
                 .put("checked", lastChecked).put("info", updateInfo))
         }
@@ -85,6 +88,9 @@ internal object InterestCodec {
                 imports = log, analyze = it.optBoolean("analyze", true),
                 hidden = it.optJSONArray("hidden").texts(MAX_ROWS).toSet(),
                 lastChecked = it.number("checked"), updateInfo = it.optString("info"),
+                removed = it.optJSONObject("removed")?.let { ids ->
+                    ids.keys().asSequence().associateWith { key -> ids.getLong(key) }
+                }.orEmpty(),
             )
         }
         val selected = obj.getInt("selected")
@@ -99,11 +105,25 @@ internal class StaleInterestSnapshot : Exception()
 internal class InterestVault(private val context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "interest-atlas-v1.bin"))
     private val alias = "site.litzs.pulse.interest-atlas-v1"
-    private companion object {
-        const val LIMIT = 20 * 1024 * 1024
-        val mutex = Mutex()
+    companion object {
+        private const val LIMIT = 20 * 1024 * 1024
+        private val mutex = Mutex()
         // Multiple Android tasks can retain the same in-memory snapshot. Only the latest may write.
-        var revision: Long? = null
+        private var revision: Long? = null
+        private var owner: String? = null
+        val spaceRevision = MutableStateFlow(0L)
+        val incomingRevision = MutableStateFlow(0L)
+    }
+
+    private fun remember(atlas: Atlas) {
+        if (owner != null && owner != atlas.active.github) spaceRevision.update { it + 1 }
+        owner = atlas.active.github
+        revision = atlas.revision
+    }
+
+    suspend fun activeSpace(): String = mutex.withLock {
+        if (revision == null) remember(readLocked())
+        checkNotNull(owner)
     }
 
     private fun key(create: Boolean): SecretKey {
@@ -121,7 +141,7 @@ internal class InterestVault(private val context: Context) {
 
     suspend fun load(): Atlas = mutex.withLock {
         revision = null
-        readLocked().also { revision = it.revision }
+        readLocked().also(::remember)
     }
 
     private fun readLocked(): Atlas {
@@ -136,7 +156,11 @@ internal class InterestVault(private val context: Context) {
         return try { InterestCodec.decode(bytes.decodeToString()) } finally { bytes.fill(0); compressed.fill(0) }
     }
 
-    suspend fun save(next: Atlas): Atlas = mutex.withLock {
+    suspend fun save(next: Atlas): Atlas = save(next, false)
+
+    suspend fun saveIncoming(next: Atlas): Atlas = save(next, true)
+
+    private suspend fun save(next: Atlas, incoming: Boolean): Atlas = mutex.withLock {
         check(Part.INTERESTS.enabled(context))
         if (revision != next.revision) throw StaleInterestSnapshot()
         val updated = next.copy(revision = next.revision + 1L)
@@ -162,7 +186,8 @@ internal class InterestVault(private val context: Context) {
             file.failWrite(out)
             throw e
         }
-        revision = updated.revision
+        remember(updated)
+        if (incoming) incomingRevision.value = updated.revision
         updated
     }
 }
