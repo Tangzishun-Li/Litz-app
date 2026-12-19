@@ -102,7 +102,7 @@ impl Article {
         {
             return Err(FORMAT.into());
         }
-        if serde_json::to_vec(self).map_err(|_| FORMAT)?.len() > LIMIT {
+        if self.body.len() > LIMIT || serde_json::to_vec(self).map_err(|_| FORMAT)?.len() > LIMIT {
             return Err("单篇文档最多 16 MB，请先拆分草稿".into());
         }
         Ok(())
