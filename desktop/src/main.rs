@@ -23,7 +23,7 @@ fn renderer() -> eframe::Renderer {
     // Some Apple Silicon VMs expose a software GL context but no Metal
     // device. Pick a backend before creating the one native event loop.
     #[cfg(target_os = "macos")]
-    if metal::Device::system_default().is_none() {
+    if metal::Device::all().is_empty() {
         return eframe::Renderer::Glow;
     }
     eframe::Renderer::Wgpu

@@ -23,7 +23,7 @@ import org.json.JSONObject
 internal val syncKinds = linkedMapOf(
     "book" to "公开书架",
     "position" to "阅读位置",
-    "playlist" to "本地歌单",
+    "playlist" to "自建歌单",
     "history" to "最近播放",
     "read" to "RSS 已读",
     "star" to "RSS 星标",
