@@ -22,7 +22,7 @@ internal object OnlineAudio
 /** Only in memory and only for a failed queue occurrence. A service rebuild must
  * validate the same recording before it can start feeding the new decoder. */
 internal class AudioRecording(
-    val owner: AudioLane, val key: String, val base: String, val type: String, val size: Long, val etag: String?,
+    val owner: AudioLane, val key: String, val base: String, val type: String, val size: Long, val etag: String,
 )
 
 internal class AudioInterrupted(val recording: AudioRecording) : IOException("音频读取中断")
@@ -205,7 +205,8 @@ internal class CloudAudioSource(
                 require(size in 1..MAX && first.toLong() == start && last.toLong() == end && count == end - start + 1)
                 size
             }
-            val tag = field("ETag")?.takeUnless { it.startsWith("W/") }?.also { require(strongTag.matches(it)) }
+            // Equal length and MIME alone cannot identify a recording across seeks.
+            val tag = requireNotNull(field("ETag")?.takeIf { strongTag.matches(it) })
             require(previous == null || previous.size == size && previous.etag == tag && previous.type == type)
             return AudioRecording(route, key, base, type, size, tag)
         }

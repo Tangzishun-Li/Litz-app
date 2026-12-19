@@ -207,6 +207,7 @@ class MusicFastStartTest {
     @Test fun cloudAudioNeverSplicesSeekBytesWhenTheRepresentationChanges() {
         val changed = listOf<(Response.Builder) -> Unit>(
             { it.header("ETag", "\"two\"") }, { it.removeHeader("ETag") }, { it.code(412) },
+            { it.header("ETag", "W/\"one\"") },
             { it.header("Content-Range", "bytes 63-254/256") }, { it.code(200) },
             { it.header("Content-Range", "bytes 64-255/257") }, { it.header("Content-Type", "audio/flac") },
         )
@@ -219,15 +220,26 @@ class MusicFastStartTest {
             assertTrue(failed is AudioRouteChanged)
             assertEquals(listOf(f.discovery, f.fast, f.fast), f.paths)
         }
-        val f = CloudAudioFixture()
-        f.etag = ""
-        val source = f.source()
-        f.read(source)
-        assertArrayEquals(f.contents.copyOfRange(64, 256), f.read(source, f.spec(64)))
-        assertNull(f.requests.last().header("If-Match"))
-        val changedRoute = f.spec(64).buildUpon().setCustomData(null).build()
-        assertTrue(runCatching { f.read(source, changedRoute) }.exceptionOrNull() is AudioRouteChanged)
-        assertEquals(listOf(f.discovery, f.fast, f.fast), f.paths)
+    }
+
+    @Test fun cloudAudioRequiresStrongTagBeforeExposingAnyAcceleratedBytes() {
+        for (tag in listOf("", "W/\"one\"")) {
+            val f = CloudAudioFixture()
+            f.etag = tag
+            // Valid audio prefix, same size and type, different recording.
+            val different = f.contents.copyOf().apply { this[80] = 0 }
+            f.adjust = { it.body(different.toResponseBody()) }
+            val source = f.source()
+            assertArrayEquals(f.contents, f.read(source))
+            assertEquals(listOf(f.discovery, f.fast, f.original), f.paths)
+            assertNotEquals(f.requests[1].header("X-Pulse-Nonce"), f.requests.last().header("X-Pulse-Nonce"))
+            f.time += 31_000
+            assertArrayEquals(f.contents.copyOfRange(64, 256), f.read(source, f.spec(64)))
+            assertNull(f.requests.last().header("If-Match"))
+            val changedRoute = f.spec(64).buildUpon().setCustomData(null).build()
+            assertTrue(runCatching { f.read(source, changedRoute) }.exceptionOrNull() is AudioRouteChanged)
+            assertEquals(listOf(f.discovery, f.fast, f.original, f.original), f.paths)
+        }
     }
 
     @Test fun cloudAudioSuppressesInvalidOldOrStaleDiscovery() {
