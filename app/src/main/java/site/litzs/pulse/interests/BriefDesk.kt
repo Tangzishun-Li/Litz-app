@@ -1,5 +1,6 @@
 package site.litzs.pulse.interests
 
+import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -12,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -26,17 +29,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.collect
 import site.litzs.pulse.data.Part
+import site.litzs.pulse.data.RssRequests
+import site.litzs.pulse.data.SettingsRepository
 import site.litzs.pulse.rss.BRIEF_FEED_TITLE
+import site.litzs.pulse.rss.BriefSource
 import site.litzs.pulse.rss.BriefDocument
+import site.litzs.pulse.rss.GatewayImages
 import site.litzs.pulse.rss.ReaderImageCache
+import site.litzs.pulse.rss.ReaderSession
 import site.litzs.pulse.rss.ReaderSchedule
+import site.litzs.pulse.rss.ReadingStyle
+import site.litzs.pulse.widget.SourceSchedule
 import site.litzs.pulse.ui.*
 
 /**
  * Native illustrated recommendation page for a locally cached GitHub daily briefing.
- * It reads cached illustrations only, applies explicit local save/ignore feedback, and
- * never uploads history or preferences or writes back to GitHub.
+ * Illustrations reuse the current reader session's signed/cache loading under its
+ * display settings; explicit local save/ignore feedback never uploads history or preferences
+ * and never writes back to GitHub.
  */
 @Composable
 internal fun BriefDesk(
@@ -44,6 +56,8 @@ internal fun BriefDesk(
     close: () -> Unit,
     accountCurrent: () -> Boolean = { true },
     onAtlasChanged: (Atlas) -> Unit = {},
+    session: ReaderSession? = null,
+    style: ReadingStyle? = null,
 ) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -56,6 +70,23 @@ internal fun BriefDesk(
     var busy by remember { mutableStateOf(false) }
     var original by remember { mutableStateOf(false) }
     val accountRevision by ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
+    val briefSession = session?.takeIf { it.account == document.account }
+    val initialStyle = style ?: if (briefSession != null) briefSession.shelf.value.style
+        else ReadingStyle(showImage = false, autoImages = false)
+    val readingStyle by produceState(initialStyle, briefSession, style, document.account) {
+        if (style != null) {
+            value = style
+            return@produceState
+        }
+        if (briefSession != null) {
+            value = briefSession.shelf.value.style
+            briefSession.shelf.collect { value = it.style }
+        } else {
+            value = withContext(Dispatchers.IO) {
+                runCatching { BriefSource.loadStyle(c, document.account) }.getOrDefault(ReadingStyle())
+            }
+        }
+    }
     val pictures = remember(c, document.account) { ReaderImageCache(c.cacheDir, document.account) }
     DisposableEffect(pictures) { onDispose { pictures.close() } }
     LaunchedEffect(accountRevision) { if (!accountCurrent()) close() }
@@ -265,7 +296,7 @@ internal fun BriefDesk(
                                 Cloud, lines = 4,
                             )
                             Small(
-                                "插图只读取 RSS 已缓存图片；未缓存时显示图注和占位。",
+                                "插图沿用 RSS 阅读的图片开关；关闭自动载入时可在图注上方按需载入。",
                                 Cloud, lines = 2,
                             )
                             TextButton(
@@ -288,6 +319,10 @@ internal fun BriefDesk(
                                 disposition = state.disposition(row.key),
                                 busy = busy,
                                 pictures = pictures,
+                                session = briefSession,
+                                account = document.account,
+                                accountCurrent = accountCurrent,
+                                style = readingStyle,
                                 onSave = { record(row, pick, true) },
                                 onIgnore = { record(row, pick, false) },
                             )
@@ -327,6 +362,10 @@ internal fun BriefDesk(
                                     disposition = state.disposition(row.key),
                                     busy = busy,
                                     pictures = pictures,
+                                    session = briefSession,
+                                    account = document.account,
+                                    accountCurrent = accountCurrent,
+                                    style = readingStyle,
                                     onSave = { record(row, picks[row.key], true) },
                                     onIgnore = { record(row, picks[row.key], false) },
                                 )
@@ -353,6 +392,10 @@ private fun BriefCard(
     disposition: BriefDisposition,
     busy: Boolean,
     pictures: ReaderImageCache,
+    session: ReaderSession?,
+    account: String,
+    accountCurrent: () -> Boolean,
+    style: ReadingStyle,
     onSave: () -> Unit,
     onIgnore: () -> Unit,
 ) {
@@ -404,9 +447,9 @@ private fun BriefCard(
         } else if (disposition == BriefDisposition.IGNORED) {
             Tag("已忽略", Copper, SoftOrange)
         }
-        if (item.image.isNotBlank() || item.caption.isNotBlank()) {
+        if (style.showImage && (item.image.isNotBlank() || item.caption.isNotBlank())) {
             Spacer(Modifier.height(9.dp))
-            BriefFigure(pictures, item.image, item.caption, index)
+            BriefFigure(session, pictures, account, accountCurrent, item.image, item.caption, index, style)
         }
         if (item.summary.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
@@ -446,14 +489,40 @@ private fun BriefCard(
 }
 
 @Composable
-private fun BriefFigure(pictures: ReaderImageCache, url: String, caption: String, index: Int) {
+private fun BriefFigure(
+    session: ReaderSession?,
+    pictures: ReaderImageCache,
+    account: String,
+    accountCurrent: () -> Boolean,
+    url: String,
+    caption: String,
+    index: Int,
+    style: ReadingStyle,
+) {
+    val c = LocalContext.current
     if (url.isBlank()) {
         if (caption.isNotBlank()) {
             Small("图注  ·  $caption", Quiet, lines = 4, modifier = Modifier.testTag("brief-caption-$index"))
         }
         return
     }
-    val bitmap = readerCachedPicture(pictures, url, 720)
+    if (session != null) {
+        ReaderBriefFigure(session, url, caption, index, style)
+    } else {
+        DetachedBriefFigure(c, account, accountCurrent, pictures, url, caption, index, style)
+    }
+    if (caption.isNotBlank()) {
+        Small("图注  ·  $caption", Quiet, lines = 4,
+            modifier = Modifier.padding(top = 5.dp).testTag("brief-caption-$index"))
+    }
+}
+
+@Composable
+private fun ReaderBriefFigure(
+    session: ReaderSession, url: String, caption: String, index: Int, style: ReadingStyle,
+) {
+    val photo = readerPicture(session, url, 720, style.autoImages)
+    val bitmap = photo.bitmap
     if (bitmap != null) {
         Image(
             bitmap = bitmap,
@@ -463,18 +532,146 @@ private fun BriefFigure(pictures: ReaderImageCache, url: String, caption: String
                 .testTag("brief-image-$index"),
         )
     } else {
-        PanelBox(color = SoftSea, pad = 12) {
+        PanelBox(color = SoftSea, pad = 12, modifier = Modifier.testTag("brief-placeholder-$index")) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Glyph(Mark.GRID, Tide, 24.dp, "插图占位")
+                if (photo.busy) CircularProgressIndicator(Modifier.size(22.dp), color = Tide, strokeWidth = 2.dp)
+                else Glyph(Mark.GRID, Tide, 24.dp, "插图占位")
                 Column(Modifier.weight(1f)) {
-                    Strong("插图未缓存", 14, Tide)
-                    Small("只读取本机 RSS 已有图片，不联网加载", lines = 2)
+                    Strong(
+                        when {
+                            photo.busy -> "正在载入插图"
+                            photo.error -> "图片暂时不可用"
+                            else -> "插图未载入"
+                        }, 14, Tide, lines = 2,
+                    )
+                    Small(
+                        when {
+                            photo.busy -> "正在从本机缓存或已连接来源读取"
+                            photo.error -> "可稍后重试，图注仍保留"
+                            !style.autoImages -> "自动载入已关闭，可按需载入"
+                            else -> "还没有可显示的缓存图片"
+                        }, lines = 3,
+                    )
+                }
+                if (!photo.busy) {
+                    TextButton({ photo.load() }, Modifier.heightIn(min = 48.dp).testTag("brief-load-$index")) {
+                        Text(if (photo.error) "重试" else "载入图片")
+                    }
                 }
             }
         }
     }
-    if (caption.isNotBlank()) {
-        Small("图注  ·  $caption", Quiet, lines = 4,
-            modifier = Modifier.padding(top = 5.dp).testTag("brief-caption-$index"))
+}
+
+private data class BriefImageState(val bitmap: ImageBitmap?, val loading: Boolean, val error: Boolean)
+
+@Composable
+private fun DetachedBriefFigure(
+    c: Context, account: String, accountCurrent: () -> Boolean, pictures: ReaderImageCache,
+    url: String, caption: String, index: Int, style: ReadingStyle,
+) {
+    var ask by remember(url, style.autoImages) { mutableIntStateOf(if (style.autoImages) 1 else 0) }
+    val loaded by produceState(
+        BriefImageState(null, ask > 0, false), pictures, url, ask, account, style.autoImages,
+    ) {
+        value = BriefImageState(null, ask > 0, false)
+        if (ask > 0) {
+            try {
+                val bitmap = withContext(Dispatchers.IO) {
+                    loadBriefPicture(c, account, accountCurrent, pictures, url, style.autoImages && ask == 1)
+                }
+                value = BriefImageState(bitmap, false, false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                value = BriefImageState(null, false, true)
+            }
+        }
     }
+    val bitmap = loaded.bitmap
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = caption.ifBlank { "简报插图" },
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().height(176.dp).clip(RoundedCornerShape(14.dp))
+                .testTag("brief-image-$index"),
+        )
+    } else {
+        PanelBox(color = SoftSea, pad = 12, modifier = Modifier.testTag("brief-placeholder-$index")) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (loaded.loading) CircularProgressIndicator(Modifier.size(22.dp), color = Tide, strokeWidth = 2.dp)
+                else Glyph(Mark.GRID, Tide, 24.dp, "插图占位")
+                Column(Modifier.weight(1f)) {
+                    Strong(
+                        when {
+                            loaded.loading -> "正在载入插图"
+                            loaded.error -> "图片暂时不可用"
+                            ask == 0 -> "插图未载入"
+                            else -> "插图未缓存"
+                        },
+                        14, Tide, lines = 2,
+                    )
+                    Small(
+                        when {
+                            loaded.loading -> "正在从本机缓存或已连接来源读取"
+                            loaded.error -> "可稍后重试，图注仍保留"
+                            ask == 0 -> "自动载入已关闭，可按需载入"
+                            else -> "本机未找到缓存图片"
+                        }, lines = 3,
+                    )
+                }
+                if (!loaded.loading) {
+                    TextButton({ ask++ }, Modifier.heightIn(min = 48.dp).testTag("brief-load-$index")) {
+                        Text(if (loaded.error) "重试" else "载入图片")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private suspend fun loadBriefPicture(
+    c: Context,
+    account: String,
+    accountCurrent: () -> Boolean,
+    pictures: ReaderImageCache,
+    url: String,
+    automatic: Boolean,
+): ImageBitmap {
+    val gateway = BriefSource.isGatewayAccount(c, account)
+    val gatewayId = GatewayImages.id(url)
+    val target = if (gatewayId != null) {
+        if (!gateway) {
+            if (!accountCurrent()) throw CancellationException("当前 RSS 账号已变化")
+            return withContext(Dispatchers.IO) {
+                pictures.peek(url, 720)?.asImageBitmap()
+            } ?: throw IllegalStateException("网关图片不可用")
+        }
+        url
+    } else {
+        GatewayImages.image(url, gateway) ?: throw IllegalStateException("图片地址无效")
+    }
+    fun check() {
+        if (!accountCurrent()) throw CancellationException("当前 RSS 账号或缓存已变化")
+    }
+    check()
+    val ticket = RssRequests.reading.generation.value
+    val bitmap = pictures.get(target, 720, automatic, fetch = {
+        check()
+        if (gatewayId != null) {
+            val owner = SourceSchedule.account(c) ?: throw IllegalStateException("网关账号尚未绑定")
+            val pairing = SettingsRepository(c).current().pairing ?: throw IllegalStateException("请先验证手机")
+            RssRequests.gatewayImage(c, pairing, ticket, owner, gatewayId, null) { check() }
+        } else {
+            RssRequests.articleResource(c, ticket, target, image = true, transport = null, source = null)
+        }
+    }) { commit ->
+        synchronized(RssRequests) {
+            check()
+            commit()
+        }
+    }
+    check()
+    return bitmap.asImageBitmap()
 }

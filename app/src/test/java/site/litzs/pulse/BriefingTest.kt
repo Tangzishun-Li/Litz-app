@@ -284,6 +284,30 @@ class BriefingTest {
         assertTrue(digest.items.all { it.image.isEmpty() })
     }
 
+    @Test fun malformedRawUrlsNeverFallBackToEmbeddedOwnerRepoPairs() {
+        val input = """
+            <h2>值得早发现</h2>
+            <p><strong>01 https://github.com/example/bad-query?token=synthetic</strong><br>非法查询参数</p>
+            <p><strong>02 https://github.com/example/bad-fragment#readme</strong><br>非法片段</p>
+            <p><strong>03 https://github.com/example/extra/segments</strong><br>多余路径</p>
+            <p><strong>04 https://evil.invalid/github.com/example/nested</strong><br>外部地址夹带路径</p>
+            <p><strong>05 对比 https://github.com/example/bad?x=1 与 example/good</strong><br>仅后一个裸仓库有效</p>
+            <p><strong>06 https://github.com/example/valid.git</strong><br>规范仓库</p>
+        """.trimIndent()
+        val items = BriefParser.parse(input).items
+        assertEquals(6, items.size)
+        for (index in 0..3) {
+            assertEquals("item $index must stay an article", BriefItemKind.ARTICLE, items[index].kind)
+            assertEquals("", items[index].repo)
+            assertEquals("", items[index].url)
+        }
+        assertEquals("g:example/good", items[4].key)
+        assertEquals("example/good", items[4].repo)
+        assertEquals("https://github.com/example/good", items[4].url)
+        assertEquals("g:example/valid", items[5].key)
+        assertEquals("https://github.com/example/valid", items[5].url)
+    }
+
     @Test fun plainTextHistoryAndOrdinaryArticleFallbackAreRecognizedWithoutFetching() {
         val plain = """
             🔥 最近在升温

@@ -8,6 +8,7 @@ import java.util.Locale
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import site.litzs.pulse.rss.GatewayImages
 import site.litzs.pulse.rss.readerFigure
@@ -116,7 +117,7 @@ private data class RepoHit(val repo: String, val start: Int, val end: Int)
 private val htmlLike = Regex("""<\s*/?\s*(?:html|body|h2|p|strong|br|img|a|div|table|figure|figcaption)\b""", RegexOption.IGNORE_CASE)
 private val numberedLine = Regex("""^(\d{1,3})(?:\s*[.、,，:：\-–—]\s*|\s+)(.+)$""")
 private val parenthesizedNumber = Regex("""^[（(](\d{1,3})[)）]\s*(.+)$""")
-private val githubUrl = Regex("""(?i)https?://(?:www\.)?github\.com/[^\s<>"'，。；：、）】]+""")
+private val rawUrl = Regex("""(?i)\b[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"'，。；：、）】]+""")
 private val bareGithubUrl = Regex(
     """(?i)(?<![A-Za-z0-9.-])(?:www\.)?github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/([A-Za-z0-9_.-]{1,100})""",
 )
@@ -164,17 +165,25 @@ private fun githubRepo(raw: String): String? {
 }
 
 private fun repoHitInText(text: String): RepoHit? {
-    for (match in githubUrl.findAll(text)) {
+    val blocked = mutableListOf<IntRange>()
+    for (match in rawUrl.findAll(text)) {
         val token = match.value.trimEnd(*trailingPunctuation)
-        val repo = githubRepo(token) ?: continue
-        return RepoHit(repo, match.range.first, match.range.first + token.length)
+        if (token.isEmpty()) continue
+        val end = match.range.first + token.length
+        val repo = githubRepo(token)
+        if (repo != null) return RepoHit(repo, match.range.first, end)
+        blocked += match.range.first until end
     }
+    fun allowed(range: IntRange) =
+        blocked.none { range.first <= it.last && it.first <= range.last }
     for (match in bareGithubUrl.findAll(text)) {
+        if (!allowed(match.range)) continue
         val name = match.groupValues[1] + "/" + match.groupValues[2].removeSuffix(".git")
         if (!ShareLinks.repo(name)) continue
         return RepoHit(name, match.range.first, match.range.last + 1)
     }
     for (match in repoPair.findAll(text)) {
+        if (!allowed(match.range)) continue
         var value = match.value
         var end = match.range.last + 1
         while (value.isNotEmpty() && value.last() in trailingPunctuation) {
@@ -249,7 +258,7 @@ private fun parseHeader(rawText: String, anchorHrefs: List<String>): Header? {
     return Header(split.serial, null, title, tagline)
 }
 
-private fun extractExtra(element: Element): Extra {
+private fun extractExtra(element: Element, stripHeader: Boolean = false): Extra {
     val image = element.selectFirst("img")
     val figure = element.selectFirst("figure")
     val rawImage = image?.let { it.attr("src").ifBlank { it.attr("data-src") } }
@@ -265,7 +274,46 @@ private fun extractExtra(element: Element): Extra {
     )
     val copy = element.clone()
     copy.select("strong, b, img, em, i, figure, figcaption, script, style, noscript").remove()
+    if (stripHeader) {
+        val firstBreak = copy.selectFirst("br")
+        if (firstBreak != null) {
+            var previous = firstBreak.previousSibling()
+            while (previous != null) {
+                val before = previous.previousSibling()
+                previous.remove()
+                previous = before
+            }
+            firstBreak.remove()
+        }
+    }
     return Extra(safeImageUrl(rawImage, alt), caption, cleanBriefText(copy.text(), 2000))
+}
+
+/** Header text before the first line break; some legacy rows put the tagline after the strong element. */
+private fun headerText(element: Element): String {
+    val copy = element.clone()
+    val br = copy.selectFirst("br")
+    if (br != null) {
+        var node: Node = br
+        var drop = true
+        while (true) {
+            val parent = node.parent() ?: break
+            var following = node.nextSibling()
+            while (following != null) {
+                val after = following.nextSibling()
+                following.remove()
+                following = after
+            }
+            if (drop) {
+                node.remove()
+                drop = false
+            }
+            if (parent === copy) break
+            node = parent
+        }
+    }
+    copy.select("img, em, i, figure, figcaption, script, style, noscript").remove()
+    return copy.text()
 }
 
 /**
@@ -384,8 +432,8 @@ private fun parseHtml(raw: String): Parsed {
         }
         if (count >= MAX_BRIEF_ITEMS) throw InterestProblem("简报条目过多，最多解析 $MAX_BRIEF_ITEMS 条。")
         val anchors = strong.select("a[href]").map { it.attr("href") }
-        val header = parseHeader(strong.text(), anchors) ?: continue
-        val extra = extractExtra(element)
+        val header = parseHeader(headerText(element), anchors) ?: continue
+        val extra = extractExtra(element, stripHeader = true)
         val target = section()
         target.items.add(buildItem(header, extra, target, count + 1))
         count++

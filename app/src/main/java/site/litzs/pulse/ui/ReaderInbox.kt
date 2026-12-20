@@ -255,7 +255,7 @@ internal fun ReaderInbox(
         searching = false
     }
     fun accountStillCurrent(account: String) =
-        account == session.account && (ReaderSchedule.owner(context)?.let { it == account } ?: true)
+        account == session.account && ReaderSchedule.owner(context) == account
     fun cancelBriefLoad() {
         briefSerial++
         briefJob?.cancel()
@@ -665,6 +665,8 @@ internal fun ReaderInbox(
             document,
             close = { briefDocument = null },
             accountCurrent = { accountStillCurrent(document.account) },
+            session = session,
+            style = shelf.style,
         )
     }
 }

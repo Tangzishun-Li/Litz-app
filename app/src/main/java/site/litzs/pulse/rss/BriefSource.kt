@@ -29,9 +29,9 @@ internal data class BriefDocument(
 }
 
 /**
- * Read-only local cache lookup for GitHub's daily illustrated briefing. It only accepts the
- * real feed title, an already cached article body for the current account and a body that
- * parses as a repository briefing; it never fetches a URL or stores the raw email.
+ * Read-only local cache and display-preference lookup for GitHub's daily illustrated briefing.
+ * It only accepts the real feed title, an already cached article body for the current account
+ * and a body that parses as a repository briefing; it never fetches a URL or stores the raw email.
  */
 internal object BriefSource {
     private val accountPattern = Regex("[0-9a-f]{64}")
@@ -41,6 +41,27 @@ internal object BriefSource {
 
     fun isCurrentAccount(c: Context, account: String): Boolean =
         accountPattern.matches(account) && ReaderSchedule.owner(c.applicationContext) == account
+
+    fun isGatewayAccount(c: Context, account: String): Boolean {
+        val route = site.litzs.pulse.widget.SourceSchedule.scope()
+        val owner = site.litzs.pulse.widget.SourceSchedule.account(c.applicationContext)
+        return route.isNotEmpty() && owner != null && account == readerScope("gateway", route, owner)
+    }
+
+    /** Reading preferences for the brief rendering settings; never creates or migrates a database. */
+    fun loadStyle(c: Context, account: String): ReadingStyle {
+        if (!accountPattern.matches(account)) return ReadingStyle()
+        val file = readerDatabase(c.applicationContext, account)
+        if (!file.exists()) return ReadingStyle()
+        return runCatching {
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                val value = db.rawQuery("SELECT value FROM meta WHERE key='style'", null).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+                savedStyle(value)
+            }
+        }.getOrDefault(ReadingStyle())
+    }
 
     fun loadCached(c: Context, account: String, entryId: String? = null, feedId: Long? = null): BriefDocument? {
         if (!accountPattern.matches(account)) return null
