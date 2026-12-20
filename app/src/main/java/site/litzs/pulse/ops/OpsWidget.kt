@@ -25,8 +25,12 @@ class OpsWidget : AppWidgetProvider() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val active = Part.DEVICES.enabled(context) && OpsCenter.current(context).prefs.enabled
-                if (active) runCatching { OpsCenter.refresh(context) }
+                val active = Part.DEVICES.enabled(context) && OpsPrefsStore.read(context).enabled
+                if (active) {
+                    // Broadcast receivers have a short deadline. Show the last available
+                    // state even on a slow connection and let periodic work catch up.
+                    withTimeoutOrNull(5_000L) { OpsCenter.refresh(context) }
+                }
                 ids.forEach { updateOne(context, manager, it) }
             } finally {
                 pending.finish()
@@ -72,10 +76,8 @@ class OpsWidget : AppWidgetProvider() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                // Adding the first or removing the last card can change whether
-                // background access is needed at all; OpsCenter owns the decision.
-                val view = OpsCenter.current(context)
-                runCatching { OpsCenter.configure(context, view.prefs) }
+                // A concurrent settings change must not be overwritten by an old snapshot.
+                OpsRuntime.onDevicePlanScheduled(context)
                 redraw(context)
             } finally {
                 pending.finish()

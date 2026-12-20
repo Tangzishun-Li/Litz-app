@@ -43,10 +43,10 @@ private const val OPS_TAB_SETTINGS = 4
 
 @Composable
 internal fun rememberOpsView(): OpsView {
-    val context = LocalContext.current
-    return OpsCenter.observe(context).collectAsStateWithLifecycle(
-        initialValue = OpsCenter.current(context),
-    ).value
+    val app = LocalContext.current.applicationContext
+    // StateFlow already has an initial value. Loading the widget snapshot here
+    // would synchronously read the device store during each recomposition.
+    return remember(app) { OpsCenter.observe(app) }.collectAsStateWithLifecycle().value
 }
 
 /** Recompute elapsed time while an ops surface is composed and visible. */
