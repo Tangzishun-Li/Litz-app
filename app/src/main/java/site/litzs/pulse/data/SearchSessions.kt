@@ -36,26 +36,40 @@ internal object SearchSessions {
     suspend fun collect(
         targets: List<MusicTarget>, term: String, timeout: Long = 12_000,
         lookup: suspend (SongQuery) -> MusicPage, show: (SearchHit) -> Unit
-    ) = supervisorScope {
+    ) {
         val query = term.trim()
         require(query.length <= 72 && (query.isNotBlank() || targets.all { it.scope == MusicScope.PHONE }))
+        fanout(targets, query, timeout,
+            lookup = { source, name -> lookup(SongQuery(name, source.scope, provider = source.provider)) },
+            show = { source, page, error -> show(SearchHit(source, page, error)) },
+        )
+    }
+
+    /** Phone is delivered before remote targets launch; each remote result, failure or timeout
+     * is published independently. Shared by song search and artist track search. */
+    internal suspend fun <T> fanout(
+        targets: List<MusicTarget>, term: String, timeout: Long = 12_000,
+        lookup: suspend (MusicTarget, String) -> T,
+        show: (MusicTarget, T?, String) -> Unit,
+    ) = supervisorScope {
+        val query = term.trim()
         suspend fun request(source: MusicTarget) {
-            val job = async(Dispatchers.IO) { lookup(SongQuery(query, source.scope, provider = source.provider)) }
-            val result = try {
+            val job = async(Dispatchers.IO) { lookup(source, query) }
+            val result: Pair<T?, String> = try {
                 val page = withTimeoutOrNull(timeout) { job.await() }
-                if (page != null) SearchHit(source, page)
+                if (page != null) page to ""
                 else {
                     job.cancel()
-                    SearchHit(source, error = "响应超时")
+                    null to "响应超时"
                 }
             } catch (e: CancellationException) {
                 currentCoroutineContext().ensureActive()
-                SearchHit(source, error = "查询中断")
+                null to "查询中断"
             } catch (e: Exception) {
-                SearchHit(source, error = if (e is NasError) e.hint else "暂时不可用")
+                null to if (e is NasError) e.hint else "暂时不可用"
             }
             currentCoroutineContext().ensureActive()
-            show(result)
+            show(source, result.first, result.second)
         }
         val sources = targets.distinct()
         sources.firstOrNull { it.scope == MusicScope.PHONE }?.let { request(it) }

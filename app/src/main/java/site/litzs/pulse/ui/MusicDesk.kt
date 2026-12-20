@@ -136,7 +136,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
     var cloudLikes by rememberSaveable { mutableStateOf(false) }
     var managing by rememberSaveable { mutableStateOf(false) }
     var controls by remember {mutableStateOf(false)}
-    if(controls)MusicPreferences {controls=false}
+    if(controls)MusicPreferences(pairing=p) {controls=false}
     var mine by remember {mutableStateOf<MusicView?>(null)}
     var phoneMixes by remember {mutableStateOf(false)}
     var files by remember {mutableStateOf(false)}
@@ -397,8 +397,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 musicPages.SaveableStateProvider(tab) {
                     when(tab) {
-                        4 -> MusicHome(state,doors,::play)
-                        5 -> MusicLibrary(doors,facet,{facet=it},::play,active,libraryReselected) { savedFinder = true }
+                        4 -> MusicHome(state,doors,::play, pairing = p)
+                        5 -> MusicLibrary(doors,facet,{facet=it},::play,active,libraryReselected, pairing = p) { savedFinder = true }
                         6 -> MusicSearch(p,session,doors,::play,{expanded=it},{finder=true})
                     }
                 }
@@ -728,7 +728,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
         CloudPlaylistEntry(p, { cloudPlaylists=false }, ::play, account, cloudLikes)
     }
     if (shelf == "stream")
-        NasListening(close = { shelf="" },trail=trail, play = ::play)
+        NasListening(close = { shelf="" },trail=trail, pairing = p, play = ::play)
     else if (shelf.isNotEmpty()) {
         fun close() {
             shelf = ""
@@ -970,11 +970,11 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
     imported?.let { uri->MixImportPanel(uri,{imported=null}){editing=it} }
     editing?.let { mix->LocalMixEditor(mix,{editing=null},::play) }
     if(files)MusicFolders {files=false}
-    mine?.let {category->ListeningShelf(category,{mine=null},::play)}
+    mine?.let {category->ListeningShelf(category,{mine=null},::play,pairing=p)}
     if(phoneMixes)PhoneMixes({phoneMixes=false},::play)
-    if(savedFinder) SavedFinder({ savedFinder=false }, ::play) { savedFinder=false; mine=MusicView.FAVORITES }
+    if(savedFinder) SavedFinder({ savedFinder=false }, ::play, pairing = p) { savedFinder=false; mine=MusicView.FAVORITES }
     if(listeningReport) ListeningReportSheet { listeningReport=false }
-    trackInfo?.let {t->TrackSheet(t,{trackInfo=null},artistPlay=::play){play(listOf(t),t)}}
+    trackInfo?.let {t->TrackSheet(t,{trackInfo=null},artistPlay=::play,pairing=p){play(listOf(t),t)}}
     if(finder)MusicFinder(p,{finder=false},play=::play)
     if (parentWindow==null && fullPlayer && active) PlayerRoom(p,window.page,window::close)
 }

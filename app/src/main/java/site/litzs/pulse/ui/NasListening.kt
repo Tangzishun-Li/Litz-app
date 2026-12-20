@@ -146,7 +146,7 @@ private fun NasSettings(current: NasProfile?, connected: (NasProfile) -> Unit, r
 }
 
 @Composable
-internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), play: (List<Track>,Track?) -> Unit) {
+internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), pairing:Pairing?=null, play: (List<Track>,Track?) -> Unit) {
     val c=LocalContext.current.applicationContext
     var active by remember { mutableStateOf<NasProfile?>(null) }
     var editing by remember { mutableStateOf(false) }
@@ -373,7 +373,7 @@ internal fun NasListening(close: () -> Unit, trail:NasTrail=rememberNasTrail(), 
     if(scanning && p!=null)NasCollection(p,content?.tracks.orEmpty()){scanning=false}
     savingList?.let {tracks->SaveMix(tracks,{savingList=null}){m->savingList=null;message="已复制到「"+m.title+"」"}}
     if(p!=null)menu?.let {song->NasTrackActions(p,song,section==NasList.FAVORITES && group==null,
-        close={menu=null},done={msg->message=msg;menu=null})}
+        close={menu=null},done={msg->message=msg;menu=null},pairing=pairing)}
 }
 
 @Composable
@@ -521,12 +521,12 @@ private fun DirectOrRelay(p:NasProfile) {
 }
 
 @Composable
-private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,done:(String)->Unit) {
+private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,done:(String)->Unit,pairing:Pairing?=null) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     val allow=MusicRoutes.editAllowed(c,p)
     var details by remember {mutableStateOf(false)}
-    if(details)TrackSheet(t,{details=false},artistPlay={ list,start -> LitzPlayer.play(c,list,start) }){LitzPlayer.play(c,listOf(t))}
+    if(details)TrackSheet(t,{details=false},artistPlay={ list,start -> LitzPlayer.play(c,list,start) },pairing=pairing){LitzPlayer.play(c,listOf(t))}
     var confirm by remember {mutableStateOf("")}
     var list by remember {mutableStateOf<NasGroup?>(null)}
     var owned by remember {mutableStateOf<List<NasGroup>?>(null)}

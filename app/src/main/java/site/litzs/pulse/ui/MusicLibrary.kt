@@ -34,7 +34,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 internal fun MusicLibrary(
     doors: MusicDoors, facet: LibraryFacet, select: (LibraryFacet) -> Unit,
     play: PlaySelection, active: Boolean, reselections: kotlinx.coroutines.flow.Flow<Unit>,
-    findSaved: () -> Unit,
+    pairing: Pairing? = null, findSaved: () -> Unit,
 ) {
     val c = LocalContext.current
     val revision by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
@@ -175,7 +175,7 @@ internal fun MusicLibrary(
                     }
                 }
             }
-            facet == LibraryFacet.TRACK -> SongIndex(index.tracks, list, play, index.letters, active)
+            facet == LibraryFacet.TRACK -> SongIndex(index.tracks, list, play, index.letters, active, pairing)
             cased && grid -> AlbumGrid(index, gridState, { group = it }, play)
             else -> IndexedList(index.letters, list) {
                 items(index.groups, key = { it.id.stableId }) { g ->
@@ -195,7 +195,7 @@ internal fun MusicLibrary(
             }
         }
     }
-    group?.let { GroupDetails(it, { group = null }, play) }
+    group?.let { GroupDetails(it, { group = null }, play, pairing) }
 }
 
 @Composable
@@ -373,14 +373,14 @@ private fun ColumnScope.PlaylistIndex(term: String, list: LazyListState, doors: 
 }
 
 @Composable
-internal fun GroupDetails(g: LibraryGroup, close: () -> Unit, play: PlaySelection) {
+internal fun GroupDetails(g: LibraryGroup, close: () -> Unit, play: PlaySelection, pairing: Pairing? = null) {
     val canSave = g.id.facet in listOf(LibraryFacet.ARTIST, LibraryFacet.ALBUM) && g.id.name.isNotEmpty()
     LibrarySheet(g.title, close, listOf(g.subtitle, g.id.facet.title, g.songs.size.toString() + " 首")
         .filter(String::isNotBlank).joinToString("  ·  ")) {
         if (canSave && g.songs.isNotEmpty()) CollectionButtons(g.songs.first(), listOf(g.id.facet),g.songs)
         else OfflineButton(g.songs)
         if (g.songs.isEmpty()) Notice("这些歌曲尚未收录到手机曲库。")
-        else SongIndex(g.songs, rememberLazyListState(), play)
+        else SongIndex(g.songs, rememberLazyListState(), play, pairing = pairing)
     }
 }
 
@@ -427,7 +427,7 @@ internal fun CollectionButtons(t: Track, facets: List<LibraryFacet> = listOf(Lib
 @Composable
 private fun ColumnScope.SongIndex(
     songs: List<Track>, state: LazyListState, play: PlaySelection,
-    letters: Map<String, Int> = emptyMap(), active: Boolean = true
+    letters: Map<String, Int> = emptyMap(), active: Boolean = true, pairing: Pairing? = null
 ) {
     val c = LocalContext.current
     val focus = LocalFocusManager.current
@@ -500,6 +500,6 @@ private fun ColumnScope.SongIndex(
             }
         }
     }
-    details?.let { t -> TrackSheet(t, { details = null }, artistPlay = play) { play(songs, t) } }
+    details?.let { t -> TrackSheet(t, { details = null }, artistPlay = play, pairing = pairing) { play(songs, t) } }
     save?.let { SaveMix(it, { save = null }) { mix -> info = "已保存到「" + mix.title + "」"; save = null; clear() } }
 }

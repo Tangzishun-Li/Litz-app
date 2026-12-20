@@ -454,8 +454,8 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                         Text("停止并清空", color=Copper)
                     } }, dismissButton = { TextButton({ confirmClear=false }) { Text("取消") } })
                 if(versions)key(deck.currentId, pairing) { MusicFinder(pairing,{versions=false},t){_,_->} }
-                if(details)TrackSheet(t,{details=false},artistPlay={ list,start -> LitzPlayer.play(c,list,start) }){if(!playing)deck.toggleHere(c)}
-                if(controls)MusicPreferences {controls=false}
+                if(details)TrackSheet(t,{details=false},artistPlay={ list,start -> LitzPlayer.play(c,list,start) },pairing=pairing){if(!playing)deck.toggleHere(c)}
+                if(controls)MusicPreferences(pairing=pairing) {controls=false}
                 if (timer) PlaybackTimer(deck) { timer=false }
                 if(deck.stopAt>0) Small(clockText(deck.stopAt-SystemClock.elapsedRealtime())+" 后暂停",Tide,Modifier.align(Alignment.CenterHorizontally))
                 if (page == 2) {
@@ -507,7 +507,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
 }
 
 @Composable
-internal fun MusicPreferences(close:()->Unit) {
+internal fun MusicPreferences(pairing:Pairing?=null,close:()->Unit) {
     val c=LocalContext.current
     val prefs=remember {MusicRoutes.prefs(c)}
     var wifi by remember {mutableStateOf(MusicRoutes.onlyWifi(c))}
@@ -563,7 +563,7 @@ internal fun MusicPreferences(close:()->Unit) {
         }
     }
     if(folders)MusicFolders {folders=false}
-    if(nas)NasListening({nas=false}) {songs,start->
+    if(nas)NasListening(close={nas=false}, pairing=pairing) {songs,start->
         if(LitzPlayer.play(c,songs,start).accepted){nas=false;close()}
     }
 }

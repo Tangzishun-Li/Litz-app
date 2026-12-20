@@ -219,6 +219,23 @@ internal object ListeningLibrary {
         store(db,t,true)
         db.execSQL("UPDATE songs SET copy=? WHERE uid=?",arrayOf<Any>(if(exists)1 else 0,t.key))
     }
+    /** Fixture cleanup through the library's own transaction lock and revision signals. */
+    suspend fun purge(c:Context,keys:List<String>) {
+        if (keys.isEmpty()) return
+        change(c){db->
+            for(chunk in keys.distinct().chunked(400)) {
+                val marks=chunk.joinToString(","){"?"}
+                val args=chunk.toTypedArray()
+                db.delete("listening","uid IN ($marks)",args)
+                db.delete("members","song IN ($marks)",args)
+                db.delete("bookmarks","cover IN ($marks)",args)
+                db.delete("tags","uid IN ($marks)",args)
+                db.delete("label_undo","uid IN ($marks)",args)
+                db.delete("label_notes","uid IN ($marks)",args)
+                db.delete("songs","uid IN ($marks)",args)
+            }
+        }
+    }
     suspend fun rememberFolder(c:Context,uri:String,label:String)=change(c){db->
         db.execSQL("INSERT OR REPLACE INTO folders(uri,label,updated) VALUES(?,?,?)",arrayOf<Any>(uri,label,System.currentTimeMillis()))
     }

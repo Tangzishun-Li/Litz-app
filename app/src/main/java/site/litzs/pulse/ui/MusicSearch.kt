@@ -277,7 +277,7 @@ private fun SearchContent(
             }
         }
     }
-    expanded?.let { t -> TrackSheet(t, { expanded = null }, artistPlay = play) { play(tracks, t) } }
+    expanded?.let { t -> TrackSheet(t, { expanded = null }, artistPlay = play, pairing = pairing) { play(tracks, t) } }
     saving?.let { SaveMix(it, { saving = null }) }
     group?.let { MusicFinder(pairing, { group = null }, initial = it, play = play) }
 }

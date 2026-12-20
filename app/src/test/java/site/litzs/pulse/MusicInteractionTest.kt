@@ -113,6 +113,35 @@ class MusicInteractionTest {
         assertEquals("甲 / 乙", phone.artist)
     }
 
+    @Test fun artistCreditsUseExplicitSeparatorsAndKeepPossibleMatchesSeparate() {
+        assertEquals(listOf("AC/DC"), CreditRules.artists("AC/DC"))
+        assertEquals(listOf("甲", "乙"), CreditRules.artists("甲、乙"))
+        assertEquals(listOf("甲", "乙"), CreditRules.artists("甲 feat. 乙"))
+        assertEquals(listOf("甲", "乙"), CreditRules.artists("甲 / 乙"))
+        assertEquals(listOf("甲/乙"), CreditRules.artists("甲/乙"))
+        val multi = Track("a".repeat(24), "歌", "甲、乙", "专辑", "本机", 120, "song", "", "",
+            0, "", "content://fixture.invalid/a")
+        val similar = multi.copy(key = "b".repeat(24), artist = "甲乐队")
+        val titleOnly = multi.copy(key = "c".repeat(24), name = "甲的歌", artist = "别人")
+        val slash = multi.copy(key = "d".repeat(24), artist = "AC/DC")
+        assertTrue(multi.artistExactCredit("甲"))
+        assertTrue(multi.artistExactCredit("乙"))
+        assertFalse(similar.artistExactCredit("甲"))
+        assertTrue(similar.artistPossibleCredit("甲"))
+        assertFalse(titleOnly.artistExactCredit("甲"))
+        assertFalse(titleOnly.artistPossibleCredit("甲"))
+        assertTrue(slash.artistExactCredit("AC/DC"))
+        assertFalse(slash.artistExactCredit("AC"))
+        assertTrue(slash.artistPossibleCredit("AC"))
+        val first = ArtistTracksPage("甲", exact = listOf(multi), possible = listOf(similar), stableId = "artist-id")
+        val second = ArtistTracksPage("甲", exact = listOf(multi.copy(key = "e".repeat(24))),
+            possible = listOf(similar), stableId = null)
+        val merged = first.append(second)
+        assertEquals("artist-id", merged.stableId)
+        assertEquals(2, merged.exact.size)
+        assertEquals(1, merged.possible.size)
+    }
+
     @Test fun reportAggregatesOnlyRecordedRowsInsideTheNaturalPeriod() {
         val march = LocalDate.of(2026, 3, 1)
         val day1 = march

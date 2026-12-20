@@ -192,7 +192,7 @@ private data class CollectionAction(
 
 @Composable
 internal fun MusicHome(
-    state: LazyListState, doors: MusicDoors, play: PlaySelection
+    state: LazyListState, doors: MusicDoors, play: PlaySelection, pairing: Pairing? = null
 ) {
     val c = LocalContext.current
     var plan by remember { mutableStateOf(ShelfPlan.read(c)) }
@@ -315,14 +315,14 @@ internal fun MusicHome(
         }
     }
     mix?.let { LocalMixEditor(it, { mix = null }, play) }
-    song?.let { t -> TrackSheet(t, { song = null }, artistPlay = play) { play(listOf(t), t) } }
+    song?.let { t -> TrackSheet(t, { song = null }, artistPlay = play, pairing = pairing) { play(listOf(t), t) } }
     record?.let { b ->
         val songs by produceState<List<Track>?>(null, b.id) {
             try { value = ListeningLibrary.group(c, b.id) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { issue = "读取收藏失败"; record = null }
         }
-        songs?.let { GroupDetails(LibraryGroup(b.id, b.title, "", it), { record = null }, play) }
+        songs?.let { GroupDetails(LibraryGroup(b.id, b.title, "", it), { record = null }, play, pairing) }
     }
     menu?.let { option ->
         AlertDialog(onDismissRequest = { menu = null }, title = { Text(option.title) },
@@ -386,7 +386,7 @@ private fun Ribbon(name: String, open: () -> Unit, label: String = "全部",
 
 @Composable
 private fun SavedCollection(snap: MusicHomeSnapshot, close: () -> Unit, openMix: (Mix) -> Unit,
-    openGroup: (MusicBookmark) -> Unit, likes: () -> Unit) {
+    openGroup: (MusicBookmark) -> Unit, likes: () -> Unit, pairing: Pairing? = null) {
     var term by rememberSaveable { mutableStateOf("") }
     val query = term.trim()
     val mixes = remember(snap, query) { snap.mixes.filter { it.mix.title.contains(query, true) } }
@@ -426,7 +426,7 @@ private fun SavedCollection(snap: MusicHomeSnapshot, close: () -> Unit, openMix:
 }
 
 @Composable
-internal fun SavedFinder(close: () -> Unit, play: PlaySelection, openFavorites: () -> Unit) {
+internal fun SavedFinder(close: () -> Unit, play: PlaySelection, pairing: Pairing? = null, openFavorites: () -> Unit) {
     val c = LocalContext.current
     var issue by remember { mutableStateOf("") }
     var record by remember { mutableStateOf<MusicBookmark?>(null) }
@@ -449,7 +449,7 @@ internal fun SavedFinder(close: () -> Unit, play: PlaySelection, openFavorites: 
     }
     SavedCollection(loaded, close,
         openMix = { mix = it }, openGroup = { record = it },
-        likes = { close(); openFavorites() })
+        likes = { close(); openFavorites() }, pairing = pairing)
     mix?.let { LocalMixEditor(it, { mix = null }, play) }
     record?.let { bookmark ->
         val songs by produceState<List<Track>?>(null, bookmark.id) {
@@ -459,7 +459,7 @@ internal fun SavedFinder(close: () -> Unit, play: PlaySelection, openFavorites: 
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { record = null; issue = "读取收藏失败，请稍后重试" }
         }
-        songs?.let { GroupDetails(LibraryGroup(bookmark.id, bookmark.title, "", it), { record = null }, play) }
+        songs?.let { GroupDetails(LibraryGroup(bookmark.id, bookmark.title, "", it), { record = null }, play, pairing) }
     }
     if (issue.isNotBlank()) AlertDialog(
         onDismissRequest = { issue = "" },
