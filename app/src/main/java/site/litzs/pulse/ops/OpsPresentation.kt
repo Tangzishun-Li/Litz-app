@@ -26,7 +26,7 @@ internal fun opsObservedState(view: OpsView, elapsedSeconds: Long = 0): String {
 }
 
 internal fun opsHostLabel(id: String): String = when (id) {
-    "ca" -> "CA"
+    "ca" -> "加州"
     "gz" -> "广州"
     "seoul" -> "首尔"
     "tw" -> "台湾"
@@ -207,6 +207,18 @@ internal fun opsAge(seconds: Long?, now: Long): String {
     }
 }
 
+internal fun opsEventDuration(event: OpsEvent, now: Long): String {
+    val end = if (event.phase == "open") now else event.at
+    if (event.since <= 0L || end < event.since) return "未记录"
+    val minutes = (end - event.since) / 60
+    return when {
+        minutes == 0L -> "不足 1 分钟"
+        minutes < 60 -> "$minutes 分钟"
+        minutes < 1440 -> "${minutes / 60} 小时 ${minutes % 60} 分钟"
+        else -> "${minutes / 1440} 天 ${minutes / 60 % 24} 小时"
+    }
+}
+
 internal fun opsBackupUpperLabel(backup: OpsBackup): String {
     if (backup.failed) return "失败"
     if (backup.pending > 0) return "待传 ${backup.pending}"
@@ -279,6 +291,15 @@ internal data class OpsGlobalHealth(
     val statusText: String,
     val hostHealth: Map<String, OpsHostHealth>,
 )
+
+/** The NAS is a separate backup destination, outside the server count. */
+internal fun OpsGlobalHealth.serverSummary(): String {
+    if (stale) return "服务器状态待更新"
+    val servers = hostHealth.values.filter { it.hostId != "nas" }
+    if (servers.isEmpty()) return "服务器未记录"
+    val count = servers.count { it.level == "ok" }
+    return "服务器 $count / ${servers.size} 正常"
+}
 
 internal fun opsEventKey(event: OpsEvent): String =
     listOf(event.host, event.code, event.service.orEmpty(), event.group.orEmpty()).joinToString("|")
@@ -561,7 +582,7 @@ internal fun opsWidgetDetail(view: OpsView): String {
     return listOf(
         health.statusText,
         if (health.reasons.isNotEmpty()) "原因 " + health.reasons.joinToString(" · ") else "",
-        "主机 ${health.healthyCount} / ${health.totalCount}",
+        health.serverSummary(),
         latest.hosts.firstOrNull { it.id == "nas" }?.let(::opsCapacityLabel) ?: "NAS 容量 未记录",
         "活动事件 $events",
         "备份失败 $failed · 待传 $pending",

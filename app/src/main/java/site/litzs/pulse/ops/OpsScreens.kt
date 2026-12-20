@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -103,6 +104,7 @@ internal fun OpsDeskContent(
     var history by remember { mutableStateOf<List<OpsPoint>>(emptyList()) }
     var historyLoading by remember { mutableStateOf(false) }
     var metric by rememberSaveable { mutableIntStateOf(0) }
+    var byBusiness by rememberSaveable { mutableStateOf(false) }
     var refreshNotice by remember { mutableStateOf("") }
     var refreshing by remember { mutableStateOf(false) }
     val enabled = view.prefs.enabled
@@ -140,9 +142,8 @@ internal fun OpsDeskContent(
             Heading(
                 "巡检与备份",
                 if (enabled) {
-                    globalHealth.statusText +
-                        (if (view.cached) "  ·  本机缓存" else "") +
-                        (latest?.let { "  ·  采样 " + opsTime(it.checked) } ?: "")
+                    healthContext.sampleText + (if (view.cached) "  ·  本机缓存" else "") +
+                        (if (section == OPS_TAB_OVERVIEW || latest == null) "" else "  ·  " + globalHealth.label)
                 } else "默认关闭  ·  可在此开启",
             ) {
                 if (enabled) {
@@ -197,7 +198,8 @@ internal fun OpsDeskContent(
                         PanelBox(color = Navy, pad = 16, modifier = Modifier.testTag("ops-summary-card")) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Dot(if (globalHealth.level == "ok" && globalHealth.realtime) Foam else Apricot)
-                                Strong(globalHealth.statusText, 18, Color.White, Modifier.weight(1f), lines = 2)
+                                val prefix = if (globalHealth.realtime || globalHealth.stale) "" else "上次巡检 · "
+                                Strong(prefix + globalHealth.label, 18, Color.White, Modifier.weight(1f), lines = 2)
                                 Small(
                                     if (healthContext.now > 0L) opsAge(latest.checked, healthContext.now) else "时间未记录",
                                     Cloud,
@@ -205,18 +207,21 @@ internal fun OpsDeskContent(
                             }
                             Spacer(Modifier.height(7.dp))
                             Small(
-                                "主机健康 " + globalHealth.healthyCount + " / " + globalHealth.totalCount +
-                                    "  ·  " + latest.hosts.size + " 台主机  ·  " + latest.backups.size +
-                                    " 项备份  ·  " + healthContext.sampleText,
+                                globalHealth.serverSummary() + "  ·  NAS " +
+                                    (globalHealth.hostHealth["nas"]?.label ?: "未记录") +
+                                    "  ·  " + latest.backups.size + " 项备份",
                                 Cloud, lines = 3,
                             )
                             if (globalHealth.reasons.isNotEmpty()) {
                                 Spacer(Modifier.height(7.dp))
-                                Small("原因：" + globalHealth.reasons.joinToString(" · "), Apricot, lines = 6)
+                                Small(globalHealth.reasons.take(3).joinToString("\n"), Apricot, lines = 6)
+                                if (globalHealth.reasons.size > 3) {
+                                    Small("另有 ${globalHealth.reasons.size - 3} 项，见下方主机与事件", Cloud)
+                                }
                             }
                             if (view.cached) {
                                 Spacer(Modifier.height(7.dp))
-                                Small("当前显示本机缓存摘要；离线或过期时不作为实时状态。", Cloud, lines = 3)
+                                Small("当前显示本机缓存摘要，刷新可查看最新状态。", Cloud, lines = 3)
                             }
                             val (failed, pending, emptyBooks) = opsBackupCounts(latest.backups)
                             Spacer(Modifier.height(7.dp))
@@ -343,7 +348,8 @@ internal fun OpsDeskContent(
                     item {
                         PanelBox(pad = 14) {
                             Strong("备份中心", 18, Tide)
-                            Small("按主机与业务分组；时间字段分别显示，缺失时明确为未记录。", lines = 3)
+                            Small(latest.hosts.firstOrNull { it.id == "nas" }?.let { "飞牛 NAS · " + opsCapacityLabel(it) }
+                                ?: "飞牛 NAS 容量未记录", lines = 3)
                             OpsLine("最近备份检查", opsTime(latest.backupAt))
                             OpsLine("最近恢复演练", opsTime(latest.drillAt))
                             OpsLine("数据库演练", opsTime(latest.pgDrillAt))
@@ -352,15 +358,22 @@ internal fun OpsDeskContent(
                     if (latest.backups.isEmpty()) {
                         item { Notice("暂无备份记录。") }
                     } else {
-                        val byHost = latest.backups.groupBy { it.host }.toList()
-                            .sortedBy { opsHostOrder(it.first) }
-                        byHost.forEach { (host, rows) ->
-                            item(key = "backup-host-$host") { Section(opsHostLabel(host) + " 备份") }
-                            item(key = "backup-count-$host") { Small(rows.size.toString() + " 项备份", Quiet) }
-                            items(
-                                rows.sortedWith(compareBy({ it.group }, { it.mode })),
-                                key = { "ops-backup-${it.host}-${it.group}-${it.mode}-${it.versions}-${it.pending}" },
-                            ) { backup -> OpsBackupCard(backup) }
+                        item {
+                            Options(listOf("按服务器", "按业务"), if (byBusiness) 1 else 0) { byBusiness = it == 1 }
+                        }
+                        val groups = if (byBusiness) {
+                            latest.backups.groupBy { it.group }.toList().sortedBy { opsBackupGroupLabel(it.first) }
+                        } else {
+                            latest.backups.groupBy { it.host }.toList().sortedBy { opsHostOrder(it.first) }
+                        }
+                        groups.forEach { (group, rows) ->
+                            val title = if (byBusiness) opsBackupGroupLabel(group) else opsHostLabel(group)
+                            item(key = "backup-group-$byBusiness-$group") { Section(title + " · " + rows.size + " 项") }
+                            // Different jobs can intentionally share all three public identifiers.
+                            itemsIndexed(
+                                rows.sortedWith(compareBy({ opsHostOrder(it.host) }, { it.group }, { it.mode })),
+                                key = { index, row -> "ops-backup-$byBusiness-${row.host}-${row.group}-${row.mode}-$index" },
+                            ) { _, backup -> OpsBackupCard(backup, byBusiness) }
                         }
                     }
                 }
@@ -375,7 +388,7 @@ internal fun OpsDeskContent(
                     item { Section("持续中") }
                     item { Small(active.size.toString() + " 项持续事件", Quiet) }
                     if (active.isEmpty()) item { Notice("暂无持续中的巡检事件。") }
-                    else items(active, key = { "event-open-" + it.seq }) { event -> OpsEventCard(event, eventsNow.now) }
+                    else items(active, key = { "event-open-" + it.seq }) { event -> OpsEventCard(event, healthContext.now) }
                     item { Section("最近恢复") }
                     item { Small(recovered.size.toString() + " 项恢复记录", Quiet) }
                     if (recovered.isEmpty()) item { Notice("暂无已恢复事件。") }
@@ -385,9 +398,6 @@ internal fun OpsDeskContent(
             OPS_TAB_SETTINGS -> {
                 item { OpsSettings(view.prefs, onConfigure) {} }
             }
-        }
-        item {
-            Small("只读巡检摘要与缓存；更新由当前账号与设备模块启用状态决定。", Quiet, lines = 3, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }
@@ -570,7 +580,7 @@ private fun OpsHistoryChart(
 }
 
 @Composable
-private fun OpsBackupCard(backup: OpsBackup) {
+private fun OpsBackupCard(backup: OpsBackup, byBusiness: Boolean) {
     val danger = backup.failed
     val label = opsBackupUpperLabel(backup)
     val tint = when {
@@ -581,14 +591,17 @@ private fun OpsBackupCard(backup: OpsBackup) {
     }
     PanelBox(pad = 14, modifier = Modifier.testTag("ops-backup-${backup.host}-${backup.group}-${backup.mode}")) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Strong(opsBackupGroupLabel(backup.group) + " · " + opsBackupModeLabel(backup.mode), 16, Print, Modifier.weight(1f), lines = 2)
+            val title = if (byBusiness) opsHostLabel(backup.host) else opsBackupGroupLabel(backup.group)
+            val mode = opsBackupModeLabel(backup.mode)
+            Strong(if (title == mode) title else "$title · $mode", 16, Print, Modifier.weight(1f), lines = 2)
             Tag(label, tint, if (danger) SoftOrange else SoftSea)
         }
         Spacer(Modifier.height(5.dp))
         OpsLine("版本", opsCount(backup.versions))
         OpsLine("待传", opsCount(backup.pending))
-        OpsLine("失败", if (backup.failed) "是" else "否")
-        OpsLine("尚无归档", if (backup.empty && backup.mode == "book") "尚无归档" else if (backup.empty) "暂无新增" else "否")
+        if (backup.empty && (backup.failed || backup.pending > 0)) {
+            OpsLine("归档", if (backup.mode == "book") "尚无归档" else "暂无新增")
+        }
         OpsLine("留存规则", opsRetentionLabel(backup).removePrefix("留存 "))
         opsBackupTimeline(backup).forEach { (name, value) -> OpsLine(name, value) }
     }
@@ -603,12 +616,9 @@ private fun OpsEventCard(event: OpsEvent, now: Long) {
             Tag(opsEventPhaseLabel(event.phase), if (open) Copper else Tide, if (open) SoftOrange else SoftSea)
         }
         Spacer(Modifier.height(4.dp))
-        OpsLine("序号", event.seq.toString())
-        OpsLine(if (open) "持续时间" else "恢复记录", event.seq.toString() + " · " + opsAge(if (open) event.since else event.at, now))
+        OpsLine(if (open) "已持续" else "故障时长", opsEventDuration(event, now))
         OpsLine("开始", opsTime(event.since))
         OpsLine(if (open) "记录" else "恢复", opsTime(event.at))
-        event.service?.takeIf { it.isNotBlank() }?.let { OpsLine("服务", opsServiceLabel(it)) }
-        event.group?.takeIf { it.isNotBlank() }?.let { OpsLine("备份组", opsBackupGroupLabel(it)) }
     }
 }
 
@@ -811,7 +821,7 @@ internal fun OpsWorkspaceCardContent(
                     if (!enabled) "尚未开启 · 点按配置"
                     else if (latest == null) "等待首次巡检报告  ·  " + healthContext.sampleText
                     else globalHealth.statusText +
-                        "  ·  主机 " + globalHealth.healthyCount + " / " + globalHealth.totalCount +
+                        "  ·  " + globalHealth.serverSummary() +
                         "  ·  活动事件 " + healthContext.openEvents.size +
                         (if (view.cached) "  ·  本机缓存" else ""),
                     lines = 4,
@@ -830,14 +840,14 @@ internal fun OpsWorkspaceCardContent(
             val (failed, pending, emptyBooks) = opsBackupCounts(latest.backups)
             Spacer(Modifier.height(5.dp))
             Small(
-                (latest.hosts.firstOrNull { it.id == "nas" }?.let { opsCapacityLabel(it) } ?: "NAS 容量 未记录") +
+                (latest.hosts.firstOrNull { it.id == "nas" }?.let { "NAS " + opsCapacityLabel(it) } ?: "NAS 容量 未记录") +
                     "  ·  备份失败 $failed  ·  待传 $pending" +
                     (if (emptyBooks > 0) "  ·  尚无归档 $emptyBooks" else ""),
                 Quiet, lines = 3,
             )
             if (globalHealth.reasons.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
-                Small("原因：" + globalHealth.reasons.joinToString(" · "), Copper, lines = 5)
+                Small(globalHealth.reasons.first() + if (globalHealth.reasons.size > 1) " 等 ${globalHealth.reasons.size} 项" else "", Copper, lines = 3)
             }
         } else if (enabled && view.message?.isNotBlank() == true) {
             Spacer(Modifier.height(5.dp))

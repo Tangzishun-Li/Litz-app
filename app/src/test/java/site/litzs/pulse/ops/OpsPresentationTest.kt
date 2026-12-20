@@ -182,13 +182,18 @@ class OpsPresentationTest {
         assertEquals(6, global.totalCount)
         assertEquals(4, global.healthyCount)
         assertEquals(2, global.issueCount)
-        assertEquals(1, global.reasons.count { it == "CA · 负载偏高" })
+        assertEquals("服务器 3 / 5 正常", global.serverSummary())
+        assertEquals(1, global.reasons.count { it == "加州 · 负载偏高" })
         assertEquals(1, global.reasons.count { it == "广州 · 服务未运行 · API" })
         assertEquals("2 台主机需关注", opsWidgetHeadline(sample))
         assertTrue(global.statusText.contains("实时"))
         assertTrue(global.statusText.contains("采样 "))
         assertFalse(global.statusText.contains("5 / 5"))
-        assertTrue(global.reasons.none { it.contains("CA · 负载偏高 · 负载偏高") })
+        assertTrue(global.reasons.none { it.contains("加州 · 负载偏高 · 负载偏高") })
+        val fault = events.first()
+        assertEquals("5 分钟", opsEventDuration(fault, fault.since + 300L))
+        assertEquals("不足 1 分钟", opsEventDuration(fault.copy(phase = "recovered"), fault.since + 300L))
+        assertEquals("未记录", opsEventDuration(fault, fault.since - 1L))
         val withHostIssue = host("ca", issues = listOf("load"))
         val dedupContext = opsHealthContext(
             view(
@@ -252,6 +257,7 @@ class OpsPresentationTest {
         assertFalse(staleGlobal.label.contains("正常"))
         assertFalse(staleGlobal.statusText.contains("正常"))
         assertEquals(0, staleGlobal.healthyCount)
+        assertEquals("服务器状态待更新", staleGlobal.serverSummary())
         assertTrue(staleGlobal.statusText.contains("上次"))
         assertTrue(staleGlobal.reasons.any { it.contains("采样时间已过期") })
 

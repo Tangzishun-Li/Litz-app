@@ -255,6 +255,13 @@ class OpsUiTest {
         galleryShot("ops-backup.png")
         reveal(hasText("最近恢复演练"))
         ui.onNodeWithText("最近恢复演练").assertIsDisplayed()
+        reveal(hasText("按业务"))
+        ui.onNodeWithText("按业务").performClick()
+        reveal(hasText("配置 · 1 项"))
+        reveal(hasText("首尔 · 每日"))
+        reveal(hasText("按服务器"))
+        ui.onNodeWithText("按服务器").performClick()
+        reveal(hasText("首尔 · 2 项"))
     }
 
     @Test fun eventsSeparateActiveAndRecoveredAndSettingsSaveCallsConfigure() {
@@ -262,6 +269,7 @@ class OpsUiTest {
         reveal(hasTestTag("ops-event-31"))
         ui.onNodeWithTag("ops-event-31").assertIsDisplayed()
         ready(hasText("服务异常 · 首尔 API"))
+        ready(hasText("5 分钟"))
         galleryShot("ops-alerts.png")
         assertTrue(
             "active phase tag missing",
