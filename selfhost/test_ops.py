@@ -525,6 +525,30 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(1, len(recovered))
         self.assertEqual(t0 + 5400, recovered[0]["since"])
 
+    def test_backlog_sample_after_stale_open_keeps_since_until_current_sample(self):
+        self.activate_phone()
+        t0 = self.now()
+        self.assertEqual(204, self.report(self.base_report(t0))[0])
+        # Server observes stale at t0+7800 and keeps the original incident since.
+        self.fake_now[0] = t0 + 7800
+        self.assertTrue(self.app.ops.maintenance())
+        stale_summary = self.summary()
+        self.assertEqual("stale", stale_summary["state"])
+        # A queued sample collected at t0+1800 is newer than t0 but already
+        # expired at server time t0+7800; it must not close or reopen stale.
+        self.assertEqual(204, self.report(self.base_report(t0 + 1800))[0])
+        self.assertEqual("stale", self.summary()["state"])
+        stale = [e for e in self.events(0)["events"] if e["code"] == "stale"]
+        self.assertEqual(["open"], [e["phase"] for e in stale])
+        self.assertEqual(t0 + 5400, stale[0]["since"])
+        # Only a current fresh sample recovers, preserving the original since.
+        self.assertEqual(204, self.report(self.base_report(t0 + 7800))[0])
+        self.assertEqual("ok", self.summary()["state"])
+        stale = [e for e in self.events(0)["events"] if e["code"] == "stale"]
+        self.assertEqual(["open", "recovered"], [e["phase"] for e in stale])
+        self.assertEqual(t0 + 5400, stale[0]["since"])
+        self.assertEqual(stale[0]["since"], stale[1]["since"])
+
     def test_late_history_backfill_never_recovers_active_event(self):
         self.activate_phone()
         t0 = self.now()
