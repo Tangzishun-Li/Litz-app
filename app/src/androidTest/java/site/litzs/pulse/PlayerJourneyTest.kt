@@ -649,7 +649,21 @@ class PlayerJourneyTest {
         waitTag("queue-list")
         ui.onNodeWithTag("queue-list").performTouchInput { swipeUp() }
         ui.waitForIdle()
-        ui.onNodeWithText("↑ 回到当前").assertExists()
+        ui.onNodeWithContentDescription("↑ 回到当前").assertExists()
+        ui.onNodeWithText("自由浏览", substring = true).assertDoesNotExist()
+        val minimum = 48 * c.resources.displayMetrics.density - 1
+        val saveButton = ui.onNodeWithContentDescription("保存").assertIsDisplayed().assertHasClickAction()
+        val saveBounds = saveButton.fetchSemanticsNode().boundsInRoot
+        assertTrue("save bounds $saveBounds minimum $minimum",
+            saveBounds.width >= minimum && saveBounds.height >= minimum)
+        val currentButton = ui.onNodeWithTag("queue-current").assertIsDisplayed().assertHasClickAction()
+            .fetchSemanticsNode()
+        assertTrue("current bounds ${currentButton.boundsInRoot} minimum $minimum",
+            currentButton.boundsInRoot.width >= minimum && currentButton.boundsInRoot.height >= minimum)
+        val searchButton = ui.onNodeWithContentDescription("搜索队列").assertIsDisplayed().assertHasClickAction()
+            .fetchSemanticsNode()
+        assertTrue("search bounds ${searchButton.boundsInRoot} minimum $minimum",
+            searchButton.boundsInRoot.width >= minimum && searchButton.boundsInRoot.height >= minimum)
         ui.runOnIdle { LitzPlayer.publish(c, d.at(1, 12000L), true) }
         ui.onNodeWithTag("queue-slot-1").assertDoesNotExist()
         ui.onNodeWithTag("queue-current").performClick()
@@ -662,6 +676,9 @@ class PlayerJourneyTest {
                 moveBy(Offset(0f, height * 2.35f))
             }
             waitTag("queue-drag")
+            ui.waitUntil(3_000) {
+                ui.onAllNodesWithText("移至第 3 项", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
         }
         pickup()
         first.performTouchInput { cancel() }
@@ -669,6 +686,9 @@ class PlayerJourneyTest {
         assertEquals(d.ids, LitzPlayer.state.value.ids)
         pickup()
         ui.runOnIdle { LitzPlayer.publish(c, d.at(3, 18000L), true) }
+        waitTag("queue-drag")
+        ui.onNodeWithText("移至第 3 项", substring = true).assertExists()
+        assertEquals(d.ids[3], LitzPlayer.state.value.currentId)
         first.performTouchInput { up() }
         waitTag("queue-drag", false)
         val moved = LitzPlayer.state.value
@@ -679,6 +699,48 @@ class PlayerJourneyTest {
         assertEquals(d.ids, LitzPlayer.state.value.ids)
         assertEquals(d.ids[3], LitzPlayer.state.value.currentId)
         assertFalse(LitzPlayer.state.value.playing)
+    }
+
+    @Test fun queueDragContinuesAfterPublishingLiveItemAndAfterCancel() {
+        val d = Deck(List(60) { songs[it % 3] }, 0, 5200, 120000)
+        ui.runOnIdle { LitzPlayer.adopt(c, d) }
+        ui.onNodeWithContentDescription("打开播放队列").performClick()
+        waitTag("queue-list")
+        val first = ui.onNodeWithTag("queue-slot-0")
+        fun pickup() {
+            first.performTouchInput {
+                down(Offset(height * .45f, center.y))
+                advanceEventTime(900L)
+                moveBy(Offset(0f, height * 2.35f))
+            }
+            waitTag("queue-drag")
+            ui.waitUntil(3_000) {
+                ui.onAllNodesWithText("移至第 3 项", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        pickup()
+        first.performTouchInput { cancel() }
+        waitTag("queue-drag", false)
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+
+        pickup()
+        ui.runOnIdle { LitzPlayer.publish(c, d.at(4, 24000L), true) }
+        waitTag("queue-drag")
+        assertEquals(d.ids[4], LitzPlayer.state.value.currentId)
+        ui.onNodeWithText("移至第 3 项", substring = true).assertExists()
+        first.performTouchInput { moveBy(Offset(0f, height * 1.1f)) }
+        ui.waitUntil(3_000) {
+            ui.onAllNodesWithText("移至第 4 项", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        first.performTouchInput { up() }
+        waitTag("queue-drag", false)
+        val moved = LitzPlayer.state.value
+        assertEquals(d.moveVisible(0, 3).ids, moved.ids)
+        assertEquals(d.ids[4], moved.currentId)
+        assertEquals(24000L, moved.position)
+        ui.onNodeWithText("撤销").performScrollTo().performClick()
+        assertEquals(d.ids, LitzPlayer.state.value.ids)
+        assertEquals(d.ids[4], LitzPlayer.state.value.currentId)
     }
 
     @Test fun openTheSecondCopyOfASongAndReturnToItsPlaylist() {

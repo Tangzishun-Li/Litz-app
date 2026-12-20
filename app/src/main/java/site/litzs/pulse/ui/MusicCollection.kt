@@ -88,7 +88,7 @@ internal fun MusicNavigation(tab: Int, doors: MusicDoors, back: () -> Unit) {
 private enum class DeskPanel { MENU, FILES, LAYOUT, LABELS }
 
 @Composable
-internal fun MusicManagement(doors: MusicDoors, close: () -> Unit) {
+internal fun MusicManagement(doors: MusicDoors, openReport: () -> Unit, close: () -> Unit) {
     var panel by rememberSaveable { mutableStateOf(DeskPanel.MENU) }
     when (panel) {
         DeskPanel.LAYOUT -> { ShelfSettings(close); return }
@@ -117,6 +117,7 @@ internal fun MusicManagement(doors: MusicDoors, close: () -> Unit) {
                 ListeningLink(Mark.LIBRARY, "手机歌单") { open(doors.mixes) }
                 ListeningLink(Mark.ADD, "新建手机歌单") { open(doors.newMix) }
                 ListeningLink(Mark.CLOCK, "最近常听") { open { doors.library(MusicView.FREQUENT) } }
+                ListeningLink(Mark.CHART, "听歌报告") { open(openReport) }
                 if (doors.online) {
                     Section("在线服务")
                     ListeningLink(Mark.SEARCH, "在线发现") { open { doors.choose(0) } }
@@ -191,7 +192,7 @@ private data class CollectionAction(
 
 @Composable
 internal fun MusicHome(
-    state: LazyListState, doors: MusicDoors, play: PlaySelection
+    state: LazyListState, doors: MusicDoors, play: PlaySelection, pairing: Pairing? = null
 ) {
     val c = LocalContext.current
     var plan by remember { mutableStateOf(ShelfPlan.read(c)) }
@@ -210,7 +211,6 @@ internal fun MusicHome(
     var song by remember { mutableStateOf<Track?>(null) }
     var mix by remember { mutableStateOf<Mix?>(null) }
     var menu by remember { mutableStateOf<CollectionAction?>(null) }
-    var findSaved by rememberSaveable { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     val snap by produceState(MusicHomeSnapshot(), revision) {
         try {
@@ -253,7 +253,7 @@ internal fun MusicHome(
         contentPadding = PaddingValues(top = 3.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item("listening") {
-            ListeningFront(route, doors) { findSaved = true }
+            ListeningFront(route, doors) { doors.search(MusicOrigin.ALL) }
         }
         if (issue.isNotEmpty()) item("error") { Box(Modifier.padding(horizontal = 18.dp)) { Notice(issue, true) } }
         val sections = plan.order.filterNot(plan.hidden::contains)
@@ -314,18 +314,15 @@ internal fun MusicHome(
             item("discover") { ListeningStart(route, doors) }
         }
     }
-    if (findSaved) SavedCollection(snap, close = { findSaved = false },
-        openMix = { findSaved = false; mix = it }, openGroup = { findSaved = false; record = it },
-        likes = { findSaved = false; doors.library(MusicView.FAVORITES) })
     mix?.let { LocalMixEditor(it, { mix = null }, play) }
-    song?.let { t -> TrackSheet(t, { song = null }) { play(listOf(t), t) } }
+    song?.let { t -> TrackSheet(t, { song = null }, artistPlay = play, pairing = pairing) { play(listOf(t), t) } }
     record?.let { b ->
         val songs by produceState<List<Track>?>(null, b.id) {
             try { value = ListeningLibrary.group(c, b.id) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { issue = "读取收藏失败"; record = null }
         }
-        songs?.let { GroupDetails(LibraryGroup(b.id, b.title, "", it), { record = null }, play) }
+        songs?.let { GroupDetails(LibraryGroup(b.id, b.title, "", it), { record = null }, play, pairing) }
     }
     menu?.let { option ->
         AlertDialog(onDismissRequest = { menu = null }, title = { Text(option.title) },
@@ -389,7 +386,7 @@ private fun Ribbon(name: String, open: () -> Unit, label: String = "全部",
 
 @Composable
 private fun SavedCollection(snap: MusicHomeSnapshot, close: () -> Unit, openMix: (Mix) -> Unit,
-    openGroup: (MusicBookmark) -> Unit, likes: () -> Unit) {
+    openGroup: (MusicBookmark) -> Unit, likes: () -> Unit, pairing: Pairing? = null) {
     var term by rememberSaveable { mutableStateOf("") }
     val query = term.trim()
     val mixes = remember(snap, query) { snap.mixes.filter { it.mix.title.contains(query, true) } }
@@ -426,6 +423,53 @@ private fun SavedCollection(snap: MusicHomeSnapshot, close: () -> Unit, openMix:
             if (!liked && mixes.isEmpty() && saved.isEmpty()) item { Small("没有匹配的收藏，试试其他名称") }
         }
     }
+}
+
+@Composable
+internal fun SavedFinder(close: () -> Unit, play: PlaySelection, pairing: Pairing? = null, openFavorites: () -> Unit) {
+    val c = LocalContext.current
+    var issue by remember { mutableStateOf("") }
+    var record by remember { mutableStateOf<MusicBookmark?>(null) }
+    var mix by remember { mutableStateOf<Mix?>(null) }
+    var snap by remember { mutableStateOf<MusicHomeSnapshot?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    val revision by ListeningLibrary.revision.collectAsStateWithLifecycle()
+    LaunchedEffect(revision, attempt) {
+        try {
+            issue = ""
+            snap = ListeningLibrary.home(c)
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { issue = "暂时无法读取音乐收藏，请稍后重试" }
+    }
+    val loaded = snap
+    if (loaded == null) {
+        LibrarySheet("查找收藏", close, "在本机查找，包括已隐藏的分区") {
+            if (issue.isNotBlank()) {
+                Notice(issue, true)
+                TextButton({ issue = ""; attempt++ }, Modifier.heightIn(min = 48.dp)) { Text("重试") }
+            } else LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        return
+    }
+    SavedCollection(loaded, close,
+        openMix = { mix = it }, openGroup = { record = it },
+        likes = { close(); openFavorites() }, pairing = pairing)
+    mix?.let { LocalMixEditor(it, { mix = null }, play) }
+    record?.let { bookmark ->
+        val songs by produceState<List<Track>?>(null, bookmark.id) {
+            try {
+                issue = ""
+                value = ListeningLibrary.group(c, bookmark.id)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { record = null; issue = "读取收藏失败，请稍后重试" }
+        }
+        songs?.let { GroupDetails(LibraryGroup(bookmark.id, bookmark.title, "", it), { record = null }, play, pairing) }
+    }
+    if (issue.isNotBlank()) AlertDialog(
+        onDismissRequest = { issue = "" },
+        text = { Text(issue) },
+        confirmButton = { TextButton({ issue = "" }) { Text("知道了") } },
+    )
 }
 
 @Composable

@@ -306,9 +306,9 @@ private fun FinderPage(pairing: Pairing?, close: () -> Unit, version: Track?,
             }
         }
     }
-    if(setup)MusicPreferences {setup=false}
+    if(setup)MusicPreferences(pairing=pairing) {setup=false}
     if(save)SaveMix(songs,{save=false})
-    detail?.let {t->TrackSheet(t,{detail=null}){play(songs,t)}}
+    detail?.let {t->TrackSheet(t,{detail=null},artistPlay=play,pairing=pairing){play(songs,t)}}
     candidate?.let { target ->
         val live by LitzPlayer.state.collectAsStateWithLifecycle()
         val option = live.switchOption(current, version, target)

@@ -20,10 +20,31 @@ internal class MusicPage(val heading:String,val songs:List<Track>,val groups:Lis
     fun append(next:MusicPage)=MusicPage(heading,songs+next.songs,groups,next.more)
 }
 
+private val codecSuffixes = mapOf(
+    "mp3" to "MP3", "flac" to "FLAC", "wav" to "WAV", "wave" to "WAV", "m4a" to "M4A", "aac" to "AAC",
+    "ogg" to "Ogg", "oga" to "Ogg", "opus" to "Opus", "alac" to "ALAC", "aiff" to "AIFF", "aif" to "AIFF",
+    "ape" to "APE", "wma" to "WMA", "dsf" to "DSF", "dff" to "DFF",
+)
+
+internal fun Track.declaredCodec(): String? {
+    pressing.sourceCodec.trim().takeIf { it.isNotEmpty() }?.let { return it }
+    if (!document.startsWith("content://") && !document.startsWith("file:")) return null
+    val path = document.substringBefore('?').substringBefore('#')
+    val suffix = path.substringAfterLast('/').substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return codecSuffixes[suffix]
+}
+
 internal fun Track.soundInfo():String {
     val rate=if(bytes>0 && duration>0)(bytes.toDouble()*8/1000/duration).toInt() else 0
-    return listOf(length,if(rate in 8..32000)"约 "+rate+" kbps" else "",
-        if(bytes>0)String.format(Locale.ROOT,"%.1f MB",bytes/1048576.0) else "").filter {it.isNotEmpty()}.joinToString(" · ")
+    val codec=declaredCodec()
+    val kbps=rate.takeIf { it in 8..32000 }
+    val quality=if(codec!=null || kbps!=null)audioQualityLabel(codec,bitrateKbps=kbps) else null
+    return listOfNotNull(
+        length.takeIf {it.isNotEmpty()},
+        if(codec!=null || quality!=null)listOfNotNull(codec,quality).joinToString(" · ") else null,
+        kbps?.let {"约 $it kbps"},
+        if(bytes>0)String.format(Locale.ROOT,"%.1f MB",bytes/1048576.0) else null,
+    ).joinToString(" · ")
 }
 
 internal fun musicVersionOrder(t:Track,songs:List<Track>):List<Track> {
@@ -108,5 +129,135 @@ internal class SongSearch(private val c:Context,
             {searchNas(served,term,page+1)}
         } else null
         return MusicPage(term,results.tracks,(results.groups+lists).map {group(served,it)},next)
+    }
+
+    /** Artist tracks reuse the same phone, NAS and online domains as search. */
+    suspend fun artist(target: MusicTarget, artist: String, stableId: String? = null): ArtistTracksPage =
+        withContext(Dispatchers.IO) {
+            val name = artist.trim()
+            require(name.isNotEmpty() && name.length <= 200)
+            when (target.scope) {
+                MusicScope.PHONE -> phoneArtist(name)
+                MusicScope.NAS -> {
+                    val client = nas() ?: throw NasError("请先在音乐设置中连接飞牛")
+                    nasArtist(client, name, stableId)
+                }
+                MusicScope.ONLINE -> {
+                    require(target.provider in Track.origins)
+                    onlineArtist(target.provider, name)
+                }
+            }
+        }
+
+    private suspend fun phoneArtist(name: String): ArtistTracksPage {
+        val tracks = ListeningLibrary.entries(c, MusicView.ALL, name).asSequence()
+            .filter { it.track.phoneAudio || it.offline }
+            .map { it.track }
+            .filter { it.song }
+            .toList()
+        return splitArtist(name, tracks)
+    }
+
+    private fun splitArtist(name: String, tracks: List<Track>, stableId: String? = null): ArtistTracksPage {
+        val exact = mutableListOf<Track>()
+        val possible = mutableListOf<Track>()
+        for (track in tracks) {
+            if (track.artistExactCredit(name)) exact.add(track)
+            else if (track.artistPossibleCredit(name)) possible.add(track)
+        }
+        return ArtistTracksPage(
+            name,
+            exact.distinctBy { it.source to it.key },
+            possible.distinctBy { it.source to it.key },
+            stableId,
+        )
+    }
+
+    private suspend fun onlineArtist(provider: String, name: String): ArtistTracksPage {
+        val tracks = online(SongQuery(name.take(72), MusicScope.ONLINE, SongKind.TRACK, provider), null)
+            .filter { it.song }
+        return splitArtist(name, tracks)
+    }
+
+    private suspend fun nasArtist(client: NasMusic, name: String, stableId: String?): ArtistTracksPage {
+        val query = name.take(72)
+        val (served, first) = NasAccess.page(c, client, NasList.SEARCH, 0, query)
+        val exactGroups = first.groups.filter { it.performer && it.title.musicKey() == name.musicKey() }
+        val chosen = stableId?.trim()?.takeIf { it.isNotEmpty() } ?: exactGroups.singleOrNull()?.id
+        if (chosen != null) {
+            val artistGroup = exactGroups.firstOrNull { it.id == chosen }
+                ?: NasGroup(chosen, name, "歌手", 0, false, true)
+            val albums = try {
+                NasAccess.page(c, served, NasList.SEARCH, 0, group = artistGroup).second.groups.filter { it.album }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (albums.isNotEmpty()) {
+                val initial = splitArtist(name, first.tracks, chosen)
+                val stable = try {
+                    nasStableBatch(served, name, albums, 0, chosen, initial.possible)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (stable != null && (stable.exact.isNotEmpty() || stable.more != null ||
+                        (stable.possible.isNotEmpty() && initial.exact.isEmpty()))) return stable
+            }
+        }
+        return nasStringPage(
+            served, name, query, first, 0,
+            chosen?.takeIf { exactGroups.singleOrNull()?.id == it },
+        )
+    }
+
+    private suspend fun nasStableBatch(
+        client: NasMusic, name: String, albums: List<NasGroup>, start: Int,
+        stableId: String, possible: List<Track>,
+    ): ArtistTracksPage {
+        var index = start
+        val exact = mutableListOf<Track>()
+        val near = possible.toMutableList()
+        var lastError: Exception? = null
+        while (index < albums.size && exact.isEmpty()) {
+            val album = albums[index++]
+            try {
+                val result = NasAccess.page(c, client, NasList.SEARCH, 0, group = album).second
+                val split = splitArtist(name, result.tracks.filter { it.song }, stableId)
+                exact += split.exact
+                near += split.possible
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        if (exact.isEmpty() && lastError != null && index >= albums.size) throw lastError!!
+        val next = index
+        val more: (suspend () -> ArtistTracksPage)? = if (next < albums.size) {
+            { nasStableBatch(client, name, albums, next, stableId, emptyList()) }
+        } else null
+        return ArtistTracksPage(
+            name,
+            exact.distinctBy { it.source to it.key },
+            near.distinctBy { it.source to it.key },
+            stableId,
+            more,
+        )
+    }
+
+    private suspend fun nasStringPage(
+        client: NasMusic, name: String, query: String, result: NasPage, page: Int, stableId: String?,
+    ): ArtistTracksPage {
+        val split = splitArtist(name, result.tracks.filter { it.song }, stableId)
+        val more: (suspend () -> ArtistTracksPage)? = if (result.more && page < 999) {
+            {
+                val (served, next) = NasAccess.page(c, client, NasList.SEARCH, page + 1, query)
+                nasStringPage(served, name, query, next, page + 1, null)
+            }
+        } else null
+        return split.copy(more = more)
     }
 }
