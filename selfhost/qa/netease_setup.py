@@ -10,7 +10,7 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MUSIC = "guohuiyuan/go-music-dl@sha256:bdd0a037dc47d99c19edaf3a6061c4b43bae13f4f8082ecb65c06e7121047a98"
+MUSIC = "guohuiyuan/go-music-dl@sha256:59dcca11d0ba72993658d61b7c1012c09486f9ff62af6888e77eb69cef7f70bf"
 
 
 def docker(*args, data=None, timeout=90):

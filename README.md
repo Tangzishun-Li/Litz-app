@@ -18,7 +18,7 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**安卓升级到 [5.3.6](docs/releases/5.3.6.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.6.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本。升级前请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
+**安卓升级到 [5.3.8](docs/releases/5.3.8.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.8.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本。升级前请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
 
 **网易云在线播放**　打开 **音乐 → 管理 → 音乐设置 → 播放网络**，可以查看当前线路并开关[网易云优先加速](docs/music.md#网易云在线播放的可选线路)。需要已配对的内容服务提供加速入口。加速首段不可用时，手机会尝试原线路。
 

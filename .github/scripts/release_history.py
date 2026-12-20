@@ -18,6 +18,10 @@ STABLE = {
     "5.3.4": (43, "5.3.3",  "6d2ab40664d18595f8da18bbe122476b49d3f9fbd551a7fb08fbc27bfc37700a"),
     "5.3.5": (44, "5.3.4",  "3c398eca7ff1982abbfd876fe17f3c20c3235b82c4a254d49322b812f2831695"),
     "5.3.6": (45, "5.3.5",  "72610ca168153f16e05a73f9c0be1b786af06dc4c898f31eeaae529b8c01a228"),
+    "5.3.8": (47, "5.3.6",  "9448987e4c2a765c95898e30036cad60382d48617cd4a1fb5daac8194cf69d75"),
+}
+# 5.3.7 was signed for local testing only. Never fetch it as a public upgrade source.
+TRIALS = {
     "5.3.7": (46, "5.3.6",  "9448987e4c2a765c95898e30036cad60382d48617cd4a1fb5daac8194cf69d75"),
 }
 PREVIEWS = {f"5.2.4-{module}": (38, *STABLE["5.3.0"][1:])
@@ -25,7 +29,7 @@ PREVIEWS = {f"5.2.4-{module}": (38, *STABLE["5.3.0"][1:])
 
 
 def version_row(version, code):
-    row = STABLE.get(version) or PREVIEWS.get(version)
+    row = STABLE.get(version) or PREVIEWS.get(version) or TRIALS.get(version)
     if not row or str(row[0]) != str(code):
         raise ValueError("Unexpected release name or versionCode. Check release_history.py")
     return row
@@ -62,6 +66,13 @@ def check_history():
         last = version
     if set(STABLE) & set(PREVIEWS) or {r[0] for r in STABLE.values()} & {r[0] for r in PREVIEWS.values()}:
         raise ValueError("Preview conflicts with stable channel")
+    public = {**STABLE, **PREVIEWS}
+    for version, (code, predecessor, digest) in TRIALS.items():
+        if (version in public or code in {r[0] for r in public.values()} or
+                predecessor not in STABLE or not any(
+                    STABLE[predecessor][0] < code < release_code and (source, sha) == (predecessor, digest)
+                    for release_code, source, sha in STABLE.values())):
+            raise ValueError("Invalid local trial identity or public predecessor")
 
 
 if __name__ == "__main__":
