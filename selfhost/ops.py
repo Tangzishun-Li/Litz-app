@@ -52,6 +52,7 @@ EVENT_CODES = FAULT_CODES + ("stale",)
 PHASES = ("open", "recovered")
 MI = 1024 * 1024
 MAX_INT = (1 << 63) - 1
+TIME_MAX = 253402300799
 
 _HOST_OPTIONAL = (
     "total", "free", "mem", "avail", "load", "logs", "journal", "cap",
@@ -95,11 +96,15 @@ def _is_int(value, minimum=0, maximum=MAX_INT):
 
 
 def _is_time(value):
-    return _is_int(value, 1, MAX_INT)
+    return _is_int(value, 1, TIME_MAX)
 
 
 def _is_number(value):
     return type(value) in (int, float) and math.isfinite(value)
+
+
+def _is_enum(value, allowed):
+    return type(value) is str and value in allowed
 
 
 def _check_keys(obj, required, optional=()):
@@ -133,9 +138,12 @@ def parse_body(body):
             object_pairs_hook=_strict_pairs,
             parse_constant=_strict_constant,
         )
-    except (UnicodeDecodeError, ValueError, TypeError, RecursionError):
+        return validate_report(value)
+    except Problem:
+        raise
+    except (UnicodeDecodeError, ValueError, TypeError, KeyError, IndexError,
+            AttributeError, OverflowError, RecursionError):
         _invalid()
-    return validate_report(value)
 
 
 def _issues(value):
@@ -143,15 +151,17 @@ def _issues(value):
         _invalid()
     seen = set()
     for code in value:
-        if type(code) is not str or code not in FAULT_CODES or code in seen:
+        if not _is_enum(code, FAULT_CODES) or code in seen:
             _invalid()
         seen.add(code)
 
 
 def _validate_host(value):
-    if type(value) is not dict or value.get("id") not in HOSTS:
+    if type(value) is not dict:
         _invalid()
-    host_id = value["id"]
+    host_id = value.get("id")
+    if not _is_enum(host_id, HOSTS):
+        _invalid()
     if host_id == "nas":
         _check_keys(value, ("id", "reachable", "issues"), _NAS_KEYS[3:])
     else:
@@ -159,9 +169,16 @@ def _validate_host(value):
     if type(value["reachable"]) is not bool:
         _invalid()
     _issues(value["issues"])
-    for key in ("total", "free", "mem", "avail"):
+    for key in ("total", "free"):
         if key in value and not _is_int(value[key]):
             _invalid()
+    for key in ("mem", "avail"):
+        if key in value and (not _is_number(value[key]) or value[key] < 0):
+            _invalid()
+    if "total" in value and "free" in value and value["free"] > value["total"]:
+        _invalid()
+    if "mem" in value and "avail" in value and value["avail"] > value["mem"]:
+        _invalid()
     if "load" in value:
         load = value["load"]
         if not _is_number(load) or load < 0:
@@ -173,10 +190,12 @@ def _validate_host(value):
             _invalid()
     for key in (
         "checks", "containers", "pending", "rotated", "verified", "emptyBooks",
-        "maintainedAt", "freedBytes", "retained",
+        "freedBytes", "retained",
     ):
         if key in value and not _is_int(value[key]):
             _invalid()
+    if "maintainedAt" in value and not _is_time(value["maintainedAt"]):
+        _invalid()
     if "defender" in value:
         if host_id != "ca":
             _invalid()
@@ -186,7 +205,9 @@ def _validate_host(value):
             _invalid()
         if "realtime" in defender and type(defender["realtime"]) is not bool:
             _invalid()
-        if "working" in defender and not _is_int(defender["working"]):
+        if "working" in defender and (
+            not _is_number(defender["working"]) or defender["working"] < 0
+        ):
             _invalid()
         if "cpu" in defender:
             cpu = defender["cpu"]
@@ -199,18 +220,18 @@ def _validate_host(value):
         seen = set()
         for service in services:
             _check_keys(service, ("id", "state"))
-            if service["id"] not in SERVICES or service["id"] in seen:
+            if not _is_enum(service["id"], SERVICES) or service["id"] in seen:
                 _invalid()
-            if service["state"] not in SERVICE_STATES:
+            if not _is_enum(service["state"], SERVICE_STATES):
                 _invalid()
             seen.add(service["id"])
 
 
 def _validate_backup(value):
     _check_keys(value, _BACKUP_REQUIRED, _BACKUP_OPTIONAL)
-    if value["host"] not in NON_NAS or value["group"] not in GROUPS:
+    if not _is_enum(value["host"], NON_NAS) or not _is_enum(value["group"], GROUPS):
         _invalid()
-    if value["mode"] not in MODES:
+    if not _is_enum(value["mode"], MODES):
         _invalid()
     if not _is_int(value["versions"]) or not _is_int(value["pending"]):
         _invalid()
@@ -594,14 +615,24 @@ class Ops:
                     self._store_history(conn, report, now)
                 self._prune(conn, now)
                 return
-            # Fresh valid sample: potentially recover an active stale episode first.
+            # Fresh valid sample: stale can recover only when this sample is
+            # itself within the stale window. A newer-but-still-stale sample
+            # keeps the active stale event open instead of fabricating recovery.
             if latest_checked is not None:
-                self._refresh_stale(conn, now)
                 stale = conn.execute(
                     "SELECT host,code,service,grp,seq,since,origin FROM active "
                     "WHERE host='fleet' AND code='stale' AND service='' AND grp=''"
                 ).fetchone()
-                if stale is not None:
+                if stale is None and now - latest_checked > STALE_AFTER:
+                    self._open_event(
+                        conn, ("fleet", "stale", "", ""),
+                        latest_checked + STALE_AFTER, now, "stale",
+                    )
+                    stale = conn.execute(
+                        "SELECT host,code,service,grp,seq,since,origin FROM active "
+                        "WHERE host='fleet' AND code='stale' AND service='' AND grp=''"
+                    ).fetchone()
+                if stale is not None and now - checked <= STALE_AFTER:
                     self._recover_event(conn, ("fleet", "stale", "", ""), stale, now)
             previous = None
             if latest_checked is not None:
@@ -859,7 +890,7 @@ class Ops:
             if row["origin"] == "explicit":
                 return True
             if code == "memory":
-                if "mem" not in host or "avail" not in host:
+                if "mem" not in host or "avail" not in host or host["mem"] <= 0:
                     return False
                 return not _mem_low(host)
             if code == "load":
@@ -867,11 +898,11 @@ class Ops:
                     return False
                 return not _load_high(host_id, host["load"])
             if code == "disk":
-                if "total" not in host or "free" not in host:
+                if "total" not in host or "free" not in host or host["total"] <= 0:
                     return False
                 return not _disk_low(host)
             if code == "nas":
-                if "total" not in host or "free" not in host:
+                if "total" not in host or "free" not in host or host["total"] <= 0:
                     return False
                 return not _nas_low(host)
             if code == "log":

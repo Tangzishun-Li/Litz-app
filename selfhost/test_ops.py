@@ -303,6 +303,7 @@ class OpsTest(unittest.TestCase):
             lambda r: r.update(checked=0),
             lambda r: r.update(checked=True),
             lambda r: r.update(checked=1.5),
+            lambda r: r.update(checked=10 ** 15),
             lambda r: r.update(scheduled=1),
             lambda r: r.update(extra=1),
             lambda r: r.update(issues=["stale"]),
@@ -313,20 +314,33 @@ class OpsTest(unittest.TestCase):
             lambda r: r["hosts"][0].update(total=True),
             lambda r: r["hosts"][0].update(total=-1),
             lambda r: r["hosts"][0].update(free=1.5),
-            lambda r: r["hosts"][0].update(mem=8192.5),
+            lambda r: r["hosts"][0].update(free=r["hosts"][0]["total"] + 1),
+            lambda r: r["hosts"][5].update(free=r["hosts"][5]["total"] + 1),
+            lambda r: r["hosts"][0].update(mem=True),
+            lambda r: r["hosts"][0].update(mem=-0.1),
+            lambda r: r["hosts"][0].update(mem="8192"),
+            lambda r: r["hosts"][0].update(avail=float("nan")),
+            lambda r: r["hosts"][0].update(avail=r["hosts"][0]["mem"] + 0.01),
             lambda r: r["hosts"][0].update(load=True),
             lambda r: r["hosts"][0].update(load=-0.1),
             lambda r: r["hosts"][0].update(load=101),
             lambda r: r["hosts"][0].update(logs=True),
             lambda r: r["hosts"][0].update(logs=-1),
             lambda r: r["hosts"][0].update(checks=1.5),
+            lambda r: r["hosts"][0].update(maintainedAt=0),
+            lambda r: r["hosts"][0].update(maintainedAt=1.5),
+            lambda r: r["hosts"][0].update(maintainedAt=10 ** 15),
             lambda r: r["hosts"][0].update(reachable=1),
             lambda r: r["hosts"][0].update(issues=["other", "other"]),
             lambda r: r["hosts"][0].update(extra="x"),
             lambda r: r["hosts"][0]["defender"].update(running=1),
             lambda r: r["hosts"][0]["defender"].update(realtime=1),
+            lambda r: r["hosts"][0]["defender"].update(cpu=True),
+            lambda r: r["hosts"][0]["defender"].update(cpu=-0.1),
             lambda r: r["hosts"][0]["defender"].update(cpu=101),
-            lambda r: r["hosts"][0]["defender"].update(working=1.5),
+            lambda r: r["hosts"][0]["defender"].update(working=True),
+            lambda r: r["hosts"][0]["defender"].update(working=-1.5),
+            lambda r: r["hosts"][0]["defender"].update(working=float("inf")),
             lambda r: r["hosts"][0]["defender"].update(extra=1),
             lambda r: r["hosts"][1].update(defender={"running": True}),
             lambda r: r["hosts"][1].update(services=[{"id": "web", "state": "up"}] * 33),
@@ -349,9 +363,11 @@ class OpsTest(unittest.TestCase):
             lambda r: r["backups"][0].update(days=1.5),
             lambda r: r["backups"][0].update(collectedAt=0),
             lambda r: r["backups"][0].update(uploadedAt=1.5),
+            lambda r: r["backups"][0].update(uploadedAt=10 ** 15),
             lambda r: r["backups"][0].update(extra=1),
             lambda r: r["backups"].__setitem__(slice(None), r["backups"] * 20),
             lambda r: r.update(backupAt=0),
+            lambda r: r.update(backupAt=10 ** 15),
             lambda r: r.update(drillAt=True),
             lambda r: r.update(extra=1),
         ]
@@ -365,7 +381,8 @@ class OpsTest(unittest.TestCase):
         ca.update({"journal": 2.75, "cap": 512.25, "containers": 3, "pending": 2,
                    "rotated": 4, "verified": 7, "emptyBooks": 1,
                    "maintainedAt": self.now() - 100, "freedBytes": 2048,
-                   "retained": 9, "load": 99.5})
+                   "retained": 9, "load": 99.5, "mem": 8192.5, "avail": 3200.25})
+        ca["defender"]["working"] = 37.0
         full["hosts"][1]["services"] = [
             {"id": "other", "state": "down"}, {"id": "sync", "state": "unknown"},
             {"id": "backup", "state": "unexpected"},
@@ -373,6 +390,35 @@ class OpsTest(unittest.TestCase):
         full["checked"] = self.now() + 1
         self.assertEqual(204, self.report(full)[0])
         self.assertEqual(full, self.summary()["latest"])
+
+    def test_list_and_unhashable_enum_values_are_400(self):
+        self.activate_phone()
+        good = self.base_report()
+        mutations = [
+            lambda r: r.update(v=[]),
+            lambda r: r.update(checked=[]),
+            lambda r: r.update(scheduled=[]),
+            lambda r: r.update(hosts={}),
+            lambda r: r["hosts"][0].update(id=["ca"]),
+            lambda r: r["hosts"][0].update(id={"id": "ca"}),
+            lambda r: r["hosts"][0].update(issues=[["disk"]]),
+            lambda r: r.update(issues=[{"code": "disk"}]),
+            lambda r: r["hosts"][0].update(services=[{"id": ["web"], "state": "up"}]),
+            lambda r: r["hosts"][0].update(services=[{"id": "web", "state": ["up"]}]),
+            lambda r: r["backups"][0].update(host=["ca"]),
+            lambda r: r["backups"][0].update(group={"group": "site"}),
+            lambda r: r["backups"][0].update(mode=["daily"]),
+            lambda r: r["hosts"][0].update(mem=[8192]),
+            lambda r: r["hosts"][0]["defender"].update(working=["37.0"]),
+        ]
+        for index, mutate in enumerate(mutations):
+            bad = copy.deepcopy(good)
+            mutate(bad)
+            code, raw = self.report(bad)
+            self.assertEqual(400, code, (index, raw))
+            self.assertNotIn(b"unavailable", raw)
+        # Nothing valid was written.
+        self.assertEqual("unconfigured", self.summary()["state"])
 
     def test_dedupe_conflict_late_replay_no_events_or_state_refresh(self):
         self.activate_phone()
@@ -457,6 +503,47 @@ class OpsTest(unittest.TestCase):
         self.assertEqual("ok", self.summary()["state"])
         self.fake_now[0] = fresh + ops.STALE_AFTER + 1
         self.assertEqual("stale", self.summary()["state"])
+
+    def test_newer_but_still_stale_sample_does_not_fabricate_recovery(self):
+        self.activate_phone()
+        t0 = self.now()
+        self.assertEqual(204, self.report(self.base_report(t0))[0])
+        self.fake_now[0] = t0 + 12000
+        # Newer than the previous sample, but itself 6000s old relative to server now.
+        self.assertEqual(204, self.report(self.base_report(t0 + 6000))[0])
+        summary = self.summary()
+        self.assertEqual("stale", summary["state"])
+        self.assertEqual(t0 + 6000, summary["latest"]["checked"])
+        stale = [e for e in self.events(0)["events"] if e["code"] == "stale"]
+        self.assertEqual(["open"], [e["phase"] for e in stale])
+        self.assertEqual(t0 + 5400, stale[0]["since"])
+        # Only a sample within the stale window actually recovers.
+        self.assertEqual(204, self.report(self.base_report(t0 + 12000))[0])
+        self.assertEqual("ok", self.summary()["state"])
+        recovered = [e for e in self.events(0)["events"]
+                     if e["code"] == "stale" and e["phase"] == "recovered"]
+        self.assertEqual(1, len(recovered))
+        self.assertEqual(t0 + 5400, recovered[0]["since"])
+
+    def test_late_history_backfill_never_recovers_active_event(self):
+        self.activate_phone()
+        t0 = self.now()
+        first = self.base_report(t0)
+        first["hosts"][0]["issues"] = ["disk"]
+        self.assertEqual(204, self.report(first)[0])
+        # Older healthy-looking snapshot backfills an hour but cannot close the open event.
+        late = self.base_report(t0 - 3600)
+        self.assertEqual(204, self.report(late)[0])
+        summary = self.summary()
+        self.assertEqual("issue", summary["state"])
+        self.assertEqual(first, summary["latest"])
+        disk = [e for e in self.events(0)["events"]
+                if e["host"] == "ca" and e["code"] == "disk"]
+        self.assertEqual(["open"], [e["phase"] for e in disk])
+        history = self.history("ca")
+        self.assertEqual(2, len(history["points"]))
+        self.assertEqual("ok", history["points"][0]["state"])
+        self.assertEqual("issue", history["points"][1]["state"])
 
     def test_very_old_late_snapshot_is_noop_and_huge_length_is_413(self):
         self.activate_phone()
@@ -620,6 +707,42 @@ class OpsTest(unittest.TestCase):
                       and e["phase"] == "open"]
             self.assertEqual([], recent)
             base_time = end["checked"] + 1200
+
+    def test_missing_or_zero_metrics_never_recover_sustained_event(self):
+        self.activate_phone()
+        t0 = self.now()
+        first = self.base_report(t0)
+        first["hosts"][0]["mem"] = 1000.0
+        first["hosts"][0]["avail"] = 50.5
+        self.assertEqual(204, self.report(first)[0])
+        second = self.base_report(t0 + 1200)
+        second["hosts"][0]["mem"] = 1000.0
+        second["hosts"][0]["avail"] = 50.5
+        self.fake_now[0] = t0 + 1200
+        self.assertEqual(204, self.report(second)[0])
+        opens = [e for e in self.events(0)["events"]
+                 if e["host"] == "ca" and e["code"] == "memory" and e["phase"] == "open"]
+        self.assertEqual(1, len(opens))
+        # A report with zero totals and another with omitted metrics give no
+        # healthy measurement evidence; neither may close the active event.
+        zero = self.base_report(t0 + 2400)
+        zero["hosts"][0].update({"mem": 0, "avail": 0})
+        self.fake_now[0] = t0 + 2400
+        self.assertEqual(204, self.report(zero)[0])
+        missing = self.base_report(t0 + 3600)
+        del missing["hosts"][0]["mem"]
+        del missing["hosts"][0]["avail"]
+        self.fake_now[0] = t0 + 3600
+        self.assertEqual(204, self.report(missing)[0])
+        rec = [e for e in self.events(0)["events"]
+               if e["host"] == "ca" and e["code"] == "memory" and e["phase"] == "recovered"]
+        self.assertEqual([], rec)
+        normal = self.base_report(t0 + 4800)
+        self.fake_now[0] = t0 + 4800
+        self.assertEqual(204, self.report(normal)[0])
+        rec = [e for e in self.events(0)["events"]
+               if e["host"] == "ca" and e["code"] == "memory" and e["phase"] == "recovered"]
+        self.assertEqual(1, len(rec))
 
     def test_backup_rules_empty_book_and_daily_timeout(self):
         self.activate_phone()
