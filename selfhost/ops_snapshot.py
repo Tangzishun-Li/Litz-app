@@ -131,6 +131,12 @@ def host_row(sid, item, maintenance, checked):
         if "load" not in output or sid == "ca" and output["load"] > 100:
             codes.add("other")
             output.pop("load", None)
+        # The legacy monitor describes even one high sample as an issue.
+        # Let the independent checker apply the sustained-condition rule.
+        if "load" in output:
+            codes.discard("load")
+        if "mem" in output and "avail" in output:
+            codes.discard("memory")
         for key in ("checks", "retained"):
             field(output, item, key)
         if sid == "ca":
@@ -159,6 +165,10 @@ def host_row(sid, item, maintenance, checked):
                     services[srv["id"]] = srv["state"]
         if services:
             output["services"] = [{"id": k, "state": v} for k, v in sorted(services.items())]
+            if "down" in services.values():
+                codes.discard("service")  # a concrete role already identifies this incident
+            if services.get("legacy") == "unexpected":
+                codes.discard("duplicate")
         if isinstance(maintenance, dict):
             try:
                 day = timestamp(maintenance["day"], "%Y-%m-%d")

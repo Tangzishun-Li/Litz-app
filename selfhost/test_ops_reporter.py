@@ -63,8 +63,14 @@ class Projection(unittest.TestCase):
         self.assertNotIn("cpu", a["defender"])
         self.assertEqual(g["load"], 0.57)
         self.assertEqual(g["services"], [dict(id="web", state="down")])
-        self.assertEqual(g["issues"], ["container", "service"])
+        self.assertEqual(g["issues"], ["container"])
         self.assertEqual(g["pending"], 1)
+
+    def test_one_high_observation_does_not_bypass_sustained_detection(self):
+        entry = sample()
+        entry["hosts"]["ca"].update(load=97, avail=55, issues=["CPU 或负载偏高", "可用内存低于 10%"])
+        result = snapshot(entry)["hosts"][0]
+        self.assertEqual((result["load"], result["avail"], result["issues"]), (97, 55, []))
 
     def test_backup_proof_is_not_an_upload_or_restore(self):
         item = ledger()
