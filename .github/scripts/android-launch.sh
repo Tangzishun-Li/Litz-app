@@ -400,6 +400,10 @@ case "$SUITE" in
             test -s "$report/cloud-fixtures/collections.png"
             test -s "$report/cloud-fixtures/songs.png"
         fi
+        # Run the full RSS suite in its own process on the same offline API 37 device.
+        # Keep the per-invocation limit and require both complete logs.
+        seed
+        (run_tests feeds17) || save_music_failure feeds
         seed
         (run_tests transport17 -e hosted 1) || save_music_failure transport
         if adb shell test -d "/sdcard/Android/data/$pkg/files/reader-gallery"; then

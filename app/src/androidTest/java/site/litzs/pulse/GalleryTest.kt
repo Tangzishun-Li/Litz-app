@@ -450,7 +450,7 @@ class GalleryTest {
         ui.onNodeWithTag("queue-list").assertIsDisplayed()
         ui.onNodeWithText("回到歌词").assertIsDisplayed()
         ui.onNodeWithContentDescription("播放进度").assertIsEnabled()
-        ui.onNodeWithContentDescription("队列选项").assertIsDisplayed()
+        ui.onNodeWithContentDescription("保存").assertIsDisplayed()
         capture("queue")
         ui.runOnIdle { musicWindow.close();extra=2 }
         ui.waitUntil(8000){ui.onAllNodesWithText("桌面音乐").fetchSemanticsNodes().isNotEmpty()}

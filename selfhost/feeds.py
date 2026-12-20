@@ -120,6 +120,37 @@ IMAGE_KEYS = {"w", "h", "width", "height", "q", "quality", "fit", "crop", "auto"
 RESIZE = re.compile(r"\.(?:png|jpe?g|webp|avif|gif)@\d{1,4}[wh](?:_\d{1,4}[a-z]){0,6}\.(?:png|jpe?g|webp|avif)$", re.I)
 BEACON = re.compile(r"(?:^|[./_-])(?:1x1|pixel|beacon|track(?:ing|er)?|analytics|spacer|webbug|clear\.gif|open\.gif)(?:[./_-]|$)", re.I)
 SECRET = re.compile(r"(?:^|[/?&;._-])(?:(?:api[_-]?)?key|auth|access[_-]?token|token|session|password|passwd|sig|signature|credential|secret|unsubscribe|optout|login|logout|redirect)(?:[=/:;._-]|$)", re.I)
+CAMPAIGN = {"fbclid", "gclid", "ref", "referrer", "mc_cid", "mc_eid"}
+GCORES_PROCESS = re.compile(r"image/[A-Za-z0-9_,/!-]{1,156}")
+SSPAI_PROCESS = re.compile(r"(?:imageView2|imageMogr2)(?:/[A-Za-z0-9_!,-]{1,64})+")
+GENERIC_TINY = re.compile(r"(?:^|[,/_])(?:w|h|width|height)[_/]0*[012](?:$|[,/_])")
+NOISE_PATH = re.compile(r"/beian/|/beian\.png$", re.I)
+
+
+def gcores_process_ok(value):
+    return (GCORES_PROCESS.fullmatch(value) is not None and
+            re.search(r"(?:^|[,/])(?:w|h|width|height)_0*[012](?:$|[,/])", value) is None)
+
+
+def generic_process_ok(name, value):
+    if name not in ("x-oss-process", "imageview2"):
+        return True
+    return ".." not in value and GENERIC_TINY.search(value) is None
+
+
+def sspai_process_ok(query):
+    if len(query) > 200 or SSPAI_PROCESS.fullmatch(query) is None:
+        return False
+    parts = query.split("/")
+    for index, part in enumerate(parts):
+        if part in ("w", "h") and index + 1 < len(parts):
+            if re.fullmatch(r"0*[012]", parts[index + 1]):
+                return False
+        if part == "thumbnail" and index + 1 < len(parts):
+            size = re.fullmatch(r"!(\d{1,5})x(?:(\d{1,5})r?)?", parts[index + 1])
+            if size and (int(size[1]) in (0, 1, 2) or (size[2] and int(size[2]) in (0, 1, 2))):
+                return False
+    return True
 
 
 def media_url(raw, base=""):
@@ -144,19 +175,60 @@ def media_url(raw, base=""):
                 re.search(r"[\\\x00-\x1f\x7f]|%[0-9a-fA-F]{2}", path) or
                 ("@" in path and (path.count("@") != 1 or not RESIZE.search(path)))):
             return None
+        noise_path = "/" + path.lstrip("/")
+        if (NOISE_PATH.search(noise_path) or host == "icon.zhiding.cn"
+                or (host == "icon.solidot.org" and (noise_path.lower().startswith("/images/btn/")
+                                                     or noise_path.lower() == "/images/a7c7.png"))):
+            return None
         if "f.php" in path.lower().split("/"):
             if addr.path.endswith("/f.php") and re.fullmatch(
                     r"(?:[a-fA-F0-9]{6,64}|h=(?:[a-fA-F0-9]{6,64}|[A-Za-z0-9_-]{11})(?:&t=[0-9]{1,12})?)",
                     addr.query):
                 return addr._replace(fragment="").geturl()
             return None
+        if host == "image.gcores.com":
+            kept = []
+            for key, value in parse_qsl(addr.query, keep_blank_values=True, max_num_fields=12):
+                name = key.lower()
+                if name.startswith("utm_") or name in CAMPAIGN:
+                    continue
+                if (name != "x-oss-process" or not gcores_process_ok(value)
+                        or "://" in value or SECRET.search(value)):
+                    return None
+                kept.append(("x-oss-process", value))
+            if len(kept) > 1:
+                return None
+            if not addr.query:
+                return addr._replace(fragment="").geturl()
+            segment = None
+            for part in addr.query.split("&"):
+                name = unquote(part.split("=", 1)[0]).lower()
+                if name == "x-oss-process":
+                    if segment is not None:
+                        return None
+                    segment = part
+                elif name.startswith("utm_") or name in CAMPAIGN:
+                    continue
+                else:
+                    return None
+            if kept and segment is None:
+                return None
+            return addr._replace(fragment="", query=segment or "").geturl()
+        if host == "cdnfile.sspai.com" and addr.query:
+            if not sspai_process_ok(addr.query):
+                return None
+            return addr._replace(fragment="").geturl()
         params = []
         for key, value in parse_qsl(addr.query, keep_blank_values=True, max_num_fields=12):
             name = key.lower()
-            if name.startswith("utm_") or name in {"fbclid", "gclid", "ref", "referrer", "mc_cid", "mc_eid"}:
+            if name.startswith("utm_") or name in CAMPAIGN:
                 continue
             if (name not in IMAGE_KEYS or not re.fullmatch(r"[a-zA-Z0-9.,~_:+/-]{1,112}", value)
-                    or "://" in value or SECRET.search(value)):
+                    or "://" in value or SECRET.search(value) or not generic_process_ok(name, value)):
+                return None
+            if (name in ("x-oss-process", "imageview2") and
+                    sum(1 for k, _ in parse_qsl(addr.query, keep_blank_values=True, max_num_fields=12)
+                        if k.lower() == name) != 1):
                 return None
             if name in {"w", "h", "width", "height", "size"} and re.fullmatch(r"0*[012]", value):
                 return None
@@ -169,10 +241,18 @@ def media_url(raw, base=""):
 def source_icon(item, service):
     raw = item.get("iconUrl")
     explicit = media_url(raw, service if isinstance(raw, str) and raw.startswith("/f.php?") else "")
-    if explicit:
-        return explicit
     page = item.get("htmlUrl")
+    if explicit:
+        parsed = urlsplit(explicit)
+        if (parsed.hostname or "").lower() == "sspai.com" and parsed.path == "/favicon.ico":
+            return media_url("https://cdn-static.sspai.com/favicon/sspai.ico", "") or explicit
+        return explicit
     if isinstance(page, str):
+        host = (urlsplit(page).hostname or "").lower()
+        if host == "sspai.com" or host.endswith(".sspai.com"):
+            fallback = media_url("https://cdn-static.sspai.com/favicon/sspai.ico", "")
+            if fallback:
+                return fallback
         return media_url("/favicon.ico", page)
     return None
 
@@ -264,6 +344,82 @@ def article_link(entry):
     return ""
 
 
+def solidot_link(link):
+    host = (urlsplit(link).hostname or "").lower() if isinstance(link, str) and link else ""
+    return host == "solidot.org" or host.endswith(".solidot.org")
+
+
+def structured_source(value):
+    if not isinstance(value, str) or not value:
+        return False
+    def summary_start(label):
+        return label == "摘要" or label.startswith("摘要：") or label.startswith("摘要:")
+    heads = []
+    for raw in re.findall(r"<h[1-6]\b[^>]*>(.*?)</h[1-6]>", value[:12000], re.I | re.S):
+        label = re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", raw))
+        heads.append(label)
+    if heads:
+        return summary_start(heads[0])
+    lines = [line.strip() for line in plain(value, 400).splitlines() if line.strip()]
+    return len(lines) >= 2 and summary_start(lines[0])
+
+
+SOLIDOT_NOISE_CLASS = re.compile(
+    r"btmnav|combined_log|nav-secondary|headWraningBox|pageGoBox|e_reply|icon_float|ct_tittle", re.I)
+SOLIDOT_TAGS = re.compile(r"<(/?)(div|section|ul|nav|header|footer|aside)\b[^>]*>", re.I)
+
+
+def strip_solidot_chrome(html):
+    output, position, depth = [], 0, 0
+    for node in SOLIDOT_TAGS.finditer(html):
+        closing = bool(node.group(1))
+        if depth == 0:
+            tag = node.group(0)
+            classes = re.search(r'class\s*=\s*["\']([^"\']*)["\']', tag, re.I)
+            noise = (not closing and (
+                node.group(2).lower() in ("nav", "header", "footer", "aside")
+                or re.search(r'id\s*=\s*["\'](?:footer|right)["\']', tag, re.I) is not None
+                or classes is not None and SOLIDOT_NOISE_CLASS.search(classes[1]) is not None))
+            if noise:
+                depth = 1
+                output.append(html[position:node.start()])
+                position = node.end()
+                continue
+            output.append(html[position:node.end()])
+            position = node.end()
+        else:
+            depth += -1 if closing else 1
+            if depth == 0:
+                position = node.end()
+    if depth == 0:
+        output.append(html[position:])
+        return "".join(output)
+    return "".join(output)
+
+
+def solidot_body(html):
+    """Keep the Solidot story paragraphs and real pictures; drop menus, footer badges and ICP images."""
+    if not isinstance(html, str) or not html or structured_source(html):
+        return html
+    start = re.search(r'<div\b[^>]*\bclass\s*=\s*["\'][^"\']*\bp_mainnew\b', html, re.I)
+    if start:
+        open_end = html.find(">", start.start())
+        if open_end != -1:
+            pos = open_end + 1
+            depth = 1
+            for tag in re.finditer(r"<(/?)div\b[^>]*>", html[pos:], re.I):
+                depth += -1 if tag.group(1) else 1
+                if depth == 0:
+                    body = html[pos:pos + tag.start()]
+                    if body.strip():
+                        return body
+                    break
+    if re.search(r'id\s*=\s*["\'](?:footer|right)["\']|class\s*=\s*["\'][^"\']*'
+                 r'(?:btmnav|combined_log|headWraningBox|pageGoBox|ct_tittle)|京ICP', html, re.I):
+        html = strip_solidot_chrome(html)
+    return html
+
+
 def reader_flags(api, request, rows, account):
     # Explicit target states are safe to replay after an interrupted acknowledgement.
     # Never use mark-all-as-read, or accept a URL, tag or stream from the phone.
@@ -332,12 +488,19 @@ def preview(api, request, rows, account, *, inbox=False, icons=None):
             continue
         content = entry.get("summary") or entry.get("content") or {}
         published = entry.get("published")
+        link = article_link(entry)
         raw = content.get("content") if isinstance(content, dict) else ""
+        if not isinstance(raw, str):
+            raw = ""
+        if solidot_link(link):
+            raw = solidot_body(raw)
         secondary = ""
         if media:
             richer = entry.get("content")
             if isinstance(richer, dict) and isinstance(richer.get("content"), str):
                 html = richer["content"]
+                if solidot_link(link):
+                    html = solidot_body(html)
                 if html and html != raw:
                     if len(plain(html, 48000)) > len(plain(raw, 48000)):
                         secondary, raw = raw, html
@@ -347,7 +510,6 @@ def preview(api, request, rows, account, *, inbox=False, icons=None):
                    published=published if type(published) is int and 0 < published < 253402300800 else 0,
                    unread=unread, starred=starred, summary=plain(raw, 480 if inbox else 4000))
         if inbox:
-            link = article_link(entry)
             inline = request.get("inlineImages") is True
             parser = ArticleBody(link if inline or media else None)
             body = str(raw or "")

@@ -9,6 +9,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import site.litzs.pulse.data.Part
+import site.litzs.pulse.rss.BriefDocument
+import site.litzs.pulse.rss.BriefSource
 
 /** Only foreground, explicitly requested work. Stopping this Part never touches another module's client. */
 internal object InterestSessions {
@@ -75,6 +77,7 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
     var latest by mutableStateOf(false)
     var found by mutableStateOf<List<Keepsake>?>(null)
     var foundLabel by mutableStateOf("")
+    var briefDocument by mutableStateOf<BriefDocument?>(null)
 
     init {
         scope.launch {
@@ -157,6 +160,30 @@ internal class InterestDeskState(context: Context, private val scope: CoroutineS
 
     fun load() = start("整理本机收藏") {
         gallery = withContext(Dispatchers.IO) { Gallery.of(vault.load()) }
+    }
+
+    fun openBrief(fallback: () -> Unit) {
+        if (!Part.INTERESTS.enabled(app)) return
+        start("读取本机日报缓存") {
+            val document = try {
+                withContext(Dispatchers.IO) { BriefSource.latestForCurrent(app) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+            if (document != null) briefDocument = document
+            else {
+                briefDocument = null
+                hint("")
+                fallback()
+            }
+        }
+    }
+
+    fun closeBrief() {
+        briefDocument = null
+    }
+
+    fun adoptBrief(atlas: Atlas) {
+        gallery = gallery?.let { it.copy(atlas = atlas) } ?: Gallery.of(atlas)
     }
 
     private suspend fun persist(next: Atlas) {

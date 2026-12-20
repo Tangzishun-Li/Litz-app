@@ -49,6 +49,60 @@ internal fun readerFigure(type: String, raw: String, alt: String, gateway: Boole
 }
 
 private val tinyImage = Regex("""(?:width|height):0*[012](?:px)?(?:[;!]|$)""")
+private fun headingLabel(value: String) = value.trim().trimEnd('：', ':').trim()
+private fun isSummaryStart(value: String): Boolean {
+    val label = headingLabel(value)
+    return label == "摘要" || label.startsWith("摘要：") || label.startsWith("摘要:")
+}
+
+internal fun hasStructuredSource(value: String): Boolean {
+    if (value.isBlank()) return false
+    val headings = Jsoup.parseBodyFragment(value).select("h1,h2,h3,h4,h5,h6")
+        .map { headingLabel(it.text()) }.filter { it.isNotEmpty() }
+    if (headings.isNotEmpty()) return isSummaryStart(headings.first())
+    val lines = value.replace(Regex("(?i)<br\\s*/?>|</p>|</div>"), "\n")
+        .replace(Regex("<[^>]+>"), "")
+        .lines().map { headingLabel(it) }.filter { it.isNotEmpty() }
+    return lines.size >= 2 && lines.firstOrNull()?.let(::isSummaryStart) == true
+}
+
+internal fun isSolidotHost(host: String): Boolean {
+    val value = host.lowercase()
+    return value == "solidot.org" || value.endsWith(".solidot.org")
+}
+
+private fun hostOf(url: String): String = url.toHttpUrlOrNull()?.host.orEmpty().lowercase()
+
+private fun isGcoresHost(host: String): Boolean {
+    val value = host.lowercase()
+    return value == "gcores.com" || value.endsWith(".gcores.com")
+}
+
+private fun isSspaiHost(host: String): Boolean {
+    val value = host.lowercase()
+    return value == "sspai.com" || value.endsWith(".sspai.com")
+}
+
+private fun isNoiseImage(raw: String): Boolean {
+    val url = raw.toHttpUrlOrNull() ?: return false
+    val host = url.host.lowercase()
+    val path = ("/" + url.pathSegments.joinToString("/").trimStart('/')).lowercase()
+    return host == "icon.zhiding.cn" || "/beian/" in path || path.endsWith("/beian.png") ||
+        (isSolidotHost(host) && (path.startsWith("/images/btn/") || path == "/images/a7c7.png")) ||
+        (isSspaiHost(host) && path.endsWith("/img-placeholder.png"))
+}
+
+private fun articleBody(doc: Document, host: String): Element? {
+    val preferred = when {
+        isSolidotHost(host) -> listOf("div.p_mainnew")
+        isGcoresHost(host) -> listOf(".story-show .public-DraftEditor-content", ".story-show", ".md-RichEditor-editor")
+        isSspaiHost(host) -> listOf(".article__main__content", ".article-body", "article")
+        else -> emptyList()
+    }
+    for (selector in preferred)
+        doc.select(selector).maxByOrNull { it.text().length }?.let { return it }
+    return doc.select("article,[itemprop=articleBody],main,[role=main]").maxByOrNull { it.text().length }
+}
 
 private fun imageUrl(node: Element, base: String): String? {
     fun checked(raw: String) = ReaderWeb.address(resolveHttpsSource(base, raw), image = true)
@@ -70,9 +124,16 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
         "display:none" in style || "visibility:hidden" in style || "opacity:0;" in style ||
             "opacity:0!" in style || style.endsWith("opacity:0") || tinyImage.containsMatchIn(style)
     }.forEach { it.remove() }
-    if (fullPage) doc.select("header,footer,nav,aside,button,[role=banner],[role=navigation],[role=dialog]").remove()
-    val body = if (fullPage) doc.select("article,[itemprop=articleBody],main,[role=main]")
-        .maxByOrNull { it.text().length } ?: doc.body() else doc.body()
+    val host = hostOf(base)
+    val solidot = isSolidotHost(host)
+    if (fullPage || solidot)
+        doc.select("header,footer,nav,aside,button,[role=banner],[role=navigation],[role=dialog]").remove()
+    if (solidot) {
+        doc.select("#footer,#right,.btmnav,.combined_log,.nav-secondary,.headWraningBox,.pageGoBox,.e_reply,.icon_float,.ct_tittle")
+            .remove()
+    }
+    val solidotBody = if (solidot) doc.select("div.p_mainnew").maxByOrNull { it.text().length } else null
+    val body = solidotBody ?: if (fullPage) (articleBody(doc, host) ?: doc.body()) else doc.body()
     // Only our own inert placeholders survive. Keep surrounding captions and paragraph order.
     body.select("figure").forEach { it.unwrap() }
     val images = linkedSetOf<String>()
@@ -86,15 +147,17 @@ internal fun readerContent(original: String, base: String, fullPage: Boolean = f
         val raw = if (image) imageUrl(node, base) ?: continue else node.attr("src").ifBlank {
             node.selectFirst("source[src]")?.attr("src").orEmpty()
         }
+        if (image && isNoiseImage(raw)) continue
         val ref = readerFigure(if (image) "image" else node.tagName(), resolveHttpsSource(base, raw),
             node.attr("alt").ifBlank { node.attr("title") }) ?: continue
         node.replaceWith(ref.element())
         if (image) images.add(ref.url)
         references++
     }
-    if (fullPage && images.isEmpty()) {
+    if (fullPage && images.isEmpty() && !solidot) {
         val raw = doc.selectFirst("meta[property=og:image],meta[name=twitter:image]")?.attr("content")
-        if (!raw.isNullOrBlank()) ReaderWeb.address(resolveHttpsSource(base, raw), image = true)?.let(images::add)
+        if (!raw.isNullOrBlank()) ReaderWeb.address(resolveHttpsSource(base, raw), image = true)
+            ?.takeUnless(::isNoiseImage)?.let(images::add)
     }
     for (node in body.select("a[href]")) {
         val url = resolveHttpsSource(base, node.attr("href"))

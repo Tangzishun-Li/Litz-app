@@ -1,6 +1,7 @@
 **
 !requirements.txt
 !gateway.py
+!gateway_status.py
 !desktop.py
 !device_access.py
 !device_profile.py
@@ -8,6 +9,7 @@
 !collection_service.py
 !music_shelf.py
 !nas_delivery.py
+!music_quality.py
 !playlist_follow.py
 !music_account.py
 !netease_session.py
@@ -19,3 +21,4 @@
 !manage.py
 !feeds.py
 !library_store.py
+!ops.py

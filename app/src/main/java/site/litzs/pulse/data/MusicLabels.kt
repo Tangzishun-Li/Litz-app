@@ -74,8 +74,10 @@ internal class LabelConflict:IllegalStateException("曲库已变动，请重新�
 
 internal object CreditRules {
     private val split=Regex("""(?i)\s*(?:[;；、]|(?:\s+(?:feat\.?|ft\.?|featuring|&|×|/)\s+))\s*""")
-    fun normalize(artist:String)=artist.trim().split(split).filter(String::isNotBlank)
-        .distinctBy { it.musicKey() }.joinToString("、")
+    /** Explicitly separated performers only; names such as AC/DC without separators stay whole. */
+    fun artists(artist:String)=artist.trim().split(split).map(String::trim)
+        .filter(String::isNotEmpty).distinctBy { it.musicKey() }
+    fun normalize(artist:String)=artists(artist).joinToString("、")
     private val terms=Regex("""(?i)(?<![a-z])(live|remix|acoustic|instrumental|demo|mix|version|edit|cover|remaster(?:ed)?|karaoke|radio|unplugged|sped\s+up|slowed)(?![a-z])|现场|伴奏|翻唱|混音|重制|不插电|纯音乐|加速|慢速|演唱会""")
     fun editions(title:String)=terms.findAll(title.musicKey()).map { it.value }.toSet()
     fun sameEdition(title:String,other:String)=editions(title)==editions(other)

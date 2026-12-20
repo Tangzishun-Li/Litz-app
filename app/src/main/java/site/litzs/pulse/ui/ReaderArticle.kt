@@ -67,7 +67,7 @@ internal fun ReaderArticle(
     var guideProgress by remember { mutableStateOf<Int?>(null) }
     val album = remember(blocks, style.showImage, style.autoImages) {
         val urls = blocks.orEmpty().mapNotNull { it.figure?.takeIf { ref -> ref.type == "image" }?.url }
-        ReaderAlbum(if (style.showImage) urls.distinct().take(16) else emptyList())
+        ReaderAlbum(if (style.showImage) urls.distinct().take(16) else emptyList(), item.link)
     }
     val gallery by rememberUpdatedState(album)
     val list = rememberLazyListState(row.position ushr 16, row.position and 65535)
@@ -307,7 +307,7 @@ internal fun ReaderArticle(
                             val figure = block.figure
                             if (figure == null) ArticleParagraph(block, style, speaking == index)
                             else if (figure.type != "image" || figure.url in album.urls) DisableSelection {
-                                ReaderInlineFigure(figure, album, actions.session, style)
+                                ReaderInlineFigure(figure, album, actions.session, style, item.link)
                             }
                         }
                         item {

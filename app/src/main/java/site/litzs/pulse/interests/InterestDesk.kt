@@ -30,13 +30,14 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import site.litzs.pulse.rss.BriefSource
 import site.litzs.pulse.ui.*
 
 internal fun Long.whenImported(): String =
     Instant.ofEpochSecond(this).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
 
 @Composable
-internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit) {
+internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit, openRss: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val model = remember(scope) { InterestDeskState(context, scope) }
@@ -97,11 +98,19 @@ internal fun InterestDesk(active: Boolean, shared: String?, consumed: () -> Unit
         holder.SaveableStateProvider(gallery.atlas.current.toString() + "-" + model.shelf.name) {
             when (model.shelf) {
                 Shelf.SAVED -> SavedShelf(model, gallery)
-                Shelf.EXPLORE -> DiscoverShelf(model, gallery.index)
+                Shelf.EXPLORE -> DiscoverShelf(model, gallery.index, openRss)
                 Shelf.NEWS -> NewsShelf(model, gallery.atlas.active)
                 Shelf.TIME -> YearsShelf(model, gallery)
             }
         }
+    }
+    model.briefDocument?.let { document ->
+        BriefDesk(
+            document,
+            close = { model.closeBrief() },
+            accountCurrent = { BriefSource.isCurrentAccount(context, document.account) },
+            onAtlasChanged = { model.adoptBrief(it) },
+        )
     }
 }
 

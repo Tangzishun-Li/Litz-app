@@ -195,6 +195,10 @@
           <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
           <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_reading"/>
         </receiver>
+        <receiver android:name=".ops.OpsWidget" android:label="@string/ops_widget" android:exported="false">
+          <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+          <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_ops"/>
+        </receiver>
         <receiver android:name=".widget.ShelfTouch" android:exported="false"/>
     </application>
 

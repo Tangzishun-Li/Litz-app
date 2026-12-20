@@ -762,6 +762,7 @@ class ReadingPerformanceTest {
         }
         var enabled by mutableStateOf(true)
         val old=LitzPlayer.state.value
+        val window=MusicWindow(-1)
         lateinit var session:ReadingSession
         fun awaitTrack(index:Int,playing:Boolean) {
             ui.waitUntil(15000) {
@@ -776,14 +777,23 @@ class ReadingPerformanceTest {
                 val scope=rememberCoroutineScope()
                 session=remember {ReadingSession(ctx,v,scope)}
                 val parts=if(enabled)Part.entries.toSet() else Part.entries.toSet()-Part.MUSIC
-                CompositionLocalProvider(LocalParts provides parts) {
-                    ChajianTheme {ReaderSurface(session){}}
+                CompositionLocalProvider(LocalParts provides parts, LocalMusicWindow provides window) {
+                    ChajianTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            ReaderSurface(session){}
+                            if(Part.MUSIC in parts && window.page>=0)
+                                PlayerRoom(null,initialPage=window.page,close=window::close)
+                        }
+                    }
                 }
             }
             ui.waitUntil(12000){!session.busy && session.position.cfi.isNotEmpty()}
             ui.runOnIdle {LitzPlayer.adopt(ctx,Deck(tracks))}
             val expand=ui.onNodeWithContentDescription("展开阅读音乐")
             ui.waitUntil(6000){ui.onAllNodesWithContentDescription("展开阅读音乐").fetchSemanticsNodes().isNotEmpty()}
+            val minimum=48*ctx.resources.displayMetrics.density-1
+            val expandBounds=expand.fetchSemanticsNode().boundsInRoot
+            assertTrue("expand touch target $expandBounds", expandBounds.width>=minimum && expandBounds.height>=minimum)
             val paper=ui.onNodeWithContentDescription("清溪边",substring=true)
             val bounds=paper.fetchSemanticsNode().boundsInRoot
             val point=ui.runOnIdle {session.position}
@@ -791,6 +801,12 @@ class ReadingPerformanceTest {
             val play=ui.onNodeWithContentDescription("继续播放音乐")
             assertTrue(play.fetchSemanticsNode().boundsInRoot.top>=bounds.bottom)
             assertEquals(bounds,paper.fetchSemanticsNode().boundsInRoot)
+            val openBounds=ui.onNodeWithTag("reading-open-player").assertHasClickAction().fetchSemanticsNode().boundsInRoot
+            assertTrue("open player touch target $openBounds", openBounds.width>=minimum && openBounds.height>=minimum)
+            val playBounds=play.fetchSemanticsNode().boundsInRoot
+            assertTrue("transport touch target $playBounds", playBounds.width>=minimum && playBounds.height>=minimum)
+            val downBounds=ui.onNodeWithContentDescription("收起阅读音乐").fetchSemanticsNode().boundsInRoot
+            assertTrue("collapse touch target $downBounds", downBounds.width>=minimum && downBounds.height>=minimum)
             play.performTouchInput {click(center)}
             awaitTrack(0,true)
             ui.onNodeWithContentDescription("暂停音乐").performClick()
@@ -801,6 +817,21 @@ class ReadingPerformanceTest {
             ui.onNodeWithContentDescription("播放下一首").performClick()
             awaitTrack(1,true)
             ui.onNodeWithText("黄昏").assertIsDisplayed()
+            val beforePlayer=paper.fetchSemanticsNode().boundsInRoot
+            val beforePosition=ui.runOnIdle {session.position}
+            ui.onNodeWithTag("reading-open-player").assertIsDisplayed().assertHasClickAction().performClick()
+            ui.waitUntil(10_000){ui.onAllNodesWithTag("player-stage").fetchSemanticsNodes().isNotEmpty()}
+            ui.onNodeWithTag("player-stage").assertIsDisplayed()
+            assertEquals(0,window.page)
+            assertTrue(LitzPlayer.state.value.playing)
+            assertEquals(tracks[1].key,LitzPlayer.state.value.track?.key)
+            ui.onNodeWithContentDescription("收起播放器").performClick()
+            ui.waitUntil(10_000){ui.onAllNodesWithTag("player-stage").fetchSemanticsNodes().isEmpty()}
+            assertEquals(-1,window.page)
+            assertEquals(beforePlayer,paper.fetchSemanticsNode().boundsInRoot)
+            assertEquals(beforePosition,ui.runOnIdle {session.position})
+            assertTrue(LitzPlayer.state.value.playing)
+            assertEquals(tracks[1].key,LitzPlayer.state.value.track?.key)
             ui.onNodeWithContentDescription("收起阅读音乐").performClick()
             expand.assertIsDisplayed()
             assertEquals(bounds,paper.fetchSemanticsNode().boundsInRoot)

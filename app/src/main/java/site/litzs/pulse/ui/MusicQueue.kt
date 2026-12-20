@@ -71,6 +71,7 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, compact: Boolean, show
     val c = LocalContext.current
     val directionality = androidx.compose.ui.platform.LocalLayoutDirection.current
     val order = remember(deck.ids, deck.shuffled) { deck.playbackIndices() }
+    val currentDeck by rememberUpdatedState(deck)
     val position = remember(order, deck.index) { order.indexOf(deck.index).coerceAtLeast(0) }
     val state = rememberLazyListState((position - 1).coerceAtLeast(0))
     val undo by LitzPlayer.canUndo.collectAsStateWithLifecycle()
@@ -146,22 +147,23 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, compact: Boolean, show
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(19.dp))
             .background(Panel).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly) {
-            IconButton({ locate = null; browsing = true; browser.searching = true }, enabled = drag == null) {
+            IconButton({ locate = null; browsing = true; browser.searching = true }, Modifier.size(48.dp),
+                enabled = drag == null) {
                 Glyph(Mark.SEARCH, Tide, 21.dp, "搜索队列")
             }
-            TextButton({ locate = null; browsing = false; center++ }, Modifier.testTag("queue-current"),
-                enabled = drag == null, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Text(direction + if (browsing) "回到当前" else "当前曲目")
+            IconButton({ locate = null; browsing = false; center++ },
+                Modifier.size(48.dp).testTag("queue-current"),
+                enabled = drag == null) {
+                Glyph(Mark.TARGET, Tide, 20.dp, direction + if (browsing) "回到当前" else "当前曲目")
             }
             if (compact) ModeButton(deck, enabled = drag == null)
-            if (undo) TextButton({ LitzPlayer.undo(c) }, enabled = drag == null,
+            if (undo) TextButton({ LitzPlayer.undo(c) },
+                Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), enabled = drag == null,
                 contentPadding = PaddingValues(horizontal = 6.dp)) { Text("撤销") }
             Box {
-                TextButton({ more = true }, enabled = drag == null,
-                    contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Glyph(Mark.BOOKMARK, Tide, 18.dp, "队列选项")
-                    Spacer(Modifier.width(5.dp))
-                    Text("保存")
+                IconButton({ more = true }, Modifier.size(48.dp).testTag("queue-save"),
+                    enabled = drag == null) {
+                    Glyph(Mark.BOOKMARK, Tide, 20.dp, "保存")
                 }
                 DropdownMenu(more, { more = false }) {
                     DropdownMenuItem({ Text("存为歌单") }, { more = false; save = true })
@@ -169,11 +171,15 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, compact: Boolean, show
                 }
             }
         }
-        if (warning.isNotEmpty() || drag != null || browsing) Small(when {
+        // Keep this one-line status slot composed at all times. Showing it only
+        // during a drag shifts the list under the finger after pickup and makes
+        // QueueDrag.grab/target coordinates stale.
+        Small(when {
             warning.isNotEmpty() -> warning
             drag != null -> "移至第 " + (drag.target + 1) + " 项  ·  松手确认，返回取消"
-            else -> "自由浏览  ·  切歌时保留当前位置"
-        }, if (warning.isNotEmpty()) Copper else Quiet, Modifier.padding(bottom = 6.dp), lines = 1)
+            else -> "长按序号拖动  ·  只调整播放队列"
+        }, if (warning.isNotEmpty()) Copper else Quiet,
+            Modifier.fillMaxWidth().heightIn(min = 24.dp).padding(bottom = 6.dp), lines = 1)
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
             // Own the gesture on the viewport so scrolling the picked row off screen does not end the drag.
             LazyColumn(Modifier.fillMaxSize().testTag("queue-list").pointerInput(deck.ids, deck.shuffled, browser, directionality) {
@@ -182,12 +188,16 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, compact: Boolean, show
                     val handle = if (directionality == LayoutDirection.Ltr) down.position.x else size.width - down.position.x
                     if (handle > 48.dp.toPx()) return@awaitEachGesture
                     val pressed = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                    val base = currentDeck
+                    val baseOrder = base.playbackIndices()
                     val y = pressed.position.y
                     val row = state.layoutInfo.visibleItemsInfo.firstOrNull {
                         y >= it.offset && y < it.offset + it.size
                     } ?: return@awaitEachGesture
-                    if (row.index !in order.indices || row.key != deck.ids[order[row.index]]) return@awaitEachGesture
+                    if (row.index !in baseOrder.indices || row.key != base.ids[baseOrder[row.index]]) return@awaitEachGesture
                     val picked = QueueDrag(row.index, row.size, y - row.offset, y)
+                    val baseIds = base.ids
+                    val baseShuffled = base.shuffled
                     warning = ""
                     browsing = true
                     browser.drag = picked
@@ -201,7 +211,9 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, compact: Boolean, show
                             picked.update(state)
                             if (!change.pressed) {
                                 val live = LitzPlayer.state.value
-                                if (live.ids == deck.ids && live.shuffled == deck.shuffled) {
+                                if (picked.target == picked.from) {
+                                    warning = ""
+                                } else if (live.ids == baseIds && live.shuffled == baseShuffled) {
                                     LitzPlayer.relocate(c, picked.from, picked.target)
                                 } else warning = "队列已更新，请重新拖动"
                                 break

@@ -28,6 +28,10 @@ MAX = 384 * 1024 * 1024
 ACCOUNT_LIMIT = 24 << 20
 ACCOUNT_MIME = "application/vnd.litz.audio.v1"
 SOURCES = ("netease", "qq", "kuwo", "kugou", "migu", "bilibili", "qishui", "apple", "spotify")
+QUALITY_FAILURES = frozenset(("quality_rights", "quality_paid", "quality_preview", "quality_limit",
+                              "quality_receiver", "quality_format", "quality_upstream",
+                              "quality_unsupported", "quality_unavailable",
+                              "quality_lossless_disabled"))
 EXTRA = ("album_audio_id album_id audio_id bvid cid content_id copyright_id file_hash format_type hash hq_hash "
          "is_vip level netease_level ogg_128_hash ogg_320_hash only_vip_download privilege quality res_hash "
          "resource_type rid song_id songid songmid songtype sq_hash track_id tsid").split()
@@ -166,6 +170,8 @@ def _existing(path, account, duration):
         if path.is_file() and path.stat().st_size > 0:
             if account and path.suffix == ".mp3" and not _full_mp3(path, duration):
                 return "invalid", 0
+            if account and path.suffix != ".mp3":
+                return "invalid", 0
             return "exists", path.stat().st_size
     except OSError:
         return "storage", 0
@@ -230,10 +236,11 @@ def receive(item, library=LIBRARY, *, delivery=None):
                     os.fsync(out.fileno())
                 if size < 1024 or (length and length != size):
                     return "invalid", 0
-                if account and (ext != ".mp3" or not _full_mp3(tmp, item.get("duration"))):
-                    return "invalid", 0
-        except HTTPError:
-            return "unavailable", 0
+                if account:
+                    if ext != ".mp3" or not _full_mp3(tmp, item.get("duration")):
+                        return "invalid", 0
+        except HTTPError as exc:
+            return _failure_detail(exc), 0
         except TimeoutError:
             return "timeout", 0
         except (ValueError, HTTPException):
@@ -256,6 +263,19 @@ def receive(item, library=LIBRARY, *, delivery=None):
         tmp.unlink(missing_ok=True)
 
 
+def _failure_detail(error):
+    try:
+        raw = error.read(1025)
+        if not raw or len(raw) > 1024:
+            return "unavailable"
+        code = json.loads(raw).get("code")
+        if isinstance(code, str) and code in QUALITY_FAILURES:
+            return code
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return "unavailable"
+
+
 def cycle(token, state=STATE):
     pending = state / "receipt.json"
     if pending.exists():
@@ -267,7 +287,8 @@ def cycle(token, state=STATE):
         pending.unlink()
     # The phone must explicitly request each scan. There is no automatic scan at startup.
     consent = os.environ.get("PULSE_ALLOW_MANUAL_INDEX", "1") == "1"
-    claim = call("claim", {"catalog": consent, "audio": "v1"}, token)
+    claim = call("claim", {"catalog": consent, "audio": "v1",
+                           "formats": ["mp3"], "max_bytes": ACCOUNT_LIMIT}, token)
     if "scan" in claim and consent:
         if __package__:
             from . import inventory

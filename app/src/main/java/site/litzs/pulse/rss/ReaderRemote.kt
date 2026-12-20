@@ -152,7 +152,8 @@ internal class GatewayReader(
         for (target in batch.targets) rows.put(JSONObject().put("feed", target.feed).put("id", target.id))
         val request = JSONObject().put("account", owner).put("field", batch.field.wire)
             .put("value", batch.value).put("items", rows)
-        val result = RssRequests.call(context, profile, "/rss/flags", request, ticket, reader = true)
+        val result = RssRequests.call(context, profile, "/rss/flags", request, ticket,
+            transport = transport, reader = true)
         return acceptedFlags(JSONObject(result), owner, batch)
     }
 }

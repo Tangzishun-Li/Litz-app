@@ -77,6 +77,8 @@ internal data class Cabinet(
     // A missing import row is not a delete. Only an explicit local removal
     // leaves an identifier in this cabinet's encrypted storage.
     val removed: Map<String, Long> = emptyMap(),
+    // Separate local daily-briefing preferences; existing collection and removal semantics stay unchanged.
+    val brief: BriefState = BriefState(),
 ) {
     fun removeKey(key: String, at: Long): Cabinet {
         val rest = entries.filterNot { it.key == key }

@@ -21,6 +21,7 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import site.litzs.pulse.data.*
+import site.litzs.pulse.interests.BriefDesk
 import site.litzs.pulse.rss.*
 
 internal class ReaderActions(val session: ReaderSession, private val scope: CoroutineScope) {
@@ -41,10 +42,14 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            failed = true
-            message = if (e is android.database.sqlite.SQLiteException) "无法写入本机文章库，请检查存储空间"
-                else rssMessage(e)
+            reportFailure(e)
         }
+    }
+
+    private fun reportFailure(e: Exception) {
+        failed = true
+        message = if (e is android.database.sqlite.SQLiteException) "无法写入本机文章库，请检查存储空间"
+            else rssMessage(e)
     }
 
     fun fetch(query: RssQuery, pages: Int, automatic: ReaderSyncScope? = null) {
@@ -78,25 +83,91 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
 
     fun change(changes: List<RssMutation>, reverse: List<RssMutation> = emptyList()) {
         if (!session.writable || changes.isEmpty()) return
-        work {
-            val ids = update(account, changes)
-            undo = reverse
-            failed = false
-            message = "已保存到本机"
-            if (!localOnly) {
-                retry(ids)
-                if (undo == reverse) message = "已同步标记"
+        val ids = changes.mapTo(linkedSetOf()) { it.entryId }
+        val epoch = ReaderSchedule.epoch
+        val ticket = session.intentTicket
+        val local = session.localOnly
+        ReaderIntents.submit(session.account) {
+            val committed = try {
+                session.commitIntent(epoch, ticket) { applyReaderChanges(changes, local) }
+            } catch (e: Exception) {
+                scope.launch { if (session.liveValid(epoch, ticket)) reportFailure(e) }
+                null
+            }
+            if (committed == null) return@submit
+            scope.launch {
+                if (!session.liveValid(epoch, ticket)) return@launch
+                undo = reverse
+                failed = false
+                message = "已保存到本机"
+                if (local) return@launch
+                work {
+                    val count = retry(ids)
+                    if (undo == reverse) message = if (count > 0) "已同步标记" else "已保存到本机"
+                }
+            }
+        }
+    }
+
+    fun markRead(row: Story) {
+        if (!session.writable) return
+        val id = row.entry.id
+        val epoch = ReaderSchedule.epoch
+        val ticket = session.intentTicket
+        val local = session.localOnly
+        ReaderIntents.submit(session.account) {
+            var reverse: RssMutation? = null
+            val committed = try {
+                session.commitIntent(epoch, ticket) { reverse = markReadChange(id, local) }
+            } catch (e: Exception) {
+                scope.launch { if (session.liveValid(epoch, ticket)) reportFailure(e) }
+                null
+            }
+            if (committed == null) return@submit
+            val mutation = reverse ?: return@submit
+            scope.launch {
+                if (!session.liveValid(epoch, ticket)) return@launch
+                undo = listOf(mutation)
+                failed = false
+                message = "已保存到本机"
+                if (local) return@launch
+                work {
+                    val count = retry(setOf(id))
+                    if (undo == listOf(mutation)) message = if (count > 0) "已同步标记" else "已保存到本机"
+                }
             }
         }
     }
 
     fun toggle(row: Story, action: SwipeAction) {
-        val item = row.entry
-        fun mutation(value: Boolean) = if (action == SwipeAction.Read) RssMutation(item.id, read = value)
-            else RssMutation(item.id, starred = value)
-        if (action == SwipeAction.None) return
-        val value = if (action == SwipeAction.Read) item.unread else !item.starred
-        change(listOf(mutation(value)), listOf(mutation(!value)))
+        if (action == SwipeAction.None || !session.writable) return
+        val id = row.entry.id
+        val field = if (action == SwipeAction.Read) Flag.Read else Flag.Star
+        val epoch = ReaderSchedule.epoch
+        val ticket = session.intentTicket
+        val local = session.localOnly
+        ReaderIntents.submit(session.account) {
+            var reverse: RssMutation? = null
+            val committed = try {
+                session.commitIntent(epoch, ticket) { reverse = flipChange(id, field, local) }
+            } catch (e: Exception) {
+                scope.launch { if (session.liveValid(epoch, ticket)) reportFailure(e) }
+                null
+            }
+            if (committed == null) return@submit
+            val mutation = reverse ?: return@submit
+            scope.launch {
+                if (!session.liveValid(epoch, ticket)) return@launch
+                undo = listOf(mutation)
+                failed = false
+                message = "已保存到本机"
+                if (local) return@launch
+                work {
+                    val count = retry(setOf(id))
+                    if (undo == listOf(mutation)) message = if (count > 0) "已同步标记" else "已保存到本机"
+                }
+            }
+        }
     }
 }
 
@@ -107,6 +178,7 @@ private fun InboxFilter.remoteQuery() = RssQuery(feed = source, unreadOnly = mod
 internal fun ReaderInbox(
     session: ReaderSession, accountName: String, back: () -> Unit,
     embedded: Boolean, resume: Boolean, syncFirst: Boolean, consumed: () -> Unit, accounts: () -> Unit,
+    initialBrief: BriefDocument? = null, onBriefOpen: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val jobs = rememberCoroutineScope()
@@ -127,6 +199,10 @@ internal fun ReaderInbox(
     var pending by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
+    var briefDocument by remember { mutableStateOf<BriefDocument?>(null) }
+    var briefOpening by remember { mutableStateOf<String?>(null) }
+    var briefJob by remember { mutableStateOf<Job?>(null) }
+    var briefSerial by remember { mutableIntStateOf(0) }
     var readingOrder by remember { mutableStateOf<List<String>>(emptyList()) }
     var confirm by remember { mutableStateOf<List<String>>(emptyList()) }
     var advanceAfter by remember { mutableStateOf<Long?>(null) }
@@ -178,14 +254,119 @@ internal fun ReaderInbox(
         filter = InboxFilter(oldest = filter.oldest)
         searching = false
     }
+    fun accountStillCurrent(account: String) =
+        account == session.account && ReaderSchedule.owner(context) == account
+    fun cancelBriefLoad() {
+        briefSerial++
+        briefJob?.cancel()
+        briefJob = null
+        briefOpening = null
+    }
+    fun markOpened(row: Story, id: String) {
+        val currentShelf = session.shelf.value
+        if (!currentShelf.style.markOnOpen || !session.writable) return
+        val latest = currentShelf.rows.firstOrNull { it.entry.id == id } ?: row
+        if (latest.entry.unread) actions.markRead(latest)
+    }
+    val accountRevision by ReaderSchedule.accountsChanged.collectAsState()
+    LaunchedEffect(accountRevision) {
+        if (!accountStillCurrent(session.account)) {
+            cancelBriefLoad()
+            briefDocument = null
+            selected = null
+        }
+    }
     fun go(id: String, fromList: Boolean = false) {
         val row = byId[id] ?: return
         val link = httpsSource(row.entry.link)
         if (fromList && shelf.rules[row.entry.feed]?.browser == true && link.isNotEmpty()) {
+            cancelBriefLoad()
             visit(context, link)
-        } else selected = id
-        if (shelf.style.markOnOpen && row.entry.unread && session.writable)
-            actions.toggle(row, SwipeAction.Read)
+            markOpened(row, row.entry.id)
+            return
+        }
+        if (BriefSource.isBriefFeed(row.source) && Part.INTERESTS.enabled(context) &&
+            accountStillCurrent(session.account)) {
+            if (briefOpening == id) return
+            cancelBriefLoad()
+            briefOpening = id
+            val serial = briefSerial
+            val feed = row.entry.feed
+            briefJob = jobs.launch {
+                val document = try {
+                    withContext(Dispatchers.IO) {
+                        val loaded = runCatching {
+                            BriefSource.loadCached(context, session.account, id, feed)
+                        }.getOrNull()
+                        if (loaded != null) runCatching { session.visit(id) }
+                        loaded
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (serial != briefSerial) return@launch
+                briefOpening = null
+                briefJob = null
+                if (document != null && document.account == session.account && accountStillCurrent(session.account)) {
+                    selected = null
+                    briefDocument = document
+                } else {
+                    selected = id
+                }
+                markOpened(row, id)
+            }
+            return
+        }
+        cancelBriefLoad()
+        selected = id
+        markOpened(row, id)
+    }
+    LaunchedEffect(session, initialBrief, actions.ready, accountRevision) {
+        val target = initialBrief ?: return@LaunchedEffect
+        if (!actions.ready) return@LaunchedEffect
+        if (!Part.INTERESTS.enabled(context) || !accountStillCurrent(target.account) ||
+            target.account != session.account) {
+            onBriefOpen()
+            return@LaunchedEffect
+        }
+        val row = session.shelf.value.rows.firstOrNull {
+            it.entry.id == target.entryId && it.entry.feed == target.feedId
+        }
+        if (row == null) {
+            onBriefOpen()
+            return@LaunchedEffect
+        }
+        cancelBriefLoad()
+        val serial = briefSerial
+        briefOpening = row.entry.id
+        val document = try {
+            withContext(Dispatchers.IO) {
+                val loaded = runCatching {
+                    BriefSource.loadCached(context, target.account, target.entryId, target.feedId)
+                }.getOrNull()
+                if (loaded != null) runCatching { session.visit(target.entryId) }
+                loaded
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (serial != briefSerial) {
+            onBriefOpen()
+            return@LaunchedEffect
+        }
+        briefOpening = null
+        if (document != null && document.account == session.account && accountStillCurrent(target.account)) {
+            selected = null
+            briefDocument = document
+            markOpened(row, row.entry.id)
+        } else {
+            selected = null
+        }
+        onBriefOpen()
     }
     fun refresh() = actions.fetch(if (brief) RssQuery(limit = 12) else query, 3)
     LaunchedEffect(session) {
@@ -195,8 +376,27 @@ internal fun ReaderInbox(
         filter = filter.copy(mode = pref.initial, oldest = pref.initial == ViewMode.Unread && pref.oldestUnread)
         if (resume && actions.ready) {
             readingOrder = loaded.rows.map { it.entry.id }
-            selected = loaded.lastOpened ?: readingOrder.firstOrNull()
-            if (selected == null) actions.message = "还没有离线文章。请先同步文章。"
+            val targetId = loaded.lastOpened ?: readingOrder.firstOrNull()
+            if (targetId == null) actions.message = "还没有离线文章。请先同步文章。"
+            else {
+                val row = loaded.rows.firstOrNull { it.entry.id == targetId }
+                val resumeSerial = briefSerial
+                val document = if (row != null && BriefSource.isBriefFeed(row.source) &&
+                    Part.INTERESTS.enabled(context) && accountStillCurrent(session.account)) {
+                    withContext(Dispatchers.IO) {
+                        val loaded = runCatching {
+                            BriefSource.loadCached(context, session.account, targetId, row.entry.feed)
+                        }.getOrNull()
+                        if (loaded != null) runCatching { session.visit(targetId) }
+                        loaded
+                    }
+                } else null
+                if (resumeSerial == briefSerial) {
+                    if (document != null) briefDocument = document else selected = targetId
+                    if (row != null && loaded.style.markOnOpen && session.writable && row.entry.unread)
+                        actions.markRead(row)
+                }
+            }
         } else if (pref.subscriptionsFirst) section = 1
         if (syncFirst) {
             consumed()
@@ -359,7 +559,7 @@ internal fun ReaderInbox(
                             brief && !shelf.style.recommend -> "可在阅读偏好中重新开启，保留的记录仍按期限失效。"
                             brief -> "长按一篇文章，选「感兴趣」并写下喜欢的话题。简报会从七天内的其他文章中挑选。"
                             shelf.rows.isEmpty() && session.localOnly -> "在发现中添加来源或导入 OPML。同步时手机会直接访问所选来源，标记只保存在本机。"
-                            shelf.rows.isEmpty() -> "下载已收录的文章后可以离线阅读。默认打开正文不标已读，手动修改已读和星标会同步到当前账号。"
+                            shelf.rows.isEmpty() -> "下载已收录的文章后可以离线阅读。打开正文默认标为已读，可在阅读偏好中关闭；手动修改已读和星标会同步到当前账号。"
                             else -> "筛选只作用于已下载的文章。可继续加载或切换订阅范围。"
                         }, lines = 5)
                         if (brief) TextButton({ if (shelf.style.recommend) reset() else settings = true }) {
@@ -460,6 +660,15 @@ internal fun ReaderInbox(
         }
     }
     if (settings) ReaderPreferences(shelf.style, actions) { settings = false }
+    briefDocument?.let { document ->
+        BriefDesk(
+            document,
+            close = { briefDocument = null },
+            accountCurrent = { accountStillCurrent(document.account) },
+            session = session,
+            style = shelf.style,
+        )
+    }
 }
 
 @Composable

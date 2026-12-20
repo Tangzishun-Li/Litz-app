@@ -115,12 +115,19 @@ internal class ReaderStore(
         if (field == Flag.Read && !enabled) run("DELETE FROM read_local WHERE id=?", id)
     }
 
-    private fun observed(field: Flag, id: String, enabled: Boolean): Int {
+    private fun observed(field: Flag, id: String, enabled: Boolean, observedAt: Long): Int {
         val key = "sync." + field.wire + "." + id
         val stored = list("SELECT value FROM meta WHERE key=?", key) { getString(0) }.firstOrNull()
         val localValue = stored?.toIntOrNull()
         if (localValue != null && localValue != bit(enabled)) return localValue
         if (localValue != null || enabled && stored == null) meta(key, "changed")
+        // A response requested before our acknowledged change may carry the older provider state.
+        val acked = list("SELECT value FROM meta WHERE key=?", "acked." + field.wire + "." + id) {
+            getString(0)
+        }.firstOrNull()?.toLongOrNull()
+        val base = if (field == Flag.Read) "seen" else "star"
+        if (acked != null && observedAt <= acked)
+            return list("SELECT $base FROM articles WHERE id=?", id) { getInt(0) }.firstOrNull() ?: 0
         return bit(enabled)
     }
 
@@ -136,7 +143,7 @@ internal class ReaderStore(
     }
 
     fun accept(query: RssQuery, batch: RssBatch, now: Long, keepFlags: Boolean = false,
-               rememberPage: Boolean = true) {
+               rememberPage: Boolean = true, observedAt: Long = Long.MAX_VALUE) {
         for (item in batch.items) {
             if (keepFlags) {
                 run("""INSERT OR IGNORE INTO articles(id,source,seen,star)
@@ -153,8 +160,12 @@ internal class ReaderStore(
                 touched=?,thumbnail=? WHERE id=? AND source=?""",
                 item.title, item.link, item.published, item.summary, item.content.orEmpty(), bit(item.truncated),
                 now, item.thumbnail, item.id, item.feed)
-            if (!keepFlags) run("UPDATE articles SET seen=?,star=? WHERE id=?",
-                observed(Flag.Read, item.id, !item.unread), observed(Flag.Star, item.id, item.starred), item.id)
+            if (!keepFlags) {
+                run("UPDATE articles SET seen=? WHERE id=?",
+                    observed(Flag.Read, item.id, !item.unread, observedAt), item.id)
+                run("UPDATE articles SET star=? WHERE id=?",
+                    observed(Flag.Star, item.id, item.starred, observedAt), item.id)
+            }
         }
         meta("synced", (now / 1000).toString())
         if (rememberPage) meta(query.pageKey, batch.next.orEmpty())
@@ -182,6 +193,9 @@ internal class ReaderStore(
             // Only the acknowledged change marker belongs to the transient cache.
             run("DELETE FROM meta WHERE key GLOB ? AND value='changed' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,?))",
                 prefix + "*", prefix.length + 1)
+            val ack = "acked." + flag.wire + "."
+            run("DELETE FROM meta WHERE key GLOB ? AND NOT EXISTS (SELECT 1 FROM articles WHERE id=substr(key,?))",
+                ack + "*", ack.length + 1)
         }
         db.execSQL("DELETE FROM meta WHERE key GLOB 'cover.*' AND NOT EXISTS (SELECT 1 FROM fulltext WHERE id=substr(key,7))")
         db.execSQL("DELETE FROM meta WHERE key='last-opened' AND NOT EXISTS (SELECT 1 FROM articles WHERE id=value)")
@@ -297,7 +311,7 @@ internal class ReaderStore(
     fun shelf(now: Long): ReaderShelf {
         val values = list("""SELECT key,value FROM meta WHERE key NOT GLOB 'byline.*'
             AND key NOT GLOB 'icon.*' AND key NOT GLOB 'auto.*' AND key NOT GLOB 'cover.*'
-            AND key NOT GLOB 'sync.*'""") {
+            AND key NOT GLOB 'sync.*' AND key NOT GLOB 'acked.*'""") {
             getString(0) to getString(1)
         }.toMap()
         val rules = values.filterKeys { it.startsWith("rule.") }.entries.associate { (key, value) ->
@@ -331,10 +345,12 @@ internal class ReaderStore(
             check(list("SELECT 1 FROM articles WHERE id=?", change.entryId) { getInt(0) }.isNotEmpty())
             change.read?.let {
                 meta("sync.read." + change.entryId, "changed")
+                run("DELETE FROM meta WHERE key=?", "acked.read." + change.entryId)
                 run("UPDATE articles SET want_read=? WHERE id=?", bit(it), change.entryId)
             }
             change.starred?.let {
                 meta("sync.starred." + change.entryId, "changed")
+                run("DELETE FROM meta WHERE key=?", "acked.starred." + change.entryId)
                 run("UPDATE articles SET want_star=? WHERE id=?", bit(it), change.entryId)
             }
         }
@@ -351,12 +367,15 @@ internal class ReaderStore(
         }
     }
 
-    fun acknowledge(batch: FlagBatch) {
+    fun acknowledge(batch: FlagBatch, now: Long = System.currentTimeMillis()) {
         val (base, target) = if (batch.field == Flag.Read) "seen" to "want_read" else "star" to "want_star"
         // A new swipe can arrive while the request is on the wire. Retain a newer opposite choice.
         val sql = "UPDATE articles SET " + base + "=?, " + target + "=NULLIF(" + target +
             ",?) WHERE id=? AND source=?"
-        batch.targets.forEach { run(sql, bit(batch.value), bit(batch.value), it.id, it.feed) }
+        batch.targets.forEach {
+            run(sql, bit(batch.value), bit(batch.value), it.id, it.feed)
+            meta("acked." + batch.field.wire + "." + it.id, now.toString())
+        }
         if (batch.field == Flag.Read && !batch.value) batch.targets.forEach {
             run("DELETE FROM read_local WHERE id=? AND source=?", it.id, it.feed)
         }

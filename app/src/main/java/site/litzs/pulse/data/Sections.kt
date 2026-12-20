@@ -54,6 +54,8 @@ enum class Part(val title: String, val explanation: String) {
             edit.putBoolean(name, enabled).apply()
             if (!enabled && this == RSS) RssRequests.stop()
             if (!enabled && this == READ_YOU) RssIntegration.stopReading()
+            if (!enabled && (this == READ_YOU || this == INTERESTS))
+                site.litzs.pulse.rss.BriefNotices.clear(app)
         }
         revision.update { it + 1 }
         if (!enabled) {
@@ -116,6 +118,7 @@ enum class Part(val title: String, val explanation: String) {
             TOOLS -> RemoteWidget().updateAll(app)
             else -> ShelfCards.redraw(app, this)
         }
+        if (this == DEVICES) site.litzs.pulse.ops.OpsRuntime.onModuleChanged(app, enabled)
     }
 }
 

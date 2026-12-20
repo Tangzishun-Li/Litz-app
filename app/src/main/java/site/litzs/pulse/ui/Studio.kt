@@ -85,6 +85,7 @@ internal enum class Mark {
     COPY,
     SCAN,
     RESET,
+    TARGET,
 }
 
 /** Shared with the home-screen bitmap. Arrowheads meet the curves at the same point. */
@@ -378,6 +379,14 @@ internal fun Glyph(
                 Mark.PIN ->
                     path(6, 3, 18, 3, 16, 6, 16, 10, 20, 14, 4, 14, 8, 10, 8, 6, 6, 3, 12, 3, 12, 3)
                 Mark.CHART -> path(3, 17, 9, 10, 13, 14, 21, 5)
+                Mark.TARGET -> {
+                    cir(12, 12, 7.5)
+                    cir(12, 12, 1.5, true)
+                    ln(12, 2, 12, 6)
+                    ln(12, 18, 12, 22)
+                    ln(2, 12, 6, 12)
+                    ln(18, 12, 22, 12)
+                }
             }
             if (mark == Mark.PIN) ln(12, 14, 12, 22)
         }

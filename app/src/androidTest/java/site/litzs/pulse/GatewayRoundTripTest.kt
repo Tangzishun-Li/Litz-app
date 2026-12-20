@@ -38,10 +38,20 @@ class GatewayRoundTripTest {
         }
         fun read(base:String,path:String)=JSONObject(send(request(base,path),200).decodeToString())
         assertEquals(0,send(request(hub,"/device/profile"),401).size)
+        assertEquals(0,send(request(edge,"/gateway/status"),401).size)
         send(request(hub,"/device/activate","test-fixture-only"),204)
         val once=request(edge,"/device/check")
         send(once,204)
         send(once,401)
+        val signedStatus = Seoul.gatewayCall(ServiceProfile.routes).request()
+        assertNull(signedStatus.header("Authorization"))
+        val statusCall = signedStatus.newBuilder().header("Connection", "close")
+            .url("http://127.0.0.1:19838" + signedStatus.url.encodedPath).build()
+        val status = GatewayParser.parse(send(statusCall, 200).decodeToString())
+        assertEquals("线路甲", status.current?.name)
+        assertEquals(170.5, requireNotNull(status.snapshot?.containers?.single()?.cpu), 0.01)
+        send(statusCall, 401)
+        send(request(hub, "/gateway/status"), 404)
         val recovered=RecoveredProfile.read(hub) { routes,second ->
             read(if(second) routes.edge else routes.hub,"/device/profile")
         }

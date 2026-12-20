@@ -28,6 +28,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
@@ -44,6 +50,13 @@ class MusicJourneyTest {
         ui.waitForIdle()
     }
     private fun tab(i: Int) = ui.onNodeWithTag("music-tab-" + i).performClick()
+    private fun restoreHome(previous: NasProfile?) {
+        if (previous != null) NasAccess.select(c, previous) else NasAccess.forget(c, NasRoute.HOME)
+    }
+    private fun cleanupLocalSongs(keys: List<String>) {
+        if (keys.isEmpty()) return
+        runBlocking { ListeningLibrary.purge(c, keys) }
+    }
 
     @Test fun unpairedHomeReachesNasWithoutMediaPermissionAndKeepsImportsInManagement() {
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
@@ -481,16 +494,90 @@ class MusicJourneyTest {
             ui.onNodeWithText("全部").performClick()
             ui.onNodeWithContentDescription("在全部搜索").performClick()
             waitFor("江上秋月")
+            ui.onNodeWithText("手机").performClick()
+            waitFor("从手机开始")
             tab(0)
             waitFor("收藏专辑")
+            // Home search now starts the fixed phone + NAS + NetEase query page; saved search lives beside local favorites.
+            ui.onNodeWithContentDescription("搜索音乐").performClick()
+            ui.waitUntil(6_000) { ui.onAllNodesWithTag("music-finder-query").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("music-finder-query").assertIsDisplayed()
+            ui.onNodeWithText("搜索范围  ·  手机").assertIsDisplayed()
+            ui.onNodeWithText("一次查看多个版本").assertIsDisplayed()
+            ui.onNodeWithText("点搜索后联查手机、飞牛和网易云", substring = true).assertExists()
+            ui.onNodeWithText("分源搜索").assertExists()
+            tab(1)
+            ui.waitUntil(6_000) { ui.onAllNodesWithContentDescription("查找收藏").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithContentDescription("查找收藏").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("saved-filter").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("saved-filter").performTextInput("桥与月")
             val result = hasText("桥与月") and hasAnyAncestor(hasTestTag("saved-results"))
+            ui.waitUntil(8_000) { ui.onAllNodes(result).fetchSemanticsNodes().isNotEmpty() }
             ui.onNode(result).assertExists().performClick()
             waitFor("取消收藏专辑")
         } finally {
             previous.save(c)
             runBlocking { ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, false) }
+        }
+    }
+
+    @Test fun homeSearchUsesTheFixedThreeSourcesAndShowsSingleSourceFailure() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val previousHome = NasAccess.read(c, NasRoute.HOME)
+        val previousFixture = PlaybackTransport.fixture
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val term = "联航$token"
+        val phoneKey = (token + "p".repeat(24)).take(24)
+        val phone = Track(phoneKey, term + "手机曲", "手机乐手", "手机合辑", "本机", 190,
+            "song", "", "", 1_000_000, "", "content://fixture.invalid/" + token)
+        val profile = NasProfile(NasRoute.HOME, "https://fixture.invalid", "listener", "x", "", false)
+        val nasTitle = term + "云端曲"
+        PlaybackTransport.fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.host == "fixture.invalid")
+            val song = JSONObject().put("id", "fixture-song").put("title", nasTitle)
+                .put("artist", "飞牛乐手").put("album", "云端合辑").put("duration", 177)
+                .put("suffix", "flac").put("contentType", "audio/flac").put("size", 2_000_000)
+            val root = JSONObject().put("subsonic-response", JSONObject().put("status", "ok")
+                .put("version", "1.16.1")
+                .put("searchResult3", JSONObject().put("song", JSONArray().put(song))))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(root.toString().toResponseBody()).build()
+        }.build()
+        try {
+            runBlocking { ListeningLibrary.register(c, listOf(phone)) }
+            NasAccess.select(c, profile)
+            val paired = SettingsState(pairing = Pairing("https://fixture.invalid", "", ""))
+            ui.setContent { ChajianTheme { MusicDesk(paired, false) } }
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithContentDescription("搜索音乐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithContentDescription("搜索音乐").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("music-search").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(10_000) {
+                ui.onAllNodesWithText("搜索范围  ·  手机、飞牛、网易云").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("搜索范围  ·  手机、飞牛、网易云").assertIsDisplayed()
+            ui.onNodeWithText("一次查看多个版本").assertIsDisplayed()
+            ui.onNodeWithTag("music-finder-query").performTextInput(term)
+            val searchAll = hasContentDescription("在全部搜索") and isEnabled()
+            ui.waitUntil(10_000) { ui.onAllNodes(searchAll).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("在全部搜索").performClick()
+            ui.waitUntil(20_000) {
+                ui.onAllNodesWithText("手机  ·  1 项").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("飞牛  ·  1 项").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("网易云  ·  失败 · 暂时不可用").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("手机  ·  1 项").assertIsDisplayed()
+            ui.onNodeWithText("飞牛  ·  1 项").assertIsDisplayed()
+            ui.onNodeWithText("网易云  ·  失败 · 暂时不可用").assertIsDisplayed()
+            ui.onNodeWithText(term + "手机曲").assertExists()
+            ui.onNodeWithText(nasTitle).assertExists()
+        } finally {
+            PlaybackTransport.fixture = previousFixture
+            if (previousHome != null) NasAccess.select(c, previousHome) else NasAccess.forget(c, NasRoute.HOME)
+            cleanupLocalSongs(listOf(phone.key))
         }
     }
     @Test fun addFromLibraryKeepsTapOrderAcrossFiltersAndAllowsAnotherOccurrence() {
@@ -657,5 +744,424 @@ class MusicJourneyTest {
         Assert.assertEquals(1, completed)
         ui.runOnIdle { dispatcher.onBackPressed() }
         ui.waitUntil(5_000) { completed == 2 }
+    }
+
+    @Test fun longTrackDetailOpensPlayableArtistSongsWithoutGuessingMerges() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val token = java.util.UUID.randomUUID().toString().replace("-", "")
+        val title = "一段需要完整折行显示而不截断的合成录音标题"
+        val credit = "甲、乙-" + token.take(8)
+        val local = Track(token.take(22) + "a1", title, credit, "合辑", "本机", 205, "song", "", "",
+            1_000_000, "", "content://fixture.invalid/artist/" + token)
+        val otherCredit = local.copy(key = token.take(22) + "a2", name = "只署名甲", artist = "甲")
+        val otherSource = local.copy(key = token.take(22) + "a3", name = "网易云同名", document = "", source = "netease")
+        val sameSource = local.copy(key = token.take(22) + "a4", name = "同署名另一首")
+        val played = mutableStateOf<List<Track>?>(null)
+        var open by mutableStateOf(true)
+        try {
+            runBlocking { ListeningLibrary.register(c, listOf(local, otherCredit, otherSource, sameSource)) }
+            ui.setContent {
+                ChajianTheme {
+                    if (open) TrackSheet(local, { open = false },
+                        artistPlay = { list, _ -> played.value = list }) {
+                        played.value = listOf(local)
+                        open = false
+                    }
+                }
+            }
+            ui.waitUntil(8_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+            val metrics = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(title, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(metrics) }
+            Assert.assertFalse("long title must be shown in full", metrics.single().hasVisualOverflow)
+            val minimum = 48 * c.resources.displayMetrics.density - 1
+            val splitArtists = listOf("甲", "乙-" + token.take(8))
+            splitArtists.forEach { name ->
+                val artistBounds = ui.onNodeWithText(name).assertHasClickAction().fetchSemanticsNode().boundsInRoot
+                Assert.assertTrue("artist touch target $name $artistBounds", artistBounds.width >= minimum &&
+                    artistBounds.height >= minimum)
+            }
+            ui.onNodeWithText("乙-" + token.take(8)).performClick()
+            waitFor("歌手曲目")
+            ui.waitUntil(20_000) {
+                ui.onAllNodesWithTag("artist-tracks-loading").fetchSemanticsNodes().isEmpty()
+            }
+            ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText("同署名另一首"))
+            ui.onNodeWithText("同署名另一首").assertIsDisplayed()
+            ui.onNodeWithText("不代表完整目录", substring = true).assertExists()
+            Assert.assertTrue("exact phone page should contain 2 songs",
+                ui.onAllNodesWithText("2 首").fetchSemanticsNodes().isNotEmpty())
+            Assert.assertTrue(
+                "网易云同名 must stay excluded",
+                ui.onAllNodesWithText("网易云同名").fetchSemanticsNodes().isEmpty(),
+            )
+            Assert.assertTrue(
+                "只署名甲 must stay excluded",
+                ui.onAllNodesWithText("只署名甲").fetchSemanticsNodes().isEmpty(),
+            )
+            ui.onNodeWithText("播放全部").performClick()
+            ui.waitUntil(5_000) { played.value != null }
+            Assert.assertEquals(setOf(local.key, sameSource.key), played.value!!.map { it.key }.toSet())
+        } finally {
+            cleanupLocalSongs(listOf(local.key, otherCredit.key, otherSource.key, sameSource.key))
+        }
+    }
+
+    @Test fun remoteOnlyArtistTracksAreReachableAndSourcesFailIndependently() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val artist = "远岸乐队$token"
+        val remoteTitle = "远端独有曲$token"
+        val currentTitle = "打开用远端曲$token"
+        val previousFixture = PlaybackTransport.fixture
+        val previousHome = NasAccess.read(c, NasRoute.HOME)
+        val profile = NasProfile(NasRoute.HOME, "https://fixture.invalid", "listener", "x", "", false)
+        val requested = java.util.concurrent.CopyOnWriteArrayList<String>()
+        PlaybackTransport.fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            requested += path
+            check(request.url.host == "fixture.invalid")
+            val song = JSONObject().put("id", "remote-only-$token").put("title", remoteTitle)
+                .put("artist", artist).put("album", "远岸合辑").put("duration", 183)
+                .put("suffix", "flac").put("contentType", "audio/flac").put("size", 2_000_000)
+            val root = JSONObject().put("subsonic-response", JSONObject().put("status", "ok")
+                .put("version", "1.16.1")
+                .put("searchResult3", JSONObject().put("song", JSONArray().put(song))))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(root.toString().toResponseBody()).build()
+        }.build()
+        val current = Track((token + "e".repeat(24)).take(24), currentTitle, artist, "远端专辑", "netease", 190,
+            "song", "", "", 0, "", "")
+        val listened = mutableStateOf<Track?>(null)
+        val pairing = Pairing("https://fixture.invalid", "", "")
+        try {
+            NasAccess.select(c, profile)
+            ui.setContent {
+                ChajianTheme {
+                    TrackSheet(current, {}, artistPlay = { _, start -> listened.value = start }, pairing = pairing) {
+                        listened.value = current
+                    }
+                }
+            }
+            ui.waitUntil(8_000) { ui.onAllNodesWithText(artist).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(artist).performClick()
+            waitFor("歌手曲目")
+            ui.waitUntil(20_000) {
+                ui.onAllNodesWithTag("artist-tracks-loading").fetchSemanticsNodes().isEmpty()
+            }
+            waitFor(remoteTitle)
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("暂时不可用").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("没有找到匹配的曲目").assertExists()
+            ui.onNodeWithText("手机").assertExists()
+            ui.onNodeWithText("飞牛").assertExists()
+            ui.onNodeWithText("网易云").assertExists()
+            ui.onNodeWithText("暂时不可用").assertExists()
+            Assert.assertTrue("NAS search request", requested.any { it.endsWith("search3.view") })
+            ui.onNodeWithText(remoteTitle).performClick()
+            ui.waitUntil(5_000) { listened.value?.name == remoteTitle }
+            Assert.assertEquals(remoteTitle, listened.value?.name)
+        } finally {
+            PlaybackTransport.fixture = previousFixture
+            restoreHome(previousHome)
+        }
+    }
+
+    @Test fun nasArtistTracksUseStableArtistIdAndLoadMoreAlbums() = runBlocking {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val artist = "稳定歌手$token"
+        val artistId = "artist-$token"
+        val firstTitle = "首张专辑曲$token"
+        val secondTitle = "次张专辑曲$token"
+        val previousFixture = PlaybackTransport.fixture
+        val previousHome = NasAccess.read(c, NasRoute.HOME)
+        val profile = NasProfile(NasRoute.HOME, "https://fixture.invalid", "listener", "x", "", false)
+        val requested = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val albumCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        PlaybackTransport.fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            requested += path
+            check(request.url.host == "fixture.invalid")
+            val root = when {
+                path.endsWith("search3.view") -> JSONObject().put("subsonic-response",
+                    JSONObject().put("status", "ok").put("version", "1.16.1").put("searchResult3",
+                        JSONObject().put("artist", JSONArray().put(JSONObject().put("id", artistId)
+                            .put("name", artist).put("albumCount", 2)))))
+                path.endsWith("getArtist.view") -> JSONObject().put("subsonic-response",
+                    JSONObject().put("status", "ok").put("version", "1.16.1").put("artist",
+                        JSONObject().put("id", artistId).put("name", artist).put("album", JSONArray()
+                            .put(JSONObject().put("id", "album-a-$token").put("name", "首张")
+                                .put("artist", artist).put("songCount", 1))
+                            .put(JSONObject().put("id", "album-b-$token").put("name", "次张")
+                                .put("artist", artist).put("songCount", 1)))))
+                path.endsWith("getAlbum.view") -> {
+                    val title = if (albumCalls.incrementAndGet() == 1) firstTitle else secondTitle
+                    val song = JSONObject().put("id", "stable-$token-${albumCalls.get()}").put("title", title)
+                        .put("artist", artist).put("album", "专辑").put("duration", 180)
+                        .put("suffix", "flac").put("contentType", "audio/flac").put("size", 1_500_000)
+                    JSONObject().put("subsonic-response", JSONObject().put("status", "ok")
+                        .put("version", "1.16.1").put("album", JSONObject().put("id", "album")
+                            .put("name", "专辑").put("artist", artist)
+                            .put("song", JSONArray().put(song))))
+                }
+                else -> error("Unexpected request $path")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(root.toString().toResponseBody()).build()
+        }.build()
+        try {
+            NasAccess.select(c, profile)
+            val client = NasMusic(profile)
+            val search = SongSearch(c, { client }, { _, _ -> emptyList() })
+            val page = search.artist(MusicTarget(MusicScope.NAS), artist)
+            Assert.assertEquals(artistId, page.stableId)
+            Assert.assertEquals(listOf(firstTitle), page.exact.map { it.name })
+            Assert.assertTrue(page.possible.isEmpty())
+            val more = checkNotNull(page.more)
+            val next = more()
+            Assert.assertEquals(listOf(secondTitle), next.exact.map { it.name })
+            Assert.assertTrue(requested.any { it.endsWith("getArtist.view") })
+            Assert.assertEquals(2, requested.count { it.endsWith("getAlbum.view") })
+        } finally {
+            PlaybackTransport.fixture = previousFixture
+            restoreHome(previousHome)
+        }
+    }
+
+    @Test fun nasStableArtistFiltersCompilationsNearNamesAndUnrelatedAcrossAlbumsInUi() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val artist = "海风$token"
+        val artistId = "artist-$token"
+        val albumUnrelated = "album-unrelated-$token"
+        val albumMixed = "album-mixed-$token"
+        val albumLater = "album-later-$token"
+        val unrelatedTitle = "无关曲$token"
+        val unrelatedTitle2 = "无关合辑曲$token"
+        val collabTitle = "合唱曲$token"
+        val nearTitle = "相近曲$token"
+        val laterTitle = "续载曲$token"
+        val requestedAlbums = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var duplicateArtistNames = true
+        val previousFixture = PlaybackTransport.fixture
+        val previousHome = NasAccess.read(c, NasRoute.HOME)
+        val profile = NasProfile(NasRoute.HOME, "https://fixture.invalid", "listener", "x", "", false)
+        fun song(id: String, title: String, credit: String) = JSONObject()
+            .put("id", id).put("title", title).put("artist", credit).put("album", "合成专辑")
+            .put("duration", 180).put("suffix", "flac").put("contentType", "audio/flac").put("size", 1_500_000)
+        PlaybackTransport.fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.host == "fixture.invalid")
+            val path = request.url.encodedPath
+            val form = okio.Buffer().apply { request.body?.writeTo(this) }.readUtf8()
+            val id = form.split('&').firstOrNull { it.startsWith("id=") }?.substring(3).orEmpty()
+            val root = when {
+                path.endsWith("search3.view") -> {
+                    val artists = JSONArray()
+                    if (duplicateArtistNames) artists.put(JSONObject().put("id", "other-$token")
+                        .put("name", artist).put("albumCount", 1))
+                    artists.put(JSONObject().put("id", artistId).put("name", artist).put("albumCount", 3))
+                    JSONObject().put("subsonic-response", JSONObject().put("status", "ok")
+                        .put("version", "1.16.1").put("searchResult3", JSONObject().put("artist", artists)))
+                }
+                path.endsWith("getArtist.view") -> JSONObject().put("subsonic-response",
+                    JSONObject().put("status", "ok").put("version", "1.16.1")
+                        .put("artist", JSONObject().put("id", artistId).put("name", artist)
+                            .put("album", JSONArray()
+                                .put(JSONObject().put("id", albumUnrelated).put("name", "无关专辑")
+                                    .put("artist", artist).put("songCount", 1))
+                                .put(JSONObject().put("id", albumMixed).put("name", "合辑专辑")
+                                    .put("artist", artist).put("songCount", 3))
+                                .put(JSONObject().put("id", albumLater).put("name", "续载专辑")
+                                    .put("artist", artist).put("songCount", 1)))))
+                path.endsWith("getAlbum.view") -> {
+                    requestedAlbums += id
+                    val songs = when (id) {
+                        albumUnrelated -> JSONArray().put(song("u-$token", unrelatedTitle, "别人$token"))
+                        albumMixed -> JSONArray()
+                            .put(song("c-$token", collabTitle, "$artist、合作者$token"))
+                            .put(song("n-$token", nearTitle, "${artist}现场"))
+                            .put(song("x-$token", unrelatedTitle2, "别人$token"))
+                        albumLater -> JSONArray().put(song("l-$token", laterTitle, artist))
+                        else -> JSONArray()
+                    }
+                    JSONObject().put("subsonic-response", JSONObject().put("status", "ok")
+                        .put("version", "1.16.1").put("album", JSONObject().put("id", id)
+                            .put("name", "合成专辑").put("artist", artist).put("song", songs)))
+                }
+                else -> JSONObject().put("subsonic-response", JSONObject().put("status", "failed"))
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(root.toString().toResponseBody()).build()
+        }.build()
+        try {
+            NasAccess.select(c, profile)
+            runBlocking {
+                val client = NasMusic(profile)
+                val search = SongSearch(c, { client }, { _, _ -> emptyList() })
+                val first = search.artist(MusicTarget(MusicScope.NAS), artist, stableId = artistId)
+                Assert.assertEquals(artistId, first.stableId)
+                Assert.assertEquals(listOf(collabTitle), first.exact.map { it.name })
+                Assert.assertEquals(listOf(nearTitle), first.possible.map { it.name })
+                Assert.assertEquals(listOf(albumUnrelated, albumMixed), requestedAlbums.toList())
+                val more = checkNotNull(first.more)
+                val second = more()
+                Assert.assertEquals(artistId, second.stableId)
+                Assert.assertEquals(listOf(laterTitle), second.exact.map { it.name })
+                Assert.assertTrue(second.exact.none { it.name == unrelatedTitle || it.name == unrelatedTitle2 })
+                Assert.assertTrue(second.possible.isEmpty())
+                Assert.assertNull(second.more)
+                Assert.assertEquals(listOf(albumUnrelated, albumMixed, albumLater), requestedAlbums.toList())
+            }
+
+            requestedAlbums.clear()
+            duplicateArtistNames = false
+            val current = Track((token + "e".repeat(24)).take(24), "打开用远端曲$token", artist, "合成专辑",
+                "netease", 180, "song", "", "", 0, "", "")
+            val pairing = Pairing("https://fixture.invalid", "", "")
+            ui.setContent {
+                ChajianTheme {
+                    TrackSheet(current, {}, artistPlay = { _, _ -> }, pairing = pairing) {}
+                }
+            }
+            ui.waitUntil(8_000) { ui.onAllNodesWithText(artist).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(artist).performClick()
+            waitFor("歌手曲目")
+            ui.waitUntil(20_000) {
+                ui.onAllNodesWithTag("artist-tracks-loading").fetchSemanticsNodes().isEmpty()
+            }
+            Assert.assertTrue("artist page must stay free of implementation jargon",
+                ui.onAllNodesWithText("来源桶", substring = true).fetchSemanticsNodes().isEmpty())
+            Assert.assertTrue("exact list header should report one matched song",
+                ui.onAllNodesWithText("1 首").fetchSemanticsNodes().isNotEmpty())
+            ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText(collabTitle))
+            ui.onNodeWithText(collabTitle).assertIsDisplayed()
+            ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText(nearTitle))
+            ui.onNodeWithText(nearTitle).assertIsDisplayed()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("可能匹配").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText("加载更多"))
+            ui.onNodeWithText("加载更多").performClick()
+            ui.waitUntil(12_000) {
+                requestedAlbums.contains(albumLater) &&
+                    ui.onAllNodesWithText("2 首").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText(laterTitle))
+            ui.onNodeWithText(laterTitle).assertIsDisplayed()
+            Assert.assertTrue("unrelated album track must stay out of UI",
+                ui.onAllNodesWithText(unrelatedTitle).fetchSemanticsNodes().isEmpty())
+            Assert.assertTrue("unrelated compilation track must stay out of UI",
+                ui.onAllNodesWithText(unrelatedTitle2).fetchSemanticsNodes().isEmpty())
+        } finally {
+            PlaybackTransport.fixture = previousFixture
+            restoreHome(previousHome)
+        }
+    }
+
+    @Test fun onlineArtistLookupSeparatesExactCreditFromPossibleAndTitleMatches() = runBlocking {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val target = "同名乐手" + java.util.UUID.randomUUID().toString().replace("-", "").take(6)
+        fun song(suffix: String, name: String, artist: String) = Track(
+            ("1".repeat(20) + suffix).take(24), name, artist, "专辑", "netease", 180,
+            "song", "", "", 0, "", "",
+        )
+        val exact = song("01", "精确署名曲", target)
+        val possible = song("02", "相近署名曲", target + "乐队")
+        val titleOnly = song("03", target, "别人")
+        val seen = java.util.concurrent.atomic.AtomicReference<SongQuery?>(null)
+        val search = SongSearch(c, { null }) { q, _ ->
+            seen.set(q)
+            listOf(titleOnly, possible, exact)
+        }
+        val page = search.artist(MusicTarget(MusicScope.ONLINE, "netease"), target)
+        Assert.assertEquals(listOf(exact.key), page.exact.map { it.key })
+        Assert.assertEquals(listOf(possible.key), page.possible.map { it.key })
+        Assert.assertEquals(target, seen.get()?.term)
+        Assert.assertEquals("netease", seen.get()?.provider)
+        Assert.assertEquals("song", seen.get()?.kind?.api)
+        Assert.assertFalse(page.exact.any { it.key == titleOnly.key })
+        Assert.assertFalse(page.possible.any { it.key == titleOnly.key })
+    }
+
+    @Test fun listeningReportOffersMonthAndYearWithLocalHistoryLimits() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val closed = mutableStateOf(false)
+        ui.setContent { ChajianTheme { ListeningReportSheet { closed.value = true } } }
+        waitFor("听歌报告")
+        waitFor("本月有效播放")
+        waitFor("统计范围与边界")
+        ui.onNodeWithText("关闭「记录听歌」期间不新增记录", substring = true).assertExists()
+        ui.onNodeWithText("年报").performClick()
+        waitFor("本年有效播放")
+        ui.onNodeWithText("备份与恢复也不保留", substring = true).assertExists()
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        ui.waitUntil(5_000) { closed.value }
+    }
+
+    @Test fun listeningReportShowsFailureAndRetriesWithoutHanging() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val closed = mutableStateOf(false)
+        val today = java.time.LocalDate.now()
+        val from = today.withDayOfMonth(1)
+        val to = from.plusMonths(1).minusDays(1)
+        val report = aggregateListening(
+            ListeningReportSpan.MONTH, from, to,
+            listOf(ListeningLedgerRow("synthetic-failure-retry", today, 65_000L, null)),
+        )
+        ui.setContent {
+            ChajianTheme {
+                ListeningReportSheet(load = { _, _ ->
+                    if (attempts.getAndIncrement() == 0) error("synthetic database failure")
+                    report
+                }) { closed.value = true }
+            }
+        }
+        waitFor("听歌报告")
+        waitFor("暂时无法读取本机听歌记录，请稍后重试")
+        ui.onNodeWithText("重试").assertIsDisplayed().assertHasClickAction().performClick()
+        waitFor("本月有效播放")
+        waitFor("1 分 5 秒")
+        Assert.assertEquals(2, attempts.get())
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        ui.waitUntil(5_000) { closed.value }
+    }
+
+    @Test fun savedFinderRefreshesAfterNestedBookmarkEditReturns() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val song = Track((token + "f".repeat(24)).take(24), "潮声收藏曲$token", "潮声乐手$token",
+            "潮声专辑$token", "本机", 180, "song", "", "", 0, "", "content://fixture.invalid/" + token)
+        try {
+            runBlocking {
+                ListeningLibrary.register(c, listOf(song))
+                ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, true)
+            }
+            ui.setContent {
+                ChajianTheme {
+                    SavedFinder(close = {}, play = { _, _ -> }, openFavorites = {})
+                }
+            }
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("saved-filter").fetchSemanticsNodes().isNotEmpty() }
+            val album = song.album
+            val albumRow = hasText(album) and hasAnyAncestor(hasTestTag("saved-results"))
+            ui.onNodeWithTag("saved-filter").performTextInput(album)
+            ui.waitUntil(8_000) { ui.onAllNodes(albumRow).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(albumRow).performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("取消收藏专辑").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("取消收藏专辑").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("取消收藏专辑").fetchSemanticsNodes().isEmpty() }
+            ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级"))
+                .onLast().performClick()
+            ui.waitUntil(8_000) { ui.onAllNodes(albumRow).fetchSemanticsNodes().isEmpty() }
+            ui.onNodeWithText("没有匹配的收藏，试试其他名称").assertExists()
+        } finally {
+            runBlocking { ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, false) }
+            cleanupLocalSongs(listOf(song.key))
+        }
     }
 }

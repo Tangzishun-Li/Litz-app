@@ -45,6 +45,9 @@ internal object Seoul {
     // Uses the same no-redirect, non-replaying client as other signed phone actions.
     internal fun desktopCall(request: okhttp3.Request) = post.newCall(request)
 
+    internal fun gatewayCall(routes: ServiceRoutes) =
+        post.newCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
+
     private suspend fun playlistRequest(p: Pairing?, path: String, json: String): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             require(supports(p)) { "请先验证手机" }
@@ -109,6 +112,15 @@ internal object Seoul {
                         "limit" -> "最多可连接 32 台额外设备"
                         "queue_full" -> "队列已满，请先处理待下载任务"
                         "expired" -> "记录已过期，请重新搜索"
+                        "quality_invalid" -> "请选择有效的音质档位"
+                        "quality_unsupported" -> "当前服务器未声明音质能力，请使用自动档"
+                        "quality_unavailable" -> "当前网易云账号未验证所选音质，请改选可用档位"
+                        "quality_receiver" -> "飞牛接收端不支持所选音质格式"
+                        "quality_limit" -> "所选歌曲超出该音质档位的时长或大小上限"
+                        "quality_lossless_disabled" -> "本批禁用无损下载，仅支持可验证的 MP3 档位"
+                        "quality_rights" -> "当前账号无权下载所选音质，未降级绕过"
+                        "quality_paid" -> "所选歌曲需要付费购买，未绕过限制"
+                        "quality_preview" -> "所选歌曲仅提供试听，未下载"
                         "engine",
                         "upstream" -> "暂时无法从来源取得内容，请稍后再试或更换来源"
                         else -> null

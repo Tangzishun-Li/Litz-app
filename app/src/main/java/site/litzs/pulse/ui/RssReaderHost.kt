@@ -33,20 +33,21 @@ internal val LocalReaderResources = staticCompositionLocalOf<okhttp3.Call.Factor
 @Composable
 internal fun RssReaderHost(
     profile: Pairing?, index: FeedIndex?, start: ReaderStart = ReaderStart.Inbox,
-    embedded: Boolean = false, close: () -> Unit,
+    embedded: Boolean = false, initialBrief: BriefDocument? = null,
+    onBriefOpen: () -> Unit = {}, close: () -> Unit,
 ) {
     val c = LocalContext.current.applicationContext
     val ticket by RssRequests.reading.generation.collectAsState()
     if (!Part.READ_YOU.enabled(c)) return
     key(ticket, profile, start) {
-        ReaderRoute(c, ticket, profile, index, start, embedded, close)
+        ReaderRoute(c, ticket, profile, index, start, embedded, initialBrief, onBriefOpen, close)
     }
 }
 
 @Composable
 private fun ReaderRoute(
     c: Context, ticket: Long, profile: Pairing?, index: FeedIndex?, start: ReaderStart,
-    embedded: Boolean, close: () -> Unit,
+    embedded: Boolean, initialBrief: BriefDocument?, onBriefOpen: () -> Unit, close: () -> Unit,
 ) {
     val gatewayFactory = LocalRssReader.current
     var connected by remember { mutableStateOf<FeedIndex?>(null) }
@@ -122,9 +123,7 @@ private fun ReaderRoute(
         if (start == ReaderStart.Inbox || start == ReaderStart.Resume) {
             val inbox: @Composable () -> Unit = {
                 ReaderInbox(session, login?.user ?: "网关", close, embedded, start == ReaderStart.Resume,
-                    syncFirst, { syncFirst = false }) {
-                    accounts = true
-                }
+                    syncFirst, { syncFirst = false }, { accounts = true }, initialBrief, onBriefOpen)
             }
             if (embedded) Box(Modifier.fillMaxSize().background(Paper), contentAlignment = Alignment.TopCenter) {
                 inbox()
@@ -170,7 +169,7 @@ private fun ReaderWelcome(
                 Spacer(Modifier.height(16.dp))
                 Strong("读一读最近的订阅", 21, Navy)
                 Spacer(Modifier.height(6.dp))
-                Small("使用这台手机已绑定的网关，读取 FreshRSS 已收录的文章。不会抓取来源或自动标为已读。", Tide, lines = 5)
+                Small("使用这台手机已绑定的网关，读取 FreshRSS 已收录的文章。不会抓取来源；打开正文默认标为已读，可在阅读偏好中关闭。", Tide, lines = 5)
                 Spacer(Modifier.height(16.dp))
                 if (request != null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
