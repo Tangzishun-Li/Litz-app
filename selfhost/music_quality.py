@@ -8,19 +8,19 @@ import json
 import re
 
 AUTO = "auto"
-MANUAL = ("standard", "higher", "high", "lossless")
+MANUAL = ("standard", "higher", "high")
 VALUES = (AUTO,) + MANUAL
 LABELS = {
     AUTO: "自动",
     "standard": "标准音质 128k",
     "higher": "较高品质 192k",
     "high": "高品质 320k",
-    "lossless": "无损音质",
 }
-FORMATS = {"standard": "mp3", "higher": "mp3", "high": "mp3", "lossless": "flac"}
-BITRATES = {"standard": 128000, "higher": 192000, "high": 320000, "lossless": 999000}
-ESTIMATE_KBPS = {"standard": 128, "higher": 192, "high": 320, "lossless": 2000}
-MAX_DURATION = {"standard": 900, "higher": 360, "high": 360, "lossless": 360}
+FORMATS = {"standard": "mp3", "higher": "mp3", "high": "mp3"}
+BITRATES = {"standard": 128000, "higher": 192000, "high": 320000}
+ESTIMATE_KBPS = {"standard": 128, "higher": 192, "high": 320}
+MAX_DURATION = {"standard": 900, "higher": 360, "high": 360}
+QUALITY_ORDER = {"standard": 1, "higher": 2, "high": 3}
 DEFAULT_MAX_BYTES = 24 << 20
 OVERHEAD_BYTES = 1 << 20
 MIN_BYTES = 1024
@@ -32,7 +32,6 @@ REASON_CODES = {
     "account_unavailable": "quality_unavailable",
     "receiver_format": "quality_receiver",
     "receiver_limit": "quality_limit",
-    "flac_disabled": "quality_lossless_disabled",
     "track_rights": "quality_rights",
     "track_paid": "quality_paid",
     "track_preview": "quality_preview",
@@ -133,7 +132,6 @@ def capabilities(upstream=None, error="", receiver_formats=("mp3",), receiver_ma
             "standard": "MP3 128 kbps",
             "higher": "MP3 192 kbps",
             "high": "MP3 320 kbps",
-            "lossless": "FLAC 无损；需上游账号无损权益与接收端格式校验",
         }[value]
         limit = max_duration(value, max_bytes)
         reason = ""
@@ -141,9 +139,6 @@ def capabilities(upstream=None, error="", receiver_formats=("mp3",), receiver_ma
         if not manual:
             reason = "upstream_unavailable"
             reason_text = "当前音乐服务未声明音质能力，不能手动选档；可改用自动档"
-        elif value == "lossless":
-            reason = "flac_disabled"
-            reason_text = "本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位"
         elif value not in available_account:
             reason = "account_unavailable"
             reason_text = "当前网易云账号未验证此音质档位"
@@ -211,10 +206,12 @@ def track_problem(snapshot, quality, duration):
 
 def note_for(quality, actual):
     quality = quality if quality in VALUES else AUTO
-    if actual in MANUAL:
+    if actual in QUALITY_ORDER:
         if quality == AUTO:
             return "自动档：实际 " + LABELS[actual]
         if actual != quality:
+            if QUALITY_ORDER[actual] > QUALITY_ORDER[quality]:
+                return "已升档：所选 " + LABELS[quality] + "，实际 " + LABELS[actual]
             return "已降档：所选 " + LABELS[quality] + "，实际 " + LABELS[actual]
         return "实际 " + LABELS[actual]
     if quality == AUTO:
@@ -286,7 +283,7 @@ def mp3_bitrate(data):
             if header is None:
                 break
             bitrate, length, _ = header
-            if length <= 0:
+            if length <= 0 or pos + length > len(data):
                 break
             bitrates.append(bitrate)
             pos += length

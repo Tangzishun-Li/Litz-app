@@ -61,15 +61,24 @@ internal data class Track(
         get() {
             if (quality !in MUSIC_QUALITY_VALUES || state !in setOf("waiting", "working", "failed", "done"))
                 return ""
-            if (qualityNote.isNotBlank()) return qualityNote
             val selected = quality
             val actual = actualQuality.takeIf { it in MUSIC_QUALITY_VALUES && it != MUSIC_QUALITY_AUTO }.orEmpty()
+            if (selected != MUSIC_QUALITY_AUTO && actual.isNotEmpty() && actual != selected) {
+                val selectedRank = musicQualityRank(selected)
+                val actualRank = musicQualityRank(actual)
+                if (actualRank in 1..3 && selectedRank in 1..3) {
+                    val direction = if (actualRank > selectedRank) "已升档" else "已降档"
+                    return direction + "：所选 " + musicQualityLabel(selected) +
+                        "，实际 " + musicQualityLabel(actual)
+                }
+            }
+            if (qualityNote.isNotBlank()) return qualityNote
             return when {
                 selected == MUSIC_QUALITY_AUTO && actual.isNotEmpty() ->
                     "自动档：实际 " + musicQualityLabel(actual)
                 selected == MUSIC_QUALITY_AUTO -> "自动档"
                 actual.isNotEmpty() && actual != selected ->
-                    "已降档：所选 " + musicQualityLabel(selected) + "，实际 " + musicQualityLabel(actual)
+                    "实际 " + musicQualityLabel(actual)
                 actual.isNotEmpty() ->
                     "所选 " + musicQualityLabel(selected) + "，实际 " + musicQualityLabel(actual)
                 else -> "所选 " + musicQualityLabel(selected)

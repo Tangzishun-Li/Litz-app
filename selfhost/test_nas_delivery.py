@@ -469,16 +469,15 @@ class AccountDelivery(unittest.TestCase):
         self.assertTrue(caps["manual"])
         self.assertEqual("account", caps["scope"])
         by = {option["value"]: option for option in caps["options"]}
-        self.assertEqual(["auto", "standard", "higher", "high", "lossless"],
+        self.assertEqual(["auto", "standard", "higher", "high"],
                          [option["value"] for option in caps["options"]])
+        self.assertNotIn("lossless", by)
+        self.assertNotIn("lossless", json.dumps(caps))
         self.assertTrue(by["auto"]["available"])
         for value in ("standard", "higher", "high"):
             self.assertTrue(by[value]["available"])
             self.assertEqual("", by[value]["reason"])
-        self.assertFalse(by["lossless"]["available"])
-        self.assertEqual("flac_disabled", by["lossless"]["reason"])
         self.assertEqual(["mp3"], caps["receiver"]["formats"])
-        self.assertIn("FLAC", by["lossless"]["reasonText"])
         with self.assertRaises(audio.Problem) as bad:
             self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "lossless"})
         self.assertEqual((409, "quality_lossless_disabled"),
@@ -500,8 +499,7 @@ class AccountDelivery(unittest.TestCase):
         self.claim(formats=["mp3", "flac"], max_bytes=1_100_000)
         caps = self.lib.qualities()
         by = {option["value"]: option for option in caps["options"]}
-        self.assertFalse(by["lossless"]["available"])
-        self.assertEqual("flac_disabled", by["lossless"]["reason"])
+        self.assertNotIn("lossless", by)
         self.assertTrue(by["high"]["available"])
         self.assertEqual(1, by["high"]["maxDuration"])
         with self.assertRaises(audio.Problem) as limited:
@@ -517,6 +515,7 @@ class AccountDelivery(unittest.TestCase):
         self.assertNotIn("private.invalid", raw)
         self.assertNotIn("secret-value", raw)
         self.assertNotIn("token", raw)
+        self.assertNotIn("lossless", raw)
         self.assertEqual("上游音质探测返回了限制提示，已按可验证档位处理",
                          caps["account"]["warning"])
         self.assertTrue(caps["manual"])
@@ -541,8 +540,9 @@ class AccountDelivery(unittest.TestCase):
         caps = self.lib.qualities()
         self.assertFalse(caps["manual"])
         by = {option["value"]: option for option in caps["options"]}
+        self.assertNotIn("lossless", by)
         self.assertTrue(by["auto"]["available"])
-        for value in ("standard", "higher", "high", "lossless"):
+        for value in ("standard", "higher", "high"):
             self.assertFalse(by[value]["available"])
             self.assertEqual("upstream_unavailable", by[value]["reason"])
         with self.assertRaises(audio.Problem) as unavailable:
@@ -564,9 +564,9 @@ class AccountDelivery(unittest.TestCase):
         caps = self.lib.qualities({"keys": [self.track["key"]]})
         self.assertEqual("tracks", caps["scope"])
         by = {option["value"]: option for option in caps["options"]}
+        self.assertNotIn("lossless", by)
         for value in ("standard", "higher", "high"):
             self.assertTrue(by[value]["available"], value)
-        self.assertFalse(by["lossless"]["available"])
         self.permissions(pl=128000, dl=128000)
         caps = self.lib.qualities({"keys": [self.track["key"]]})
         by = {option["value"]: option for option in caps["options"]}
@@ -691,8 +691,8 @@ class AccountDelivery(unittest.TestCase):
         by = {option["value"]: option for option in caps["options"]}
         self.assertTrue(caps["perSong"])
         self.assertEqual(["mp3"], caps["receiver"]["formats"])
-        self.assertFalse(by["lossless"]["available"])
-        self.assertEqual("flac_disabled", by["lossless"]["reason"])
+        self.assertNotIn("lossless", by)
+        self.assertNotIn("lossless", json.dumps(caps))
         with self.lib.connect() as c:
             c.execute("DELETE FROM jobs")
         with self.assertRaises(audio.Problem) as disabled:
@@ -712,10 +712,17 @@ class AccountDelivery(unittest.TestCase):
     def test_mp3_actual_tier_requires_valid_frames(self):
         self.assertEqual("high", music_quality.inspect_audio(TAG + FRAME320 * 4)["quality"])
         self.assertEqual("standard", music_quality.inspect_audio(FILE)["quality"])
+        two = FRAME320 * 2
+        self.assertEqual("high", music_quality.inspect_audio(two)["quality"])
+        self.assertIsNone(music_quality.inspect_audio(two[:-1]))
+        self.assertIsNone(music_quality.inspect_audio(FRAME320 + FRAME320[:4]))
         self.assertIsNone(music_quality.inspect_audio(FRAME))
         self.assertIsNone(music_quality.inspect_audio(TAG + FRAME320 + b"x" * 2000))
         flac = music_quality.inspect_audio(FLAC)
         self.assertEqual(("flac", ""), (flac["format"], flac["quality"]))
+        self.assertIn("已降档", music_quality.note_for("high", "standard"))
+        self.assertIn("已升档", music_quality.note_for("standard", "high"))
+        self.assertNotIn("已降档", music_quality.note_for("standard", "high"))
 
     def test_manual_high_reports_actual_high_from_valid_320k_frames(self):
         self.route_http(self.settings(["standard", "higher", "high"]),
@@ -737,6 +744,29 @@ class AccountDelivery(unittest.TestCase):
                  bytes=len(FILE320))))["ok"])
         row = self.lib.status({"group": "done"})["items"][0]
         self.assertEqual(("high", "high"), (row["quality"], row["actualQuality"]))
+        self.assertNotIn("已降档", row["qualityNote"])
+
+    def test_manual_standard_actual_high_is_reported_as_upgrade(self):
+        self.route_http(self.settings(["standard", "higher", "high"]),
+                        audio_reply=Reply(FILE320))
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.permissions()
+        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "standard"})
+        self.permissions()
+        claim = self.claim()
+        code, _, stream = self.send()
+        self.assertEqual(200, code)
+        body = b"".join(stream)
+        self.assertEqual(FILE320, body[:-32])
+        self.assertEqual(("standard", "high"),
+                         (self.job()["quality"], self.job()["actual_quality"]))
+        self.assertTrue(self.lib.worker("/agent/finish", self.auth, json.dumps(
+            dict(job=claim["job"], lease=claim["lease"], detail="saved",
+                 bytes=len(FILE320))))["ok"])
+        row = self.lib.status({"group": "done"})["items"][0]
+        self.assertEqual(("standard", "high"), (row["quality"], row["actualQuality"]))
+        self.assertIn("已升档", row["qualityNote"])
         self.assertNotIn("已降档", row["qualityNote"])
 
     def test_runtime_dockerignore_includes_music_quality(self):

@@ -7,17 +7,27 @@ internal const val MUSIC_QUALITY_AUTO = "auto"
 internal const val MUSIC_QUALITY_STANDARD = "standard"
 internal const val MUSIC_QUALITY_HIGHER = "higher"
 internal const val MUSIC_QUALITY_HIGH = "high"
-internal const val MUSIC_QUALITY_LOSSLESS = "lossless"
 internal val MUSIC_QUALITY_VALUES =
-    setOf(MUSIC_QUALITY_AUTO, MUSIC_QUALITY_STANDARD, MUSIC_QUALITY_HIGHER, MUSIC_QUALITY_HIGH,
-        MUSIC_QUALITY_LOSSLESS)
+    setOf(MUSIC_QUALITY_AUTO, MUSIC_QUALITY_STANDARD, MUSIC_QUALITY_HIGHER, MUSIC_QUALITY_HIGH)
+private val MUSIC_QUALITY_DISABLED = setOf("lossless")
+
+internal fun musicQualityRank(value: String): Int = when (value) {
+    MUSIC_QUALITY_STANDARD -> 1
+    MUSIC_QUALITY_HIGHER -> 2
+    MUSIC_QUALITY_HIGH -> 3
+    else -> 0
+}
+
+internal fun musicQualityDowngraded(selected: String, actual: String): Boolean =
+    selected in MUSIC_QUALITY_VALUES && selected != MUSIC_QUALITY_AUTO &&
+        actual in MUSIC_QUALITY_VALUES && actual != MUSIC_QUALITY_AUTO &&
+        musicQualityRank(actual) < musicQualityRank(selected)
 
 internal fun musicQualityLabel(value: String): String = when (value) {
     MUSIC_QUALITY_AUTO -> "自动"
     MUSIC_QUALITY_STANDARD -> "标准音质 128k"
     MUSIC_QUALITY_HIGHER -> "较高品质 192k"
     MUSIC_QUALITY_HIGH -> "高品质 320k"
-    MUSIC_QUALITY_LOSSLESS -> "无损音质"
     else -> ""
 }
 
@@ -26,7 +36,6 @@ internal fun musicQualityReasonText(code: String): String = when (code) {
     "account_unavailable" -> "当前网易云账号未验证此音质档位"
     "receiver_format" -> "飞牛接收端未声明支持并校验该音质格式"
     "receiver_limit" -> "飞牛接收端声明的文件大小上限不足以容纳该档位"
-    "flac_disabled" -> "本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位"
     "track_rights" -> "所选歌曲可用码率不足以使用该档位"
     "track_paid" -> "所选歌曲需要付费购买，未绕过限制"
     "track_preview" -> "所选歌曲仅提供试听，未下载"
@@ -78,6 +87,7 @@ internal data class MusicQualitySupport(
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: return null
                 val value = item.optString("value")
+                if (value in MUSIC_QUALITY_DISABLED) continue
                 if (value !in MUSIC_QUALITY_VALUES || !seen.add(value)) return null
                 val reason = item.optString("reason").take(64)
                 val available = item.optBoolean("available", false)

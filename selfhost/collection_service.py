@@ -506,6 +506,10 @@ class Library:
         check(isinstance(keys, list) and len(keys) <= 100 and all(valid_id(i) for i in keys))
         quality = data.get("quality")
         if quality is not None:
+            if quality == "lossless":
+                if op in ("queue", "retry"):
+                    raise Problem(409, "quality_lossless_disabled")
+                raise Problem(400, "quality_invalid")
             check(isinstance(quality, str) and quality in music_quality.VALUES, 400, "quality_invalid")
             check(op in ("queue", "retry"), 400, "quality_invalid")
         snapshot = None

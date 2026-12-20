@@ -510,9 +510,7 @@ class CloudPlaylistTest {
                 .put(JSONObject().put("value", "standard").put("available", true).put("maxDuration", 900))
                 .put(JSONObject().put("value", "higher").put("available", true).put("maxDuration", 360))
                 .put(JSONObject().put("value", "high").put("available", true).put("maxDuration", 360))
-                .put(JSONObject().put("value", "lossless").put("available", false)
-                    .put("reason", "flac_disabled")
-                    .put("reasonText", "本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位")))
+                .put(JSONObject().put("value", "lossless").put("available", true)))
             .put("receiver", JSONObject().put("formats", JSONArray().put("mp3"))))!!
         val api = AccountLibrary({ request ->
             when (request.getString("op")) {
@@ -535,9 +533,9 @@ class CloudPlaylistTest {
         ui.onNodeWithText("交给飞牛").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("入库音质").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("较高品质 192k").assertExists()
-        ui.onNodeWithText("无损音质").assertExists()
-        ui.onNodeWithText("本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位").assertExists()
-        ui.onNodeWithTag("quality-lossless").assertIsNotEnabled()
+        ui.onNodeWithText("无损音质").assertDoesNotExist()
+        ui.onNodeWithTag("quality-lossless").assertDoesNotExist()
+        ui.onNodeWithText("无损本批关闭", substring = true).assertExists()
         ui.onNodeWithTag("quality-higher").performScrollTo().performClick()
         ui.onNodeWithText("当前选择：较高品质 192k").assertExists()
         ui.waitUntil(5_000) {
@@ -598,6 +596,12 @@ class CloudPlaylistTest {
             qualityNote = "自动档：实际 高品质 320k")
         assertTrue(auto.qualitySummary.startsWith("自动档"))
         assertTrue(auto.qualitySummary.contains("高品质 320k"))
+        val upgraded = done.copy(quality = "standard", actualQuality = "high", qualityNote = "")
+        assertTrue(upgraded.qualitySummary.contains("已升档"))
+        assertFalse(upgraded.qualitySummary.contains("已降档"))
+        val downgraded = done.copy(quality = "high", actualQuality = "standard", qualityNote = "")
+        assertTrue(downgraded.qualitySummary.contains("已降档"))
+        assertFalse(downgraded.qualitySummary.contains("已升档"))
         listOf(
             "quality_rights" to "无权",
             "quality_paid" to "付费",
@@ -612,11 +616,14 @@ class CloudPlaylistTest {
         val support = MusicQualitySupport.parse(JSONObject().put("manual", true)
             .put("options", JSONArray()
                 .put(JSONObject().put("value", "auto").put("available", true))
-                .put(JSONObject().put("value", "lossless").put("available", false)
-                    .put("reason", "account_unavailable"))))!!
-        assertFalse(support.option("lossless")!!.available)
-        assertEquals("account_unavailable", support.option("lossless")!!.reason)
-        assertTrue(support.option("lossless")!!.reasonText.contains("未验证"))
+                .put(JSONObject().put("value", "high").put("available", true))
+                .put(JSONObject().put("value", "lossless").put("available", true))))!!
+        assertNull(support.option("lossless"))
+        assertTrue(support.options.none { it.value == "lossless" })
+        assertEquals(listOf("auto", "high"), support.options.map { it.value })
+        assertEquals("", musicQualityLabel("lossless"))
+        assertTrue(musicQualityDowngraded("high", "standard"))
+        assertFalse(musicQualityDowngraded("standard", "high"))
     }
 
     @Test fun cookieParsingIsBoundedAndOnlyRetainsLoginFieldsUntilConsumed() {

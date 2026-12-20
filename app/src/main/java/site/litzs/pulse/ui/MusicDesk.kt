@@ -670,8 +670,7 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                         if (quality.isNotBlank())
                             Small(
                                 quality,
-                                if (t.actualQuality.isNotBlank() && t.actualQuality != t.quality &&
-                                    t.quality != MUSIC_QUALITY_AUTO) Copper else Tide,
+                                if (musicQualityDowngraded(t.quality, t.actualQuality)) Copper else Tide,
                                 lines = 2,
                             )
                     }
