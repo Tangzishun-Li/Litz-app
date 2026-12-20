@@ -6,8 +6,12 @@ import org.junit.Test
 import site.litzs.pulse.ui.Destination
 
 class OpsPresentationTest {
-    private fun host(id: String, reachable: Boolean = true, issues: List<String> = emptyList()) =
-        OpsHost(id, reachable, issues)
+    private fun host(
+        id: String,
+        reachable: Boolean = true,
+        issues: List<String> = emptyList(),
+        services: Map<String, String> = emptyMap(),
+    ) = OpsHost(id, reachable, issues, services = services)
 
     private fun report(
         hosts: List<OpsHost> = listOf("ca", "gz", "seoul", "tw", "west", "nas").map { host(it) },
@@ -24,9 +28,11 @@ class OpsPresentationTest {
         events: List<OpsEvent> = emptyList(),
         state: String = "ok",
         now: Long = 1_700_000_100L,
+        cached: Boolean = false,
     ) = OpsView(
         prefs = prefs,
         summary = OpsSummary(now, state, latest, events, 7L),
+        cached = cached,
     )
 
     @Test fun missingMetricsStayUnknownAndUnitsStaySeparate() {
@@ -58,6 +64,7 @@ class OpsPresentationTest {
         assertEquals("不可达", opsHostState(host("ca", reachable = false)))
         assertEquals("需关注", opsHostState(host("ca", issues = listOf("disk"))))
         assertEquals("正常", opsHostState(host("ca")))
+        assertEquals("需关注", opsHostState(host("gz", services = mapOf("api" to "down"))))
         assertEquals("disabled", opsObservedState(view(prefs = OpsPrefs()), 0))
         assertEquals("stale", opsObservedState(view(), 5401))
         assertEquals("ok", opsObservedState(view(), 0))
@@ -128,9 +135,11 @@ class OpsPresentationTest {
         assertEquals("未启用", opsQuietLabel(-1, 360))
         assertEquals("23:00–06:00", opsQuietLabel(1380, 360))
         val normal = view()
-        assertEquals("6 台主机巡检正常", opsWidgetHeadline(normal))
+        assertEquals("6 / 6 台主机巡检正常", opsWidgetHeadline(normal))
         assertTrue(opsWidgetDetail(normal).contains("备份失败 0 · 待传 0"))
         assertTrue(opsWidgetDetail(normal).contains("活动事件 0"))
+        assertTrue(opsWidgetDetail(normal).contains("实时"))
+        assertTrue(opsWidgetDetail(normal).contains("采样 "))
         val alert = view(latest = report(hosts = listOf(
             host("ca", issues = listOf("disk")),
             host("gz", reachable = false),
@@ -139,9 +148,167 @@ class OpsPresentationTest {
         )))
         assertEquals("3 台主机需关注", opsWidgetHeadline(alert))
         assertEquals("巡检已关闭", opsWidgetHeadline(view(prefs = OpsPrefs())))
-        assertEquals("尚无巡检报告", opsWidgetDetail(view(prefs = OpsPrefs(enabled = true), latest = null, state = "waiting")))
+        assertEquals(
+            "尚无巡检报告 · 等待上报 · 采样 未记录",
+            opsWidgetDetail(view(prefs = OpsPrefs(enabled = true), latest = null, state = "waiting")),
+        )
         assertEquals("site.litzs.pulse.OPEN_OPS", opsWidgetClickAction(true))
         assertEquals("site.litzs.pulse.OPEN_SETTINGS", opsWidgetClickAction(false))
+    }
+
+    @Test fun servicesAndOpenEventsDriveHealthPerHostWithStableDedupedReasons() {
+        val gz = host(
+            "gz", services = mapOf("api" to "down", "web" to "unexpected", "db" to "up"),
+        )
+        val ca = host("ca")
+        val hosts = listOf(gz, ca, host("seoul"), host("tw"), host("west"), host("nas"))
+        val events = listOf(
+            OpsEvent(40L, "gz", "service", "open", 1_700_000_000L, 1_700_000_050L, service = "api"),
+            OpsEvent(41L, "ca", "service", "open", 1_700_000_000L, 1_700_000_040L, service = "web"),
+            OpsEvent(42L, "ca", "load", "open", 1_700_000_000L, 1_700_000_030L),
+            OpsEvent(43L, "ca", "load", "open", 1_700_000_000L, 1_700_000_020L),
+        )
+        val sample = view(latest = report(hosts = hosts), events = events, state = "issue")
+        val context = opsHealthContext(sample, zone = ZoneOffset.UTC)
+        val gzHealth = opsHostHealth(gz, context)
+        assertEquals("issue", gzHealth.level)
+        assertEquals(listOf("服务未运行 · API", "服务异常 · Web"), gzHealth.reasons)
+        val caHealth = opsHostHealth(ca, context)
+        assertEquals("issue", caHealth.level)
+        assertEquals(listOf("服务异常 · Web", "负载偏高"), caHealth.reasons)
+        val global = opsGlobalHealth(sample, context)
+        assertEquals("issue", global.level)
+        assertEquals(6, global.totalCount)
+        assertEquals(4, global.healthyCount)
+        assertEquals(2, global.issueCount)
+        assertEquals(1, global.reasons.count { it == "CA · 负载偏高" })
+        assertEquals(1, global.reasons.count { it == "广州 · 服务未运行 · API" })
+        assertEquals("2 台主机需关注", opsWidgetHeadline(sample))
+        assertTrue(global.statusText.contains("实时"))
+        assertTrue(global.statusText.contains("采样 "))
+        assertFalse(global.statusText.contains("5 / 5"))
+        assertTrue(global.reasons.none { it.contains("CA · 负载偏高 · 负载偏高") })
+        val withHostIssue = host("ca", issues = listOf("load"))
+        val dedupContext = opsHealthContext(
+            view(
+                latest = report(hosts = listOf(withHostIssue)),
+                events = listOf(OpsEvent(44L, "ca", "load", "open", 1_700_000_000L, 1_700_000_030L)),
+            ),
+            zone = ZoneOffset.UTC,
+        )
+        assertEquals(listOf("负载偏高"), opsHostHealth(withHostIssue, dedupContext).reasons)
+
+        val summaryIssueOnly = view(latest = report(hosts = listOf(host("ca"))), state = "issue")
+        val issueOnlyHealth = opsGlobalHealth(summaryIssueOnly)
+        assertEquals("issue", issueOnlyHealth.level)
+        assertFalse(issueOnlyHealth.statusText.contains("正常"))
+        assertTrue(issueOnlyHealth.reasons.contains("巡检状态为需关注"))
+    }
+
+    @Test fun recoveredEventsCannotHideRecurrenceAndLatestRecoveryClosesIt() {
+        val ca = host("ca")
+        val openOld = OpsEvent(11L, "ca", "load", "open", 1_699_999_800L, 1_699_999_900L)
+        val recurrence = OpsEvent(12L, "ca", "load", "open", 1_700_000_000L, 1_700_000_010L)
+        val oldRecovered = OpsEvent(10L, "ca", "load", "recovered", 1_699_999_000L, 1_699_999_100L)
+        // The older recovered row arrives after the newer recurrence in the list.
+        val activeEvents = listOf(recurrence, oldRecovered, openOld)
+        assertEquals(listOf(recurrence), opsActiveEvents(activeEvents))
+        assertEquals(emptyList<OpsEvent>(), opsRecoveredEvents(activeEvents))
+        val activeContext = opsHealthContext(
+            view(latest = report(hosts = listOf(ca)), events = activeEvents),
+            zone = ZoneOffset.UTC,
+        )
+        val active = opsHostHealth(ca, activeContext)
+        assertEquals("issue", active.level)
+        assertEquals(listOf("负载偏高"), active.reasons)
+
+        val closedEvents = activeEvents + OpsEvent(
+            13L, "ca", "load", "recovered", 1_700_000_020L, 1_700_000_050L,
+        )
+        assertTrue(opsActiveEvents(closedEvents).isEmpty())
+        val closedContext = opsHealthContext(
+            view(latest = report(hosts = listOf(ca)), events = closedEvents),
+            zone = ZoneOffset.UTC,
+        )
+        assertEquals("ok", opsHostHealth(ca, closedContext).level)
+    }
+
+    @Test fun staleOrMissingSampleNeverClaimsNormalAndCachedIsDistinguishedAsLastSample() {
+        val ca = host("ca")
+        val current = view(latest = report(hosts = listOf(ca)))
+        val staleContext = opsHealthContext(current, 5401L, ZoneOffset.UTC)
+        assertTrue(staleContext.stale)
+        assertFalse(staleContext.realtime)
+        val staleHost = opsHostHealth(ca, staleContext)
+        assertEquals("stale", staleHost.level)
+        assertFalse(staleHost.label.contains("正常"))
+        assertFalse(staleHost.statusText.contains("正常"))
+        assertTrue(staleHost.statusText.contains("上次"))
+        assertTrue(staleHost.statusText.contains("数据过期"))
+        assertTrue(staleHost.statusText.contains("采样 "))
+        val staleGlobal = opsGlobalHealth(current, staleContext)
+        assertEquals("stale", staleGlobal.level)
+        assertFalse(staleGlobal.label.contains("正常"))
+        assertFalse(staleGlobal.statusText.contains("正常"))
+        assertEquals(0, staleGlobal.healthyCount)
+        assertTrue(staleGlobal.statusText.contains("上次"))
+        assertTrue(staleGlobal.reasons.any { it.contains("采样时间已过期") })
+
+        val stateStale = view(latest = report(hosts = listOf(ca)), state = "stale")
+        assertFalse(opsWidgetHeadline(stateStale).contains("正常"))
+        assertTrue(opsWidgetHeadline(stateStale).contains("过期"))
+        assertFalse(opsWidgetDetail(stateStale).contains(" 正常"))
+
+        val missingSample = view(latest = report(hosts = listOf(ca)).copy(checked = 0L))
+        val missingContext = opsHealthContext(missingSample, zone = ZoneOffset.UTC)
+        val missingHost = opsHostHealth(ca, missingContext)
+        assertEquals("stale", missingHost.level)
+        assertTrue(missingHost.label.contains("未记录"))
+        assertTrue(missingHost.statusText.contains("采样 未记录"))
+        assertFalse(missingHost.statusText.contains("正常"))
+
+        val cached = view(latest = report(hosts = listOf(ca)), cached = true)
+        val cachedContext = opsHealthContext(cached, zone = ZoneOffset.UTC)
+        assertFalse(cachedContext.realtime)
+        assertFalse(cachedContext.stale)
+        val cachedHost = opsHostHealth(ca, cachedContext)
+        assertTrue(cachedHost.statusText.contains("上次"))
+        assertFalse(cachedHost.statusText.contains("实时"))
+        assertTrue(cachedHost.statusText.contains("采样 "))
+        val cachedGlobal = opsGlobalHealth(cached, cachedContext)
+        assertFalse(cachedGlobal.realtime)
+        assertTrue(cachedGlobal.statusText.contains("上次"))
+        assertEquals("1 / 1 台主机上次巡检正常", opsWidgetHeadline(cached))
+
+        val noLatest = view(latest = null, state = "ok")
+        val noLatestGlobal = opsGlobalHealth(noLatest)
+        assertFalse(noLatestGlobal.label.contains("正常"))
+        assertFalse(noLatestGlobal.statusText.contains("正常"))
+        assertTrue(noLatestGlobal.statusText.contains("采样 未记录"))
+        assertFalse(opsWidgetHeadline(noLatest).contains("正常"))
+    }
+
+    @Test fun nasAndDeviceFacingHealthShareServiceAndOpenEventRules() {
+        val nas = host("nas", services = mapOf("backup" to "down"))
+        val seoul = host("seoul", services = mapOf("api" to "unexpected"))
+        val hosts = listOf(host("ca"), host("gz"), seoul, host("tw"), host("west"), nas)
+        val events = listOf(
+            OpsEvent(61L, "nas", "service", "open", 1_700_000_000L, 1_700_000_010L, service = "backup"),
+        )
+        val sample = view(latest = report(hosts = hosts), events = events, state = "issue")
+        val context = opsHealthContext(sample, zone = ZoneOffset.UTC)
+        val nasHealth = opsHostHealth(nas, context)
+        assertEquals("issue", nasHealth.level)
+        assertEquals(listOf("服务未运行 · 备份"), nasHealth.reasons)
+        val seoulHealth = opsHostHealth(seoul, context)
+        assertEquals("issue", seoulHealth.level)
+        assertEquals(listOf("服务异常 · API"), seoulHealth.reasons)
+        val global = opsGlobalHealth(sample, context)
+        assertEquals(2, global.issueCount)
+        assertEquals(4, global.healthyCount)
+        assertEquals(1, global.reasons.count { it == "飞牛 NAS · 服务未运行 · 备份" })
+        assertEquals("2 台主机需关注", opsWidgetHeadline(sample))
+        assertEquals("需关注", opsHostState(nas))
     }
 
     @Test fun openOpsActionRoutesToDeviceGatedDestination() {

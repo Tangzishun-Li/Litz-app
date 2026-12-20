@@ -3,6 +3,7 @@ package site.litzs.pulse.ops
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import site.litzs.pulse.data.SettingsState
 import site.litzs.pulse.ui.*
@@ -45,6 +47,24 @@ internal fun rememberOpsView(): OpsView {
     return OpsCenter.observe(context).collectAsStateWithLifecycle(
         initialValue = OpsCenter.current(context),
     ).value
+}
+
+/** Recompute elapsed time while an ops surface is composed and visible. */
+@Composable
+internal fun rememberOpsElapsed(view: OpsView): Long {
+    val anchor = view.summary?.now
+    val revision = view.summary?.cursor
+    var elapsed by remember(anchor, revision) { mutableLongStateOf(0L) }
+    LaunchedEffect(anchor, revision) {
+        if (anchor == null || anchor <= 0L) return@LaunchedEffect
+        val start = SystemClock.elapsedRealtime()
+        elapsed = 0L
+        while (true) {
+            delay(15_000L)
+            elapsed = ((SystemClock.elapsedRealtime() - start) / 1000L).coerceAtLeast(0L)
+        }
+    }
+    return elapsed
 }
 
 @Composable
@@ -70,7 +90,7 @@ internal fun OpsDeskContent(
     onConfigure: suspend (OpsPrefs) -> Result<Unit> = { Result.success(Unit) },
 ) {
     val scope = rememberCoroutineScope()
-    val observedAt = remember(view.summary?.now, view.summary?.cursor) { System.currentTimeMillis() }
+    val elapsed = rememberOpsElapsed(view)
     var section by rememberSaveable(initialSection) { mutableIntStateOf(initialSection.coerceIn(0, 4)) }
     var selectedHost by rememberSaveable { mutableStateOf("") }
     var history by remember { mutableStateOf<List<OpsPoint>>(emptyList()) }
@@ -81,7 +101,9 @@ internal fun OpsDeskContent(
     val enabled = view.prefs.enabled
     val latest = opsEnabledLatest(view)
     val message = view.message?.takeIf { it.isNotBlank() }
-    val state = opsObservedState(view, ((System.currentTimeMillis() - observedAt) / 1000L).coerceAtLeast(0L))
+    val healthContext = opsHealthContext(view, elapsed)
+    val globalHealth = opsGlobalHealth(view, healthContext)
+    val state = healthContext.observedState
     val trendHosts = latest?.hosts.orEmpty().sortedBy(::opsHostOrder)
     val currentHost = trendHosts.firstOrNull { it.id == selectedHost } ?: trendHosts.firstOrNull()
     LaunchedEffect(currentHost?.id, view.summary?.cursor, enabled, section) {
@@ -111,7 +133,7 @@ internal fun OpsDeskContent(
             Heading(
                 "巡检与备份",
                 if (enabled) {
-                    opsStateLabel(state) +
+                    globalHealth.statusText +
                         (if (view.cached) "  ·  本机缓存" else "") +
                         (view.summary?.let { "  ·  更新 " + opsTime(it.now) } ?: "")
                 } else "默认关闭  ·  可在此开启",
@@ -129,8 +151,8 @@ internal fun OpsDeskContent(
         }
         if (message != null) item { Notice(message, true) }
         if (refreshNotice.isNotBlank()) item { Notice(refreshNotice, true) }
-        if (enabled && refreshNotice.isBlank() && message == null && view.cached && state == "stale") {
-            item { Notice("超过 90 分钟没有新的巡检报告，下面保留的是上次记录，不能当作恢复或实时状态。", true) }
+        if (enabled && refreshNotice.isBlank() && message == null && healthContext.stale) {
+            item { Notice("采样时间已过期或缺失，下面保留的是上次记录，不作为实时状态或正常依据。", true) }
         }
         item {
             Options(
@@ -154,8 +176,12 @@ internal fun OpsDeskContent(
                 } else if (latest == null) {
                     item {
                         PanelBox(color = SoftSea, pad = 16) {
-                            Strong(opsStateLabel(view.summary?.state ?: "waiting"), 18, Tide)
-                            Small(if (view.cached) "当前离线，已保留本机缓存。" else "尚未收到巡检摘要。", lines = 4)
+                            Strong(globalHealth.statusText, 18, Tide, lines = 2)
+                            Small(
+                                (if (view.cached) "当前离线，已保留本机缓存。" else "尚未收到巡检摘要。") +
+                                    "  ·  " + healthContext.sampleText,
+                                lines = 4,
+                            )
                             TextButton({ refresh() }, Modifier.heightIn(min = 48.dp)) { Text("立即刷新") }
                         }
                     }
@@ -163,22 +189,23 @@ internal fun OpsDeskContent(
                     item {
                         PanelBox(color = Navy, pad = 16, modifier = Modifier.testTag("ops-summary-card")) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Dot(if (state == "ok") Foam else Apricot)
-                                Strong(opsStateLabel(state), 18, Color.White, Modifier.weight(1f))
+                                Dot(if (globalHealth.level == "ok" && globalHealth.realtime) Foam else Apricot)
+                                Strong(globalHealth.statusText, 18, Color.White, Modifier.weight(1f), lines = 2)
                                 Small(
-                                    opsAge(
-                                        latest.checked,
-                                        (view.summary?.now ?: 0L) +
-                                            ((System.currentTimeMillis() - observedAt) / 1000L).coerceAtLeast(0L),
-                                    ),
+                                    if (healthContext.now > 0L) opsAge(latest.checked, healthContext.now) else "时间未记录",
                                     Cloud,
                                 )
                             }
                             Spacer(Modifier.height(7.dp))
-                            Small("报告检查 " + opsTime(latest.checked) + "  ·  " + latest.hosts.size + " 台主机  ·  " + latest.backups.size + " 项备份", Cloud, lines = 3)
-                            if (latest.issues.isNotEmpty()) {
+                            Small(
+                                "主机健康 " + globalHealth.healthyCount + " / " + globalHealth.totalCount +
+                                    "  ·  " + latest.hosts.size + " 台主机  ·  " + latest.backups.size +
+                                    " 项备份  ·  " + healthContext.sampleText,
+                                Cloud, lines = 3,
+                            )
+                            if (globalHealth.reasons.isNotEmpty()) {
                                 Spacer(Modifier.height(7.dp))
-                                Small("问题：" + latest.issues.joinToString("、") { opsIssueLabel(it) }, Apricot, lines = 4)
+                                Small("原因：" + globalHealth.reasons.joinToString(" · "), Apricot, lines = 6)
                             }
                             if (view.cached) {
                                 Spacer(Modifier.height(7.dp))
@@ -189,7 +216,7 @@ internal fun OpsDeskContent(
                             Small(
                                 "备份失败 $failed  ·  待传 $pending" +
                                     (if (emptyBooks > 0) "  ·  尚无归档 $emptyBooks" else "") +
-                                    "  ·  活动事件 " + opsActiveEvents(view.summary?.events.orEmpty()).size,
+                                    "  ·  活动事件 " + healthContext.openEvents.size,
                                 Cloud, lines = 3,
                             )
                         }
@@ -197,7 +224,7 @@ internal fun OpsDeskContent(
                     item { Section("主机健康") }
                     item { Small("实时监控与巡检状态分别显示", Quiet) }
                     items(latest.hosts.sortedBy(::opsHostOrder), key = { "ops-host-" + it.id }) { host ->
-                        OpsHostCard(host) {
+                        OpsHostCard(host, opsHostHealth(host, healthContext)) {
                             selectedHost = host.id
                             section = OPS_TAB_TREND
                         }
@@ -262,7 +289,7 @@ internal fun OpsDeskContent(
                         }
                     }
                     item {
-                        OpsHostCard(currentHost)
+                        OpsHostCard(currentHost, opsHostHealth(currentHost, healthContext))
                     }
                     item {
                         PanelBox(pad = 14, modifier = Modifier.testTag("ops-history-card")) {
@@ -299,7 +326,7 @@ internal fun OpsDeskContent(
                             }
                         }
                     }
-                    item { OpsHostDetails(currentHost) }
+                    item { OpsHostDetails(currentHost, opsHostHealth(currentHost, healthContext)) }
                 }
             }
             OPS_TAB_BACKUP -> {
@@ -369,11 +396,15 @@ private fun opsHostOrder(host: OpsHost): Int = when (host.id) {
 }
 
 @Composable
-internal fun OpsHostCard(host: OpsHost, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    val state = opsHostState(host)
-    val tint = when (state) {
-        "正常" -> Tide
-        "需关注" -> Copper
+internal fun OpsHostCard(
+    host: OpsHost,
+    health: OpsHostHealth,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    val tint = when (health.level) {
+        "ok" -> Tide
+        "issue", "unreachable", "stale" -> Copper
         else -> Quiet
     }
     val base = modifier.testTag("ops-host-" + host.id)
@@ -383,17 +414,16 @@ internal fun OpsHostCard(host: OpsHost, modifier: Modifier = Modifier, onClick: 
         click = onClick,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Badge(Mark.SERVER, tint, if (state == "正常") SoftSea else SoftOrange, 38.dp)
+            Badge(Mark.SERVER, tint, if (health.level == "ok") SoftSea else SoftOrange, 38.dp)
             Column(Modifier.weight(1f)) {
                 Strong(opsHostLabel(host.id), 17)
-                Small(if (host.reachable) "巡检可见" else "不可达", tint, lines = 2)
+                Small(health.statusText, tint, lines = 3)
             }
-            Small(state, tint, lines = 2)
             if (onClick != null) Glyph(Mark.NEXT, Quiet, 15.dp)
         }
-        if (host.issues.isNotEmpty()) {
+        if (health.reasons.isNotEmpty()) {
             Spacer(Modifier.height(7.dp))
-            Small("问题：" + host.issues.joinToString("、") { opsIssueLabel(it) }, Copper, lines = 4)
+            Small("原因：" + health.reasons.joinToString(" · "), Copper, lines = 5)
         }
         Spacer(Modifier.height(7.dp))
         OpsLine("可用容量", opsCapacityLabel(host))
@@ -433,12 +463,20 @@ internal fun OpsHostCard(host: OpsHost, modifier: Modifier = Modifier, onClick: 
 }
 
 @Composable
-private fun OpsHostDetails(host: OpsHost) {
+private fun OpsHostDetails(host: OpsHost, health: OpsHostHealth) {
     PanelBox(pad = 14, modifier = Modifier.testTag("ops-host-details")) {
         Strong(opsHostLabel(host.id) + " · 巡检详情", 17, Tide)
         Spacer(Modifier.height(6.dp))
+        Small(health.statusText, when (health.level) {
+            "ok" -> Tide
+            "issue", "unreachable", "stale" -> Copper
+            else -> Quiet
+        }, lines = 3)
+        OpsLine("巡检原因", if (health.reasons.isEmpty()) "无记录原因" else health.reasons.joinToString(" · "))
+        OpsLine("采样时间", health.sampledAt?.let { opsTime(it) } ?: "未记录")
+        OpsLine("实时 / 上次", if (health.realtime) "实时" else "上次")
+        Spacer(Modifier.height(4.dp))
         OpsLine("可达", if (host.reachable) "是" else "否")
-        OpsLine("问题", if (host.issues.isEmpty()) "无记录问题" else host.issues.joinToString("、") { opsIssueLabel(it) })
         OpsLine("总容量", opsBytes(host.total))
         OpsLine("可用容量", opsBytes(host.free))
         OpsLine("内存", opsMiB(host.mem))
@@ -742,11 +780,21 @@ internal fun OpsWorkspaceCardContent(
     val enabled = view.prefs.enabled
     val summary = if (enabled) view.summary else null
     val latest = summary?.latest
-    val hosts = latest?.hosts.orEmpty()
-    val state = opsObservedState(view)
+    val elapsed = rememberOpsElapsed(view)
+    val healthContext = opsHealthContext(view, elapsed)
+    val globalHealth = opsGlobalHealth(view, healthContext)
     PanelBox(pad = 15, modifier = Modifier.testTag("ops-workspace-card")) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Glyph(Mark.SERVER, if (state == "ok") Tide else if (enabled) Copper else Quiet, 21.dp)
+            Glyph(
+                Mark.SERVER,
+                when {
+                    !enabled -> Quiet
+                    globalHealth.level == "ok" && globalHealth.realtime -> Tide
+                    globalHealth.level == "ok" -> Quiet
+                    else -> Copper
+                },
+                21.dp,
+            )
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = open)
                     .heightIn(min = 48.dp).padding(vertical = 4.dp),
@@ -754,10 +802,12 @@ internal fun OpsWorkspaceCardContent(
                 Strong("巡检与备份", 17)
                 Small(
                     if (!enabled) "尚未开启 · 点按配置"
-                    else if (latest == null) "等待首次巡检报告"
-                    else opsStateLabel(state) + "  ·  " + hosts.size + " 台主机  ·  活动事件 " +
-                        opsActiveEvents(summary?.events.orEmpty()).size,
-                    lines = 2,
+                    else if (latest == null) "等待首次巡检报告  ·  " + healthContext.sampleText
+                    else globalHealth.statusText +
+                        "  ·  主机 " + globalHealth.healthyCount + " / " + globalHealth.totalCount +
+                        "  ·  活动事件 " + healthContext.openEvents.size +
+                        (if (view.cached) "  ·  本机缓存" else ""),
+                    lines = 4,
                 )
             }
             IconButton(
@@ -778,6 +828,10 @@ internal fun OpsWorkspaceCardContent(
                     (if (emptyBooks > 0) "  ·  尚无归档 $emptyBooks" else ""),
                 Quiet, lines = 3,
             )
+            if (globalHealth.reasons.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Small("原因：" + globalHealth.reasons.joinToString(" · "), Copper, lines = 5)
+            }
         } else if (enabled && view.message?.isNotBlank() == true) {
             Spacer(Modifier.height(5.dp))
             Small(view.message.orEmpty(), Copper, lines = 3)
@@ -794,6 +848,9 @@ internal fun NasDeviceRow(open: (Destination) -> Unit) {
 internal fun NasDeviceRowContent(view: OpsView, open: (Destination) -> Unit) {
     val enabled = view.prefs.enabled
     val nas = opsNasHost(view)
+    val elapsed = rememberOpsElapsed(view)
+    val healthContext = opsHealthContext(view, elapsed)
+    val nasHealth = nas?.let { opsHostHealth(it, healthContext) }
     PanelBox(pad = 0, modifier = Modifier.testTag("nas-device-row")) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Row(
@@ -815,14 +872,20 @@ internal fun NasDeviceRowContent(view: OpsView, open: (Destination) -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     Column(Modifier.weight(1f)) {
                         Small(opsNasLabel(nas), Quiet, lines = 2)
-                        Small(
-                            when {
-                                nas == null -> "NAS 巡检 未记录"
-                                nas.issues.isEmpty() -> "NAS 巡检 " + opsHostState(nas)
-                                else -> "NAS 问题：" + nas.issues.joinToString("、") { opsIssueLabel(it) }
-                            },
-                            if (nas?.issues.isNullOrEmpty()) Tide else Copper, lines = 3,
-                        )
+                        if (nasHealth == null) {
+                            Small("NAS 巡检 未记录  ·  " + healthContext.sampleText, Quiet, lines = 3)
+                        } else {
+                            Small(
+                                "NAS 巡检 " + nasHealth.statusText +
+                                    (if (nasHealth.reasons.isNotEmpty()) "  ·  原因 " + nasHealth.reasons.joinToString(" · ") else ""),
+                                when (nasHealth.level) {
+                                    "ok" -> Tide
+                                    "issue", "unreachable", "stale" -> Copper
+                                    else -> Quiet
+                                },
+                                lines = 5,
+                            )
+                        }
                     }
                     TextButton(
                         { open(Destination.OPS_BACKUP) },
@@ -843,6 +906,9 @@ internal fun NasDesk(settings: SettingsState, open: (Destination) -> Unit) {
 internal fun NasDeskContent(settings: SettingsState, view: OpsView, open: (Destination) -> Unit) {
     val enabled = view.prefs.enabled
     val nas = opsNasHost(view)
+    val elapsed = rememberOpsElapsed(view)
+    val healthContext = opsHealthContext(view, elapsed)
+    val nasHealth = nas?.let { opsHostHealth(it, healthContext) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(screenPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -861,17 +927,20 @@ internal fun NasDeskContent(settings: SettingsState, view: OpsView, open: (Desti
             PanelBox(pad = 15, modifier = Modifier.testTag("nas-ops-card")) {
                 Strong("NAS 容量与归档", 17, Tide)
                 if (nas == null) {
-                    Small("已开启巡检，等待 NAS 上报容量与归档状态。", Quiet, lines = 3)
+                    Small("已开启巡检，等待 NAS 上报容量与归档状态。  ·  " + healthContext.sampleText, Quiet, lines = 3)
                 } else {
+                    val health = checkNotNull(nasHealth)
+                    OpsLine("巡检状态", health.statusText)
+                    OpsLine("巡检原因", if (health.reasons.isEmpty()) "无记录原因" else health.reasons.joinToString(" · "))
                     OpsLine("可达", if (nas.reachable) "是" else "否")
                     OpsLine("容量", opsCapacityLabel(nas))
                     OpsLine("总容量", opsBytes(nas.total))
                     OpsLine("可用", opsBytes(nas.free))
                     OpsLine("归档校验", opsCount(nas.verified))
                     OpsLine("空书库", opsCount(nas.emptyBooks))
-                    if (nas.issues.isNotEmpty()) {
+                    if (health.reasons.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        Notice("NAS 问题：" + nas.issues.joinToString("、") { opsIssueLabel(it) }, true)
+                        Notice("NAS 原因：" + health.reasons.joinToString(" · "), true)
                     }
                 }
                 Spacer(Modifier.height(7.dp))
@@ -911,17 +980,24 @@ internal fun NasDeskContent(settings: SettingsState, view: OpsView, open: (Desti
 internal fun OpsDeviceInline(node: String) {
     val view = rememberOpsView()
     val host = opsHostForDevice(node, view) ?: return
-    val state = opsHostState(host)
+    val elapsed = rememberOpsElapsed(view)
+    val healthContext = opsHealthContext(view, elapsed)
+    val health = opsHostHealth(host, healthContext)
+    val tint = when (health.level) {
+        "ok" -> Tide
+        "issue", "unreachable", "stale" -> Copper
+        else -> Quiet
+    }
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Glyph(Mark.CHART, if (state == "正常") Tide else Copper, 15.dp)
+        Glyph(Mark.CHART, tint, 15.dp)
         Small(
-            "巡检  ·  " + state +
-                (if (host.issues.isNotEmpty()) "  ·  " + host.issues.joinToString("、") { opsIssueLabel(it) } else ""),
-            if (state == "正常") Tide else Copper, Modifier.weight(1f), lines = 3,
+            "巡检  ·  " + health.statusText +
+                (if (health.reasons.isNotEmpty()) "  ·  原因 " + health.reasons.joinToString(" · ") else ""),
+            tint, Modifier.weight(1f), lines = 4,
         )
     }
 }
@@ -930,14 +1006,18 @@ internal fun OpsDeviceInline(node: String) {
 internal fun OpsDeviceSection(node: String, open: (Destination) -> Unit) {
     val view = rememberOpsView()
     val host = opsHostForDevice(node, view)
+    val elapsed = rememberOpsElapsed(view)
+    val healthContext = opsHealthContext(view, elapsed)
+    val globalHealth = opsGlobalHealth(view, healthContext)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (host != null) {
-            OpsHostCard(host) { open(Destination.OPS) }
+            OpsHostCard(host, opsHostHealth(host, healthContext)) { open(Destination.OPS) }
         }
         Shortcut(
             Mark.CHART,
             "巡检与备份",
-            if (view.prefs.enabled) "查看五台主机、30 天趋势、备份与事件" else "尚未开启，可在设备内配置巡检",
+            if (view.prefs.enabled) globalHealth.statusText + "  ·  30 天趋势、备份与事件"
+            else "尚未开启，可在设备内配置巡检",
             Tide,
             SoftSea,
         ) { open(Destination.OPS) }
@@ -947,10 +1027,14 @@ internal fun OpsDeviceSection(node: String, open: (Destination) -> Unit) {
 @Composable
 internal fun OpsShortcut(open: (Destination) -> Unit) {
     val view = rememberOpsView()
+    val elapsed = rememberOpsElapsed(view)
+    val healthContext = opsHealthContext(view, elapsed)
+    val globalHealth = opsGlobalHealth(view, healthContext)
     Shortcut(
         Mark.CHART,
         "巡检与备份",
-        if (view.prefs.enabled) "五台主机健康、30 天趋势、备份与事件" else "尚未开启，可在设备内配置巡检",
+        if (view.prefs.enabled) globalHealth.statusText + "  ·  30 天趋势、备份与事件"
+        else "尚未开启，可在设备内配置巡检",
         Tide,
         SoftSea,
     ) { open(Destination.OPS) }
