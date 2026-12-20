@@ -57,7 +57,7 @@ internal data class Track(
                 else -> "下载失败"
             }
 
-    val qualitySummary
+    val qualitySummary: String
         get() {
             if (quality !in MUSIC_QUALITY_VALUES || state !in setOf("waiting", "working", "failed", "done"))
                 return ""
