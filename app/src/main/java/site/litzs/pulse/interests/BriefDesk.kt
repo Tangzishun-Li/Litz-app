@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -60,6 +61,7 @@ internal fun BriefDesk(
 ) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
+    val briefList = rememberLazyListState()
     val vault = remember(c) { InterestVault(c) }
     var atlas by remember { mutableStateOf<Atlas?>(null) }
     var retry by remember { mutableIntStateOf(0) }
@@ -258,14 +260,22 @@ internal fun BriefDesk(
                 ) {
                     Small(notice, Tide, Modifier.weight(1f).padding(vertical = 4.dp), lines = 3)
                     if (undoable) {
-                        TextButton({ undo() }, Modifier.heightIn(min = 48.dp), enabled = !busy) {
+                        TextButton(
+                            { undo() },
+                            Modifier.heightIn(min = 48.dp).testTag("brief-undo"),
+                            enabled = !busy,
+                        ) {
                             Text("撤销")
                         }
                     }
                 }
             }
+            LaunchedEffect(original) {
+                briefList.scrollToItem(0)
+            }
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth().testTag("brief-list"),
+                state = briefList,
                 contentPadding = PaddingValues(start = 17.dp, end = 17.dp, bottom = 30.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {

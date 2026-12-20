@@ -3200,7 +3200,7 @@ class RssWorkflowTest {
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
             val saved = runBlocking { InterestVault(c).load().active.brief.saved }
             assertTrue(saved.contains("g:example/brief-widgets"))
-            ui.onNodeWithText("撤销").performClick()
+            ui.onNodeWithTag("brief-undo").assertIsDisplayed().assertIsEnabled().performClick()
             awaitText("已撤销刚才的收藏或忽略")
             assertTrue(runBlocking { InterestVault(c).load().active.brief.saved }.isEmpty())
 
@@ -3213,7 +3213,7 @@ class RssWorkflowTest {
             ui.onNodeWithTag("brief-ignore-1").performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
             assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.contains("g:example/brief-reader"))
-            ui.onNodeWithText("撤销").performClick()
+            ui.onNodeWithTag("brief-undo").assertIsDisplayed().assertIsEnabled().performClick()
             awaitText("已撤销刚才的收藏或忽略")
             assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.isEmpty())
 
@@ -3392,7 +3392,7 @@ class RssWorkflowTest {
             ui.onNodeWithTag("brief-list").performScrollToIndex(10)
             awaitTitle(9, display(afterIgnore.picks[9].item))
             assertEquals("example/china-3", display(afterIgnore.picks[9].item))
-            ui.onNodeWithText("撤销").performClick()
+            ui.onNodeWithTag("brief-undo").assertIsDisplayed().assertIsEnabled().performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("已撤销刚才的收藏或忽略").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, "example/hot-1")
@@ -3411,6 +3411,7 @@ class RssWorkflowTest {
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
             }
+            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
         } finally {
             vault.restore()
             runBlocking { runCatching { InterestVault(c).load() } }
