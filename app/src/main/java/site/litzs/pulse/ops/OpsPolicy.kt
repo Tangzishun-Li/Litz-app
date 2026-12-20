@@ -115,26 +115,31 @@ internal fun initialEventState(summary: OpsSummary): OpsEventState {
 
 /** Apply a persisted event page in seq order, preserving brief open/recover transitions. */
 internal fun OpsEventState.applyEvents(events: List<OpsEvent>): OpsEventState {
-    var cursor = cursor
-    val active = LinkedHashMap(active)
-    val notified = LinkedHashMap(notified)
-    val recovered = LinkedHashMap(recovered)
+    var nextCursor = this.cursor
+    val nextActive = LinkedHashMap(this.active)
+    val nextNotified = LinkedHashMap(this.notified)
+    val nextRecovered = LinkedHashMap(this.recovered)
     for (event in events) {
-        if (event.seq <= cursor) continue
+        if (event.seq <= nextCursor) continue
         val key = OpsPolicy.eventKey(event)
         if (event.phase == "open") {
-            val previous = active[key]
-            active[key] = event
-            recovered.remove(key)
-            if (previous == null || previous.seq != event.seq) notified.remove(key)
+            val previous = nextActive[key]
+            nextActive[key] = event
+            nextRecovered.remove(key)
+            if (previous == null || previous.seq != event.seq) nextNotified.remove(key)
         } else if (event.phase == "recovered") {
-            val wasActive = active.remove(key) != null
-            val wasNotified = notified.remove(key) != null
-            if (wasActive || wasNotified) recovered[key] = event
+            val wasActive = nextActive.remove(key) != null
+            val wasNotified = nextNotified.remove(key) != null
+            if (wasActive || wasNotified) nextRecovered[key] = event
         }
-        cursor = event.seq
+        nextCursor = event.seq
     }
-    return copy(cursor = cursor, active = active, notified = notified, recovered = recovered)
+    return copy(
+        cursor = nextCursor,
+        active = nextActive,
+        notified = nextNotified,
+        recovered = nextRecovered,
+    )
 }
 
 internal fun OpsEventState.withoutNotices(): OpsEventState =

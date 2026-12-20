@@ -224,12 +224,30 @@ class OpsPolicyTest {
         val quiet = planNotice(initial, prefs, 1000, canDeliver = true, quiet = true, expectedOffline = false)
         assertEquals(OpsNoticeAction.NONE, quiet.action)
         assertTrue(quiet.state.notified.isEmpty())
+        val quietRecovery = planNotice(
+            OpsEventState(
+                initialized = true,
+                cursor = 6,
+                recovered = mapOf(key to event(6, phase = "recovered")),
+                noticeState = "open",
+            ),
+            prefs,
+            2000,
+            canDeliver = true,
+            quiet = true,
+            expectedOffline = false,
+        )
+        assertEquals(OpsNoticeAction.NONE, quietRecovery.action)
+        assertTrue(quietRecovery.state.recovered.isNotEmpty())
 
         val first = planNotice(initial, prefs, 1000, canDeliver = true, quiet = false, expectedOffline = false)
         assertEquals(OpsNoticeAction.POST_OPEN, first.action)
         assertEquals(5L, first.state.notified[key])
         assertEquals(1000L, first.state.lastNoticeAt)
         assertEquals("open", first.state.noticeState)
+        val notifyOff = planNotice(first.state, prefs.copy(notify = false), 100000, true, false, false)
+        assertEquals(OpsNoticeAction.NONE, notifyOff.action)
+        assertTrue(notifyOff.state.notified.isNotEmpty())
 
         val earlyRepeat = planNotice(first.state, prefs, 1000 + 30 * 60 - 1, true, false, false)
         assertEquals(OpsNoticeAction.NONE, earlyRepeat.action)
