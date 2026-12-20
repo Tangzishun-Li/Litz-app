@@ -715,7 +715,7 @@ private fun OpsSettings(
             label = { Text("后台间隔") }, singleLine = true,
             shape = RoundedCornerShape(16.dp),
         )
-        Small("后台间隔 15–1440 分钟。", lines = 2)
+        Small("可设 15–1440 分钟。手机同步到新事件后提醒，省电模式或断网可能延迟。", lines = 5)
         OutlinedTextField(
             repeat, { repeat = it.filter(Char::isDigit).take(5) },
             Modifier.fillMaxWidth().testTag("ops-repeat"),
@@ -727,7 +727,7 @@ private fun OpsSettings(
         OpsMinuteField("静默结束", quietEnd, "ops-quiet-end") { quietEnd = it }
         OpsMinuteField("预期离线开始", offlineStart, "ops-offline-start") { offlineStart = it }
         OpsMinuteField("预期离线结束", offlineEnd, "ops-offline-end") { offlineEnd = it }
-        Small("时间填 HH:mm，留空关闭，可跨午夜。预期离线只影响断报告警；静默影响所有声音和投递，结束仍断报会提醒。", lines = 5)
+        Small("按手机时间填写 HH:mm，可跨午夜，留空关闭。预期离线只暂停巡检中断提醒，静默暂停全部提醒。时段结束后仍中断会提醒。", lines = 7)
         if (notice.isNotBlank()) {
             Spacer(Modifier.height(7.dp))
             Notice(notice, notice.contains("失败") || notice.contains("请"))
