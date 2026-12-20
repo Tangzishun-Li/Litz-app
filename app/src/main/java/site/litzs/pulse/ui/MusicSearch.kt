@@ -250,7 +250,7 @@ private fun SearchContent(
                             Column(Modifier.weight(1f)) {
                                 Strong(track.name)
                                 Small(listOf(track.searchSourceLabel(), track.artist,
-                                    track.album.takeUnless { it == track.name })
+                                    track.album.takeUnless { it == track.name }.orEmpty())
                                     .filter { it.isNotBlank() }.joinToString("  ·  "), lines = 1)
                                 if (track.soundInfo().isNotBlank()) Small(track.soundInfo(), Tide, lines = 1)
                             }

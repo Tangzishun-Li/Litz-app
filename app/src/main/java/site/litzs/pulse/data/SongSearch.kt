@@ -195,15 +195,16 @@ internal class SongSearch(private val c:Context,
                 emptyList()
             }
             if (albums.isNotEmpty()) {
-                val possible = splitArtist(name, first.tracks, chosen).possible
+                val initial = splitArtist(name, first.tracks, chosen)
                 val stable = try {
-                    nasStableBatch(served, name, albums, 0, chosen, possible)
+                    nasStableBatch(served, name, albums, 0, chosen, initial.possible)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     null
                 }
-                if (stable != null && (stable.exact.isNotEmpty() || stable.more != null)) return stable
+                if (stable != null && (stable.exact.isNotEmpty() || stable.more != null ||
+                        (stable.possible.isNotEmpty() && initial.exact.isEmpty()))) return stable
             }
         }
         return nasStringPage(
@@ -218,12 +219,15 @@ internal class SongSearch(private val c:Context,
     ): ArtistTracksPage {
         var index = start
         val exact = mutableListOf<Track>()
+        val near = possible.toMutableList()
         var lastError: Exception? = null
         while (index < albums.size && exact.isEmpty()) {
             val album = albums[index++]
             try {
                 val result = NasAccess.page(c, client, NasList.SEARCH, 0, group = album).second
-                exact += result.tracks.filter { it.song }
+                val split = splitArtist(name, result.tracks.filter { it.song }, stableId)
+                exact += split.exact
+                near += split.possible
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -238,7 +242,7 @@ internal class SongSearch(private val c:Context,
         return ArtistTracksPage(
             name,
             exact.distinctBy { it.source to it.key },
-            if (start == 0) possible else emptyList(),
+            near.distinctBy { it.source to it.key },
             stableId,
             more,
         )

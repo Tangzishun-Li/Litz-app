@@ -63,7 +63,7 @@
 - 飞牛查询只按当前生效连接生成一个“飞牛”目标，结果统一归入“飞牛”分组；配置多条飞牛连接时不会在歌手曲目页拆成多个飞牛来源，也不会逐一查询并区分各配置的同署名曲目，不能据此补齐其他飞牛配置。
 - 同名或相近署名但不在精确署名集合中的曲目，仅按远端返回列在“可能匹配”，不按标题合并；当前曲在精确署名相符时保留。
 
-代码证据：`ArtistTracks.targets` 复用 `SearchSessions.targets` 只构建一个 `MusicScope.NAS` 目标；`SongSearch.phoneArtist` 从本机 `songs` 读取并过滤 `phoneAudio || offline`；`ArtistTracksSheet` 通过 `ArtistTracks.collect`/`SearchSessions.fanout` 分源展示与重试。回归证据：`MusicJourneyTest` 的本机同署名/当前曲/排除不相干曲目、远端独有曲与单源失败、稳定飞牛歌手标识与加载后续，以及 `MusicInteractionTest` 的精确/相近署名拆分；这些测试不声称覆盖完整远端目录。
+代码证据：`ArtistTracks.targets` 复用 `SearchSessions.targets` 只构建一个 `MusicScope.NAS` 目标；`SongSearch.phoneArtist` 从本机 `songs` 读取并过滤 `phoneAudio || offline`；`ArtistTracksSheet` 通过 `ArtistTracks.collect`/`SearchSessions.fanout` 分源展示与重试；`SongSearch.nasStableBatch` 对每张专辑先按署名过滤再区分精确与相近匹配并跳过无关专辑，直到命中精确匹配或专辑耗尽，剩余专辑通过后续加载读取。回归证据：`MusicJourneyTest` 的本机同署名/当前曲/排除不相干曲目、远端独有曲与单源失败、稳定飞牛歌手标识的多歌手合辑/近似名/无关歌手/跨专辑续载与 UI 精确列表、查找收藏与报告回归，以及 `MusicInteractionTest` 的精确/相近署名拆分；这些测试不声称覆盖完整远端目录。
 
 ## 验收入口
 
