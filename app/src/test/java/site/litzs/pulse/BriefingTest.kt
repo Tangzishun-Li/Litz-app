@@ -4,6 +4,7 @@ import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Test
 import site.litzs.pulse.interests.*
+import site.litzs.pulse.rss.readerContent
 
 /** Synthetic briefs only. No network or real email content is used by these tests. */
 class BriefingTest {
@@ -221,7 +222,7 @@ class BriefingTest {
         val input = """
             <h2>值得早发现</h2>
             <p><strong>01 example/query · 查询参数</strong><br><img src="https://images.example.invalid/photo.png?w=640&utm_source=fixture"><em>查询图注</em><br>合成说明一。</p>
-            <p><strong>02 example/gateway · 网关图片</strong><br><figure data-media="image" data-url="$ref" data-label="网关图注"></figure><br>合成说明二。</p>
+            <p><strong>02 example/gateway · 网关图片</strong><br><figure data-media="image" data-url="./$ref" data-label="网关图注"></figure><br>合成说明二。</p>
             <p><strong>03 example/token · 令牌图片</strong><br><img src="https://images.example.invalid/secret.png?token=synthetic"><em>令牌图注</em><br>合成说明三。</p>
             <p><strong>04 example/forged · 伪造标识</strong><br><img src="litz-rss:not-valid"><em>伪造图注</em><br>合成说明四。</p>
         """.trimIndent()
@@ -234,6 +235,23 @@ class BriefingTest {
         assertEquals("", items[2].image)
         assertEquals("令牌图注", items[2].caption)
         assertEquals("", items[3].image)
+    }
+
+    @Test fun readerContentFiguresKeepCanonicalQueriesAndLabels() {
+        val article = readerContent(
+            """<article><p>合成正文段落。</p><img src="https://images.invalid/photo.png?w=640&utm_source=fixture" alt="合成图注"></article>""",
+            "https://news.invalid/post",
+        )
+        val input = """
+            <html><body>
+            <h2>值得早发现</h2>
+            <p><strong>01 example/reader · 合成图文</strong><br>${article.html}</p>
+            </body></html>
+        """.trimIndent()
+        val item = BriefParser.parse(input).items.single()
+        assertEquals("example/reader", item.repo)
+        assertEquals("https://images.invalid/photo.png?w=640", item.image)
+        assertEquals("合成图注", item.caption)
     }
 
     @Test fun onlyCanonicalValidatedGithubProjectPathsBecomeOriginalEntries() {
@@ -293,10 +311,16 @@ class BriefingTest {
             <p><strong>04 https://evil.invalid/github.com/example/nested</strong><br>外部地址夹带路径</p>
             <p><strong>05 对比 https://github.com/example/bad?x=1 与 example/good</strong><br>仅后一个裸仓库有效</p>
             <p><strong>06 https://github.com/example/valid.git</strong><br>规范仓库</p>
+            <p><strong>07 user@github.com/example/credential</strong><br>凭据式引用</p>
+            <p><strong>08 github.com/example/query?token=synthetic</strong><br>裸地址查询参数</p>
+            <p><strong>09 github.com/example/extra/path</strong><br>裸地址额外路径</p>
+            <p><strong>10 evil.invalid/github.com/example/nested</strong><br>裸地址外部前缀</p>
+            <p><strong>11 example/repo?token=synthetic</strong><br>裸仓库查询参数</p>
+            <p><strong>12 github.com/example/plain</strong><br>规范裸地址</p>
         """.trimIndent()
         val items = BriefParser.parse(input).items
-        assertEquals(6, items.size)
-        for (index in 0..3) {
+        assertEquals(12, items.size)
+        for (index in listOf(0, 1, 2, 3, 6, 7, 8, 9, 10)) {
             assertEquals("item $index must stay an article", BriefItemKind.ARTICLE, items[index].kind)
             assertEquals("", items[index].repo)
             assertEquals("", items[index].url)
@@ -306,6 +330,8 @@ class BriefingTest {
         assertEquals("https://github.com/example/good", items[4].url)
         assertEquals("g:example/valid", items[5].key)
         assertEquals("https://github.com/example/valid", items[5].url)
+        assertEquals("g:example/plain", items[11].key)
+        assertEquals("https://github.com/example/plain", items[11].url)
     }
 
     @Test fun plainTextHistoryAndOrdinaryArticleFallbackAreRecognizedWithoutFetching() {

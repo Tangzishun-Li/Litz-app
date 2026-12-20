@@ -119,10 +119,10 @@ private val numberedLine = Regex("""^(\d{1,3})(?:\s*[.、,，:：\-–—]\s*|\s
 private val parenthesizedNumber = Regex("""^[（(](\d{1,3})[)）]\s*(.+)$""")
 private val rawUrl = Regex("""(?i)\b[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"'，。；：、）】]+""")
 private val bareGithubUrl = Regex(
-    """(?i)(?<![A-Za-z0-9.-])(?:www\.)?github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/([A-Za-z0-9_.-]{1,100})""",
+    """(?i)(?<![A-Za-z0-9._/@?&#=%:+-])(?:www\.)?github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/([A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_./?#:%&=-])""",
 )
 private val repoPair = Regex(
-    """(?<![A-Za-z0-9_.\-/])([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/([A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_./-])""",
+    """(?<![A-Za-z0-9_.\-/@?&#=%:+])([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/([A-Za-z0-9_.-]{1,100})(?![A-Za-z0-9_./?#:%&=-])""",
 )
 private val markdownImage = Regex("""!\[([^\]]{0,300})]\((https?://[^)\s]{1,2048})\)""", RegexOption.IGNORE_CASE)
 private val titleSeparator = Regex("""\s+(?:[·•|｜—–]|-)\s+""")
@@ -146,8 +146,14 @@ private fun articleBriefKey(title: String): String =
     "a:" + sha256(cleanBriefText(title, 240).lowercase(Locale.ROOT)).take(24)
 
 /** Same image validation/canonicalization as the reader, so cache keys match ReaderImageCache. */
-private fun safeImageUrl(raw: String, alt: String = ""): String =
-    readerFigure("image", raw, alt, gateway = true)?.url.orEmpty()
+private fun safeImageUrl(raw: String, alt: String = ""): String {
+    val ref = raw.trim()
+    val normalized = if (ref.startsWith("./")) {
+        val candidate = ref.removePrefix("./")
+        if (GatewayImages.id(candidate) != null) candidate else raw
+    } else raw
+    return readerFigure("image", normalized, alt, gateway = true)?.url.orEmpty()
+}
 
 private fun githubRepo(raw: String): String? {
     val value = raw.trim().takeIf { it.length in 8..600 } ?: return null

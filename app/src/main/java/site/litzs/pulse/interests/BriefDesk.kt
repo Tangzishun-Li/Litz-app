@@ -69,6 +69,7 @@ internal fun BriefDesk(
     var undoable by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var original by remember { mutableStateOf(false) }
+    var help by remember { mutableStateOf(false) }
     val accountRevision by ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
     val briefSession = session?.takeIf { it.account == document.account }
     val initialStyle = style ?: if (briefSession != null) briefSession.shelf.value.style
@@ -291,18 +292,20 @@ internal fun BriefDesk(
                                 }
                             }
                             Spacer(Modifier.height(7.dp))
-                            Small(
-                                "收藏或忽略后会补充下一条，可撤销。只在设备上计算，不上传历史或偏好，不写回 GitHub。",
-                                Cloud, lines = 4,
-                            )
-                            Small(
-                                "插图沿用 RSS 阅读的图片开关；关闭自动载入时可在图注上方按需载入。",
-                                Cloud, lines = 2,
-                            )
-                            TextButton(
-                                { original = true },
-                                Modifier.heightIn(min = 48.dp).testTag("brief-all-open"),
-                            ) { Text("查看全部原刊", color = Foam) }
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                TextButton(
+                                    { help = true },
+                                    Modifier.heightIn(min = 48.dp).testTag("brief-help"),
+                                ) { Text("说明", color = Foam) }
+                                TextButton(
+                                    { original = true },
+                                    Modifier.heightIn(min = 48.dp).testTag("brief-all-open"),
+                                ) { Text("查看全部原刊", color = Foam) }
+                            }
                         }
                     }
                     if (busy) item(key = "brief-busy") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
@@ -327,12 +330,6 @@ internal fun BriefDesk(
                                 onIgnore = { record(row, pick, false) },
                             )
                         }
-                    }
-                    item(key = "brief-bottom") {
-                        Small(
-                            "日报保存在本机 RSS 缓存；收藏、忽略和撤销随当前兴趣馆空间加密保存，不修改 GitHub Star 或原订阅。",
-                            Quiet, lines = 4, modifier = Modifier.padding(top = 6.dp),
-                        )
                     }
                 } else {
                     item(key = "brief-all-head") {
@@ -372,15 +369,25 @@ internal fun BriefDesk(
                             }
                         }
                     }
-                    item(key = "brief-bottom") {
-                        Small(
-                            "日报保存在本机 RSS 缓存；收藏、忽略和撤销随当前兴趣馆空间加密保存，不修改 GitHub Star 或原订阅。",
-                            Quiet, lines = 4, modifier = Modifier.padding(top = 6.dp),
-                        )
-                    }
                 }
             }
         }
+    }
+    if (help) {
+        AlertDialog(
+            onDismissRequest = { help = false },
+            title = { Text("简报说明") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("收藏或忽略后会补充下一条，可撤销。只在设备上计算，不上传历史或偏好，不写回 GitHub。")
+                    Text("日报保存在本机 RSS 缓存；收藏、忽略和撤销随当前兴趣馆空间加密保存，不修改 GitHub Star 或原订阅。")
+                    Text("插图沿用 RSS 阅读的图片开关；关闭自动载入时可在图注上方按需载入。")
+                }
+            },
+            confirmButton = {
+                TextButton({ help = false }, Modifier.heightIn(min = 48.dp)) { Text("知道了") }
+            },
+        )
     }
 }
 
