@@ -4,7 +4,7 @@ import java.text.Normalizer
 import java.util.Locale
 
 internal enum class BriefBucket(val label: String) {
-    FRESH("新发现"), PREFERENCE("长期偏好"), HOT("热门")
+    FRESH("新发现"), PREFERENCE("常看主题"), HOT("热门")
 }
 
 internal enum class BriefDisposition { NONE, SAVED, IGNORED }
@@ -369,12 +369,12 @@ internal fun planBrief(
         compareByDescending<ScoredBrief> { it.score }.thenByDescending { briefDay(it.item) }.thenBy { it.item.order },
     )
     val freshPool = scored.filter { it.bucket == BriefBucket.FRESH }.sortedWith(byNewest)
-    take(BriefBucket.HOT, hotPool) { "来自本期「${it.item.section}」分类" }
+    take(BriefBucket.HOT, hotPool) { "来自本期「${it.item.section}」热门栏目" }
     take(BriefBucket.PREFERENCE, preferencePool) {
-        "匹配本机兴趣：" + it.matched.take(3).joinToString("、")
+        "和你收藏的主题相近：" + it.matched.take(3).joinToString("、")
     }
     take(BriefBucket.FRESH, freshPool) {
-        (if (interest.coldStart) "冷启动探索" else "本期新收录") + " · 来自本期「${it.item.section}」分类"
+        "本期新内容 · 来自「${it.item.section}」栏目"
     }
     val remaining = scored.filter { it.item.key !in used }.sortedWith(
         compareByDescending<ScoredBrief> { briefDay(it.item) }
@@ -387,13 +387,13 @@ internal fun planBrief(
             val candidate = remaining[cursor++]
             if (candidate.item.key in used) continue
             val reason = when (bucket) {
-                BriefBucket.FRESH -> "新发现名额不足，按新近顺序补齐"
+                BriefBucket.FRESH -> "本期新内容较少，按发布时间补充"
                 BriefBucket.PREFERENCE -> if (interest.coldStart) {
-                    "冷启动探索 · 暂无本地偏好，按新近顺序补齐偏好名额"
+                    "暂无足够的收藏偏好，按发布时间补充"
                 } else {
-                    "偏好匹配不足，按新近顺序补齐"
+                    "匹配收藏偏好的内容较少，按发布时间补充"
                 }
-                BriefBucket.HOT -> "趋势分类候选不足，按新近顺序补齐"
+                BriefBucket.HOT -> "热门栏目的内容较少，按发布时间补充"
             }
             add(candidate, bucket, reason, true)
             need--

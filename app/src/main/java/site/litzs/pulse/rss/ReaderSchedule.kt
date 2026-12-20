@@ -8,6 +8,9 @@ import androidx.work.*
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import site.litzs.pulse.R
@@ -72,6 +75,8 @@ internal object ReaderSchedule {
     private val workers = Mutex()
     private fun prefs(c: Context) = c.getSharedPreferences("rss-reader-clock", 0)
     private var running: ReaderSession? = null
+    private val accounts = MutableStateFlow(0L)
+    val accountsChanged: StateFlow<Long> = accounts.asStateFlow()
     @Volatile var epoch = 0L
         private set
 
@@ -121,8 +126,10 @@ internal object ReaderSchedule {
             .putBoolean("notify." + who, value.notify).putString("revision", UUID.randomUUID().toString())
             .remove("report." + who).apply()
         interrupt()
-        if (!value.automatic || !value.notify)
+        if (!value.automatic || !value.notify) {
             c.getSystemService(NotificationManager::class.java).cancel(NOTICE)
+            BriefNotices.clear(c)
+        }
         reconcile(c, true)
     }
 
@@ -132,6 +139,7 @@ internal object ReaderSchedule {
         c.getSystemService(NotificationManager::class.java).cancel(NOTICE)
         BriefNotices.clear(c)
         prefs(c).edit().putString("selected", selected).putString("revision", UUID.randomUUID().toString()).apply()
+        accounts.value = accounts.value + 1
         ReaderCards.clear(c)
         reconcile(c, true)
     }
@@ -159,6 +167,7 @@ internal object ReaderSchedule {
             manager.cancelUniqueWork(NAME)
             manager.cancelAllWorkByTag(EXTRA)
             c.getSystemService(NotificationManager::class.java).cancel(NOTICE)
+            BriefNotices.clear(c)
             return@synchronized
         }
         // Replace the legacy part-RSS work once, without creating a plan or changing constraints.
@@ -203,7 +212,10 @@ internal object ReaderSchedule {
 
     private fun announce(c: Context, additions: List<ReaderIncrease>) {
         val top = additions.minByOrNull { it.priority.ordinal }?.priority ?: return
-        if (top == ReaderPriority.Off || !SourceSchedule.canNotify(c)) return
+        if (top == ReaderPriority.Off || !SourceSchedule.canNotify(c)) {
+            BriefNotices.clear(c)
+            return
+        }
         try {
             val manager = c.getSystemService(NotificationManager::class.java)
             val channel = "rss-reader-" + top.code
@@ -228,7 +240,10 @@ internal object ReaderSchedule {
                 .setContentTitle("最新文章").setContentText("关注的来源新增 " + additions.size + " 篇未读文章")
                 .setContentIntent(contentIntent).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setAutoCancel(true).build())
-        } catch (_: SecurityException) { /* Notification permission may have changed. */ }
+        } catch (_: SecurityException) {
+            /* Notification permission may have changed; never keep an undelivered token. */
+            BriefNotices.clear(c)
+        }
     }
 
     suspend fun run(c: Context, revision: String, period: Int? = null) {

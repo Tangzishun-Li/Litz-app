@@ -178,6 +178,7 @@ private fun InboxFilter.remoteQuery() = RssQuery(feed = source, unreadOnly = mod
 internal fun ReaderInbox(
     session: ReaderSession, accountName: String, back: () -> Unit,
     embedded: Boolean, resume: Boolean, syncFirst: Boolean, consumed: () -> Unit, accounts: () -> Unit,
+    initialBrief: BriefDocument? = null, onBriefOpen: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val jobs = rememberCoroutineScope()
@@ -200,6 +201,8 @@ internal fun ReaderInbox(
     var selected by remember { mutableStateOf<String?>(null) }
     var briefDocument by remember { mutableStateOf<BriefDocument?>(null) }
     var briefOpening by remember { mutableStateOf<String?>(null) }
+    var briefJob by remember { mutableStateOf<Job?>(null) }
+    var briefSerial by remember { mutableIntStateOf(0) }
     var readingOrder by remember { mutableStateOf<List<String>>(emptyList()) }
     var confirm by remember { mutableStateOf<List<String>>(emptyList()) }
     var advanceAfter by remember { mutableStateOf<Long?>(null) }
@@ -251,34 +254,119 @@ internal fun ReaderInbox(
         filter = InboxFilter(oldest = filter.oldest)
         searching = false
     }
+    fun accountStillCurrent(account: String) =
+        account == session.account && (ReaderSchedule.owner(context)?.let { it == account } ?: true)
+    fun cancelBriefLoad() {
+        briefSerial++
+        briefJob?.cancel()
+        briefJob = null
+        briefOpening = null
+    }
+    fun markOpened(row: Story, id: String) {
+        val currentShelf = session.shelf.value
+        if (!currentShelf.style.markOnOpen || !session.writable) return
+        val latest = currentShelf.rows.firstOrNull { it.entry.id == id } ?: row
+        if (latest.entry.unread) actions.markRead(latest)
+    }
+    val accountRevision by ReaderSchedule.accountsChanged.collectAsState()
+    LaunchedEffect(accountRevision) {
+        if (!accountStillCurrent(session.account)) {
+            cancelBriefLoad()
+            briefDocument = null
+            selected = null
+        }
+    }
     fun go(id: String, fromList: Boolean = false) {
         val row = byId[id] ?: return
         val link = httpsSource(row.entry.link)
         if (fromList && shelf.rules[row.entry.feed]?.browser == true && link.isNotEmpty()) {
+            cancelBriefLoad()
             visit(context, link)
-        } else if (BriefSource.isBriefFeed(row.source) && Part.INTERESTS.enabled(context)) {
-            if (briefOpening != null) return
+            markOpened(row, row.entry.id)
+            return
+        }
+        if (BriefSource.isBriefFeed(row.source) && Part.INTERESTS.enabled(context) &&
+            accountStillCurrent(session.account)) {
+            if (briefOpening == id) return
+            cancelBriefLoad()
             briefOpening = id
-            jobs.launch {
-                val document = withContext(Dispatchers.IO) {
-                    runCatching { BriefSource.loadCached(context, session.account, id, row.entry.feed) }.getOrNull()
+            val serial = briefSerial
+            val feed = row.entry.feed
+            briefJob = jobs.launch {
+                val document = try {
+                    withContext(Dispatchers.IO) {
+                        val loaded = runCatching {
+                            BriefSource.loadCached(context, session.account, id, feed)
+                        }.getOrNull()
+                        if (loaded != null) runCatching { session.visit(id) }
+                        loaded
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
-                if (briefOpening == id) briefOpening = null
-                if (document != null) {
+                if (serial != briefSerial) return@launch
+                briefOpening = null
+                briefJob = null
+                if (document != null && document.account == session.account && accountStillCurrent(session.account)) {
                     selected = null
                     briefDocument = document
                 } else {
                     selected = id
                 }
-                if (shelf.style.markOnOpen && row.entry.unread && session.writable)
-                    actions.markRead(row)
+                markOpened(row, id)
             }
             return
-        } else {
-            selected = id
         }
-        if (shelf.style.markOnOpen && row.entry.unread && session.writable)
-            actions.markRead(row)
+        cancelBriefLoad()
+        selected = id
+        markOpened(row, id)
+    }
+    LaunchedEffect(session, initialBrief, actions.ready, accountRevision) {
+        val target = initialBrief ?: return@LaunchedEffect
+        if (!actions.ready) return@LaunchedEffect
+        if (!Part.INTERESTS.enabled(context) || !accountStillCurrent(target.account) ||
+            target.account != session.account) {
+            onBriefOpen()
+            return@LaunchedEffect
+        }
+        val row = session.shelf.value.rows.firstOrNull {
+            it.entry.id == target.entryId && it.entry.feed == target.feedId
+        }
+        if (row == null) {
+            onBriefOpen()
+            return@LaunchedEffect
+        }
+        cancelBriefLoad()
+        val serial = briefSerial
+        briefOpening = row.entry.id
+        val document = try {
+            withContext(Dispatchers.IO) {
+                val loaded = runCatching {
+                    BriefSource.loadCached(context, target.account, target.entryId, target.feedId)
+                }.getOrNull()
+                if (loaded != null) runCatching { session.visit(target.entryId) }
+                loaded
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (serial != briefSerial) {
+            onBriefOpen()
+            return@LaunchedEffect
+        }
+        briefOpening = null
+        if (document != null && document.account == session.account && accountStillCurrent(target.account)) {
+            selected = null
+            briefDocument = document
+            markOpened(row, row.entry.id)
+        } else {
+            selected = null
+        }
+        onBriefOpen()
     }
     fun refresh() = actions.fetch(if (brief) RssQuery(limit = 12) else query, 3)
     LaunchedEffect(session) {
@@ -292,13 +380,22 @@ internal fun ReaderInbox(
             if (targetId == null) actions.message = "还没有离线文章。请先同步文章。"
             else {
                 val row = loaded.rows.firstOrNull { it.entry.id == targetId }
+                val resumeSerial = briefSerial
                 val document = if (row != null && BriefSource.isBriefFeed(row.source) &&
-                    Part.INTERESTS.enabled(context)) withContext(Dispatchers.IO) {
-                    runCatching { BriefSource.loadCached(context, session.account, targetId, row.entry.feed) }.getOrNull()
+                    Part.INTERESTS.enabled(context) && accountStillCurrent(session.account)) {
+                    withContext(Dispatchers.IO) {
+                        val loaded = runCatching {
+                            BriefSource.loadCached(context, session.account, targetId, row.entry.feed)
+                        }.getOrNull()
+                        if (loaded != null) runCatching { session.visit(targetId) }
+                        loaded
+                    }
                 } else null
-                if (document != null) briefDocument = document else selected = targetId
-                if (row != null && loaded.style.markOnOpen && session.writable && row.entry.unread)
-                    actions.markRead(row)
+                if (resumeSerial == briefSerial) {
+                    if (document != null) briefDocument = document else selected = targetId
+                    if (row != null && loaded.style.markOnOpen && session.writable && row.entry.unread)
+                        actions.markRead(row)
+                }
             }
         } else if (pref.subscriptionsFirst) section = 1
         if (syncFirst) {
@@ -567,7 +664,7 @@ internal fun ReaderInbox(
         BriefDesk(
             document,
             close = { briefDocument = null },
-            accountCurrent = { actions.session.account == document.account },
+            accountCurrent = { accountStillCurrent(document.account) },
         )
     }
 }

@@ -27,6 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -3086,6 +3089,12 @@ class RssWorkflowTest {
             assertNull(BriefNotices.issue(c, normal.account, 91L, "brief-daily", 5_000_000L))
 
             ReaderSchedule.changed(c, source.account)
+            val staleSave = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 6_100_000L))
+            ReaderSchedule.save(c, source.account, ReaderPlan())
+            assertNull(BriefNotices.claim(c, staleSave, 6_100_001L))
+            val staleReconcile = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 6_200_000L))
+            ReaderSchedule.reconcile(c)
+            assertNull(BriefNotices.claim(c, staleReconcile, 6_200_001L))
             val gone = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 6_000_000L))
             assertTrue(readerDatabase(c, source.account).delete())
             assertNull(BriefNotices.claim(c, gone, 6_000_001L))
@@ -3136,6 +3145,7 @@ class RssWorkflowTest {
             awaitTag("brief-page")
             awaitText("本期图文推荐")
             ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithText("🔥 最近在升温").fetchSemanticsNodes().isNotEmpty() &&
                     ui.onAllNodesWithText("插图未缓存").fetchSemanticsNodes().isNotEmpty() &&
@@ -3147,7 +3157,7 @@ class RssWorkflowTest {
             ui.onNodeWithText("图注  ·  合成插图").assertExists()
             ui.onNodeWithTag("brief-reason-0").assertExists()
 
-            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-save-0").fetchSemanticsNodes().isNotEmpty() }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithContentDescription("查看仓库 example/brief-widgets", useUnmergedTree = true)
@@ -3161,7 +3171,7 @@ class RssWorkflowTest {
             awaitText("已撤销刚才的收藏或忽略")
             assertTrue(runBlocking { InterestVault(c).load().active.brief.saved }.isEmpty())
 
-            ui.onNodeWithTag("brief-list").performScrollToIndex(4)
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
             ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-ignore-1").fetchSemanticsNodes().isNotEmpty() }
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithContentDescription("合成阅读器插图", useUnmergedTree = true)
@@ -3237,6 +3247,217 @@ class RssWorkflowTest {
             ReaderSchedule.changed(c, "d".repeat(64))
             ui.onNodeWithText("GitHub 项目雷达").performClick()
             ui.waitUntil(10_000) { fallback.get() == 1 }
+            assertTrue(ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty())
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefDeskUsesPicksOrderRefillUndoOriginalAndCachedMediaOnNarrowLargeText() {
+        val account = "e".repeat(64)
+        libraries.add(account)
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val gatewayRef = "litz-rss:" + "cd".repeat(32)
+        val html = """
+            <html><body>
+            <h2>🔥 最近在升温</h2>
+            <p><strong>01 <a href="https://github.com/example/hot-1">example/hot-1</a> · 合成热榜一</strong><br>
+            <img src="https://images.invalid/q.png?w=640&utm_source=fixture"><em>查询插图</em><br>查询缓存图片说明。</p>
+            <p><strong>02 <a href="https://github.com/example/hot-2">example/hot-2</a> · 合成热榜二</strong><br>
+            <figure data-media="image" data-url="$gatewayRef" data-label="网关头图"></figure><br>网关认证图片说明。</p>
+            <p><strong>03 example/hot-1 · 重复条目</strong><br>重复说明。</p>
+            <p><strong>04 example/hot-3 · 合成热榜三</strong><br>合成说明四。</p>
+            <p><strong>05 example/hot-4 · 合成热榜四</strong><br>合成说明五。</p>
+            <h2>🔭 值得早发现</h2>
+            <p><strong>06 example/early-1 · 合成早发现一</strong><br>合成说明六。</p>
+            <p><strong>07 example/early-2 · 合成早发现二</strong><br>合成说明七。</p>
+            <p><strong>08 example/early-3 · 合成早发现三</strong><br>合成说明八。</p>
+            <p><strong>09 example/early-4 · 合成早发现四</strong><br>合成说明九。</p>
+            <h2>🇨🇳 中国大陆实用项目</h2>
+            <p><strong>10 example/china-1 · 合成中文一</strong><br>合成说明十。</p>
+            <p><strong>11 example/china-2 · 合成中文二</strong><br>合成说明十一。</p>
+            <p><strong>12 example/china-3 · 合成中文三</strong><br>合成说明十二。</p>
+            <p><strong>13 example/china-4 · 合成中文四</strong><br>合成说明十三。</p>
+            </body></html>
+        """.trimIndent()
+        val day = java.time.LocalDate.of(2026, 12, 19)
+        val digest = BriefParser.parse(html, day, "narrow-brief")
+        assertEquals(13, digest.items.size)
+        val document = BriefDocument(account, 91L, "GitHub 项目雷达", "narrow-brief", "合成窄屏日报", day, digest)
+        val initial = planBrief(digest.items)
+        assertEquals(10, initial.picks.size)
+        assertEquals("example/hot-1", initial.picks[0].item.repo)
+        assertEquals("example/hot-2", initial.picks[1].item.repo)
+        val ignored = initial.picks[0]
+        val afterIgnore = planBrief(
+            digest.items,
+            state = BriefState().ignore(ignored.item, ignored.bucket, 1L),
+        )
+        assertEquals(10, afterIgnore.picks.size)
+        assertTrue(afterIgnore.picks.none { it.item.key == ignored.item.key })
+        assertTrue(afterIgnore.picks.any { it.item.repo == "example/china-3" })
+        cacheBriefImage(account, "https://images.invalid/q.png?w=640")
+        cacheBriefImage(account, gatewayRef)
+        fun display(item: BriefItem) = if (item.kind == BriefItemKind.REPOSITORY) item.repo else item.title
+        fun awaitTitle(index: Int, text: String) {
+            ui.waitUntil(8_000) {
+                ui.onAllNodes(
+                    hasTestTag("brief-title-$index") and hasText(text),
+                    useUnmergedTree = true,
+                ).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        try {
+            val narrowDensity = c.resources.displayMetrics.widthPixels / 320f
+            ui.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(narrowDensity, 1.45f)) {
+                    ChajianTheme {
+                        BriefDesk(document, close = {}, accountCurrent = { true })
+                    }
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                ui.onAllNodesWithText("配额", substring = true).fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodesWithText("冷启动", substring = true).fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodesWithText("补齐", substring = true).fetchSemanticsNodes().isEmpty(),
+            )
+            initial.picks.forEachIndexed { index, pick ->
+                ui.onNodeWithTag("brief-list").performScrollToIndex(1 + index)
+                awaitTitle(index, display(pick.item))
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            awaitTitle(0, "example/hot-1")
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithContentDescription("查询插图", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            awaitTitle(1, "example/hot-2")
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-image-1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithContentDescription("网关头图", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            awaitTitle(0, "example/hot-1")
+            ui.onNodeWithTag("brief-ignore-0").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(
+                setOf(ignored.item.key),
+                runBlocking { InterestVault(c).load().active.brief.ignored },
+            )
+            awaitTitle(0, display(afterIgnore.picks[0].item))
+            ui.onNodeWithTag("brief-list").performScrollToIndex(10)
+            awaitTitle(9, display(afterIgnore.picks[9].item))
+            assertEquals("example/china-3", display(afterIgnore.picks[9].item))
+            ui.onNodeWithText("撤销").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("已撤销刚才的收藏或忽略").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            awaitTitle(0, "example/hot-1")
+            assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.isEmpty())
+
+            ui.onNodeWithTag("brief-list").performScrollToIndex(0)
+            ui.onNodeWithTag("brief-all-open").performClick()
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            awaitTitle(0, "example/hot-1")
+            ui.onNodeWithTag("brief-list").performScrollToIndex(3)
+            awaitTitle(1, "example/hot-2")
+            ui.onNodeWithContentDescription("返回推荐").performClick()
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+        }
+    }
+
+    @Test fun notificationBriefTargetUsesReaderReadRulesLastOpenedAndAccountFallback() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        try {
+            runBlocking {
+                runCatching { InterestVault(c).load() }
+                val seed = ReaderSession(c, source)
+                seed.sync(source.account, null)
+                seed.style(ReadingStyle(markOnOpen = true))
+                seed.stop()
+            }
+            ReaderSchedule.changed(c, source.account)
+            val document = checkNotNull(BriefSource.latestForCurrent(c))
+            assertEquals("brief-daily", document.entryId)
+            fun shelfNow(): ReaderShelf {
+                val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    readerDatabase(c, source.account).path, null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+                )
+                return try {
+                    ReaderStore(db, source.account).shelf(System.currentTimeMillis())
+                } finally {
+                    db.close()
+                }
+            }
+            assertTrue(shelfNow().rows.first { it.entry.id == "brief-daily" }.entry.unread)
+            val target = mutableStateOf<BriefDocument?>(document)
+            val opened = java.util.concurrent.atomic.AtomicInteger(0)
+            val factory: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            fun awaitTag(tag: String, present: Boolean = true) {
+                ui.waitUntil(12_000) {
+                    ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() == present
+                }
+                ui.waitForIdle()
+            }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(
+                        LocalRssReader provides factory,
+                        LocalParts provides setOf(Part.READ_YOU, Part.INTERESTS),
+                    ) {
+                        Box(Modifier.fillMaxSize().background(Paper)) {
+                            RssReaderHost(
+                                null, null, embedded = true,
+                                initialBrief = target.value,
+                                onBriefOpen = {
+                                    target.value = null
+                                    opened.incrementAndGet()
+                                },
+                            ) {}
+                        }
+                    }
+                }
+            }
+            awaitTag("brief-page")
+            ui.waitUntil(8_000) { opened.get() == 1 }
+            ui.waitUntil(8_000) {
+                val shelf = shelfNow()
+                shelf.lastOpened == "brief-daily" &&
+                    !shelf.rows.first { it.entry.id == "brief-daily" }.entry.unread
+            }
+            val afterOpen = shelfNow()
+            assertEquals("brief-daily", afterOpen.lastOpened)
+            assertFalse(afterOpen.rows.first { it.entry.id == "brief-daily" }.entry.unread)
+            assertEquals(1, opened.get())
+
+            ui.onNodeWithContentDescription("返回").performClick()
+            awaitTag("brief-page", false)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithText("合成 GitHub 日报").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("合成 GitHub 日报").performClick()
+            awaitTag("brief-page")
+            ReaderSchedule.changed(c, "d".repeat(64))
+            awaitTag("brief-page", false)
             assertTrue(ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty())
         } finally {
             vault.restore()

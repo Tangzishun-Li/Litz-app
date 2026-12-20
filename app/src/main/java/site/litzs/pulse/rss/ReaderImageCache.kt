@@ -41,6 +41,16 @@ internal class ReaderImageCache(cache: File, private val account: String) {
         else null
     } catch (_: IOException) { null }
 
+    /** Read-only cache probe for surfaces without network permission, using the same key as get(). */
+    fun peek(url: String, edge: Int): Bitmap? {
+        if (url.isBlank()) return null
+        require(edge in 32..2048)
+        val hash = readerScope("image", account, url)
+        val key = hash + "-" + edge
+        pictures.get(key)?.let { return it }
+        return cached(File(folder, hash), edge)?.also { pictures.put(key, it) }
+    }
+
     private fun trim() {
         var total = 0L
         val now = System.currentTimeMillis()

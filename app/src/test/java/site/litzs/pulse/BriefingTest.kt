@@ -12,7 +12,7 @@ class BriefingTest {
         <html><head><title>合成 GitHub 日报</title></head><body>
         <h2>🔥 最近在升温</h2>
         <p><strong>01　<a href="https://github.com/example/widgets">example/widgets</a> · 让自托管面板更清爽</strong><br>
-        <img src="https://images.example.invalid/widgets.png?token=synthetic"><em>合成面板截图</em><br>
+        <img src="https://images.example.invalid/widgets.png?w=640&utm_source=synthetic"><em>合成面板截图</em><br>
         可复用的图表与布局说明，涉及 Android 与 Kotlin 的合成文字。</p>
         <p><strong>02 <a>example/reader</a> - 轻量本地阅读器</strong><br><em>阅读器图注</em><br>不依赖账号的本地阅读摘要。</p>
         <h2>🔭 值得早发现</h2>
@@ -64,7 +64,7 @@ class BriefingTest {
         assertEquals("https://github.com/example/widgets", widgets.url)
         assertEquals("让自托管面板更清爽", widgets.tagline)
         assertTrue(widgets.summary.contains("Android 与 Kotlin"))
-        assertEquals("https://images.example.invalid/widgets.png", widgets.image)
+        assertEquals("https://images.example.invalid/widgets.png?w=640", widgets.image)
         assertEquals("合成面板截图", widgets.caption)
         assertEquals(day, widgets.day)
         assertEquals("day:2026-12-19", widgets.issueKey)
@@ -123,7 +123,7 @@ class BriefingTest {
             <html><head><title>合成旧版 GitHub 日报</title></head><body>
             <h2>🔥 最近在升温</h2>
             <p><strong>01　<a href=https://github.com/example/widgets>example/widgets</a> · 这是一句推荐语</strong><br>
-            <img src="https://images.example.invalid/widget.png?token=synthetic"><em>图注一</em><br>详细描述之一。</p>
+            <img src="https://images.example.invalid/widget.png?w=640&utm_source=synthetic"><em>图注一</em><br>详细描述之一。</p>
             <p><strong>02　<a>example/reader</a> - 网关去掉 href 的阅读器</strong><br>
             <em>图注二</em><br>网关只留下 strong 内明文 owner/repo。</p>
             <p><strong>03. acme-labs/photo-kit · 点号与连字符</strong><br>详细描述三。</p>
@@ -150,7 +150,7 @@ class BriefingTest {
         assertEquals("example/widgets", widgets.repo)
         assertEquals("https://github.com/example/widgets", widgets.url)
         assertEquals("这是一句推荐语", widgets.tagline)
-        assertEquals("https://images.example.invalid/widget.png", widgets.image)
+        assertEquals("https://images.example.invalid/widget.png?w=640", widgets.image)
         assertEquals("图注一", widgets.caption)
         assertTrue(widgets.summary.contains("详细描述之一"))
         val stripped = items[1]
@@ -216,6 +216,26 @@ class BriefingTest {
             "g:example/made-tool"), digest.items.map { it.key })
     }
 
+    @Test fun gatewayFiguresAndImageQueriesUseReaderCanonicalCacheTargets() {
+        val ref = "litz-rss:" + "ab".repeat(32)
+        val input = """
+            <h2>值得早发现</h2>
+            <p><strong>01 example/query · 查询参数</strong><br><img src="https://images.example.invalid/photo.png?w=640&utm_source=fixture"><em>查询图注</em><br>合成说明一。</p>
+            <p><strong>02 example/gateway · 网关图片</strong><br><figure data-media="image" data-url="$ref" data-label="网关图注"></figure><br>合成说明二。</p>
+            <p><strong>03 example/token · 令牌图片</strong><br><img src="https://images.example.invalid/secret.png?token=synthetic"><em>令牌图注</em><br>合成说明三。</p>
+            <p><strong>04 example/forged · 伪造标识</strong><br><img src="litz-rss:not-valid"><em>伪造图注</em><br>合成说明四。</p>
+        """.trimIndent()
+        val items = BriefParser.parse(input).items
+        assertEquals("https://images.example.invalid/photo.png?w=640", items[0].image)
+        assertEquals("查询图注", items[0].caption)
+        assertEquals(ref, items[1].image)
+        assertEquals("网关图注", items[1].caption)
+        assertTrue(items[1].summary.contains("合成说明二"))
+        assertEquals("", items[2].image)
+        assertEquals("令牌图注", items[2].caption)
+        assertEquals("", items[3].image)
+    }
+
     @Test fun onlyCanonicalValidatedGithubProjectPathsBecomeOriginalEntries() {
         val input = """
             <h2>值得早发现</h2>
@@ -269,7 +289,7 @@ class BriefingTest {
             🔥 最近在升温
             01  example/alpha · 合成推荐语一
             详细描述提到 Kotlin。
-            ![合成插图](https://images.example.invalid/alpha.png?token=synthetic)
+            ![合成插图](https://images.example.invalid/alpha.png?w=640&utm_source=synthetic)
 
             02、example/beta - 合成推荐语二
             第二段说明。
@@ -284,7 +304,7 @@ class BriefingTest {
         assertEquals(listOf(1, 2, 3), parsed.items.map { it.serial })
         assertEquals(listOf("g:example/alpha", "g:example/beta"), parsed.items.take(2).map { it.key })
         assertEquals("合成推荐语一", parsed.items[0].tagline)
-        assertEquals("https://images.example.invalid/alpha.png", parsed.items[0].image)
+        assertEquals("https://images.example.invalid/alpha.png?w=640", parsed.items[0].image)
         assertEquals("合成插图", parsed.items[0].caption)
         assertTrue(parsed.items[0].summary.contains("Kotlin"))
         assertEquals("合成推荐语二", parsed.items[1].tagline)
@@ -341,9 +361,9 @@ class BriefingTest {
         assertTrue(plan.coldStart)
         assertTrue(plan.picks.all { it.reason.isNotBlank() })
         assertTrue(plan.picks.filter { it.bucket == BriefBucket.HOT }.all { !it.fill && "升温" in it.reason })
-        assertTrue(plan.picks.filter { it.bucket == BriefBucket.FRESH }.all { !it.fill && "冷启动探索" in it.reason })
+        assertTrue(plan.picks.filter { it.bucket == BriefBucket.FRESH }.all { !it.fill && "本期新内容" in it.reason })
         assertTrue(plan.picks.filter { it.bucket == BriefBucket.PREFERENCE }
-            .all { it.fill && "冷启动探索" in it.reason })
+            .all { it.fill && "暂无足够的收藏偏好" in it.reason })
     }
 
     @Test fun longTermPreferenceAndExplicitFeedbackExplainAndShapeRecommendations() {
@@ -363,7 +383,7 @@ class BriefingTest {
         val chosen = plan.picks.single { it.item.key == matched.key }
         assertEquals(BriefBucket.PREFERENCE, chosen.bucket)
         assertFalse(chosen.fill)
-        assertTrue(chosen.reason.startsWith("匹配本机兴趣："))
+        assertTrue(chosen.reason.startsWith("和你收藏的主题相近："))
         assertTrue(chosen.matched.isNotEmpty())
         assertTrue(chosen.reason.contains("kotlin") || chosen.reason.contains("android") ||
             chosen.reason.contains("reader") || chosen.reason.contains("widgets"))
@@ -411,7 +431,7 @@ class BriefingTest {
         assertEquals(3, shortage.count(BriefBucket.FRESH))
         assertEquals(4, shortage.count(BriefBucket.PREFERENCE))
         assertEquals(3, shortage.count(BriefBucket.HOT))
-        assertTrue(shortage.picks.filter { it.bucket == BriefBucket.HOT }.all { it.fill && "补齐" in it.reason })
+        assertTrue(shortage.picks.filter { it.bucket == BriefBucket.HOT }.all { it.fill && "发布时间" in it.reason })
     }
 
     @Test fun saveIgnoreUndoTransitionsRestorePriorDispositionAndFeedback() {

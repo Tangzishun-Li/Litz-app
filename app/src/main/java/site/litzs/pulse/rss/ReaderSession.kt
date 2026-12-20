@@ -173,6 +173,8 @@ internal class ReaderSession(
     internal suspend fun <T> relayTransaction(publish: Boolean, block: ReaderStore.() -> T) = local(publish, block)
     suspend fun article(id: String) = local { this.article(id) }
     suspend fun openArticle(id: String) = local { this.openArticle(id) }
+    /** Record the article as opened and publish the shelf, matching normal article navigation. */
+    suspend fun visit(id: String) = local(true) { this.openArticle(id) }
     suspend fun page(id: String) = local { this.page(id) }
     suspend fun position(id: String, offset: Int) = local { this.position(id, offset) }
     suspend fun style(value: ReadingStyle) = local(true) { this.style(value) }

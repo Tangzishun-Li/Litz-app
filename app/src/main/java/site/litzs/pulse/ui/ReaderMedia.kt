@@ -32,6 +32,18 @@ import kotlinx.coroutines.channels.Channel
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import site.litzs.pulse.rss.*
 
+/** Reads only the current account's cached reader picture; never fetches a URL. */
+@Composable
+internal fun readerCachedPicture(cache: ReaderImageCache, url: String?, edge: Int = 720): ImageBitmap? {
+    val key = url?.takeIf { it.isNotBlank() }
+    val picture by produceState<ImageBitmap?>(null, cache, key, edge) {
+        value = if (key == null) null else withContext(Dispatchers.IO) {
+            cache.peek(key, edge)?.asImageBitmap()
+        }
+    }
+    return picture
+}
+
 // Send one paragraph at a time. Cancellation or leaving the foreground always
 // closes the speech engine, including while its service is still connecting.
 private suspend fun speak(c: Context, lines: List<ReaderBlock>, speed: Float, first: Int, progress: (Int) -> Unit) {

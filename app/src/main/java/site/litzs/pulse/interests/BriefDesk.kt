@@ -1,6 +1,5 @@
 package site.litzs.pulse.interests
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -13,8 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -24,7 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
-import java.io.File
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,7 +29,8 @@ import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.rss.BRIEF_FEED_TITLE
 import site.litzs.pulse.rss.BriefDocument
-import site.litzs.pulse.rss.readerScope
+import site.litzs.pulse.rss.ReaderImageCache
+import site.litzs.pulse.rss.ReaderSchedule
 import site.litzs.pulse.ui.*
 
 /**
@@ -56,6 +54,11 @@ internal fun BriefDesk(
     var notice by remember { mutableStateOf("") }
     var undoable by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var original by remember { mutableStateOf(false) }
+    val accountRevision by ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
+    val pictures = remember(c, document.account) { ReaderImageCache(c.cacheDir, document.account) }
+    DisposableEffect(pictures) { onDispose { pictures.close() } }
+    LaunchedEffect(accountRevision) { if (!accountCurrent()) close() }
     LaunchedEffect(retry) {
         atlas = null
         loadIssue = ""
@@ -74,6 +77,13 @@ internal fun BriefDesk(
         planBrief(document.digest.items, active?.entries.orEmpty(), active?.brief ?: BriefState())
     }
     val picks = remember(plan) { plan.picks.associateBy { it.item.key } }
+    val allSections = remember(document.digest.sections) {
+        val seen = linkedSetOf<String>()
+        document.digest.sections.mapNotNull { section ->
+            val items = section.items.filter { seen.add(it.key) }
+            if (items.isEmpty()) null else section.copy(items = items)
+        }
+    }
 
     fun fail(message: String) {
         notice = message
@@ -92,7 +102,7 @@ internal fun BriefDesk(
         }
         val target = if (save) BriefDisposition.SAVED else BriefDisposition.IGNORED
         if (state.disposition(item.key) == target) {
-            notice = if (save) "已在本机收藏" else "已忽略"
+            notice = if (save) "已收藏" else "已忽略"
             undoable = false
             return
         }
@@ -106,7 +116,7 @@ internal fun BriefDesk(
                 val next = if (save) activeNow.brief.save(item, bucket, at)
                 else activeNow.brief.ignore(item, bucket, at)
                 if (next == activeNow.brief) {
-                    notice = if (save) "已在本机收藏" else "已忽略"
+                    notice = if (save) "已收藏" else "已忽略"
                     undoable = false
                     return@launch
                 }
@@ -115,7 +125,7 @@ internal fun BriefDesk(
                 }
                 atlas = updated
                 onAtlasChanged(updated)
-                notice = (if (save) "已在本机收藏" else "已忽略，减少同类推荐") + " · 可撤销"
+                notice = (if (save) "已收藏" else "已忽略，减少同类推荐") + " · 可撤销"
                 undoable = true
             } catch (e: CancellationException) {
                 throw e
@@ -183,14 +193,14 @@ internal fun BriefDesk(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton({ close() }, Modifier.size(48.dp)) {
-                    Glyph(Mark.BACK, Navy, 21.dp, "返回")
+                IconButton({ if (original) original = false else close() }, Modifier.size(48.dp)) {
+                    Glyph(Mark.BACK, Navy, 21.dp, if (original) "返回推荐" else "返回")
                 }
                 Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
                     Strong(BRIEF_FEED_TITLE, 20, Navy, lines = 2)
                     Small(
                         listOfNotNull(
-                            "每日简报图文推荐",
+                            if (original) "全部原刊" else "每日简报图文推荐",
                             document.day?.toString(),
                             document.title.takeUnless { it.isBlank() || it == document.feedTitle },
                         ).joinToString("  ·  "),
@@ -227,64 +237,108 @@ internal fun BriefDesk(
                 contentPadding = PaddingValues(start = 17.dp, end = 17.dp, bottom = 30.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
-                item(key = "brief-head") {
-                    PanelBox(color = Navy, pad = 17, modifier = Modifier.testTag("brief-quota")) {
-                        Strong("本期图文推荐", 22, Panel)
-                        Small(
-                            "${plan.picks.size} 条推荐  ·  配额 ${plan.quotas.fresh} 新发现 / " +
-                                "${plan.quotas.preference} 长期偏好 / ${plan.quotas.hot} 热门" +
-                                if (plan.coldStart) "  ·  冷启动探索" else "",
-                            Cloud, lines = 3,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            Tag("新发现 ${plan.count(BriefBucket.FRESH)}", Tide, SoftSea)
-                            Tag("长期偏好 ${plan.count(BriefBucket.PREFERENCE)}", Lime, SoftBlue)
-                            Tag("热门 ${plan.count(BriefBucket.HOT)}", Apricot, SoftOrange)
+                if (!original) {
+                    item(key = "brief-head") {
+                        PanelBox(color = Navy, pad = 17, modifier = Modifier.testTag("brief-quota")) {
+                            Strong("本期图文推荐", 22, Panel)
+                            Small(
+                                "共 ${plan.picks.size} 条 · 按你的收藏与忽略在本机调整",
+                                Cloud, lines = 2,
+                            )
+                            if (plan.picks.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    if (plan.count(BriefBucket.FRESH) > 0)
+                                        Tag("新发现 ${plan.count(BriefBucket.FRESH)}", Tide, SoftSea)
+                                    if (plan.count(BriefBucket.PREFERENCE) > 0)
+                                        Tag("常看主题 ${plan.count(BriefBucket.PREFERENCE)}", Lime, SoftBlue)
+                                    if (plan.count(BriefBucket.HOT) > 0)
+                                        Tag("热门 ${plan.count(BriefBucket.HOT)}", Apricot, SoftOrange)
+                                }
+                            }
+                            Spacer(Modifier.height(7.dp))
+                            Small(
+                                "收藏或忽略后会补充下一条，可撤销。只在设备上计算，不上传历史或偏好，不写回 GitHub。",
+                                Cloud, lines = 4,
+                            )
+                            Small(
+                                "插图只读取 RSS 已缓存图片；未缓存时显示图注和占位。",
+                                Cloud, lines = 2,
+                            )
+                            TextButton(
+                                { original = true },
+                                Modifier.heightIn(min = 48.dp).testTag("brief-all-open"),
+                            ) { Text("查看全部原刊", color = Foam) }
                         }
-                        Spacer(Modifier.height(7.dp))
-                        Small(
-                            "初始目标约三成新鲜、四成长期偏好、三成热门；按你的本机收藏与忽略调整，短缺时按新近补齐，冷启动保持探索。",
-                            Cloud, lines = 4,
-                        )
-                        Small(
-                            "只在设备本机解析和推荐，不上传历史或偏好，不写回 GitHub。插图只读取 RSS 已有缓存；无缓存时显示占位与图注。",
-                            Cloud, lines = 4,
-                        )
                     }
-                }
-                if (busy) item(key = "brief-busy") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                val allSections = document.digest.sections
-                if (allSections.isEmpty()) item { Notice("这一期没有可显示的条目。") }
-                var cardIndex = 0
-                allSections.forEach { section ->
-                    item(key = "section-title-${cardIndex}-${section.title}") {
-                        Section(section.title)
+                    if (busy) item(key = "brief-busy") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    if (plan.picks.isEmpty()) item(key = "brief-empty") {
+                        Notice("本期可推荐的条目都已处理，可查看全部原刊或撤销刚才的操作。")
                     }
-                    section.items.forEach { item ->
-                        val index = cardIndex++
-                        item(key = "brief-card-$index-${item.key}") {
+                    plan.picks.forEachIndexed { index, pick ->
+                        val row = pick.item
+                        item(key = "brief-card-$index-${row.key}") {
                             BriefCard(
                                 index = index,
-                                item = item,
-                                pick = picks[item.key],
-                                disposition = state.disposition(item.key),
+                                item = row,
+                                pick = pick,
+                                disposition = state.disposition(row.key),
                                 busy = busy,
-                                account = document.account,
-                                onSave = { record(item, picks[item.key], true) },
-                                onIgnore = { record(item, picks[item.key], false) },
+                                pictures = pictures,
+                                onSave = { record(row, pick, true) },
+                                onIgnore = { record(row, pick, false) },
                             )
                         }
                     }
-                }
-                item(key = "brief-bottom") {
-                    Small(
-                        "日报保存在本机 RSS 缓存中；收藏、忽略与撤销随当前兴趣馆空间加密保存。收藏和忽略只影响本机推荐，不修改 GitHub Star 或原订阅。",
-                        Quiet, lines = 4, modifier = Modifier.padding(top = 6.dp),
-                    )
+                    item(key = "brief-bottom") {
+                        Small(
+                            "日报保存在本机 RSS 缓存；收藏、忽略和撤销随当前兴趣馆空间加密保存，不修改 GitHub Star 或原订阅。",
+                            Quiet, lines = 4, modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                } else {
+                    item(key = "brief-all-head") {
+                        PanelBox(Modifier.testTag("brief-all-head"), color = SoftSea, pad = 15) {
+                            Strong("全部原刊", 20, Tide)
+                            Small("按原日报顺序显示；重复条目已合并。收藏、忽略和撤销仍会更新本期推荐。", lines = 3)
+                            TextButton(
+                                { original = false },
+                                Modifier.heightIn(min = 48.dp).testTag("brief-all-back"),
+                            ) { Text("返回推荐") }
+                        }
+                    }
+                    if (busy) item(key = "brief-busy") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    if (allSections.isEmpty()) item { Notice("这一期没有可显示的条目。") }
+                    var cardIndex = 0
+                    allSections.forEach { section ->
+                        item(key = "section-title-${cardIndex}-${section.title}") {
+                            Section(section.title)
+                        }
+                        section.items.forEach { row ->
+                            val index = cardIndex++
+                            item(key = "brief-card-$index-${row.key}") {
+                                BriefCard(
+                                    index = index,
+                                    item = row,
+                                    pick = picks[row.key],
+                                    disposition = state.disposition(row.key),
+                                    busy = busy,
+                                    pictures = pictures,
+                                    onSave = { record(row, picks[row.key], true) },
+                                    onIgnore = { record(row, picks[row.key], false) },
+                                )
+                            }
+                        }
+                    }
+                    item(key = "brief-bottom") {
+                        Small(
+                            "日报保存在本机 RSS 缓存；收藏、忽略和撤销随当前兴趣馆空间加密保存，不修改 GitHub Star 或原订阅。",
+                            Quiet, lines = 4, modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
                 }
             }
         }
@@ -298,7 +352,7 @@ private fun BriefCard(
     pick: BriefPick?,
     disposition: BriefDisposition,
     busy: Boolean,
-    account: String,
+    pictures: ReaderImageCache,
     onSave: () -> Unit,
     onIgnore: () -> Unit,
 ) {
@@ -317,13 +371,15 @@ private fun BriefCard(
                     listOfNotNull(
                         item.serial?.toString()?.padStart(2, '0') ?: (index + 1).toString().padStart(2, '0'),
                         if (item.kind == BriefItemKind.REPOSITORY) "仓库" else "文章",
-                        item.section.takeIf { it.isNotBlank() },
                     ).joinToString("  ·  "),
                     Tide, lines = 2,
                 )
+                if (item.section.isNotBlank()) {
+                    Small(item.section, Tide, lines = 1, modifier = Modifier.testTag("brief-section-$index"))
+                }
                 Strong(
                     if (item.kind == BriefItemKind.REPOSITORY) display else item.title,
-                    17, Print, Modifier.fillMaxWidth(), lines = Int.MAX_VALUE,
+                    17, Print, Modifier.fillMaxWidth().testTag("brief-title-$index"), lines = Int.MAX_VALUE,
                 )
                 if (item.tagline.isNotBlank()) {
                     Small(item.tagline, Print, lines = 3, modifier = Modifier.padding(top = 2.dp))
@@ -336,7 +392,6 @@ private fun BriefCard(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Tag("推荐 · " + pick.bucket.label, Tide, SoftSea)
-                if (pick.fill) Tag("短缺补齐", Copper, SoftOrange)
             }
             Small(
                 "推荐理由  ·  " + pick.reason,
@@ -345,13 +400,13 @@ private fun BriefCard(
             )
         }
         if (disposition == BriefDisposition.SAVED) {
-            Tag("已在本机收藏", Tide, SoftSea)
+            Tag("已收藏", Tide, SoftSea)
         } else if (disposition == BriefDisposition.IGNORED) {
             Tag("已忽略", Copper, SoftOrange)
         }
         if (item.image.isNotBlank() || item.caption.isNotBlank()) {
             Spacer(Modifier.height(9.dp))
-            BriefFigure(account, item.image, item.caption, index)
+            BriefFigure(pictures, item.image, item.caption, index)
         }
         if (item.summary.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
@@ -391,18 +446,14 @@ private fun BriefCard(
 }
 
 @Composable
-private fun BriefFigure(account: String, url: String, caption: String, index: Int) {
-    val c = LocalContext.current
+private fun BriefFigure(pictures: ReaderImageCache, url: String, caption: String, index: Int) {
     if (url.isBlank()) {
         if (caption.isNotBlank()) {
             Small("图注  ·  $caption", Quiet, lines = 4, modifier = Modifier.testTag("brief-caption-$index"))
         }
         return
     }
-    val picture by produceState<ImageBitmap?>(null, account, url) {
-        value = withContext(Dispatchers.IO) { cachedBriefPicture(c, account, url) }
-    }
-    val bitmap = picture
+    val bitmap = readerCachedPicture(pictures, url, 720)
     if (bitmap != null) {
         Image(
             bitmap = bitmap,
@@ -426,16 +477,4 @@ private fun BriefFigure(account: String, url: String, caption: String, index: In
         Small("图注  ·  $caption", Quiet, lines = 4,
             modifier = Modifier.padding(top = 5.dp).testTag("brief-caption-$index"))
     }
-}
-
-private fun cachedBriefPicture(c: android.content.Context, account: String, url: String): ImageBitmap? {
-    if (url.isBlank() || !url.startsWith("https://")) return null
-    val hash = runCatching { readerScope("image", account, url) }.getOrNull() ?: return null
-    val file = File(c.cacheDir, "rss-media/$account/$hash")
-    if (!file.isFile) return null
-    val now = System.currentTimeMillis()
-    val modified = file.lastModified()
-    if (file.length() !in 1L..(5L * 1024 * 1024) || modified <= 0L ||
-        now - modified !in 0L..(7L * 24 * 60 * 60 * 1000)) return null
-    return runCatching { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }.getOrNull()
 }

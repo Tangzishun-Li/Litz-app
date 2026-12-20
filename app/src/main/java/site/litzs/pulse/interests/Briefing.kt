@@ -6,7 +6,11 @@ import java.text.Normalizer
 import java.time.LocalDate
 import java.util.Locale
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
+import site.litzs.pulse.rss.GatewayImages
+import site.litzs.pulse.rss.readerFigure
 
 internal enum class BriefSectionKind { RISING, EARLY, CHINA, OTHER }
 internal enum class BriefItemKind { REPOSITORY, ARTICLE }
@@ -109,7 +113,7 @@ private data class Header(val serial: Int?, val repo: String?, val title: String
 private data class SerialLine(val serial: Int?, val text: String)
 private data class RepoHit(val repo: String, val start: Int, val end: Int)
 
-private val htmlLike = Regex("""<\s*/?\s*(?:html|body|h2|p|strong|br|img|a|div|table)\b""", RegexOption.IGNORE_CASE)
+private val htmlLike = Regex("""<\s*/?\s*(?:html|body|h2|p|strong|br|img|a|div|table|figure|figcaption)\b""", RegexOption.IGNORE_CASE)
 private val numberedLine = Regex("""^(\d{1,3})(?:\s*[.、,，:：\-–—]\s*|\s+)(.+)$""")
 private val parenthesizedNumber = Regex("""^[（(](\d{1,3})[)）]\s*(.+)$""")
 private val githubUrl = Regex("""(?i)https?://(?:www\.)?github\.com/[^\s<>"'，。；：、）】]+""")
@@ -126,7 +130,7 @@ private val trailingPunctuation = charArrayOf('.', ',', ';', ':', '!', '?', ')',
 private fun looksLikeHtml(text: String): Boolean = htmlLike.containsMatchIn(text)
 
 private fun cleanBriefText(raw: String, max: Int): String {
-    val normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+    val normalized = Normalizer.normalize(GatewayImages.visible(raw), Normalizer.Form.NFKC)
         .replace('\u00A0', ' ').replace('\u3000', ' ')
         .replace("\u200B", "").replace("\u200C", "").replace("\u200D", "").replace("\uFEFF", "")
     return normalized.trim().replace(Regex("""\s+"""), " ").take(max)
@@ -140,15 +144,9 @@ internal fun repoBriefKey(repo: String): String = "g:" + repo.lowercase(Locale.R
 private fun articleBriefKey(title: String): String =
     "a:" + sha256(cleanBriefText(title, 240).lowercase(Locale.ROOT)).take(24)
 
-private fun safeImageUrl(raw: String): String {
-    val value = raw.trim().takeIf { it.length in 1..2048 } ?: return ""
-    val uri = runCatching { URI(value) }.getOrNull() ?: return ""
-    if (uri.scheme?.lowercase(Locale.ROOT) != "https") return ""
-    if (uri.rawUserInfo != null || uri.port != -1 || uri.host.isNullOrBlank()) return ""
-    val host = uri.host.lowercase(Locale.ROOT)
-    val path = uri.rawPath.orEmpty()
-    return ("https://" + host + path).takeIf { it.length <= 2048 }.orEmpty()
-}
+/** Same image validation/canonicalization as the reader, so cache keys match ReaderImageCache. */
+private fun safeImageUrl(raw: String, alt: String = ""): String =
+    readerFigure("image", raw, alt, gateway = true)?.url.orEmpty()
 
 private fun githubRepo(raw: String): String? {
     val value = raw.trim().takeIf { it.length in 8..600 } ?: return null
@@ -253,14 +251,67 @@ private fun parseHeader(rawText: String, anchorHrefs: List<String>): Header? {
 
 private fun extractExtra(element: Element): Extra {
     val image = element.selectFirst("img")
-    val rawImage = image?.let { it.attr("src").ifBlank { it.attr("data-src") } }.orEmpty()
+    val figure = element.selectFirst("figure")
+    val rawImage = image?.let { it.attr("src").ifBlank { it.attr("data-src") } }
+        ?.takeIf { it.isNotBlank() } ?: figure?.attr("data-url").orEmpty()
+    val alt = image?.attr("alt").orEmpty()
     val em = element.select("em, i").firstOrNull { node ->
         node.parents().none { it.tagName() in setOf("strong", "b") }
     }
-    val caption = cleanBriefText(em?.text().orEmpty().ifBlank { image?.attr("alt").orEmpty() }, 240)
+    val figureLabel = figure?.attr("data-label").orEmpty()
+        .ifBlank { figure?.selectFirst("figcaption")?.text().orEmpty() }
+    val caption = cleanBriefText(
+        em?.text().orEmpty().ifBlank { figureLabel }.ifBlank { alt }, 240,
+    )
     val copy = element.clone()
-    copy.select("strong, b, img, em, i, figure, script, style, noscript").remove()
-    return Extra(safeImageUrl(rawImage), caption, cleanBriefText(copy.text(), 2000))
+    copy.select("strong, b, img, em, i, figure, figcaption, script, style, noscript").remove()
+    return Extra(safeImageUrl(rawImage, alt), caption, cleanBriefText(copy.text(), 2000))
+}
+
+/**
+ * HTML parsing closes an open paragraph before a gateway <figure>, leaving its
+ * caption and description as siblings. Reattach those continuation nodes to the
+ * strong row paragraph so the existing row extractor sees the complete item.
+ */
+private fun mergeGatewayRowSiblings(doc: Document) {
+    val inlineContinuation = setOf("figure", "figcaption", "em", "i", "br", "img", "span")
+    val stop = setOf("h1", "h2", "h3", "h4", "h5", "h6", "div", "section", "article", "table", "ul", "ol")
+    for (paragraph in doc.select("p").toList()) {
+        if (paragraph.selectFirst("strong, b") == null) continue
+        var next = paragraph.nextSibling()
+        var detail = false
+        while (next != null) {
+            val node = next ?: break
+            next = node.nextSibling()
+            when (node) {
+                is TextNode -> {
+                    if (node.text().isBlank()) {
+                        node.remove()
+                    } else if (detail) {
+                        paragraph.appendChild(node)
+                    } else {
+                        break
+                    }
+                }
+                is Element -> {
+                    val tag = node.tagName()
+                    if (tag in stop) break
+                    if (tag == "p") {
+                        if (node.selectFirst("strong, b") != null) break
+                        while (node.childNodes().isNotEmpty()) paragraph.appendChild(node.childNodes().first())
+                        node.remove()
+                        detail = true
+                    } else if (tag in inlineContinuation) {
+                        paragraph.appendChild(node)
+                        detail = true
+                    } else {
+                        break
+                    }
+                }
+                else -> break
+            }
+        }
+    }
 }
 
 private fun buildItem(
@@ -289,6 +340,7 @@ private fun buildItem(
 private fun parseHtml(raw: String): Parsed {
     val doc = Jsoup.parse(raw)
     doc.select("script, style, noscript").remove()
+    mergeGatewayRowSiblings(doc)
     val documentTitle = cleanBriefText(doc.title(), 200)
     val sections = mutableListOf<DraftSection>()
     var current: DraftSection? = null

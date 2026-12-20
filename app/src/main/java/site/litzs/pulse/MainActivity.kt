@@ -38,7 +38,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.*
-import site.litzs.pulse.interests.BriefDesk
 import site.litzs.pulse.reader.IncomingBook
 import site.litzs.pulse.rss.BriefDocument
 import site.litzs.pulse.rss.BriefNotices
@@ -177,7 +176,7 @@ private fun RemoteControlApp(
     var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     var incomingRule by remember { mutableStateOf<String?>(null) }
     var sharedText by remember { mutableStateOf<String?>(null) }
-    var briefPage by remember { mutableStateOf<BriefDocument?>(null) }
+    var pendingBrief by remember { mutableStateOf<BriefDocument?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
     var bookWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
@@ -253,12 +252,23 @@ private fun RemoteControlApp(
             else path = arrayListOf(Destination.HOME.name, it.target.name)
         }
     }
+    val briefDestination by rememberUpdatedState(tab)
     LaunchedEffect(launchTarget?.serial) {
         val token = launchTarget?.briefToken
-        briefPage = token?.let { value -> withContext(Dispatchers.IO) {
-            BriefNotices.claim(context, value)
+        if (token == null) {
+            pendingBrief = null
+            return@LaunchedEffect
         }
-        }
+        val document = withContext(Dispatchers.IO) { BriefNotices.claim(context, token) }
+        if (document != null) withFrameNanos { }
+        pendingBrief = document?.takeIf { briefDestination == Destination.READ_YOU }
+    }
+    LaunchedEffect(tab, activeParts) {
+        if (tab != Destination.READ_YOU || Part.READ_YOU !in activeParts) pendingBrief = null
+    }
+    val readerAccountsRevision by site.litzs.pulse.rss.ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
+    LaunchedEffect(readerAccountsRevision) {
+        pendingBrief = pendingBrief?.takeIf { BriefSource.isCurrentAccount(context, it.account) }
     }
     incomingRule?.takeIf { Part.READER in activeParts && tab == Destination.BOOKS }?.let { link ->
         key(launchTarget?.serial) { RuleSubscriptions(link,openBook={ book ->
@@ -544,7 +554,8 @@ private fun RemoteControlApp(
                                             if (behind) Heading("RSS 阅读", "最新文章")
                                             else RssReaderHost(profile, status.index, embedded = true,
                                                 start = if (tab == Destination.RSS_RESUME) ReaderStart.Resume
-                                                    else ReaderStart.Inbox, close = back)
+                                                    else ReaderStart.Inbox, initialBrief = pendingBrief,
+                                                onBriefOpen = { pendingBrief = null }, close = back)
                                         Destination.RSS,
                                         Destination.HEALTH,
                                         Destination.VIDEOS ->
@@ -663,13 +674,6 @@ private fun RemoteControlApp(
         }
         if (musicAllowed && musicWindow.page >= 0) {
             PlayerRoom(settings.pairing, initialPage = musicWindow.page, close = musicWindow::close)
-        }
-        briefPage?.let { document ->
-            BriefDesk(
-                document,
-                close = { briefPage = null },
-                accountCurrent = { BriefSource.isCurrentAccount(context, document.account) },
-            )
         }
     }
 }
