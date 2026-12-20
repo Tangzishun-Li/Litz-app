@@ -48,8 +48,11 @@ internal fun BookSwitch(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Strong(label, 16, lines = if (showFullText) Int.MAX_VALUE else 1)
-            if (explain.isNotBlank()) Small(explain, lines = if (showFullText) Int.MAX_VALUE else 3)
+            val textWidth = if (showFullText) Modifier.fillMaxWidth() else Modifier
+            Strong(label, 16, modifier = textWidth, lines = if (showFullText) Int.MAX_VALUE else 1)
+            if (explain.isNotBlank()) {
+                Small(explain, modifier = textWidth, lines = if (showFullText) Int.MAX_VALUE else 3)
+            }
         }
         Switch(on, null)
     }

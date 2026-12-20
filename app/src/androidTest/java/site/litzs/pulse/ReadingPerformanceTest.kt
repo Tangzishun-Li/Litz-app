@@ -488,7 +488,9 @@ class ReadingPerformanceTest {
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val layout = layouts.single()
             assertEquals(label, fontScale, layout.layoutInput.density.fontScale, .01f)
-            assertFalse(label, layout.hasVisualOverflow)
+            val details = "$label size=${layout.size} lines=${layout.lineCount} " +
+                "widthOverflow=${layout.didOverflowWidth} heightOverflow=${layout.didOverflowHeight}"
+            assertFalse(details, layout.hasVisualOverflow)
             assertEquals(label, label.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
         }
         try {
@@ -499,6 +501,7 @@ class ReadingPerformanceTest {
                 assertEquals(widthDp, host.resources.configuration.screenWidthDp)
                 val entry = settingOnHome("阅读器设置")
                 assertReadable("阅读器设置", inSettingsHome)
+                assertReadable("音量键、方向键和翻页器", inSettingsHome)
                 openPageKeySettings(entry)
                 assertReadable("按键翻页", !inSettingsHome)
                 for (label in listOf(volumePageKey, hardwarePageKey)) {

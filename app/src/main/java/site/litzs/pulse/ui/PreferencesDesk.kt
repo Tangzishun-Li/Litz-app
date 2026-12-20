@@ -159,8 +159,8 @@ private fun SettingRow(icon:Mark,title:String,sub:String,action:()->Unit) {
         horizontalArrangement=Arrangement.spacedBy(13.dp),verticalAlignment=Alignment.CenterVertically) {
         Glyph(icon,Tide,22.dp)
         Column(Modifier.weight(1f)) {
-            Strong(title, 16, lines = 2)
-            Small(sub)
+            Strong(title, 16, modifier = Modifier.fillMaxWidth(), lines = 2)
+            Small(sub, modifier = Modifier.fillMaxWidth())
         }
         Glyph(Mark.NEXT,Quiet,17.dp)
     }
