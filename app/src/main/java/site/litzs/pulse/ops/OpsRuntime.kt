@@ -307,11 +307,11 @@ internal object OpsRuntime {
                 }
             }
         }
-        val cache = try {
+        val cache = (try {
             OpsCache(OpsVault(app)).load(account)
         } catch (_: Exception) {
             null
-        } ?: return hidden(prefs, "尚未同步巡检数据")
+        }) ?: return hidden(prefs, "尚未同步巡检数据")
         val raw = cache.summaryRaw ?: return hidden(prefs, "尚未同步巡检数据")
         val base = try {
             OpsProtocol.parseSummary(raw)

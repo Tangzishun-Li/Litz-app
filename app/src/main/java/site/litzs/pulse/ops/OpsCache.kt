@@ -72,7 +72,7 @@ internal object OpsCacheCodec {
         val summaryRaw = if (o.has("summary") && !o.isNull("summary")) {
             val value = o.get("summary")
             require(value is String) { "缓存摘要类型无效" }
-            value
+            value as String
         } else {
             null
         }
@@ -85,7 +85,7 @@ internal object OpsCacheCodec {
                 require(key in OpsPolicy.HOSTS) { "缓存主机无效" }
                 val value = historiesObject.get(key)
                 require(value is String) { "缓存历史类型无效" }
-                histories[key] = value
+                histories[key] = value as String
             }
         }
         val active = LinkedHashMap<String, OpsEvent>()
@@ -93,7 +93,7 @@ internal object OpsCacheCodec {
         for (i in 0 until activeArray.length()) {
             val item = activeArray.get(i)
             require(item is JSONObject) { "缓存事件类型无效" }
-            val event = OpsProtocol.parseCachedEvent(item)
+            val event = OpsProtocol.parseCachedEvent(item as JSONObject)
             active[OpsPolicy.eventKey(event)] = event
         }
         val notified = LinkedHashMap<String, Long>()
@@ -112,7 +112,7 @@ internal object OpsCacheCodec {
         for (i in 0 until recoveredArray.length()) {
             val item = recoveredArray.get(i)
             require(item is JSONObject) { "缓存恢复事件类型无效" }
-            val event = OpsProtocol.parseCachedEvent(item)
+            val event = OpsProtocol.parseCachedEvent(item as JSONObject)
             require(event.phase == "recovered") { "缓存恢复阶段无效" }
             recovered[OpsPolicy.eventKey(event)] = event
         }
