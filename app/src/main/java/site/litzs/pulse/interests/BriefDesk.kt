@@ -72,6 +72,8 @@ internal fun BriefDesk(
     var help by remember { mutableStateOf(false) }
     val accountRevision by ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
     val briefSession = session?.takeIf { it.account == document.account }
+    val mediaAccountCurrent: () -> Boolean =
+        if (session != null && briefSession == null) ({ false }) else accountCurrent
     val initialStyle = style ?: if (briefSession != null) briefSession.shelf.value.style
         else ReadingStyle(showImage = false, autoImages = false)
     val readingStyle by produceState(initialStyle, briefSession, style, document.account) {
@@ -324,7 +326,7 @@ internal fun BriefDesk(
                                 pictures = pictures,
                                 session = briefSession,
                                 account = document.account,
-                                accountCurrent = accountCurrent,
+                                accountCurrent = mediaAccountCurrent,
                                 style = readingStyle,
                                 onSave = { record(row, pick, true) },
                                 onIgnore = { record(row, pick, false) },
@@ -361,7 +363,7 @@ internal fun BriefDesk(
                                     pictures = pictures,
                                     session = briefSession,
                                     account = document.account,
-                                    accountCurrent = accountCurrent,
+                                    accountCurrent = mediaAccountCurrent,
                                     style = readingStyle,
                                     onSave = { record(row, picks[row.key], true) },
                                     onIgnore = { record(row, picks[row.key], false) },
@@ -646,23 +648,18 @@ private suspend fun loadBriefPicture(
     url: String,
     automatic: Boolean,
 ): ImageBitmap {
+    fun check() {
+        if (!accountCurrent()) throw IllegalStateException("当前 RSS 账号或缓存已变化")
+    }
+    check()
     val gateway = BriefSource.isGatewayAccount(c, account)
     val gatewayId = GatewayImages.id(url)
     val target = if (gatewayId != null) {
-        if (!gateway) {
-            if (!accountCurrent()) throw CancellationException("当前 RSS 账号已变化")
-            return withContext(Dispatchers.IO) {
-                pictures.peek(url, 720)?.asImageBitmap()
-            } ?: throw IllegalStateException("网关图片不可用")
-        }
+        if (!gateway) throw IllegalStateException("网关图片不可用")
         url
     } else {
         GatewayImages.image(url, gateway) ?: throw IllegalStateException("图片地址无效")
     }
-    fun check() {
-        if (!accountCurrent()) throw CancellationException("当前 RSS 账号或缓存已变化")
-    }
-    check()
     val ticket = RssRequests.reading.generation.value
     val bitmap = pictures.get(target, 720, automatic, fetch = {
         check()

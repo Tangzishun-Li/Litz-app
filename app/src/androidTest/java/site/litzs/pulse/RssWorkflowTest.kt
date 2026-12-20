@@ -3294,14 +3294,14 @@ class RssWorkflowTest {
         libraries.add(account)
         val vault = VaultSnapshot(c)
         vault.clear()
-        val gatewayRef = "litz-rss:" + "cd".repeat(32)
+        val secondUrl = "https://images.invalid/r.png?w=480"
         val html = """
             <html><body>
             <h2>🔥 最近在升温</h2>
             <p><strong>01 <a href="https://github.com/example/hot-1">example/hot-1</a> · 合成热榜一</strong><br>
             <img src="https://images.invalid/q.png?w=640&utm_source=fixture"><em>查询插图</em><br>查询缓存图片说明。</p>
             <p><strong>02 <a href="https://github.com/example/hot-2">example/hot-2</a> · 合成热榜二</strong><br>
-            <figure data-media="image" data-url="./$gatewayRef" data-label="网关头图"></figure><br>网关认证图片说明。</p>
+            <img src="$secondUrl&utm_source=fixture"><em>第二插图</em><br>第二缓存图片说明。</p>
             <p><strong>03 example/hot-1 · 重复条目</strong><br>重复说明。</p>
             <p><strong>04 example/hot-3 · 合成热榜三</strong><br>合成说明四。</p>
             <p><strong>05 example/hot-4 · 合成热榜四</strong><br>合成说明五。</p>
@@ -3334,7 +3334,7 @@ class RssWorkflowTest {
         assertTrue(afterIgnore.picks.none { it.item.key == ignored.item.key })
         assertTrue(afterIgnore.picks.any { it.item.repo == "example/china-3" })
         cacheBriefImage(account, "https://images.invalid/q.png?w=640")
-        cacheBriefImage(account, gatewayRef)
+        cacheBriefImage(account, secondUrl)
         fun display(item: BriefItem) = if (item.kind == BriefItemKind.REPOSITORY) item.repo else item.title
         fun awaitTitle(index: Int, text: String) {
             ui.waitUntil(8_000) {
@@ -3378,7 +3378,7 @@ class RssWorkflowTest {
             awaitTitle(1, "example/hot-2")
             ui.waitUntil(8_000) {
                 ui.onAllNodesWithTag("brief-image-1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
-                    ui.onAllNodesWithContentDescription("网关头图", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                    ui.onAllNodesWithContentDescription("第二插图", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, "example/hot-1")
@@ -3740,9 +3740,10 @@ class RssWorkflowTest {
                 val item = document.digest.items.first { it.repo == "example/brief-gateway" }
                 assertEquals(ref, item.image)
                 assertEquals("网关头图", item.caption)
+                val activeSession = mutableStateOf<ReaderSession?>(active)
                 ui.setContent {
                     ChajianTheme {
-                        BriefDesk(document, close = {}, accountCurrent = { true }, session = active)
+                        BriefDesk(document, close = {}, accountCurrent = { true }, session = activeSession.value)
                     }
                 }
                 ui.waitUntil(8_000) {
@@ -3762,12 +3763,132 @@ class RssWorkflowTest {
                 assertTrue(cached.width in 3..720)
                 assertTrue("cached image must not contact the signed gateway again", signed.size == 1)
                 assertTrue(java.io.File(c.cacheDir, "rss-media/${remote.account}").listFiles().orEmpty().isNotEmpty())
+                ui.runOnIdle { activeSession.value = null }
+                ui.waitUntil(8_000) {
+                    ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                        ui.onAllNodesWithContentDescription("网关头图", useUnmergedTree = true)
+                            .fetchSemanticsNodes().isNotEmpty()
+                }
+                assertTrue("cached detached reuse must not contact the signed gateway", signed.size == 1)
             } finally {
                 runCatching { session?.stop() }
                 vault.restore()
                 runBlocking { runCatching { InterestVault(c).load() } }
                 ReaderSchedule.changed(c, previous)
             }
+        }
+    }
+
+    @Test fun briefDeskRejectsGatewayMediaOutsideGatewayAccountAndShowsOfflinePlaceholder() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ref = "litz-rss:" + "ef".repeat(32)
+        val html = """
+            <html><body><h2>值得早发现</h2>
+            <p><strong>01 example/gateway-ref · 合成网关</strong><br><figure data-media="image" data-url="$ref" data-label="网关头图"></figure><br>合成说明一。</p>
+            <p><strong>02 example/offline · 合成离线</strong><br><img src="https://images.invalid/offline.png?w=640" alt="离线插图"><br>合成说明二。</p>
+            </body></html>
+        """.trimIndent()
+        val source = BriefFixture(
+            listOf(RssEntry("brief-daily", 91L, "合成离线日报", "https://example.invalid/brief",
+                1_797_000_000L, "合成离线摘要", true, false, html)),
+            "GitHub 项目雷达",
+        ).also { libraries.add(it.account) }
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val offline = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            calls.add(chain.request())
+            throw java.io.IOException("synthetic offline")
+        }.build()
+        var session: ReaderSession? = null
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, source.account)
+            val active = ReaderSession(c, source, offline)
+            session = active
+            runBlocking {
+                active.sync(source.account, null)
+                active.open()
+            }
+            val document = checkNotNull(BriefSource.latestForCurrent(c))
+            assertTrue(document.digest.items[0].image.startsWith("litz-rss:"))
+            ui.setContent {
+                ChajianTheme {
+                    BriefDesk(document, close = {}, accountCurrent = { true }, session = active)
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-placeholder-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("图片暂时不可用", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-placeholder-1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(ui.onAllNodesWithTag("brief-image-1", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+            assertTrue("non-gateway account must not fetch gateway media as an external image",
+                calls.none { it.url.host.contains("litz") || it.url.encodedPath.contains("rss") })
+            assertTrue("offline HTTPS media request should be attempted then fall back to placeholder",
+                calls.any { it.url.encodedPath.endsWith("/offline.png") && it.url.queryParameter("w") == "640" })
+        } finally {
+            runCatching { session?.stop() }
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefDeskRejectsMediaForMismatchedSessionAccount() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val documentAccount = "a".repeat(64)
+        val url = "https://images.invalid/mismatch.png?w=640"
+        val html = """
+            <html><body><h2>值得早发现</h2>
+            <p><strong>01 example/mismatch · 合成不匹配</strong><br><img src="$url&utm_source=fixture"><em>不匹配图注</em><br>合成说明。</p>
+            </body></html>
+        """.trimIndent()
+        val digest = BriefParser.parse(html, java.time.LocalDate.of(2026, 12, 19), "mismatch")
+        val document = BriefDocument(documentAccount, 91L, "GitHub 项目雷达", "mismatch", "合成不匹配日报",
+            java.time.LocalDate.of(2026, 12, 19), digest)
+        cacheBriefImage(documentAccount, url)
+        val otherSource = briefFixture()
+        val otherSession = ReaderSession(c, otherSource)
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ui.setContent {
+                ChajianTheme {
+                    BriefDesk(document, close = {}, accountCurrent = { true }, session = otherSession)
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-placeholder-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("图片暂时不可用", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("a mismatched session must not expose another account's cached media",
+                ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        } finally {
+            otherSession.stop()
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
         }
     }
 

@@ -266,7 +266,9 @@ private fun parseHeader(rawText: String, anchorHrefs: List<String>): Header? {
 
 private fun extractExtra(element: Element, stripHeader: Boolean = false): Extra {
     val image = element.selectFirst("img")
-    val figure = element.selectFirst("figure")
+    val figure = element.select("figure").firstOrNull {
+        it.attr("data-media").ifBlank { "image" } == "image"
+    }
     val rawImage = image?.let { it.attr("src").ifBlank { it.attr("data-src") } }
         ?.takeIf { it.isNotBlank() } ?: figure?.attr("data-url").orEmpty()
     val alt = image?.attr("alt").orEmpty()
