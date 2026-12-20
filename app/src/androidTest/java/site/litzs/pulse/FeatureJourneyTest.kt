@@ -76,6 +76,18 @@ class FeatureJourneyTest {
         waitText("设备监控  ",true)
         up()
         enter("设备总览","前台每",true)
+        tap("飞牛 NAS")
+        waitText("线路与容器")
+        tap("线路与容器")
+        waitText("暂时连不上网关")
+        ui.onNodeWithContentDescription("刷新网关状态").assertIsDisplayed()
+        leave()
+        waitText("线路与容器",true)
+        leave()
+        waitText("前台每",true)
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithTag("litz-return-destination").fetchSemanticsNodes().isEmpty()
+        }
         up()
         enter("桌面小组件","款样式",true)
         up()

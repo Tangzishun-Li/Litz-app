@@ -118,6 +118,7 @@ enum class Part(val title: String, val explanation: String) {
             TOOLS -> RemoteWidget().updateAll(app)
             else -> ShelfCards.redraw(app, this)
         }
+        if (this == DEVICES) site.litzs.pulse.ops.OpsRuntime.onModuleChanged(app, enabled)
     }
 }
 

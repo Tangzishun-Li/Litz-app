@@ -23,8 +23,10 @@ from nas_delivery import Delivery
 from device_access import DeviceAccess
 from device_profile import profile
 import desktop
+import gateway_status
 import update_cache
 import library_store
+import ops
 from music_stream import AudioStream
 from manage import state_dir, digest
 from sampler import samples, http
@@ -126,6 +128,8 @@ class Gateway:
         self.feeds=Feeds(self.root)
         self.desktop_count = desktop.UnreadCount(lambda: self.feeds.settings()[0])
         self.upload=threading.Lock()
+        self.ops=ops.Ops(self.root)
+        self.ops.start()
         if monitor:
             threading.Thread(target=self.monitor,daemon=True).start()
 
@@ -246,6 +250,8 @@ class Gateway:
         audience="hub" if prefix=="pulse" else "seoul"
         path="/"+suffix
         handler=SimpleNamespace(headers=headers(env),command=method,path=path,rfile=env["wsgi.input"])
+        if audience=="seoul" and path.startswith("/ops/"):
+            return self.ops_route(env,start,handler,path,method)
         if audience=="seoul" and (path in WORKER or path == "/agent/audio") and method=="POST":
             size=int(env.get("CONTENT_LENGTH") or 0)
             check(0<size<=4096,413)
@@ -267,6 +273,10 @@ class Gateway:
                 handler.rfile.read(size),handler.headers.get("Authorization",""))
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
         check(self.phone[audience].verify(handler),401)
+        if audience == "seoul" and path == "/gateway/status":
+            check(method == "GET", 405)
+            check(not env.get("HTTP_AUTHORIZATION"), 400)
+            return result(start, 200, gateway_status.read())
         if audience == "seoul" and path == "/desktop/link":
             check(secure_entry(env) and method == "POST", 401)
             status, reply = desktop.link(self.root, handler.verified_body)
@@ -328,6 +338,38 @@ class Gateway:
                 audio.close()
                 raise
         return result(start,200,self.db.phone(path,body))
+
+    def ops_route(self,env,start,handler,path,method):
+        if not ops.Ops.enabled():
+            raise Problem(404)
+        check(secure_entry(env),403)
+        self.ops.start()
+        if path == "/ops/v1/report":
+            check(method == "POST",405)
+            length=env.get("CONTENT_LENGTH","")
+            check(isinstance(length,str) and re.fullmatch(r"[0-9]{1,64}",length),400)
+            size=int(length)
+            check(size <= ops.MAX_REPORT,413)
+            body=handler.rfile.read(size) if size else b""
+            check(len(body) == size,400)
+            self.ops.report(handler.headers,body,env.get("CONTENT_TYPE",""))
+            return result(start,204)
+        check(method == "GET",405)
+        check(self.phone["seoul"].verify(handler),401)
+        if path == "/ops/v1/summary":
+            data=self.ops.summary()
+        elif path.startswith("/ops/v1/history/"):
+            host=path[len("/ops/v1/history/"):]
+            check(host in ops.HOSTS,404,"not_found")
+            data=self.ops.history(host)
+        elif path.startswith("/ops/v1/events/"):
+            after=path[len("/ops/v1/events/"):]
+            check(re.fullmatch(r"[0-9]{1,19}",after) is not None,400)
+            check(int(after) <= ops.MAX_INT,400)
+            data=self.ops.events(int(after))
+        else:
+            raise Problem(404)
+        return result(start,200,ops.encode(data))
 
 
 def create():

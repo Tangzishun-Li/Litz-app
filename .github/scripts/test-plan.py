@@ -11,12 +11,12 @@ groups = {
     "navigation": "NavigationTest PhoneStudioTest PreviewDeskTest",
     "feeds": "RssWorkflowTest",
     "features": "FeatureJourneyTest",
-    "interactions": "InteractionRegressionTest MacPairingTest DesktopActionsTest RealtimeSyncTest",
+    "interactions": "InteractionRegressionTest MacPairingTest DesktopActionsTest RealtimeSyncTest OpsBridgeTest",
     "tools": "PhoneProofTest DistributionTest FeedAndWidgetTest QuotaProvidersTest QuotaStorageTest MobileShelfTest MusicShelfUiTest MusicSetupTest TrafficDeviceTest ArchiveAndStudioTest",
     "data": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
     "widgets": "ReadingWidgetTest VisualChecks",
     "screenFixtures": "MobileShelfTest#dashboard TrafficDeviceTest#subscriptionSamples",
-    "screens": "GalleryTest InterestJourneyTest",
+    "screens": "GalleryTest InterestJourneyTest OpsUiTest",
     "download": "PackageStreamTest",
     "gateway": "GatewayRoundTripTest",
     "startup": "LaunchFixtureTest",
@@ -42,6 +42,8 @@ groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsF
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
 groups["music17"] += " RssWorkflowTest CloudPlaylistTest"
 groups["music17"] += " DesktopActionsTest RealtimeSyncTest"
+groups["interactions"] += " GatewayStatusTest"
+groups["music17"] += " GatewayStatusTest"
 groups["screens"] += " RssWorkflowTest#sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch"
 groups["transport17"] += " ReadingPerformanceTest#physicalPageKeysRespectFocusDirectionLongPressAndBoundaries"
 groups["transport17"] += " ReadingPerformanceTest#realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled"
@@ -77,11 +79,17 @@ manual = {
 
 base = Path("app/src/androidTest/java/site/litzs/pulse")
 found = set()
+packages = {}
 for path in base.rglob("*.kt"):
     content = path.read_text(encoding="utf-8")
     methods = re.findall(r"@Test\s+(?:@\S+\s+)*fun\s+(\w+)\s*\(", content)
     if len(methods) != len(re.findall(r"@Test\b", content)):
         raise SystemExit(f"Check manual or parameterized cases in {path.name}")
+    if methods:
+        package = re.search(r"^package\s+(site\.litzs\.pulse(?:\.\w+)*)\s*$", content, re.M)
+        if not package or path.stem in packages:
+            raise SystemExit(f"Missing package or duplicate test class in {path.name}")
+        packages[path.stem] = package[1]
     found.update(f"{path.stem}#{method}" for method in methods)
 
 def selected(name):
@@ -150,4 +158,4 @@ elif sys.argv[1] == "verify":
     if sorted(results) != sorted(expected):
         raise SystemExit(f"{group}: expected {len(expected)}, ran {len(results)}, differences {sorted(expected ^ set(results))}")
 else:
-    print(",".join("site.litzs.pulse."+name for name in groups[sys.argv[1]].split()))
+    print(",".join(packages[name.split("#", 1)[0]]+"."+name for name in groups[sys.argv[1]].split()))

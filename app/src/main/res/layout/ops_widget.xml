@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ops_widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/ops_widget_bg"
+    android:orientation="vertical"
+    android:padding="14dp"
+    android:contentDescription="巡检与备份">
+    <TextView
+        android:id="@+id/ops_widget_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="巡检与备份"
+        android:textColor="#17283e"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:maxLines="1" />
+    <TextView
+        android:id="@+id/ops_widget_state"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="巡检已关闭"
+        android:textColor="#087865"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:maxLines="2" />
+    <TextView
+        android:id="@+id/ops_widget_detail"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:text="在设置或设备中开启巡检后显示摘要"
+        android:textColor="#617086"
+        android:textSize="12sp"
+        android:maxLines="5" />
+</LinearLayout>

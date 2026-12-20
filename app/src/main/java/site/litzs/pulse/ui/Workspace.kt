@@ -61,6 +61,11 @@ internal enum class Destination(
     CONNECTION("连接设置", "site.litzs.pulse.OPEN_CONNECTION"),
     MANAGE("设备管理", "site.litzs.pulse.OPEN_MANAGE", Part.DEVICES),
     DETAIL("设备详情", null, Part.DEVICES),
+    GATEWAY("飞牛网关", null, Part.DEVICES),
+    NAS("飞牛 NAS", null, Part.DEVICES),
+    OPS("巡检与备份", "site.litzs.pulse.OPEN_OPS", Part.DEVICES),
+    OPS_BACKUP("备份中心", null, Part.DEVICES),
+    OPS_SETTINGS("巡检设置", null, Part.DEVICES),
     INTERESTS("兴趣馆", "site.litzs.pulse.OPEN_INTERESTS", Part.INTERESTS),
     READ_YOU("RSS 阅读", "site.litzs.pulse.OPEN_READ_YOU", Part.READ_YOU),
     RSS_RESUME("继续读文章", null, Part.READ_YOU),
@@ -561,6 +566,10 @@ internal fun Workspace(
             item {
                 if(settings.localOnly) PairingBanner{open(Destination.CONNECTION)}
                 else NetworkHero(settings, status) { open(Destination.DEVICES) }
+            }
+        if (!library && Part.DEVICES in active)
+            item {
+                site.litzs.pulse.ops.OpsWorkspaceCard { open(Destination.OPS) }
             }
         if (!library && active.any { it==Part.MUSIC || it==Part.READER })
             item { ActivityTimeCard(open) }

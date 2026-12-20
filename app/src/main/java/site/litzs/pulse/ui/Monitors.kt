@@ -26,6 +26,10 @@ import kotlin.math.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import site.litzs.pulse.data.*
+import site.litzs.pulse.ops.NasDeviceRow
+import site.litzs.pulse.ops.OpsDeviceInline
+import site.litzs.pulse.ops.OpsDeviceSection
+import site.litzs.pulse.ops.OpsShortcut
 import site.litzs.pulse.widget.*
 
 internal data class HostView(
@@ -153,6 +157,7 @@ private fun ServerCard(row: HostView, click: () -> Unit) {
                 Small("下行 " + formatTraffic(n.rx) + "    上行 " + formatTraffic(n.tx))
             }
         }
+        OpsDeviceInline(row.d.node)
     }
 }
 
@@ -169,6 +174,7 @@ internal fun Monitors(
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Heading("设备总览","添加第一台主机"){}
             PairingBanner{open(Destination.CONNECTION)}
+            NasDeviceRow(open)
             Shortcut(Mark.SERVER,"自托管服务","在自己的 VPS 上部署 Litz，生成手机配对码"){open(Destination.CONNECTION)}
             Notice("绑定后，在设备管理中添加 Windows 或 Linux 采集器。离线时仍可查看最后一次读数。")
             ProjectGuideLink()
@@ -309,6 +315,7 @@ internal fun Monitors(
                 }
             }
         }
+        if (!search) item { NasDeviceRow(open) }
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -340,6 +347,7 @@ internal fun Monitors(
         if (results.isEmpty())
             item { Notice(if (hosts.isEmpty()) "还没有显示设备，可以在管理中添加或恢复。" else "没有匹配的设备，试试点选全部。") }
         item { Shortcut(Mark.ADD, "添加或管理设备", "新设备配对、分组、置顶与隐藏") { open(Destination.MANAGE) } }
+        if (!search) item { OpsShortcut(open) }
     }
 }
 
@@ -885,5 +893,6 @@ internal fun DeviceDetail(s: SettingsState, id: String, open: (Destination) -> U
                     open(Destination.RSS)
                 }
             }
+        item { OpsDeviceSection(target.node, open) }
     }
 }

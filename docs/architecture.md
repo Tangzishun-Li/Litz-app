@@ -28,6 +28,7 @@ Litz 是一个独立的 Android 安装包。移动端的模块在同一进程内
 | [RSS 阅读](rss-reader.md) · [ReaderStore](../app/src/main/java/site/litzs/pulse/rss/ReaderStore.kt) · [ReaderSchedule](../app/src/main/java/site/litzs/pulse/rss/ReaderSchedule.kt) | 网关、直连与本地账号各有离线库。阅读任务按当前账号调度，和维护抓取分开。停用模块取消定时读取并隐藏文章卡内容，已下载资料留在手机 |
 | [BlogStudio.kt](../app/src/main/java/site/litzs/pulse/data/BlogStudio.kt) | 本机草稿、兼容 `/api/studio` 的站点会话、文章、版本记录与提交。遇到写入冲突要求重新核对。可选的设备写入方式要求站点另行授权，并为每个请求核对设备签名。通用网关不授予站点权限 |
 | [gateway.py](../selfhost/gateway.py) | 可选 HTTPS 反代后的单用户 WSGI 服务，分开处理手机、采集器、NAS 和备份访问 |
+| [ops.py](../selfhost/ops.py) | 默认关闭的独立服务器巡检/备份模块，独立 SQLite、写入凭据、事件回放、30 天历史与在线检查线程；不改原网关协议 |
 
 新增模块时，在 `Part` 注册固定 ID，给出入口与设置项，并为停用、已固定但不可用、重新启用三种场景写测试。保留原 ID 可避免升级后丢失底栏选择。周期工作使用独立名称，写入缓存前复核启用状态和服务身份。涉及新敏感字段时，应先更新[备份清单](privacy.md)，只导出明确允许的字段。
 

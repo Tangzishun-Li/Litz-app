@@ -32,6 +32,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.ReaderCards
+import site.litzs.pulse.ops.OpsWidget
+import site.litzs.pulse.ops.OpsWidgetSample
 import site.litzs.pulse.ui.*
 
 internal object WidgetListChanges {
@@ -90,6 +92,7 @@ internal fun WidgetLibrary(
     var adding by rememberSaveable { mutableStateOf("") }
     var playbackCount by remember {mutableIntStateOf(0)}
     var recordIds by remember {mutableStateOf<Map<RecordStyle,List<Int>>>(emptyMap())}
+    var opsIds by remember { mutableStateOf(emptyList<Int>()) }
     fun addRecord(style:RecordStyle) {
         help=if(runCatching {style.pin(context)}.getOrDefault(false))"请在桌面确认添加"+style.label
             else "长按桌面空白处，在「小组件 → Litz」中选择"+style.label+"。"
@@ -99,6 +102,13 @@ internal fun WidgetLibrary(
             else "长按桌面空白处，在「小组件 → Litz」中选择随身听。"
     }
     var previousCount by rememberSaveable { mutableIntStateOf(0) }
+    fun addOps() {
+        previousCount = opsIds.size
+        val sent = runCatching { OpsWidget.pin(context) }.getOrDefault(false)
+        adding = if (sent) "OPS" else ""
+        help = if (sent) "请在桌面确认添加巡检与备份"
+            else "长按桌面空白处，在「小组件 → Litz」中选择巡检与备份。"
+    }
     val active = LocalParts.current
     val hosts = Device.visible(settings)
     val routes = listOf("样式库", "已在桌面", "刷新计划")
@@ -131,6 +141,11 @@ internal fun WidgetLibrary(
                     ownedIds = if (Part.TRAFFIC in active) OwnedCards.ids(context).sorted() else emptyList()
                     playbackCount=system.getAppWidgetIds(ComponentName(context,PlaybackCard::class.java)).size
                     recordIds=RecordStyle.entries.associateWith { it.ids(context).sorted() }
+                    opsIds = if (Part.DEVICES in active) OpsWidget.ids(context).sorted() else emptyList()
+                    if (adding == "OPS" && opsIds.size > previousCount) {
+                        help = "巡检与备份已添加到桌面"
+                        adding = ""
+                    }
                     counts =
                         parts.associateWith {
                             when (it) {
@@ -188,11 +203,12 @@ internal fun WidgetLibrary(
             Heading(
                 "小组件",
                 ((if (Part.DEVICES in active) Face.entries.size else 0) +
+                        (if (Part.DEVICES in active) 1 else 0) +
                         parts.size + (if (Part.TRAFFIC in active) 1 else 0) +
                         (if (Part.READER in active) 2 else 0))
                     .toString() +
                     " 款样式  ·  " +
-                    (cards.orEmpty().size + counts.values.sum() + ownedIds.size) +
+                    (cards.orEmpty().size + counts.values.sum() + ownedIds.size + opsIds.size) +
                     " 张已添加",
             ) {
                 if (parts.isNotEmpty() || Part.DEVICES in active)
@@ -234,6 +250,7 @@ internal fun WidgetLibrary(
             }
             if (Part.DEVICES in active) {
                 item { Section("设备监控") }
+                item { OpsWidgetSample(opsIds.size, ::addOps) }
                 if (hosts.isEmpty()) item { Notice("在设备管理中恢复或添加主机后即可制作设备卡。") }
                 else
                     items(
@@ -291,7 +308,8 @@ internal fun WidgetLibrary(
                 val existing=recordIds[style].orEmpty()
                 if(existing.isNotEmpty()) item { RecordSample(style,existing,true){addRecord(style)} }
             }
-            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0 && ownedIds.isEmpty() && recordIds.values.all { it.isEmpty() })
+            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0 && ownedIds.isEmpty() &&
+                opsIds.isEmpty() && recordIds.values.all { it.isEmpty() })
                 item { Shortcut(Mark.ADD, "还没有卡片", "浏览样式库，添加第一张") { choice = 0 } }
             if (Part.DEVICES in active)
                 items(cards.orEmpty(), key = { it.id }) { card ->
@@ -320,6 +338,8 @@ internal fun WidgetLibrary(
                     }
                 }
             if (Part.TRAFFIC in active) items(ownedIds, key = { "owned-" + it }) { OwnedWidgetEntry(it) }
+            if (Part.DEVICES in active && opsIds.isNotEmpty())
+                item { OpsWidgetSample(opsIds.size, ::addOps) }
             if (Part.TRAFFIC in active)
                 items(trafficIds, key = { "traffic" + it }) { id ->
                     val rev by WidgetListChanges.revision.collectAsState()

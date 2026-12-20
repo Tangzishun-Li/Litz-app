@@ -82,6 +82,10 @@ Mac 凭据只允许读取 `GET /pulse-edge/desktop` 的状态摘要。未授权�
 
 未读数来自已配置的 [FreshRSS 全部未读计数](https://github.com/FreshRSS/FreshRSS/blob/edge/p/api/greader.php#L494-L550)，不抓取正文，也不标记已读。每次读取最多等候 2.5 秒，同一进程合并并发查询，成功结果最多复用 60 秒，失败后 15 秒内不重复请求。计数缺失表示暂时不可用，只有明确返回 0 才表示没有未读。仅在手机上直连 FreshRSS 时，网关没有这项数据。
 
+### 飞牛网关状态
+
+在手机的 **设备总览 → 飞牛 NAS → 线路与容器** 查看选用线路、连接健康和 Docker 容器快照。默认关闭，沿用手机绑定。按[只读接入说明](gateway-devices.md)配置同机状态服务，无须向手机提供网页管理口令。
+
 ### 已绑定设备的配置恢复
 
 已经在同一手机上绑定过、且手机仍保有原监控地址和私钥时，可以从原网关恢复缺失的服务地址。新装应用或已清除手机数据时请走正常配对。不要为一次普通更新使用 `pair --replace`。
@@ -249,6 +253,10 @@ python3 export_codex_quota.py "$HOME/litz-quota.json" &&
 ### 加密备份
 
 先在服务器运行 `docker compose exec litz python manage.py backup-token`。手机进入 **设置 → 本机资料与备份 → 服务器**，填 `https://litz.example.org/backup`，用户名留空，粘贴备份令牌。另设一个备份密码。网关只接收 `Litz-backup.zip`，单文件上限 4 GiB。需要多版历史时请另存本地 ZIP 或使用支持历史版本的 WebDAV。
+
+### 服务器巡检与备份中心（默认关闭）
+
+独立巡检服务默认关闭，不改变原网关路由、NAS 接口和已有数据。它需要单独的 Windows 写入凭据文件，手机只通过已有绑定签名读取；启用前请阅读[受控自托管说明](ops-selfhost.md)。
 
 ## 五、维护与排查
 

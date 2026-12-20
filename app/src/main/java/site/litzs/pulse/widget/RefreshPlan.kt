@@ -90,6 +90,7 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
     private val dailyTag get() = work + "-date"
 
     fun schedule(ctx: Context, replace: Boolean = false) {
+        if (this == DEVICES) site.litzs.pulse.ops.OpsRuntime.onDevicePlanScheduled(ctx)
         val wm = WorkManager.getInstance(ctx)
         val rule = clock(ctx)
         if (this == RSS) SourceSchedule.reconcile(ctx)
