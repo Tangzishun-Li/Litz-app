@@ -219,16 +219,6 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
     val accountRevision by ServiceProfile.revision.collectAsState()
     var queueSelection by remember(p, tab, accountRevision) { mutableStateOf<List<Track>?>(null) }
     val copies = rememberCloudCopies(tab == 1 || queueSelection != null)
-    val qualityProbe: (suspend () -> MusicQualitySupport?)? = remember(p, account) {
-        val currentAccount = account
-        if (currentAccount != null) {
-            val probe: suspend () -> MusicQualitySupport? = { currentAccount.qualities() }
-            probe
-        } else if (p != null) {
-            val probe: suspend () -> MusicQualitySupport? = { MusicApi.qualities(p) }
-            probe
-        } else null
-    }
     fun playRows(rows: List<Track>, first: Track? = null, fromNas: Boolean = false) {
         if (tab != 1) return play(rows, first)
         val position = rows.indexOfFirst { it === first }.takeIf { it >= 0 }
@@ -743,7 +733,13 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
     }
     if(managing) MusicManagement(doors) { managing=false }
     queueSelection?.let { chosen ->
-        CloudQueueDialog(chosen, emptySet(), copies, busy, { queueSelection = null }, qualityProbe) { songs, quality ->
+        val keys = chosen.filter { it.song && it.source == "netease" }.map { it.key }.distinct()
+        val probe: suspend () -> MusicQualitySupport? = {
+            if (account != null) account.qualities(keys)
+            else if (p != null) MusicApi.qualities(p, keys)
+            else null
+        }
+        CloudQueueDialog(chosen, emptySet(), copies, busy, { queueSelection = null }, probe) { songs, quality ->
             queueSelection = null
             operation("queue", songs.map { it.key }, quality)
         }

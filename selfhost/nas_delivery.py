@@ -204,11 +204,15 @@ def check_manual_track(item, quality, snapshot):
           409, "quality_unavailable")
     problem = music_quality.track_problem(snapshot, quality, item.get("duration"))
     check(not problem, 409, problem)
-    song_id = str(item.get("id", ""))
-    check(bool(re.fullmatch("[1-9][0-9]{0,18}", song_id)), 409, "quality_unavailable")
-    row = _rights_row(song_id, 409)
+    row = manual_track_rights(item)
     bitrate = min(row["dl"], row["pl"])
     check(bitrate >= music_quality.BITRATES[quality], 409, "quality_rights")
+
+
+def manual_track_rights(item):
+    song_id = str(item.get("id", ""))
+    check(bool(re.fullmatch("[1-9][0-9]{0,18}", song_id)), 409, "quality_unavailable")
+    return _rights_row(song_id, 409)
 
 
 def _origin(origin):

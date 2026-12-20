@@ -467,6 +467,7 @@ class AccountDelivery(unittest.TestCase):
         self.claim()
         caps = self.lib.qualities()
         self.assertTrue(caps["manual"])
+        self.assertEqual("account", caps["scope"])
         by = {option["value"]: option for option in caps["options"]}
         self.assertEqual(["auto", "standard", "higher", "high", "lossless"],
                          [option["value"] for option in caps["options"]])
@@ -556,6 +557,35 @@ class AccountDelivery(unittest.TestCase):
         self.assertEqual(0, self.lib.control({"op": "queue", "keys": [self.track["key"]],
                                               "quality": "auto"})["count"])
         self.assertEqual("auto", self.job()["quality"])
+
+    def test_capability_per_song_checks_rights_preview_and_source(self):
+        self.route_http(self.settings(["standard", "higher", "high"]))
+        self.permissions()
+        caps = self.lib.qualities({"keys": [self.track["key"]]})
+        self.assertEqual("tracks", caps["scope"])
+        by = {option["value"]: option for option in caps["options"]}
+        for value in ("standard", "higher", "high"):
+            self.assertTrue(by[value]["available"], value)
+        self.assertFalse(by["lossless"]["available"])
+        self.permissions(pl=128000, dl=128000)
+        caps = self.lib.qualities({"keys": [self.track["key"]]})
+        by = {option["value"]: option for option in caps["options"]}
+        self.assertTrue(by["standard"]["available"])
+        self.assertFalse(by["higher"]["available"])
+        self.assertEqual("track_rights", by["high"]["reason"])
+        self.permissions(freeTrialInfo={"start": 0})
+        caps = self.lib.qualities({"keys": [self.track["key"]]})
+        by = {option["value"]: option for option in caps["options"]}
+        self.assertFalse(by["high"]["available"])
+        self.assertEqual("track_preview", by["high"]["reason"])
+        self.assertIn("试听", by["high"]["reasonText"])
+        with self.lib.connect() as c:
+            c.execute("UPDATE tracks SET item=? WHERE id=?",
+                      (json.dumps(dict(self.track, source="qq"), ensure_ascii=False), self.track["key"]))
+        caps = self.lib.qualities({"keys": [self.track["key"]]})
+        by = {option["value"]: option for option in caps["options"]}
+        self.assertFalse(by["high"]["available"])
+        self.assertEqual("track_unavailable", by["high"]["reason"])
 
     def test_manual_choice_reports_downgrade_and_preserves_retry_selection(self):
         self.route_http(self.settings(["standard", "higher", "high"]))

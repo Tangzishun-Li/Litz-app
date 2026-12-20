@@ -438,8 +438,65 @@ class Library:
             upstream=upstream, error=error,
             receiver_formats=receiver["formats"], receiver_max=receiver["maxBytes"])
 
-    def qualities(self):
-        return self.quality_snapshot()
+    def qualities(self, data=None):
+        snapshot = self.quality_snapshot()
+        keys = []
+        if data is not None:
+            check(isinstance(data, dict) and set(data) == {"keys"}, 400, "invalid")
+            raw = data["keys"]
+            check(isinstance(raw, list) and 1 <= len(raw) <= 100 and all(valid_id(i) for i in raw),
+                  400, "invalid")
+            keys = list(dict.fromkeys(raw))
+        if not keys:
+            snapshot["scope"] = "account"
+            return snapshot
+        with self.connect() as c:
+            items = []
+            for key in keys:
+                r = c.execute("SELECT item FROM tracks WHERE id=?", (key,)).fetchone()
+                check(r, 404, "expired")
+                items.append(json.loads(r[0]))
+        snapshot = dict(snapshot, scope="tracks",
+                        options=[dict(option) for option in snapshot["options"]])
+        rights = {}
+        for option in snapshot["options"]:
+            value = option["value"]
+            if value not in music_quality.MANUAL or not option.get("available"):
+                continue
+            for item in items:
+                if item.get("source") != "netease" or item.get("kind") != "song":
+                    option.update(available=False, reason="track_unavailable",
+                                  reasonText="仅网易云歌曲支持手动音质选择")
+                    break
+                problem = music_quality.track_problem(snapshot, value, item.get("duration"))
+                if problem:
+                    option.update(available=False, reason="track_limit",
+                                  reasonText="所选歌曲超过该档位时长上限（最长 " +
+                                             str(option.get("maxDuration", 0)) + " 秒）")
+                    break
+                identity = str(item.get("id"))
+                if identity not in rights:
+                    try:
+                        rights[identity] = ("ok", nas_delivery.manual_track_rights(item))
+                    except Problem as error:
+                        code = error.code if error.code in (
+                            "quality_rights", "quality_paid", "quality_preview") else "quality_upstream"
+                        rights[identity] = ("error", code)
+                status, detail = rights[identity]
+                if status == "error":
+                    reason, text = {
+                        "quality_rights": ("track_rights", "所选歌曲可用码率不足以使用该档位"),
+                        "quality_paid": ("track_paid", "所选歌曲需要付费购买，未绕过限制"),
+                        "quality_preview": ("track_preview", "所选歌曲仅提供试听，未下载"),
+                        "quality_upstream": ("track_upstream", "暂时无法逐曲核对下载权益，仅可按自动档入库"),
+                    }[detail]
+                    option.update(available=False, reason=reason, reasonText=text)
+                    break
+                if min(detail["dl"], detail["pl"]) < music_quality.BITRATES[value]:
+                    option.update(available=False, reason="track_rights",
+                                  reasonText="所选歌曲可用码率不足以使用该档位")
+                    break
+        return snapshot
 
     def control(self, data):
         now = int(time.time())
@@ -564,6 +621,8 @@ class Library:
         if path == "/music/netease":
             return self.netease.request(self, ORIGIN, body)
         data = decode(body)
+        if path == "/music/qualities":
+            return self.qualities(data)
         if path == "/links/pair":
             return self.pair(data)
         if path in ("/links/remove", "/links/rename"):

@@ -501,6 +501,7 @@ class CloudPlaylistTest {
         val tracks = JSONArray().put(item(961, "雨后")).put(item(962, "橘子汽水"))
         val card = JSONObject().put("state", "ready").put("items", JSONArray().put(liked))
         val writes = CopyOnWriteArrayList<Triple<String, List<String>, String?>>()
+        val probed = CopyOnWriteArrayList<String>()
         val support = MusicQualitySupport.parse(JSONObject()
             .put("manual", true)
             .put("note", "")
@@ -520,7 +521,7 @@ class CloudPlaylistTest {
                 else -> error("unexpected operation")
             }
         }, { _, _ -> error("quality control should be used") },
-            qualityProbe = { support },
+            qualityKeysProbe = { keys -> probed.addAll(keys); support },
             qualityControl = { action, keys, quality ->
                 writes.add(Triple(action, keys, quality))
                 keys.size
@@ -544,6 +545,7 @@ class CloudPlaylistTest {
         }
         ui.onNodeWithText("加入队列").performClick()
         ui.waitUntil(5_000) { writes.size == 1 }
+        assertEquals(listOf(tracks.getJSONObject(1).getString("key")), probed.toList())
         assertEquals(Triple("queue", listOf(tracks.getJSONObject(1).getString("key")), "higher"),
             writes.single())
     }

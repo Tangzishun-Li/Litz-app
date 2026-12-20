@@ -139,10 +139,11 @@ internal object MusicApi {
     }
 
     /** Null means the server has no capability declaration (old gateway) or it is temporarily unavailable. */
-    suspend fun qualities(p: Pairing?): MusicQualitySupport? {
+    suspend fun qualities(p: Pairing?, keys: List<String> = emptyList()): MusicQualitySupport? {
         if (!Seoul.supports(p)) return null
         return try {
-            MusicQualitySupport.parse(Station.call(p, "/music/qualities"))
+            val body = if (keys.isEmpty()) null else JSONObject().put("keys", JSONArray(keys.take(100)))
+            MusicQualitySupport.parse(Station.call(p, "/music/qualities", body))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {

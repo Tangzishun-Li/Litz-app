@@ -27,6 +27,12 @@ internal fun musicQualityReasonText(code: String): String = when (code) {
     "receiver_format" -> "飞牛接收端未声明支持并校验该音质格式"
     "receiver_limit" -> "飞牛接收端声明的文件大小上限不足以容纳该档位"
     "flac_disabled" -> "本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位"
+    "track_rights" -> "所选歌曲可用码率不足以使用该档位"
+    "track_paid" -> "所选歌曲需要付费购买，未绕过限制"
+    "track_preview" -> "所选歌曲仅提供试听，未下载"
+    "track_limit" -> "所选歌曲超过该档位时长或大小上限"
+    "track_unavailable" -> "仅网易云歌曲支持手动音质选择"
+    "track_upstream" -> "暂时无法逐曲核对下载权益，仅可按自动档入库"
     else -> "当前不可选择该音质档位"
 }
 

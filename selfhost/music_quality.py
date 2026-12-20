@@ -33,6 +33,12 @@ REASON_CODES = {
     "receiver_format": "quality_receiver",
     "receiver_limit": "quality_limit",
     "flac_disabled": "quality_lossless_disabled",
+    "track_rights": "quality_rights",
+    "track_paid": "quality_paid",
+    "track_preview": "quality_preview",
+    "track_limit": "quality_limit",
+    "track_unavailable": "quality_unavailable",
+    "track_upstream": "quality_upstream",
 }
 
 

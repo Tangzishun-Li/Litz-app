@@ -519,7 +519,8 @@ private fun ColumnScope.CloudSongs(
         }
     }
     approve?.let { selected ->
-        val probe: suspend () -> MusicQualitySupport? = { api.qualities() }
+        val keys = selected.filter { it.song && it.source == "netease" }.map { it.key }.distinct()
+        val probe: suspend () -> MusicQualitySupport? = { api.qualities(keys) }
         CloudQueueDialog(selected, submitted, copies, busy, { approve = null }, probe) { songs, quality ->
             approve = null
             act("queue", songs, quality)

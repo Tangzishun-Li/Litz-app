@@ -43,6 +43,7 @@ internal class AccountLibrary(
     val cache: CloudCache = CloudCache(),
     private val qualityProbe: (suspend () -> MusicQualitySupport?)? = null,
     private val qualityControl: (suspend (String, List<String>, String) -> Int)? = null,
+    private val qualityKeysProbe: (suspend (List<String>) -> MusicQualitySupport?)? = null,
 ) {
     constructor(c: Context, p: Pairing?) : this(
         { data ->
@@ -72,6 +73,7 @@ internal class AccountLibrary(
         cache = CloudCache.device(c),
         qualityProbe = { MusicApi.qualities(p) },
         qualityControl = { op, keys, quality -> MusicApi.control(p, op, keys, quality) },
+        qualityKeysProbe = { keys -> MusicApi.qualities(p, keys) },
     )
     private fun args(op: String) = JSONObject().put("kind", "account_playlists")
         .put("source", "netease").put("op", op)
@@ -220,7 +222,9 @@ internal class AccountLibrary(
         }
     }
 
-    suspend fun qualities(): MusicQualitySupport? = qualityProbe?.invoke()
+    suspend fun qualities(keys: List<String> = emptyList()): MusicQualitySupport? =
+        if (keys.isNotEmpty() && qualityKeysProbe != null) qualityKeysProbe.invoke(keys)
+        else qualityProbe?.invoke()
 
     suspend fun act(op: String, selection: List<Track>, quality: String? = null): Int {
         require(op == "save" || op == "queue")
