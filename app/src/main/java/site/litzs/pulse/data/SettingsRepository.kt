@@ -183,6 +183,9 @@ class SettingsRepository(context: Context) {
             it[keyLocal] = true
             bumpQuotaAuth(it)
         }
+        withContext(NonCancellable) {
+            site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
+        }
     }
 
     private fun bumpQuotaAuth(prefs: MutablePreferences) {
@@ -228,8 +231,15 @@ class SettingsRepository(context: Context) {
         }
         // A binding change can dismiss the screen and cancel its coroutine.
         withContext(NonCancellable) {
-            try { CloudCache.unpair(app) }
-            finally { OwnedTraffic.stop(app, forget = true) }
+            try {
+                CloudCache.unpair(app)
+            } finally {
+                try {
+                    site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
+                } finally {
+                    OwnedTraffic.stop(app, forget = true)
+                }
+            }
         }
     }
 
@@ -247,7 +257,13 @@ class SettingsRepository(context: Context) {
                 ?: Pairing(PhoneIdentity.HUB, "device-signature", custom?.id.orEmpty(),custom?.server.orEmpty(),custom?.key.orEmpty())).encoded()
             bumpQuotaAuth(prefs)
         }
-        withContext(NonCancellable) { OwnedTraffic.stop(app, forget = true) }
+        withContext(NonCancellable) {
+            try {
+                OwnedTraffic.stop(app, forget = true)
+            } finally {
+                site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, true)
+            }
+        }
     }
 
     val settings: Flow<SettingsState> =

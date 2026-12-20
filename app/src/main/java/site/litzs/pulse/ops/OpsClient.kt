@@ -59,18 +59,18 @@ internal object OpsClient {
             val previous = active.put(key, call)
             previous?.let { runCatching { it.cancel() } }
             continuation.invokeOnCancellation {
-                active.remove(key, call)
+                if (active[key] === call) active.remove(key)
                 runCatching { call.cancel() }
             }
             call.enqueue(
                 object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        active.remove(key, call)
+                        if (active[key] === call) active.remove(key)
                         continuation.resumeWith(Result.failure(IOException("无法连接巡检服务")))
                     }
 
                     override fun onResponse(call: Call, response: Response) {
-                        active.remove(key, call)
+                        if (active[key] === call) active.remove(key)
                         val result = runCatching { readResponse(response) }
                         continuation.resumeWith(result)
                     }
