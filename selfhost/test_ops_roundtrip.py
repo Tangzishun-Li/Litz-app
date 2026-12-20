@@ -75,6 +75,22 @@ class BridgeToGateway(unittest.TestCase):
                          if e["code"] == "offline" and e["host"] == "gz"])
         self.assertTrue(self.read("history/gz")["points"])
 
+    def test_backlog_is_not_recovery_until_current_sample_arrives(self):
+        self.stage()
+        self.run_queue()
+        self.app.fake_now[0] += 1800
+        self.stage()  # collected while the sender was offline
+        self.app.fake_now[0] += 6000
+        self.app.app.ops.maintenance()
+        self.assertEqual("stale", self.read("summary")["state"])
+        self.run_queue()
+        self.assertEqual("stale", self.read("summary")["state"])
+        self.assertEqual(["open"], [e["phase"] for e in self.read("events/0")["events"] if e["code"] == "stale"])
+        self.stage()
+        self.run_queue()
+        self.assertEqual(["open", "recovered"], [e["phase"] for e in self.read("events/0")["events"]
+                                                if e["code"] == "stale"])
+
     def test_independent_stale_check_never_creates_five_outages(self):
         self.stage()
         self.run_queue()
