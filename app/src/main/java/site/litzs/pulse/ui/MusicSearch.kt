@@ -137,6 +137,7 @@ private fun SearchContent(
     val tracks = remember(editions) { editions.flatMap { it.items } }
     val loading = hits.any { it.page == null && it.error.isEmpty() }
     val from = targets.joinToString("、") { it.title }
+    val platformEditable = shelf.zone == MusicOrigin.ONLINE && targets.any { it.scope == MusicScope.ONLINE }
     Column(Modifier.fillMaxSize().padding(horizontal = 17.dp).testTag("music-search")) {
         Options(zones.map { it.title }, zones.indexOf(shelf.zone).coerceAtLeast(0)) { i ->
             if (!busy) { issue = ""; shelf.change(zones[i]) }
@@ -151,7 +152,7 @@ private fun SearchContent(
             keyboardActions = KeyboardActions(onSearch = { if (!busy) submit() }))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Small(if (from.isEmpty()) "尚未连接" else "搜索范围  ·  " + from, modifier = Modifier.weight(1f), lines = 2)
-            if (targets.any { it.scope == MusicScope.ONLINE }) Box {
+            if (platformEditable) Box {
                 TextButton({ choice = true }, enabled = !busy) { Text("换平台") }
                 DropdownMenu(choice, { choice = false }) {
                     Track.origins.forEach { (k, label) ->
@@ -181,7 +182,7 @@ private fun SearchContent(
                     MusicOrigin.ONLINE -> "按平台发现音乐"
                 }, 19)
                 Small(when (shelf.zone) {
-                    MusicOrigin.ALL -> "点搜索后只查询上面列出的来源。手机结果先显示，其他来源分别返回。"
+                    MusicOrigin.ALL -> "点搜索后联查手机、飞牛和网易云。手机先显示，飞牛和网易云分别返回或报局部失败。"
                     MusicOrigin.PHONE -> "可以搜手机文件、离线副本和歌单。留空可浏览全部。"
                     MusicOrigin.NAS -> if (hasNas) "查找飞牛里的歌手、专辑或歌单。" else "连接直连或中转地址后即可搜索。"
                     MusicOrigin.ONLINE -> "选好平台后点搜索。分源搜索里还可以指定专辑或歌单。"
@@ -202,8 +203,21 @@ private fun SearchContent(
                     }
                 }
             }
+            if (shelf.zone == MusicOrigin.ALL) item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    hits.forEach { hit ->
+                        val page = hit.page
+                        val detail = if (hit.error.isNotBlank()) "失败 · " + hit.error
+                            else if (page == null) "查询中…"
+                            else if (page.size == 0) "没有匹配"
+                            else page.size.toString() + " 项"
+                        Small(hit.from.title + "  ·  " + detail, if (hit.error.isNotBlank()) Copper else Tide, lines = 2)
+                    }
+                }
+            }
             hits.forEach { hit ->
-                if (hit.error.isNotBlank()) item { Small(hit.from.title + "  ·  " + hit.error, Copper) }
+                if (hit.error.isNotBlank() && shelf.zone != MusicOrigin.ALL)
+                    item { Small(hit.from.title + "  ·  " + hit.error, Copper) }
                 val page = hit.page ?: return@forEach
                 if (page.groups.isNotEmpty()) item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -235,7 +249,9 @@ private fun SearchContent(
                             Cover(track, 46.dp)
                             Column(Modifier.weight(1f)) {
                                 Strong(track.name)
-                                Small(track.subtitle, lines = 1)
+                                Small(listOf(track.searchSourceLabel(), track.artist,
+                                    track.album.takeUnless { it == track.name })
+                                    .filter { it.isNotBlank() }.joinToString("  ·  "), lines = 1)
                                 if (track.soundInfo().isNotBlank()) Small(track.soundInfo(), Tide, lines = 1)
                             }
                             if (many && !show) TextButton({ expand() }) { Text(edition.items.size.toString() + " 个版本") }
@@ -261,7 +277,7 @@ private fun SearchContent(
             }
         }
     }
-    expanded?.let { t -> TrackSheet(t, { expanded = null }) { play(tracks, t) } }
+    expanded?.let { t -> TrackSheet(t, { expanded = null }, artistPlay = play) { play(tracks, t) } }
     saving?.let { SaveMix(it, { saving = null }) }
     group?.let { MusicFinder(pairing, { group = null }, initial = it, play = play) }
 }

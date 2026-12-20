@@ -483,6 +483,14 @@ class MusicJourneyTest {
             waitFor("江上秋月")
             tab(0)
             waitFor("收藏专辑")
+            // Home search now starts the fixed phone + NAS + NetEase query page; saved search lives beside local favorites.
+            ui.onNodeWithContentDescription("搜索音乐").performClick()
+            ui.waitUntil(6_000) { ui.onAllNodesWithTag("music-finder-query").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("music-finder-query").assertIsDisplayed()
+            ui.onNodeWithText("搜索范围  ·  手机", substring = true).assertExists()
+            ui.onNodeWithText("分源搜索").assertExists()
+            tab(1)
+            ui.waitUntil(6_000) { ui.onAllNodesWithContentDescription("查找收藏").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithContentDescription("查找收藏").performClick()
             ui.onNodeWithTag("saved-filter").performTextInput("桥与月")
             val result = hasText("桥与月") and hasAnyAncestor(hasTestTag("saved-results"))
@@ -657,5 +665,57 @@ class MusicJourneyTest {
         Assert.assertEquals(1, completed)
         ui.runOnIdle { dispatcher.onBackPressed() }
         ui.waitUntil(5_000) { completed == 2 }
+    }
+
+    @Test fun longTrackDetailOpensPlayableArtistSongsWithoutGuessingMerges() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val token = java.util.UUID.randomUUID().toString().replace("-", "")
+        val title = "一段需要完整折行显示而不截断的合成录音标题"
+        val credit = "甲、乙-" + token.take(8)
+        val local = Track(token.take(22) + "a1", title, credit, "合辑", "本机", 205, "song", "", "",
+            1_000_000, "", "content://fixture.invalid/artist/" + token)
+        val otherCredit = local.copy(key = token.take(22) + "a2", name = "只署名甲", artist = "甲")
+        val otherSource = local.copy(key = token.take(22) + "a3", name = "网易云同名", document = "", source = "netease")
+        val sameSource = local.copy(key = token.take(22) + "a4", name = "同署名另一首")
+        val played = mutableStateOf<List<Track>?>(null)
+        var open by mutableStateOf(true)
+        runBlocking { ListeningLibrary.register(c, listOf(local, otherCredit, otherSource, sameSource)) }
+        ui.setContent {
+            ChajianTheme {
+                if (open) TrackSheet(local, { open = false },
+                    artistPlay = { list, _ -> played.value = list }) {
+                    played.value = listOf(local)
+                    open = false
+                }
+            }
+        }
+        ui.waitUntil(8_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+        val metrics = mutableListOf<TextLayoutResult>()
+        ui.onNodeWithText(title, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(metrics) }
+        Assert.assertFalse("long title must be shown in full", metrics.single().hasVisualOverflow)
+        ui.onNodeWithText(credit).performClick()
+        waitFor("歌手曲目")
+        ui.onNodeWithText("同署名另一首").assertIsDisplayed()
+        ui.onNodeWithText("网易云同名").assertDoesNotExist()
+        ui.onNodeWithText("只署名甲").assertDoesNotExist()
+        ui.onNodeWithText("播放全部").performClick()
+        ui.waitUntil(5_000) { played.value != null }
+        Assert.assertEquals(setOf(local.key, sameSource.key), played.value!!.map { it.key }.toSet())
+    }
+
+    @Test fun listeningReportOffersMonthAndYearWithLocalHistoryLimits() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val closed = mutableStateOf(false)
+        ui.setContent { ChajianTheme { ListeningReportSheet { closed.value = true } } }
+        waitFor("听歌报告")
+        waitFor("本月有效播放")
+        waitFor("统计范围与边界")
+        ui.onNodeWithText("关闭「记录听歌」期间不新增记录", substring = true).assertExists()
+        ui.onNodeWithText("年报").performClick()
+        waitFor("本年有效播放")
+        ui.onNodeWithText("备份与恢复也不保留", substring = true).assertExists()
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        ui.waitUntil(5_000) { closed.value }
     }
 }

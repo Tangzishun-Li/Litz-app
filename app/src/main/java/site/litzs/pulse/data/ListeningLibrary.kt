@@ -22,6 +22,39 @@ internal enum class MusicView(val title:String) {
 internal class MixConflict:IllegalStateException("歌单已被修改，可另存副本或重新打开")
 internal data class IndexSummary(val added:Int,val existing:Int,val conflict:Int)
 internal data class TrackHistory(val millis:Long,val week:Long,val month:Long,val last:Long,val hours:List<Long>)
+internal enum class ListeningReportSpan(val title:String) { MONTH("月报"), YEAR("年报") }
+internal data class ListeningLedgerRow(val uid:String, val day:LocalDate, val ms:Long, val track:Track?)
+internal data class ListeningReportTrack(val uid:String, val track:Track?, val millis:Long)
+internal data class ListeningReportBucket(val label:String, val millis:Long)
+internal data class ListeningReport(
+    val span:ListeningReportSpan, val from:LocalDate, val to:LocalDate,
+    val total:Long, val activeDays:Int, val tracks:List<ListeningReportTrack>,
+    val buckets:List<ListeningReportBucket>,
+)
+
+/** Pure rollup of locally recorded slices; never invents days without rows or merges tracks by name. */
+internal fun aggregateListening(
+    span:ListeningReportSpan, from:LocalDate, to:LocalDate, rows:List<ListeningLedgerRow>,
+):ListeningReport {
+    require(!to.isBefore(from))
+    val valid=rows.filter { !it.day.isBefore(from) && !it.day.isAfter(to) && it.ms>0 }
+    val byDay=valid.groupBy {it.day}.mapValues { entry->entry.value.sumOf {it.ms} }
+    val total=valid.sumOf {it.ms}
+    val tracks=valid.groupBy {it.uid}.map { (uid,list)->
+        ListeningReportTrack(uid,list.firstNotNullOfOrNull {it.track},list.sumOf {it.ms})
+    }.sortedWith(compareByDescending<ListeningReportTrack> {it.millis}.thenBy {it.uid})
+    val buckets=when(span) {
+        ListeningReportSpan.MONTH -> generateSequence(from) { if(it<to)it.plusDays(1) else null }
+            .map {ListeningReportBucket(it.dayOfMonth.toString()+"日",byDay[it] ?: 0L)}.toList()
+        ListeningReportSpan.YEAR -> (1..12).map { month->
+            val start=from.withMonth(month).withDayOfMonth(1)
+            val end=start.plusMonths(1).minusDays(1)
+            val sum=byDay.filterKeys {!it.isBefore(start) && !it.isAfter(end)}.values.sum()
+            ListeningReportBucket(month.toString()+"月",sum)
+        }
+    }
+    return ListeningReport(span,from,to,total,byDay.size,tracks,buckets)
+}
 
 /** The phone's index is separate from the active queue, remote catalog and NAS acknowledgements. */
 internal object ListeningLibrary {
@@ -237,6 +270,37 @@ internal object ListeningLibrary {
         }
         val last=db.rawQuery("SELECT played FROM songs WHERE uid=?",arrayOf(t.key)).use {if(it.moveToFirst())it.getLong(0) else 0L}
         TrackHistory(all,w,m,last,hours)
+    }
+
+    /** Monthly/annual report from the existing local listening table only. */
+    suspend fun report(c:Context,span:ListeningReportSpan,anchor:LocalDate=LocalDate.now()):ListeningReport=read(c){db->
+        val from=when(span) {
+            ListeningReportSpan.MONTH -> anchor.withDayOfMonth(1)
+            ListeningReportSpan.YEAR -> anchor.withDayOfYear(1)
+        }
+        val to=when(span) {
+            ListeningReportSpan.MONTH -> from.plusMonths(1).minusDays(1)
+            ListeningReportSpan.YEAR -> from.plusYears(1).minusDays(1)
+        }
+        val rows=db.rawQuery("""SELECT n.uid,n.day,SUM(n.ms),s.meta FROM listening n
+            LEFT JOIN songs s ON s.uid=n.uid WHERE n.day>=? AND n.day<=?
+            GROUP BY n.uid,n.day,s.meta""",arrayOf(from.toString(),to.toString())).rows {cursor->
+            val day=runCatching {LocalDate.parse(cursor.getString(1))}.getOrNull() ?: return@rows null
+            val meta=if(cursor.isNull(3))null else runCatching {parse(cursor.getString(3))}.getOrNull()
+            ListeningLedgerRow(cursor.getString(0),day,cursor.getLong(2),meta)
+        }.filterNotNull()
+        aggregateListening(span,from,to,rows)
+    }
+
+    /** Exact full credit and the same source bucket only; never split multi-artist credits or merge homonyms. */
+    suspend fun artistTracks(c:Context,artist:String,originKey:String):List<Track> {
+        val credit=artist.musicKey()
+        if(credit.isEmpty())return emptyList()
+        return read(c){db->
+            db.rawQuery("SELECT meta FROM songs WHERE artist=? ORDER BY name,uid LIMIT ${QueueIds.LIMIT}",
+                arrayOf(credit)).rows {parse(it.getString(0))}
+                .filter {it.artistOriginKey()==originKey}
+        }
     }
 
     suspend fun mixes(c:Context):List<Mix> = read(c){db->

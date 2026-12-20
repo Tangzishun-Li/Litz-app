@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -55,6 +56,7 @@ internal fun ReadingMusic(r:ReadingSession,inControls:Boolean=false) {
     }
     var expanded by rememberSaveable(r.book.id){mutableStateOf(false)}
     val ink=r.foreground
+    val musicWindow = LocalMusicWindow.current
     if(!inControls && (!expanded || r.visible || r.inspecting)) {
         RunningHead(r,true) {
             if(r.visible || r.inspecting)Spacer(Modifier.height(38.dp))
@@ -69,9 +71,15 @@ internal fun ReadingMusic(r:ReadingSession,inControls:Boolean=false) {
     Column(Modifier.fillMaxWidth().then(padding)) {
         if(!inControls && r.style.rules)androidx.compose.material3.HorizontalDivider(color=ink.copy(alpha=.18f))
         Row(Modifier.fillMaxWidth().heightIn(min=38.dp),verticalAlignment=Alignment.CenterVertically) {
-            Glyph(Mark.MUSIC,ink.copy(alpha=.58f),15.dp)
-            Text(track.title,Modifier.weight(1f).padding(horizontal=8.dp),color=ink.copy(alpha=.75f),
-                fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            Row(Modifier.weight(1f).heightIn(min=38.dp).clip(CircleShape)
+                .clickable(enabled = musicWindow != null, role = Role.Button, onClickLabel = "打开播放器") {
+                    musicWindow?.expand()
+                }.padding(horizontal = 4.dp).testTag("reading-open-player"),
+                verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Mark.MUSIC,ink.copy(alpha=.58f),15.dp)
+                Text(track.title,Modifier.weight(1f).padding(horizontal=8.dp),color=ink.copy(alpha=.75f),
+                    fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
             MusicKey(if(track.playing)Mark.PAUSE else Mark.PLAY,
                 if(track.playing)"暂停音乐" else "继续播放音乐",ink) {
                 if(current())LitzPlayer.toggle(r.context)

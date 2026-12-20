@@ -649,7 +649,14 @@ class PlayerJourneyTest {
         waitTag("queue-list")
         ui.onNodeWithTag("queue-list").performTouchInput { swipeUp() }
         ui.waitForIdle()
-        ui.onNodeWithText("↑ 回到当前").assertExists()
+        ui.onNodeWithContentDescription("↑ 回到当前").assertExists()
+        ui.onNodeWithText("自由浏览", substring = true).assertDoesNotExist()
+        val minimum = 48 * c.resources.displayMetrics.density - 1
+        val saveButton = ui.onNodeWithContentDescription("保存").assertIsDisplayed().assertHasClickAction()
+        val saveBounds = saveButton.fetchSemanticsNode().boundsInRoot
+        assertTrue(saveBounds.width >= minimum && saveBounds.height >= minimum)
+        val currentButton = ui.onNodeWithTag("queue-current").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(currentButton.boundsInRoot.width >= minimum && currentButton.boundsInRoot.height >= minimum)
         ui.runOnIdle { LitzPlayer.publish(c, d.at(1, 12000L), true) }
         ui.onNodeWithTag("queue-slot-1").assertDoesNotExist()
         ui.onNodeWithTag("queue-current").performClick()

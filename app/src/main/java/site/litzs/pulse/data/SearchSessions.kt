@@ -25,8 +25,10 @@ internal object SearchSessions {
     fun targets(scope: MusicOrigin, nas: Boolean, online: Boolean, provider: String): List<MusicTarget> = buildList {
         if (scope == MusicOrigin.ALL || scope == MusicOrigin.PHONE) add(MusicTarget(MusicScope.PHONE))
         if (nas && (scope == MusicOrigin.ALL || scope == MusicOrigin.NAS)) add(MusicTarget(MusicScope.NAS))
-        if (online && (scope == MusicOrigin.ALL || scope == MusicOrigin.ONLINE) && provider in Track.origins)
-            add(MusicTarget(MusicScope.ONLINE, provider))
+        // One-tap "all" is deliberately limited to NetEase's own source, never the aggregate mix.
+        val onlineSource = if (scope == MusicOrigin.ALL) "netease" else provider
+        if (online && (scope == MusicOrigin.ALL || scope == MusicOrigin.ONLINE) && onlineSource in Track.origins)
+            add(MusicTarget(MusicScope.ONLINE, onlineSource))
     }
 
     /** Results are published independently on the caller's dispatcher. Cancelling an old search
@@ -59,4 +61,22 @@ internal object SearchSessions {
         sources.firstOrNull { it.scope == MusicScope.PHONE }?.let { request(it) }
         sources.filterNot { it.scope == MusicScope.PHONE }.forEach { launch { request(it) } }
     }
+}
+
+/** Source shown beside a cross-library search result, never inferred from its title. */
+internal fun Track.searchSourceLabel(): String = when {
+    onNas -> "飞牛"
+    phoneAudio -> "手机"
+    provider.isNotBlank() -> provider
+    source.isNotBlank() -> source
+    else -> "本机"
+}
+
+/** Full credit plus origin bucket; multi-artist credits stay whole and names from different sources stay separate. */
+internal fun Track.artistOriginKey(): String = when {
+    onNas -> "飞牛"
+    source == "netease" -> "网易云"
+    phoneAudio -> "手机"
+    source.isNotBlank() -> provider
+    else -> "本机"
 }

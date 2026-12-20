@@ -9,6 +9,7 @@ import androidx.media3.extractor.metadata.id3.BinaryFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import java.nio.charset.Charset
+import java.util.Locale
 
 /** The extractor's selected stream, not a guess from the title or the Bluetooth sink. */
 internal data class PlayingFormat(
@@ -21,6 +22,40 @@ internal data class PlayingFormat(
         sampleRate.takeIf { it>0 }?.let { it.toString()+" Hz" },
         when(channels) { 2 -> "立体声"; 1 -> "单声道"; else -> if (channels>0) "$channels 声道" else null }
     )
+
+    /** Friendly label from the selected stream's actual codec and bitrate, never from sample rate alone. */
+    fun qualityLabel(): String {
+        val kbps = bitrate.takeIf { it > 0 }?.let { (it + 500) / 1000 }
+        val format = codec.trim().ifBlank { container.trim().ifBlank { "格式未声明" } }
+        return listOfNotNull(format, audioQualityLabel(codec, container, bitrateKbps = kbps), kbps?.let { "$it kbps" })
+            .joinToString(" · ")
+    }
+}
+
+private val losslessAudioFormats = setOf(
+    "FLAC", "ALAC", "WAV", "WAVE", "PCM", "LINEARPCM", "AIFF", "AIFF-C", "APE",
+    "DSD", "DSF", "DFF", "MLP", "TRUEHD", "TAK", "WV",
+)
+private val lossyAudioFormats = setOf(
+    "MP3", "AAC", "OGG", "VORBIS", "OPUS", "WMA", "AT9", "AC3", "EAC3", "AMR",
+)
+
+internal fun isLosslessAudioFormat(vararg names: String): Boolean = names.any { raw ->
+    formatName(raw) in losslessAudioFormats
+}
+
+private fun formatName(raw: String): String =
+    raw.trim().uppercase(Locale.ROOT).removePrefix("AUDIO/").removePrefix("X-")
+        .substringBefore('/').substringBefore(';')
+
+internal fun audioQualityLabel(vararg formats: String?, bitrateKbps: Int?): String {
+    if (formats.any { it != null && isLosslessAudioFormat(it) }) return "无损音频"
+    if (bitrateKbps != null && bitrateKbps >= 256) return "高品质音频"
+    if (bitrateKbps != null && bitrateKbps > 0) return "标准音质"
+    val lossy = formats.any { raw ->
+        raw != null && formatName(raw) in lossyAudioFormats
+    }
+    return if (lossy) "压缩音频" else "音质未声明"
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -36,6 +71,10 @@ internal object MusicProbe {
     fun encoding(mime:String?):String = when(mime?.lowercase()) {
         "audio/mp4a-latm","audio/aac"->"AAC"
         "audio/mpeg"->"MP3"
+        "audio/x-flac"->"FLAC"
+        "audio/alac","audio/x-alac"->"ALAC"
+        "audio/x-aiff","audio/aiff"->"AIFF"
+        "audio/ape","audio/x-ape"->"APE"
         "audio/mp4"->"M4A"
         "audio/raw"->"PCM"
         "audio/x-wav","audio/wav"->"WAV"

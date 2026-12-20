@@ -526,7 +526,7 @@ private fun NasTrackActions(p:NasProfile,t:Track,starred:Boolean,close:()->Unit,
     val scope=rememberCoroutineScope()
     val allow=MusicRoutes.editAllowed(c,p)
     var details by remember {mutableStateOf(false)}
-    if(details)TrackSheet(t,{details=false}){LitzPlayer.play(c,listOf(t))}
+    if(details)TrackSheet(t,{details=false},artistPlay={ list,start -> LitzPlayer.play(c,list,start) }){LitzPlayer.play(c,listOf(t))}
     var confirm by remember {mutableStateOf("")}
     var list by remember {mutableStateOf<NasGroup?>(null)}
     var owned by remember {mutableStateOf<List<NasGroup>?>(null)}

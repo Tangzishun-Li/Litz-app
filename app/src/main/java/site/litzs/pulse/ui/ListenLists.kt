@@ -285,7 +285,7 @@ internal fun LocalMixEditor(initial:Mix,close:()->Unit,play:(List<Track>,Track?)
     if(discard)AlertDialog(onDismissRequest={discard=false},title={Text("放弃本次编辑？")},
         confirmButton={TextButton({discard=false;dirty=false;editing=false;picked=emptySet();name=mix.title;undo=null;deck=Deck(original)}){Text("放弃")}},
         dismissButton={TextButton({discard=false}){Text("继续编辑")}})
-    selected?.let {t->TrackSheet(t,{selected=null}) {play(batch,t)}}
+    selected?.let {t->TrackSheet(t,{selected=null},artistPlay=play) {play(batch,t)}}
 }
 
 @Composable
@@ -340,7 +340,7 @@ internal fun heardText(ms:Long):String = when {
 }
 
 @Composable
-internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
+internal fun TrackSheet(original:Track,close:()->Unit,artistPlay:PlaySelection?=null,play:()->Unit) {
     val c=LocalContext.current
     val scope=rememberCoroutineScope()
     val rev by ListeningLibrary.revision.collectAsState()
@@ -353,6 +353,7 @@ internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
     var copying by remember {mutableStateOf(false)}
     var job by remember {mutableStateOf<Job?>(null)}
     var issue by remember {mutableStateOf("")}
+    var artist by remember { mutableStateOf<Pair<String,String>?>(null) }
     val pairing by remember(c) { SettingsRepository(c).settings.map { it.pairing }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(initialValue = null)
     val favorite = rememberCloudFavorite(pairing, t)
@@ -377,7 +378,14 @@ internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Cover(t,68.dp)
                 Column(Modifier.weight(1f).padding(horizontal=12.dp)){
-                    Strong(t.name,20,lines=2);Small(t.subtitle,lines=3)
+                    Strong(t.name,20,lines=Int.MAX_VALUE)
+                    if(t.artist.isNotBlank())Text(t.artist,
+                        Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable(role=Role.Button,onClickLabel="查看歌手曲目"){artist=t.artist to t.artistOriginKey()}
+                            .padding(vertical=3.dp),
+                        color=Tide,fontSize=14.sp,lineHeight=20.sp)
+                    val meta=listOf(t.album,t.provider).filter {it.isNotBlank()}.joinToString(" · ")
+                    if(meta.isNotBlank())Small(meta,lines=3)
                     Small(listOf(t.length,if(t.bytes>0)audioBytes(t.bytes) else "").filter {it.isNotBlank()}.joinToString(" · "),Tide)
                 }
                 IconButton(favorite::toggle, Modifier.semantics {
@@ -394,11 +402,11 @@ internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
             playingFormat?.takeIf { it.key==t.key }?.let { format ->
                 PanelBox(color=SoftSea,pad=15) {
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Strong(format.codec,22,Tide,Modifier.weight(1f))
+                        Strong(format.qualityLabel(),20,Tide,Modifier.weight(1f),lines=2)
                         Small(format.route,Tide)
                     }
                     if(format.fields.isNotEmpty())Small(format.fields.joinToString("  ·  "),Print,lines=3)
-                    Small(format.delivery+"  ·  "+if(format.seekable)"支持拖动" else "当前流无法定位",lines=3)
+                    Small(format.codec+"  ·  "+format.delivery+"  ·  "+if(format.seekable)"支持拖动" else "当前流无法定位",lines=3)
                 }
             }
             val credits=listOfNotNull(t.pressing.year.takeIf { it.isNotBlank() },
@@ -445,6 +453,58 @@ internal fun TrackSheet(original:Track,close:()->Unit,play:()->Unit) {
         text={Text("不会删除手机原文件或飞牛曲库里的音乐。")},
         confirmButton={TextButton({delete=false;work {PhoneAudio.clear(c,t);issue="已清除手机副本"}}){Text("清除")}},
         dismissButton={TextButton({delete=false}){Text("取消")}})
+    artist?.let { (credit,origin)->
+        ArtistTracksSheet(credit,origin,t,{artist=null}) { list,start->
+            close()
+            artistPlay?.invoke(list,start) ?: play()
+        }
+    }
+}
+
+@Composable
+private fun ArtistTracksSheet(credit:String,origin:String,current:Track?,close:()->Unit,play:PlaySelection) {
+    val c=LocalContext.current
+    var issue by remember { mutableStateOf("") }
+    val loaded by produceState<List<Track>?>(null,credit,origin){
+        try { value=ListeningLibrary.artistTracks(c,credit,origin) }
+        catch(e:CancellationException){throw e}
+        catch(_:Exception){issue="暂时无法读取歌手曲目，请稍后重试";value=emptyList()}
+    }
+    LibrarySheet("歌手曲目",close,"完整署名  ·  "+origin) {
+        PanelBox(color=SoftSea,pad=14) {
+            Strong(credit,19,Tide,Modifier.fillMaxWidth(),lines=Int.MAX_VALUE)
+            Small("按完整歌手署名和来源匹配；不拆分多歌手，也不合并同名来源。",lines=3)
+        }
+        val songs=loaded?.let { list ->
+            if(current!=null && current.artist==credit && current.artistOriginKey()==origin &&
+                list.none {it.key==current.key}) listOf(current)+list else list
+        }
+        if(songs==null)LinearProgressIndicator(Modifier.fillMaxWidth())
+        else if(issue.isNotBlank())Notice(issue,true)
+        else if(songs.isEmpty())Notice("本机曲库没有这个来源下同一署名的曲目。")
+        else {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Small(songs.size.toString()+" 首  ·  "+origin,Tide,Modifier.weight(1f),lines=1)
+                    Button({play(songs,songs.first())}){Text("播放全部")}
+                }
+                LazyColumn(Modifier.weight(1f)) {
+                    items(songs,key={it.key}){song->
+                        Row(Modifier.fillMaxWidth().clip(Corners).clickable { play(songs,song) }
+                            .padding(vertical=7.dp),verticalAlignment=Alignment.CenterVertically,
+                            horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            Cover(song,46.dp)
+                            Column(Modifier.weight(1f)) {
+                                Strong(song.name,16,lines=2)
+                                Small(listOf(song.artist,song.album,song.searchSourceLabel())
+                                    .filter {it.isNotBlank()}.joinToString(" · "),lines=2)
+                                if(song.soundInfo().isNotBlank())Small(song.soundInfo(),Tide,lines=1)
+                            }
+                            Glyph(Mark.PLAY,Tide,18.dp,"播放 "+song.name)
+                        }
+                    }
+                }
+        }
+    }
 }
 
 @Composable
@@ -507,7 +567,7 @@ internal fun ListeningShelf(initial:MusicView,close:()->Unit,play:(List<Track>,T
     }
     if(mix)SaveMix(tracks,{mix=false})
     if(folders)MusicFolders {folders=false}
-    selected?.let {t->TrackSheet(t,{selected=null}){play(tracks,t)}}
+    selected?.let {t->TrackSheet(t,{selected=null},artistPlay=play){play(tracks,t)}}
 }
 
 @Composable

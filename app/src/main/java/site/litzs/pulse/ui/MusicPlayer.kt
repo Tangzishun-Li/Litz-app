@@ -454,7 +454,7 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                         Text("停止并清空", color=Copper)
                     } }, dismissButton = { TextButton({ confirmClear=false }) { Text("取消") } })
                 if(versions)key(deck.currentId, pairing) { MusicFinder(pairing,{versions=false},t){_,_->} }
-                if(details)TrackSheet(t,{details=false}){if(!playing)deck.toggleHere(c)}
+                if(details)TrackSheet(t,{details=false},artistPlay={ list,start -> LitzPlayer.play(c,list,start) }){if(!playing)deck.toggleHere(c)}
                 if(controls)MusicPreferences {controls=false}
                 if (timer) PlaybackTimer(deck) { timer=false }
                 if(deck.stopAt>0) Small(clockText(deck.stopAt-SystemClock.elapsedRealtime())+" 后暂停",Tide,Modifier.align(Alignment.CenterHorizontally))

@@ -33,7 +33,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 @Composable
 internal fun MusicLibrary(
     doors: MusicDoors, facet: LibraryFacet, select: (LibraryFacet) -> Unit,
-    play: PlaySelection, active: Boolean, reselections: kotlinx.coroutines.flow.Flow<Unit>
+    play: PlaySelection, active: Boolean, reselections: kotlinx.coroutines.flow.Flow<Unit>,
+    findSaved: () -> Unit,
 ) {
     val c = LocalContext.current
     val revision by ListeningLibrary.catalogRevision.collectAsStateWithLifecycle()
@@ -87,7 +88,7 @@ internal fun MusicLibrary(
     Column(Modifier.fillMaxSize().localReturn(searchReturn).padding(horizontal = 16.dp).testTag("music-catalog")) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-            LocalFavorites(doors, revision, play)
+            LocalFavorites(doors, revision, play, findSaved)
             LibraryFacet.entries.forEach { entry ->
                 val selected = facet == entry
                 Box(Modifier.clip(CircleShape).background(if (selected) Navy else Panel)
@@ -198,7 +199,7 @@ internal fun MusicLibrary(
 }
 
 @Composable
-private fun LocalFavorites(doors: MusicDoors, revision: Long, play: PlaySelection) {
+private fun LocalFavorites(doors: MusicDoors, revision: Long, play: PlaySelection, findSaved: () -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
@@ -235,6 +236,9 @@ private fun LocalFavorites(doors: MusicDoors, revision: Long, play: PlaySelectio
                 } finally { loading = false }
             }
         }, Modifier.size(48.dp), enabled = !loading) { Glyph(Mark.PLAY, Tide, 17.dp, "播放本机收藏") }
+        IconButton({ findSaved() }, Modifier.size(48.dp)) {
+            Glyph(Mark.SEARCH, Tide, 17.dp, "查找收藏")
+        }
     }
 }
 
@@ -496,6 +500,6 @@ private fun ColumnScope.SongIndex(
             }
         }
     }
-    details?.let { t -> TrackSheet(t, { details = null }) { play(songs, t) } }
+    details?.let { t -> TrackSheet(t, { details = null }, artistPlay = play) { play(songs, t) } }
     save?.let { SaveMix(it, { save = null }) { mix -> info = "已保存到「" + mix.title + "」"; save = null; clear() } }
 }

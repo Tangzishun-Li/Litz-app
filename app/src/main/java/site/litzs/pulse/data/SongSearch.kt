@@ -20,10 +20,31 @@ internal class MusicPage(val heading:String,val songs:List<Track>,val groups:Lis
     fun append(next:MusicPage)=MusicPage(heading,songs+next.songs,groups,next.more)
 }
 
+private val codecSuffixes = mapOf(
+    "mp3" to "MP3", "flac" to "FLAC", "wav" to "WAV", "wave" to "WAV", "m4a" to "M4A", "aac" to "AAC",
+    "ogg" to "Ogg", "oga" to "Ogg", "opus" to "Opus", "alac" to "ALAC", "aiff" to "AIFF", "aif" to "AIFF",
+    "ape" to "APE", "wma" to "WMA", "dsf" to "DSF", "dff" to "DFF",
+)
+
+internal fun Track.declaredCodec(): String? {
+    pressing.sourceCodec.trim().takeIf { it.isNotEmpty() }?.let { return it }
+    if (!document.startsWith("content://") && !document.startsWith("file:")) return null
+    val path = document.substringBefore('?').substringBefore('#')
+    val suffix = path.substringAfterLast('/').substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return codecSuffixes[suffix]
+}
+
 internal fun Track.soundInfo():String {
     val rate=if(bytes>0 && duration>0)(bytes.toDouble()*8/1000/duration).toInt() else 0
-    return listOf(length,if(rate in 8..32000)"约 "+rate+" kbps" else "",
-        if(bytes>0)String.format(Locale.ROOT,"%.1f MB",bytes/1048576.0) else "").filter {it.isNotEmpty()}.joinToString(" · ")
+    val codec=declaredCodec()
+    val kbps=rate.takeIf { it in 8..32000 }
+    val quality=if(codec!=null || kbps!=null)audioQualityLabel(codec,bitrateKbps=kbps) else null
+    return listOfNotNull(
+        length.takeIf {it.isNotEmpty()},
+        if(codec!=null || quality!=null)listOfNotNull(codec,quality).joinToString(" · ") else null,
+        kbps?.let {"约 $it kbps"},
+        if(bytes>0)String.format(Locale.ROOT,"%.1f MB",bytes/1048576.0) else null,
+    ).joinToString(" · ")
 }
 
 internal fun musicVersionOrder(t:Track,songs:List<Track>):List<Track> {

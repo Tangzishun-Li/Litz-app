@@ -45,7 +45,7 @@ internal fun ListeningFront(route: NasRoute?, doors: MusicDoors, find: () -> Uni
                     if (doors.online && !split) {
                         SourceLink(Modifier.weight(1f), Mark.BOOKMARK, "在线收藏", Tide) { doors.choose(1) }
                     }
-                    IconButton(find, Modifier.size(48.dp)) { Glyph(Mark.SEARCH, Print, 22.dp, "查找收藏") }
+                    IconButton(find, Modifier.size(48.dp)) { Glyph(Mark.SEARCH, Print, 22.dp, "搜索音乐") }
                 }
                 if (split) SourceLink(Modifier.fillMaxWidth(), Mark.BOOKMARK, "在线收藏", Tide) { doors.choose(1) }
             }
