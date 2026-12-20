@@ -27,35 +27,46 @@ internal data class PlayingFormat(
     fun qualityLabel(): String {
         val kbps = bitrate.takeIf { it > 0 }?.let { (it + 500) / 1000 }
         val format = codec.trim().ifBlank { container.trim().ifBlank { "格式未声明" } }
-        return listOfNotNull(format, audioQualityLabel(codec, container, bitrateKbps = kbps), kbps?.let { "$it kbps" })
+        return listOfNotNull(format, audioQualityLabel(codec, container, kbps), kbps?.let { "$it kbps" })
             .joinToString(" · ")
     }
 }
 
-private val losslessAudioFormats = setOf(
-    "FLAC", "ALAC", "WAV", "WAVE", "PCM", "LINEARPCM", "AIFF", "AIFF-C", "APE",
-    "DSD", "DSF", "DFF", "MLP", "TRUEHD", "TAK", "WV",
+private val losslessAudioCodecs = setOf(
+    "FLAC", "ALAC", "PCM", "LINEARPCM", "LPCM", "APE", "WAVPACK", "WV",
+    "TTA", "TAK", "MLP", "TRUEHD", "DSD", "SHORTEN",
 )
-private val lossyAudioFormats = setOf(
-    "MP3", "AAC", "OGG", "VORBIS", "OPUS", "WMA", "AT9", "AC3", "EAC3", "AMR",
+private val lossyAudioCodecs = setOf(
+    "MP3", "MPEG", "AAC", "HEAAC", "VORBIS", "OPUS", "WMA", "AT9", "AC3", "EAC3", "AMR",
+    "ATRAC", "DTS", "MUSEPACK", "MPC",
 )
 
 internal fun isLosslessAudioFormat(vararg names: String): Boolean = names.any { raw ->
-    formatName(raw) in losslessAudioFormats
+    formatName(raw) in losslessAudioCodecs
 }
 
-private fun formatName(raw: String): String =
-    raw.trim().uppercase(Locale.ROOT).removePrefix("AUDIO/").removePrefix("X-")
+private fun formatName(raw: String?): String =
+    raw.orEmpty().trim().uppercase(Locale.ROOT).removePrefix("AUDIO/").removePrefix("X-")
         .substringBefore('/').substringBefore(';')
 
-internal fun audioQualityLabel(vararg formats: String?, bitrateKbps: Int?): String {
-    if (formats.any { it != null && isLosslessAudioFormat(it) }) return "无损音频"
-    if (bitrateKbps != null && bitrateKbps >= 256) return "高品质音频"
-    if (bitrateKbps != null && bitrateKbps > 0) return "标准音质"
-    val lossy = formats.any { raw ->
-        raw != null && formatName(raw) in lossyAudioFormats
-    }
-    return if (lossy) "压缩音频" else "音质未声明"
+/**
+ * Quality labels follow the actual codec first. A container name (WAV, AIFF-C,
+ * OGG, M4A...) is never evidence of lossless audio and cannot turn a lossy codec
+ * into a lossless label. Missing/unknown codecs fall back to bitrate or remain
+ * undeclared rather than guessing from the container.
+ */
+@Suppress("UNUSED_PARAMETER")
+internal fun audioQualityLabel(codec: String?, container: String? = null, bitrateKbps: Int? = null): String {
+    val name = formatName(codec)
+    if (name in losslessAudioCodecs) return "无损音频"
+    if (name in lossyAudioCodecs) return qualityFromBitrate(bitrateKbps, "压缩音频")
+    return qualityFromBitrate(bitrateKbps, "音质未声明")
+}
+
+private fun qualityFromBitrate(bitrateKbps: Int?, fallback: String): String = when {
+    bitrateKbps != null && bitrateKbps >= 256 -> "高品质音频"
+    bitrateKbps != null && bitrateKbps > 0 -> "标准音质"
+    else -> fallback
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)

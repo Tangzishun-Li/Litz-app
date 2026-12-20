@@ -636,6 +636,9 @@ class ReadingPerformanceTest {
             ui.runOnIdle {LitzPlayer.adopt(ctx,Deck(tracks))}
             val expand=ui.onNodeWithContentDescription("展开阅读音乐")
             ui.waitUntil(6000){ui.onAllNodesWithContentDescription("展开阅读音乐").fetchSemanticsNodes().isNotEmpty()}
+            val minimum=48*ctx.resources.displayMetrics.density-1
+            val expandBounds=expand.fetchSemanticsNode().boundsInRoot
+            assertTrue("expand touch target $expandBounds", expandBounds.width>=minimum && expandBounds.height>=minimum)
             val paper=ui.onNodeWithContentDescription("清溪边",substring=true)
             val bounds=paper.fetchSemanticsNode().boundsInRoot
             val point=ui.runOnIdle {session.position}
@@ -643,6 +646,12 @@ class ReadingPerformanceTest {
             val play=ui.onNodeWithContentDescription("继续播放音乐")
             assertTrue(play.fetchSemanticsNode().boundsInRoot.top>=bounds.bottom)
             assertEquals(bounds,paper.fetchSemanticsNode().boundsInRoot)
+            val openBounds=ui.onNodeWithTag("reading-open-player").assertHasClickAction().fetchSemanticsNode().boundsInRoot
+            assertTrue("open player touch target $openBounds", openBounds.width>=minimum && openBounds.height>=minimum)
+            val playBounds=play.fetchSemanticsNode().boundsInRoot
+            assertTrue("transport touch target $playBounds", playBounds.width>=minimum && playBounds.height>=minimum)
+            val downBounds=ui.onNodeWithContentDescription("收起阅读音乐").fetchSemanticsNode().boundsInRoot
+            assertTrue("collapse touch target $downBounds", downBounds.width>=minimum && downBounds.height>=minimum)
             play.performTouchInput {click(center)}
             awaitTrack(0,true)
             ui.onNodeWithContentDescription("暂停音乐").performClick()

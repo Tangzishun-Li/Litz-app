@@ -28,11 +28,22 @@ class MusicInteractionTest {
     @Test fun friendlyQualityUsesCodecAndBitrateNeverSampleRateAlone() {
         assertTrue(isLosslessAudioFormat("FLAC"))
         assertTrue(isLosslessAudioFormat("audio/x-flac"))
+        assertTrue(isLosslessAudioFormat("PCM"))
+        assertTrue(isLosslessAudioFormat("ALAC"))
+        assertFalse(isLosslessAudioFormat("WAV"))
+        assertFalse(isLosslessAudioFormat("WAVE"))
+        assertFalse(isLosslessAudioFormat("AIFF"))
+        assertFalse(isLosslessAudioFormat("AIFF-C"))
         assertFalse(isLosslessAudioFormat("AAC"))
         assertEquals("无损音频", audioQualityLabel("FLAC", bitrateKbps = 128))
         assertEquals("高品质音频", audioQualityLabel("AAC", bitrateKbps = 320))
         assertEquals("标准音质", audioQualityLabel("MP3", bitrateKbps = 128))
         assertEquals("压缩音频", audioQualityLabel("AAC", bitrateKbps = null))
+        assertEquals("标准音质", audioQualityLabel("AAC", "WAV", bitrateKbps = 128))
+        assertEquals("压缩音频", audioQualityLabel("MP3", "WAV", bitrateKbps = null))
+        assertEquals("标准音质", audioQualityLabel("AAC", "FLAC", bitrateKbps = 128))
+        assertEquals("音质未声明", audioQualityLabel("", "WAV", bitrateKbps = null))
+        assertEquals("音质未声明", audioQualityLabel(null, "AIFF-C", bitrateKbps = null))
         assertEquals("音质未声明", audioQualityLabel(null, bitrateKbps = null))
     }
 
@@ -50,6 +61,8 @@ class MusicInteractionTest {
         val m4a = flac.copy(key = "b".repeat(24), document = "content://fixture.invalid/song.m4a")
         assertEquals("M4A", m4a.declaredCodec())
         assertFalse(m4a.soundInfo(), m4a.soundInfo().contains("无损音频"))
+        val wav = flac.copy(key = "d".repeat(24), document = "content://fixture.invalid/song.wav")
+        assertFalse(wav.soundInfo(), wav.soundInfo().contains("无损音频"))
         val plain = Track(
             "c".repeat(24), "一段需要折行的合成录音标题", "纸船", "午后", "本机", 108, "song", "", "",
             1_728_000, "", "content://fixture.invalid/afternoon",
@@ -66,6 +79,21 @@ class MusicInteractionTest {
         assertTrue(flac.fields.contains("44100 Hz"))
         assertTrue(flac.fields.contains("立体声"))
         assertTrue(flac.fields.any { it.contains("kbps") })
+        val aacWav = aac.copy(codec = "AAC", container = "WAV", sampleRate = 44_100, bitrate = 128_000)
+        assertEquals("AAC · 标准音质 · 128 kbps", aacWav.qualityLabel())
+        assertFalse(aacWav.qualityLabel().contains("无损"))
+        val mp3Wav = aacWav.copy(codec = "MP3")
+        assertEquals("MP3 · 标准音质 · 128 kbps", mp3Wav.qualityLabel())
+        val aacHigh = aacWav.copy(bitrate = 320_000)
+        assertEquals("AAC · 高品质音频 · 320 kbps", aacHigh.qualityLabel())
+        val wavOnly = aacWav.copy(codec = "", container = "WAV", bitrate = 0)
+        assertEquals("WAV · 音质未声明", wavOnly.qualityLabel())
+        val aiffOnly = aacWav.copy(codec = "", container = "AIFF-C", bitrate = 0)
+        assertEquals("AIFF-C · 音质未声明", aiffOnly.qualityLabel())
+        assertFalse(aiffOnly.qualityLabel().contains("无损"))
+        assertEquals("FLAC · 无损音频", aacWav.copy(codec = "FLAC", bitrate = 0).qualityLabel())
+        assertEquals("PCM · 无损音频", aacWav.copy(codec = "PCM", bitrate = 0).qualityLabel())
+        assertEquals("AAC · 标准音质 · 128 kbps", aacWav.copy(container = "FLAC").qualityLabel())
     }
 
     @Test fun sourceAndArtistKeysDoNotGuessMerges() {

@@ -379,11 +379,13 @@ internal fun TrackSheet(original:Track,close:()->Unit,artistPlay:PlaySelection?=
                 Cover(t,68.dp)
                 Column(Modifier.weight(1f).padding(horizontal=12.dp)){
                     Strong(t.name,20,lines=Int.MAX_VALUE)
-                    if(t.artist.isNotBlank())Text(t.artist,
-                        Modifier.clip(RoundedCornerShape(8.dp))
+                    if(t.artist.isNotBlank())Box(
+                        Modifier.heightIn(min=48.dp).widthIn(min=48.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(role=Role.Button,onClickLabel="查看歌手曲目"){artist=t.artist to t.artistOriginKey()}
-                            .padding(vertical=3.dp),
-                        color=Tide,fontSize=14.sp,lineHeight=20.sp)
+                            .padding(horizontal=4.dp),
+                        contentAlignment=Alignment.CenterStart
+                    ){Text(t.artist,color=Tide,fontSize=14.sp,lineHeight=20.sp)}
                     val meta=listOf(t.album,t.provider).filter {it.isNotBlank()}.joinToString(" · ")
                     if(meta.isNotBlank())Small(meta,lines=3)
                     Small(listOf(t.length,if(t.bytes>0)audioBytes(t.bytes) else "").filter {it.isNotBlank()}.joinToString(" · "),Tide)
@@ -473,7 +475,7 @@ private fun ArtistTracksSheet(credit:String,origin:String,current:Track?,close:(
     LibrarySheet("歌手曲目",close,"完整署名  ·  "+origin) {
         PanelBox(color=SoftSea,pad=14) {
             Strong(credit,19,Tide,Modifier.fillMaxWidth(),lines=Int.MAX_VALUE)
-            Small("按完整歌手署名和来源匹配；不拆分多歌手，也不合并同名来源。",lines=3)
+            Small("仅列本机曲库已收录、完整署名与来源桶相同的曲目，并保留当前曲；在线和飞牛搜索中未入库曲目与多个飞牛配置暂不细分。",lines=4)
         }
         val songs=loaded?.let { list ->
             if(current!=null && current.artist==credit && current.artistOriginKey()==origin &&

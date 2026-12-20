@@ -58,7 +58,7 @@
 
 | 入口 | 重点 |
 | --- | --- |
-| [MusicJourneyTest](../app/src/androidTest/java/site/litzs/pulse/MusicJourneyTest.kt) | 未配对直达飞牛、管理入口、网易云歌单搜索、首页联查入口、320 dp 宽与 1.45 倍字号、长歌名与双语歌词、常听排序、本机收藏及旁边的查找收藏入口。以触摸坐标验证把手两侧点击与滑动、横向移开后点击中间的按钮，检查大字面板所有操作的实际排版 |
+| [MusicJourneyTest](../app/src/androidTest/java/site/litzs/pulse/MusicJourneyTest.kt) | 未配对直达飞牛、管理入口、网易云歌单搜索、首页固定三源联查与单源局部失败、320 dp 宽与 1.45 倍字号、长歌名与双语歌词、常听排序、本机收藏及旁边的查找收藏入口。以触摸坐标验证把手两侧点击与滑动、横向移开后点击中间的按钮，检查大字面板所有操作的实际排版 |
 | [CloudPlaylistTest](../app/src/androidTest/java/site/litzs/pulse/CloudPlaylistTest.kt) | 红心直达真实歌单、候选重名时等待选择、保留重复曲目、入库确认。核对播放器和面板共用红心状态、点击不改本机收藏、换歌后恢复本机按钮，以及缓存完整性和换绑隔离 |
 | [PlayerJourneyTest](../app/src/androidTest/java/site/litzs/pulse/PlayerJourneyTest.kt) | Android 17 合成音频，重复项、播放中换到另一文件、暂停后换回、断线后的重试动作、换源确认、随机顺序、手势取消、歌词浏览、队列紧凑图标按钮与无障碍名称、定时与重启 |
 | [GalleryTest](../app/src/androidTest/java/site/litzs/pulse/GalleryTest.kt) | Android 15 合成画面，覆盖空库、管理、收藏首页、放大字号、封面与缺图、失败恢复、换源候选与取消、歌词和队列。把手与底部面板可在图集的 music-floating-handle、lyrics-actions 和 lyrics-translation 中核对 |

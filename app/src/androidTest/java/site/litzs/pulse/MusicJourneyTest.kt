@@ -2,6 +2,7 @@ package site.litzs.pulse
 
 import android.os.Looper
 import android.os.SystemClock
+import android.database.sqlite.SQLiteDatabase
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -28,6 +29,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.*
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
@@ -44,6 +51,27 @@ class MusicJourneyTest {
         ui.waitForIdle()
     }
     private fun tab(i: Int) = ui.onNodeWithTag("music-tab-" + i).performClick()
+    private fun cleanupLocalSongs(keys: List<String>) {
+        if (keys.isEmpty()) return
+        val file = c.getDatabasePath("listening.db")
+        if (!file.exists()) return
+        val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            db.beginTransaction()
+            try {
+                for (key in keys) {
+                    db.delete("listening", "uid=?", arrayOf(key))
+                    db.delete("members", "song=?", arrayOf(key))
+                    db.delete("bookmarks", "cover=?", arrayOf(key))
+                    db.delete("tags", "uid=?", arrayOf(key))
+                    db.delete("label_undo", "uid=?", arrayOf(key))
+                    db.delete("label_notes", "uid=?", arrayOf(key))
+                    db.delete("songs", "uid=?", arrayOf(key))
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        } finally { db.close() }
+    }
 
     @Test fun unpairedHomeReachesNasWithoutMediaPermissionAndKeepsImportsInManagement() {
         check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
@@ -487,7 +515,7 @@ class MusicJourneyTest {
             ui.onNodeWithContentDescription("搜索音乐").performClick()
             ui.waitUntil(6_000) { ui.onAllNodesWithTag("music-finder-query").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("music-finder-query").assertIsDisplayed()
-            ui.onNodeWithText("搜索范围  ·  手机", substring = true).assertExists()
+            ui.onNodeWithText("搜索范围  ·  手机").assertIsDisplayed()
             ui.onNodeWithText("分源搜索").assertExists()
             tab(1)
             ui.waitUntil(6_000) { ui.onAllNodesWithContentDescription("查找收藏").fetchSemanticsNodes().isNotEmpty() }
@@ -499,6 +527,66 @@ class MusicJourneyTest {
         } finally {
             previous.save(c)
             runBlocking { ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, false) }
+        }
+    }
+
+    @Test fun homeSearchUsesTheFixedThreeSourcesAndShowsSingleSourceFailure() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val previousHome = NasAccess.read(c, NasRoute.HOME)
+        val previousFixture = PlaybackTransport.fixture
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val term = "联航$token"
+        val phoneKey = (token + "p".repeat(24)).take(24)
+        val phone = Track(phoneKey, term + "手机曲", "手机乐手", "手机合辑", "本机", 190,
+            "song", "", "", 1_000_000, "", "content://fixture.invalid/" + token)
+        val profile = NasProfile(NasRoute.HOME, "https://fixture.invalid", "listener", "x", "", false)
+        val nasTitle = term + "云端曲"
+        PlaybackTransport.fixture = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.host == "fixture.invalid")
+            val song = JSONObject().put("id", "fixture-song").put("title", nasTitle)
+                .put("artist", "飞牛乐手").put("album", "云端合辑").put("duration", 177)
+                .put("suffix", "flac").put("contentType", "audio/flac").put("size", 2_000_000)
+            val root = JSONObject().put("subsonic-response", JSONObject().put("status", "ok")
+                .put("version", "1.16.1")
+                .put("searchResult3", JSONObject().put("song", JSONArray().put(song))))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(root.toString().toResponseBody()).build()
+        }.build()
+        try {
+            runBlocking { ListeningLibrary.register(c, listOf(phone)) }
+            NasAccess.select(c, profile)
+            val paired = SettingsState(pairing = Pairing("https://fixture.invalid", "", ""))
+            ui.setContent { ChajianTheme { MusicDesk(paired, false) } }
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithContentDescription("搜索音乐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithContentDescription("搜索音乐").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("music-search").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(10_000) {
+                ui.onAllNodesWithText("搜索范围  ·  手机、飞牛、网易云").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("搜索范围  ·  手机、飞牛、网易云").assertIsDisplayed()
+            ui.onNodeWithText("一次查看多个版本").assertIsDisplayed()
+            ui.onNodeWithTag("music-finder-query").performTextInput(term)
+            val searchAll = hasContentDescription("在全部搜索") and isEnabled()
+            ui.waitUntil(10_000) { ui.onAllNodes(searchAll).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("在全部搜索").performClick()
+            ui.waitUntil(20_000) {
+                ui.onAllNodesWithText("手机  ·  1 项").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("飞牛  ·  1 项").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("网易云  ·  失败 · 暂时不可用").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("手机  ·  1 项").assertIsDisplayed()
+            ui.onNodeWithText("飞牛  ·  1 项").assertIsDisplayed()
+            ui.onNodeWithText("网易云  ·  失败 · 暂时不可用").assertIsDisplayed()
+            ui.onNodeWithText(term + "手机曲").assertExists()
+            ui.onNodeWithText(nasTitle).assertExists()
+        } finally {
+            PlaybackTransport.fixture = previousFixture
+            if (previousHome != null) NasAccess.select(c, previousHome) else NasAccess.forget(c, NasRoute.HOME)
+            cleanupLocalSongs(listOf(phone.key))
         }
     }
     @Test fun addFromLibraryKeepsTapOrderAcrossFiltersAndAllowsAnotherOccurrence() {
@@ -680,28 +768,37 @@ class MusicJourneyTest {
         val played = mutableStateOf<List<Track>?>(null)
         var open by mutableStateOf(true)
         runBlocking { ListeningLibrary.register(c, listOf(local, otherCredit, otherSource, sameSource)) }
-        ui.setContent {
-            ChajianTheme {
-                if (open) TrackSheet(local, { open = false },
-                    artistPlay = { list, _ -> played.value = list }) {
-                    played.value = listOf(local)
-                    open = false
+        try {
+            ui.setContent {
+                ChajianTheme {
+                    if (open) TrackSheet(local, { open = false },
+                        artistPlay = { list, _ -> played.value = list }) {
+                        played.value = listOf(local)
+                        open = false
+                    }
                 }
             }
+            ui.waitUntil(8_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+            val metrics = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(title, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(metrics) }
+            Assert.assertFalse("long title must be shown in full", metrics.single().hasVisualOverflow)
+            val minimum = 48 * c.resources.displayMetrics.density - 1
+            val artistBounds = ui.onNodeWithText(credit).assertHasClickAction().fetchSemanticsNode().boundsInRoot
+            Assert.assertTrue("artist touch target $artistBounds", artistBounds.width >= minimum &&
+                artistBounds.height >= minimum)
+            ui.onNodeWithText(credit).performClick()
+            waitFor("歌手曲目")
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("同署名另一首").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("同署名另一首").assertIsDisplayed()
+            ui.onNodeWithText("网易云同名").assertDoesNotExist()
+            ui.onNodeWithText("只署名甲").assertDoesNotExist()
+            ui.onNodeWithText("播放全部").performClick()
+            ui.waitUntil(5_000) { played.value != null }
+            Assert.assertEquals(setOf(local.key, sameSource.key), played.value!!.map { it.key }.toSet())
+        } finally {
+            cleanupLocalSongs(listOf(local.key, otherCredit.key, otherSource.key, sameSource.key))
         }
-        ui.waitUntil(8_000) { ui.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
-        val metrics = mutableListOf<TextLayoutResult>()
-        ui.onNodeWithText(title, useUnmergedTree = true)
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(metrics) }
-        Assert.assertFalse("long title must be shown in full", metrics.single().hasVisualOverflow)
-        ui.onNodeWithText(credit).performClick()
-        waitFor("歌手曲目")
-        ui.onNodeWithText("同署名另一首").assertIsDisplayed()
-        ui.onNodeWithText("网易云同名").assertDoesNotExist()
-        ui.onNodeWithText("只署名甲").assertDoesNotExist()
-        ui.onNodeWithText("播放全部").performClick()
-        ui.waitUntil(5_000) { played.value != null }
-        Assert.assertEquals(setOf(local.key, sameSource.key), played.value!!.map { it.key }.toSet())
     }
 
     @Test fun listeningReportOffersMonthAndYearWithLocalHistoryLimits() {

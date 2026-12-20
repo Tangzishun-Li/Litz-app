@@ -28,12 +28,18 @@ internal fun ListeningReportSheet(close: () -> Unit) {
     val today = LocalDate.now()
     var span by rememberSaveable { mutableStateOf(ListeningReportSpan.MONTH) }
     var epochDay by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
+    var attempt by rememberSaveable { mutableIntStateOf(0) }
+    var failure by remember { mutableStateOf("") }
     val anchor = LocalDate.ofEpochDay(epochDay)
-    val report by produceState<ListeningReport?>(null, span, anchor, revision) {
+    val report by produceState<ListeningReport?>(null, span, anchor, revision, attempt) {
+        failure = ""
         try {
             value = ListeningLibrary.report(c, span, anchor)
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { value = null }
+        catch (_: Exception) {
+            value = null
+            failure = "暂时无法读取本机听歌记录，请稍后重试"
+        }
     }
     val nextEnabled = when (span) {
         ListeningReportSpan.MONTH -> YearMonth.from(anchor).isBefore(YearMonth.from(today))
@@ -65,7 +71,12 @@ internal fun ListeningReportSheet(close: () -> Unit) {
                 }
             }
             val current = report
-            if (current == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (current == null) {
+                if (failure.isNotBlank()) {
+                    Notice(failure, true)
+                    TextButton({ attempt++ }) { Text("重试") }
+                } else LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
             else {
                 PanelBox(color = SoftSea, pad = 15) {
                     Row(Modifier.fillMaxWidth()) {

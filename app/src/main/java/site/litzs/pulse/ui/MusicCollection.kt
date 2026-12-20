@@ -431,10 +431,12 @@ internal fun SavedFinder(close: () -> Unit, play: PlaySelection, openFavorites: 
     var issue by remember { mutableStateOf("") }
     var record by remember { mutableStateOf<MusicBookmark?>(null) }
     var mix by remember { mutableStateOf<Mix?>(null) }
-    val snap by produceState<MusicHomeSnapshot?>(null) {
+    var snap by remember { mutableStateOf<MusicHomeSnapshot?>(null) }
+    val revision by ListeningLibrary.revision.collectAsStateWithLifecycle()
+    LaunchedEffect(revision) {
         try {
             issue = ""
-            value = ListeningLibrary.home(c)
+            snap = ListeningLibrary.home(c)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { issue = "暂时无法读取音乐收藏，请稍后重试" }
     }

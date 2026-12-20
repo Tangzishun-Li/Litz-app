@@ -40,7 +40,7 @@ private fun readingTrack(r:ReadingSession):ReadingTrack? {
 
 @Composable
 private fun MusicKey(icon:Mark,label:String,color:Color,click:()->Unit) {
-    Box(Modifier.size(44.dp,38.dp).clip(CircleShape).clickable(role=Role.Button,onClick=click),
+    Box(Modifier.size(48.dp).clip(CircleShape).clickable(role=Role.Button,onClick=click),
         contentAlignment=Alignment.Center) {
         Glyph(icon,color,18.dp,label)
     }
@@ -59,7 +59,7 @@ internal fun ReadingMusic(r:ReadingSession,inControls:Boolean=false) {
     val musicWindow = LocalMusicWindow.current
     if(!inControls && (!expanded || r.visible || r.inspecting)) {
         RunningHead(r,true) {
-            if(r.visible || r.inspecting)Spacer(Modifier.height(38.dp))
+            if(r.visible || r.inspecting)Spacer(Modifier.height(48.dp))
             else MusicKey(Mark.MUSIC,"展开阅读音乐",ink.copy(alpha=.62f)){expanded=true}
         }
         return
@@ -70,8 +70,8 @@ internal fun ReadingMusic(r:ReadingSession,inControls:Boolean=false) {
         .absolutePadding(left=r.style.side.coerceAtLeast(16).dp,right=r.style.rightInset.coerceAtLeast(16).dp)
     Column(Modifier.fillMaxWidth().then(padding)) {
         if(!inControls && r.style.rules)androidx.compose.material3.HorizontalDivider(color=ink.copy(alpha=.18f))
-        Row(Modifier.fillMaxWidth().heightIn(min=38.dp),verticalAlignment=Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).heightIn(min=38.dp).clip(CircleShape)
+        Row(Modifier.fillMaxWidth().heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).heightIn(min=48.dp).clip(CircleShape)
                 .clickable(enabled = musicWindow != null, role = Role.Button, onClickLabel = "打开播放器") {
                     musicWindow?.expand()
                 }.padding(horizontal = 4.dp).testTag("reading-open-player"),
