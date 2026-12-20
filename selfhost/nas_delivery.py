@@ -10,6 +10,7 @@ import threading
 import time
 from urllib.parse import urlencode, urlsplit
 
+import music_quality
 from music_shelf import Problem, check
 
 LIMIT = 24 << 20
@@ -76,7 +77,57 @@ def offer(c, token_hash, capabilities, claim):
     key = claim["track"]["key"]
     value = _proof(token_hash, claim["job"], claim["lease"], key, scope)
     c.execute("INSERT OR REPLACE INTO options VALUES('nas_audio_offer',?)", (value,))
-    return dict(claim, audio="v1")
+    formats = music_quality.normalize_formats(
+        capabilities.get("formats") if isinstance(capabilities, dict) else None)
+    max_bytes = music_quality.normalize_max_bytes(
+        capabilities.get("max_bytes") if isinstance(capabilities, dict) else None)
+    c.execute("INSERT OR REPLACE INTO options VALUES('nas_quality',?)",
+              (json.dumps({"formats": list(formats), "maxBytes": max_bytes}),))
+    row = c.execute("SELECT quality FROM jobs WHERE id=?", (claim["job"],)).fetchone()
+    quality = (row[0] if row else "") or music_quality.AUTO
+    return dict(claim, audio="v1", quality=quality)
+
+
+def receiver_capabilities(c):
+    row = c.execute("SELECT value FROM options WHERE k='nas_quality'").fetchone()
+    if row:
+        try:
+            data = json.loads(row[0], object_pairs_hook=_unique)
+            check(isinstance(data, dict) and set(data) == {"formats", "maxBytes"}, 503)
+            formats = data["formats"]
+            check(isinstance(formats, list) and formats and
+                  all(isinstance(f, str) and f in music_quality.RECEIVER_FORMATS for f in formats), 503)
+            max_bytes = data["maxBytes"]
+            check(type(max_bytes) is int and
+                  music_quality.MIN_BYTES <= max_bytes <= music_quality.DEFAULT_MAX_BYTES, 503)
+            return {"formats": list(music_quality.normalize_formats(formats)),
+                    "maxBytes": max_bytes}
+        except (ValueError, TypeError, Problem, RecursionError):
+            pass
+    return {"formats": ["mp3"], "maxBytes": music_quality.DEFAULT_MAX_BYTES}
+
+
+def probe_settings(origin):
+    host, port = _origin(origin)
+    conn = HTTPConnection(host, port, timeout=4)
+    try:
+        conn.request("GET", "/music/settings",
+                     headers={"Accept": "application/json"})
+        with conn.getresponse() as reply:
+            check(reply.status == 200, 503, "quality_unsupported")
+            raw = reply.read(65537)
+            check(len(raw) <= 65536, 503, "quality_unsupported")
+            payload = json.loads(raw, object_pairs_hook=_unique)
+    except Problem:
+        raise
+    except (ValueError, RecursionError, OSError, HTTPException):
+        raise Problem(503, "quality_unsupported") from None
+    finally:
+        conn.close()
+    try:
+        return music_quality.parse_settings(payload)
+    except ValueError:
+        raise Problem(503, "quality_unsupported") from None
 
 
 def _unique(pairs):
@@ -99,7 +150,7 @@ def _fields(body):
         raise Problem(400) from None
 
 
-def _quality(song_id, duration):
+def _rights_row(song_id, status=403):
     # The pinned /inspect endpoint does NOT distinguish NetEase previews.
     # Ask the provider only for public, free download rights. No Cookie from the
     # phone, music backend, or NAS; no user-supplied host and no redirects.
@@ -123,12 +174,45 @@ def _quality(song_id, duration):
     check(isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict), 502, _NO_AUDIO)
     row = rows[0]
     check(all(type(row.get(k)) is int for k in ("id", "fee", "st", "pl", "dl"))
-          and str(row["id"]) == song_id and row["fee"] == row["st"] == 0
-          and not row.get("freeTrialInfo") and not row.get("preview_only"), 403)
+          and str(row["id"]) == song_id, status, "quality_rights")
+    check(row["fee"] == row["st"] == 0, status, "quality_paid")
+    check(not row.get("freeTrialInfo") and not row.get("preview_only"), status, "quality_preview")
+    return row
+
+
+def _quality(song_id, duration):
+    row = _rights_row(song_id)
     bitrate = min(row["dl"], row["pl"])
-    check(bitrate >= 128000, 403)
+    check(bitrate >= 128000, 403, "quality_rights")
     # The upstream tag writer buffers the song. Bound its work before requesting it.
     return "high" if bitrate >= 320000 and duration <= 360 else "standard"
+
+
+def _manual_quality(song_id, duration, quality, snapshot):
+    check_manual_track({"id": song_id, "source": "netease", "kind": "song",
+                        "duration": duration}, quality, snapshot)
+    return quality
+
+
+def check_manual_track(item, quality, snapshot):
+    """Validate one concrete song; account settings alone never grant a track tier."""
+    check(quality in music_quality.MANUAL, 400, "quality_invalid")
+    option = music_quality.option_for(snapshot, quality)
+    check(option is not None and option.get("available"), 409,
+          music_quality.problem_code(snapshot, quality))
+    check(item.get("source") == "netease" and item.get("kind") == "song",
+          409, "quality_unavailable")
+    problem = music_quality.track_problem(snapshot, quality, item.get("duration"))
+    check(not problem, 409, problem)
+    row = manual_track_rights(item)
+    bitrate = min(row["dl"], row["pl"])
+    check(bitrate >= music_quality.BITRATES[quality], 409, "quality_rights")
+
+
+def manual_track_rights(item):
+    song_id = str(item.get("id", ""))
+    check(bool(re.fullmatch("[1-9][0-9]{0,18}", song_id)), 409, "quality_unavailable")
+    return _rights_row(song_id, 409)
 
 
 def _origin(origin):
@@ -155,11 +239,16 @@ def _metadata(item):
 
 
 class Delivery:
-    """One-shot HTTP body: MP3 bytes then a binary 32-byte SHA-256 completion marker."""
+    """One-shot HTTP body: audio bytes then a binary 32-byte SHA-256 completion marker."""
 
     def __init__(self, owner, origin, auth, body):
         self.stack = ExitStack()
         self.owner = owner
+        self.prefix = b""
+        self.quality = music_quality.AUTO
+        self.actual_quality = ""
+        self.max_bytes = LIMIT
+        self.receiver_formats = ["mp3"]
         try:
             check(re.fullmatch("Bearer [0-9a-f]{64}", auth), 401)
             self.user = hashlib.sha256(auth[7:].encode()).hexdigest()
@@ -180,7 +269,7 @@ class Delivery:
                 c.execute("BEGIN IMMEDIATE")
             check(c.execute("SELECT 1 FROM clients WHERE kind='nas' AND token=?", (self.user,)).fetchone(), 401)
             row = c.execute(
-                "SELECT j.track,t.item,n.scope FROM jobs j JOIN tracks t ON j.track=t.id "
+                "SELECT j.track,t.item,n.scope,j.quality FROM jobs j JOIN tracks t ON j.track=t.id "
                 "JOIN nas_job_origin n ON n.job=j.id WHERE j.id=? "
                 "AND j.state='working' AND j.lease=? AND j.changed BETWEEN ? AND ?",
                 (self.job, self.lease, int(time.time()) - 599, int(time.time()))).fetchone()
@@ -192,6 +281,9 @@ class Delivery:
                 check(c.execute("DELETE FROM options WHERE k='nas_audio_offer' AND value=?",
                                 (value,)).rowcount == 1, 409, _NO_AUDIO)
                 self.scope = scope
+                self.quality = row["quality"] or music_quality.AUTO
+                if self.quality not in music_quality.VALUES:
+                    self.quality = music_quality.AUTO
                 item = json.loads(row["item"])
                 check(item["key"] == row["track"], 409, _NO_AUDIO)
                 return item
@@ -209,7 +301,12 @@ class Delivery:
             account = self.owner.personal
             check(hasattr(account, "session_lock") and hasattr(account, "cards")
                   and hasattr(account, "account_scope"), 503, _NO_AUDIO)
-            fields["quality"] = _quality(item["id"], item["duration"])
+            if self.quality == music_quality.AUTO:
+                fields["quality"] = _quality(item["id"], item["duration"])
+            else:
+                snapshot = self.owner.quality_snapshot()
+                fields["quality"] = _manual_quality(item["id"], item["duration"],
+                                                    self.quality, snapshot)
             check(account.session_lock.acquire(False), 429, "busy")
             try:
                 self.epoch = getattr(account, "follow_epoch", None)
@@ -237,25 +334,63 @@ class Delivery:
                 account.session_lock.release()
             response = self.stack.enter_context(conn.getresponse())
             self.feed = response
-            check(response.status == 200 and response.headers.get_content_type() in
-                  ("audio/mpeg", "audio/mp3") and response.headers.get_content_disposition() == "attachment"
+            allowed = set(music_quality.CONTENT_TYPES["mp3"])
+            check(response.status == 200 and response.headers.get_content_type() in allowed
+                  and response.headers.get_content_disposition() == "attachment"
                   and not response.headers.get("Content-Range") and not response.headers.get("Content-Encoding"),
                   502, _NO_AUDIO)
             self.headers = [("Content-Type", MEDIA)]
             self.size = None
+            with self.owner.connect() as c:
+                receiver = receiver_capabilities(c)
+            self.receiver_formats = receiver["formats"]
+            self.max_bytes = min(LIMIT, receiver["maxBytes"])
             length = response.headers.get_all("Content-Length", [])
             if length:
                 check(len(length) == 1 and length[0].isdigit() and
                       not response.headers.get("Transfer-Encoding"), 502, _NO_AUDIO)
                 self.size = int(length[0])
                 check(1024 <= self.size <= LIMIT, 413, _NO_AUDIO)
+                check(self.size <= self.max_bytes, 413, "quality_limit")
                 self.headers.append(("Content-Length", str(self.size + 32)))
             else:
                 # Large Gin c.Data responses normally use chunked transfer.
                 check(response.chunked, 502, _NO_AUDIO)
             self._lease()
+            head = response.read(10)
+            check(bool(head), 502, _NO_AUDIO)
+            want = music_quality.prefix_size(head)
+            if self.size is not None:
+                want = min(want, self.size)
+            chunks = [head]
+            left = want - len(head)
+            while left > 0:
+                part = response.read(min(left, 65536))
+                if not part:
+                    break
+                chunks.append(part)
+                left -= len(part)
+            self.prefix = b"".join(chunks)
+            actual = music_quality.inspect_audio(self.prefix)
+            if actual is None:
+                raise Problem(502, "quality_format")
+            else:
+                if actual["format"] not in self.receiver_formats:
+                    raise Problem(409, "quality_receiver")
+                if actual["format"] != "mp3":
+                    raise Problem(502, "quality_format")
+                self.actual_quality = actual["quality"]
+                self._record_actual(actual["quality"])
         except (KeyError, TypeError, ValueError, RecursionError, OSError, HTTPException):
             raise Problem(502, _NO_AUDIO) from None
+
+    def _record_actual(self, actual):
+        if not actual:
+            return
+        with self.owner.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("UPDATE jobs SET actual_quality=? WHERE id=? AND state='working' AND lease=?",
+                      (actual, self.job, self.lease))
 
     def __iter__(self):
         checksum = hashlib.sha256()
@@ -263,15 +398,19 @@ class Delivery:
         next_check = 0
         end = time.monotonic() + 180
         try:
+            pending = self.prefix
             while True:
-                block = self.feed.read(65536)
+                if pending:
+                    block, pending = pending[:65536], pending[65536:]
+                else:
+                    block = self.feed.read(65536)
                 if not block:
                     break
                 if sent >= next_check:
                     self._lease()
                     next_check = sent + (1 << 20)
                 sent += len(block)
-                if sent > LIMIT or time.monotonic() > end:
+                if sent > self.max_bytes or time.monotonic() > end:
                     return
                 checksum.update(block)
                 yield block

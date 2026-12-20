@@ -298,9 +298,9 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
             }
         }
     }
-    fun operation(op: String, keys: List<String>) {
+    fun operation(op: String, keys: List<String>, quality: String? = null) {
         execute {
-            val number = MusicApi.control(p, op, keys)
+            val number = MusicApi.control(p, op, keys, quality)
             if(number>0 && op in setOf("queue","retry","cancel")) {
                 try { InboxMonitor.submitted(c.applicationContext,p,keys,op=="cancel") }
                 catch(e:CancellationException){throw e}
@@ -310,7 +310,15 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                 when (op) {
                     "queue" ->
                         if (number == 0) "已在任务或入库记录中"
-                        else "已添加 " + number + " 首，" + if (nas == null) "请连接飞牛" else "等待飞牛接收"
+                        else {
+                            val label = when {
+                                quality == null -> ""
+                                quality == MUSIC_QUALITY_AUTO -> "（自动档）"
+                                else -> "（" + musicQualityLabel(quality) + "）"
+                            }
+                            "已添加 " + number + " 首" + label + "，" +
+                                (if (nas == null) "请连接飞牛" else "等待飞牛接收")
+                        }
                     "pause" -> "已暂停领取，正在下载的任务允许完成"
                     "resume" -> "已恢复任务领取"
                     "save" -> "已收藏"
@@ -660,6 +668,13 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                             }
                         if (text.isNotEmpty())
                             Small(text, if (t.state == "failed") Copper else Tide, lines = 1)
+                        val quality = t.qualitySummary
+                        if (quality.isNotBlank())
+                            Small(
+                                quality,
+                                if (musicQualityDowngraded(t.quality, t.actualQuality)) Copper else Tide,
+                                lines = 2,
+                            )
                     }
                     if (multi) Checkbox(on, { toggle() })
                     else Tool(Mark.MORE, "曲目操作", Print, Paper) { expanded = t }
@@ -719,9 +734,15 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
     }
     if(managing) MusicManagement(doors, { listeningReport = true }) { managing=false }
     queueSelection?.let { chosen ->
-        CloudQueueDialog(chosen, emptySet(), copies, busy, { queueSelection = null }) { songs ->
+        val keys = chosen.filter { it.song && it.source == "netease" }.map { it.key }.distinct()
+        val probe: suspend () -> MusicQualitySupport? = {
+            if (account != null) account.qualities(keys)
+            else if (p != null) MusicApi.qualities(p, keys)
+            else null
+        }
+        CloudQueueDialog(chosen, emptySet(), copies, busy, { queueSelection = null }, probe) { songs, quality ->
             queueSelection = null
-            operation("queue", songs.map { it.key })
+            operation("queue", songs.map { it.key }, quality)
         }
     }
     if(cloudPlaylists) key(p) {
@@ -858,6 +879,8 @@ internal fun MusicDesk(settings: SettingsState, active: Boolean, account: Accoun
                     Column(Modifier.weight(1f)) {
                         Strong(t.name, 18, lines = 2)
                         Small(t.subtitle)
+                        val quality = t.qualitySummary
+                        if (quality.isNotBlank()) Small(quality, Tide, lines = 3)
                     }
                 }
                 if (t.song) {
