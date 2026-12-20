@@ -104,8 +104,8 @@ internal fun WidgetLibrary(
     var previousCount by rememberSaveable { mutableIntStateOf(0) }
     fun addOps() {
         previousCount = opsIds.size
-        adding = "OPS"
         val sent = runCatching { OpsWidget.pin(context) }.getOrDefault(false)
+        adding = if (sent) "OPS" else ""
         help = if (sent) "请在桌面确认添加巡检与备份"
             else "长按桌面空白处，在「小组件 → Litz」中选择巡检与备份。"
     }
@@ -142,6 +142,10 @@ internal fun WidgetLibrary(
                     playbackCount=system.getAppWidgetIds(ComponentName(context,PlaybackCard::class.java)).size
                     recordIds=RecordStyle.entries.associateWith { it.ids(context).sorted() }
                     opsIds = if (Part.DEVICES in active) OpsWidget.ids(context).sorted() else emptyList()
+                    if (adding == "OPS" && opsIds.size > previousCount) {
+                        help = "巡检与备份已添加到桌面"
+                        adding = ""
+                    }
                     counts =
                         parts.associateWith {
                             when (it) {

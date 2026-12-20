@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
 import site.litzs.pulse.data.Part
+import site.litzs.pulse.widget.WidgetListChanges
 
 /**
  * Home-screen summary only. OPS_REDRAW and option changes redraw from the current
@@ -22,6 +23,7 @@ import site.litzs.pulse.data.Part
  */
 class OpsWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        WidgetListChanges.invalidate()
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -29,7 +31,7 @@ class OpsWidget : AppWidgetProvider() {
                 if (active) {
                     // Broadcast receivers have a short deadline. Show the last available
                     // state even on a slow connection and let periodic work catch up.
-                    withTimeoutOrNull(5_000L) { OpsCenter.refresh(context) }
+                    runCatching { withTimeout(5_000L) { OpsCenter.refresh(context) } }
                 }
                 ids.forEach { updateOne(context, manager, it) }
             } finally {
@@ -59,6 +61,10 @@ class OpsWidget : AppWidgetProvider() {
     override fun onDisabled(context: Context) {
         reconfigure(context)
         super.onDisabled(context)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        WidgetListChanges.invalidate()
     }
 
     private fun redrawAsync(context: Context) {

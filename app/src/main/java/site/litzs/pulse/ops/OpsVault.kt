@@ -25,7 +25,11 @@ internal class OpsVault(context: Context) : OpsVaultPort {
     private val app = context.applicationContext
     private val path = AtomicFile(File(app.noBackupFilesDir, "ops-v1.dat"))
     private val alias = "site.litzs.pulse.ops.v1"
-    private val lock = Any()
+    private companion object {
+        // Widgets, background work and the app create separate vault instances
+        // for the same AtomicFile and Android Keystore alias.
+        val lock = Any()
+    }
 
     private fun key(create: Boolean): SecretKey {
         val vault = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
