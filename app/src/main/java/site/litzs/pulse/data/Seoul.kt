@@ -45,6 +45,9 @@ internal object Seoul {
     // Uses the same no-redirect, non-replaying client as other signed phone actions.
     internal fun desktopCall(request: okhttp3.Request) = post.newCall(request)
 
+    internal fun gatewayCall(routes: ServiceRoutes) =
+        post.newCall(PhoneIdentity.request(routes.edge, "/gateway/status"))
+
     private suspend fun playlistRequest(p: Pairing?, path: String, json: String): String =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             require(supports(p)) { "请先验证手机" }

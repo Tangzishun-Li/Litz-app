@@ -1,12 +1,18 @@
 """One ephemeral test gateway for an offline Android emulator. No external accounts."""
 import argparse
+from contextlib import contextmanager
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import re
+import secrets
 import sys
 import tempfile
+import threading
 import time
+from unittest.mock import patch
 from wsgiref.simple_server import make_server, WSGIRequestHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -14,6 +20,39 @@ import gateway
 import update_cache
 from test_device_access import setup
 from test_gateway import SAMPLE
+from test_gateway_status import document
+
+
+@contextmanager
+def status_fixture(root):
+    token = secrets.token_hex(32)
+    path = root / "status"
+    path.touch(mode=0o600)
+    path.write_text(token, encoding="ascii")
+
+    class Sidecar(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            if self.path != "/internal/v1/status" or self.headers.get("Authorization") != "Bearer " + token:
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(document()).encode())
+
+    with HTTPServer(("127.0.0.1", 0), Sidecar) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.dict(os.environ, {"LITZ_GATEWAY_URL": "http://127.0.0.1:" + str(server.server_port),
+                                         "LITZ_GATEWAY_TOKEN_FILE": str(path)}):
+                yield
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class LocalLog(WSGIRequestHandler):
@@ -58,7 +97,7 @@ def main():
                 start("204 No Content",[("Content-Length","0")])
                 return []
             return app(env,start)
-        with make_server("127.0.0.1",19838,dispatch,handler_class=LocalLog) as httpd:
+        with status_fixture(root), make_server("127.0.0.1",19838,dispatch,handler_class=LocalLog) as httpd:
             httpd.timeout=55
             print("offline fixture ready",flush=True)
             while not finished:

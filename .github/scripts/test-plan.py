@@ -42,6 +42,8 @@ groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsF
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
 groups["music17"] += " RssWorkflowTest CloudPlaylistTest"
 groups["music17"] += " DesktopActionsTest RealtimeSyncTest"
+groups["interactions"] += " GatewayStatusTest"
+groups["music17"] += " GatewayStatusTest"
 groups["screens"] += " RssWorkflowTest#sourcePreviewStaysReadOnlyAndClosesOnAccountSwitch"
 groups["transport17"] += " ReadingPerformanceTest#physicalPageKeysRespectFocusDirectionLongPressAndBoundaries"
 groups["transport17"] += " ReadingPerformanceTest#realAudioTransportStaysInTheFooterAndDisappearsWhenDisabled"

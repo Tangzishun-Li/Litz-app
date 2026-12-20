@@ -23,6 +23,7 @@ from nas_delivery import Delivery
 from device_access import DeviceAccess
 from device_profile import profile
 import desktop
+import gateway_status
 import update_cache
 import library_store
 from music_stream import AudioStream
@@ -267,6 +268,10 @@ class Gateway:
                 handler.rfile.read(size),handler.headers.get("Authorization",""))
             return result(start,code,data,"application/octet-stream" if isinstance(data,bytes) else "application/json")
         check(self.phone[audience].verify(handler),401)
+        if audience == "seoul" and path == "/gateway/status":
+            check(method == "GET", 405)
+            check(not env.get("HTTP_AUTHORIZATION"), 400)
+            return result(start, 200, gateway_status.read())
         if audience == "seoul" and path == "/desktop/link":
             check(secure_entry(env) and method == "POST", 401)
             status, reply = desktop.link(self.root, handler.verified_body)
