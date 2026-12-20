@@ -146,18 +146,22 @@ internal fun QueueList(deck: Deck, browser: QueueBrowser, compact: Boolean, show
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(19.dp))
             .background(Panel).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly) {
-            IconButton({ locate = null; browsing = true; browser.searching = true }, enabled = drag == null) {
+            IconButton({ locate = null; browsing = true; browser.searching = true }, Modifier.size(48.dp),
+                enabled = drag == null) {
                 Glyph(Mark.SEARCH, Tide, 21.dp, "搜索队列")
             }
-            IconButton({ locate = null; browsing = false; center++ }, Modifier.testTag("queue-current"),
+            IconButton({ locate = null; browsing = false; center++ },
+                Modifier.size(48.dp).testTag("queue-current"),
                 enabled = drag == null) {
                 Glyph(Mark.TARGET, Tide, 20.dp, direction + if (browsing) "回到当前" else "当前曲目")
             }
             if (compact) ModeButton(deck, enabled = drag == null)
-            if (undo) TextButton({ LitzPlayer.undo(c) }, enabled = drag == null,
+            if (undo) TextButton({ LitzPlayer.undo(c) },
+                Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), enabled = drag == null,
                 contentPadding = PaddingValues(horizontal = 6.dp)) { Text("撤销") }
             Box {
-                IconButton({ more = true }, Modifier.testTag("queue-save"), enabled = drag == null) {
+                IconButton({ more = true }, Modifier.size(48.dp).testTag("queue-save"),
+                    enabled = drag == null) {
                     Glyph(Mark.BOOKMARK, Tide, 20.dp, "保存")
                 }
                 DropdownMenu(more, { more = false }) {

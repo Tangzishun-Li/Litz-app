@@ -79,7 +79,7 @@ internal fun ModeButton(deck: Deck, enabled: Boolean = true) {
     IconButton({
         LitzPlayer.changeMode(c)
         Toast.makeText(c, LitzPlayer.state.value.mode.label, Toast.LENGTH_SHORT).show()
-    }, enabled = enabled, modifier = Modifier.semantics {
+    }, enabled = enabled, modifier = Modifier.size(48.dp).semantics {
         contentDescription = "切换播放模式"
         stateDescription = mode.label
     }) {

@@ -654,9 +654,16 @@ class PlayerJourneyTest {
         val minimum = 48 * c.resources.displayMetrics.density - 1
         val saveButton = ui.onNodeWithContentDescription("保存").assertIsDisplayed().assertHasClickAction()
         val saveBounds = saveButton.fetchSemanticsNode().boundsInRoot
-        assertTrue(saveBounds.width >= minimum && saveBounds.height >= minimum)
-        val currentButton = ui.onNodeWithTag("queue-current").assertIsDisplayed().fetchSemanticsNode()
-        assertTrue(currentButton.boundsInRoot.width >= minimum && currentButton.boundsInRoot.height >= minimum)
+        assertTrue("save bounds $saveBounds minimum $minimum",
+            saveBounds.width >= minimum && saveBounds.height >= minimum)
+        val currentButton = ui.onNodeWithTag("queue-current").assertIsDisplayed().assertHasClickAction()
+            .fetchSemanticsNode()
+        assertTrue("current bounds ${currentButton.boundsInRoot} minimum $minimum",
+            currentButton.boundsInRoot.width >= minimum && currentButton.boundsInRoot.height >= minimum)
+        val searchButton = ui.onNodeWithContentDescription("搜索队列").assertIsDisplayed().assertHasClickAction()
+            .fetchSemanticsNode()
+        assertTrue("search bounds ${searchButton.boundsInRoot} minimum $minimum",
+            searchButton.boundsInRoot.width >= minimum && searchButton.boundsInRoot.height >= minimum)
         ui.runOnIdle { LitzPlayer.publish(c, d.at(1, 12000L), true) }
         ui.onNodeWithTag("queue-slot-1").assertDoesNotExist()
         ui.onNodeWithTag("queue-current").performClick()
