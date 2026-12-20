@@ -17,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.json.JSONObject
 import site.litzs.pulse.rss.GatewayImages
+import site.litzs.pulse.rss.imageReferer
 import site.litzs.pulse.rss.ReaderWeb
 import site.litzs.pulse.widget.SourceSchedule
 
@@ -183,9 +184,12 @@ internal object RssRequests {
     // subscription and account URLs retain their own explicit login and discovery paths.
     suspend fun articleResource(
         context: Context, ticket: Long, url: String, image: Boolean, transport: Call.Factory? = null,
+        source: String? = null,
     ): ByteArray = withContext(Dispatchers.IO) {
         val target = ReaderWeb.address(url, image) ?: throw PulseServiceError("此链接不适合自动访问")
-        val request = okhttp3.Request.Builder().url(target).build()
+        val builder = okhttp3.Request.Builder().url(target)
+        if (image) imageReferer(target, source)?.let { builder.header("Referer", it) }
+        val request = builder.build()
         execute(reading, context, ticket, (transport ?: articleClient).newCall(request),
             (if (image) 5L else 2L) * 1024 * 1024, {
                 if (!reading.active(context, ticket)) throw CancellationException("RSS 阅读已停用")

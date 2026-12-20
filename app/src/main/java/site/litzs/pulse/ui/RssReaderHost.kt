@@ -170,7 +170,7 @@ private fun ReaderWelcome(
                 Spacer(Modifier.height(16.dp))
                 Strong("读一读最近的订阅", 21, Navy)
                 Spacer(Modifier.height(6.dp))
-                Small("使用这台手机已绑定的网关，读取 FreshRSS 已收录的文章。不会抓取来源或自动标为已读。", Tide, lines = 5)
+                Small("使用这台手机已绑定的网关，读取 FreshRSS 已收录的文章。不会抓取来源；打开正文默认标为已读，可在阅读偏好中关闭。", Tide, lines = 5)
                 Spacer(Modifier.height(16.dp))
                 if (request != null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())

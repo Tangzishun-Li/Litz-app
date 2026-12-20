@@ -738,6 +738,210 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(409, update()[0])
             self.assertEqual(3, len(writes))
 
+    def test_rss_star_writeback_is_visible_to_another_client(self):
+        path = self.root / "rss.json"
+        config = dict(base="https://rss.invalid", user="first", password="fixture")
+        path.write_text(json.dumps(config))
+        self.activate()
+        key = "tag:article/star"
+        state = {key: {"feed": "feed/41", "starred": False, "read": False}}
+        writes = []
+
+        def fixture(url, form=None, auth=None, limit=0):
+            if url.endswith("ClientLogin"):
+                return "Auth=fixture"
+            if "subscription/list" in url:
+                return json.dumps({"subscriptions": [{"id": "feed/41", "title": "合成"}]})
+            if "tag/list" in url or "unread-count" in url:
+                raise TimeoutError()
+            if "stream/items/contents" in url:
+                keys = [value for name, value in form if name == "i"]
+                return json.dumps({"items": [dict(id=item, origin={"streamId": state[item]["feed"]})
+                                             for item in keys if item in state]})
+            if url.endswith("/token"):
+                return "fixture-token"
+            if url.endswith("/edit-tag"):
+                writes.append(form)
+                items = [value for name, value in form if name == "i"]
+                added = {value for name, value in form if name == "a"}
+                removed = {value for name, value in form if name == "r"}
+                for item in items:
+                    if item not in state:
+                        continue
+                    if "user/-/state/com.google/read" in added:
+                        state[item]["read"] = True
+                    if "user/-/state/com.google/read" in removed:
+                        state[item]["read"] = False
+                    if "user/-/state/com.google/starred" in added:
+                        state[item]["starred"] = True
+                    if "user/-/state/com.google/starred" in removed:
+                        state[item]["starred"] = False
+                return "OK"
+            if "stream/contents/" in url:
+                view = ("starred" if "it=user%2F-%2Fstate%2Fcom.google%2Fstarred" in url else
+                        "unread" if "xt=user%2F-%2Fstate%2Fcom.google%2Fread" in url else "recent")
+                items = []
+                for item, row in state.items():
+                    if view == "starred" and not row["starred"] or view == "unread" and row["read"]:
+                        continue
+                    cats = (["user/-/state/com.google/read"] if row["read"] else []) + (
+                        ["user/-/state/com.google/starred"] if row["starred"] else [])
+                    items.append(dict(id=item, origin={"streamId": row["feed"]}, title="合成",
+                                      published=1700000000, categories=cats,
+                                      alternate=[{"href": "https://article.invalid/star"}],
+                                      summary={"content": "<p>正文</p>"}))
+                return json.dumps({"items": items})
+            self.fail("unexpected API " + url)
+
+        with patch.object(feeds, "read", fixture):
+            account = json.loads(self.api("/rss")[1])["account"]
+            body = dict(account=account, items=[dict(feed=41, id=key)], field="starred", value=True)
+            self.assertEqual([], json.loads(self.api("/rss/inbox", dict(account=account, view="starred"))[1])["items"])
+            self.assertEqual([key], json.loads(self.api("/rss/flags", body)[1])["accepted"])
+            self.assertIn(("a", "user/-/state/com.google/starred"), writes[-1])
+            starred = json.loads(self.api("/rss/inbox", dict(account=account, view="starred"))[1])["items"]
+            self.assertEqual([key], [item["id"] for item in starred])
+            self.assertTrue(starred[0]["starred"])
+            # Replaying an interrupted acknowledgement stays idempotent.
+            self.assertEqual([key], json.loads(self.api("/rss/flags", body)[1])["accepted"])
+            self.assertTrue(state[key]["starred"])
+            # A manual reverse removes the FreshRSS star and another reader observes it.
+            body["value"] = False
+            self.assertEqual([key], json.loads(self.api("/rss/flags", body)[1])["accepted"])
+            self.assertIn(("r", "user/-/state/com.google/starred"), writes[-1])
+            self.assertEqual([], json.loads(self.api("/rss/inbox", dict(account=account, view="starred"))[1])["items"])
+            recent = json.loads(self.api("/rss/inbox", dict(account=account))[1])["items"]
+            self.assertFalse(recent[0]["starred"])
+            # A stale account write is rejected before edit-tag.
+            path.write_text(json.dumps(dict(config, user="second")))
+            self.assertEqual(409, self.api("/rss/flags", body)[0])
+            self.assertEqual(3, len(writes))
+
+    def test_rss_media_allowlist_and_solidot_cleanup_keep_source_paragraphs(self):
+        gcores_thumb = ("https://image.gcores.com/b82a05556ecda314944d85d86f22ce87-1920-1080.jpg?"
+                        "x-oss-process=image/resize,limit_1,m_fill,w_626,h_292/quality,q_90")
+        gcores_body = ("https://image.gcores.com/778f1638df1df285a0f8581bd1729812-1920-1080.jpg?"
+                       "x-oss-process=image/resize,limit_1,m_lfit,w_700,h_2000/quality,q_90/"
+                       "watermark,image_d2F0ZXJtYXJrLnBuZw,g_se,x_10,y_10")
+        sspai_body = ("https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png?"
+                      "imageView2/2/w/1120/q/90/interlace/1/ignore-error/1")
+        sspai_cover = ("https://cdnfile.sspai.com/2026/12/08/675a4e4259d127a2126f7bae72f93113.png?"
+                       "imageMogr2/auto-orient/thumbnail/!1374x/gravity/center/crop/1374x/ignore-error/1")
+        sspai_avatar = ("https://cdnfile.sspai.com/2026/11/30/efea39a1f11e271d7c02fc8f7c8c0440.png?"
+                        "imageMogr2/auto-orient/thumbnail/!72x72r/gravity/center/crop/72x72/ignore-error/1")
+        for url in (gcores_thumb, gcores_body, sspai_body, sspai_cover, sspai_avatar):
+            self.assertEqual(url, feeds.media_url(url))
+        self.assertEqual("https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png",
+                         feeds.media_url("https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png"))
+        gcores_encoded = ("https://image.gcores.com/778f1638df1df285a0f8581bd1729812-1920-1080.jpg?"
+                          "x-oss-process=image%2Fresize%2Climit_1%2Cm_lfit%2Cw_700%2Ch_2000%2Fquality%2Cq_90%2F"
+                          "watermark%2Cimage_d2F0ZXJtYXJrLnBuZw%2Cg_se%2Cx_10%2Cy_10")
+        self.assertEqual(gcores_encoded, feeds.media_url(gcores_encoded))
+        self.assertEqual(gcores_encoded, feeds.media_url(gcores_encoded + "&utm_source=demo"))
+        for bad in (
+                "https://image.gcores.com/a.jpg?token=private",
+                "https://image.gcores.com/a.jpg?x-oss-process=image/resize&next=private",
+                "https://image.gcores.com/a.jpg?x-oss-process=image/resize&x-oss-process=image/resize",
+                "https://image.gcores.com/a.jpg?x-oss-process=image/resize%2F..%2Fprivate",
+                "https://image.gcores.com/a.jpg?x-oss-process=image/resize,w_1/quality,q_90",
+                "https://image.gcores.com/a.jpg?x-oss-process=javascript:alert(1)",
+                gcores_encoded.replace("%2F", "%252F", 1),
+                "https://evil.invalid/a.jpg?imageView2/2/w/1120/q/90/interlace/1/ignore-error/1",
+                "https://cdnfile.sspai.com/a.png?imageView2/2/w/1120/q/90&token=private",
+                "https://cdnfile.sspai.com/a.png?imageView2/2/w/1120/q/90%2Fignore-error/1",
+                "https://cdnfile.sspai.com/a.png?imageView2/../private",
+                "https://cdnfile.sspai.com/a.png?imageView2/2/w/1/q/90",
+                "https://cdnfile.sspai.com/a.png?imageMogr2/auto-orient/thumbnail/!1x/gravity/center",
+                "https://cdnfile.sspai.com/a.png?" + "imageMogr2/" + "a" * 200,
+                "https://icon.zhiding.cn/beian/icon.png",
+                "https://icon.solidot.org/images/btn/php.gif",
+                "https://static.invalid/site/beian/icon.png"):
+            self.assertIsNone(feeds.media_url(bad), bad)
+        self.assertEqual("https://cdn-static.sspai.com/favicon/sspai.ico",
+                         feeds.source_icon({"htmlUrl": "https://sspai.com/post/1"}, "https://rss.invalid/api/greader.php"))
+        self.assertEqual("https://cdn-static.sspai.com/favicon/sspai.ico",
+                         feeds.source_icon({"iconUrl": "https://sspai.com/favicon.ico"},
+                                           "https://rss.invalid/api/greader.php"))
+        body = "第一段正文，保留原段落。"
+        page = ('<div id="main"><div class="combined_log">关注我们 首页 登录</div>'
+                '<div class="ct_tittle"><img src="https://icon.solidot.org/images/topics/topicGreat%20Wall.png?123"></div>'
+                '<div class="p_mainnew"><p>' + body + '</p>'
+                '<img src="https://images.invalid/real.jpg" alt="配图">'
+                '<p>第二段正文。</p><p></p></div>'
+                '<div class="e_reply">回复</div><div id="footer"><div class="btmnav">首页 至顶网</div>'
+                '<p>京ICP备15039648号-15</p><img src="//icon.zhiding.cn/beian/icon.png">'
+                '<img src="https://icon.solidot.org/images/btn/php.gif"></div></div>')
+        cleaned = ('<p>' + body + '</p><img src="https://images.invalid/real.jpg" alt="配图">'
+                   '<p>第二段正文。</p><p></p>')
+        self.assertEqual(cleaned, feeds.solidot_body(page))
+        fallback = feeds.solidot_body(
+            '<div id="main"><div class="combined_log">关注我们 首页 登录</div>'
+            '<div class="articles"><p>' + body + '</p></div>'
+            '<div id="footer"><div class="btmnav">首页 至顶网</div>'
+            '<p>京ICP备15039648号-15</p><img src="//icon.zhiding.cn/beian/icon.png"></div></div>')
+        self.assertIn(body, fallback)
+        self.assertNotIn("京ICP", fallback)
+        self.assertNotIn("combined_log", fallback)
+        self.assertNotIn("btmnav", fallback)
+        self.assertNotIn("beian", fallback)
+        structured = "<h2>摘要</h2><p>这里是一段有实际内容的摘要。</p><h2>正文</h2><p>实际正文</p>"
+        translated = ("<h2>摘要</h2><p>实际摘要</p><h2>中文译文</h2><p>实际译文</p>"
+                      "<h2>原文</h2><p>未改动英文</p>")
+        self.assertEqual(structured, feeds.solidot_body(structured))
+        self.assertEqual(translated, feeds.solidot_body(translated))
+        self.assertTrue(feeds.structured_source(structured))
+        self.assertTrue(feeds.structured_source(translated))
+        self.assertTrue(feeds.structured_source("<h2>摘要</h2><p>只有摘要块的正文</p>"))
+        self.assertTrue(feeds.structured_source("<p>摘要：上游摘要块</p><p>后面的正文段落</p>"))
+        self.assertFalse(feeds.structured_source("<p>摘要 / 正文</p><p>不是真实结构</p>"))
+        self.assertFalse(feeds.structured_source("<h2>正文</h2><p>只有正文</p>"))
+        path = self.root / "rss.json"
+        path.write_text(json.dumps(dict(base="https://rss.invalid", user="fixture", password="fixture")))
+        self.activate()
+        entries = [
+            dict(id="solidot-1", origin={"streamId": "feed/41"}, title="合成",
+                 alternate=[{"href": "https://www.solidot.org/story?sid=1"}], summary={"content": page}),
+            dict(id="solidot-2", origin={"streamId": "feed/41"}, title="合成译文",
+                 alternate=[{"href": "https://www.solidot.org/story?sid=2"}], summary={"content": translated}),
+            dict(id="solidot-3", origin={"streamId": "feed/41"}, title="纯文字",
+                 alternate=[{"href": "https://www.solidot.org/story?sid=3"}],
+                 summary={"content": "<p>完整纯文字正文，无配图。</p>"}),
+        ]
+
+        def fixture(url, form=None, auth=None, limit=0):
+            if url.endswith("ClientLogin"):
+                return "Auth=fixture"
+            if "subscription/list" in url:
+                return json.dumps({"subscriptions": [{"id": "feed/41", "title": "Solidot",
+                                                      "htmlUrl": "https://www.solidot.org"}]})
+            if "tag/list" in url or "unread-count" in url:
+                raise TimeoutError()
+            if "stream/contents/" in url:
+                return json.dumps({"items": entries})
+            self.fail("unexpected API " + url)
+
+        with patch.object(feeds, "read", fixture):
+            account = json.loads(self.api("/rss")[1])["account"]
+            raw = self.api("/rss/inbox", dict(account=account, inlineImages=True, includeMedia=True))[1]
+            self.assertNotIn(b"beian", raw)
+            self.assertNotIn("京ICP".encode(), raw)
+            self.assertNotIn(b"combined_log", raw)
+            first, second, third = json.loads(raw)["items"]
+            self.assertEqual("<p>" + body + "</p><figure></figure><p>第二段正文。</p><p></p>", first["content"])
+            self.assertEqual([{"src": "https://images.invalid/real.jpg", "alt": "配图"}], first["images"])
+            self.assertEqual("https://images.invalid/real.jpg", first["thumbnail"])
+            self.assertEqual("https://www.solidot.org/favicon.ico", first["sourceIcon"])
+            self.assertTrue(first["summary"].startswith(body))
+            self.assertEqual(translated, second["content"])
+            self.assertEqual(1, second["content"].count("<h2>摘要</h2>"))
+            self.assertTrue(second["summary"].startswith("摘要"))
+            self.assertEqual([], second["images"])
+            self.assertEqual("<p>完整纯文字正文，无配图。</p>", third["content"])
+            self.assertEqual("完整纯文字正文，无配图。", third["summary"])
+            self.assertEqual([], third["images"])
+            self.assertNotIn("thumbnail", third)
+            self.assertNotIn("beian", raw.decode("utf-8"))
+
     def test_rss_only_renames_confirmed_folders_and_never_expands_a_refresh(self):
         self.activate()
         config = dict(base="https://rss.invalid", user="fixture", password="test",

@@ -281,6 +281,10 @@ class RssWorkflowTest {
             }
             ui.waitForIdle()
         }
+        runBlocking {
+            val seed = ReaderSession(c, source)
+            try { seed.style(ReadingStyle(markOnOpen = false)) } finally { seed.stop() }
+        }
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(0, 0)) }
         ui.setContent {
             ChajianTheme {
@@ -446,6 +450,7 @@ class RssWorkflowTest {
         runBlocking {
             val seed = ReaderSession(c, source)
             seed.sync(source.account, null)
+            seed.style(ReadingStyle(markOnOpen = false))
             seed.openArticle("002")
             seed.stop()
         }
@@ -825,19 +830,25 @@ class RssWorkflowTest {
         assertTrue(runCatching { decodeInbox(json, owner, query) }.isFailure)
         item.put("feed", 81L).put("id", 1)
         assertTrue(runCatching { decodeInbox(json, owner, query) }.isFailure)
-        val prefs = ReadingStyle(gap = 9).importDisplay(JSONObject("""{
+        val marker = JSONObject("""{
             "readingTextFontSize":24,"readingTextLineHeight":1.8,"readingFonts":7,
             "swipeStartAction":0,"swipeEndAction":2,"markOnOpen":true,
-            "password":"fixture","server":"https://test.invalid","recommend":false}"""))
+            "password":"fixture","server":"https://test.invalid","recommend":false}""")
+        val prefs = ReadingStyle(gap = 9).importDisplay(marker)
         assertEquals(24, prefs.size)
         assertEquals(9, prefs.gap)
         assertEquals(SwipeAction.None, prefs.left)
         assertEquals(SwipeAction.Star, prefs.right)
-        assertFalse(prefs.markOnOpen)
+        assertTrue(prefs.markOnOpen)
+        assertFalse(ReadingStyle(gap = 9, markOnOpen = false).importDisplay(marker).markOnOpen)
         assertTrue(prefs.recommend)
         assertFalse(prefs.encode().contains("fixture"))
         assertEquals(prefs, savedStyle(prefs.encode()))
         assertFalse(savedStyle("""{"flowArticleListImage":false}""").autoImages)
+        assertTrue(ReadingStyle().markOnOpen)
+        assertTrue(savedStyle(null).markOnOpen)
+        assertTrue(savedStyle("""{"flowArticleListImage":false}""").markOnOpen)
+        assertFalse(savedStyle("""{"flowArticleListImage":true,"markOnOpen":false}""").markOnOpen)
         val privacy = prefs.copy(autoFull = false, autoImages = false)
         assertEquals(privacy, savedStyle(privacy.encode()))
         val external = privacy.importDisplay(JSONObject(
@@ -2464,6 +2475,343 @@ class RssWorkflowTest {
             plan.set(c,0)
             ui.waitUntil(10_000) { scheduled() == 0 && periodic() == 0 }
         } finally { plan.save(c, before, bg, grab) }
+    }
+
+    private fun storedArticle(account: String, id: String): Story {
+        val file = readerDatabase(c, account)
+        return android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+            site.litzs.pulse.rss.ReaderStore(db, account).article(id)
+        }
+    }
+
+    @Test fun gatewayFlagWritesUseTheActiveAccountTransportAndRejectMismatchedAck() {
+        withTwoAccounts { feed, _, _ ->
+            val owner = readerScope("fixture", "flags", java.util.UUID.randomUUID().toString())
+            SourceSchedule.bind(c, owner)
+            val snapshot = index.value.copy(feedUnavailable = false, account = owner,
+                route = SourceSchedule.scope(), capabilities = setOf("inbox", "articleFlags"))
+            val profile = Pairing("https://test.invalid/pulse", "device-signature", "")
+            val payloads = CopyOnWriteArrayList<JSONObject>()
+            val paths = CopyOnWriteArrayList<String>()
+            var accepted = "001"
+            val transport = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    paths.add(request.url.encodedPath)
+                    val bytes = okio.Buffer()
+                    checkNotNull(request.body).writeTo(bytes)
+                    payloads.add(JSONObject(bytes.readUtf8()))
+                    val answer = if (request.url.encodedPath.endsWith("/rss/flags"))
+                        JSONObject().put("account", owner)
+                            .put("accepted", org.json.JSONArray().put(accepted)).toString()
+                    else "{}"
+                    okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200).message("Fixture")
+                        .body(answer.toResponseBody("application/json".toMediaType())).build()
+                }.build()
+            val remote = GatewayReader(c, profile, snapshot, transport)
+            libraries.add(remote.account)
+            runBlocking {
+                val batch = FlagBatch(Flag.Star, true, listOf(ArticleTarget("001", feed.id)))
+                assertEquals(setOf("001"), remote.submit(batch))
+                val data = payloads.single()
+                assertEquals(owner, data.getString("account"))
+                assertEquals("starred", data.getString("field"))
+                assertTrue(data.getBoolean("value"))
+                val item = data.getJSONArray("items").getJSONObject(0)
+                assertEquals(feed.id, item.getLong("feed"))
+                assertEquals("001", item.getString("id"))
+                assertTrue(paths.single().endsWith("/rss/flags"))
+                accepted = "002"
+                assertTrue(runCatching { remote.submit(batch) }.isFailure)
+                assertEquals(2, payloads.size)
+            }
+        }
+    }
+
+    @Test fun readYouSspaiRefererIsBoundToArticleAndExactHostWithoutRedirect(): Unit = runBlocking {
+        val source = fixture()
+        val link = "https://sspai.com/post/119798"
+        val story = source.story.copy(link = link, content = "<p>导语</p>",
+            thumbnail = "https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png?" +
+                "imageView2/2/w/1120/q/90/interlace/1/ignore-error/1")
+        source.page = { RssBatch(listOf(story), null) }
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val png = lake(false, true)
+        val client = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                calls.add(request)
+                val redirect = request.url.host == "cdnfile.sspai.com" &&
+                    request.url.encodedPath.endsWith("/redirect.png")
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(if (redirect) 302 else 200).message("Fixture").apply {
+                        if (redirect) header("Location", "https://cdnfile.sspai.com/redirected.png")
+                    }.body(if (redirect) "".toResponseBody("text/html".toMediaType())
+                        else png.toResponseBody("image/png".toMediaType())).build()
+            }.build()
+        val reader = ReaderSession(c, source, client)
+        try {
+            reader.sync(source.account, null)
+            val image = story.thumbnail!!
+            reader.image(image, 420, automatic = false, source = link)
+            assertEquals("https://sspai.com/", calls.single().header("Referer"))
+            assertEquals(1, calls.single().headers.size)
+            assertNull(calls.single().header("Cookie"))
+            assertNull(calls.single().header("Authorization"))
+            val noQuery = "https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png"
+            reader.image(noQuery, 420, automatic = false, source = link)
+            assertEquals("https://sspai.com/", calls.last().header("Referer"))
+            assertEquals(noQuery, calls.last().url.toString())
+            reader.image("https://cdnfile.sspai.com/negative-null.png", 420, automatic = false, source = null)
+            assertNull(calls.last().header("Referer"))
+            assertEquals(0, calls.last().headers.size)
+            for ((index, badSource) in listOf(
+                "https://sspai.com.evil.invalid/post/1",
+                "https://evilsspai.com/post/1",
+                "http://sspai.com/post/1",
+                "https://news.invalid/post/1",
+                "https://sspai.com/post/1?token=private",
+                "https://sspai.com/feed"
+            ).withIndex()) {
+                reader.image("https://cdnfile.sspai.com/negative-$index.png", 420, automatic = false, source = badSource)
+                assertNull(calls.last().header("Referer"))
+            }
+            val before = calls.size
+            assertTrue(runCatching {
+                reader.image("https://cdnfile.sspai.com/private.png?token=private", 420, automatic = false, source = link)
+            }.isFailure)
+            assertTrue(runCatching {
+                reader.image("http://cdnfile.sspai.com/clear.png", 420, automatic = false, source = link)
+            }.isFailure)
+            assertEquals(before, calls.size)
+            reader.image("https://cdnfile.sspai.com.evil.invalid/a.png", 420, automatic = false, source = link)
+            assertNull(calls.last().header("Referer"))
+            assertEquals("cdnfile.sspai.com.evil.invalid", calls.last().url.host)
+            val redirectBefore = calls.size
+            assertTrue(runCatching {
+                reader.image("https://cdnfile.sspai.com/redirect.png", 420, automatic = false, source = link)
+            }.isFailure)
+            assertEquals(redirectBefore + 1, calls.size)
+            assertTrue(calls.last().url.encodedPath.endsWith("/redirect.png"))
+        } finally {
+            reader.stop()
+        }
+    }
+
+    @Test fun readYouReadStarChainPersistsRetriesReversesAndIgnoresStaleResponses(): Unit = runBlocking {
+        val source = fixture()
+        val other = fixture()
+        val session = ReaderSession(c, source)
+        session.sync(source.account, null)
+        assertTrue(ReadingStyle().markOnOpen)
+        session.style(ReadingStyle(markOnOpen = true))
+        assertTrue(savedStyle(session.shelf.value.style.encode()).markOnOpen)
+        assertEquals(listOf("001", "002", "003"),
+            session.entries(source.account, RssQuery()).items.map { it.id })
+        source.writer = { throw java.io.IOException("offline fixture") }
+        val undoRead = checkNotNull(session.markRead("001"))
+        assertEquals(RssMutation("001", read = false), undoRead)
+        assertTrue(session.article("001").let { !it.entry.unread && it.pending })
+        assertTrue(runCatching { session.retry() }.isFailure)
+        assertTrue(session.article("001").let { !it.entry.unread && it.pending })
+        assertNull(session.markRead("001"))
+        assertEquals(RssMutation("001", read = true), session.flip("001", Flag.Read))
+        assertTrue(session.article("001").let { it.entry.unread && it.pending })
+        source.writer = { it.ids }
+        assertEquals(1, session.retry())
+        assertEquals(Flag.Read to false, source.writes.last().field to source.writes.last().value)
+        assertTrue(session.article("001").let { it.entry.unread && !it.pending })
+        assertNotNull(session.markRead("001"))
+        assertEquals(1, session.retry())
+        assertTrue(session.article("001").let { !it.entry.unread && !it.pending })
+        assertNotNull(session.flip("001", Flag.Star))
+        assertTrue(session.article("001").let { it.entry.starred && it.pending })
+        source.writer = { throw java.io.IOException("offline fixture") }
+        assertTrue(runCatching { session.retry() }.isFailure)
+        assertTrue(session.article("001").let { it.entry.starred && it.pending })
+        assertEquals(RssMutation("001", starred = true), session.flip("001", Flag.Star))
+        assertTrue(session.article("001").let { !it.entry.starred && it.pending })
+        source.writer = { it.ids }
+        assertEquals(1, session.retry())
+        assertEquals(Flag.Star to false, source.writes.last().field to source.writes.last().value)
+        assertTrue(session.article("001").let { !it.entry.starred && !it.pending })
+        assertNotNull(session.flip("001", Flag.Star))
+        assertEquals(1, session.retry())
+        assertEquals(Flag.Star to true, source.writes.last().field to source.writes.last().value)
+        val second = ReaderSession(c, other)
+        second.sync(other.account, null)
+        assertTrue(second.article("001").entry.unread)
+        assertFalse(second.article("001").entry.starred || second.article("001").pending)
+        assertEquals(0, second.retry())
+        assertTrue(other.writes.isEmpty())
+        session.stop()
+        assertTrue(runCatching { session.flip("001", Flag.Star) }.exceptionOrNull() is CancellationException)
+        second.stop()
+
+        val stale = fixture()
+        val directory = source.directory()
+        val entry = source.story.copy(id = "stale", unread = true, starred = false)
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, stale.account), null).use { db ->
+            val store = site.litzs.pulse.rss.ReaderStore(db, stale.account)
+            store.saveSources(directory)
+            store.accept(RssQuery(), RssBatch(listOf(entry), null), 1_000)
+            store.enqueue(listOf(RssMutation("stale", read = true, starred = true)))
+            store.acknowledge(FlagBatch(Flag.Read, true, listOf(ArticleTarget("stale", 81))), 5_000)
+            store.acknowledge(FlagBatch(Flag.Star, true, listOf(ArticleTarget("stale", 81))), 5_000)
+            store.accept(RssQuery(), RssBatch(listOf(entry.copy(unread = true, starred = false)), null),
+                6_000, observedAt = 4_999)
+            assertTrue(store.article("stale").let { !it.entry.unread && it.entry.starred && !it.pending })
+            store.accept(RssQuery(), RssBatch(listOf(entry.copy(unread = true, starred = false)), null),
+                7_000, observedAt = 5_001)
+            assertTrue(store.article("stale").let { it.entry.unread && !it.entry.starred && !it.pending })
+            store.enqueue(listOf(RssMutation("stale", read = true)))
+            store.acknowledge(FlagBatch(Flag.Read, true, listOf(ArticleTarget("stale", 81))), 9_000)
+            store.clearRead(true)
+            assertTrue(store.query(RssQuery()).items.isEmpty())
+            assertFalse(db.rawQuery("SELECT 1 FROM meta WHERE key GLOB 'acked.*'", null).use { it.moveToFirst() })
+        }
+    }
+
+    @Test fun readYouMarkOnOpenCoversListManualUnreadAndWidget() {
+        val source = fixture()
+        val accounts = ReaderAccounts.load(c)
+        val previousOwner = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                    ReaderSchedule.changed(c, source.account)
+                    ReaderCards.save(c, seed, ReaderFace(enabled = true, mode = ViewMode.Unread))
+                } finally { seed.stop() }
+            }
+            assertTrue(ReaderCards.content(c, 150).first.endsWith("2"))
+            val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        RssReaderHost(null, null, embedded = true) { }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+            ui.onNodeWithText(source.story.title).performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("沿河走一公里").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(12_000) { source.writes.any { it.field == Flag.Read && it.value } }
+            ui.waitUntil(12_000) { ReaderCards.content(c, 150).first.endsWith("1") }
+            ui.waitForIdle()
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.waitForIdle()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(storedArticle(source.account, "001").let { !it.entry.unread && !it.pending })
+            ui.onNodeWithText(source.story.title).performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("沿河走一公里").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("标为未读").performClick()
+            ui.waitUntil(12_000) { source.writes.any { it.field == Flag.Read && !it.value } }
+            ui.waitUntil(12_000) { ReaderCards.content(c, 150).first.endsWith("2") }
+            ui.waitForIdle()
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.waitForIdle()
+            assertTrue(storedArticle(source.account, "001").let { it.entry.unread && !it.pending })
+        } finally {
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousOwner != accounts.selected)
+                ReaderSchedule.changed(c, previousOwner)
+        }
+    }
+
+    @Test fun readYouResumeMarksOpenedArticleReadOnce() {
+        val source = fixture()
+        val accounts = ReaderAccounts.load(c)
+        val previousOwner = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                    seed.style(ReadingStyle(markOnOpen = true))
+                    seed.openArticle("001")
+                } finally { seed.stop() }
+            }
+            val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        RssReaderHost(null, null, start = ReaderStart.Resume, embedded = true) { }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("沿河走一公里").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(12_000) { source.writes.any { it.field == Flag.Read && it.value } }
+            ui.waitUntil(12_000) {
+                storedArticle(source.account, "001").let { !it.entry.unread && !it.pending }
+            }
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.waitForIdle()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(1, source.writes.size)
+        } finally {
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousOwner != accounts.selected)
+                ReaderSchedule.changed(c, previousOwner)
+        }
+    }
+
+    @Test fun readYouListOpenPersistsReadBeforePageTeardown() {
+        val source = fixture()
+        val accounts = ReaderAccounts.load(c)
+        val previousOwner = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                } finally { seed.stop() }
+            }
+            source.writer = { throw java.io.IOException("offline fixture") }
+            val active = mutableStateOf(true)
+            val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        if (active.value) RssReaderHost(null, null, embedded = true) { active.value = false }
+                        else Box(Modifier.fillMaxSize())
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+            val click = pendingClick(ui.onNodeWithText(source.story.title))
+            ui.runOnIdle {
+                assertTrue(click())
+                active.value = false
+            }
+            ui.waitForIdle()
+            assertTrue(storedArticle(source.account, "001").let { !it.entry.unread && it.pending })
+            runBlocking {
+                val reopened = ReaderSession(c, source)
+                try {
+                    reopened.open()
+                    assertTrue(reopened.article("001").let { !it.entry.unread && it.pending })
+                    source.writer = { it.ids }
+                    assertTrue(reopened.retry() > 0)
+                    assertTrue(reopened.article("001").let { !it.entry.unread && !it.pending })
+                } finally { reopened.stop() }
+            }
+        } finally {
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousOwner != accounts.selected)
+                ReaderSchedule.changed(c, previousOwner)
+        }
     }
 
 }

@@ -84,19 +84,51 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
             failed = false
             message = "已保存到本机"
             if (!localOnly) {
-                retry(ids)
-                if (undo == reverse) message = "已同步标记"
+                val count = retry(ids)
+                if (undo == reverse) message = if (count > 0) "已同步标记" else "已保存到本机"
             }
         }
     }
 
+    // Persist the local intent before returning so a screen/page teardown cannot drop it.
+    private fun persist(task: suspend ReaderSession.() -> RssMutation?): RssMutation? = try {
+        runBlocking { session.task() }
+    } catch (_: CancellationException) {
+        null
+    } catch (e: Exception) {
+        failed = true
+        message = if (e is android.database.sqlite.SQLiteException) "无法写入本机文章库，请检查存储空间"
+            else rssMessage(e)
+        null
+    }
+
+    fun markRead(row: Story) {
+        if (!session.writable) return
+        val id = row.entry.id
+        val reverse = persist { this.markRead(id) } ?: return
+        undo = listOf(reverse)
+        failed = false
+        message = "已保存到本机"
+        if (session.localOnly) return
+        work {
+            val count = retry(setOf(id))
+            if (undo == listOf(reverse)) message = if (count > 0) "已同步标记" else "已保存到本机"
+        }
+    }
+
     fun toggle(row: Story, action: SwipeAction) {
-        val item = row.entry
-        fun mutation(value: Boolean) = if (action == SwipeAction.Read) RssMutation(item.id, read = value)
-            else RssMutation(item.id, starred = value)
-        if (action == SwipeAction.None) return
-        val value = if (action == SwipeAction.Read) item.unread else !item.starred
-        change(listOf(mutation(value)), listOf(mutation(!value)))
+        if (action == SwipeAction.None || !session.writable) return
+        val id = row.entry.id
+        val field = if (action == SwipeAction.Read) Flag.Read else Flag.Star
+        val reverse = persist { this.flip(id, field) } ?: return
+        undo = listOf(reverse)
+        failed = false
+        message = "已保存到本机"
+        if (session.localOnly) return
+        work {
+            val count = retry(setOf(id))
+            if (undo == listOf(reverse)) message = if (count > 0) "已同步标记" else "已保存到本机"
+        }
     }
 }
 
@@ -185,7 +217,7 @@ internal fun ReaderInbox(
             visit(context, link)
         } else selected = id
         if (shelf.style.markOnOpen && row.entry.unread && session.writable)
-            actions.toggle(row, SwipeAction.Read)
+            actions.markRead(row)
     }
     fun refresh() = actions.fetch(if (brief) RssQuery(limit = 12) else query, 3)
     LaunchedEffect(session) {
@@ -195,8 +227,13 @@ internal fun ReaderInbox(
         filter = filter.copy(mode = pref.initial, oldest = pref.initial == ViewMode.Unread && pref.oldestUnread)
         if (resume && actions.ready) {
             readingOrder = loaded.rows.map { it.entry.id }
-            selected = loaded.lastOpened ?: readingOrder.firstOrNull()
-            if (selected == null) actions.message = "还没有离线文章。请先同步文章。"
+            val first = loaded.lastOpened ?: readingOrder.firstOrNull()
+            selected = first
+            if (first == null) actions.message = "还没有离线文章。请先同步文章。"
+            else if (loaded.style.markOnOpen && session.writable) {
+                loaded.rows.firstOrNull { it.entry.id == first }?.takeIf { it.entry.unread }
+                    ?.let { actions.markRead(it) }
+            }
         } else if (pref.subscriptionsFirst) section = 1
         if (syncFirst) {
             consumed()
@@ -359,7 +396,7 @@ internal fun ReaderInbox(
                             brief && !shelf.style.recommend -> "可在阅读偏好中重新开启，保留的记录仍按期限失效。"
                             brief -> "长按一篇文章，选「感兴趣」并写下喜欢的话题。简报会从七天内的其他文章中挑选。"
                             shelf.rows.isEmpty() && session.localOnly -> "在发现中添加来源或导入 OPML。同步时手机会直接访问所选来源，标记只保存在本机。"
-                            shelf.rows.isEmpty() -> "下载已收录的文章后可以离线阅读。默认打开正文不标已读，手动修改已读和星标会同步到当前账号。"
+                            shelf.rows.isEmpty() -> "下载已收录的文章后可以离线阅读。打开正文默认标为已读，可在阅读偏好中关闭；手动修改已读和星标会同步到当前账号。"
                             else -> "筛选只作用于已下载的文章。可继续加载或切换订阅范围。"
                         }, lines = 5)
                         if (brief) TextButton({ if (shelf.style.recommend) reset() else settings = true }) {

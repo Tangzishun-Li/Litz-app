@@ -151,6 +151,35 @@ internal class ReaderSession(
         return changes.mapTo(linkedSetOf()) { it.entryId }
     }
 
+    /** Flip based on the persisted effective state so rapid taps and stale rows cannot repeat a value. */
+    suspend fun flip(id: String, field: Flag): RssMutation {
+        checkSession(account)
+        require(writable)
+        return local(true) {
+            val entry = article(id).entry
+            val value = if (field == Flag.Read) entry.unread else !entry.starred
+            val change = if (field == Flag.Read) RssMutation(id, read = value)
+                else RssMutation(id, starred = value)
+            val reverse = if (field == Flag.Read) RssMutation(id, read = !value)
+                else RssMutation(id, starred = !value)
+            enqueue(listOf(change))
+            if (localOnly) pending(setOf(id)).forEach { acknowledge(it) }
+            reverse
+        }
+    }
+
+    /** Mark an opened article read only when it is still unread; returns the undo mutation. */
+    suspend fun markRead(id: String): RssMutation? {
+        checkSession(account)
+        require(writable)
+        return local(true) {
+            if (!article(id).entry.unread) return@local null
+            enqueue(listOf(RssMutation(id, read = true)))
+            if (localOnly) pending(setOf(id)).forEach { acknowledge(it) }
+            RssMutation(id, read = false)
+        }
+    }
+
     suspend fun discard(id: String) = network.withLock { local(true) { this.discard(id) } }
 
     private fun manager() = checkNotNull(remote as? ReaderSubscriptions)
@@ -194,7 +223,7 @@ internal class ReaderSession(
         RssRequests.publisher(c, ticket, url).toString(Charsets.UTF_8)
     }
 
-    suspend fun image(url: String, edge: Int, automatic: Boolean) = perform {
+    suspend fun image(url: String, edge: Int, automatic: Boolean, source: String? = null) = perform {
         val target = GatewayImages.image(url, gateway) ?: throw PulseServiceError("图片地址无效")
         val job = currentCoroutineContext().job
         fun checkImage() {
@@ -209,7 +238,7 @@ internal class ReaderSession(
             if (GatewayImages.id(target) != null) {
                 check(remote is GatewayReader)
                 remote.image(target, ::checkImage)
-            } else RssRequests.articleResource(c, ticket, target, true, resources)
+            } else RssRequests.articleResource(c, ticket, target, true, resources, source)
         }) { commit ->
             synchronized(RssRequests) {
                 checkImage()
@@ -414,6 +443,7 @@ internal class ReaderSession(
             currentCoroutineContext().ensureActive()
             checkSession(account)
             val q = query.copy(cursor = cursor, limit = minOf(remaining, query.limit))
+            val requestedAt = System.currentTimeMillis()
             val result = remote.fetch(q, directory)
             check(result.items.size <= q.limit && result.items.all {
                 it.id.validId() && it.feed in allowed && (q.feed == null || q.feed == it.feed) &&
@@ -426,7 +456,8 @@ internal class ReaderSession(
             }
             local(publish = subset == null) {
                 if (remaining == budget && subset == null) saveSources(directory)
-                accept(q, RssBatch(page, next), System.currentTimeMillis(), rememberPage = subset == null)
+                accept(q, RssBatch(page, next), System.currentTimeMillis(), rememberPage = subset == null,
+                    observedAt = requestedAt)
             }
             cursor?.let { cursors.add(it) }
             for (row in page) items[row.id] = row.copy(content = null)

@@ -49,7 +49,37 @@ internal object ReaderWeb {
         "wx_fmt", "wx_lazy", "webp")
     private val articles = setOf("id", "p", "page", "article", "article_id", "articleid", "post", "postid",
         "v", "lang", "item", "story", "mid", "aid", "tid", "sid", "idx", "no")
+    private val campaigns = setOf("fbclid", "gclid", "ref", "referrer", "mc_cid", "mc_eid")
+    // These publishers only use their image transform grammars on their own CDN hosts.
+    private val gcoresProcess = Regex("image/[A-Za-z0-9_,/!-]{1,156}")
+    private val tinyGcores = Regex("(?:^|[,/])(?:w|h|width|height)_0*[012](?:$|[,/])")
+    private val sspaiProcess = Regex("(?:imageView2|imageMogr2)(?:/[A-Za-z0-9_!,-]{1,64})+")
     private val freshIcon = Regex("(?:[0-9a-fA-F]{6,64}|h=(?:[0-9a-fA-F]{6,64}|[A-Za-z0-9_-]{11})(?:&t=[0-9]{1,12})?)")
+
+    private fun campaign(name: String) = name.startsWith("utm_") || name in campaigns
+
+    private fun gcoresProcessOk(value: String) =
+        gcoresProcess.matches(value) && !tinyGcores.containsMatchIn(value)
+
+    private fun sspaiProcessOk(query: String): Boolean {
+        if (query.length > 200 || !sspaiProcess.matches(query)) return false
+        val parts = query.split('/')
+        for (index in parts.indices) {
+            val part = parts[index]
+            if ((part == "w" || part == "h") && index + 1 < parts.size &&
+                Regex("0*[012]").matches(parts[index + 1])) return false
+            if (part == "thumbnail" && index + 1 < parts.size) {
+                val size = Regex("!([0-9]{1,5})x(?:([0-9]{1,5})r?)?").matchEntire(parts[index + 1])
+                if (size != null) {
+                    val width = size.groupValues[1].toIntOrNull() ?: 3
+                    val height = size.groupValues[2].toIntOrNull()
+                    if (width in 0..2 || size.groupValues[2].isNotEmpty() && height != null && height in 0..2)
+                        return false
+                }
+            }
+        }
+        return true
+    }
 
     fun address(raw: String?, image: Boolean): String? {
         if (raw.isNullOrBlank() || raw.length > 2048 || raw.any { it == '\\' || it.isWhitespace() || it.isISOControl() })
@@ -67,15 +97,55 @@ internal object ReaderWeb {
             path.any { it == '\\' || it.isISOControl() } || doubleEscaped.containsMatchIn(path) ||
             '@' in path && (!image || path.count { it == '@' } != 1 || !resize.containsMatchIn(path)))
             return null
+        val encodedPath = url.encodedPath.lowercase()
+        if ("/beian/" in encodedPath || encodedPath.endsWith("/beian.png") || host == "icon.zhiding.cn" ||
+            host == "icon.solidot.org" && (encodedPath.startsWith("/images/btn/") || encodedPath == "/images/a7c7.png"))
+            return null
         val clean = url.newBuilder().fragment(null)
         // FreshRSS's h is a digest, not the height transform allowed on ordinary images.
         if (path.split('/').any { it.equals("f.php", ignoreCase = true) })
             return if (image && url.encodedPath.endsWith("/f.php") && freshIcon.matches(url.encodedQuery.orEmpty()))
                 clean.build().toString() else null
+        if (image && host == "image.gcores.com") {
+            var counted = 0
+            for (name in url.queryParameterNames) {
+                val count = url.queryParameterValues(name).size
+                if (name == "x-oss-process") {
+                    if (count != 1) return null
+                    val value = url.queryParameter(name) ?: return null
+                    if (!gcoresProcessOk(value) || secret.containsMatchIn(value) || "://" in value) return null
+                    counted += count
+                } else if (campaign(name.lowercase())) {
+                    counted += count
+                } else {
+                    return null
+                }
+            }
+            if (counted != url.querySize) return null
+            // Preserve the provider's percent encoding; only campaign parameters are dropped.
+            if (url.queryParameterNames.all { it == "x-oss-process" }) return raw.substringBefore('#')
+            val kept = raw.substringAfter('?', "").substringBefore('#').split('&').filter { part ->
+                val name = try {
+                    java.net.URLDecoder.decode(part.substringBefore('='), "UTF-8")
+                } catch (_: IllegalArgumentException) {
+                    ""
+                }.lowercase()
+                name == "x-oss-process"
+            }
+            val base = raw.substringBefore('?').substringBefore('#')
+            return if (kept.isEmpty()) base else base + "?" + kept.joinToString("&")
+        }
+        if (image && host == "cdnfile.sspai.com") {
+            val query = url.encodedQuery
+            if (!query.isNullOrEmpty()) {
+                if (!sspaiProcessOk(query)) return null
+                return clean.build().toString()
+            }
+        }
         if (url.querySize > 12) return null
         for (name in url.queryParameterNames) {
             val key = name.lowercase()
-            if (key.startsWith("utm_") || key in setOf("fbclid", "gclid", "ref", "referrer", "mc_cid", "mc_eid")) {
+            if (campaign(key)) {
                 clean.removeAllQueryParameters(name)
                 continue
             }
@@ -93,8 +163,15 @@ internal object ReaderWeb {
     fun icon(raw: String?, page: String?, service: String? = null): String? {
         val supplied = if (raw != null && raw.startsWith("/f.php?") && service != null)
             service.toHttpUrlOrNull()?.resolve(raw)?.toString() else raw
-        address(supplied, image = true)?.let { return it }
+        address(supplied, image = true)?.let {
+            val parsed = it.toHttpUrlOrNull()
+            if (parsed?.host == "sspai.com" && parsed.encodedPath == "/favicon.ico")
+                return address("https://cdn-static.sspai.com/favicon/sspai.ico", image = true) ?: it
+            return it
+        }
         val origin = page?.toHttpUrlOrNull()?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
+        if (origin != null && (origin.host == "sspai.com" || origin.host.endsWith(".sspai.com")))
+            address("https://cdn-static.sspai.com/favicon/sspai.ico", image = true)?.let { return it }
         return address(origin?.resolve("/favicon.ico")?.toString(), image = true)
     }
 
@@ -124,6 +201,18 @@ internal object ReaderWeb {
     }
 }
 
+internal fun imageReferer(imageUrl: String, source: String?): String? {
+    if (source == null) return null
+    val article = source.toHttpUrlOrNull() ?: return null
+    if (!article.isHttps || article.port != 443 || article.username.isNotEmpty() || article.password.isNotEmpty()) return null
+    if (article.host != "sspai.com" && article.host != "www.sspai.com") return null
+    if (!article.encodedPath.startsWith("/post/") && !article.encodedPath.startsWith("/prime/")) return null
+    if (!article.encodedQuery.isNullOrEmpty() || article.fragment != null) return null
+    val image = imageUrl.toHttpUrlOrNull() ?: return null
+    if (!image.isHttps || image.port != 443 || image.username.isNotEmpty() || image.password.isNotEmpty()) return null
+    return if (image.host == "cdnfile.sspai.com") "https://sspai.com/" else null
+}
+
 internal fun enclosureImage(item: JSONObject, base: String): String? {
     fun image(raw: String?) = raw?.let { ReaderWeb.address(resolveHttpsSource(base, it), true) }
     val thumbnail = item.opt("thumbnail")
@@ -139,15 +228,31 @@ internal fun enclosureImage(item: JSONObject, base: String): String? {
 
 /** Short summaries are useful immediately. They stay visible until a substantially richer page is ready. */
 internal fun needsArticleText(entry: RssEntry): Boolean {
-    if (ReaderWeb.address(entry.link, image = false) == null) return false
-    if (entry.truncated) return true
+    val link = ReaderWeb.address(entry.link, image = false) ?: return false
+    val source = entry.content.orEmpty().ifBlank { entry.summary }
+    if (hasStructuredSource(source)) return false
     val text = Jsoup.parseBodyFragment(entry.content.orEmpty()).text().ifBlank { entry.summary }.trim()
+    if (entry.truncated) return true
+    if (completeSolidotSource(link, text)) return false
     return text.length < 420 || text.endsWith('…') || text.endsWith("...") ||
         listOf("阅读全文", "继续阅读", "查看原文", "Read more", "Continue reading").any { text.endsWith(it, true) }
 }
 
+private fun completeSolidotSource(link: String, text: String): Boolean {
+    val host = link.toHttpUrlOrNull()?.host.orEmpty().lowercase()
+    if (!isSolidotHost(host) || text.isBlank()) return false
+    if (listOf("阅读全文", "继续阅读", "查看原文", "Read more", "Continue reading").any { text.endsWith(it, true) })
+        return false
+    return !text.endsWith('…') && !text.endsWith("...")
+}
+
 internal fun improvesArticle(entry: RssEntry, content: ReaderContent): Boolean {
     val before = Jsoup.parseBodyFragment(entry.content.orEmpty()).text().ifBlank { entry.summary }.trim()
+    if (hasStructuredSource(entry.content.orEmpty().ifBlank { entry.summary })) return false
+    if (!entry.truncated && completeSolidotSource(entry.link, before)) return false
+    val sourcePictures = Regex("(?i)data-media\\s*=\\s*[\"']image[\"']")
+        .findAll(entry.content.orEmpty()).count()
+    if (sourcePictures > 0 && content.images.size < sourcePictures) return false
     val after = Jsoup.parseBodyFragment(content.html).text().trim()
     if (after.isEmpty()) return before.isEmpty() && content.images.isNotEmpty()
     if (after.length <= before.length + minOf(24, before.length / 3) ||

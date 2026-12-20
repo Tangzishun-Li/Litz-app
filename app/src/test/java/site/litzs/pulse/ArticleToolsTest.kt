@@ -618,4 +618,141 @@ class ArticleToolsTest {
         assertEquals(FeedResult.SUBMITTED, rename.outcome(index, renamed.copy(busy = true)).result)
         assertEquals(FeedResult.SUBMITTED, rename.outcome(index, index).result)
     }
+
+    @Test fun readYouSiteImagePatternsStayDomainScopedAndCarryOnlySameSiteReferer() {
+        val gcoresThumb = "https://image.gcores.com/b82a05556ecda314944d85d86f22ce87-1920-1080.jpg?" +
+            "x-oss-process=image/resize,limit_1,m_fill,w_626,h_292/quality,q_90"
+        val gcoresBody = "https://image.gcores.com/778f1638df1df285a0f8581bd1729812-1920-1080.jpg?" +
+            "x-oss-process=image/resize,limit_1,m_lfit,w_700,h_2000/quality,q_90/" +
+            "watermark,image_d2F0ZXJtYXJrLnBuZw,g_se,x_10,y_10"
+        val sspaiBody = "https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png?" +
+            "imageView2/2/w/1120/q/90/interlace/1/ignore-error/1"
+        val sspaiCover = "https://cdnfile.sspai.com/2026/12/08/675a4e4259d127a2126f7bae72f93113.png?" +
+            "imageMogr2/auto-orient/thumbnail/!1374x/gravity/center/crop/1374x/ignore-error/1"
+        val sspaiAvatar = "https://cdnfile.sspai.com/2026/11/30/efea39a1f11e271d7c02fc8f7c8c0440.png?" +
+            "imageMogr2/auto-orient/thumbnail/!72x72r/gravity/center/crop/72x72/ignore-error/1"
+        for (url in listOf(gcoresThumb, gcoresBody, sspaiBody, sspaiCover, sspaiAvatar))
+            assertEquals(url, ReaderWeb.address(url, true))
+        val encodedGcores = "https://image.gcores.com/778f1638df1df285a0f8581bd1729812-1920-1080.jpg?" +
+            "x-oss-process=image%2Fresize%2Climit_1%2Cm_lfit%2Cw_700%2Ch_2000%2Fquality%2Cq_90%2F" +
+            "watermark%2Cimage_d2F0ZXJtYXJrLnBuZw%2Cg_se%2Cx_10%2Cy_10"
+        assertEquals(encodedGcores, ReaderWeb.address(encodedGcores, true))
+        assertEquals(encodedGcores, ReaderWeb.address(encodedGcores + "&utm_source=demo#frag", true))
+        assertNull(ReaderWeb.address(encodedGcores.replace("%2F", "%252F", 1), true))
+        assertNull(ReaderWeb.address(sspaiBody, false))
+        assertNull(ReaderWeb.address(gcoresBody, false))
+        for (bad in listOf(
+            "https://image.gcores.com/a.jpg?token=private",
+            "https://image.gcores.com/a.jpg?x-oss-process=image/resize&next=private",
+            "https://image.gcores.com/a.jpg?x-oss-process=image/resize&x-oss-process=image/resize",
+            "https://image.gcores.com/a.jpg?x-oss-process=image/resize,w_1/quality,q_90",
+            "https://image.gcores.com/a.jpg?x-oss-process=image/resize%2F..%2Fprivate",
+            "https://image.gcores.com/a.jpg?x-oss-process=javascript:alert(1)",
+            "https://evil.invalid/a.jpg?imageView2/2/w/1120/q/90/interlace/1/ignore-error/1",
+            "https://cdnfile.sspai.com/a.png?imageView2/2/w/1120/q/90&token=private",
+            "https://cdnfile.sspai.com/a.png?imageView2/2/w/1120/q/90/../private",
+            "https://cdnfile.sspai.com/a.png?imageView2/2/w/1/q/90",
+            "https://cdnfile.sspai.com/a.png?imageMogr2/auto-orient/thumbnail/!1x/gravity/center",
+            "https://cdnfile.sspai.com/a.png?" + "imageMogr2/" + "a".repeat(200),
+            "https://icon.zhiding.cn/beian/icon.png",
+            "https://icon.solidot.org/images/btn/php.gif",
+            "https://static.invalid/site/beian/icon.png"
+        )) assertNull(bad, ReaderWeb.address(bad, true))
+        assertEquals("https://sspai.com/", imageReferer(sspaiBody, "https://sspai.com/post/119798"))
+        assertEquals("https://sspai.com/",
+            imageReferer("https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png",
+                "https://sspai.com/post/119798"))
+        assertEquals("https://sspai.com/", imageReferer(sspaiBody, "https://www.sspai.com/post/1"))
+        assertNull(imageReferer(sspaiBody, null))
+        assertNull(imageReferer(sspaiBody, "https://sspai.com.evil.invalid/post/1"))
+        assertNull(imageReferer(sspaiBody, "https://evilsspai.com/post/1"))
+        assertNull(imageReferer(sspaiBody, "http://sspai.com/post/1"))
+        assertNull(imageReferer(sspaiBody, "https://news.invalid/post/1"))
+        assertNull(imageReferer(sspaiBody, "https://sspai.com/post/1?token=private"))
+        assertNull(imageReferer(sspaiBody, "https://sspai.com/post/1#frag"))
+        assertNull(imageReferer("https://cdnfile.sspai.com.evil.invalid/a.png", "https://sspai.com/post/1"))
+        assertNull(imageReferer("http://cdnfile.sspai.com/a.png", "https://sspai.com/post/1"))
+        assertNull(imageReferer(gcoresBody, "https://sspai.com/post/1"))
+        assertEquals("https://cdn-static.sspai.com/favicon/sspai.ico",
+            ReaderWeb.icon(null, "https://sspai.com/post/1"))
+        assertEquals("https://cdn-static.sspai.com/favicon/sspai.ico",
+            ReaderWeb.icon("https://sspai.com/favicon.ico", null))
+    }
+
+    @Test fun readYouSiteBodiesKeepRealPicturesAndSolidotSourceParagraphs() {
+        val solidotLink = "https://www.solidot.org/story?sid=1"
+        val page = """<div id="main"><div class="combined_log">关注我们 首页 登录</div>
+            <div class="ct_tittle"><h2>标题</h2><img src="https://icon.solidot.org/images/topics/topicGreat%20Wall.png?123"></div>
+            <div class="p_mainnew"><p>第一段正文，保留原段落。</p>
+            <figure><img src="https://images.invalid/real.jpg" alt="真实配图"></figure>
+            <p>第二段正文。</p></div>
+            <div class="e_reply">回复</div>
+            <div id="footer"><div class="btmnav">首页 至顶网</div>
+            <p>京ICP备15039648号-15</p><img src="//icon.zhiding.cn/beian/icon.png">
+            <img src="https://icon.solidot.org/images/btn/php.gif"></div></div>"""
+        for (full in listOf(false, true)) {
+            val article = readerContent(page, solidotLink, full)
+            assertEquals(listOf("https://images.invalid/real.jpg"), article.images)
+            assertEquals("第一段正文，保留原段落。 第二段正文。", article.summary)
+            assertFalse(article.html.contains("首页") || article.html.contains("京ICP") ||
+                article.html.contains("beian") || article.html.contains("topicGreat"))
+        }
+        val article = readerContent(page, solidotLink, true)
+        val blocks = readerText(article.html, true)
+        assertEquals(listOf("body", "figure", "body"), blocks.map { it.role })
+        assertEquals("第一段正文，保留原段落。", blocks[0].runs.joinToString("") { it.text })
+        assertEquals("第二段正文。", blocks[2].runs.joinToString("") { it.text })
+
+        val structured = RssEntry("1", 7L, "摘要", solidotLink, 1, "", true, false,
+            "<h2>摘要</h2><p>摘要内容。</p><h2>正文</h2><p>正文第一段。</p>")
+        val translated = structured.copy(content =
+            "<h2>摘要</h2><p>实际摘要</p><h2>中文译文</h2><p>实际译文</p><h2>原文</h2><p>未改动英文</p>")
+        val complete = structured.copy(content = "<p>完整 RSS 正文，原段落保留。</p>")
+        assertTrue(hasStructuredSource(structured.content.orEmpty()))
+        assertTrue(hasStructuredSource(translated.content.orEmpty()))
+        assertTrue(hasStructuredSource("<h2>摘要</h2><p>只有摘要块的正文。</p>"))
+        assertTrue(hasStructuredSource("<p>摘要：上游摘要块</p><p>后面的正文段落。</p>"))
+        assertFalse(hasStructuredSource("<p>摘要 / 正文</p>"))
+        assertFalse(hasStructuredSource("<h2>正文</h2><p>只有正文。</p>"))
+        assertFalse(needsArticleText(structured))
+        assertFalse(needsArticleText(translated))
+        assertFalse(needsArticleText(structured.copy(content = "<h2>摘要</h2><p>只有摘要块的正文。</p>")))
+        assertFalse(needsArticleText(complete))
+        assertTrue(needsArticleText(complete.copy(truncated = true)))
+        assertFalse(improvesArticle(structured, readerContent(
+            "<h2>摘要</h2><p>摘要内容。</p><h2>正文</h2><p>正文第一段。</p>" +
+                "<p>补全的更长正文足够超过阈值以检查是否重复补全。</p>", solidotLink, true)))
+
+        val gcoresLink = "https://www.gcores.com/articles/1"
+        val gcoresPage = """<div><nav>菜单</nav><div class="story-show"><div class="public-DraftEditor-content">
+            <p>第一段。</p><figure><img src="https://image.gcores.com/a.jpg?x-oss-process=image/resize,limit_1,m_lfit,w_700,h_2000/quality,q_90/watermark,image_d2F0ZXJtYXJrLnBuZw,g_se,x_10,y_10" alt="图一"></figure>
+            <p>第二段。</p><figure><img src="https://image.gcores.com/b.jpg?x-oss-process=image/resize,limit_1,m_fill,w_626,h_292/quality,q_90" alt="图二"></figure>
+            </div></div><footer>页脚</footer></div>"""
+        val gcores = readerContent(gcoresPage, gcoresLink, true)
+        assertEquals(2, gcores.images.size)
+        assertTrue(gcores.images[0].startsWith("https://image.gcores.com/a.jpg?x-oss-process="))
+        assertTrue(gcores.images[1].startsWith("https://image.gcores.com/b.jpg?x-oss-process="))
+        assertEquals("第一段。 第二段。", gcores.summary)
+        assertFalse(gcores.html.contains("菜单") || gcores.html.contains("页脚"))
+        val feedEntry = RssEntry("g", 7L, "摘要图文", gcoresLink, 1, "", true, false,
+            "<p>摘要导语。</p><figure data-media=\"image\" data-url=\"https://image.gcores.com/a.jpg\" data-label=\"\"></figure>" +
+                "<figure data-media=\"image\" data-url=\"https://image.gcores.com/b.jpg\" data-label=\"\"></figure>")
+        assertFalse(improvesArticle(feedEntry, readerContent(
+            "<div class='story-show'><p>摘要导语。补全的正文更长，足够超过自动补全阈值。</p></div>", gcoresLink, true)))
+
+        val sspaiLink = "https://sspai.com/post/1"
+        val sspaiPage = """<html><body><header>菜单</header><article class="normal-article">
+            <div class="article__header"><img src="https://cdnfile.sspai.com/avatar.png?imageMogr2/auto-orient/thumbnail/!72x72r/gravity/center/crop/72x72/ignore-error/1"></div>
+            <div class="article__main__content"><p>导语。</p>
+            <img src="https://cdnfile.sspai.com/1.png?imageView2/2/w/1120/q/90/interlace/1/ignore-error/1">
+            <p>正文。</p>
+            <img src="https://cdnfile.sspai.com/2.png?imageView2/2/w/1120/q/90/interlace/1/ignore-error/1"></div>
+            </article><footer>页脚</footer></body></html>"""
+        val sspai = readerContent(sspaiPage, sspaiLink, true)
+        assertEquals(listOf(
+            "https://cdnfile.sspai.com/1.png?imageView2/2/w/1120/q/90/interlace/1/ignore-error/1",
+            "https://cdnfile.sspai.com/2.png?imageView2/2/w/1120/q/90/interlace/1/ignore-error/1"), sspai.images)
+        assertEquals("导语。 正文。", sspai.summary)
+        assertFalse(sspai.html.contains("菜单") || sspai.html.contains("页脚"))
+    }
 }

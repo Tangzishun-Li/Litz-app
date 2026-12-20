@@ -34,7 +34,8 @@ internal fun ReaderSourceIcon(
         entry?.sourceIcon?.takeIf { session.gateway && GatewayImages.id(it) != null }
             ?: ReaderWeb.icon(entry?.sourceIcon, entry?.link)
     }
-    val picture = readerPicture(session, url, 144, style.showImage && style.autoImages && style.showIcon)
+    val picture = readerPicture(session, url, 144, style.showImage && style.autoImages && style.showIcon,
+        source = row?.entry?.link)
     val image = picture.bitmap
     val colors = when (name.hashCode() and 3) {
         0 -> SoftSea to Tide
@@ -55,7 +56,7 @@ internal fun ReaderSourceIcon(
 @Composable
 private fun StoryCover(row: Story, session: ReaderSession, style: ReadingStyle, wide: Boolean, modifier: Modifier) {
     val url = row.entry.thumbnail ?: return
-    val photo = readerPicture(session, url, if (wide) 1080 else 420, style.autoImages)
+    val photo = readerPicture(session, url, if (wide) 1080 else 420, style.autoImages, source = row.entry.link)
     val image = photo.bitmap
     if (image == null && !photo.busy) return
     Box(modifier.clip(RoundedCornerShape(if (wide) 15.dp else 13.dp)).background(Paper),
