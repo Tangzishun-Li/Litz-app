@@ -638,7 +638,7 @@ class ArticleToolsTest {
             "watermark%2Cimage_d2F0ZXJtYXJrLnBuZw%2Cg_se%2Cx_10%2Cy_10"
         assertEquals(encodedGcores, ReaderWeb.address(encodedGcores, true))
         assertEquals(encodedGcores, ReaderWeb.address(encodedGcores + "&utm_source=demo#frag", true))
-        assertNull(ReaderWeb.address(encodedGcores.replace("%2F", "%252F", 1), true))
+        assertNull(ReaderWeb.address(encodedGcores.replaceFirst("%2F", "%252F"), true))
         assertNull(ReaderWeb.address(sspaiBody, false))
         assertNull(ReaderWeb.address(gcoresBody, false))
         // Ordinary hosts keep the baseline generic transform rules; new host-specific syntax does not leak.
