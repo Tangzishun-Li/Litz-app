@@ -11,6 +11,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import site.litzs.pulse.data.PhoneIdentity
 
+internal class OpsAuthException : IOException("巡检授权已失效")
+
 /**
  * Bound-phone EDGE reads only. No query strings, no redirects, no replay, at most 512 KiB,
  * and all in-flight calls can be revoked on logout/module disable.
@@ -81,6 +83,7 @@ internal object OpsClient {
 
     private fun readResponse(response: Response): String =
         response.use {
+            if (it.code == 401 || it.code == 403) throw OpsAuthException()
             if (it.code != 200) throw IOException("巡检服务暂不可用")
             if (it.isRedirect) throw IOException("巡检服务拒绝重定向")
             val body = it.body ?: throw IOException("巡检响应为空")

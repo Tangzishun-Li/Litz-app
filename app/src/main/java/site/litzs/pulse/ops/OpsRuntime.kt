@@ -45,17 +45,35 @@ internal object OpsRuntime {
     private var lastPartOn: Boolean? = null
     private var lastPrefs: OpsPrefs? = null
     private var lastWorkKey: String? = null
+    private var authGeneration = 0L
+    private var revokedAccount: String? = null
 
-    fun isAuthorized(settings: SettingsState): Boolean =
+    private fun baseAuthorized(settings: SettingsState): Boolean =
         !settings.localOnly &&
             settings.servicesReady &&
             settings.pairing != null &&
             ServiceProfile.routes.ready
 
-    private fun accountKey(settings: SettingsState): String? {
-        if (!isAuthorized(settings)) return null
+    private fun accountKeyOf(settings: SettingsState): String? {
+        if (!baseAuthorized(settings)) return null
         val pairing = settings.pairing ?: return null
         return OpsPolicy.accountKey(ServiceProfile.routes.edge, pairing.url, pairing.token)
+    }
+
+    fun isAuthorized(settings: SettingsState): Boolean {
+        if (!baseAuthorized(settings)) return false
+        val revoked = synchronized(lock) { revokedAccount } ?: return true
+        return accountKeyOf(settings) != revoked
+    }
+
+    private fun accountKey(settings: SettingsState): String? {
+        if (!isAuthorized(settings)) return null
+        return accountKeyOf(settings)
+    }
+
+    private fun isRevoked(settings: SettingsState): Boolean {
+        val revoked = synchronized(lock) { revokedAccount } ?: return false
+        return baseAuthorized(settings) && accountKeyOf(settings) == revoked
     }
 
     private fun wallNow(): Long = System.currentTimeMillis() / 1000L
@@ -75,6 +93,7 @@ internal object OpsRuntime {
     private fun unauthorizedMessage(settings: SettingsState?): String =
         when {
             settings == null -> "暂时无法读取绑定信息"
+            isRevoked(settings) -> "手机授权已失效，请重新验证后使用巡检"
             settings.localOnly || settings.pairing == null -> "请先绑定手机后使用服务器巡检"
             !ServiceProfile.routes.ready -> "服务器路线尚未就绪，暂时无法查看巡检"
             else -> "请先完成手机验证后查看巡检"
@@ -85,6 +104,24 @@ internal object OpsRuntime {
         activeRefresh?.cancel()
         activeRefresh = null
         OpsClient.cancelAll()
+    }
+
+    private fun clearRevokedAuthLocked(app: Context, prefs: OpsPrefs, account: String?) {
+        if (account != null) revokedAccount = account
+        authGeneration++
+        OpsClient.cancelAll()
+        OpsVault(app).clear()
+        OpsNotify.cancel(app)
+        OpsScheduler.cancel(app)
+        baseSummary = null
+        baseFetchedWall = 0L
+        loadedAccount = null
+        lastPrefs = prefs
+        lastAccount = account
+        lastAuthorized = false
+        lastWorkKey = "cancelled"
+        state.value = hidden(prefs, "手机授权已失效，请重新验证后使用巡检")
+        OpsNotify.redraw(app)
     }
 
     private fun loadCachedViewLocked(app: Context, account: String, prefs: OpsPrefs): OpsView {
@@ -101,7 +138,7 @@ internal object OpsRuntime {
             }
         }
         baseSummary = parsed
-        baseFetchedWall = if (parsed != null) cache.fetchedAtWall else 0L
+        baseFetchedWall = if (parsed != null) (cache?.fetchedAtWall ?: 0L) else 0L
         loadedAccount = account
         val elapsed = if (parsed != null) (wallNow() - baseFetchedWall).coerceAtLeast(0L) else 0L
         return OpsView(
@@ -125,8 +162,6 @@ internal object OpsRuntime {
     fun observe(context: Context): StateFlow<OpsView> {
         val app = context.applicationContext
         synchronized(lock) {
-            val prefs = OpsPrefsStore.read(app)
-            if (state.value.prefs != prefs) state.value = state.value.copy(prefs = prefs)
             if (watchJob?.isActive != true || watchApp !== app) {
                 watchJob?.cancel()
                 watchApp = app
@@ -199,7 +234,10 @@ internal object OpsRuntime {
                 val transition = initial || previousPart != false
                 val lost = initial || previousAuthorized != false || previousAccount != null
                 if (!authorized) {
-                    if (lost) OpsVault(app).clear()
+                    if (lost) {
+                        authGeneration++
+                        OpsVault(app).clear()
+                    }
                 } else if (transition) {
                     resetNoticeCacheLocked(app, account)
                 }
@@ -214,6 +252,7 @@ internal object OpsRuntime {
             if (!authorized) {
                 val lost = initial || previousAuthorized != false || previousAccount != null
                 if (lost) {
+                    authGeneration++
                     cancelActiveRefreshLocked()
                     OpsScheduler.cancel(app)
                     OpsNotify.cancel(app)
@@ -230,6 +269,8 @@ internal object OpsRuntime {
             val switched = !initial && previousAccount != null && previousAccount != account
             val became = !initial && (previousAuthorized != true || previousPart == false)
             if (switched) {
+                revokedAccount = null
+                authGeneration++
                 cancelActiveRefreshLocked()
                 OpsVault(app).clear()
                 OpsNotify.cancel(app)
@@ -282,14 +323,22 @@ internal object OpsRuntime {
 
     fun current(context: Context): OpsView {
         val app = context.applicationContext
+        return runBlocking {
+            withContext(Dispatchers.IO) {
+                try {
+                    currentSnapshot(app)
+                } catch (_: Exception) {
+                    hidden(OpsPrefsStore.read(app), "暂时无法读取巡检数据")
+                }
+            }
+        }
+    }
+
+    private suspend fun currentSnapshot(app: Context): OpsView {
         val prefs = OpsPrefsStore.read(app)
         if (!Part.DEVICES.enabled(app)) return hidden(prefs, "设备监控已关闭")
         if (!prefs.enabled) return hidden(prefs, "巡检已关闭，开启后查看")
-        val settings = try {
-            runBlocking(Dispatchers.IO) { SettingsRepository(app).current() }
-        } catch (_: Exception) {
-            null
-        }
+        val settings = readSettings(app)
         if (settings == null || !isAuthorized(settings)) return hidden(prefs, unauthorizedMessage(settings))
         val account = accountKey(settings) ?: return hidden(prefs, unauthorizedMessage(settings))
         synchronized(lock) {
@@ -339,6 +388,9 @@ internal object OpsRuntime {
             val account = if (authorized) accountKey(settings!!) else null
             synchronized(lock) {
                 val previousPrefs = lastPrefs
+                if (account != null && revokedAccount != null && revokedAccount != account) {
+                    revokedAccount = null
+                }
                 lastPrefs = valid
                 lastAccount = account
                 lastAuthorized = authorized
@@ -357,6 +409,7 @@ internal object OpsRuntime {
                     loadedAccount = null
                     state.value = hidden(valid, "设备监控已关闭")
                 } else if (!authorized) {
+                    authGeneration++
                     OpsScheduler.cancel(app)
                     OpsNotify.cancel(app)
                     OpsVault(app).clear()
@@ -399,6 +452,10 @@ internal object OpsRuntime {
 
     suspend fun refresh(context: Context) {
         val app = context.applicationContext
+        withContext(Dispatchers.IO) { refreshInternal(app) }
+    }
+
+    private suspend fun refreshInternal(app: Context) {
         val prefs = OpsPrefsStore.read(app)
         val partOn = Part.DEVICES.enabled(app)
         if (!partOn) {
@@ -436,6 +493,7 @@ internal object OpsRuntime {
         }
         if (!authorized || account == null || settings == null) {
             synchronized(lock) {
+                authGeneration++
                 cancelActiveRefreshLocked()
                 OpsScheduler.cancel(app)
                 OpsNotify.cancel(app)
@@ -455,6 +513,7 @@ internal object OpsRuntime {
         var token = 0L
         var started: Job? = null
         synchronized(lock) {
+            if (revokedAccount != null && revokedAccount != accountId) revokedAccount = null
             cancelActiveRefreshLocked()
             token = refreshToken
             lastPrefs = prefs
@@ -621,6 +680,13 @@ internal object OpsRuntime {
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: OpsAuthException) {
+            val prefsNow = OpsPrefsStore.read(app)
+            synchronized(lock) {
+                if (token != refreshToken) return
+                clearRevokedAuthLocked(app, prefsNow, account)
+            }
+            return
         } catch (_: Exception) {
             val settingsNow = readSettings(app)
             val prefsNow = OpsPrefsStore.read(app)
@@ -688,6 +754,7 @@ internal object OpsRuntime {
             val settings = readSettings(app) ?: return@withContext emptyList()
             if (!isAuthorized(settings)) return@withContext emptyList()
             val account = accountKey(settings) ?: return@withContext emptyList()
+            val generation = synchronized(lock) { authGeneration }
             try {
                 val raw = OpsClient.get("/ops/v1/history/$id", "history-$id")
                 val page = OpsProtocol.parseHistory(raw, id)
@@ -702,14 +769,34 @@ internal object OpsRuntime {
                 ) {
                     return@withContext emptyList()
                 }
-                synchronized(lock) {
-                    val vault = OpsVault(app)
-                    val cache = OpsCache(vault).load(account) ?: OpsCacheData()
-                    OpsCache(vault).save(account, cache.copy(histories = cache.histories + (id to raw)))
+                val saved = synchronized(lock) {
+                    if (
+                        !isAuthorized(settingsAfter) ||
+                            accountKey(settingsAfter) != account ||
+                            generation != authGeneration
+                    ) {
+                        false
+                    } else {
+                        val vault = OpsVault(app)
+                        val cache = OpsCache(vault).load(account) ?: OpsCacheData()
+                        OpsCache(vault).save(
+                            account,
+                            cache.copy(histories = cache.histories + (id to raw)),
+                        )
+                        true
+                    }
                 }
+                if (!saved) return@withContext emptyList()
                 points
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: OpsAuthException) {
+                val prefsNow = OpsPrefsStore.read(app)
+                synchronized(lock) {
+                    cancelActiveRefreshLocked()
+                    clearRevokedAuthLocked(app, prefsNow, account)
+                }
+                return@withContext emptyList()
             } catch (_: Exception) {
                 if (!Part.DEVICES.enabled(app)) return@withContext emptyList()
                 val prefsNow = OpsPrefsStore.read(app)
@@ -719,6 +806,7 @@ internal object OpsRuntime {
                     return@withContext emptyList()
                 }
                 val cached = synchronized(lock) {
+                    if (generation != authGeneration) return@synchronized null
                     val cache = OpsCache(OpsVault(app)).load(account) ?: return@synchronized null
                     val raw = cache.histories[id] ?: return@synchronized null
                     val page = try {
@@ -743,6 +831,9 @@ internal object OpsRuntime {
                 val authorized = settings != null && isAuthorized(settings)
                 val account = if (authorized) accountKey(settings!!) else null
                 synchronized(lock) {
+                    if (account != null && revokedAccount != null && revokedAccount != account) {
+                        revokedAccount = null
+                    }
                     lastPrefs = prefs
                     lastAuthorized = authorized
                     lastPartOn = enabled
@@ -788,10 +879,12 @@ internal object OpsRuntime {
             withContext(Dispatchers.IO) {
                 val prefs = OpsPrefsStore.read(app)
                 val settings = readSettings(app)
-                val authorized = granted && settings != null && isAuthorized(settings)
-                val account = if (authorized) accountKey(settings!!) else null
                 val partOn = Part.DEVICES.enabled(app)
                 synchronized(lock) {
+                    revokedAccount = null
+                    val authorized = granted && settings != null && baseAuthorized(settings)
+                    val account = if (authorized) accountKeyOf(settings!!) else null
+                    authGeneration++
                     lastPrefs = prefs
                     lastAuthorized = authorized
                     lastPartOn = partOn
