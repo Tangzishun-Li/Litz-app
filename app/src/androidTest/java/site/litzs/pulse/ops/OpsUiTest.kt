@@ -176,7 +176,9 @@ class OpsUiTest {
                 OpsPoint(now - 60, "ok", load = null, memoryPct = null, diskPct = null),
             )
         })
-        reveal(hasTestTag("ops-summary-card"))
+        reveal(hasText("巡检与备份"))
+        ui.onNodeWithText("巡检与备份").assertIsDisplayed()
+        ready(hasTestTag("ops-summary-card"))
         assertTrue(
             "cached summary marker missing",
             ui.onAllNodesWithText("当前显示本机缓存摘要", substring = true).fetchSemanticsNodes().isNotEmpty(),
@@ -189,16 +191,16 @@ class OpsUiTest {
         ui.onNodeWithText("CPU 28.5%").assertIsDisplayed()
         reveal(hasTestTag("ops-host-tw"))
         ui.onNodeWithTag("ops-host-tw").assertIsDisplayed()
-        assertTrue(
-            "missing-value text absent",
-            ui.onAllNodesWithText("未记录").fetchSemanticsNodes().isNotEmpty(),
-        )
+        val inTw = hasAnyAncestor(hasTestTag("ops-host-tw"))
+        ui.onNode(hasText("容量 未记录") and inTw, useUnmergedTree = true).assertIsDisplayed()
+        ui.onNode(hasText("负载 未记录") and inTw, useUnmergedTree = true).assertIsDisplayed()
+        ui.onNode(hasText("服务 未记录") and inTw, useUnmergedTree = true).assertIsDisplayed()
         reveal(hasContentDescription("刷新巡检"))
         ui.onNodeWithContentDescription("刷新巡检").performClick()
         ui.waitUntil(5_000) { refreshes == 1 }
-        ui.waitUntil(5_000) {
-            ui.onAllNodesWithText("离线：读取失败").fetchSemanticsNodes().isNotEmpty()
-        }
+        reveal(hasText("巡检与备份"))
+        ui.onNodeWithText("巡检与备份").assertIsDisplayed()
+        ready(hasText("离线：读取失败"))
         reveal(hasText("30 天趋势"))
         ui.onNodeWithText("30 天趋势").performClick()
         ui.waitForIdle()
@@ -219,12 +221,14 @@ class OpsUiTest {
         ui.waitForIdle()
         scale.value = 1.45f
         ui.waitForIdle()
-        reveal(hasTestTag("ops-summary-card"))
+        reveal(hasText("巡检与备份"))
+        ui.onNodeWithText("巡检与备份").assertIsDisplayed()
         assertTrue(
             "large-type summary title missing",
             ui.onAllNodesWithText("巡检与备份").fetchSemanticsNodes().isNotEmpty(),
         )
         ready(hasTestTag("ops-summary-card"))
+        ui.onNodeWithText("巡检与备份").assertIsDisplayed()
         galleryShot("ops-large.png")
     }
 
