@@ -41,10 +41,14 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            failed = true
-            message = if (e is android.database.sqlite.SQLiteException) "无法写入本机文章库，请检查存储空间"
-                else rssMessage(e)
+            reportFailure(e)
         }
+    }
+
+    private fun reportFailure(e: Exception) {
+        failed = true
+        message = if (e is android.database.sqlite.SQLiteException) "无法写入本机文章库，请检查存储空间"
+            else rssMessage(e)
     }
 
     fun fetch(query: RssQuery, pages: Int, automatic: ReaderSyncScope? = null) {
@@ -78,41 +82,59 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
 
     fun change(changes: List<RssMutation>, reverse: List<RssMutation> = emptyList()) {
         if (!session.writable || changes.isEmpty()) return
-        work {
-            val ids = update(account, changes)
-            undo = reverse
-            failed = false
-            message = "已保存到本机"
-            if (!localOnly) {
-                val count = retry(ids)
-                if (undo == reverse) message = if (count > 0) "已同步标记" else "已保存到本机"
+        val ids = changes.mapTo(linkedSetOf()) { it.entryId }
+        val epoch = ReaderSchedule.epoch
+        val ticket = session.intentTicket
+        val local = session.localOnly
+        ReaderIntents.submit(session.account) {
+            val committed = try {
+                session.commitIntent(epoch, ticket) { applyReaderChanges(changes, local) }
+            } catch (e: Exception) {
+                scope.launch { if (session.liveValid(epoch, ticket)) reportFailure(e) }
+                null
+            }
+            if (committed == null) return@submit
+            scope.launch {
+                if (!session.liveValid(epoch, ticket)) return@launch
+                undo = reverse
+                failed = false
+                message = "已保存到本机"
+                if (local) return@launch
+                work {
+                    val count = retry(ids)
+                    if (undo == reverse) message = if (count > 0) "已同步标记" else "已保存到本机"
+                }
             }
         }
-    }
-
-    // Persist the local intent before returning so a screen/page teardown cannot drop it.
-    private fun persist(task: suspend ReaderSession.() -> RssMutation?): RssMutation? = try {
-        runBlocking { session.task() }
-    } catch (_: CancellationException) {
-        null
-    } catch (e: Exception) {
-        failed = true
-        message = if (e is android.database.sqlite.SQLiteException) "无法写入本机文章库，请检查存储空间"
-            else rssMessage(e)
-        null
     }
 
     fun markRead(row: Story) {
         if (!session.writable) return
         val id = row.entry.id
-        val reverse = persist { this.markRead(id) } ?: return
-        undo = listOf(reverse)
-        failed = false
-        message = "已保存到本机"
-        if (session.localOnly) return
-        work {
-            val count = retry(setOf(id))
-            if (undo == listOf(reverse)) message = if (count > 0) "已同步标记" else "已保存到本机"
+        val epoch = ReaderSchedule.epoch
+        val ticket = session.intentTicket
+        val local = session.localOnly
+        ReaderIntents.submit(session.account) {
+            var reverse: RssMutation? = null
+            val committed = try {
+                session.commitIntent(epoch, ticket) { reverse = markReadChange(id, local) }
+            } catch (e: Exception) {
+                scope.launch { if (session.liveValid(epoch, ticket)) reportFailure(e) }
+                null
+            }
+            if (committed == null) return@submit
+            val mutation = reverse ?: return@submit
+            scope.launch {
+                if (!session.liveValid(epoch, ticket)) return@launch
+                undo = listOf(mutation)
+                failed = false
+                message = "已保存到本机"
+                if (local) return@launch
+                work {
+                    val count = retry(setOf(id))
+                    if (undo == listOf(mutation)) message = if (count > 0) "已同步标记" else "已保存到本机"
+                }
+            }
         }
     }
 
@@ -120,14 +142,30 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
         if (action == SwipeAction.None || !session.writable) return
         val id = row.entry.id
         val field = if (action == SwipeAction.Read) Flag.Read else Flag.Star
-        val reverse = persist { this.flip(id, field) } ?: return
-        undo = listOf(reverse)
-        failed = false
-        message = "已保存到本机"
-        if (session.localOnly) return
-        work {
-            val count = retry(setOf(id))
-            if (undo == listOf(reverse)) message = if (count > 0) "已同步标记" else "已保存到本机"
+        val epoch = ReaderSchedule.epoch
+        val ticket = session.intentTicket
+        val local = session.localOnly
+        ReaderIntents.submit(session.account) {
+            var reverse: RssMutation? = null
+            val committed = try {
+                session.commitIntent(epoch, ticket) { reverse = flipChange(id, field, local) }
+            } catch (e: Exception) {
+                scope.launch { if (session.liveValid(epoch, ticket)) reportFailure(e) }
+                null
+            }
+            if (committed == null) return@submit
+            val mutation = reverse ?: return@submit
+            scope.launch {
+                if (!session.liveValid(epoch, ticket)) return@launch
+                undo = listOf(mutation)
+                failed = false
+                message = "已保存到本机"
+                if (local) return@launch
+                work {
+                    val count = retry(setOf(id))
+                    if (undo == listOf(mutation)) message = if (count > 0) "已同步标记" else "已保存到本机"
+                }
+            }
         }
     }
 }

@@ -39,9 +39,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import okhttp3.MediaType.Companion.toMediaType
@@ -2708,7 +2713,10 @@ class RssWorkflowTest {
             ui.onNodeWithContentDescription("返回最新文章").performClick()
             ui.waitForIdle()
             ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
-            assertTrue(storedArticle(source.account, "001").let { !it.entry.unread && !it.pending })
+            ui.waitUntil(12_000) {
+                runCatching { storedArticle(source.account, "001") }.getOrNull()
+                    ?.let { !it.entry.unread && !it.pending } == true
+            }
             ui.onNodeWithText(source.story.title).performClick()
             ui.waitUntil(12_000) { ui.onAllNodesWithText("沿河走一公里").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithContentDescription("标为未读").performClick()
@@ -2717,7 +2725,10 @@ class RssWorkflowTest {
             ui.waitForIdle()
             ui.onNodeWithContentDescription("返回最新文章").performClick()
             ui.waitForIdle()
-            assertTrue(storedArticle(source.account, "001").let { it.entry.unread && !it.pending })
+            ui.waitUntil(12_000) {
+                runCatching { storedArticle(source.account, "001") }.getOrNull()
+                    ?.let { it.entry.unread && !it.pending } == true
+            }
         } finally {
             accounts.save(c, RssRequests.reading.generation.value)
             if (previousOwner != accounts.selected)
@@ -2796,7 +2807,12 @@ class RssWorkflowTest {
                 active.value = false
             }
             ui.waitForIdle()
-            assertTrue(storedArticle(source.account, "001").let { !it.entry.unread && it.pending })
+            ui.waitUntil(15_000) {
+                runCatching { storedArticle(source.account, "001") }.getOrNull()
+                    ?.let { !it.entry.unread } == true
+            }
+            assertTrue(runCatching { storedArticle(source.account, "001") }.getOrNull()
+                ?.let { !it.entry.unread && it.pending } == true)
             runBlocking {
                 val reopened = ReaderSession(c, source)
                 try {
@@ -2811,6 +2827,133 @@ class RssWorkflowTest {
             accounts.save(c, RssRequests.reading.generation.value)
             if (previousOwner != accounts.selected)
                 ReaderSchedule.changed(c, previousOwner)
+        }
+    }
+
+    @Test fun readYouListOpenWaitsForDiskLockWithoutBlockingUi() {
+        val source = fixture()
+        val accounts = ReaderAccounts.load(c)
+        val previousOwner = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ticket = RssRequests.reading.generation.value
+        val holderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                } finally { seed.stop() }
+            }
+            val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        RssReaderHost(null, null, embedded = true) { }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+            val lock = ReaderIntents.lock(source.account)
+            val holder = holderScope.launch {
+                lock.withLock {
+                    held.complete(Unit)
+                    release.await()
+                }
+            }
+            runBlocking { withTimeout(5_000) { held.await() } }
+            val click = pendingClick(ui.onNodeWithText(source.story.title))
+            ui.runOnIdle {
+                val started = SystemClock.elapsedRealtime()
+                assertTrue(click())
+                assertTrue(SystemClock.elapsedRealtime() - started < 1_000)
+            }
+            assertTrue(runCatching { storedArticle(source.account, "001") }.getOrNull()?.entry?.unread == true)
+            release.complete(Unit)
+            runBlocking { withTimeout(5_000) { holder.join() } }
+            ui.waitUntil(15_000) {
+                runCatching { storedArticle(source.account, "001") }.getOrNull()
+                    ?.let { !it.entry.unread && !it.pending } == true
+            }
+        } finally {
+            if (!release.isCompleted) release.complete(Unit)
+            holderScope.cancel()
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousOwner != accounts.selected)
+                ReaderSchedule.changed(c, previousOwner)
+        }
+    }
+
+    @Test fun readYouQueuedIntentIsInvalidatedOnAccountChangeOrDisable(): Unit = runBlocking {
+        val previousSelected = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val accounts = ReaderAccounts.load(c)
+        val wasEnabled = Part.READ_YOU.enabled(c)
+        val source = fixture()
+        val session = ReaderSession(c, source)
+        try {
+            session.sync(source.account, null)
+            val lock = ReaderIntents.lock(source.account)
+            val held = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val holder = launch(Dispatchers.IO) {
+                lock.withLock {
+                    held.complete(Unit)
+                    release.await()
+                }
+            }
+            held.await()
+            val epoch = ReaderSchedule.epoch
+            val ticket = session.intentTicket
+            var changed = false
+            ReaderIntents.submit(source.account) {
+                session.commitIntent(epoch, ticket) {
+                    changed = true
+                    markReadChange("001", session.localOnly)
+                }
+            }
+            ReaderSchedule.changed(c, readerScope("fixture", "other", java.util.UUID.randomUUID().toString()))
+            release.complete(Unit)
+            holder.join()
+            val after = CompletableDeferred<Unit>()
+            ReaderIntents.submit(source.account) { after.complete(Unit) }
+            withTimeout(5_000) { after.await() }
+            assertFalse(changed)
+            assertTrue(storedArticle(source.account, "001").entry.unread)
+
+            val held2 = CompletableDeferred<Unit>()
+            val release2 = CompletableDeferred<Unit>()
+            val holder2 = launch(Dispatchers.IO) {
+                lock.withLock {
+                    held2.complete(Unit)
+                    release2.await()
+                }
+            }
+            held2.await()
+            val epoch2 = ReaderSchedule.epoch
+            val ticket2 = session.intentTicket
+            var changed2 = false
+            ReaderIntents.submit(source.account) {
+                session.commitIntent(epoch2, ticket2) {
+                    changed2 = true
+                    markReadChange("001", session.localOnly)
+                }
+            }
+            Part.READ_YOU.change(c, false)
+            release2.complete(Unit)
+            holder2.join()
+            val after2 = CompletableDeferred<Unit>()
+            ReaderIntents.submit(source.account) { after2.complete(Unit) }
+            withTimeout(5_000) { after2.await() }
+            assertFalse(changed2)
+            assertTrue(storedArticle(source.account, "001").entry.unread)
+        } finally {
+            if (!Part.READ_YOU.enabled(c) && wasEnabled) Part.READ_YOU.change(c, true)
+            session.stop()
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousSelected != accounts.selected)
+                ReaderSchedule.changed(c, previousSelected)
         }
     }
 

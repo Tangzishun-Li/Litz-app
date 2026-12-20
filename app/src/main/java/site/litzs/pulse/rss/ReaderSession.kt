@@ -38,11 +38,20 @@ internal class ReaderSession(
     private val file = readerDatabase(c, account)
     private val pictures = ReaderImageCache(c.cacheDir, account)
     private val lifetime = Job()
-    private val disk = Mutex()
+    private val disk = ReaderIntents.lock(account)
     private val network = Mutex()
     private val state = MutableStateFlow(ReaderShelf())
     val shelf = state.asStateFlow()
     private val visited = mutableMapOf<String, MutableSet<String>>()
+
+    internal val intentTicket: Long get() = ticket
+
+    internal fun durableValid(epoch: Long, ticket: Long): Boolean =
+        Part.READ_YOU.enabled(c) && ReaderSchedule.epoch == epoch &&
+            RssRequests.reading.active(c, ticket) && remote.current()
+
+    internal fun liveValid(epoch: Long, ticket: Long): Boolean =
+        lifetime.isActive && this.ticket == ticket && durableValid(epoch, ticket)
 
     private fun checkSession(owner: String) {
         require(owner == account)
@@ -87,6 +96,74 @@ internal class ReaderSession(
                 }
             }
         }
+    }
+
+    /**
+     * Persist a local intent off the UI thread through the account-scoped disk lock. Unlike [local],
+     * page teardown does not cancel it; account switch, logout or module disable invalidates it before commit.
+     */
+    internal suspend fun commitIntent(epoch: Long, ticket: Long, block: ReaderStore.() -> Unit): ReaderShelf? =
+        withContext(Dispatchers.IO) {
+            if (!durableValid(epoch, ticket)) return@withContext null
+            val started = System.currentTimeMillis()
+            var result: ReaderShelf? = null
+            var finished = false
+            while (!finished) {
+                if (!durableValid(epoch, ticket)) {
+                    finished = true
+                    break
+                }
+                if (!disk.tryLock()) {
+                    if (System.currentTimeMillis() - started > 60_000L)
+                        throw PulseServiceError("文章库正忙，请稍后重试")
+                    delay(50)
+                    continue
+                }
+                var retry = false
+                try {
+                    if (durableValid(epoch, ticket))
+                        result = commitIntentLocked(epoch, ticket, block)
+                } catch (e: android.database.sqlite.SQLiteException) {
+                    val message = e.message.orEmpty()
+                    val busy = message.contains("locked", true) || message.contains("busy", true)
+                    if (!busy || System.currentTimeMillis() - started > 30_000L) throw e
+                    retry = true
+                } finally {
+                    disk.unlock()
+                }
+                if (retry && durableValid(epoch, ticket)) {
+                    delay(50)
+                } else {
+                    finished = true
+                }
+            }
+            result
+        }
+
+    private fun commitIntentLocked(
+        epoch: Long, ticket: Long, block: ReaderStore.() -> Unit,
+    ): ReaderShelf? = SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+        var committed: ReaderShelf? = null
+        db.beginTransaction()
+        try {
+            if (durableValid(epoch, ticket)) {
+                val store = ReaderStore(db, account, gateway)
+                store.block()
+                val next = store.shelf(System.currentTimeMillis())
+                synchronized(RssRequests) {
+                    if (durableValid(epoch, ticket)) {
+                        db.setTransactionSuccessful()
+                        db.endTransaction()
+                        if (lifetime.isActive && this@ReaderSession.ticket == ticket) state.value = next
+                        ReaderCards.publish(c, account, next)
+                        committed = next
+                    }
+                }
+            }
+        } finally {
+            if (db.inTransaction()) db.endTransaction()
+        }
+        committed
     }
 
     suspend fun open() = local(true) { Unit }
@@ -144,10 +221,7 @@ internal class ReaderSession(
     override suspend fun update(account: String, changes: List<RssMutation>): Set<String> {
         checkSession(account)
         require(writable && changes.isNotEmpty())
-        local(true) {
-            enqueue(changes)
-            if (localOnly) pending(changes.mapTo(hashSetOf()) { it.entryId }).forEach { acknowledge(it) }
-        }
+        local(true) { applyReaderChanges(changes, localOnly) }
         return changes.mapTo(linkedSetOf()) { it.entryId }
     }
 
@@ -155,29 +229,14 @@ internal class ReaderSession(
     suspend fun flip(id: String, field: Flag): RssMutation {
         checkSession(account)
         require(writable)
-        return local(true) {
-            val entry = article(id).entry
-            val value = if (field == Flag.Read) entry.unread else !entry.starred
-            val change = if (field == Flag.Read) RssMutation(id, read = value)
-                else RssMutation(id, starred = value)
-            val reverse = if (field == Flag.Read) RssMutation(id, read = !value)
-                else RssMutation(id, starred = !value)
-            enqueue(listOf(change))
-            if (localOnly) pending(setOf(id)).forEach { acknowledge(it) }
-            reverse
-        }
+        return local(true) { flipChange(id, field, localOnly) }
     }
 
     /** Mark an opened article read only when it is still unread; returns the undo mutation. */
     suspend fun markRead(id: String): RssMutation? {
         checkSession(account)
         require(writable)
-        return local(true) {
-            if (!article(id).entry.unread) return@local null
-            enqueue(listOf(RssMutation(id, read = true)))
-            if (localOnly) pending(setOf(id)).forEach { acknowledge(it) }
-            RssMutation(id, read = false)
-        }
+        return local(true) { markReadChange(id, localOnly) }
     }
 
     suspend fun discard(id: String) = network.withLock { local(true) { this.discard(id) } }
@@ -473,4 +532,29 @@ internal class ReaderSession(
         pictures.close()
         state.value = ReaderShelf()
     }
+}
+
+internal fun ReaderStore.applyReaderChanges(changes: List<RssMutation>, localOnly: Boolean) {
+    enqueue(changes)
+    if (localOnly) pending(changes.mapTo(hashSetOf()) { it.entryId }).forEach { acknowledge(it) }
+}
+
+internal fun ReaderStore.markReadChange(id: String, localOnly: Boolean): RssMutation? {
+    if (!article(id).entry.unread) return null
+    enqueue(listOf(RssMutation(id, read = true)))
+    if (localOnly) pending(setOf(id)).forEach { acknowledge(it) }
+    return RssMutation(id, read = false)
+}
+
+/** Flip based on the persisted effective state so rapid taps and stale rows cannot repeat a value. */
+internal fun ReaderStore.flipChange(id: String, field: Flag, localOnly: Boolean): RssMutation {
+    val entry = article(id).entry
+    val value = if (field == Flag.Read) entry.unread else !entry.starred
+    val change = if (field == Flag.Read) RssMutation(id, read = value)
+        else RssMutation(id, starred = value)
+    val reverse = if (field == Flag.Read) RssMutation(id, read = !value)
+        else RssMutation(id, starred = !value)
+    enqueue(listOf(change))
+    if (localOnly) pending(setOf(id)).forEach { acknowledge(it) }
+    return reverse
 }
