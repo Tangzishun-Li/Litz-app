@@ -477,6 +477,7 @@ internal object OpsRuntime {
                 if (activeRefresh === job) {
                     activeRefresh = null
                     refreshToken++
+                    if (state.value.loading) state.value = state.value.copy(loading = false)
                 }
             }
             job.cancel()
