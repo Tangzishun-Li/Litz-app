@@ -29,7 +29,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.collect
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.RssRequests
 import site.litzs.pulse.data.SettingsRepository
@@ -74,21 +73,20 @@ internal fun BriefDesk(
     val briefSession = session?.takeIf { it.account == document.account }
     val mediaAccountCurrent: () -> Boolean =
         if (session != null && briefSession == null) ({ false }) else accountCurrent
-    val initialStyle = style ?: if (briefSession != null) briefSession.shelf.value.style
-        else ReadingStyle(showImage = false, autoImages = false)
-    val readingStyle by produceState(initialStyle, briefSession, style, document.account) {
-        if (style != null) {
-            value = style
-            return@produceState
-        }
-        if (briefSession != null) {
-            value = briefSession.shelf.value.style
-            briefSession.shelf.collect { value = it.style }
-        } else {
-            value = withContext(Dispatchers.IO) {
-                runCatching { BriefSource.loadStyle(c, document.account) }.getOrDefault(ReadingStyle())
+    val readingStyle = when {
+        style != null -> style
+        briefSession != null -> briefSession.shelf.collectAsStateWithLifecycle().value.style
+        else -> key(document.account) {
+            produceState(
+                ReadingStyle(showImage = false, autoImages = false),
+                c,
+                document.account,
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching { BriefSource.loadStyle(c, document.account) }.getOrDefault(ReadingStyle())
+                }
             }
-        }
+        }.value
     }
     val pictures = remember(c, document.account) { ReaderImageCache(c.cacheDir, document.account) }
     DisposableEffect(pictures) { onDispose { pictures.close() } }
