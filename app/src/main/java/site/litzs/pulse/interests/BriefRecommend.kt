@@ -208,6 +208,15 @@ internal data class BriefPlan(
     fun count(bucket: BriefBucket): Int = picks.count { it.bucket == bucket }
 }
 
+/** Sync bucket for an item that is not in the current ten-slot plan (for save/ignore feedback). */
+internal fun briefBucket(item: BriefItem, existing: List<Keepsake> = emptyList(), state: BriefState = BriefState()): BriefBucket {
+    if (item.sectionKind == BriefSectionKind.RISING) return BriefBucket.HOT
+    if (item.sectionKind == BriefSectionKind.OTHER && item.kind == BriefItemKind.ARTICLE) return BriefBucket.FRESH
+    val interest = briefInterest(existing, state)
+    val score = briefTerms(item).sumOf { interest.weights[it] ?: 0 }
+    return if (score > 0) BriefBucket.PREFERENCE else BriefBucket.FRESH
+}
+
 private data class ScoredBrief(
     val item: BriefItem,
     val score: Int,

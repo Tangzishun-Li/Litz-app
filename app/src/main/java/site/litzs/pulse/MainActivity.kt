@@ -33,10 +33,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.*
+import site.litzs.pulse.interests.BriefDesk
 import site.litzs.pulse.reader.IncomingBook
+import site.litzs.pulse.rss.BriefDocument
+import site.litzs.pulse.rss.BriefNotices
+import site.litzs.pulse.rss.BriefSource
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 import site.litzs.pulse.widget.CardEditor
@@ -54,6 +60,7 @@ private data class Launch(
     val bookMime: String? = null,
     val ruleLink: String? = null,
     val sharedText: SharedText? = null,
+    val briefToken: String? = null,
 )
 
 /** One delivery to the unlocked UI. Never replay a private link after re-entering the phone gate. */
@@ -125,9 +132,12 @@ class MainActivity : ComponentActivity() {
                 intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.takeIf { it.length in 1..65_536 }?.toString()
             }.getOrNull()
         } else null
+        val briefNotice = site.litzs.pulse.rss.BriefNotices.isNotice(intent)
+        val briefToken = site.litzs.pulse.rss.BriefNotices.tokenFrom(intent)
         val target = when {
             source != null || ruleLink != null -> Destination.BOOKS
             shared != null -> Destination.INTERESTS
+            briefNotice -> if (Part.READ_YOU.enabled(this)) Destination.READ_YOU else Destination.SETTINGS
             site.litzs.pulse.rss.ReaderCards.consume(intent) -> Destination.READ_YOU
             else -> Destination.fromAction(intent.action)
         }
@@ -141,6 +151,7 @@ class MainActivity : ComponentActivity() {
                     source?.let { IncomingBook.mime(intent.type) },
                     ruleLink,
                     shared?.takeIf { Part.INTERESTS.enabled(this) }?.let(::SharedText),
+                    briefToken = briefToken,
                 )
     }
 }
@@ -166,6 +177,7 @@ private fun RemoteControlApp(
     var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
     var incomingRule by remember { mutableStateOf<String?>(null) }
     var sharedText by remember { mutableStateOf<String?>(null) }
+    var briefPage by remember { mutableStateOf<BriefDocument?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
     var bookWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
@@ -239,6 +251,13 @@ private fun RemoteControlApp(
                     )
             } else if (it.target == Destination.HOME) path = arrayListOf(Destination.HOME.name)
             else path = arrayListOf(Destination.HOME.name, it.target.name)
+        }
+    }
+    LaunchedEffect(launchTarget?.serial) {
+        val token = launchTarget?.briefToken
+        briefPage = token?.let { value -> withContext(Dispatchers.IO) {
+            BriefNotices.claim(context, value)
+        }
         }
     }
     incomingRule?.takeIf { Part.READER in activeParts && tab == Destination.BOOKS }?.let { link ->
@@ -460,6 +479,7 @@ private fun RemoteControlApp(
                                             active = !behind,
                                             shared = sharedText,
                                             consumed = { sharedText = null },
+                                            openRss = { open(Destination.READ_YOU) },
                                         )
                                         Destination.HOME -> Workspace(settings, status, open)
                                         Destination.LIBRARY ->
@@ -643,6 +663,13 @@ private fun RemoteControlApp(
         }
         if (musicAllowed && musicWindow.page >= 0) {
             PlayerRoom(settings.pairing, initialPage = musicWindow.page, close = musicWindow::close)
+        }
+        briefPage?.let { document ->
+            BriefDesk(
+                document,
+                close = { briefPage = null },
+                accountCurrent = { BriefSource.isCurrentAccount(context, document.account) },
+            )
         }
     }
 }

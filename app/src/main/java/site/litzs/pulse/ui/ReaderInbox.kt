@@ -21,6 +21,7 @@ import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import site.litzs.pulse.data.*
+import site.litzs.pulse.interests.BriefDesk
 import site.litzs.pulse.rss.*
 
 internal class ReaderActions(val session: ReaderSession, private val scope: CoroutineScope) {
@@ -197,6 +198,8 @@ internal fun ReaderInbox(
     var pending by remember { mutableStateOf(false) }
     var target by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
+    var briefDocument by remember { mutableStateOf<BriefDocument?>(null) }
+    var briefOpening by remember { mutableStateOf<String?>(null) }
     var readingOrder by remember { mutableStateOf<List<String>>(emptyList()) }
     var confirm by remember { mutableStateOf<List<String>>(emptyList()) }
     var advanceAfter by remember { mutableStateOf<Long?>(null) }
@@ -253,7 +256,27 @@ internal fun ReaderInbox(
         val link = httpsSource(row.entry.link)
         if (fromList && shelf.rules[row.entry.feed]?.browser == true && link.isNotEmpty()) {
             visit(context, link)
-        } else selected = id
+        } else if (BriefSource.isBriefFeed(row.source) && Part.INTERESTS.enabled(context)) {
+            if (briefOpening != null) return
+            briefOpening = id
+            jobs.launch {
+                val document = withContext(Dispatchers.IO) {
+                    runCatching { BriefSource.loadCached(context, session.account, id, row.entry.feed) }.getOrNull()
+                }
+                if (briefOpening == id) briefOpening = null
+                if (document != null) {
+                    selected = null
+                    briefDocument = document
+                } else {
+                    selected = id
+                }
+                if (shelf.style.markOnOpen && row.entry.unread && session.writable)
+                    actions.markRead(row)
+            }
+            return
+        } else {
+            selected = id
+        }
         if (shelf.style.markOnOpen && row.entry.unread && session.writable)
             actions.markRead(row)
     }
@@ -265,12 +288,17 @@ internal fun ReaderInbox(
         filter = filter.copy(mode = pref.initial, oldest = pref.initial == ViewMode.Unread && pref.oldestUnread)
         if (resume && actions.ready) {
             readingOrder = loaded.rows.map { it.entry.id }
-            val first = loaded.lastOpened ?: readingOrder.firstOrNull()
-            selected = first
-            if (first == null) actions.message = "还没有离线文章。请先同步文章。"
-            else if (loaded.style.markOnOpen && session.writable) {
-                loaded.rows.firstOrNull { it.entry.id == first }?.takeIf { it.entry.unread }
-                    ?.let { actions.markRead(it) }
+            val targetId = loaded.lastOpened ?: readingOrder.firstOrNull()
+            if (targetId == null) actions.message = "还没有离线文章。请先同步文章。"
+            else {
+                val row = loaded.rows.firstOrNull { it.entry.id == targetId }
+                val document = if (row != null && BriefSource.isBriefFeed(row.source) &&
+                    Part.INTERESTS.enabled(context)) withContext(Dispatchers.IO) {
+                    runCatching { BriefSource.loadCached(context, session.account, targetId, row.entry.feed) }.getOrNull()
+                } else null
+                if (document != null) briefDocument = document else selected = targetId
+                if (row != null && loaded.style.markOnOpen && session.writable && row.entry.unread)
+                    actions.markRead(row)
             }
         } else if (pref.subscriptionsFirst) section = 1
         if (syncFirst) {
@@ -535,6 +563,13 @@ internal fun ReaderInbox(
         }
     }
     if (settings) ReaderPreferences(shelf.style, actions) { settings = false }
+    briefDocument?.let { document ->
+        BriefDesk(
+            document,
+            close = { briefDocument = null },
+            accountCurrent = { actions.session.account == document.account },
+        )
+    }
 }
 
 @Composable
