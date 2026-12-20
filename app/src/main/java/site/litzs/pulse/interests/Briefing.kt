@@ -54,19 +54,27 @@ internal fun briefSectionKind(title: String): BriefSectionKind {
     val words = normal.split(Regex("[^a-z0-9]+")).filter(String::isNotBlank).toSet()
     return when {
         "中国大陆" in normal || "中国" in normal || "国内" in normal || "国产" in normal ||
-            "china" in words -> BriefSectionKind.CHINA
+            "中文" in normal || "华人" in normal || "china" in words || "chinese" in words ||
+            "made in china" in normal -> BriefSectionKind.CHINA
         "升温" in normal || "趋势" in normal || "热度" in normal || "热门" in normal ||
-            "trending" in words || "trend" in words || "hot" in words -> BriefSectionKind.RISING
+            "热点" in normal || "上升" in normal || "增长" in normal || "走红" in normal ||
+            "热议" in normal || "飙升" in normal || "trending" in words || "trend" in words ||
+            "rising" in words || "popular" in words || "hot" in words || "hottest" in words ->
+            BriefSectionKind.RISING
         "早发现" in normal || "新发现" in normal || "发现" in normal || "早期" in normal ||
-            "值得" in normal || "discovery" in words -> BriefSectionKind.EARLY
+            "值得" in normal || "新鲜" in normal || "新锐" in normal || "小众" in normal ||
+            "独立开发" in normal || "探索" in normal || "discovery" in words ||
+            "discover" in words || "early" in words || "new" in words || "fresh" in words ||
+            "worth" in words -> BriefSectionKind.EARLY
         else -> BriefSectionKind.OTHER
     }
 }
 
 /**
  * Parse an HTML email-style daily digest (h2 categories, p/strong numbered rows,
- * GitHub repo anchors, paragraphs, images/captions), stripped anchors/plain owner/repo,
- * and legacy plain-text copies. All work is local and bounded; raw content is not retained.
+ * GitHub repo anchors, paragraphs, images/captions), gateway-stripped anchors/plain
+ * owner/repo with full-width serials and punctuation, and legacy plain-text copies.
+ * All work is local and bounded; raw content is not retained.
  */
 internal object BriefParser {
     fun parse(input: String, day: LocalDate? = null, issueKey: String? = null): BriefDigest {
@@ -102,7 +110,7 @@ private data class SerialLine(val serial: Int?, val text: String)
 private data class RepoHit(val repo: String, val start: Int, val end: Int)
 
 private val htmlLike = Regex("""<\s*/?\s*(?:html|body|h2|p|strong|br|img|a|div|table)\b""", RegexOption.IGNORE_CASE)
-private val numberedLine = Regex("""^(\d{1,3})(?:\s*[.、:：\-–—]\s*|\s+)(.+)$""")
+private val numberedLine = Regex("""^(\d{1,3})(?:\s*[.、,，:：\-–—]\s*|\s+)(.+)$""")
 private val parenthesizedNumber = Regex("""^[（(](\d{1,3})[)）]\s*(.+)$""")
 private val githubUrl = Regex("""(?i)https?://(?:www\.)?github\.com/[^\s<>"'，。；：、）】]+""")
 private val bareGithubUrl = Regex(
@@ -144,11 +152,14 @@ private fun safeImageUrl(raw: String): String {
 
 private fun githubRepo(raw: String): String? {
     val value = raw.trim().takeIf { it.length in 8..600 } ?: return null
+    if (value.any { it == '\\' || it.isISOControl() || it.isWhitespace() }) return null
     val uri = runCatching { URI(value) }.getOrNull() ?: return null
     if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("https", "http")) return null
     if (uri.rawUserInfo != null || uri.port != -1 || uri.rawQuery != null || uri.rawFragment != null) return null
     if (uri.host?.lowercase(Locale.ROOT) !in setOf("github.com", "www.github.com")) return null
-    val segments = uri.rawPath?.trim('/')?.split('/') ?: return null
+    val path = uri.rawPath.orEmpty()
+    if (!path.startsWith("/") || "//" in path) return null
+    val segments = path.trim('/').split('/')
     if (segments.size != 2 || segments.any { it.isBlank() || '%' in it }) return null
     val name = segments[0] + "/" + segments[1].removeSuffix(".git")
     return name.takeIf { ShareLinks.repo(it) }
@@ -265,6 +276,7 @@ private fun buildItem(
             image = imageUrl, caption = caption.take(240), url = "https://github.com/$repo",
         )
     } else {
+        // Ordinary article fallback never fabricates or trusts an arbitrary link.
         BriefItem(
             key = articleBriefKey(header.title), kind = BriefItemKind.ARTICLE,
             section = section.title, sectionKind = section.kind, order = order, serial = header.serial,

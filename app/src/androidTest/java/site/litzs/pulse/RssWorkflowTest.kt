@@ -3149,6 +3149,10 @@ class RssWorkflowTest {
 
             ui.onNodeWithTag("brief-list").performScrollToIndex(2)
             ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-save-0").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithContentDescription("查看仓库 example/brief-widgets", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
             ui.onNodeWithTag("brief-save-0").performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
             val saved = runBlocking { InterestVault(c).load().active.brief.saved }
@@ -3178,6 +3182,9 @@ class RssWorkflowTest {
             }
             ui.waitForIdle()
             assertTrue(ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithContentDescription("更多文章操作").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("查看原文").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("查看原文").assertExists()
         } finally {
             vault.restore()
             runBlocking { runCatching { InterestVault(c).load() } }

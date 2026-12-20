@@ -118,6 +118,134 @@ class BriefingTest {
         assertEquals("example/tools", items[0].repo)
     }
 
+    @Test fun parsesEmpiricalOldDailyHtmlWithUnquotedHrefAndGatewayStrippedRepoText() {
+        val input = """
+            <html><head><title>合成旧版 GitHub 日报</title></head><body>
+            <h2>🔥 最近在升温</h2>
+            <p><strong>01　<a href=https://github.com/example/widgets>example/widgets</a> · 这是一句推荐语</strong><br>
+            <img src="https://images.example.invalid/widget.png?token=synthetic"><em>图注一</em><br>详细描述之一。</p>
+            <p><strong>02　<a>example/reader</a> - 网关去掉 href 的阅读器</strong><br>
+            <em>图注二</em><br>网关只留下 strong 内明文 owner/repo。</p>
+            <p><strong>03. acme-labs/photo-kit · 点号与连字符</strong><br>详细描述三。</p>
+            <h2>🔭 值得早发现</h2>
+            <p><strong>０４、plain-org/my.repo</strong><br>全角序号、点号与带点仓库名。</p>
+            <p><strong>05－example/dash-repo</strong><br>序号与仓库之间使用全角连字符。</p>
+            <p><strong>06. <a href="https://evil.invalid/post">一篇普通文章</a> · 普通文章回退</strong><br>
+            <em>普通图注</em><br>普通文章段落保留回退。</p>
+            <h2>🇨🇳 中国大陆实用项目</h2>
+            <p><strong>07  example/china-tools · 合成中文工具</strong><br>国内项目说明。</p>
+            </body></html>
+        """.trimIndent()
+        val digest = BriefParser.parse(input, day)
+        assertEquals(listOf("🔥 最近在升温", "🔭 值得早发现", "🇨🇳 中国大陆实用项目"),
+            digest.sections.map { it.title })
+        assertEquals(listOf(BriefSectionKind.RISING, BriefSectionKind.EARLY, BriefSectionKind.CHINA),
+            digest.sections.map { it.kind })
+        val items = digest.items
+        assertEquals(7, items.size)
+        assertEquals(listOf(1, 2, 3, 4, 5, 6, 7), items.map { it.serial })
+        val widgets = items[0]
+        assertEquals(BriefItemKind.REPOSITORY, widgets.kind)
+        assertEquals("g:example/widgets", widgets.key)
+        assertEquals("example/widgets", widgets.repo)
+        assertEquals("https://github.com/example/widgets", widgets.url)
+        assertEquals("这是一句推荐语", widgets.tagline)
+        assertEquals("https://images.example.invalid/widget.png", widgets.image)
+        assertEquals("图注一", widgets.caption)
+        assertTrue(widgets.summary.contains("详细描述之一"))
+        val stripped = items[1]
+        assertEquals(BriefItemKind.REPOSITORY, stripped.kind)
+        assertEquals("example/reader", stripped.repo)
+        assertEquals("https://github.com/example/reader", stripped.url)
+        assertEquals("网关去掉 href 的阅读器", stripped.tagline)
+        assertTrue(stripped.summary.contains("网关只留下 strong 内明文 owner/repo"))
+        assertEquals("图注二", stripped.caption)
+        val dotted = items[2]
+        assertEquals("acme-labs/photo-kit", dotted.repo)
+        assertEquals("https://github.com/acme-labs/photo-kit", dotted.url)
+        assertEquals("点号与连字符", dotted.tagline)
+        val fullwidth = items[3]
+        assertEquals(4, fullwidth.serial)
+        assertEquals("plain-org/my.repo", fullwidth.repo)
+        assertEquals("https://github.com/plain-org/my.repo", fullwidth.url)
+        val dash = items[4]
+        assertEquals(5, dash.serial)
+        assertEquals("example/dash-repo", dash.repo)
+        assertEquals("https://github.com/example/dash-repo", dash.url)
+        val article = items[5]
+        assertEquals(BriefItemKind.ARTICLE, article.kind)
+        assertEquals("一篇普通文章", article.title)
+        assertEquals("普通文章回退", article.tagline)
+        assertEquals("", article.url)
+        assertEquals("", article.repo)
+        assertEquals("普通图注", article.caption)
+        assertTrue(article.summary.contains("普通文章段落保留回退"))
+        val china = items[6]
+        assertEquals(BriefItemKind.REPOSITORY, china.kind)
+        assertEquals("example/china-tools", china.repo)
+        assertEquals("https://github.com/example/china-tools", china.url)
+        assertEquals("合成中文工具", china.tagline)
+        assertEquals(BriefSectionKind.CHINA, china.sectionKind)
+    }
+
+    @Test fun changedCategoryNamesRemainClassifiableWithoutFixedWording() {
+        val input = """
+            <h2>📈 本周热点</h2>
+            <p><strong>01 example/hot-tool</strong><br>合成说明一。</p>
+            <h2>💡 独立开发精选</h2>
+            <p><strong>02 example/early-tool</strong><br>合成说明二。</p>
+            <h2>🇨🇳 中文开源项目</h2>
+            <p><strong>03 example/china-tool</strong><br>合成说明三。</p>
+            <h2>🗂 新分类名称</h2>
+            <p><strong>04 example/other-tool</strong><br>合成说明四。</p>
+            <h2>Worth Discovering</h2>
+            <p><strong>05 example/worth-tool</strong><br>合成说明五。</p>
+            <h2>Trending Now</h2>
+            <p><strong>06 example/trending-tool</strong><br>合成说明六。</p>
+            <h2>Made in China</h2>
+            <p><strong>07 example/made-tool</strong><br>合成说明七。</p>
+        """.trimIndent()
+        val digest = BriefParser.parse(input)
+        assertEquals(listOf(
+            BriefSectionKind.RISING, BriefSectionKind.EARLY, BriefSectionKind.CHINA,
+            BriefSectionKind.OTHER, BriefSectionKind.EARLY, BriefSectionKind.RISING,
+            BriefSectionKind.CHINA,
+        ), digest.items.map { it.sectionKind })
+        assertEquals(listOf("g:example/hot-tool", "g:example/early-tool", "g:example/china-tool",
+            "g:example/other-tool", "g:example/worth-tool", "g:example/trending-tool",
+            "g:example/made-tool"), digest.items.map { it.key })
+    }
+
+    @Test fun onlyCanonicalValidatedGithubProjectPathsBecomeOriginalEntries() {
+        val input = """
+            <h2>值得早发现</h2>
+            <p><strong>01 <a href="https://www.github.com/demo/one.git">one</a> · 规范路径</strong></p>
+            <p><strong>02 <a href="https://github.com/demo/two/">two</a> · 尾斜杠</strong></p>
+            <p><strong>03 <a href="https://github.com//demo/three">three</a> · 双斜杠</strong></p>
+            <p><strong>04 <a href="https://github.com/demo//four">four</a> · 中间双斜杠</strong></p>
+            <p><strong>05 <a href="https://github.com/demo/five#frag">five</a> · 片段</strong></p>
+            <p><strong>06 <a href="https://github.com/demo/six?x=1">six</a> · 查询</strong></p>
+            <p><strong>07 <a href="https://github.com:443/demo/seven">seven</a> · 端口</strong></p>
+            <p><strong>08 <a href="https://user@github.com/demo/eight">eight</a> · 凭据</strong></p>
+            <p><strong>09 <a href="https://github.com.evil.invalid/demo/nine">nine</a> · 假域名</strong></p>
+            <p><strong>10 <a href="https://evil.invalid/demo/ten">ten</a> · 外部链接</strong></p>
+            <p><strong>11 <a href="https://github.com/demo/eleven/extra">eleven</a> · 额外路径</strong></p>
+            <p><strong>12 <a href="https://github.com/demo/twelve">twelve</a> · 有效仓库</strong></p>
+        """.trimIndent()
+        val items = BriefParser.parse(input).items
+        assertEquals(12, items.size)
+        assertEquals("https://github.com/demo/one", items[0].url)
+        assertEquals("https://github.com/demo/two", items[1].url)
+        assertEquals("https://github.com/demo/twelve", items[11].url)
+        assertEquals(listOf(BriefItemKind.REPOSITORY, BriefItemKind.REPOSITORY,
+            BriefItemKind.REPOSITORY), listOf(items[0].kind, items[1].kind, items[11].kind))
+        for (index in 2..10) {
+            assertEquals("item $index must stay an article", BriefItemKind.ARTICLE, items[index].kind)
+            assertEquals("", items[index].url)
+            assertEquals("", items[index].repo)
+        }
+    }
+
     @Test fun untrustedHostsCredentialsPortsAndQueriesNeverBecomeRepositoryLinks() {
         val input = """
             <h2>值得早发现</h2>
