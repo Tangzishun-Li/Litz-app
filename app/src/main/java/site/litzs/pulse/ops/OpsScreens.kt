@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -110,7 +111,7 @@ internal fun OpsDeskContent(
     val healthContext = opsHealthContext(view, elapsed)
     val globalHealth = opsGlobalHealth(view, healthContext)
     val state = healthContext.observedState
-    val trendHosts = latest?.hosts.orEmpty().sortedBy(::opsHostOrder)
+    val trendHosts = latest?.hosts.orEmpty().sortedBy { opsHostOrder(it.id) }
     val currentHost = trendHosts.firstOrNull { it.id == selectedHost } ?: trendHosts.firstOrNull()
     LaunchedEffect(currentHost?.id, view.summary?.cursor, enabled, section) {
         history = emptyList()
@@ -229,7 +230,7 @@ internal fun OpsDeskContent(
                     }
                     item { Section("主机健康") }
                     item { Small("实时监控与巡检状态分别显示", Quiet) }
-                    items(latest.hosts.sortedBy(::opsHostOrder), key = { "ops-host-" + it.id }) { host ->
+                    items(latest.hosts.sortedBy { opsHostOrder(it.id) }, key = { "ops-host-" + it.id }) { host ->
                         OpsHostCard(host, opsHostHealth(host, healthContext)) {
                             selectedHost = host.id
                             section = OPS_TAB_TREND
@@ -391,7 +392,7 @@ internal fun OpsDeskContent(
     }
 }
 
-private fun opsHostOrder(host: OpsHost): Int = when (host.id) {
+private fun opsHostOrder(id: String): Int = when (id) {
     "ca" -> 0
     "gz" -> 1
     "seoul" -> 2
