@@ -30,7 +30,8 @@ ACCOUNT_MIME = "application/vnd.litz.audio.v1"
 SOURCES = ("netease", "qq", "kuwo", "kugou", "migu", "bilibili", "qishui", "apple", "spotify")
 QUALITY_FAILURES = frozenset(("quality_rights", "quality_paid", "quality_preview", "quality_limit",
                               "quality_receiver", "quality_format", "quality_upstream",
-                              "quality_unsupported", "quality_unavailable"))
+                              "quality_unsupported", "quality_unavailable",
+                              "quality_lossless_disabled"))
 EXTRA = ("album_audio_id album_id audio_id bvid cid content_id copyright_id file_hash format_type hash hq_hash "
          "is_vip level netease_level ogg_128_hash ogg_320_hash only_vip_download privilege quality res_hash "
          "resource_type rid song_id songid songmid songtype sq_hash track_id tsid").split()
@@ -162,55 +163,6 @@ def _full_mp3(path, seconds):
         return offset == length and abs(elapsed - seconds) <= min(1.5, seconds * 0.1)
 
 
-def _full_flac(path, seconds):
-    """Validate FLAC signature, STREAMINFO duration, metadata boundary and first frame."""
-    if type(seconds) is not int or not 1 <= seconds <= 900:
-        return False
-    length = path.stat().st_size
-    if not 1024 <= length <= ACCOUNT_LIMIT:
-        return False
-    try:
-        with path.open("rb") as song:
-            if song.read(4) != b"fLaC":
-                return False
-            offset = 4
-            last = False
-            stream = None
-            while not last:
-                header = song.read(4)
-                if len(header) != 4:
-                    return False
-                last = bool(header[0] & 0x80)
-                kind = header[0] & 0x7F
-                size = int.from_bytes(header[1:4], "big")
-                if offset + 4 + size > length:
-                    return False
-                if kind == 0:
-                    if size != 34 or stream is not None:
-                        return False
-                    block = song.read(size)
-                    if len(block) != 34:
-                        return False
-                    stream = block
-                else:
-                    song.seek(size, os.SEEK_CUR)
-                offset += 4 + size
-            if stream is None or offset >= length:
-                return False
-            rate = (stream[10] << 12) | (stream[11] << 4) | (stream[12] >> 4)
-            channels = ((stream[12] >> 1) & 0x07) + 1
-            bits = (((stream[12] & 1) << 4) | (stream[13] >> 4)) + 1
-            total = ((stream[13] & 0x0F) << 32) | int.from_bytes(stream[14:18], "big")
-            if not (1 <= rate <= 655350 and 1 <= channels <= 8 and 4 <= bits <= 32 and total > 0):
-                return False
-            if abs(total / rate - seconds) > min(1.5, seconds * 0.1):
-                return False
-            head = song.read(2)
-            return len(head) == 2 and head[0] == 0xFF and (head[1] & 0xFC) == 0xF8
-    except OSError:
-        return False
-
-
 def _existing(path, account, duration):
     try:
         if path.is_symlink():
@@ -218,7 +170,7 @@ def _existing(path, account, duration):
         if path.is_file() and path.stat().st_size > 0:
             if account and path.suffix == ".mp3" and not _full_mp3(path, duration):
                 return "invalid", 0
-            if account and path.suffix == ".flac" and not _full_flac(path, duration):
+            if account and path.suffix != ".mp3":
                 return "invalid", 0
             return "exists", path.stat().st_size
     except OSError:
@@ -285,13 +237,7 @@ def receive(item, library=LIBRARY, *, delivery=None):
                 if size < 1024 or (length and length != size):
                     return "invalid", 0
                 if account:
-                    if ext == ".mp3":
-                        if not _full_mp3(tmp, item.get("duration")):
-                            return "invalid", 0
-                    elif ext == ".flac":
-                        if not _full_flac(tmp, item.get("duration")):
-                            return "invalid", 0
-                    else:
+                    if ext != ".mp3" or not _full_mp3(tmp, item.get("duration")):
                         return "invalid", 0
         except HTTPError as exc:
             return _failure_detail(exc), 0
@@ -342,7 +288,7 @@ def cycle(token, state=STATE):
     # The phone must explicitly request each scan. There is no automatic scan at startup.
     consent = os.environ.get("PULSE_ALLOW_MANUAL_INDEX", "1") == "1"
     claim = call("claim", {"catalog": consent, "audio": "v1",
-                           "formats": ["mp3", "flac"], "max_bytes": ACCOUNT_LIMIT}, token)
+                           "formats": ["mp3"], "max_bytes": ACCOUNT_LIMIT}, token)
     if "scan" in claim and consent:
         if __package__:
             from . import inventory

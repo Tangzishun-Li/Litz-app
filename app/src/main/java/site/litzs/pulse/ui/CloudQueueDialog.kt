@@ -128,8 +128,9 @@ internal fun CloudQueueDialog(
                             if (info.note.isNotBlank()) Small(info.note, Copper, lines = 3)
                             Small(
                                 "自动档由服务按当前账号权益与接收端资源选择，默认任务保持自动档、不升档；" +
-                                    "手动选择按所选档位校验，并显示实际结果、降档或失败原因。",
-                                lines = 4,
+                                    "档位为当前账号候选，提交时按所选歌曲逐曲核对免费下载权益、非试听与资源上限，" +
+                                    "不满足会明确提示失败；无损本批关闭，仅提供可验证的 MP3 档位。",
+                                lines = 5,
                             )
                             if (!neteaseOnly) {
                                 Small("手动音质选择仅适用于网易云歌曲；其他来源保持自动档。", Copper, lines = 3)

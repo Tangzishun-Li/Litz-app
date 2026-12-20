@@ -24,17 +24,15 @@ MAX_DURATION = {"standard": 900, "higher": 360, "high": 360, "lossless": 360}
 DEFAULT_MAX_BYTES = 24 << 20
 OVERHEAD_BYTES = 1 << 20
 MIN_BYTES = 1024
-RECEIVER_FORMATS = ("mp3", "flac")
-CONTENT_TYPES = {
-    "mp3": ("audio/mpeg", "audio/mp3"),
-    "flac": ("audio/flac", "audio/x-flac"),
-}
+RECEIVER_FORMATS = ("mp3",)
+CONTENT_TYPES = {"mp3": ("audio/mpeg", "audio/mp3")}
 
 REASON_CODES = {
     "upstream_unavailable": "quality_unsupported",
     "account_unavailable": "quality_unavailable",
     "receiver_format": "quality_receiver",
     "receiver_limit": "quality_limit",
+    "flac_disabled": "quality_lossless_disabled",
 }
 
 
@@ -137,6 +135,9 @@ def capabilities(upstream=None, error="", receiver_formats=("mp3",), receiver_ma
         if not manual:
             reason = "upstream_unavailable"
             reason_text = "当前音乐服务未声明音质能力，不能手动选档；可改用自动档"
+        elif value == "lossless":
+            reason = "flac_disabled"
+            reason_text = "本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位"
         elif value not in available_account:
             reason = "account_unavailable"
             reason_text = "当前网易云账号未验证此音质档位"
@@ -161,10 +162,12 @@ def capabilities(upstream=None, error="", receiver_formats=("mp3",), receiver_ma
         "version": 1,
         "source": "netease",
         "manual": manual,
+        "perSong": True,
         "note": note,
         "options": options,
         "receiver": {"formats": list(formats), "maxBytes": max_bytes},
-        "account": {"checked": bool(manual), "warning": warning},
+        "account": {"checked": bool(manual),
+                    "warning": "上游音质探测返回了限制提示，已按可验证档位处理" if warning else ""},
     }
 
 
@@ -248,8 +251,8 @@ def _mp3_header(data, pos):
     if not bitrate or not rate:
         return None
     padding = (b2 >> 1) & 1
-    length = (144000 * bitrate // rate + padding) if version == 3 else (
-        72000 * bitrate // rate + padding)
+    length = (144 * bitrate // rate + padding) if version == 3 else (
+        72 * bitrate // rate + padding)
     return bitrate, length, rate
 
 
@@ -283,7 +286,7 @@ def mp3_bitrate(data):
             pos += length
             if pos >= len(data):
                 break
-        if bitrates:
+        if len(bitrates) >= 2:
             return min(bitrates)
     return None
 
@@ -293,7 +296,7 @@ def inspect_audio(prefix):
     if not isinstance(prefix, (bytes, bytearray)) or len(prefix) < 4:
         return None
     if prefix[:4] == b"fLaC":
-        return {"format": "flac", "quality": "lossless", "bitrate": 0}
+        return {"format": "flac", "quality": "", "bitrate": 0}
     bitrate = mp3_bitrate(prefix)
     quality = mp3_quality(bitrate) if bitrate else ""
     if not quality:

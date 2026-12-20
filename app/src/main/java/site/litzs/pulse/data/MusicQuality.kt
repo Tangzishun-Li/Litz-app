@@ -26,6 +26,7 @@ internal fun musicQualityReasonText(code: String): String = when (code) {
     "account_unavailable" -> "当前网易云账号未验证此音质档位"
     "receiver_format" -> "飞牛接收端未声明支持并校验该音质格式"
     "receiver_limit" -> "飞牛接收端声明的文件大小上限不足以容纳该档位"
+    "flac_disabled" -> "本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位"
     else -> "当前不可选择该音质档位"
 }
 
@@ -39,6 +40,7 @@ internal fun musicQualityIssue(detail: String): String? = when (detail) {
     "quality_upstream" -> "上游音质校验失败，请稍后重试"
     "quality_unsupported" -> "当前服务未声明音质能力，请使用自动档"
     "quality_unavailable" -> "当前账号未验证所选音质，请改选可用档位"
+    "quality_lossless_disabled" -> "本批禁用无损下载，仅支持可验证的 MP3 档位"
     else -> null
 }
 

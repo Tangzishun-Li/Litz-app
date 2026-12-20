@@ -16,6 +16,7 @@ from wsgiref.util import setup_testing_defaults
 from collection_service import Catalog
 from fnos import receiver
 import gateway
+import music_quality
 import nas_delivery as audio
 
 
@@ -474,12 +475,13 @@ class AccountDelivery(unittest.TestCase):
             self.assertTrue(by[value]["available"])
             self.assertEqual("", by[value]["reason"])
         self.assertFalse(by["lossless"]["available"])
-        self.assertEqual("receiver_format", by["lossless"]["reason"])
+        self.assertEqual("flac_disabled", by["lossless"]["reason"])
         self.assertEqual(["mp3"], caps["receiver"]["formats"])
         self.assertIn("FLAC", by["lossless"]["reasonText"])
         with self.assertRaises(audio.Problem) as bad:
             self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "lossless"})
-        self.assertEqual((409, "quality_receiver"), (bad.exception.status, bad.exception.code))
+        self.assertEqual((409, "quality_lossless_disabled"),
+                         (bad.exception.status, bad.exception.code))
         with self.assertRaises(audio.Problem) as invalid:
             self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "8k"})
         self.assertEqual((400, "quality_invalid"), (invalid.exception.status, invalid.exception.code))
@@ -498,13 +500,25 @@ class AccountDelivery(unittest.TestCase):
         caps = self.lib.qualities()
         by = {option["value"]: option for option in caps["options"]}
         self.assertFalse(by["lossless"]["available"])
-        self.assertEqual("receiver_limit", by["lossless"]["reason"])
+        self.assertEqual("flac_disabled", by["lossless"]["reason"])
         self.assertTrue(by["high"]["available"])
         self.assertEqual(1, by["high"]["maxDuration"])
         with self.assertRaises(audio.Problem) as limited:
             self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
         self.assertEqual((409, "quality_limit"),
                          (limited.exception.status, limited.exception.code))
+
+    def test_capability_never_echoes_upstream_free_text(self):
+        self.route_http(self.settings(["standard", "high"],
+                                     warning="https://private.invalid/?token=secret-value"))
+        caps = self.lib.qualities()
+        raw = json.dumps(caps, ensure_ascii=False)
+        self.assertNotIn("private.invalid", raw)
+        self.assertNotIn("secret-value", raw)
+        self.assertNotIn("token", raw)
+        self.assertEqual("上游音质探测返回了限制提示，已按可验证档位处理",
+                         caps["account"]["warning"])
+        self.assertTrue(caps["manual"])
 
     def test_receiver_maps_gateway_quality_failure_code(self):
         self.route_http(self.settings(["standard", "higher", "high"]))
@@ -572,6 +586,7 @@ class AccountDelivery(unittest.TestCase):
         # A failed manual task keeps its selected tier when retried without an override.
         with self.lib.connect() as c:
             c.execute("DELETE FROM jobs")
+        self.permissions()
         self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
         claim = self.claim()
         self.permissions(dl=128000)
@@ -591,27 +606,38 @@ class AccountDelivery(unittest.TestCase):
 
     def test_manual_choice_rejects_preview_rights_and_resource_limit(self):
         self.route_http(self.settings(["standard", "higher", "high"]))
-        self.permissions(pl=320000, dl=128000)
         with self.lib.connect() as c:
             c.execute("DELETE FROM jobs")
+        # Account settings are candidates only: the selected song is checked before queuing.
+        self.permissions(pl=320000, dl=128000)
+        with self.assertRaises(audio.Problem) as queue_rights:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.assertEqual((409, "quality_rights"),
+                         (queue_rights.exception.status, queue_rights.exception.code))
+        self.assertFalse(self.job_exists())
+        self.permissions(freeTrialInfo={"start": 0})
+        with self.assertRaises(audio.Problem) as queue_preview:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.assertEqual((409, "quality_preview"),
+                         (queue_preview.exception.status, queue_preview.exception.code))
+        self.assertFalse(self.job_exists())
+        self.permissions(fee=1)
+        with self.assertRaises(audio.Problem) as queue_paid:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.assertEqual((409, "quality_paid"),
+                         (queue_paid.exception.status, queue_paid.exception.code))
+        self.assertFalse(self.job_exists())
+
+        # Delivery rechecks per-song rights even if rights change after queuing.
+        self.permissions()
         self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
         claim = self.claim()
+        self.permissions(dl=128000)
         code, _, stream = self.send()
         self.assertEqual(409, code)
         self.assertEqual("quality_rights", json.loads(b"".join(stream))["code"])
         self.lib.worker("/agent/finish", self.auth, json.dumps(
             dict(job=claim["job"], lease=claim["lease"], detail="quality_rights", bytes=0)))
-
-        with self.lib.connect() as c:
-            c.execute("DELETE FROM jobs")
-        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
-        claim = self.claim()
-        self.permissions(freeTrialInfo={"start": 0})
-        code, _, stream = self.send()
-        self.assertEqual(409, code)
-        self.assertEqual("quality_preview", json.loads(b"".join(stream))["code"])
-        self.lib.worker("/agent/finish", self.auth, json.dumps(
-            dict(job=claim["job"], lease=claim["lease"], detail="quality_preview", bytes=0)))
 
         # 400 seconds exceeds the bounded high-tier work limit even though rights exist.
         self.permissions()
@@ -627,44 +653,65 @@ class AccountDelivery(unittest.TestCase):
                                               "quality": "standard"})["count"])
         self.assertEqual("standard", self.job()["quality"])
 
-    def test_lossless_requires_flac_receiver_and_validates_delivery(self):
+    def test_lossless_is_disabled_and_truncated_flac_is_rejected(self):
         self.route_http(self.settings(["standard", "higher", "high", "lossless"]))
-        # First claim declares a FLAC-capable receiver for subsequent jobs.
-        self.claim(formats=["mp3", "flac"], max_bytes=audio.LIMIT)
+        claim = self.claim(formats=["mp3", "flac"], max_bytes=audio.LIMIT)
+        req = receiver._account_request(claim, self.token)
         caps = self.lib.qualities()
         by = {option["value"]: option for option in caps["options"]}
-        self.assertTrue(by["lossless"]["available"])
+        self.assertTrue(caps["perSong"])
+        self.assertEqual(["mp3"], caps["receiver"]["formats"])
+        self.assertFalse(by["lossless"]["available"])
+        self.assertEqual("flac_disabled", by["lossless"]["reason"])
         with self.lib.connect() as c:
             c.execute("DELETE FROM jobs")
-        self.permissions(pl=999000, dl=999000)
-        flac_reply = Reply(FLAC)
-        flac_reply.headers.replace_header("Content-Type", "audio/flac")
-        self.route_http(self.settings(["standard", "higher", "high", "lossless"]),
-                        audio_reply=flac_reply)
-        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "lossless"})
-        self.assertEqual("lossless", self.job()["quality"])
-        claim = self.claim(formats=["mp3", "flac"], max_bytes=audio.LIMIT)
-        self.assertEqual("lossless", claim["quality"])
-        req = receiver._account_request(claim, self.token)
-        def download(request, timeout):
-            code, metadata, stream = self.send(request.get_header("Authorization"), request.data)
-            self.assertEqual(200, code)
-            payload = Reply(b"".join(stream))
-            payload.headers = metadata
-            return payload
-        with patch.object(receiver.client, "open", side_effect=download):
-            self.assertEqual(("saved", len(FLAC)),
-                             receiver.receive(self.track, self.home, delivery=req))
-        audio_path = urlsplit(self.local.return_value.request.call_args.args[1])
-        self.assertEqual("/music/download", audio_path.path)
-        self.assertEqual(["lossless"], parse_qs(audio_path.query)["quality"])
-        self.assertEqual(("lossless", "lossless"),
+        with self.assertRaises(audio.Problem) as disabled:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "lossless"})
+        self.assertEqual((409, "quality_lossless_disabled"),
+                         (disabled.exception.status, disabled.exception.code))
+        self.assertFalse(self.job_exists())
+
+        # Even a checksum-complete FLAC sample with a truncated tail cannot be saved by the MP3-only receiver.
+        raw = FLAC[:-1]
+        payload = Reply(raw + hashlib.sha256(raw).digest(), chunked=True)
+        payload.headers.replace_header("Content-Type", receiver.ACCOUNT_MIME)
+        with patch.object(receiver.client, "open", return_value=payload):
+            self.assertEqual(("invalid", 0), receiver.receive(self.track, self.home, delivery=req))
+        self.assertEqual([], list(self.home.glob("*.flac")))
+
+    def test_mp3_actual_tier_requires_valid_frames(self):
+        self.assertEqual("high", music_quality.inspect_audio(TAG + FRAME320 * 4)["quality"])
+        self.assertEqual("standard", music_quality.inspect_audio(FILE)["quality"])
+        self.assertIsNone(music_quality.inspect_audio(FRAME))
+        self.assertIsNone(music_quality.inspect_audio(TAG + FRAME320 + b"x" * 2000))
+        flac = music_quality.inspect_audio(FLAC)
+        self.assertEqual(("flac", ""), (flac["format"], flac["quality"]))
+
+    def test_manual_high_reports_actual_high_from_valid_320k_frames(self):
+        self.route_http(self.settings(["standard", "higher", "high"]),
+                        audio_reply=Reply(FILE320))
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.permissions()
+        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.permissions()
+        claim = self.claim()
+        code, _, stream = self.send()
+        self.assertEqual(200, code)
+        body = b"".join(stream)
+        self.assertEqual(FILE320, body[:-32])
+        self.assertEqual(("high", "high"),
                          (self.job()["quality"], self.job()["actual_quality"]))
-        receipt = dict(job=claim["job"], lease=claim["lease"], detail="saved",
-                       bytes=len(FLAC))
-        self.assertTrue(self.lib.worker("/agent/finish", self.auth, json.dumps(receipt))["ok"])
-        self.assertEqual("done", self.job()["state"])
-        self.assertEqual("lossless", self.lib.status({"group": "done"})["items"][0]["actualQuality"])
+        self.assertTrue(self.lib.worker("/agent/finish", self.auth, json.dumps(
+            dict(job=claim["job"], lease=claim["lease"], detail="saved",
+                 bytes=len(FILE320))))["ok"])
+        row = self.lib.status({"group": "done"})["items"][0]
+        self.assertEqual(("high", "high"), (row["quality"], row["actualQuality"]))
+        self.assertNotIn("已降档", row["qualityNote"])
+
+    def test_runtime_dockerignore_includes_music_quality(self):
+        lines = Path(__file__).with_name(".dockerignore").read_text(encoding="utf8").splitlines()
+        self.assertIn("!music_quality.py", lines)
 
     def job_exists(self):
         with self.lib.connect() as c:

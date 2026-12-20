@@ -330,7 +330,8 @@ class Library:
                 check(detail in ("saved", "exists", "unavailable", "storage", "invalid", "timeout",
                                  "engine", "quality_rights", "quality_paid", "quality_preview",
                                  "quality_limit", "quality_receiver", "quality_format",
-                                 "quality_upstream", "quality_unsupported", "quality_unavailable"))
+                                 "quality_upstream", "quality_unsupported", "quality_unavailable",
+                                 "quality_lossless_disabled"))
                 check(valid_id(data.get("job")) and valid_id(data.get("lease")))
                 ok = detail in ("saved", "exists")
                 check(not ok or size > 0)
@@ -453,10 +454,18 @@ class Library:
         snapshot = None
         if op in ("queue", "retry") and quality in music_quality.MANUAL:
             check(bool(keys), 400, "invalid")
+            preflight = []
+            with self.connect() as c:
+                for key in dict.fromkeys(keys):
+                    r = c.execute("SELECT item FROM tracks WHERE id=?", (key,)).fetchone()
+                    check(r, 404, "expired")
+                    preflight.append(json.loads(r[0]))
             snapshot = self.quality_snapshot()
             option = music_quality.option_for(snapshot, quality)
             check(option is not None and option.get("available"), 409,
                   music_quality.problem_code(snapshot, quality))
+            for item in preflight:
+                nas_delivery.check_manual_track(item, quality, snapshot)
         count = 0
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")

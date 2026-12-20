@@ -510,8 +510,8 @@ class CloudPlaylistTest {
                 .put(JSONObject().put("value", "higher").put("available", true).put("maxDuration", 360))
                 .put(JSONObject().put("value", "high").put("available", true).put("maxDuration", 360))
                 .put(JSONObject().put("value", "lossless").put("available", false)
-                    .put("reason", "receiver_format")
-                    .put("reasonText", "飞牛接收端未声明支持并校验 FLAC 格式")))
+                    .put("reason", "flac_disabled")
+                    .put("reasonText", "本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位")))
             .put("receiver", JSONObject().put("formats", JSONArray().put("mp3"))))!!
         val api = AccountLibrary({ request ->
             when (request.getString("op")) {
@@ -535,7 +535,7 @@ class CloudPlaylistTest {
         ui.waitUntil(10_000) { ui.onAllNodesWithText("入库音质").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("较高品质 192k").assertExists()
         ui.onNodeWithText("无损音质").assertExists()
-        ui.onNodeWithText("飞牛接收端未声明支持并校验 FLAC 格式").assertExists()
+        ui.onNodeWithText("本批禁用无损下载：暂无经验证的完整 FLAC 解码校验，仅支持可验证的 MP3 档位").assertExists()
         ui.onNodeWithTag("quality-lossless").assertIsNotEnabled()
         ui.onNodeWithTag("quality-higher").performScrollTo().performClick()
         ui.onNodeWithText("当前选择：较高品质 192k").assertExists()
@@ -603,6 +603,7 @@ class CloudPlaylistTest {
             "quality_limit" to "上限",
             "quality_receiver" to "接收端",
             "quality_format" to "格式",
+            "quality_lossless_disabled" to "无损",
         ).forEach { (detail, expected) ->
             assertTrue(done.copy(state = "failed", detail = detail).issue.contains(expected))
         }

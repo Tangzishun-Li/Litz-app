@@ -189,16 +189,26 @@ def _quality(song_id, duration):
 
 
 def _manual_quality(song_id, duration, quality, snapshot):
+    check_manual_track({"id": song_id, "source": "netease", "kind": "song",
+                        "duration": duration}, quality, snapshot)
+    return quality
+
+
+def check_manual_track(item, quality, snapshot):
+    """Validate one concrete song; account settings alone never grant a track tier."""
     check(quality in music_quality.MANUAL, 400, "quality_invalid")
     option = music_quality.option_for(snapshot, quality)
     check(option is not None and option.get("available"), 409,
           music_quality.problem_code(snapshot, quality))
-    problem = music_quality.track_problem(snapshot, quality, duration)
+    check(item.get("source") == "netease" and item.get("kind") == "song",
+          409, "quality_unavailable")
+    problem = music_quality.track_problem(snapshot, quality, item.get("duration"))
     check(not problem, 409, problem)
+    song_id = str(item.get("id", ""))
+    check(bool(re.fullmatch("[1-9][0-9]{0,18}", song_id)), 409, "quality_unavailable")
     row = _rights_row(song_id, 409)
     bitrate = min(row["dl"], row["pl"])
     check(bitrate >= music_quality.BITRATES[quality], 409, "quality_rights")
-    return quality
 
 
 def _origin(origin):
@@ -321,8 +331,6 @@ class Delivery:
             response = self.stack.enter_context(conn.getresponse())
             self.feed = response
             allowed = set(music_quality.CONTENT_TYPES["mp3"])
-            if self.quality == "lossless":
-                allowed.update(music_quality.CONTENT_TYPES["flac"])
             check(response.status == 200 and response.headers.get_content_type() in allowed
                   and response.headers.get_content_disposition() == "attachment"
                   and not response.headers.get("Content-Range") and not response.headers.get("Content-Encoding"),
@@ -361,12 +369,11 @@ class Delivery:
             self.prefix = b"".join(chunks)
             actual = music_quality.inspect_audio(self.prefix)
             if actual is None:
-                if self.quality != music_quality.AUTO:
-                    raise Problem(502, "quality_format")
+                raise Problem(502, "quality_format")
             else:
                 if actual["format"] not in self.receiver_formats:
                     raise Problem(409, "quality_receiver")
-                if self.quality != "lossless" and actual["format"] != "mp3":
+                if actual["format"] != "mp3":
                     raise Problem(502, "quality_format")
                 self.actual_quality = actual["quality"]
                 self._record_actual(actual["quality"])
