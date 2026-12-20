@@ -30,6 +30,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import site.litzs.pulse.data.*
+import site.litzs.pulse.ops.NasDesk
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 
@@ -200,13 +201,18 @@ class GatewayStatusTest {
         val local = SettingsState(localOnly = true, loaded = true)
         ui.setContent {
             ChajianTheme {
-                if (target.value == Destination.DEVICES) Monitors(local, PulseUi(), { target.value = it }, {}, {})
-                else GatewayDesk(local) { target.value = Destination.CONNECTION }
+                when (target.value) {
+                    Destination.DEVICES -> Monitors(local, PulseUi(), { target.value = it }, {}, {})
+                    Destination.NAS -> NasDesk(local) { target.value = it }
+                    else -> GatewayDesk(local) { target.value = Destination.CONNECTION }
+                }
             }
         }
-        ui.onNodeWithText("飞牛网关").performScrollTo().performClick()
+        ui.onNodeWithText("飞牛 NAS").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(Destination.NAS, target.value) }
+        ui.onNodeWithText("线路与容器").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(Destination.GATEWAY, target.value) }
         await("手机尚未通过验证")
-        assertEquals(Destination.GATEWAY, target.value)
         ui.onNodeWithContentDescription("刷新网关状态").assertDoesNotExist()
         ui.onNodeWithText("打开连接设置").performClick()
         ui.runOnIdle { assertEquals(Destination.CONNECTION, target.value) }
