@@ -510,6 +510,7 @@ private fun ArtistTracksSheet(
     val scope=rememberCoroutineScope()
     val search=remember(c,pairing) { SongSearch(c){q,key->MusicApi.search(pairing,q.term,q.provider,q.kind.api,key)} }
     val sources=remember(ref.name,pairing) { mutableStateListOf(ArtistSource(MusicTarget(MusicScope.PHONE))) }
+    var settled by remember(ref.name,pairing) { mutableStateOf(false) }
     val sourceOf: (MusicTarget)->ArtistSource? = { target -> sources.firstOrNull { it.target==target } }
     fun accept(hit:ArtistHit) {
         val source=sourceOf(hit.from) ?: return
@@ -518,6 +519,7 @@ private fun ArtistTracksSheet(
         source.shown=minOf(ARTIST_PAGE_SIZE,hit.page?.exact?.size ?: 0)
     }
     LaunchedEffect(ref.name,pairing) {
+        settled=false
         sources.clear()
         sources.add(ArtistSource(MusicTarget(MusicScope.PHONE)))
         try {
@@ -540,11 +542,13 @@ private fun ArtistTracksSheet(
                     show = { accept(it) },
                 )
             }
+            settled=true
         } catch(e:CancellationException){throw e}
         catch(_:Exception) {
             sources.forEach { source ->
                 if(source.page==null && source.error.isBlank())source.error="暂时不可用"
             }
+            settled=true
         }
     }
     fun retry(source:ArtistSource) {
@@ -592,7 +596,10 @@ private fun ArtistTracksSheet(
     LibrarySheet("歌手曲目",close,"按来源分别显示") {
         PanelBox(color=SoftSea,pad=14) {
             Strong(ref.name,19,Tide,Modifier.fillMaxWidth(),lines=Int.MAX_VALUE)
-            Small("先显示手机里的匹配，再查询已连接的飞牛和网易云；各来源分别返回。只列出本次能查到的曲目。",lines=4)
+            Small("先显示手机已有匹配，再查当前飞牛连接和网易云；各来源分别返回，失败互不影响。只列出本次能查到的曲目，不代表完整歌手目录。手机仅本地已有或离线曲目；飞牛按当前生效连接查询，多飞牛配置不分别列出。",lines=5)
+            if (!settled) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=6.dp).testTag("artist-tracks-loading"))
+            }
             if(allExact.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().padding(top=5.dp),verticalAlignment=Alignment.CenterVertically) {
                     Small(allExact.size.toString()+" 首",Tide,Modifier.weight(1f),lines=1)
@@ -600,7 +607,7 @@ private fun ArtistTracksSheet(
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f).testTag("artist-tracks-list")) {
             currentExtra?.let { song ->
                 item(key="artist-current") {
                     Column(Modifier.padding(top=7.dp)) {

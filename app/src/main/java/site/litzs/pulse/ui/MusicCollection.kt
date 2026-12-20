@@ -432,8 +432,9 @@ internal fun SavedFinder(close: () -> Unit, play: PlaySelection, pairing: Pairin
     var record by remember { mutableStateOf<MusicBookmark?>(null) }
     var mix by remember { mutableStateOf<Mix?>(null) }
     var snap by remember { mutableStateOf<MusicHomeSnapshot?>(null) }
+    var attempt by remember { mutableStateOf(0) }
     val revision by ListeningLibrary.revision.collectAsStateWithLifecycle()
-    LaunchedEffect(revision) {
+    LaunchedEffect(revision, attempt) {
         try {
             issue = ""
             snap = ListeningLibrary.home(c)
@@ -443,7 +444,10 @@ internal fun SavedFinder(close: () -> Unit, play: PlaySelection, pairing: Pairin
     val loaded = snap
     if (loaded == null) {
         LibrarySheet("查找收藏", close, "在本机查找，包括已隐藏的分区") {
-            if (issue.isNotBlank()) Notice(issue, true) else LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (issue.isNotBlank()) {
+                Notice(issue, true)
+                TextButton({ issue = ""; attempt++ }, Modifier.heightIn(min = 48.dp)) { Text("重试") }
+            } else LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         return
     }

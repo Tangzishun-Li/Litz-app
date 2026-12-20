@@ -494,6 +494,8 @@ class MusicJourneyTest {
             ui.onNodeWithText("全部").performClick()
             ui.onNodeWithContentDescription("在全部搜索").performClick()
             waitFor("江上秋月")
+            ui.onNodeWithText("手机").performClick()
+            waitFor("从手机开始")
             tab(0)
             waitFor("收藏专辑")
             // Home search now starts the fixed phone + NAS + NetEase query page; saved search lives beside local favorites.
@@ -501,6 +503,8 @@ class MusicJourneyTest {
             ui.waitUntil(6_000) { ui.onAllNodesWithTag("music-finder-query").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithTag("music-finder-query").assertIsDisplayed()
             ui.onNodeWithText("搜索范围  ·  手机").assertIsDisplayed()
+            ui.onNodeWithText("一次查看多个版本").assertIsDisplayed()
+            ui.onNodeWithText("点搜索后联查手机、飞牛和网易云", substring = true).assertExists()
             ui.onNodeWithText("分源搜索").assertExists()
             tab(1)
             ui.waitUntil(6_000) { ui.onAllNodesWithContentDescription("查找收藏").fetchSemanticsNodes().isNotEmpty() }
@@ -754,8 +758,8 @@ class MusicJourneyTest {
         val sameSource = local.copy(key = token.take(22) + "a4", name = "同署名另一首")
         val played = mutableStateOf<List<Track>?>(null)
         var open by mutableStateOf(true)
-        runBlocking { ListeningLibrary.register(c, listOf(local, otherCredit, otherSource, sameSource)) }
         try {
+            runBlocking { ListeningLibrary.register(c, listOf(local, otherCredit, otherSource, sameSource)) }
             ui.setContent {
                 ChajianTheme {
                     if (open) TrackSheet(local, { open = false },
@@ -779,10 +783,22 @@ class MusicJourneyTest {
             }
             ui.onNodeWithText("乙-" + token.take(8)).performClick()
             waitFor("歌手曲目")
-            ui.waitUntil(8_000) { ui.onAllNodesWithText("同署名另一首").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(20_000) {
+                ui.onAllNodesWithTag("artist-tracks-loading").fetchSemanticsNodes().isEmpty()
+            }
+            ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText("同署名另一首"))
             ui.onNodeWithText("同署名另一首").assertIsDisplayed()
-            ui.onNodeWithText("网易云同名").assertDoesNotExist()
-            ui.onNodeWithText("只署名甲").assertDoesNotExist()
+            ui.onNodeWithText("不代表完整歌手目录", substring = true).assertExists()
+            Assert.assertTrue("exact phone page should contain 2 songs",
+                ui.onAllNodesWithText("2 首").fetchSemanticsNodes().isNotEmpty())
+            Assert.assertTrue(
+                "网易云同名 must stay excluded",
+                ui.onAllNodesWithText("网易云同名").fetchSemanticsNodes().isEmpty(),
+            )
+            Assert.assertTrue(
+                "只署名甲 must stay excluded",
+                ui.onAllNodesWithText("只署名甲").fetchSemanticsNodes().isEmpty(),
+            )
             ui.onNodeWithText("播放全部").performClick()
             ui.waitUntil(5_000) { played.value != null }
             Assert.assertEquals(setOf(local.key, sameSource.key), played.value!!.map { it.key }.toSet())
@@ -832,6 +848,9 @@ class MusicJourneyTest {
             ui.waitUntil(8_000) { ui.onAllNodesWithText(artist).fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText(artist).performClick()
             waitFor("歌手曲目")
+            ui.waitUntil(20_000) {
+                ui.onAllNodesWithTag("artist-tracks-loading").fetchSemanticsNodes().isEmpty()
+            }
             waitFor(remoteTitle)
             ui.waitUntil(12_000) { ui.onAllNodesWithText("暂时不可用").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("没有找到匹配的曲目").assertExists()
@@ -951,5 +970,66 @@ class MusicJourneyTest {
         ui.onNodeWithText("备份与恢复也不保留", substring = true).assertExists()
         ui.onNodeWithContentDescription("关闭面板").performClick()
         ui.waitUntil(5_000) { closed.value }
+    }
+
+    @Test fun listeningReportShowsFailureAndRetriesWithoutHanging() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val closed = mutableStateOf(false)
+        val today = java.time.LocalDate.now()
+        val from = today.withDayOfMonth(1)
+        val to = from.plusMonths(1).minusDays(1)
+        val report = aggregateListening(
+            ListeningReportSpan.MONTH, from, to,
+            listOf(ListeningLedgerRow("synthetic-failure-retry", today, 65_000L, null)),
+        )
+        ui.setContent {
+            ChajianTheme {
+                ListeningReportSheet(load = { _, _ ->
+                    if (attempts.getAndIncrement() == 0) error("synthetic database failure")
+                    report
+                }) { closed.value = true }
+            }
+        }
+        waitFor("听歌报告")
+        waitFor("暂时无法读取本机听歌记录，请稍后重试")
+        ui.onNodeWithText("重试").assertIsDisplayed().assertHasClickAction().performClick()
+        waitFor("本月有效播放")
+        waitFor("1 分 5 秒")
+        Assert.assertEquals(2, attempts.get())
+        ui.onNodeWithContentDescription("关闭面板").performClick()
+        ui.waitUntil(5_000) { closed.value }
+    }
+
+    @Test fun savedFinderRefreshesAfterNestedBookmarkEditReturns() {
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        val token = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val song = Track((token + "f".repeat(24)).take(24), "潮声收藏曲$token", "潮声乐手$token",
+            "潮声专辑$token", "本机", 180, "song", "", "", 0, "", "content://fixture.invalid/" + token)
+        try {
+            runBlocking {
+                ListeningLibrary.register(c, listOf(song))
+                ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, true)
+            }
+            ui.setContent {
+                ChajianTheme {
+                    SavedFinder(close = {}, play = { _, _ -> }, openFavorites = {})
+                }
+            }
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("saved-filter").fetchSemanticsNodes().isNotEmpty() }
+            val album = song.album
+            ui.waitUntil(8_000) { ui.onAllNodesWithText(album).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText(album).performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("取消收藏专辑").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("取消收藏专辑").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("取消收藏专辑").fetchSemanticsNodes().isEmpty() }
+            ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级"))
+                .onLast().performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText(album).fetchSemanticsNodes().isEmpty() }
+            ui.onNodeWithText("没有匹配的收藏，试试其他名称").assertExists()
+        } finally {
+            runBlocking { ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, false) }
+            cleanupLocalSongs(listOf(song.key))
+        }
     }
 }

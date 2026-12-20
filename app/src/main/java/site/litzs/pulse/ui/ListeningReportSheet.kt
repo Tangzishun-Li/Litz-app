@@ -22,7 +22,10 @@ import site.litzs.pulse.data.*
 
 /** Monthly/annual report read from the existing local listening table, with explicit coverage limits. */
 @Composable
-internal fun ListeningReportSheet(close: () -> Unit) {
+internal fun ListeningReportSheet(
+    load: (suspend (ListeningReportSpan, LocalDate) -> ListeningReport)? = null,
+    close: () -> Unit,
+) {
     val c = LocalContext.current
     val revision by ListeningLibrary.revision.collectAsStateWithLifecycle()
     val today = LocalDate.now()
@@ -34,7 +37,7 @@ internal fun ListeningReportSheet(close: () -> Unit) {
     val report by produceState<ListeningReport?>(null, span, anchor, revision, attempt) {
         failure = ""
         try {
-            value = ListeningLibrary.report(c, span, anchor)
+            value = load?.invoke(span, anchor) ?: ListeningLibrary.report(c, span, anchor)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
             value = null

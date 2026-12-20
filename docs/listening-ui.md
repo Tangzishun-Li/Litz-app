@@ -54,11 +54,22 @@
 
 有两项服务层边界需要联调。换源接口没有独立的暂停意图参数或成功回执，实际播放由服务接管，尤其要检查正在跨线路定位时换源或暂停。对普通在线源，界面能提交原偏移，但无法单独证明服务器实际从该位置出声。真实设备、私有服务与外设的实际表现需要独立授权和验证。
 
+### 歌手曲目查询边界
+
+歌曲详情里可点的歌手姓名会打开“歌手曲目”，按来源分别返回并列出本次能查到的曲目。该页面不是完整歌手目录，也不是全平台曲库盘点，以下边界是真实实现约束，等待产品确认是否需要扩展：
+
+- 手机来源只读本机 `listening.db` 的 `songs`，并只保留已有手机音频或离线副本的曲目；只有在线引用、尚未入库或尚无本地副本的曲目不会从手机来源补齐。
+- 飞牛和网易云来源只在当前连接可用时查询，受远端搜索索引、分页、权限和单源失败影响；尚未入库或远端搜索未返回的曲目不保证出现。各来源失败互不影响，失败来源可单独重试。
+- 飞牛查询只按当前生效连接生成一个“飞牛”目标，结果统一归入“飞牛”分组；配置多条飞牛连接时不会在歌手曲目页拆成多个飞牛来源，也不会逐一查询并区分各配置的同署名曲目，不能据此补齐其他飞牛配置。
+- 同名或相近署名但不在精确署名集合中的曲目，仅按远端返回列在“可能匹配”，不按标题合并；当前曲在精确署名相符时保留。
+
+代码证据：`ArtistTracks.targets` 复用 `SearchSessions.targets` 只构建一个 `MusicScope.NAS` 目标；`SongSearch.phoneArtist` 从本机 `songs` 读取并过滤 `phoneAudio || offline`；`ArtistTracksSheet` 通过 `ArtistTracks.collect`/`SearchSessions.fanout` 分源展示与重试。回归证据：`MusicJourneyTest` 的本机同署名/当前曲/排除不相干曲目、远端独有曲与单源失败、稳定飞牛歌手标识与加载后续，以及 `MusicInteractionTest` 的精确/相近署名拆分；这些测试不声称覆盖完整远端目录。
+
 ## 验收入口
 
 | 入口 | 重点 |
 | --- | --- |
-| [MusicJourneyTest](../app/src/androidTest/java/site/litzs/pulse/MusicJourneyTest.kt) | 未配对直达飞牛、管理入口、网易云歌单搜索、首页固定三源联查与单源局部失败、歌手曲目先本机后飞牛/网易云及远端独有曲、稳定歌手 ID 与后续加载、320 dp 宽与 1.45 倍字号、长歌名与双语歌词、常听排序、本机收藏及旁边的查找收藏入口。以触摸坐标验证把手两侧点击与滑动、横向移开后点击中间的按钮，检查大字面板所有操作的实际排版 |
+| [MusicJourneyTest](../app/src/androidTest/java/site/litzs/pulse/MusicJourneyTest.kt) | 未配对直达飞牛、管理入口、网易云歌单搜索、首页固定三源联查与单源局部失败、歌手曲目先本机后飞牛/网易云及远端独有曲、稳定歌手 ID 与后续加载、歌手页加载完成态与清理、听歌报告失败重试、查找收藏嵌套编辑后刷新、320 dp 宽与 1.45 倍字号、长歌名与双语歌词、常听排序、本机收藏及旁边的查找收藏入口。以触摸坐标验证把手两侧点击与滑动、横向移开后点击中间的按钮，检查大字面板所有操作的实际排版 |
 | [CloudPlaylistTest](../app/src/androidTest/java/site/litzs/pulse/CloudPlaylistTest.kt) | 红心直达真实歌单、候选重名时等待选择、保留重复曲目、入库确认。核对播放器和面板共用红心状态、点击不改本机收藏、换歌后恢复本机按钮，以及缓存完整性和换绑隔离 |
 | [PlayerJourneyTest](../app/src/androidTest/java/site/litzs/pulse/PlayerJourneyTest.kt) | Android 17 合成音频，重复项、播放中换到另一文件、暂停后换回、断线后的重试动作、换源确认、随机顺序、手势取消、歌词浏览、队列紧凑图标按钮与无障碍名称、定时与重启 |
 | [GalleryTest](../app/src/androidTest/java/site/litzs/pulse/GalleryTest.kt) | Android 15 合成画面，覆盖空库、管理、收藏首页、放大字号、封面与缺图、失败恢复、换源候选与取消、歌词和队列。把手与底部面板可在图集的 music-floating-handle、lyrics-actions 和 lyrics-translation 中核对 |
