@@ -641,6 +641,9 @@ class ArticleToolsTest {
         assertNull(ReaderWeb.address(encodedGcores.replace("%2F", "%252F", 1), true))
         assertNull(ReaderWeb.address(sspaiBody, false))
         assertNull(ReaderWeb.address(gcoresBody, false))
+        // Ordinary hosts keep the baseline generic transform rules; new host-specific syntax does not leak.
+        assertNotNull(ReaderWeb.address("https://static.invalid/a.jpg?x-oss-process=image/resize,w_100", true))
+        assertNotNull(ReaderWeb.address("https://static.invalid/a.jpg?imageview2=2/w/640/q/90", true))
         for (bad in listOf(
             "https://image.gcores.com/a.jpg?token=private",
             "https://image.gcores.com/a.jpg?x-oss-process=image/resize&next=private",
@@ -649,6 +652,11 @@ class ArticleToolsTest {
             "https://image.gcores.com/a.jpg?x-oss-process=image/resize%2F..%2Fprivate",
             "https://image.gcores.com/a.jpg?x-oss-process=javascript:alert(1)",
             "https://evil.invalid/a.jpg?imageView2/2/w/1120/q/90/interlace/1/ignore-error/1",
+            "https://static.invalid/a.jpg?x-oss-process=image/resize,w_1/quality,q_90",
+            "https://static.invalid/a.jpg?x-oss-process=image%2Fresize%2F..%2Fprivate",
+            "https://static.invalid/a.jpg?x-oss-process=image/resize&x-oss-process=image/resize",
+            "https://static.invalid/a.jpg?x-oss-process=" + "a".repeat(120),
+            "https://static.invalid/a.jpg?imageMogr2/auto-orient/thumbnail/!72x72r",
             "https://cdnfile.sspai.com/a.png?imageView2/2/w/1120/q/90&token=private",
             "https://cdnfile.sspai.com/a.png?imageView2/2/w/1120/q/90/../private",
             "https://cdnfile.sspai.com/a.png?imageView2/2/w/1/q/90",
@@ -656,7 +664,11 @@ class ArticleToolsTest {
             "https://cdnfile.sspai.com/a.png?" + "imageMogr2/" + "a".repeat(200),
             "https://icon.zhiding.cn/beian/icon.png",
             "https://icon.solidot.org/images/btn/php.gif",
-            "https://static.invalid/site/beian/icon.png"
+            "https://icon.solidot.org/images%2Fbtn%2Fphp.gif",
+            "https://icon.solidot.org/images%2Fa7c7.png",
+            "https://static.invalid/site/beian/icon.png",
+            "https://static.invalid/site%2Fbeian%2Ficon.png",
+            "https://static.invalid/be%69an/icon.png"
         )) assertNull(bad, ReaderWeb.address(bad, true))
         assertEquals("https://sspai.com/", imageReferer(sspaiBody, "https://sspai.com/post/119798"))
         assertEquals("https://sspai.com/",
@@ -685,6 +697,8 @@ class ArticleToolsTest {
             <div class="ct_tittle"><h2>标题</h2><img src="https://icon.solidot.org/images/topics/topicGreat%20Wall.png?123"></div>
             <div class="p_mainnew"><p>第一段正文，保留原段落。</p>
             <figure><img src="https://images.invalid/real.jpg" alt="真实配图"></figure>
+            <img src="https://static.invalid/site%2Fbeian%2Ficon.png">
+            <img src="https://icon.solidot.org/images%2Fbtn%2Fphp.gif">
             <p>第二段正文。</p></div>
             <div class="e_reply">回复</div>
             <div id="footer"><div class="btmnav">首页 至顶网</div>

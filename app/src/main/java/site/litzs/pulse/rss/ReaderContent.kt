@@ -86,7 +86,7 @@ private fun isSspaiHost(host: String): Boolean {
 private fun isNoiseImage(raw: String): Boolean {
     val url = raw.toHttpUrlOrNull() ?: return false
     val host = url.host.lowercase()
-    val path = url.encodedPath.lowercase()
+    val path = ("/" + url.pathSegments.joinToString("/").trimStart('/')).lowercase()
     return host == "icon.zhiding.cn" || "/beian/" in path || path.endsWith("/beian.png") ||
         (isSolidotHost(host) && (path.startsWith("/images/btn/") || path == "/images/a7c7.png")) ||
         (isSspaiHost(host) && path.endsWith("/img-placeholder.png"))

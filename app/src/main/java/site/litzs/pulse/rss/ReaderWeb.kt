@@ -54,12 +54,18 @@ internal object ReaderWeb {
     private val gcoresProcess = Regex("image/[A-Za-z0-9_,/!-]{1,156}")
     private val tinyGcores = Regex("(?:^|[,/])(?:w|h|width|height)_0*[012](?:$|[,/])")
     private val sspaiProcess = Regex("(?:imageView2|imageMogr2)(?:/[A-Za-z0-9_!,-]{1,64})+")
+    private val genericTiny = Regex("""(?:^|[,/_])(?:w|h|width|height)[_/]0*[012](?:$|[,/_])""")
     private val freshIcon = Regex("(?:[0-9a-fA-F]{6,64}|h=(?:[0-9a-fA-F]{6,64}|[A-Za-z0-9_-]{11})(?:&t=[0-9]{1,12})?)")
 
     private fun campaign(name: String) = name.startsWith("utm_") || name in campaigns
 
     private fun gcoresProcessOk(value: String) =
         gcoresProcess.matches(value) && !tinyGcores.containsMatchIn(value)
+
+    private fun genericProcessOk(key: String, value: String): Boolean =
+        if (key == "x-oss-process" || key == "imageview2")
+            ".." !in value && !genericTiny.containsMatchIn(value)
+        else true
 
     private fun sspaiProcessOk(query: String): Boolean {
         if (query.length > 200 || !sspaiProcess.matches(query)) return false
@@ -97,9 +103,10 @@ internal object ReaderWeb {
             path.any { it == '\\' || it.isISOControl() } || doubleEscaped.containsMatchIn(path) ||
             '@' in path && (!image || path.count { it == '@' } != 1 || !resize.containsMatchIn(path)))
             return null
-        val encodedPath = url.encodedPath.lowercase()
-        if ("/beian/" in encodedPath || encodedPath.endsWith("/beian.png") || host == "icon.zhiding.cn" ||
-            host == "icon.solidot.org" && (encodedPath.startsWith("/images/btn/") || encodedPath == "/images/a7c7.png"))
+        val decodedPath = "/" + path.trimStart('/')
+        val noisePath = decodedPath.lowercase()
+        if ("/beian/" in noisePath || noisePath.endsWith("/beian.png") || host == "icon.zhiding.cn" ||
+            host == "icon.solidot.org" && (noisePath.startsWith("/images/btn/") || noisePath == "/images/a7c7.png"))
             return null
         val clean = url.newBuilder().fragment(null)
         // FreshRSS's h is a digest, not the height transform allowed on ordinary images.
@@ -150,9 +157,12 @@ internal object ReaderWeb {
                 continue
             }
             if (key !in (if (image) transforms else articles)) return null
+            if (image && (key == "x-oss-process" || key == "imageview2") &&
+                url.queryParameterValues(name).size != 1) return null
             for (rawValue in url.queryParameterValues(name)) {
                 val value = rawValue ?: return null
-                if (!queryValue.matches(value) || "://" in value || secret.containsMatchIn(value)) return null
+                if (!queryValue.matches(value) || "://" in value || secret.containsMatchIn(value) ||
+                    !genericProcessOk(key, value)) return null
                 if (image && key in setOf("w", "h", "width", "height", "size") && (value.toIntOrNull() ?: 3) in 0..2)
                     return null
             }

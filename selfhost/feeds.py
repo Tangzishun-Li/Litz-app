@@ -123,12 +123,19 @@ SECRET = re.compile(r"(?:^|[/?&;._-])(?:(?:api[_-]?)?key|auth|access[_-]?token|t
 CAMPAIGN = {"fbclid", "gclid", "ref", "referrer", "mc_cid", "mc_eid"}
 GCORES_PROCESS = re.compile(r"image/[A-Za-z0-9_,/!-]{1,156}")
 SSPAI_PROCESS = re.compile(r"(?:imageView2|imageMogr2)(?:/[A-Za-z0-9_!,-]{1,64})+")
+GENERIC_TINY = re.compile(r"(?:^|[,/_])(?:w|h|width|height)[_/]0*[012](?:$|[,/_])")
 NOISE_PATH = re.compile(r"/beian/|/beian\.png$", re.I)
 
 
 def gcores_process_ok(value):
     return (GCORES_PROCESS.fullmatch(value) is not None and
             re.search(r"(?:^|[,/])(?:w|h|width|height)_0*[012](?:$|[,/])", value) is None)
+
+
+def generic_process_ok(name, value):
+    if name not in ("x-oss-process", "imageview2"):
+        return True
+    return ".." not in value and GENERIC_TINY.search(value) is None
 
 
 def sspai_process_ok(query):
@@ -168,9 +175,10 @@ def media_url(raw, base=""):
                 re.search(r"[\\\x00-\x1f\x7f]|%[0-9a-fA-F]{2}", path) or
                 ("@" in path and (path.count("@") != 1 or not RESIZE.search(path)))):
             return None
-        if (NOISE_PATH.search(path) or host == "icon.zhiding.cn"
-                or (host == "icon.solidot.org" and (path.lower().startswith("/images/btn/")
-                                                     or path.lower() == "/images/a7c7.png"))):
+        noise_path = "/" + path.lstrip("/")
+        if (NOISE_PATH.search(noise_path) or host == "icon.zhiding.cn"
+                or (host == "icon.solidot.org" and (noise_path.lower().startswith("/images/btn/")
+                                                     or noise_path.lower() == "/images/a7c7.png"))):
             return None
         if "f.php" in path.lower().split("/"):
             if addr.path.endswith("/f.php") and re.fullmatch(
@@ -216,7 +224,11 @@ def media_url(raw, base=""):
             if name.startswith("utm_") or name in CAMPAIGN:
                 continue
             if (name not in IMAGE_KEYS or not re.fullmatch(r"[a-zA-Z0-9.,~_:+/-]{1,112}", value)
-                    or "://" in value or SECRET.search(value)):
+                    or "://" in value or SECRET.search(value) or not generic_process_ok(name, value)):
+                return None
+            if (name in ("x-oss-process", "imageview2") and
+                    sum(1 for k, _ in parse_qsl(addr.query, keep_blank_values=True, max_num_fields=12)
+                        if k.lower() == name) != 1):
                 return None
             if name in {"w", "h", "width", "height", "size"} and re.fullmatch(r"0*[012]", value):
                 return None

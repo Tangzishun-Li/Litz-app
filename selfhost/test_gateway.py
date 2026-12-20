@@ -838,6 +838,10 @@ class ServerTest(unittest.TestCase):
                           "watermark%2Cimage_d2F0ZXJtYXJrLnBuZw%2Cg_se%2Cx_10%2Cy_10")
         self.assertEqual(gcores_encoded, feeds.media_url(gcores_encoded))
         self.assertEqual(gcores_encoded, feeds.media_url(gcores_encoded + "&utm_source=demo"))
+        # Ordinary hosts retain only the baseline generic transform grammar.
+        for normal in ("https://static.invalid/a.jpg?x-oss-process=image/resize,w_100",
+                       "https://static.invalid/a.jpg?imageview2=2/w/640/q/90"):
+            self.assertIsNotNone(feeds.media_url(normal), normal)
         for bad in (
                 "https://image.gcores.com/a.jpg?token=private",
                 "https://image.gcores.com/a.jpg?x-oss-process=image/resize&next=private",
@@ -847,6 +851,11 @@ class ServerTest(unittest.TestCase):
                 "https://image.gcores.com/a.jpg?x-oss-process=javascript:alert(1)",
                 gcores_encoded.replace("%2F", "%252F", 1),
                 "https://evil.invalid/a.jpg?imageView2/2/w/1120/q/90/interlace/1/ignore-error/1",
+                "https://static.invalid/a.jpg?x-oss-process=image/resize,w_1/quality,q_90",
+                "https://static.invalid/a.jpg?x-oss-process=image%2Fresize%2F..%2Fprivate",
+                "https://static.invalid/a.jpg?x-oss-process=image/resize&x-oss-process=image/resize",
+                "https://static.invalid/a.jpg?x-oss-process=" + "a" * 120,
+                "https://static.invalid/a.jpg?imageMogr2/auto-orient/thumbnail/!72x72r",
                 "https://cdnfile.sspai.com/a.png?imageView2/2/w/1120/q/90&token=private",
                 "https://cdnfile.sspai.com/a.png?imageView2/2/w/1120/q/90%2Fignore-error/1",
                 "https://cdnfile.sspai.com/a.png?imageView2/../private",
@@ -855,7 +864,11 @@ class ServerTest(unittest.TestCase):
                 "https://cdnfile.sspai.com/a.png?" + "imageMogr2/" + "a" * 200,
                 "https://icon.zhiding.cn/beian/icon.png",
                 "https://icon.solidot.org/images/btn/php.gif",
-                "https://static.invalid/site/beian/icon.png"):
+                "https://icon.solidot.org/images%2Fbtn%2Fphp.gif",
+                "https://icon.solidot.org/images%2Fa7c7.png",
+                "https://static.invalid/site/beian/icon.png",
+                "https://static.invalid/site%2Fbeian%2Ficon.png",
+                "https://static.invalid/be%69an/icon.png"):
             self.assertIsNone(feeds.media_url(bad), bad)
         self.assertEqual("https://cdn-static.sspai.com/favicon/sspai.ico",
                          feeds.source_icon({"htmlUrl": "https://sspai.com/post/1"}, "https://rss.invalid/api/greader.php"))
