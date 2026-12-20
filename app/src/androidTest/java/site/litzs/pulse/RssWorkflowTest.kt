@@ -2549,10 +2549,10 @@ class RssWorkflowTest {
                 val request = chain.request()
                 calls.add(request)
                 val redirect = request.url.host == "cdnfile.sspai.com" &&
-                    request.url.encodedPath.endsWith("/redirect.png")
+                    request.url.encodedPath.endsWith("/moved.png")
                 okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
                     .code(if (redirect) 302 else 200).message("Fixture").apply {
-                        if (redirect) header("Location", "https://cdnfile.sspai.com/redirected.png")
+                        if (redirect) header("Location", "https://cdnfile.sspai.com/moved-target.png")
                     }.body(if (redirect) "".toResponseBody("text/html".toMediaType())
                         else png.toResponseBody("image/png".toMediaType())).build()
             }.build()
@@ -2596,10 +2596,10 @@ class RssWorkflowTest {
             assertEquals("cdnfile.sspai.com.evil.invalid", calls.last().url.host)
             val redirectBefore = calls.size
             assertTrue(runCatching {
-                reader.image("https://cdnfile.sspai.com/redirect.png", 420, automatic = false, source = link)
+                reader.image("https://cdnfile.sspai.com/moved.png", 420, automatic = false, source = link)
             }.isFailure)
             assertEquals(redirectBefore + 1, calls.size)
-            assertTrue(calls.last().url.encodedPath.endsWith("/redirect.png"))
+            assertTrue(calls.last().url.encodedPath.endsWith("/moved.png"))
         } finally {
             reader.stop()
         }
