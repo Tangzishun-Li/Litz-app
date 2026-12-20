@@ -38,28 +38,28 @@ internal object OpsProtocol {
         require(hasValue(name)) { "缺少字段 $name" }
         val value = get(name)
         require(value is String) { "字段 $name 类型无效" }
-        return value
+        return value as String
     }
 
     private fun JSONObject.optionalString(name: String): String? {
         if (!hasValue(name)) return null
         val value = get(name)
         require(value is String) { "字段 $name 类型无效" }
-        return value
+        return value as String
     }
 
     private fun JSONObject.requiredBoolean(name: String): Boolean {
         require(hasValue(name)) { "缺少字段 $name" }
         val value = get(name)
         require(value is Boolean) { "字段 $name 类型无效" }
-        return value
+        return value as Boolean
     }
 
     private fun JSONObject.optionalBoolean(name: String): Boolean? {
         if (!hasValue(name)) return null
         val value = get(name)
         require(value is Boolean) { "字段 $name 类型无效" }
-        return value
+        return value as Boolean
     }
 
     private fun JSONObject.longField(
@@ -108,27 +108,27 @@ internal object OpsProtocol {
         require(hasValue(name)) { "缺少字段 $name" }
         val value = get(name)
         require(value is JSONArray) { "字段 $name 类型无效" }
-        return value
+        return value as JSONArray
     }
 
     private fun JSONObject.requiredObject(name: String): JSONObject {
         require(hasValue(name)) { "缺少字段 $name" }
         val value = get(name)
         require(value is JSONObject) { "字段 $name 类型无效" }
-        return value
+        return value as JSONObject
     }
 
     private fun JSONObject.optionalObject(name: String): JSONObject? {
         if (!hasValue(name)) return null
         val value = get(name)
         require(value is JSONObject) { "字段 $name 类型无效" }
-        return value
+        return value as JSONObject
     }
 
     private fun arrayObject(array: JSONArray, index: Int): JSONObject {
         val value = array.get(index)
         require(value is JSONObject) { "数组元素类型无效" }
-        return value
+        return value as JSONObject
     }
 
     private fun parseIssues(array: JSONArray): List<String> {
@@ -193,7 +193,7 @@ internal object OpsProtocol {
                 require(key in SERVICE_IDS) { "未知服务" }
                 val value = servicesObject.get(key)
                 require(value is String && value in SERVICE_STATES) { "未知服务状态" }
-                services[key] = value
+                services[key] = value as String
             }
         }
         val defender =
