@@ -1,13 +1,26 @@
 package site.litzs.pulse.ops
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import site.litzs.pulse.data.SettingsState
 import site.litzs.pulse.ui.Destination
+import site.litzs.pulse.ui.Paper
 import site.litzs.pulse.ui.theme.ChajianTheme
 
 class OpsUiTest {
@@ -63,25 +76,99 @@ class OpsUiTest {
         onHistory: suspend (String) -> List<OpsPoint> = { emptyList() },
         onConfigure: suspend (OpsPrefs) -> Result<Unit> = { Result.success(Unit) },
         opened: MutableList<Destination> = mutableListOf(),
+        fontScale: MutableState<Float>? = null,
     ) {
+        // Every test composes one Surface-backed root once. Gallery variants reuse
+        // this composition instead of calling setContent a second time.
+        val scale = fontScale ?: mutableStateOf(1f)
         ui.setContent {
             ChajianTheme {
-                OpsDeskContent(
-                    view = state,
-                    initialSection = initial,
-                    open = { opened += it },
-                    onRefresh = onRefresh,
-                    onHistory = onHistory,
-                    onConfigure = onConfigure,
-                )
+                Surface(Modifier.fillMaxSize(), color = Paper) {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(density.density, scale.value),
+                    ) {
+                        OpsDeskContent(
+                            view = state,
+                            initialSection = initial,
+                            open = { opened += it },
+                            onRefresh = onRefresh,
+                            onHistory = onHistory,
+                            onConfigure = onConfigure,
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    /**
+     * Scroll a lazy-list target into the viewport. performScrollToNode brings its
+     * lazy item into view; performScrollTo handles a child inside a tall item.
+     */
+    private fun reveal(matcher: SemanticsMatcher) {
+        val list = ui.onNodeWithTag("ops-desk")
+        ui.waitForIdle()
+        ui.waitUntil(5_000) {
+            runCatching { list.performScrollToNode(matcher) }
+            runCatching {
+                ui.onNode(matcher).performScrollTo()
+                ui.onNode(matcher).assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        ui.onNode(matcher).assertIsDisplayed()
+        ui.waitForIdle()
+    }
+
+    private fun ready(matcher: SemanticsMatcher) {
+        ui.waitUntil(5_000) {
+            runCatching {
+                ui.onNode(matcher).assertIsDisplayed()
+                true
+            }.getOrDefault(false)
+        }
+        ui.onNode(matcher).assertIsDisplayed()
+        ui.waitForIdle()
+    }
+
+    /** Compose root capture saved to the gallery directory when `-e gallery 1` is set. */
+    private fun galleryShot(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("gallery") != "1") return
+        check(name.startsWith("ops-") && name.endsWith(".png")) { "Unexpected gallery name $name" }
+        ui.waitForIdle()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(checkNotNull(context.getExternalFilesDir(null)), "gallery").apply { mkdirs() }
+        val image = ui.onRoot().captureToImage().asAndroidBitmap()
+        try {
+            check(image.width > 0 && image.height > 0)
+            val colors = mutableSetOf<Int>()
+            for (y in 1..12) {
+                for (x in 1..8) colors += image.getPixel(image.width * x / 9, image.height * y / 13)
+            }
+            check(colors.size >= 2) { "Captured $name looks blank" }
+            val file = File(directory, name)
+            file.outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            check(file.length() > 0L)
+            val decoded = checkNotNull(BitmapFactory.decodeFile(file.absolutePath)) {
+                "Saved $name is not a readable PNG"
+            }
+            try {
+                assertEquals(image.width, decoded.width)
+                assertEquals(image.height, decoded.height)
+            } finally {
+                decoded.recycle()
+            }
+        } finally {
+            image.recycle()
         }
     }
 
     @Test fun overviewShowsHealthAndUnknownsThenTrendHistoryAndRefresh() {
         var refreshes = 0
         val requested = mutableListOf<String>()
-        desk(0, onRefresh = { refreshes++; "离线：读取失败" }, onHistory = { id ->
+        val scale = mutableStateOf(1f)
+        desk(0, fontScale = scale, onRefresh = { refreshes++; "离线：读取失败" }, onHistory = { id ->
             requested += id
             listOf(
                 OpsPoint(now - 7200, "issue", load = 22.0, memoryPct = 60.0, diskPct = 71.0),
@@ -89,68 +176,119 @@ class OpsUiTest {
                 OpsPoint(now - 60, "ok", load = null, memoryPct = null, diskPct = null),
             )
         })
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasText("主机健康"))
-        ui.onNodeWithText("主机健康").assertExists()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-host-ca"))
-        ui.onNodeWithTag("ops-host-ca").assertExists()
-        ui.onNodeWithText("CPU 28.5%").assertExists()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-host-tw"))
-        ui.onNodeWithTag("ops-host-tw").assertExists()
-        ui.onAllNodesWithText("未记录").fetchSemanticsNodes().isNotEmpty()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasContentDescription("刷新巡检"))
+        reveal(hasTestTag("ops-summary-card"))
+        assertTrue(
+            "cached summary marker missing",
+            ui.onAllNodesWithText("当前显示本机缓存摘要", substring = true).fetchSemanticsNodes().isNotEmpty(),
+        )
+        galleryShot("ops-overview.png")
+        reveal(hasText("主机健康"))
+        ui.onNodeWithText("主机健康").assertIsDisplayed()
+        reveal(hasTestTag("ops-host-ca"))
+        ui.onNodeWithTag("ops-host-ca").assertIsDisplayed()
+        ui.onNodeWithText("CPU 28.5%").assertIsDisplayed()
+        reveal(hasTestTag("ops-host-tw"))
+        ui.onNodeWithTag("ops-host-tw").assertIsDisplayed()
+        assertTrue(
+            "missing-value text absent",
+            ui.onAllNodesWithText("未记录").fetchSemanticsNodes().isNotEmpty(),
+        )
+        reveal(hasContentDescription("刷新巡检"))
         ui.onNodeWithContentDescription("刷新巡检").performClick()
         ui.waitUntil(5_000) { refreshes == 1 }
         ui.waitUntil(5_000) {
             ui.onAllNodesWithText("离线：读取失败").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasText("30 天趋势"))
+        reveal(hasText("30 天趋势"))
         ui.onNodeWithText("30 天趋势").performClick()
+        ui.waitForIdle()
         ui.waitUntil(5_000) { requested == listOf("ca") }
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-history-card"))
-        ui.onNodeWithTag("ops-history-chart").assertExists()
-        ui.onNodeWithText("最低 18.0%").assertExists()
-        ui.onNodeWithText("最高 22.0%").assertExists()
+        reveal(hasTestTag("ops-history-card"))
+        reveal(hasTestTag("ops-history-chart"))
+        ui.onNodeWithTag("ops-history-chart").assertIsDisplayed()
+        galleryShot("ops-trend.png")
+        reveal(hasText("最低 18.0%"))
+        ui.onNodeWithText("最低 18.0%").assertIsDisplayed()
+        reveal(hasText("最高 22.0%"))
+        ui.onNodeWithText("最高 22.0%").assertIsDisplayed()
+
+        // Reuse the same composition for the large-font snapshot. Element
+        // readiness is checked again before capture; no second setContent.
+        reveal(hasText("概览"))
+        ui.onNodeWithText("概览").performClick()
+        ui.waitForIdle()
+        scale.value = 1.45f
+        ui.waitForIdle()
+        reveal(hasTestTag("ops-summary-card"))
+        assertTrue(
+            "large-type summary title missing",
+            ui.onAllNodesWithText("巡检与备份").fetchSemanticsNodes().isNotEmpty(),
+        )
+        ready(hasTestTag("ops-summary-card"))
+        galleryShot("ops-large.png")
     }
 
     @Test fun backupCenterShowsSeparateTimelineFieldsAndEmptyBook() {
         desk(2)
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-backup-seoul-library-book"))
-        ui.onNodeWithTag("ops-backup-seoul-library-book").assertExists()
-        ui.onAllNodesWithText("尚无归档").fetchSemanticsNodes().isNotEmpty()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-backup-seoul-conf-daily"))
-        ui.onNodeWithTag("ops-backup-seoul-conf-daily").assertExists()
+        reveal(hasTestTag("ops-backup-seoul-library-book"))
+        ui.onNodeWithTag("ops-backup-seoul-library-book").assertIsDisplayed()
+        assertTrue(
+            "empty book archive state missing",
+            ui.onAllNodesWithText("尚无归档").fetchSemanticsNodes().isNotEmpty(),
+        )
+        reveal(hasTestTag("ops-backup-seoul-conf-daily"))
+        ui.onNodeWithTag("ops-backup-seoul-conf-daily").assertIsDisplayed()
         listOf("采集", "上传", "存在核对", "完整解密", "实际演练").forEach { label ->
             assertTrue(
-                "searchable backup field $label",
+                "backup field $label missing",
                 ui.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty(),
             )
         }
-        ui.onAllNodesWithText("未记录").fetchSemanticsNodes().isNotEmpty()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasText("最近恢复演练"))
-        ui.onNodeWithText("最近恢复演练").assertExists()
+        assertTrue(
+            "backup missing-value text absent",
+            ui.onAllNodesWithText("未记录").fetchSemanticsNodes().isNotEmpty(),
+        )
+        galleryShot("ops-backup.png")
+        reveal(hasText("最近恢复演练"))
+        ui.onNodeWithText("最近恢复演练").assertIsDisplayed()
     }
 
     @Test fun eventsSeparateActiveAndRecoveredAndSettingsSaveCallsConfigure() {
         desk(3)
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-event-31"))
-        ui.onNodeWithTag("ops-event-31").assertExists()
-        ui.onAllNodesWithText("持续").fetchSemanticsNodes().isNotEmpty()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasText("持续中"))
-        ui.onAllNodesWithText("持续中").fetchSemanticsNodes().isNotEmpty()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-event-30"))
-        ui.onNodeWithTag("ops-event-30").assertExists()
-        ui.onAllNodesWithText("已恢复").fetchSemanticsNodes().isNotEmpty()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasText("最近恢复"))
-        ui.onAllNodesWithText("最近恢复").fetchSemanticsNodes().isNotEmpty()
+        reveal(hasTestTag("ops-event-31"))
+        ui.onNodeWithTag("ops-event-31").assertIsDisplayed()
+        ready(hasText("服务异常 · 首尔 API"))
+        galleryShot("ops-alerts.png")
+        assertTrue(
+            "active phase tag missing",
+            ui.onAllNodesWithText("持续").fetchSemanticsNodes().isNotEmpty(),
+        )
+        reveal(hasText("持续中"))
+        assertTrue(
+            "active section heading missing",
+            ui.onAllNodesWithText("持续中").fetchSemanticsNodes().isNotEmpty(),
+        )
+        reveal(hasTestTag("ops-event-30"))
+        ui.onNodeWithTag("ops-event-30").assertIsDisplayed()
+        assertTrue(
+            "recovered phase tag missing",
+            ui.onAllNodesWithText("已恢复").fetchSemanticsNodes().isNotEmpty(),
+        )
+        reveal(hasText("最近恢复"))
+        assertTrue(
+            "recovered section heading missing",
+            ui.onAllNodesWithText("最近恢复").fetchSemanticsNodes().isNotEmpty(),
+        )
     }
 
     @Test fun settingsSavePassesPreferencesToConfigure() {
         var configured: OpsPrefs? = null
         desk(4, onConfigure = { configured = it; Result.success(Unit) })
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-settings"))
-        ui.onNodeWithTag("ops-quiet-start").assertExists()
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-save-settings"))
-        ui.onNodeWithTag("ops-save-settings").performClick()
+        reveal(hasTestTag("ops-settings"))
+        reveal(hasTestTag("ops-quiet-start"))
+        ui.onNodeWithTag("ops-quiet-start").assertIsDisplayed()
+        reveal(hasTestTag("ops-save-settings"))
+        ui.onNodeWithTag("ops-save-settings").assertIsDisplayed().performClick()
         ui.waitUntil(5_000) { configured != null }
         assertEquals(enabled, configured)
         ui.waitUntil(5_000) {
@@ -161,15 +299,14 @@ class OpsUiTest {
     @Test fun disabledOpsHidesCachedDataAndKeepsConfigurationEntry() {
         val disabled = OpsView(prefs = OpsPrefs(enabled = false, card = true), summary = summary, cached = true)
         desk(0, state = disabled)
-        ui.onNodeWithText("巡检尚未开启").assertExists()
+        ready(hasText("巡检尚未开启"))
         assertTrue(ui.onAllNodesWithTag("ops-host-ca").fetchSemanticsNodes().isEmpty())
         assertTrue(ui.onAllNodesWithText("CPU 28.5%").fetchSemanticsNodes().isEmpty())
-        ui.onNodeWithTag("ops-open-settings").performClick()
-        ui.waitUntil(5_000) {
-            ui.onAllNodesWithTag("ops-settings").fetchSemanticsNodes().isNotEmpty()
-        }
-        ui.onNodeWithTag("ops-desk").performScrollToNode(hasTestTag("ops-settings"))
-        ui.onNodeWithTag("ops-quiet-start").assertExists()
+        reveal(hasTestTag("ops-open-settings"))
+        ui.onNodeWithTag("ops-open-settings").assertIsDisplayed().performClick()
+        reveal(hasTestTag("ops-settings"))
+        reveal(hasTestTag("ops-quiet-start"))
+        ui.onNodeWithTag("ops-quiet-start").assertIsDisplayed()
     }
 
     @Test fun nasRowShowsCapacityAndBackupOnlyWhenOpsEnabled() {
@@ -177,12 +314,14 @@ class OpsUiTest {
         val row = mutableStateOf<OpsView>(view)
         ui.setContent {
             ChajianTheme {
-                NasDeviceRowContent(row.value) { opened += it }
+                Surface(Modifier.fillMaxSize(), color = Paper) {
+                    NasDeviceRowContent(row.value) { opened += it }
+                }
             }
         }
-        ui.onNodeWithText("飞牛 NAS").performClick()
+        ui.onNodeWithText("飞牛 NAS").assertIsDisplayed().performClick()
         assertEquals(Destination.NAS, opened.last())
-        ui.onNodeWithTag("nas-open-backup").performClick()
+        ui.onNodeWithTag("nas-open-backup").assertIsDisplayed().performClick()
         assertEquals(Destination.OPS_BACKUP, opened.last())
         ui.runOnIdle { row.value = OpsView(prefs = OpsPrefs(enabled = false), summary = summary) }
         ui.waitUntil(5_000) {
@@ -197,20 +336,22 @@ class OpsUiTest {
         val settings = SettingsState(localOnly = true, loaded = true)
         ui.setContent {
             ChajianTheme {
-                NasDeskContent(settings, state.value) { opened += it }
+                Surface(Modifier.fillMaxSize(), color = Paper) {
+                    NasDeskContent(settings, state.value) { opened += it }
+                }
             }
         }
-        ui.onNodeWithText("线路与容器").performScrollTo().performClick()
+        ui.onNodeWithText("线路与容器").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(Destination.GATEWAY, opened.last())
-        assertTrue(ui.onAllNodesWithTag("nas-ops-card").fetchSemanticsNodes().isNotEmpty())
-        ui.onNodeWithTag("nas-detail-backup").performScrollTo().performClick()
+        ui.onNodeWithTag("nas-ops-card").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithTag("nas-detail-backup").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(Destination.OPS_BACKUP, opened.last())
         ui.runOnIdle { state.value = OpsView(prefs = OpsPrefs(enabled = false), summary = summary) }
         ui.waitUntil(5_000) {
             ui.onAllNodesWithTag("nas-open-settings").fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(ui.onAllNodesWithTag("nas-ops-card").fetchSemanticsNodes().isEmpty())
-        ui.onNodeWithTag("nas-open-settings").performScrollTo().performClick()
+        ui.onNodeWithTag("nas-open-settings").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(Destination.OPS, opened.last())
     }
 
@@ -219,14 +360,16 @@ class OpsUiTest {
         val state = OpsView(prefs = OpsPrefs(enabled = false, card = true), summary = summary)
         ui.setContent {
             ChajianTheme {
-                OpsWorkspaceCardContent(
-                    state, {},
-                    onConfigure = { configured = it; Result.success(Unit) },
-                )
+                Surface(Modifier.fillMaxSize(), color = Paper) {
+                    OpsWorkspaceCardContent(
+                        state, {},
+                        onConfigure = { configured = it; Result.success(Unit) },
+                    )
+                }
             }
         }
-        ui.onNodeWithText("尚未开启 · 点按配置").assertExists()
-        ui.onNodeWithTag("ops-card-close").performClick()
+        ready(hasText("尚未开启 · 点按配置"))
+        ui.onNodeWithTag("ops-card-close").assertIsDisplayed().performClick()
         ui.waitUntil(5_000) { configured != null }
         assertFalse(configured!!.card)
         assertEquals(false, configured!!.enabled)
