@@ -79,15 +79,32 @@ class OpsPolicyTest {
         val early = epoch("2026-12-20T19:00:00Z")
         assertTrue(OpsPolicy.insideWindow(late, 22 * 60 + 30, 7 * 60, shanghai))
         assertTrue(OpsPolicy.insideWindow(early, 22 * 60 + 30, 7 * 60, shanghai))
-        assertFalse(OpsPolicy.insideWindow(late, 23 * 60, 7 * 60, shanghai))
+        // Local daily windows are [start, end): 23:00 is included, 22:59:59 is not.
+        assertTrue(OpsPolicy.insideWindow(late, 23 * 60, 7 * 60, shanghai))
+        assertFalse(
+            OpsPolicy.insideWindow(epoch("2026-12-20T14:59:59Z"), 23 * 60, 7 * 60, shanghai)
+        )
+        // 06:59:59 local is still inside; 07:00:00 local is the excluded end.
+        assertTrue(
+            OpsPolicy.insideWindow(epoch("2026-12-20T22:59:59Z"), 23 * 60, 7 * 60, shanghai)
+        )
+        assertFalse(
+            OpsPolicy.insideWindow(epoch("2026-12-20T23:00:00Z"), 23 * 60, 7 * 60, shanghai)
+        )
         assertFalse(OpsPolicy.insideWindow(late, -1, 7 * 60, shanghai))
         assertFalse(OpsPolicy.insideWindow(late, 22 * 60, -1, shanghai))
         assertFalse(OpsPolicy.insideWindow(late, 9 * 60, 9 * 60, shanghai))
-        assertTrue(OpsPolicy.insideWindow(epoch("2026-12-20T02:00:00Z"), 9 * 60, 17 * 60, shanghai))
-        assertFalse(OpsPolicy.insideWindow(epoch("2026-12-20T09:00:00Z"), 9 * 60, 17 * 60, shanghai))
+        assertTrue(
+            OpsPolicy.insideWindow(epoch("2026-12-20T02:00:00Z"), 9 * 60, 17 * 60, shanghai)
+        )
+        assertFalse(
+            OpsPolicy.insideWindow(epoch("2026-12-20T09:00:00Z"), 9 * 60, 17 * 60, shanghai)
+        )
 
         val prefs = OpsPrefs(quietStart = 23 * 60, quietEnd = 6 * 60)
         assertTrue(OpsPolicy.silentAt(prefs, late, shanghai))
+        assertTrue(OpsPolicy.silentAt(prefs, epoch("2026-12-20T21:59:59Z"), shanghai))
+        assertFalse(OpsPolicy.silentAt(prefs, epoch("2026-12-20T22:00:00Z"), shanghai))
         assertFalse(OpsPolicy.silentAt(prefs, epoch("2026-12-20T07:00:00Z"), shanghai))
         val offline = OpsPrefs(offlineStart = 2 * 60, offlineEnd = 4 * 60)
         assertTrue(OpsPolicy.expectedOfflineAt(offline, epoch("2026-12-20T18:30:00Z"), shanghai))
@@ -106,20 +123,20 @@ class OpsPolicyTest {
         val events = listOf(event(5))
         val source = OpsSummary(now = 1000, state = "ok", latest = latest, events = events, cursor = 5)
         val fresh = OpsPolicy.effectiveSummary(source, 5400)
-        assertEquals(6400, fresh.now)
+        assertEquals(6400L, fresh.now)
         assertEquals("ok", fresh.state)
         assertEquals(latest, fresh.latest)
         assertEquals(events, fresh.events)
-        assertEquals(5, fresh.cursor)
+        assertEquals(5L, fresh.cursor)
         val stale = OpsPolicy.effectiveSummary(source, 5401)
-        assertEquals(6401, stale.now)
+        assertEquals(6401L, stale.now)
         assertEquals("stale", stale.state)
         assertEquals(latest, stale.latest)
-        assertEquals(5, stale.cursor)
-        assertEquals(1000, source.now)
+        assertEquals(5L, stale.cursor)
+        assertEquals(1000L, source.now)
         assertEquals("ok", source.state)
         val clamped = OpsPolicy.effectiveSummary(source, -50)
-        assertEquals(1000, clamped.now)
+        assertEquals(1000L, clamped.now)
         assertEquals("ok", clamped.state)
     }
 
@@ -173,12 +190,12 @@ class OpsPolicyTest {
         )
         val state = initialEventState(summary)
         assertTrue(state.initialized)
-        assertEquals(4, state.cursor)
+        assertEquals(4L, state.cursor)
         assertEquals(setOf(OpsPolicy.eventKey(first), OpsPolicy.eventKey(seconds)), state.active.keys)
         assertTrue(state.notified.isEmpty())
         assertTrue(state.recovered.isEmpty())
         assertEquals("none", state.noticeState)
-        assertEquals(0, state.lastNoticeAt)
+        assertEquals(0L, state.lastNoticeAt)
     }
 
     @Test
@@ -197,12 +214,12 @@ class OpsPolicyTest {
         val reopenA = event(15)
         val replay = listOf(newOpen, recoverA, recoverNew, unknownRecover, reopenA)
         val next = base.applyEvents(replay)
-        assertEquals(15, next.cursor)
+        assertEquals(15L, next.cursor)
         assertEquals(setOf(OpsPolicy.eventKey(opened)), next.active.keys)
-        assertEquals(15, next.active[OpsPolicy.eventKey(opened)]?.seq)
+        assertEquals(15L, next.active[OpsPolicy.eventKey(opened)]?.seq)
         assertTrue(next.notified.isEmpty())
         assertEquals(setOf(OpsPolicy.eventKey(newOpen)), next.recovered.keys)
-        assertEquals(13, next.recovered[OpsPolicy.eventKey(newOpen)]?.seq)
+        assertEquals(13L, next.recovered[OpsPolicy.eventKey(newOpen)]?.seq)
         assertFalse(next.recovered.containsKey(OpsPolicy.eventKey(unknownRecover)))
 
         // Duplicate or older events never advance state or fabricate changes.
