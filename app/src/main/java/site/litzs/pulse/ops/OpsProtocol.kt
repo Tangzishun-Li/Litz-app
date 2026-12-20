@@ -29,10 +29,37 @@ internal object OpsProtocol {
     )
     private val BACKUP_MODES = setOf("daily", "rights", "book", "change", "release", "manual")
     private val NAS_FIELDS = setOf("id", "reachable", "issues", "total", "free", "verified", "emptyBooks")
+    private val SUMMARY_FIELDS = setOf("v", "now", "state", "latest", "events", "cursor")
+    private val REPORT_FIELDS = setOf(
+        "v", "checked", "scheduled", "hosts", "backups", "issues", "backupAt", "drillAt", "pgDrillAt",
+    )
+    private val HOST_FIELDS = setOf(
+        "id", "reachable", "issues", "total", "free", "mem", "avail", "load", "logs", "journal",
+        "cap", "checks", "containers", "pending", "rotated", "verified", "emptyBooks",
+        "maintainedAt", "freedBytes", "retained", "services", "defender",
+    )
+    private val SERVICE_FIELDS = setOf("id", "state")
+    private val DEFENDER_FIELDS = setOf("running", "realtime", "working", "cpu")
+    private val BACKUP_FIELDS = setOf(
+        "host", "group", "mode", "versions", "pending", "failed", "empty", "collectedAt",
+        "uploadedAt", "presentAt", "verifiedAt", "drillAt", "days", "months", "keep",
+    )
+    private val EVENT_FIELDS = setOf("seq", "host", "code", "phase", "since", "at", "service", "group")
+    private val HISTORY_FIELDS = setOf("v", "now", "id", "points")
+    private val POINT_FIELDS = setOf("checked", "state", "load", "memoryPct", "diskPct")
+    private val EVENTS_PAGE_FIELDS = setOf("v", "now", "events", "more")
 
     private fun bytes(raw: String): Int = raw.toByteArray(Charsets.UTF_8).size
 
     private fun JSONObject.hasValue(name: String): Boolean = has(name) && !isNull(name)
+
+    /** Reject unknown and explicit-null keys at every object level, including nested objects. */
+    private fun strictObject(o: JSONObject, allowed: Set<String>, label: String) {
+        for (key in o.keys()) {
+            require(key in allowed) { "$label 含未知字段 $key" }
+            require(!o.isNull(key)) { "$label 字段 $key 不能为空" }
+        }
+    }
 
     private fun JSONObject.requiredString(name: String): String {
         require(hasValue(name)) { "缺少字段 $name" }
@@ -125,6 +152,13 @@ internal object OpsProtocol {
         return value as JSONObject
     }
 
+    private fun JSONObject.optionalArray(name: String): JSONArray? {
+        if (!hasValue(name)) return null
+        val value = get(name)
+        require(value is JSONArray) { "字段 $name 类型无效" }
+        return value as JSONArray
+    }
+
     private fun arrayObject(array: JSONArray, index: Int): JSONObject {
         val value = array.get(index)
         require(value is JSONObject) { "数组元素类型无效" }
@@ -144,6 +178,7 @@ internal object OpsProtocol {
     }
 
     private fun parseEvent(o: JSONObject): OpsEvent {
+        strictObject(o, EVENT_FIELDS, "事件")
         val seq = o.longField("seq", required = true, range = 1..Long.MAX_VALUE)!!
         val host = o.requiredString("host")
         require(host in HOST_IDS || host == "fleet") { "未知主机" }
@@ -161,15 +196,14 @@ internal object OpsProtocol {
     }
 
     private fun parseHost(o: JSONObject): OpsHost {
+        strictObject(o, HOST_FIELDS, "主机")
         val id = o.requiredString("id")
         require(id in HOST_IDS) { "未知主机" }
         val reachable = o.requiredBoolean("reachable")
         val issues = parseIssues(o.requiredArray("issues"))
         if (id == "nas") {
             for (key in o.keys()) {
-                if (o.hasValue(key) && key !in NAS_FIELDS) {
-                    throw IllegalArgumentException("NAS 不支持字段 $key")
-                }
+                require(key in NAS_FIELDS) { "NAS 不支持字段 $key" }
             }
             val total = o.longField("total")
             val free = o.longField("free")
@@ -186,25 +220,31 @@ internal object OpsProtocol {
             )
         }
         val services = LinkedHashMap<String, String>()
-        val servicesObject = o.optionalObject("services")
-        if (servicesObject != null) {
-            require(servicesObject.length() <= 32) { "服务项过多" }
-            for (key in servicesObject.keys()) {
-                require(key in SERVICE_IDS) { "未知服务" }
-                val value = servicesObject.get(key)
-                require(value is String && value in SERVICE_STATES) { "未知服务状态" }
-                services[key] = value as String
+        val servicesArray = o.optionalArray("services")
+        if (servicesArray != null) {
+            require(servicesArray.length() <= 32) { "服务项过多" }
+            for (i in 0 until servicesArray.length()) {
+                val item = arrayObject(servicesArray, i)
+                strictObject(item, SERVICE_FIELDS, "服务")
+                val serviceId = item.requiredString("id")
+                require(serviceId in SERVICE_IDS) { "未知服务" }
+                require(!services.containsKey(serviceId)) { "服务重复" }
+                val state = item.requiredString("state")
+                require(state in SERVICE_STATES) { "未知服务状态" }
+                services[serviceId] = state
             }
         }
         val defender =
             o.optionalObject("defender")?.let { d ->
                 require(id == "ca") { "仅 ca 支持 defender" }
+                strictObject(d, DEFENDER_FIELDS, "Defender")
                 val running = d.requiredBoolean("running")
                 val realtime = d.optionalBoolean("realtime")
                 val working = d.doubleField("working")
                 val cpu = d.doubleField("cpu", max = 100.0)
                 OpsDefender(running, realtime, working, cpu)
             }
+        val loadMax = if (id == "ca") 100.0 else Double.MAX_VALUE
         return OpsHost(
             id = id,
             reachable = reachable,
@@ -213,7 +253,7 @@ internal object OpsProtocol {
             free = o.longField("free"),
             mem = o.doubleField("mem"),
             avail = o.doubleField("avail"),
-            load = o.doubleField("load"),
+            load = o.doubleField("load", max = loadMax),
             logs = o.doubleField("logs"),
             journal = o.doubleField("journal"),
             cap = o.doubleField("cap"),
@@ -232,6 +272,7 @@ internal object OpsProtocol {
     }
 
     private fun parseBackup(o: JSONObject): OpsBackup {
+        strictObject(o, BACKUP_FIELDS, "备份")
         val host = o.requiredString("host")
         require(host in REPORT_HOST_IDS && host != "nas") { "未知备份主机" }
         val group = o.requiredString("group")
@@ -262,6 +303,7 @@ internal object OpsProtocol {
     }
 
     private fun parseReport(o: JSONObject): OpsReport {
+        strictObject(o, REPORT_FIELDS, "报告")
         require(o.intField("v", required = true, range = 1..1) == 1) { "不支持的报告版本" }
         val checked = o.longField("checked", required = true, range = 1..Long.MAX_VALUE)!!
         val scheduled = o.requiredBoolean("scheduled")
@@ -292,6 +334,7 @@ internal object OpsProtocol {
     }
 
     private fun parsePoint(o: JSONObject): OpsPoint {
+        strictObject(o, POINT_FIELDS, "历史点")
         val checked = o.longField("checked", required = true, range = 1..Long.MAX_VALUE)!!
         val state = o.requiredString("state")
         require(state in SUMMARY_STATES) { "未知历史状态" }
@@ -307,12 +350,13 @@ internal object OpsProtocol {
     fun parseSummary(raw: String): OpsSummary {
         require(bytes(raw) <= OpsPolicy.MAX_RESPONSE_BYTES) { "摘要响应过大" }
         val o = JSONObject(raw)
+        strictObject(o, SUMMARY_FIELDS, "摘要")
         require(o.intField("v", required = true, range = 1..1) == 1) { "不支持的摘要版本" }
         val now = o.longField("now", required = true, range = 1..Long.MAX_VALUE)!!
         val state = o.requiredString("state")
         require(state in SUMMARY_STATES) { "未知摘要状态" }
         val cursor = o.longField("cursor", required = true)!!
-        val latest = if (o.hasValue("latest")) parseReport(o.requiredObject("latest")) else null
+        val latest = if (o.has("latest")) parseReport(o.requiredObject("latest")) else null
         val eventArray = o.requiredArray("events")
         require(eventArray.length() <= 1024) { "事件列表过长" }
         val events = List(eventArray.length()) { i -> parseEvent(arrayObject(eventArray, i)) }
@@ -323,6 +367,7 @@ internal object OpsProtocol {
         require(requestedId in HOST_IDS) { "未知主机" }
         require(bytes(raw) <= OpsPolicy.MAX_RESPONSE_BYTES) { "历史响应过大" }
         val o = JSONObject(raw)
+        strictObject(o, HISTORY_FIELDS, "历史")
         require(o.intField("v", required = true, range = 1..1) == 1) { "不支持的历史版本" }
         val now = o.longField("now", required = true, range = 1..Long.MAX_VALUE)!!
         val id = o.requiredString("id")
@@ -337,6 +382,7 @@ internal object OpsProtocol {
         require(after >= 0) { "事件游标无效" }
         require(bytes(raw) <= OpsPolicy.MAX_RESPONSE_BYTES) { "事件响应过大" }
         val o = JSONObject(raw)
+        strictObject(o, EVENTS_PAGE_FIELDS, "事件页")
         require(o.intField("v", required = true, range = 1..1) == 1) { "不支持的事件版本" }
         val now = o.longField("now", required = true, range = 1..Long.MAX_VALUE)!!
         val array = o.requiredArray("events")
