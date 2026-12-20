@@ -1,0 +1,137 @@
+{
+  "v": 1,
+  "now": 1735661100,
+  "state": "issue",
+  "latest": {
+    "backupAt": 1735660740,
+    "backups": [
+      {
+        "collectedAt": 1735660500,
+        "days": 10,
+        "empty": false,
+        "failed": false,
+        "group": "app",
+        "host": "ca",
+        "mode": "daily",
+        "pending": 0,
+        "verifiedAt": 1735660980,
+        "versions": 1
+      },
+      {
+        "empty": true,
+        "failed": false,
+        "group": "library",
+        "host": "gz",
+        "keep": 4,
+        "mode": "book",
+        "pending": 0,
+        "versions": 0
+      }
+    ],
+    "checked": 1735661100,
+    "hosts": [
+      {
+        "avail": 1500,
+        "checks": 4,
+        "defender": {
+          "running": true,
+          "working": 51.5
+        },
+        "free": 4000000000,
+        "id": "ca",
+        "issues": [],
+        "load": 31,
+        "logs": 6.1,
+        "mem": 3000,
+        "reachable": true,
+        "services": [
+          {
+            "id": "api",
+            "state": "down"
+          },
+          {
+            "id": "web",
+            "state": "up"
+          }
+        ],
+        "total": 10000000000
+      },
+      {
+        "avail": 1500,
+        "cap": 512,
+        "checks": 4,
+        "containers": 4,
+        "free": 4000000000,
+        "id": "gz",
+        "issues": [],
+        "journal": 9.1,
+        "load": 0.57,
+        "logs": 6.1,
+        "mem": 3000,
+        "pending": 1,
+        "reachable": true,
+        "total": 10000000000
+      },
+      {
+        "avail": 1500,
+        "checks": 4,
+        "free": 4000000000,
+        "id": "seoul",
+        "issues": [],
+        "load": 0.57,
+        "logs": 6.1,
+        "mem": 3000,
+        "reachable": true,
+        "total": 10000000000
+      },
+      {
+        "avail": 1500,
+        "checks": 4,
+        "free": 4000000000,
+        "id": "tw",
+        "issues": [],
+        "load": 0.57,
+        "logs": 6.1,
+        "mem": 3000,
+        "reachable": true,
+        "total": 10000000000
+      },
+      {
+        "avail": 1500,
+        "checks": 4,
+        "free": 4000000000,
+        "id": "west",
+        "issues": [],
+        "load": 0.57,
+        "logs": 6.1,
+        "mem": 3000,
+        "reachable": true,
+        "total": 10000000000
+      },
+      {
+        "emptyBooks": 1,
+        "free": 8796093022208,
+        "id": "nas",
+        "issues": [],
+        "reachable": true,
+        "total": 17592186044416,
+        "verified": 2
+      }
+    ],
+    "issues": [],
+    "scheduled": true,
+    "v": 1
+  },
+  "events": [
+    {
+      "seq": 1,
+      "host": "ca",
+      "code": "service",
+      "phase": "open",
+      "since": 1735661100,
+      "at": 1735661100,
+      "service": "api"
+    }
+  ],
+  "cursor": 1
+}

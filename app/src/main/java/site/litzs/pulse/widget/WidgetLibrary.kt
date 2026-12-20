@@ -101,6 +101,7 @@ internal fun WidgetLibrary(
         help=if(runCatching {PlaybackCard.pin(context)}.getOrDefault(false))"请在桌面确认添加随身听"
             else "长按桌面空白处，在「小组件 → Litz」中选择随身听。"
     }
+    var previousCount by rememberSaveable { mutableIntStateOf(0) }
     fun addOps() {
         previousCount = opsIds.size
         adding = "OPS"
@@ -108,7 +109,6 @@ internal fun WidgetLibrary(
         help = if (sent) "请在桌面确认添加巡检与备份"
             else "长按桌面空白处，在「小组件 → Litz」中选择巡检与备份。"
     }
-    var previousCount by rememberSaveable { mutableIntStateOf(0) }
     val active = LocalParts.current
     val hosts = Device.visible(settings)
     val routes = listOf("样式库", "已在桌面", "刷新计划")
