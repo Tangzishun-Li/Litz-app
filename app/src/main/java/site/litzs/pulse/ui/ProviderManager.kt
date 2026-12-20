@@ -53,7 +53,7 @@ internal fun ProviderManager(
         )
         Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.CenterStart) {
             Text(
-                if (task.busy) "正在处理…" else task.message.ifBlank { "选择服务，连接后自动加入仪表" },
+                if (task.busy) "正在处理…" else task.messageFor(settings).ifBlank { "选择服务，连接后自动加入仪表" },
                 maxLines = 2,
                 style = MaterialTheme.typography.bodyMedium,
                 color = Print,

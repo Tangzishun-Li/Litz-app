@@ -492,16 +492,18 @@ private fun FeatureCard(
             TrafficSummary("套餐 B","78 GiB",.78f,null,"100 GiB",0,false,"b")
         ))
     val list = s.visibleSubscriptions
+    val now = if (p == Part.AI) quotaDisplayTime(list) else 0L
+    val failures = if (p == Part.AI) s.quotaFailures else emptySet()
     val ratio = 320f / (if (p == Part.AI) 137f else 132f)
     PanelBox(pad = 12) {
         BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(ratio)
             .clip(RoundedCornerShape(19.dp)).background(if (p==Part.AI) Color(0xff29324b) else Paper)) {
             val w=maxWidth.value
             val h=maxHeight.value
-            val bmp=remember(g,p,list,w,h) {
+            val bmp=remember(g,p,list,w,h,now,failures) {
                 Board.render(c,w,h,950000) {
                     when(p){
-                        Part.AI -> quota(list, list.any { it.id != "qwen" })
+                        Part.AI -> quota(list, list.any { it.id != "qwen" }, now, failures)
                         Part.READER -> reading(c,ReadingFace(),g)
                         else -> shelf(p,g)
                     }

@@ -28,6 +28,7 @@ class QuotaWidgetProvider : AppWidgetProvider() {
     override fun onDisabled(context: Context) {
         WidgetListChanges.invalidate()
         QuotaRefreshWorker.stopPeriodic(context)
+        QuotaRefreshWorker.scheduleRedraw(context, null)
     }
 
     private fun enqueue(context: Context, ensurePeriodic: Boolean = false) {
@@ -63,7 +64,7 @@ class QuotaWidgetProvider : AppWidgetProvider() {
                     setImageViewBitmap(
                         R.id.pin_art,
                         Board.render(context, 320f, 148f, 310000) {
-                            quota(state.visibleSubscriptions, linked(context, state))
+                            quota(state.visibleSubscriptions, linked(context, state), failures = state.quotaFailures)
                         },
                     )
                 }
@@ -74,7 +75,9 @@ class QuotaWidgetProvider : AppWidgetProvider() {
             )
         }
 
-        suspend fun update(context: Context) =
+        suspend fun update(context: Context) = update(context, afterReset = false)
+
+        internal suspend fun update(context: Context, afterReset: Boolean) =
             withContext(Dispatchers.IO) {
                 lock.withLock {
                     val manager = AppWidgetManager.getInstance(context)
@@ -84,24 +87,11 @@ class QuotaWidgetProvider : AppWidgetProvider() {
                     val active = Part.AI.enabled(context) && state.pairing != null
                     val canUpdate = active && linked(context, state)
                     val rows = state.visibleSubscriptions
+                    val now = System.currentTimeMillis() / 1000
+                    val failures = state.quotaFailures
                     val desc =
                         if (!active) "AI 订阅不可用"
-                        else if (rows.isEmpty()) "添加 AI 订阅"
-                        else
-                            rows.joinToString("。") { row ->
-                                listOf(
-                                        row.name,
-                                        row.windows.joinToString("，") { w ->
-                                            quotaPeriod(w.label) +
-                                                " 剩余 " +
-                                                quotaPercent(w.remaining)
-                                        },
-                                        row.balance + " " + row.currency,
-                                        row.expireDate,
-                                    )
-                                    .filter { it.isNotBlank() }
-                                    .joinToString("，")
-                            }
+                        else quotaWidgetDescription(rows, now, failures)
                     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                     val open =
                         PendingIntent.getActivity(
@@ -128,7 +118,7 @@ class QuotaWidgetProvider : AppWidgetProvider() {
                                     setImageViewBitmap(
                                         R.id.shelf_art,
                                         Board.render(context, size.width, size.height, budget) {
-                                            if (active) quota(rows, canUpdate)
+                                            if (active) quota(rows, canUpdate, now, failures)
                                             else
                                                 dormant(
                                                     Part.AI,
@@ -150,7 +140,28 @@ class QuotaWidgetProvider : AppWidgetProvider() {
                             manager.updateAppWidget(id, layouts)
                         } catch (_: IllegalArgumentException) {}
                     }
+                    QuotaRefreshWorker.scheduleRedraw(context, if (active) rows.nextQuotaReset(now) else null, afterReset)
                 }
             }
     }
 }
+
+internal fun quotaWidgetDescription(rows: List<Subscription>, now: Long, failures: Set<String>): String =
+    if (rows.isEmpty()) "添加 AI 订阅"
+    else rows.joinToString("。") { row ->
+        val failed = row.id in failures
+        val windows = row.currentQuotaWindows(now)
+        listOfNotNull(
+            row.name,
+            "最近同步失败".takeIf { failed },
+            windows.joinToString("，") { window ->
+                quotaPeriod(window.label) + (if (failed) " 上次剩余 " else " 剩余 ") + quotaPercent(window.remaining)
+            },
+            row.balance.takeIf { it.isNotBlank() }?.let {
+                (if (failed) "上次余额 " else "余额 ") + it + " " + row.currency
+            },
+            row.expireDate,
+            "暂无有效读数".takeIf { windows.isEmpty() && row.balance.isBlank() && row.id != AiProvider.QWEN.id },
+            row.measuredAt?.let { "采样于 " + quotaTime(it) },
+        ).filter { it.isNotBlank() }.joinToString("，")
+    }
