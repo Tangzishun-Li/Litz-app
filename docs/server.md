@@ -254,6 +254,10 @@ python3 export_codex_quota.py "$HOME/litz-quota.json" &&
 
 先在服务器运行 `docker compose exec litz python manage.py backup-token`。手机进入 **设置 → 本机资料与备份 → 服务器**，填 `https://litz.example.org/backup`，用户名留空，粘贴备份令牌。另设一个备份密码。网关只接收 `Litz-backup.zip`，单文件上限 4 GiB。需要多版历史时请另存本地 ZIP 或使用支持历史版本的 WebDAV。
 
+### 服务器巡检与备份中心（默认关闭）
+
+独立巡检服务默认关闭，不改变原网关路由、NAS 接口和已有数据。它需要单独的 Windows 写入凭据文件，手机只通过已有绑定签名读取；启用前请阅读[受控自托管说明](ops-selfhost.md)。
+
 ## 五、维护与排查
 
 - 网关数据放在 `state` 命名卷。升级前请先备份该卷。保留相同的 Compose 项目名，运行原来的启动命令并带 `--build`。`down -v` 会移除数据卷，日常更新不要使用。
