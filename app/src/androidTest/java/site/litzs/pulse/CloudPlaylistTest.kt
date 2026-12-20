@@ -525,8 +525,8 @@ class CloudPlaylistTest {
                 keys.size
             })
         ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
-        ui.waitUntil(10_000) { ui.onAllNodesWithText("听众喜欢的音乐").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("听众喜欢的音乐").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("我喜欢的音乐").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("我喜欢的音乐").performClick()
         ui.waitUntil(10_000) { ui.onAllNodesWithText("橘子汽水").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("多选歌曲").performClick()
         ui.onNodeWithText("橘子汽水").performClick()
