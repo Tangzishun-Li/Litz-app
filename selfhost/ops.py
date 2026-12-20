@@ -26,6 +26,8 @@ MAX_REPORT = 128 * 1024
 MAX_RESPONSE = 512 * 1024
 RETENTION = 30 * 24 * 3600
 STALE_AFTER = 5400
+BACKUP_TIMEOUT = 30 * 3600
+BACKUP_TIMEOUT_MODES = ("daily", "rights")
 REPORT_SECRET_ENV = "LITZ_OPS_REPORT_FILE"
 ENABLED_ENV = "LITZ_OPS_ENABLED"
 CHECK_SECONDS_ENV = "LITZ_OPS_CHECK_SECONDS"
@@ -342,8 +344,28 @@ def _log_growth(previous, current):
     return current - previous >= 32 and current >= 2 * previous
 
 
-def _empty_book(backup):
-    return backup["mode"] == "book" and backup["empty"] is True
+def _backup_timeout_eligible(backup):
+    if backup["mode"] in BACKUP_TIMEOUT_MODES:
+        return True
+    if backup["mode"] == "book":
+        return backup["empty"] is False and backup["versions"] > 0
+    return False
+
+
+def _backup_timeout_state(backup, checked):
+    """Return late/ok/unknown/ineligible for one backup record.
+
+    A successful uploadedAt always wins. For legacy snapshots without uploadedAt,
+    an expired collectedAt is enough to prove the backup is overdue, but a fresh
+    collectedAt is only missing upload evidence and can never prove success.
+    """
+    if not _backup_timeout_eligible(backup):
+        return "ineligible"
+    if "uploadedAt" in backup:
+        return "late" if checked - backup["uploadedAt"] > BACKUP_TIMEOUT else "ok"
+    if "collectedAt" in backup:
+        return "late" if checked - backup["collectedAt"] > BACKUP_TIMEOUT else "unknown"
+    return "unknown"
 
 
 class Ops:
@@ -701,8 +723,6 @@ class Ops:
             }
         for backup in report["backups"]:
             group = backup["group"]
-            if _empty_book(backup):
-                continue
             if backup["failed"] is True:
                 add((backup["host"], "backup_failed", "", group), "backup")
         # Fleet backup-program timeliness (sustained).
@@ -716,32 +736,29 @@ class Ops:
                 ("fleet", "backup_late", "", ""), "derived",
                 new=pair_late, since=previous_checked if pair_late else checked,
             )
-        # Daily backups older than 30 hours (sustained).
+        # Recurring backups (daily, rights, and non-empty book with versions)
+        # older than 30 hours (sustained, evidence-based).
         if pair_ok:
-            prev_backups = {(b["host"], b["group"]): b for b in previous["backups"]}
+            prev_backups = {}
+            for b in previous["backups"]:
+                prev_backups.setdefault((b["host"], b["group"]), []).append(b)
         else:
             prev_backups = {}
         for backup in report["backups"]:
-            if backup["mode"] != "daily":
-                continue
-            if _empty_book(backup):
-                continue
             if not hosts[backup["host"]]["reachable"]:
                 continue
-            uploaded = backup.get("uploadedAt")
-            if uploaded is None or checked - uploaded <= 30 * 3600:
+            if _backup_timeout_state(backup, checked) != "late":
                 continue
-            previous_backup = prev_backups.get((backup["host"], backup["group"]))
+            previous_records = prev_backups.get((backup["host"], backup["group"]), [])
             pair_late = False
-            if pair_ok and previous_backup is not None:
+            if pair_ok and previous_records:
                 prev_host = prev_hosts.get(backup["host"])
-                prev_uploaded = previous_backup.get("uploadedAt")
                 pair_late = (
                     prev_host is not None and prev_host["reachable"]
-                    and previous_backup.get("mode") == "daily"
-                    and not _empty_book(previous_backup)
-                    and prev_uploaded is not None
-                    and previous_checked - prev_uploaded > 30 * 3600
+                    and any(
+                        _backup_timeout_state(prev_backup, previous_checked) == "late"
+                        for prev_backup in previous_records
+                    )
                 )
             key = (backup["host"], "backup_late", "", backup["group"])
             if key in conditions:
@@ -859,10 +876,7 @@ class Ops:
             ]
             if not records:
                 return False
-            return all(
-                not (b["failed"] and not _empty_book(b))
-                for b in records
-            )
+            return all(not b["failed"] for b in records)
         if group and code == "backup_late":
             records = [
                 b for b in report["backups"]
@@ -870,17 +884,9 @@ class Ops:
             ]
             if not records:
                 return False
-            daily = [b for b in records if b["mode"] == "daily"]
-            if not daily:
-                return True
-            for backup in daily:
-                if _empty_book(backup):
-                    continue
-                uploaded = backup.get("uploadedAt")
-                if uploaded is None:
-                    return False
-                if checked - uploaded > 30 * 3600:
-                    return False
+            states = [_backup_timeout_state(backup, checked) for backup in records]
+            if any(state in ("late", "unknown") for state in states):
+                return False
             return True
         if code == "offline":
             return True
