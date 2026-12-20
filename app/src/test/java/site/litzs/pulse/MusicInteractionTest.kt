@@ -96,6 +96,40 @@ class MusicInteractionTest {
         assertEquals("AAC · 标准音质 · 128 kbps", aacWav.copy(container = "FLAC").qualityLabel())
     }
 
+    @Test fun qualityLabelsSeparateCodecFromLosslessContainers() {
+        for (container in listOf("WAV", "WAVE", "AIFF", "AIFF-C", "OGG", "M4A")) {
+            assertFalse(container, isLosslessAudioFormat(container))
+            assertFalse(container, isLosslessAudioFormat("audio/x-${container.lowercase()}"))
+            assertEquals(container, "音质未声明", audioQualityLabel("", container, bitrateKbps = null))
+            assertEquals(container, "音质未声明", audioQualityLabel(null, container, bitrateKbps = 0))
+            assertEquals(container, "音质未声明", audioQualityLabel("未知编码", container, bitrateKbps = null))
+            assertFalse(container, audioQualityLabel("AAC", container, bitrateKbps = 128).contains("无损"))
+            assertFalse(container, audioQualityLabel("MP3", container, bitrateKbps = 0).contains("无损"))
+        }
+        assertEquals("标准音质", audioQualityLabel("AAC", "WAV", bitrateKbps = 128))
+        assertEquals("高品质音频", audioQualityLabel("MP3", "AIFF-C", bitrateKbps = 320))
+        assertEquals("压缩音频", audioQualityLabel("AAC", "WAV", bitrateKbps = null))
+        assertEquals("标准音质", audioQualityLabel("", "WAV", bitrateKbps = 128))
+        assertEquals("高品质音频", audioQualityLabel("MP3", "WAV", bitrateKbps = 320))
+        for (codec in listOf("FLAC", "audio/x-flac", "ALAC", "PCM")) {
+            assertTrue(codec, isLosslessAudioFormat(codec))
+        }
+        assertEquals("无损音频", audioQualityLabel("FLAC", "WAV", bitrateKbps = 128))
+        assertEquals("无损音频", audioQualityLabel("ALAC", "M4A", bitrateKbps = null))
+        assertEquals("无损音频", audioQualityLabel("PCM", "WAV", bitrateKbps = 0))
+        val aacWav = PlayingFormat("k", "AAC", "WAV", 44_100, 2, 128_000, true, "手机", "读取原文件")
+        assertEquals("AAC · 标准音质 · 128 kbps", aacWav.qualityLabel())
+        assertFalse(aacWav.qualityLabel().contains("无损"))
+        assertEquals("MP3 · 高品质音频 · 320 kbps",
+            aacWav.copy(codec = "MP3", container = "AIFF-C", bitrate = 320_000).qualityLabel())
+        assertEquals("WAV · 音质未声明", aacWav.copy(codec = "", container = "WAV", bitrate = 0).qualityLabel())
+        assertEquals("AIFF-C · 音质未声明",
+            aacWav.copy(codec = "", container = "AIFF-C", bitrate = 0).qualityLabel())
+        assertEquals("WAV · 音质未声明", aacWav.copy(codec = "WAV", container = "WAV", bitrate = 0).qualityLabel())
+        assertEquals("FLAC · 无损音频 · 128 kbps",
+            aacWav.copy(codec = "FLAC", container = "WAV", bitrate = 128_000).qualityLabel())
+    }
+
     @Test fun sourceAndArtistKeysDoNotGuessMerges() {
         val phone = Track("1".repeat(24), "歌", "甲 / 乙", "专辑", "本机", 100, "song", "", "", 0, "", "content://f/a")
         val nas = phone.copy(key = "2".repeat(24), document = "litz-nas:profile:track", source = "飞牛")

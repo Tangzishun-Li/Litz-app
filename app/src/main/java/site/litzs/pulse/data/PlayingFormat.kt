@@ -27,7 +27,7 @@ internal data class PlayingFormat(
     fun qualityLabel(): String {
         val kbps = bitrate.takeIf { it > 0 }?.let { (it + 500) / 1000 }
         val format = codec.trim().ifBlank { container.trim().ifBlank { "格式未声明" } }
-        return listOfNotNull(format, audioQualityLabel(codec, container, kbps), kbps?.let { "$it kbps" })
+        return listOfNotNull(format, audioQualityLabel(codec, bitrateKbps = kbps), kbps?.let { "$it kbps" })
             .joinToString(" · ")
     }
 }
