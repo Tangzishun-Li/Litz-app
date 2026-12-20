@@ -792,6 +792,127 @@ class OpsTest(unittest.TestCase):
         self.assertIn(("seoul", "backup_failed", "rss"), rec_keys)
         self.assertEqual("ok", self.summary()["state"])
 
+    def test_backup_timeout_covers_daily_rights_and_valid_book(self):
+        self.activate_phone()
+        t0 = self.now()
+        first = self.base_report(t0)
+        first["backups"] = [
+            {"host": "ca", "group": "site", "mode": "daily", "versions": 5,
+             "pending": 0, "failed": False, "empty": False,
+             "uploadedAt": t0 - 31 * 3600},
+            {"host": "tw", "group": "identity", "mode": "rights", "versions": 1,
+             "pending": 0, "failed": False, "empty": False,
+             "uploadedAt": t0 - 31 * 3600},
+            {"host": "gz", "group": "apps", "mode": "book", "versions": 2,
+             "pending": 0, "failed": False, "empty": False,
+             "uploadedAt": t0 - 31 * 3600},
+            {"host": "gz", "group": "library", "mode": "book", "versions": 0,
+             "pending": 0, "failed": True, "empty": True},
+            {"host": "seoul", "group": "rss", "mode": "change", "versions": 1,
+             "pending": 0, "failed": False, "empty": False,
+             "uploadedAt": t0 - 99 * 3600},
+            {"host": "west", "group": "conf", "mode": "manual", "versions": 1,
+             "pending": 0, "failed": False, "empty": False,
+             "uploadedAt": t0 - 99 * 3600},
+            {"host": "west", "group": "release", "mode": "release", "versions": 1,
+             "pending": 0, "failed": False, "empty": False,
+             "uploadedAt": t0 - 99 * 3600},
+        ]
+        self.assertEqual(204, self.report(first)[0])
+        opens0 = [e for e in self.events(0)["events"] if e["phase"] == "open"]
+        failed0 = {(e["host"], e.get("group")) for e in opens0
+                   if e["code"] == "backup_failed"}
+        self.assertIn(("gz", "library"), failed0)
+        self.assertFalse(any(e["code"] == "backup_late" for e in opens0))
+        # Second consecutive sample: only daily, rights and valid-version book
+        # become overdue; empty book never opens backup_late, explicit failed stays.
+        second = copy.deepcopy(first)
+        second["checked"] = t0 + 1200
+        second["backupAt"] = t0 + 1200 - 600
+        self.fake_now[0] = t0 + 1200
+        self.assertEqual(204, self.report(second)[0])
+        opens1 = [e for e in self.events(0)["events"] if e["phase"] == "open"]
+        late = {(e["host"], e.get("group")) for e in opens1
+                if e["code"] == "backup_late"}
+        self.assertEqual({("ca", "site"), ("tw", "identity"), ("gz", "apps")}, late)
+        self.assertNotIn(("gz", "library"), late)
+        self.assertFalse(any(e["host"] == "seoul" and e["code"] == "backup_late"
+                             for e in opens1))
+        self.assertFalse(any(e["host"] == "west" and e["code"] == "backup_late"
+                             for e in opens1))
+        # Fresh successful uploads for the eligible modes and cleared failed flag
+        # recover exactly the matching events.
+        third = copy.deepcopy(second)
+        third["checked"] = t0 + 2400
+        third["backupAt"] = t0 + 2400 - 600
+        for backup in third["backups"]:
+            if backup["group"] == "library":
+                backup["failed"] = False
+            elif backup["mode"] in ("daily", "rights", "book"):
+                backup["uploadedAt"] = t0 + 2400 - 600
+        self.fake_now[0] = t0 + 2400
+        self.assertEqual(204, self.report(third)[0])
+        recovered = [e for e in self.events(0)["events"] if e["phase"] == "recovered"]
+        rec_late = {(e["host"], e.get("group")) for e in recovered
+                    if e["code"] == "backup_late"}
+        self.assertEqual({("ca", "site"), ("tw", "identity"), ("gz", "apps")}, rec_late)
+        rec_failed = {(e["host"], e.get("group")) for e in recovered
+                      if e["code"] == "backup_failed"}
+        self.assertIn(("gz", "library"), rec_failed)
+        self.assertEqual("ok", self.summary()["state"])
+
+    def test_legacy_backup_without_uploaded_at_uses_collected_expiry_only(self):
+        self.activate_phone()
+        t0 = self.now()
+        first = self.base_report(t0)
+        first["backups"] = [
+            {"host": "ca", "group": "site", "mode": "daily", "versions": 5,
+             "pending": 0, "failed": False, "empty": False,
+             "collectedAt": t0 - 31 * 3600},
+            {"host": "gz", "group": "apps", "mode": "book", "versions": 2,
+             "pending": 0, "failed": False, "empty": False,
+             "collectedAt": t0 - 31 * 3600},
+        ]
+        self.assertEqual(204, self.report(first)[0])
+        self.assertEqual([], self.events(0)["events"])
+        second = copy.deepcopy(first)
+        second["checked"] = t0 + 1200
+        second["backupAt"] = t0 + 1200 - 600
+        for backup in second["backups"]:
+            backup["collectedAt"] = t0 + 1200 - 31 * 3600
+        self.fake_now[0] = t0 + 1200
+        self.assertEqual(204, self.report(second)[0])
+        opens = {(e["host"], e.get("group")) for e in self.events(0)["events"]
+                 if e["code"] == "backup_late" and e["phase"] == "open"}
+        self.assertEqual({("ca", "site"), ("gz", "apps")}, opens)
+        # A fresh collectedAt today without uploadedAt is not upload success:
+        # it must not close the active overdue events.
+        third = copy.deepcopy(second)
+        third["checked"] = t0 + 3600
+        third["backupAt"] = t0 + 3600 - 600
+        for backup in third["backups"]:
+            backup["collectedAt"] = t0 + 3600
+        self.fake_now[0] = t0 + 3600
+        self.assertEqual(204, self.report(third)[0])
+        self.assertEqual("issue", self.summary()["state"])
+        rec = [e for e in self.events(0)["events"]
+               if e["code"] == "backup_late" and e["phase"] == "recovered"]
+        self.assertEqual([], rec)
+        # A recent uploadedAt is real success evidence even if collectedAt is old.
+        fourth = copy.deepcopy(third)
+        fourth["checked"] = t0 + 4800
+        fourth["backupAt"] = t0 + 4800 - 600
+        for backup in fourth["backups"]:
+            backup["collectedAt"] = t0 + 4800 - 99 * 3600
+            backup["uploadedAt"] = t0 + 4800 - 600
+        self.fake_now[0] = t0 + 4800
+        self.assertEqual(204, self.report(fourth)[0])
+        rec = [e for e in self.events(0)["events"]
+               if e["code"] == "backup_late" and e["phase"] == "recovered"]
+        self.assertEqual({("ca", "site"), ("gz", "apps")},
+                         {(e["host"], e.get("group")) for e in rec})
+        self.assertEqual("ok", self.summary()["state"])
+
     def test_events_pagination_summary_and_history_shapes(self):
         self.activate_phone()
         t0 = (self.now() // 3600) * 3600 + 60
