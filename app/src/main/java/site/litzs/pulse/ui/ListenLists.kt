@@ -481,6 +481,7 @@ private const val ARTIST_PAGE_SIZE=20
 private class ArtistSource(val target:MusicTarget) {
     var page by mutableStateOf<ArtistTracksPage?>(null)
     var error by mutableStateOf("")
+    var stableId by mutableStateOf<String?>(null)
     var loadingMore by mutableStateOf(false)
     var moreError by mutableStateOf("")
     var shown by mutableIntStateOf(0)
@@ -516,6 +517,7 @@ private fun ArtistTracksSheet(
         val source=sourceOf(hit.from) ?: return
         source.error=if(hit.error.isBlank())"" else "暂时不可用"
         source.page=hit.page
+        if(hit.page?.stableId!=null)source.stableId=hit.page?.stableId
         source.shown=minOf(ARTIST_PAGE_SIZE,hit.page?.exact?.size ?: 0)
     }
     LaunchedEffect(ref.name,pairing) {
@@ -557,9 +559,10 @@ private fun ArtistTracksSheet(
             try {
                 val page=withContext(Dispatchers.IO) {
                     search.artist(source.target,ref.name,
-                        if(source.target.scope==MusicScope.NAS) ref.stableId else null)
+                        if(source.target.scope==MusicScope.NAS) source.stableId ?: ref.stableId else null)
                 }
                 source.page=page
+                if(source.target.scope==MusicScope.NAS && page.stableId!=null)source.stableId=page.stableId
                 source.shown=minOf(ARTIST_PAGE_SIZE,page.exact.size)
             } catch(e:CancellationException){throw e}
             catch(_:Exception){source.error="暂时不可用"}
@@ -593,10 +596,10 @@ private fun ArtistTracksSheet(
             view.page?.exact.orEmpty().any { it.key==track.key && it.source==track.source }
         }
     }
-    LibrarySheet("歌手曲目",close,"按来源分别显示") {
+    LibrarySheet("歌手曲目",close,"按来源查看") {
         PanelBox(color=SoftSea,pad=14) {
             Strong(ref.name,19,Tide,Modifier.fillMaxWidth(),lines=Int.MAX_VALUE)
-            Small("先显示手机已有匹配，再查当前飞牛连接和网易云；各来源分别返回，失败互不影响。只列出本次能查到的曲目，不代表完整歌手目录。手机仅本地已有或离线曲目；飞牛按当前生效连接查询，多飞牛配置不分别列出。",lines=5)
+            Small("先显示手机已有曲目，再查已连接的飞牛和网易云；各来源分别显示，互不影响，只列出这次能找到的歌，不代表完整目录。",lines=3)
             if (!settled) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=6.dp).testTag("artist-tracks-loading"))
             }

@@ -947,6 +947,7 @@ class MusicJourneyTest {
         val nearTitle = "相近曲$token"
         val laterTitle = "续载曲$token"
         val requestedAlbums = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var duplicateArtistNames = true
         val previousFixture = PlaybackTransport.fixture
         val previousHome = NasAccess.read(c, NasRoute.HOME)
         val profile = NasProfile(NasRoute.HOME, "https://fixture.invalid", "listener", "x", "", false)
@@ -959,10 +960,14 @@ class MusicJourneyTest {
             val path = request.url.encodedPath
             val id = request.url.queryParameter("id").orEmpty()
             val root = when {
-                path.endsWith("search3.view") -> JSONObject().put("subsonic-response",
-                    JSONObject().put("status", "ok").put("version", "1.16.1")
-                        .put("searchResult3", JSONObject().put("artist", JSONArray()
-                            .put(JSONObject().put("id", artistId).put("name", artist).put("albumCount", 3)))))
+                path.endsWith("search3.view") -> {
+                    val artists = JSONArray()
+                    if (duplicateArtistNames) artists.put(JSONObject().put("id", "other-$token")
+                        .put("name", artist).put("albumCount", 1))
+                    artists.put(JSONObject().put("id", artistId).put("name", artist).put("albumCount", 3))
+                    JSONObject().put("subsonic-response", JSONObject().put("status", "ok")
+                        .put("version", "1.16.1").put("searchResult3", JSONObject().put("artist", artists)))
+                }
                 path.endsWith("getArtist.view") -> JSONObject().put("subsonic-response",
                     JSONObject().put("status", "ok").put("version", "1.16.1")
                         .put("artist", JSONObject().put("id", artistId).put("name", artist)
@@ -1014,6 +1019,7 @@ class MusicJourneyTest {
             }
 
             requestedAlbums.clear()
+            duplicateArtistNames = false
             val current = Track((token + "e".repeat(24)).take(24), "打开用远端曲$token", artist, "合成专辑",
                 "netease", 180, "song", "", "", 0, "", "")
             val pairing = Pairing("https://fixture.invalid", "", "")
@@ -1028,6 +1034,8 @@ class MusicJourneyTest {
             ui.waitUntil(20_000) {
                 ui.onAllNodesWithTag("artist-tracks-loading").fetchSemanticsNodes().isEmpty()
             }
+            Assert.assertTrue("artist page must stay free of implementation jargon",
+                ui.onAllNodesWithText("来源桶", substring = true).fetchSemanticsNodes().isEmpty())
             Assert.assertTrue("exact list header should report one matched song",
                 ui.onAllNodesWithText("1 首").fetchSemanticsNodes().isNotEmpty())
             ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText(collabTitle))
@@ -1035,6 +1043,14 @@ class MusicJourneyTest {
             ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText(nearTitle))
             ui.onNodeWithText(nearTitle).assertIsDisplayed()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("可能匹配").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText("加载更多"))
+            ui.onNodeWithText("加载更多").performClick()
+            ui.waitUntil(12_000) {
+                requestedAlbums.contains(albumLater) &&
+                    ui.onAllNodesWithText("2 首").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText(laterTitle))
+            ui.onNodeWithText(laterTitle).assertIsDisplayed()
             Assert.assertTrue("unrelated album track must stay out of UI",
                 ui.onAllNodesWithText(unrelatedTitle).fetchSemanticsNodes().isEmpty())
             Assert.assertTrue("unrelated compilation track must stay out of UI",
