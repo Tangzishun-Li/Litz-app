@@ -19,3 +19,4 @@
 !manage.py
 !feeds.py
 !library_store.py
+!ops.py
