@@ -48,6 +48,7 @@ internal object OpsProtocol {
     private val HISTORY_FIELDS = setOf("v", "now", "id", "points")
     private val POINT_FIELDS = setOf("checked", "state", "load", "memoryPct", "diskPct")
     private val EVENTS_PAGE_FIELDS = setOf("v", "now", "events", "more")
+    private const val MAX_TIME_SECONDS = 253402300799L
 
     private fun bytes(raw: String): Int = raw.toByteArray(Charsets.UTF_8).size
 
@@ -169,10 +170,10 @@ internal object OpsProtocol {
         val result = ArrayList<String>(array.length())
         val seen = HashSet<String>()
         for (i in 0 until array.length()) {
-            val value = array.get(i)
-            require(value is String && value in ISSUE_CODES) { "未知故障代码" }
-            require(seen.add(value)) { "故障代码重复" }
-            result += value
+            val text = array.get(i) as? String ?: throw IllegalArgumentException("未知故障代码")
+            require(text in ISSUE_CODES) { "未知故障代码" }
+            require(seen.add(text)) { "故障代码重复" }
+            result += text
         }
         return result
     }
@@ -186,8 +187,8 @@ internal object OpsProtocol {
         require(code in ISSUE_CODES) { "未知故障代码" }
         val phase = o.requiredString("phase")
         require(phase in EVENT_PHASES) { "未知事件阶段" }
-        val since = o.longField("since", required = true, range = 1..Long.MAX_VALUE)!!
-        val at = o.longField("at", required = true, range = 1..Long.MAX_VALUE)!!
+        val since = o.longField("since", required = true, range = 1..MAX_TIME_SECONDS)!!
+        val at = o.longField("at", required = true, range = 1..MAX_TIME_SECONDS)!!
         val service = o.optionalString("service")
         if (service != null) require(service in SERVICE_IDS) { "未知服务" }
         val group = o.optionalString("group")
@@ -201,12 +202,13 @@ internal object OpsProtocol {
         require(id in HOST_IDS) { "未知主机" }
         val reachable = o.requiredBoolean("reachable")
         val issues = parseIssues(o.requiredArray("issues"))
+        val total = o.longField("total")
+        val free = o.longField("free")
+        if (total != null && free != null) require(free <= total) { "free 不能超过 total" }
         if (id == "nas") {
             for (key in o.keys()) {
                 require(key in NAS_FIELDS) { "NAS 不支持字段 $key" }
             }
-            val total = o.longField("total")
-            val free = o.longField("free")
             val verified = o.intField("verified")
             val emptyBooks = o.intField("emptyBooks")
             return OpsHost(
@@ -244,15 +246,18 @@ internal object OpsProtocol {
                 val cpu = d.doubleField("cpu", max = 100.0)
                 OpsDefender(running, realtime, working, cpu)
             }
+        val mem = o.doubleField("mem")
+        val avail = o.doubleField("avail")
+        if (mem != null && avail != null) require(avail <= mem) { "avail 不能超过 mem" }
         val loadMax = if (id == "ca") 100.0 else Double.MAX_VALUE
         return OpsHost(
             id = id,
             reachable = reachable,
             issues = issues,
-            total = o.longField("total"),
-            free = o.longField("free"),
-            mem = o.doubleField("mem"),
-            avail = o.doubleField("avail"),
+            total = total,
+            free = free,
+            mem = mem,
+            avail = avail,
             load = o.doubleField("load", max = loadMax),
             logs = o.doubleField("logs"),
             journal = o.doubleField("journal"),
@@ -263,7 +268,7 @@ internal object OpsProtocol {
             rotated = o.intField("rotated"),
             verified = o.intField("verified"),
             emptyBooks = o.intField("emptyBooks"),
-            maintainedAt = o.longField("maintainedAt"),
+            maintainedAt = o.longField("maintainedAt", range = 1..MAX_TIME_SECONDS),
             freedBytes = o.longField("freedBytes"),
             retained = o.intField("retained"),
             services = services,
@@ -291,11 +296,11 @@ internal object OpsProtocol {
             pending = pending,
             failed = failed,
             empty = empty,
-            collectedAt = o.longField("collectedAt", range = 1..Long.MAX_VALUE),
-            uploadedAt = o.longField("uploadedAt", range = 1..Long.MAX_VALUE),
-            presentAt = o.longField("presentAt", range = 1..Long.MAX_VALUE),
-            verifiedAt = o.longField("verifiedAt", range = 1..Long.MAX_VALUE),
-            drillAt = o.longField("drillAt", range = 1..Long.MAX_VALUE),
+            collectedAt = o.longField("collectedAt", range = 1..MAX_TIME_SECONDS),
+            uploadedAt = o.longField("uploadedAt", range = 1..MAX_TIME_SECONDS),
+            presentAt = o.longField("presentAt", range = 1..MAX_TIME_SECONDS),
+            verifiedAt = o.longField("verifiedAt", range = 1..MAX_TIME_SECONDS),
+            drillAt = o.longField("drillAt", range = 1..MAX_TIME_SECONDS),
             days = o.intField("days"),
             months = o.intField("months"),
             keep = o.intField("keep"),
@@ -305,7 +310,7 @@ internal object OpsProtocol {
     private fun parseReport(o: JSONObject): OpsReport {
         strictObject(o, REPORT_FIELDS, "报告")
         require(o.intField("v", required = true, range = 1..1) == 1) { "不支持的报告版本" }
-        val checked = o.longField("checked", required = true, range = 1..Long.MAX_VALUE)!!
+        val checked = o.longField("checked", required = true, range = 1..MAX_TIME_SECONDS)!!
         val scheduled = o.requiredBoolean("scheduled")
         val hostArray = o.requiredArray("hosts")
         require(hostArray.length() == REPORT_HOST_IDS.size) { "主机列表不完整" }
@@ -327,15 +332,15 @@ internal object OpsProtocol {
             hosts = hosts,
             backups = backups,
             issues = issues,
-            backupAt = o.longField("backupAt", range = 1..Long.MAX_VALUE),
-            drillAt = o.longField("drillAt", range = 1..Long.MAX_VALUE),
-            pgDrillAt = o.longField("pgDrillAt", range = 1..Long.MAX_VALUE),
+            backupAt = o.longField("backupAt", range = 1..MAX_TIME_SECONDS),
+            drillAt = o.longField("drillAt", range = 1..MAX_TIME_SECONDS),
+            pgDrillAt = o.longField("pgDrillAt", range = 1..MAX_TIME_SECONDS),
         )
     }
 
     private fun parsePoint(o: JSONObject): OpsPoint {
         strictObject(o, POINT_FIELDS, "历史点")
-        val checked = o.longField("checked", required = true, range = 1..Long.MAX_VALUE)!!
+        val checked = o.longField("checked", required = true, range = 1..MAX_TIME_SECONDS)!!
         val state = o.requiredString("state")
         require(state in SUMMARY_STATES) { "未知历史状态" }
         return OpsPoint(
@@ -352,7 +357,7 @@ internal object OpsProtocol {
         val o = JSONObject(raw)
         strictObject(o, SUMMARY_FIELDS, "摘要")
         require(o.intField("v", required = true, range = 1..1) == 1) { "不支持的摘要版本" }
-        val now = o.longField("now", required = true, range = 1..Long.MAX_VALUE)!!
+        val now = o.longField("now", required = true, range = 1..MAX_TIME_SECONDS)!!
         val state = o.requiredString("state")
         require(state in SUMMARY_STATES) { "未知摘要状态" }
         val cursor = o.longField("cursor", required = true)!!
@@ -369,7 +374,7 @@ internal object OpsProtocol {
         val o = JSONObject(raw)
         strictObject(o, HISTORY_FIELDS, "历史")
         require(o.intField("v", required = true, range = 1..1) == 1) { "不支持的历史版本" }
-        val now = o.longField("now", required = true, range = 1..Long.MAX_VALUE)!!
+        val now = o.longField("now", required = true, range = 1..MAX_TIME_SECONDS)!!
         val id = o.requiredString("id")
         require(id in HOST_IDS && id == requestedId) { "历史主机不匹配" }
         val array = o.requiredArray("points")
@@ -384,7 +389,7 @@ internal object OpsProtocol {
         val o = JSONObject(raw)
         strictObject(o, EVENTS_PAGE_FIELDS, "事件页")
         require(o.intField("v", required = true, range = 1..1) == 1) { "不支持的事件版本" }
-        val now = o.longField("now", required = true, range = 1..Long.MAX_VALUE)!!
+        val now = o.longField("now", required = true, range = 1..MAX_TIME_SECONDS)!!
         val array = o.requiredArray("events")
         require(array.length() <= OpsPolicy.EVENT_PAGE_LIMIT) { "事件页超过上限" }
         val more = o.requiredBoolean("more")
