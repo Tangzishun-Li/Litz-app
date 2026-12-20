@@ -788,7 +788,7 @@ class MusicJourneyTest {
             }
             ui.onNodeWithTag("artist-tracks-list").performScrollToNode(hasText("同署名另一首"))
             ui.onNodeWithText("同署名另一首").assertIsDisplayed()
-            ui.onNodeWithText("不代表完整歌手目录", substring = true).assertExists()
+            ui.onNodeWithText("不代表完整目录", substring = true).assertExists()
             Assert.assertTrue("exact phone page should contain 2 songs",
                 ui.onAllNodesWithText("2 首").fetchSemanticsNodes().isNotEmpty())
             Assert.assertTrue(
@@ -958,7 +958,8 @@ class MusicJourneyTest {
             val request = chain.request()
             check(request.url.host == "fixture.invalid")
             val path = request.url.encodedPath
-            val id = request.url.queryParameter("id").orEmpty()
+            val form = okio.Buffer().apply { request.body?.writeTo(this) }.readUtf8()
+            val id = form.split('&').firstOrNull { it.startsWith("id=") }?.substring(3).orEmpty()
             val root = when {
                 path.endsWith("search3.view") -> {
                     val artists = JSONArray()
@@ -1147,14 +1148,16 @@ class MusicJourneyTest {
             }
             ui.waitUntil(8_000) { ui.onAllNodesWithTag("saved-filter").fetchSemanticsNodes().isNotEmpty() }
             val album = song.album
-            ui.waitUntil(8_000) { ui.onAllNodesWithText(album).fetchSemanticsNodes().isNotEmpty() }
-            ui.onNodeWithText(album).performClick()
+            val albumRow = hasText(album) and hasAnyAncestor(hasTestTag("saved-results"))
+            ui.onNodeWithTag("saved-filter").performTextInput(album)
+            ui.waitUntil(8_000) { ui.onAllNodes(albumRow).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNode(albumRow).performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("取消收藏专辑").fetchSemanticsNodes().isNotEmpty() }
             ui.onNodeWithText("取消收藏专辑").performClick()
             ui.waitUntil(8_000) { ui.onAllNodesWithText("取消收藏专辑").fetchSemanticsNodes().isEmpty() }
             ui.onAllNodes(hasContentDescription("关闭面板") or hasContentDescription("返回上一级"))
                 .onLast().performClick()
-            ui.waitUntil(8_000) { ui.onAllNodesWithText(album).fetchSemanticsNodes().isEmpty() }
+            ui.waitUntil(8_000) { ui.onAllNodes(albumRow).fetchSemanticsNodes().isEmpty() }
             ui.onNodeWithText("没有匹配的收藏，试试其他名称").assertExists()
         } finally {
             runBlocking { ListeningLibrary.bookmark(c, song, LibraryFacet.ALBUM, false) }
