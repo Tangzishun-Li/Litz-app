@@ -5,9 +5,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -37,12 +39,17 @@ internal val Part.mark: Mark
 @Composable
 internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Destination)->Unit) {
     val active=LocalParts.current
+    val readingEnabled = Part.READER in active
     var library by remember { mutableStateOf(false) }
     var reader by remember(Part.READ_YOU in active) { mutableStateOf<ReaderStart?>(null) }
+    var showReadingSettings by rememberSaveable(readingEnabled) { mutableStateOf(false) }
     reader?.let { destination ->
         RssReaderHost(settings.pairing, null, start = destination) { reader = null }
     }
     if (library && Part.READER in active) CloudLibrary { library=false }
+    if (readingEnabled && showReadingSettings) {
+        ReaderSettingsSheet { showReadingSettings = false }
+    }
     val showLibrary = Destination.LIBRARY !in LocalDock.current
     val updated by AppUpdate.state.collectAsState()
     val version=site.litzs.pulse.BuildConfig.VERSION_NAME
@@ -107,7 +114,16 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                 SettingRow(Mark.CLOCK,"刷新与提醒","小组件更新、采样计划与负载阈值"){open(Destination.SCHEDULE)}
             }
         }
-        if (Part.READER in active) item { NovelPageKeys() }
+        if (readingEnabled) {
+            item { Section("阅读") }
+            item {
+                PanelBox(pad = 0) {
+                    SettingRow(Mark.READ, "阅读器设置", "音量键、方向键和翻页器") {
+                        showReadingSettings = true
+                    }
+                }
+            }
+        }
         if (Part.READ_YOU in active) {
             item { Section("RSS 阅读") }
             item {
@@ -139,10 +155,13 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
 
 @Composable
 private fun SettingRow(icon:Mark,title:String,sub:String,action:()->Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick=action).padding(11.dp),
+    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action).padding(11.dp),
         horizontalArrangement=Arrangement.spacedBy(13.dp),verticalAlignment=Alignment.CenterVertically) {
         Glyph(icon,Tide,22.dp)
-        Column(Modifier.weight(1f)) { Strong(title,16); Small(sub) }
+        Column(Modifier.weight(1f)) {
+            Strong(title, 16, modifier = Modifier.fillMaxWidth(), lines = 2)
+            Small(sub, modifier = Modifier.fillMaxWidth())
+        }
         Glyph(Mark.NEXT,Quiet,17.dp)
     }
 }
