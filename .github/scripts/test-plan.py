@@ -40,7 +40,8 @@ groups["transport17"] += " SyncMappingTest"
 groups["screens"] += " RssWorkflowTest#readYouInboxOpensFromMaintenanceAndKeepsFlagsExplicit"
 # Exercise the same RSS interactions on the existing API 37 device. The synthetic
 # preview journey also needs the gallery run, where the emulator exports its screenshots.
-groups["music17"] += " RssWorkflowTest CloudPlaylistTest"
+groups["feeds17"] = groups["feeds"]
+groups["music17"] += " CloudPlaylistTest"
 groups["music17"] += " DesktopActionsTest RealtimeSyncTest"
 groups["interactions"] += " GatewayStatusTest"
 groups["music17"] += " GatewayStatusTest"
@@ -62,7 +63,7 @@ suites = {
                 "original", "direct", "restarted"},
     "startup": {"startup"},
     "previews": {"original", "direct", "restarted"},
-    "music17": {"identity", "camera17", "music17", "transport17", "previousMusic", "musicCurrent", "musicRestart"},
+    "music17": {"identity", "camera17", "music17", "feeds17", "transport17", "previousMusic", "musicCurrent", "musicRestart"},
 }
 if set().union(*suites.values()) != set(groups):
     raise SystemExit("Assign each group to an emulator suite")
