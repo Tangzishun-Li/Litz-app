@@ -70,8 +70,14 @@ internal fun rememberOpsElapsed(view: OpsView): Long {
 @Composable
 internal fun OpsDesk(initialSection: Int = OPS_TAB_OVERVIEW, open: (Destination) -> Unit = {}) {
     val context = LocalContext.current
+    val view = rememberOpsView()
+    LaunchedEffect(view.prefs.enabled, initialSection) {
+        if (view.prefs.enabled && !view.loading && initialSection != OPS_TAB_SETTINGS) {
+            OpsCenter.refresh(context)
+        }
+    }
     OpsDeskContent(
-        view = rememberOpsView(),
+        view = view,
         initialSection = initialSection,
         open = open,
         onRefresh = { runCatching { OpsCenter.refresh(context) }.exceptionOrNull()?.message },
@@ -135,7 +141,7 @@ internal fun OpsDeskContent(
                 if (enabled) {
                     globalHealth.statusText +
                         (if (view.cached) "  ·  本机缓存" else "") +
-                        (view.summary?.let { "  ·  更新 " + opsTime(it.now) } ?: "")
+                        (latest?.let { "  ·  采样 " + opsTime(it.checked) } ?: "")
                 } else "默认关闭  ·  可在此开启",
             ) {
                 if (enabled) {
