@@ -3170,7 +3170,7 @@ class RssWorkflowTest {
                     android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
                 )
                 try {
-                    ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened == "brief-daily"
+                    site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened == "brief-daily"
                 } finally {
                     db.close()
                 }
@@ -3637,7 +3637,7 @@ class RssWorkflowTest {
                     android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
                 )
                 return try {
-                    ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened
+                    site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened
                 } finally {
                     db.close()
                 }
@@ -3728,7 +3728,7 @@ class RssWorkflowTest {
                 runBlocking { runCatching { InterestVault(c).load() } }
                 val batch = runBlocking { remote.fetch(query, directory) }
                 android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, remote.account), null).use { db ->
-                    val store = ReaderStore(db, remote.account, gateway = true)
+                    val store = site.litzs.pulse.rss.ReaderStore(db, remote.account, gateway = true)
                     store.saveSources(directory)
                     store.accept(query, batch, System.currentTimeMillis())
                 }
@@ -4019,7 +4019,7 @@ class RssWorkflowTest {
                     android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
                 )
                 return try {
-                    ReaderStore(db, source.account).shelf(System.currentTimeMillis())
+                    site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis())
                 } finally {
                     db.close()
                 }
@@ -4129,7 +4129,7 @@ class RssWorkflowTest {
                     android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
                 )
                 try {
-                    ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened == "brief-daily"
+                    site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened == "brief-daily"
                 } finally {
                     db.close()
                 }
@@ -4142,7 +4142,7 @@ class RssWorkflowTest {
                 android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
             )
             val shelf = try {
-                ReaderStore(db, source.account).shelf(System.currentTimeMillis())
+                site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis())
             } finally {
                 db.close()
             }
