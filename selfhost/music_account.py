@@ -6,6 +6,7 @@ import time
 from collections import OrderedDict
 
 import playlist_follow
+import music_quality
 from music_shelf import check
 
 
@@ -78,12 +79,17 @@ class AccountPlaylists:
             # Attach only job state and file size, never a path or receiver identity.
             with owner.connect() as conn:
                 keys = [i["key"] for i in result]
-                rows = conn.execute("SELECT track,state,bytes FROM jobs WHERE track IN (" +
+                rows = conn.execute("SELECT track,state,bytes,detail,quality,actual_quality FROM jobs WHERE track IN (" +
                                     ",".join("?" for _ in keys) + ")", keys)
-                jobs = {k: (state, size) for k, state, size in rows}
+                jobs = {k: (state, size, detail or "", quality or music_quality.AUTO, actual or "")
+                        for k, state, size, detail, quality, actual in rows}
             for song in result:
                 if song["key"] in jobs:
-                    song["state"], song["size"] = jobs[song["key"]]
+                    state, size, detail, quality, actual = jobs[song["key"]]
+                    song["state"], song["size"], song["detail"] = state, size, detail
+                    song["quality"] = quality
+                    song["actualQuality"] = actual
+                    song["qualityNote"] = music_quality.note_for(quality, actual)
         return {"items": result,
                 "total": len(items), "offset": offset,
                 "cursor": token if finish < len(items) else ""}

@@ -37,6 +37,20 @@ class Reply(io.BytesIO):
 FRAME = bytes.fromhex("ff fb 94 00") + bytes(380)  # 128 kbps / 48 kHz, 0.024 s
 TAG = b"ID3\x04\x00\x00\x00\x00\x00\x08" + b"cover123"
 FILE = TAG + FRAME * 500
+FRAME320 = bytes.fromhex("ff fb e0 00") + bytes(1040)  # 320 kbps / 44.1 kHz, 0.026 s
+FILE320 = TAG + FRAME320 * 460
+
+
+def synthetic_flac(seconds=12, rate=44100, channels=2, bits=16):
+    total = rate * seconds
+    stream = bytearray(34)
+    packed = (rate << 44) | ((channels - 1) << 41) | ((bits - 1) << 36) | total
+    stream[10:18] = packed.to_bytes(8, "big")
+    metadata = bytes([0x80, 0, 0, 34]) + bytes(stream)
+    return b"fLaC" + metadata + bytes([0xFF, 0xF8]) + bytes(2048)
+
+
+FLAC = synthetic_flac()
 RIGHTS = dict(id=701, fee=0, st=0, pl=320000, dl=320000)
 COVER = "https://p1.music.126.net/cover.jpg"
 OPTION = "LITZ_NAS_ACCOUNT_AUDIO"
@@ -88,11 +102,47 @@ class AccountDelivery(unittest.TestCase):
         body = json.dumps(dict(code=row["code"], kind=kind))
         return row["id"], self.lib.worker("/agent/join", "", body)["token"]
 
-    def claim(self, audio="v1"):
+    def claim(self, audio="v1", **caps):
         data = {} if not audio else dict(audio=audio)
+        data.update(caps)
         self.offer = self.lib.worker("/agent/claim", self.auth, json.dumps(data))
         self.request = {k: self.offer[k] for k in ("job", "lease")}
         return self.offer
+
+    def route_http(self, settings=None, audio_reply=None, settings_status=200):
+        audio_reply = audio_reply or self.reply
+        current = {"path": ""}
+        def request(method, path, **kwargs):
+            current["path"] = path
+        def respond():
+            if current["path"].startswith("/music/settings"):
+                if isinstance(settings, bytes):
+                    body = settings
+                elif settings is None:
+                    body = json.dumps({"audioQualityOptions": {"netease": []}}).encode()
+                else:
+                    body = json.dumps(settings).encode()
+                reply = Reply(body, settings_status)
+                reply.headers.replace_header("Content-Type", "application/json")
+                return reply
+            return audio_reply
+        self.local.return_value.request.side_effect = request
+        self.local.return_value.getresponse.side_effect = respond
+        return current
+
+    def settings(self, values, warning=None):
+        payload = {"audioQualityOptions": {"netease": [{"value": value} for value in values]}}
+        if warning is not None:
+            payload["audioQualityWarnings"] = {"netease": warning}
+        return payload
+
+    def set_duration(self, seconds):
+        self.track = dict(self.track, duration=seconds)
+        self.lib.remember_tracks([self.track])
+
+    def job(self):
+        with self.lib.connect() as c:
+            return dict(c.execute("SELECT * FROM jobs").fetchone())
 
     def send(self, auth=None, body=None, **changes):
         env = {}
@@ -409,3 +459,213 @@ class AccountDelivery(unittest.TestCase):
                 self.assertEqual([COVER] if cover == COVER else None, params.get("cover"))
                 self.assertNotIn("quality", params)
             self.assertTrue(next(target.glob("*.flac")).is_file())
+
+    def test_quality_capability_declares_account_and_receiver_limits(self):
+        self.route_http(self.settings(["standard", "higher", "high", "lossless"]))
+        # Existing receiver declares only the v1 MP3 delivery contract.
+        self.claim()
+        caps = self.lib.qualities()
+        self.assertTrue(caps["manual"])
+        by = {option["value"]: option for option in caps["options"]}
+        self.assertEqual(["auto", "standard", "higher", "high", "lossless"],
+                         [option["value"] for option in caps["options"]])
+        self.assertTrue(by["auto"]["available"])
+        for value in ("standard", "higher", "high"):
+            self.assertTrue(by[value]["available"])
+            self.assertEqual("", by[value]["reason"])
+        self.assertFalse(by["lossless"]["available"])
+        self.assertEqual("receiver_format", by["lossless"]["reason"])
+        self.assertEqual(["mp3"], caps["receiver"]["formats"])
+        self.assertIn("FLAC", by["lossless"]["reasonText"])
+        with self.assertRaises(audio.Problem) as bad:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "lossless"})
+        self.assertEqual((409, "quality_receiver"), (bad.exception.status, bad.exception.code))
+        with self.assertRaises(audio.Problem) as invalid:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "8k"})
+        self.assertEqual((400, "quality_invalid"), (invalid.exception.status, invalid.exception.code))
+        with self.lib.connect() as c:
+            other = dict(self.track, source="qq")
+            c.execute("UPDATE tracks SET item=? WHERE id=?",
+                      (json.dumps(other, ensure_ascii=False), self.track["key"]))
+        with self.assertRaises(audio.Problem) as foreign:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.assertEqual((409, "quality_unavailable"),
+                         (foreign.exception.status, foreign.exception.code))
+
+    def test_receiver_max_bytes_bounds_quality_options_and_queue(self):
+        self.route_http(self.settings(["standard", "higher", "high", "lossless"]))
+        self.claim(formats=["mp3", "flac"], max_bytes=1_100_000)
+        caps = self.lib.qualities()
+        by = {option["value"]: option for option in caps["options"]}
+        self.assertFalse(by["lossless"]["available"])
+        self.assertEqual("receiver_limit", by["lossless"]["reason"])
+        self.assertTrue(by["high"]["available"])
+        self.assertEqual(1, by["high"]["maxDuration"])
+        with self.assertRaises(audio.Problem) as limited:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.assertEqual((409, "quality_limit"),
+                         (limited.exception.status, limited.exception.code))
+
+    def test_receiver_maps_gateway_quality_failure_code(self):
+        self.route_http(self.settings(["standard", "higher", "high"]))
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        claim = self.claim()
+        req = receiver._account_request(claim, self.token)
+        failure = HTTPError(receiver.EDGE + "audio", 409, "", {},
+                            io.BytesIO(b'{"code":"quality_preview"}'))
+        with patch.object(receiver.client, "open", side_effect=failure):
+            self.assertEqual(("quality_preview", 0), receiver.receive(self.track, self.home, delivery=req))
+        self.assertTrue(self.lib.worker("/agent/finish", self.auth, json.dumps(
+            dict(job=claim["job"], lease=claim["lease"], detail="quality_preview", bytes=0)))["ok"])
+        self.assertEqual("quality_preview", self.job()["detail"])
+
+    def test_old_upstream_without_capability_offers_only_safe_auto(self):
+        self.route_http(b"{}", settings_status=200)
+        caps = self.lib.qualities()
+        self.assertFalse(caps["manual"])
+        by = {option["value"]: option for option in caps["options"]}
+        self.assertTrue(by["auto"]["available"])
+        for value in ("standard", "higher", "high", "lossless"):
+            self.assertFalse(by[value]["available"])
+            self.assertEqual("upstream_unavailable", by[value]["reason"])
+        with self.assertRaises(audio.Problem) as unavailable:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.assertEqual((409, "quality_unsupported"),
+                         (unavailable.exception.status, unavailable.exception.code))
+        # Explicit and legacy auto queues remain on the old safe standard/high path.
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.assertEqual(1, self.lib.control({"op": "queue", "keys": [self.track["key"]]})["count"])
+        self.assertEqual("auto", self.job()["quality"])
+        self.assertEqual(0, self.lib.control({"op": "queue", "keys": [self.track["key"]],
+                                              "quality": "auto"})["count"])
+        self.assertEqual("auto", self.job()["quality"])
+
+    def test_manual_choice_reports_downgrade_and_preserves_retry_selection(self):
+        self.route_http(self.settings(["standard", "higher", "high"]))
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.assertEqual("high", self.job()["quality"])
+        claim = self.claim()
+        self.assertEqual("high", claim["quality"])
+        self.permissions()
+        code, _, stream = self.send()
+        self.assertEqual(200, code)
+        body = b"".join(stream)
+        self.assertEqual(FILE, body[:-32])
+        job = self.job()
+        self.assertEqual(("high", "standard"), (job["quality"], job["actual_quality"]))
+        path = urlsplit(self.local.return_value.request.call_args.args[1])
+        self.assertEqual(["/music/download"], [path.path])
+        self.assertEqual(["high"], parse_qs(path.query)["quality"])
+        receipt = dict(job=self.request["job"], lease=self.request["lease"],
+                       detail="saved", bytes=len(FILE))
+        self.assertTrue(self.lib.worker("/agent/finish", self.auth, json.dumps(receipt))["ok"])
+        row = self.lib.status({"group": "done"})["items"][0]
+        self.assertEqual(("high", "standard"), (row["quality"], row["actualQuality"]))
+        self.assertIn("已降档", row["qualityNote"])
+        self.assertIn("标准音质 128k", row["qualityNote"])
+
+        # A failed manual task keeps its selected tier when retried without an override.
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        claim = self.claim()
+        self.permissions(dl=128000)
+        code, _, stream = self.send()
+        self.assertEqual(409, code)
+        denied = json.loads(b"".join(stream))
+        self.assertEqual("quality_rights", denied["code"])
+        self.assertTrue(self.lib.worker("/agent/finish", self.auth, json.dumps(
+            dict(job=claim["job"], lease=claim["lease"], detail="quality_rights", bytes=0)))["ok"])
+        failed = self.job()
+        self.assertEqual(("failed", "high", "quality_rights"),
+                         (failed["state"], failed["quality"], failed["detail"]))
+        self.assertEqual(1, self.lib.control({"op": "retry", "keys": [self.track["key"]]})["count"])
+        retried = self.job()
+        self.assertEqual(("waiting", "high", ""),
+                         (retried["state"], retried["quality"], retried["detail"]))
+
+    def test_manual_choice_rejects_preview_rights_and_resource_limit(self):
+        self.route_http(self.settings(["standard", "higher", "high"]))
+        self.permissions(pl=320000, dl=128000)
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        claim = self.claim()
+        code, _, stream = self.send()
+        self.assertEqual(409, code)
+        self.assertEqual("quality_rights", json.loads(b"".join(stream))["code"])
+        self.lib.worker("/agent/finish", self.auth, json.dumps(
+            dict(job=claim["job"], lease=claim["lease"], detail="quality_rights", bytes=0)))
+
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        claim = self.claim()
+        self.permissions(freeTrialInfo={"start": 0})
+        code, _, stream = self.send()
+        self.assertEqual(409, code)
+        self.assertEqual("quality_preview", json.loads(b"".join(stream))["code"])
+        self.lib.worker("/agent/finish", self.auth, json.dumps(
+            dict(job=claim["job"], lease=claim["lease"], detail="quality_preview", bytes=0)))
+
+        # 400 seconds exceeds the bounded high-tier work limit even though rights exist.
+        self.permissions()
+        self.set_duration(400)
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        with self.assertRaises(audio.Problem) as limit:
+            self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "high"})
+        self.assertEqual((409, "quality_limit"), (limit.exception.status, limit.exception.code))
+        self.assertFalse(self.job_exists())
+        # Standard is still available for the same long track under the existing safe ceiling.
+        self.assertEqual(1, self.lib.control({"op": "queue", "keys": [self.track["key"]],
+                                              "quality": "standard"})["count"])
+        self.assertEqual("standard", self.job()["quality"])
+
+    def test_lossless_requires_flac_receiver_and_validates_delivery(self):
+        self.route_http(self.settings(["standard", "higher", "high", "lossless"]))
+        # First claim declares a FLAC-capable receiver for subsequent jobs.
+        self.claim(formats=["mp3", "flac"], max_bytes=audio.LIMIT)
+        caps = self.lib.qualities()
+        by = {option["value"]: option for option in caps["options"]}
+        self.assertTrue(by["lossless"]["available"])
+        with self.lib.connect() as c:
+            c.execute("DELETE FROM jobs")
+        self.permissions(pl=999000, dl=999000)
+        flac_reply = Reply(FLAC)
+        flac_reply.headers.replace_header("Content-Type", "audio/flac")
+        self.route_http(self.settings(["standard", "higher", "high", "lossless"]),
+                        audio_reply=flac_reply)
+        self.lib.control({"op": "queue", "keys": [self.track["key"]], "quality": "lossless"})
+        self.assertEqual("lossless", self.job()["quality"])
+        claim = self.claim(formats=["mp3", "flac"], max_bytes=audio.LIMIT)
+        self.assertEqual("lossless", claim["quality"])
+        req = receiver._account_request(claim, self.token)
+        def download(request, timeout):
+            code, metadata, stream = self.send(request.get_header("Authorization"), request.data)
+            self.assertEqual(200, code)
+            payload = Reply(b"".join(stream))
+            payload.headers = metadata
+            return payload
+        with patch.object(receiver.client, "open", side_effect=download):
+            self.assertEqual(("saved", len(FLAC)),
+                             receiver.receive(self.track, self.home, delivery=req))
+        audio_path = urlsplit(self.local.return_value.request.call_args.args[1])
+        self.assertEqual("/music/download", audio_path.path)
+        self.assertEqual(["lossless"], parse_qs(audio_path.query)["quality"])
+        self.assertEqual(("lossless", "lossless"),
+                         (self.job()["quality"], self.job()["actual_quality"]))
+        receipt = dict(job=claim["job"], lease=claim["lease"], detail="saved",
+                       bytes=len(FLAC))
+        self.assertTrue(self.lib.worker("/agent/finish", self.auth, json.dumps(receipt))["ok"])
+        self.assertEqual("done", self.job()["state"])
+        self.assertEqual("lossless", self.lib.status({"group": "done"})["items"][0]["actualQuality"])
+
+    def job_exists(self):
+        with self.lib.connect() as c:
+            return bool(c.execute("SELECT 1 FROM jobs").fetchone())

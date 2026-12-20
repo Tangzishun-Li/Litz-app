@@ -18,6 +18,9 @@ internal data class Track(
     val document: String = "",
     val nasCover: String = "",
     val pressing: Pressing,
+    val quality: String = "",
+    val actualQuality: String = "",
+    val qualityNote: String = "",
 ) {
     // Keep the 5.1 and 5.2 JVM constructor used when seeding upgrade fixtures.
     constructor(key:String, name:String, artist:String, album:String, source:String, duration:Int,
@@ -44,7 +47,7 @@ internal data class Track(
 
     val issue
         get() =
-            when (detail) {
+            musicQualityIssue(detail) ?: when (detail) {
                 "timeout" -> "领取超时"
                 "storage" -> "飞牛目录或空间不足"
                 "revoked" -> "绑定已解除"
@@ -53,6 +56,25 @@ internal data class Track(
                 "unavailable" -> "来源暂不可用"
                 else -> "下载失败"
             }
+
+    val qualitySummary
+        get() {
+            if (quality !in MUSIC_QUALITY_VALUES || state !in setOf("waiting", "working", "failed", "done"))
+                return ""
+            if (qualityNote.isNotBlank()) return qualityNote
+            val selected = quality
+            val actual = actualQuality.takeIf { it in MUSIC_QUALITY_VALUES && it != MUSIC_QUALITY_AUTO }.orEmpty()
+            return when {
+                selected == MUSIC_QUALITY_AUTO && actual.isNotEmpty() ->
+                    "自动档：实际 " + musicQualityLabel(actual)
+                selected == MUSIC_QUALITY_AUTO -> "自动档"
+                actual.isNotEmpty() && actual != selected ->
+                    "已降档：所选 " + musicQualityLabel(selected) + "，实际 " + musicQualityLabel(actual)
+                actual.isNotEmpty() ->
+                    "所选 " + musicQualityLabel(selected) + "，实际 " + musicQualityLabel(actual)
+                else -> "所选 " + musicQualityLabel(selected)
+            }
+        }
 
     companion object {
         val origins =
@@ -74,17 +96,23 @@ internal data class Track(
             return List(arr.length()) { i ->
                 val t = arr.getJSONObject(i)
                 Track(
-                    t.getString("key"),
-                    t.getString("name"),
-                    t.optString("artist"),
-                    t.optString("album"),
-                    t.optString("source"),
-                    t.optInt("duration"),
-                    t.getString("kind"),
-                    t.optString("state"),
-                    t.optString("detail"),
-                    t.optLong("size"),
-                    t.optString("cover").takeIf { it.startsWith("https://") }.orEmpty(),
+                    key = t.getString("key"),
+                    name = t.getString("name"),
+                    artist = t.optString("artist"),
+                    album = t.optString("album"),
+                    source = t.optString("source"),
+                    duration = t.optInt("duration"),
+                    kind = t.getString("kind"),
+                    state = t.optString("state"),
+                    detail = t.optString("detail"),
+                    bytes = t.optLong("size"),
+                    cover = t.optString("cover").takeIf { it.startsWith("https://") }.orEmpty(),
+                    pressing = Pressing.Empty,
+                    quality = t.optString("quality").takeIf { it in MUSIC_QUALITY_VALUES }.orEmpty(),
+                    actualQuality = t.optString("actualQuality").takeIf {
+                        it in MUSIC_QUALITY_VALUES && it != MUSIC_QUALITY_AUTO
+                    }.orEmpty(),
+                    qualityNote = t.optString("qualityNote").take(160),
                 )
             }
         }
@@ -104,9 +132,22 @@ internal object MusicApi {
         return Track.parse(Station.call(p, "/music/search", request))
     }
 
-    suspend fun control(p: Pairing?, op: String, keys: List<String>): Int {
+    suspend fun control(p: Pairing?, op: String, keys: List<String>, quality: String? = null): Int {
         val data = JSONObject().put("op", op).put("keys", JSONArray(keys))
+        if (quality != null && quality in MUSIC_QUALITY_VALUES) data.put("quality", quality)
         return Station.call(p, "/music/control", data).optInt("count")
+    }
+
+    /** Null means the server has no capability declaration (old gateway) or it is temporarily unavailable. */
+    suspend fun qualities(p: Pairing?): MusicQualitySupport? {
+        if (!Seoul.supports(p)) return null
+        return try {
+            MusicQualitySupport.parse(Station.call(p, "/music/qualities"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
 }

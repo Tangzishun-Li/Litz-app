@@ -106,7 +106,7 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
             note = "授权或歌单已变更，请刷新网易云歌单"
         }
     }
-    fun operate(op: String, rows: List<Track>) {
+    fun operate(op: String, rows: List<Track>, quality: String? = null) {
         if (working) return
         note = ""
         working = true
@@ -114,11 +114,16 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
             try {
                 val ticket = api.cache.ticket()
                 current?.let { api.cache.checkCard(ticket, it) }
-                val count = api.act(op, rows)
+                val count = api.act(op, rows, quality)
                 ensureActive()
                 api.cache.verify(ticket)
                 note = if (op == "save") "已加入服务器收藏"
-                else if (count > 0) "已添加 " + count + " 个入库任务，可在任务里查看"
+                else if (count > 0) {
+                    val label = if (op == "queue" && quality != null)
+                        "（" + (if (quality == MUSIC_QUALITY_AUTO) "自动档" else musicQualityLabel(quality)) + "）"
+                    else ""
+                    "已添加 " + count + " 个入库任务" + label + "，可在任务里查看"
+                }
                 else "已在任务或入库记录中，未重复提交"
                 if (op == "queue") {
                     val keys = rows.map { it.key }.distinct()
@@ -285,7 +290,7 @@ internal fun CloudPlaylistBrowser(api: AccountLibrary, close: () -> Unit, search
 private fun ColumnScope.CloudSongs(
     api: AccountLibrary, card: AccountCard, play: (List<Track>, Track?) -> Unit,
     submitted: Set<String>, busy: Boolean,
-    act: (String, List<Track>) -> Unit,
+    act: (String, List<Track>, String?) -> Unit,
     fromHearts: Boolean, reload: Int, displayedAt: (Long) -> Unit,
 ) {
     val c = LocalContext.current
@@ -413,7 +418,7 @@ private fun ColumnScope.CloudSongs(
                 }) {
                     Glyph(Mark.ADD, Tide, 22.dp, "所选加到队尾")
                 }
-                IconButton(enabled = !busy && subset.size in 1..100, onClick = { act("save", subset) }) {
+                IconButton(enabled = !busy && subset.size in 1..100, onClick = { act("save", subset, null) }) {
                     Glyph(Mark.CLOUD, Tide, 22.dp, "服务器收藏所选")
                 }
                 FilledTonalButton(enabled = !busy && subset.isNotEmpty(), onClick = { approve = subset }) { Text("交给飞牛") }
@@ -444,11 +449,13 @@ private fun ColumnScope.CloudSongs(
                         val hint = when {
                             copy != null -> if (copies?.preferred(song) != null) "飞牛播放" else "手机离线 · 飞牛可选"
                             song.state == "done" -> "已写入 · 核对飞牛版本"
-                            song.state == "failed" -> "入库未完成 · 在任务中重试"
+                            song.state == "failed" -> "入库未完成 · " + song.issue + " · 在任务中重试"
                             song.key in submitted || song.state in setOf("waiting", "working") -> "已有入库任务"
                             else -> ""
                         }
-                        if (hint.isNotEmpty()) Small(hint, Tide)
+                        val quality = song.qualitySummary
+                        val detail = listOf(hint, quality).filter { it.isNotBlank() }.joinToString(" · ")
+                        if (detail.isNotEmpty()) Small(detail, Tide, lines = 2)
                     }
                     if (picking) Checkbox(i in selection, null)
                     else {
@@ -493,7 +500,7 @@ private fun ColumnScope.CloudSongs(
                 if ((fromHearts || song.key in hearts) && copies?.likes?.contains(song.key) == true) {
                     Shortcut(Mark.BOOKMARK, "移出本机收藏", "保留网易云红心") { more = null; like(song, true) }
                 }
-                Shortcut(Mark.BOOKMARK, "加入服务器收藏", "保留歌曲来源，不修改网易云账号") { more = null; act("save", listOf(song)) }
+                Shortcut(Mark.BOOKMARK, "加入服务器收藏", "保留歌曲来源，不修改网易云账号") { more = null; act("save", listOf(song), null) }
                 Shortcut(Mark.BOOKMARK, "添加到 Litz 歌单", "可以和飞牛、本地歌曲放在一起") { more = null; save = listOf(song) }
                 if (copy == null && song.state != "done") Shortcut(Mark.SERVER, "交给飞牛", "先核对，再加入音频入库任务") {
                     more = null
@@ -512,9 +519,10 @@ private fun ColumnScope.CloudSongs(
         }
     }
     approve?.let { selected ->
-        CloudQueueDialog(selected, submitted, copies, busy, { approve = null }) { songs ->
+        val probe: suspend () -> MusicQualitySupport? = { api.qualities() }
+        CloudQueueDialog(selected, submitted, copies, busy, { approve = null }, probe) { songs, quality ->
             approve = null
-            act("queue", songs)
+            act("queue", songs, quality)
         }
     }
 }

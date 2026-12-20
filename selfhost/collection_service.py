@@ -18,6 +18,7 @@ from urllib.request import Request
 
 from sampler import http
 import music_shelf
+import music_quality
 import nas_delivery
 import playlist_follow
 from music_account import AccountPlaylists
@@ -195,6 +196,7 @@ class Library:
                   id TEXT PRIMARY KEY, track TEXT UNIQUE NOT NULL,
                   state TEXT NOT NULL, changed INTEGER NOT NULL, lease TEXT,
                   tries INTEGER DEFAULT 0, detail TEXT DEFAULT '', bytes INTEGER DEFAULT 0,
+                  quality TEXT NOT NULL DEFAULT 'auto', actual_quality TEXT NOT NULL DEFAULT '',
                   FOREIGN KEY(track) REFERENCES tracks(id));
                 CREATE TABLE IF NOT EXISTS job_receipts(
                   job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, proof TEXT NOT NULL);
@@ -204,6 +206,11 @@ class Library:
             music_shelf.install(conn)
             nas_delivery.ensure(conn)
             playlist_follow.install(conn)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+            if "quality" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN quality TEXT NOT NULL DEFAULT 'auto'")
+            if "actual_quality" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN actual_quality TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def connect(self):
@@ -320,7 +327,10 @@ class Library:
                 size = data.get("bytes", 0)
                 check(type(size) is int and 0 <= size <= 1024**3)
                 detail = data.get("detail")
-                check(detail in ("saved", "exists", "unavailable", "storage", "invalid", "timeout", "engine"))
+                check(detail in ("saved", "exists", "unavailable", "storage", "invalid", "timeout",
+                                 "engine", "quality_rights", "quality_paid", "quality_preview",
+                                 "quality_limit", "quality_receiver", "quality_format",
+                                 "quality_upstream", "quality_unsupported", "quality_unavailable"))
                 check(valid_id(data.get("job")) and valid_id(data.get("lease")))
                 ok = detail in ("saved", "exists")
                 check(not ok or size > 0)
@@ -408,12 +418,45 @@ class Library:
                       "id NOT IN (SELECT track FROM jobs) AND id NOT IN (SELECT track FROM song_list_items) "
                       "ORDER BY accessed DESC,rowid DESC LIMIT -1 OFFSET 3000)")
 
+    def quality_snapshot(self):
+        with self.connect() as c:
+            receiver = nas_delivery.receiver_capabilities(c)
+        if not nas_delivery._enabled():
+            return music_quality.capabilities(
+                upstream=None, error="quality_unsupported",
+                receiver_formats=receiver["formats"], receiver_max=receiver["maxBytes"])
+        upstream = None
+        error = ""
+        try:
+            upstream = nas_delivery.probe_settings(ORIGIN)
+        except Problem:
+            error = "quality_unsupported"
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+            error = "quality_unsupported"
+        return music_quality.capabilities(
+            upstream=upstream, error=error,
+            receiver_formats=receiver["formats"], receiver_max=receiver["maxBytes"])
+
+    def qualities(self):
+        return self.quality_snapshot()
+
     def control(self, data):
         now = int(time.time())
         op = data.get("op")
         keys = data.get("keys", [])
         check(op in ("queue", "cancel", "retry", "save", "forget", "pause", "resume"))
         check(isinstance(keys, list) and len(keys) <= 100 and all(valid_id(i) for i in keys))
+        quality = data.get("quality")
+        if quality is not None:
+            check(isinstance(quality, str) and quality in music_quality.VALUES, 400, "quality_invalid")
+            check(op in ("queue", "retry"), 400, "quality_invalid")
+        snapshot = None
+        if op in ("queue", "retry") and quality in music_quality.MANUAL:
+            check(bool(keys), 400, "invalid")
+            snapshot = self.quality_snapshot()
+            option = music_quality.option_for(snapshot, quality)
+            check(option is not None and option.get("available"), 409,
+                  music_quality.problem_code(snapshot, quality))
         count = 0
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
@@ -424,17 +467,35 @@ class Library:
             for key in dict.fromkeys(keys):
                 r = c.execute("SELECT item FROM tracks WHERE id=?", (key,)).fetchone()
                 check(r, 404, "expired")
+                item = json.loads(r[0])
                 if op == "queue":
-                    check(json.loads(r[0])["kind"] == "song")
-                    changed = c.execute("INSERT OR IGNORE INTO jobs(id,track,state,changed) VALUES(?,?,'waiting',?)",
-                                        (secrets.token_hex(12), key, now))
+                    check(item["kind"] == "song")
+                    chosen = quality if quality is not None else music_quality.AUTO
+                    if chosen in music_quality.MANUAL:
+                        check(item.get("source") == "netease", 409, "quality_unavailable")
+                        problem = music_quality.track_problem(snapshot, chosen, item.get("duration"))
+                        check(not problem, 409, problem)
+                    changed = c.execute(
+                        "INSERT OR IGNORE INTO jobs(id,track,state,changed,quality) VALUES(?,?,'waiting',?,?)",
+                        (secrets.token_hex(12), key, now, chosen))
                 elif op in ("save", "forget"):
                     changed = c.execute("UPDATE tracks SET saved=? WHERE id=?", (now if op == "save" else 0, key))
                 elif op == "cancel":
                     changed = c.execute("DELETE FROM jobs WHERE track=? AND state IN ('waiting','failed')", (key,))
                 else:
-                    changed = c.execute("UPDATE jobs SET state='waiting', tries=0,detail='',changed=? "
-                                        "WHERE track=? AND state='failed'", (now, key))
+                    if quality is not None:
+                        if quality in music_quality.MANUAL:
+                            check(item.get("source") == "netease", 409, "quality_unavailable")
+                            problem = music_quality.track_problem(snapshot, quality, item.get("duration"))
+                            check(not problem, 409, problem)
+                        changed = c.execute(
+                            "UPDATE jobs SET state='waiting', tries=0, detail='', actual_quality='', "
+                            "changed=?, quality=? WHERE track=? AND state='failed'",
+                            (now, quality, key))
+                    else:
+                        changed = c.execute(
+                            "UPDATE jobs SET state='waiting', tries=0, detail='', actual_quality='', "
+                            "changed=? WHERE track=? AND state='failed'", (now, key))
                 count += changed.rowcount
             if op in ("queue", "retry"):
                 check(c.execute("SELECT count(*) FROM jobs WHERE state IN ('waiting','working')").fetchone()[0]
@@ -452,15 +513,25 @@ class Library:
             counts = dict(c.execute("SELECT state,COUNT(*) FROM jobs GROUP BY state"))
             counts["saved"] = c.execute("SELECT COUNT(*) FROM tracks WHERE saved>0").fetchone()[0]
             if group == "saved":
-                sql = ("SELECT t.item,'saved' state,t.saved changed,'' detail,0 bytes FROM tracks t WHERE "
+                sql = ("SELECT t.item,'saved' state,t.saved changed,'' detail,0 bytes,"
+                       "'' quality,'' actual_quality FROM tracks t WHERE "
                        "t.saved>0 ORDER BY t.saved DESC,t.rowid DESC")
             else:
-                sql = ("SELECT t.item,j.state,j.changed,j.detail,j.bytes FROM jobs j JOIN tracks t ON j.track=t.id "
+                sql = ("SELECT t.item,j.state,j.changed,j.detail,j.bytes,j.quality,j.actual_quality "
+                       "FROM jobs j JOIN tracks t ON j.track=t.id "
                        + ("WHERE j.state='done' " if group == "done" else "WHERE j.state!='done' ")
                        + "ORDER BY (j.state='working') DESC,j.changed DESC,j.rowid DESC")
             rows = c.execute(sql + " LIMIT 81 OFFSET ?", (page*80,)).fetchall()
-            items = [dict(public_track(json.loads(r["item"])), state=r["state"], at=r["changed"],
-                          detail=r["detail"], size=r["bytes"]) for r in rows[:80]]
+            items = []
+            for r in rows[:80]:
+                item = dict(public_track(json.loads(r["item"])), state=r["state"], at=r["changed"],
+                            detail=r["detail"], size=r["bytes"])
+                if group != "saved":
+                    quality = r["quality"] or music_quality.AUTO
+                    actual = r["actual_quality"] or ""
+                    item.update(quality=quality, actualQuality=actual,
+                                qualityNote=music_quality.note_for(quality, actual))
+                items.append(item)
             return {"items": items, "nas": dict(nas) if nas else None, "counts": counts,
                     "more": len(rows) > 80, "paused": self.paused(c), "at": int(time.time())}
 
@@ -478,6 +549,8 @@ class Library:
                 return self.costs.read(detail[1])
             if path == "/music/status":
                 return self.status()
+            if path == "/music/qualities":
+                return self.qualities()
             raise Problem(404)
         if path == "/music/netease":
             return self.netease.request(self, ORIGIN, body)

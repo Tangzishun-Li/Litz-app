@@ -109,6 +109,11 @@ internal object Seoul {
                         "limit" -> "最多可连接 32 台额外设备"
                         "queue_full" -> "队列已满，请先处理待下载任务"
                         "expired" -> "记录已过期，请重新搜索"
+                        "quality_invalid" -> "请选择有效的音质档位"
+                        "quality_unsupported" -> "当前服务器未声明音质能力，请使用自动档"
+                        "quality_unavailable" -> "当前网易云账号未验证所选音质，请改选可用档位"
+                        "quality_receiver" -> "飞牛接收端不支持所选音质格式"
+                        "quality_limit" -> "所选歌曲超出该音质档位的时长或大小上限"
                         "engine",
                         "upstream" -> "暂时无法从来源取得内容，请稍后再试或更换来源"
                         else -> null

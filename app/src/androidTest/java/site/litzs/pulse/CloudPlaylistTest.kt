@@ -496,6 +496,126 @@ class CloudPlaylistTest {
         assertEquals("queue" to listOf(tracks.getJSONObject(1).getString("key")), writes.last())
     }
 
+    @Test fun manualQueueQualityOptionsSubmitChosenTierAndShowUnavailableReasons() {
+        val liked = item(861, "听众喜欢的音乐", "playlist")
+        val tracks = JSONArray().put(item(961, "雨后")).put(item(962, "橘子汽水"))
+        val card = JSONObject().put("state", "ready").put("items", JSONArray().put(liked))
+        val writes = CopyOnWriteArrayList<Triple<String, List<String>, String?>>()
+        val support = MusicQualitySupport.parse(JSONObject()
+            .put("manual", true)
+            .put("note", "")
+            .put("options", JSONArray()
+                .put(JSONObject().put("value", "auto").put("available", true).put("maxDuration", 900))
+                .put(JSONObject().put("value", "standard").put("available", true).put("maxDuration", 900))
+                .put(JSONObject().put("value", "higher").put("available", true).put("maxDuration", 360))
+                .put(JSONObject().put("value", "high").put("available", true).put("maxDuration", 360))
+                .put(JSONObject().put("value", "lossless").put("available", false)
+                    .put("reason", "receiver_format")
+                    .put("reasonText", "飞牛接收端未声明支持并校验 FLAC 格式")))
+            .put("receiver", JSONObject().put("formats", JSONArray().put("mp3"))))!!
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> card
+                "open" -> JSONObject().put("items", tracks).put("total", 2).put("offset", 0)
+                else -> error("unexpected operation")
+            }
+        }, { _, _ -> error("quality control should be used") },
+            qualityProbe = { support },
+            qualityControl = { action, keys, quality ->
+                writes.add(Triple(action, keys, quality))
+                keys.size
+            })
+        ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("听众喜欢的音乐").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("听众喜欢的音乐").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("橘子汽水").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("多选歌曲").performClick()
+        ui.onNodeWithText("橘子汽水").performClick()
+        ui.onNodeWithText("交给飞牛").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("入库音质").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("较高品质 192k").assertExists()
+        ui.onNodeWithText("无损音质").assertExists()
+        ui.onNodeWithText("飞牛接收端未声明支持并校验 FLAC 格式").assertExists()
+        ui.onNodeWithTag("quality-lossless").assertIsNotEnabled()
+        ui.onNodeWithTag("quality-higher").performScrollTo().performClick()
+        ui.onNodeWithText("当前选择：较高品质 192k").assertExists()
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasText("加入队列") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("加入队列").performClick()
+        ui.waitUntil(5_000) { writes.size == 1 }
+        assertEquals(Triple("queue", listOf(tracks.getJSONObject(1).getString("key")), "higher"),
+            writes.single())
+    }
+
+    @Test fun legacyQueueDialogStatesNoManualQualityAndKeepsSafeAutoRequest() {
+        val liked = item(871, "旧服务喜欢", "playlist")
+        val tracks = JSONArray().put(item(971, "旧服务曲目"))
+        val card = JSONObject().put("state", "ready").put("items", JSONArray().put(liked))
+        val writes = CopyOnWriteArrayList<List<String>>()
+        val qualityWrites = CopyOnWriteArrayList<String>()
+        val api = AccountLibrary({ request ->
+            when (request.getString("op")) {
+                "lists" -> card
+                "open" -> JSONObject().put("items", tracks).put("total", 1).put("offset", 0)
+                else -> error("unexpected operation")
+            }
+        }, { _, keys -> writes.add(keys); keys.size },
+            qualityControl = { _, _, _ -> qualityWrites.add("unexpected"); 0 })
+        ui.setContent { ChajianTheme { CloudPlaylistBrowser(api, {}) { _, _ -> } } }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("旧服务喜欢").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("旧服务喜欢").performClick()
+        ui.waitUntil(10_000) { ui.onAllNodesWithText("旧服务曲目").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("多选歌曲").performClick()
+        ui.onNodeWithText("旧服务曲目").performClick()
+        ui.onNodeWithText("交给飞牛").performClick()
+        ui.waitUntil(10_000) {
+            ui.onAllNodesWithText("当前服务器不支持手动音质选择", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("较高品质 192k").assertDoesNotExist()
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasText("加入队列") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("加入队列").performClick()
+        ui.waitUntil(5_000) { writes.size == 1 }
+        assertEquals(listOf(tracks.getJSONObject(0).getString("key")), writes.single())
+        assertTrue(qualityWrites.isEmpty())
+    }
+
+    @Test fun queueStatusKeepsSelectedActualDowngradeAndQualityFailureReasons() {
+        val done = Track.parse(JSONObject().put("items", JSONArray().put(
+            item(951, "降档曲目").put("state", "done").put("quality", "high")
+                .put("actualQuality", "standard")
+                .put("qualityNote", "已降档：所选 高品质 320k，实际 标准音质 128k")))).single()
+        assertEquals("high", done.quality)
+        assertEquals("standard", done.actualQuality)
+        assertTrue(done.qualitySummary.contains("已降档"))
+        assertTrue(done.qualitySummary.contains("标准音质 128k"))
+        val auto = done.copy(quality = "auto", actualQuality = "high",
+            qualityNote = "自动档：实际 高品质 320k")
+        assertTrue(auto.qualitySummary.startsWith("自动档"))
+        assertTrue(auto.qualitySummary.contains("高品质 320k"))
+        listOf(
+            "quality_rights" to "无权",
+            "quality_paid" to "付费",
+            "quality_preview" to "试听",
+            "quality_limit" to "上限",
+            "quality_receiver" to "接收端",
+            "quality_format" to "格式",
+        ).forEach { (detail, expected) ->
+            assertTrue(done.copy(state = "failed", detail = detail).issue.contains(expected))
+        }
+        val support = MusicQualitySupport.parse(JSONObject().put("manual", true)
+            .put("options", JSONArray()
+                .put(JSONObject().put("value", "auto").put("available", true))
+                .put(JSONObject().put("value", "lossless").put("available", false)
+                    .put("reason", "account_unavailable"))))!!
+        assertFalse(support.option("lossless")!!.available)
+        assertEquals("account_unavailable", support.option("lossless")!!.reason)
+        assertTrue(support.option("lossless")!!.reasonText.contains("未验证"))
+    }
+
     @Test fun cookieParsingIsBoundedAndOnlyRetainsLoginFieldsUntilConsumed() {
         val clip = "Cookie: MUSIC_U=demo+abc==; __csrf=s%2F1; ignored=do-not-forward; NMTID=t"
         val token = checkNotNull(NeteaseInput.parse(clip))

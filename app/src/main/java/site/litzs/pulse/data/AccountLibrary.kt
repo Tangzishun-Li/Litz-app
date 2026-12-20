@@ -41,6 +41,8 @@ internal class AccountLibrary(
     private val followRequest: (suspend (JSONObject) -> JSONObject)? = null,
     val issueNasCode: (suspend () -> LinkCode)? = null,
     val cache: CloudCache = CloudCache(),
+    private val qualityProbe: (suspend () -> MusicQualitySupport?)? = null,
+    private val qualityControl: (suspend (String, List<String>, String) -> Int)? = null,
 ) {
     constructor(c: Context, p: Pairing?) : this(
         { data ->
@@ -68,6 +70,8 @@ internal class AccountLibrary(
             Station.pair(p, "nas", "飞牛 NAS")
         },
         cache = CloudCache.device(c),
+        qualityProbe = { MusicApi.qualities(p) },
+        qualityControl = { op, keys, quality -> MusicApi.control(p, op, keys, quality) },
     )
     private fun args(op: String) = JSONObject().put("kind", "account_playlists")
         .put("source", "netease").put("op", op)
@@ -216,11 +220,17 @@ internal class AccountLibrary(
         }
     }
 
-    suspend fun act(op: String, selection: List<Track>): Int {
+    suspend fun qualities(): MusicQualitySupport? = qualityProbe?.invoke()
+
+    suspend fun act(op: String, selection: List<Track>, quality: String? = null): Int {
         require(op == "save" || op == "queue")
         require(selection.size in 1..100 && selection.all {
             key.matches(it.key) && it.source == "netease" && (it.song || (op == "save" && it.kind == "playlist"))
         })
-        return control(op, selection.map { it.key }.distinct())
+        val keys = selection.map { it.key }.distinct()
+        if (op == "queue" && quality != null && qualityControl != null) {
+            return qualityControl(op, keys, quality)
+        }
+        return control(op, keys)
     }
 }
