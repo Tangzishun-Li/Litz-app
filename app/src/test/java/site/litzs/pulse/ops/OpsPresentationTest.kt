@@ -47,7 +47,7 @@ class OpsPresentationTest {
         assertEquals("1.0 MiB", opsBytes(1_048_576L))
         assertEquals("8.5 MiB", opsMiB(8.5))
         assertEquals("37.5%", opsPercent(37.5))
-        assertEquals("未记录", opsCapacityLabel(host("ca")))
+        assertEquals("容量 未记录", opsCapacityLabel(host("ca")))
         val ca = OpsHost(
             "ca", true, emptyList(), total = 80_000_000_000L, free = 40_000_000_000L,
             mem = 8192.0, avail = 3200.5, load = 28.5, logs = 8.2,
@@ -57,7 +57,7 @@ class OpsPresentationTest {
         assertEquals("CPU 28.5%", opsLoadLabel(ca))
         assertEquals("负载 28.50×/核", opsLoadLabel(ca.copy(id = "linux")))
         assertEquals("服务 1 / 3 运行 · 1 异常 · 1 未知", opsServicesLabel(ca))
-        assertEquals("未记录", opsCapacityLabel(OpsHost("gz", true, emptyList(), total = 0L, free = 0L)))
+        assertEquals("容量 未记录", opsCapacityLabel(OpsHost("gz", true, emptyList(), total = 0L, free = 0L)))
     }
 
     @Test fun stateFreshnessAndHostHealth() {
@@ -71,7 +71,8 @@ class OpsPresentationTest {
         assertEquals("等待上报", opsStateLabel("waiting"))
         assertEquals("数据中断", opsStateLabel("stale"))
         assertEquals("无法连接", opsIssueLabel("offline"))
-        assertEquals("需关注", opsIssueLabel("unknown_code"))
+        assertEquals("其他问题", opsIssueLabel("unknown_code"))
+        assertEquals("其他问题", opsIssueLabel("other"))
     }
 
     @Test fun backupsKeepTimelineFieldsSeparateAndEmptyBookNotFailure() {
