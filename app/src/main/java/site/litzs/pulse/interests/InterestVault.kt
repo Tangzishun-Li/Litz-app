@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.KeyStore
 import java.time.LocalDate
+import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
@@ -58,6 +59,63 @@ internal object InterestCodec {
         },
     )
 
+    private fun feedbackJson(event: BriefFeedback): JSONObject = JSONObject()
+        .put("key", event.key).put("bucket", event.bucket.name).put("delta", event.delta)
+        .put("at", event.at).put("seq", event.seq).put("terms", JSONArray(event.terms))
+
+    private fun undoJson(undo: BriefUndo): JSONObject = JSONObject()
+        .put("key", undo.key).put("from", undo.from.name).put("to", undo.to.name)
+        .put("added", undo.addedSeq).also { box ->
+            undo.replaced?.let { box.put("replaced", feedbackJson(it)) }
+        }
+
+    private fun encodeBrief(state: BriefState): JSONObject = JSONObject()
+        .put("saved", JSONArray(state.saved.sorted().take(6000)))
+        .put("ignored", JSONArray(state.ignored.sorted().take(6000)))
+        .put("seq", state.seq)
+        .put("feedback", JSONArray(state.feedback.takeLast(48).map { feedbackJson(it) }))
+        .put("history", JSONArray(state.history.takeLast(20).map { undoJson(it) }))
+
+    private fun briefStrings(values: JSONArray?, maxItems: Int, maxLength: Int): List<String> =
+        if (values == null) emptyList() else (0 until minOf(values.length(), maxItems)).mapNotNull { index ->
+            (values.opt(index) as? String)?.trim()?.take(maxLength)?.takeIf(String::isNotEmpty)
+        }
+
+    private fun feedback(j: JSONObject?): BriefFeedback? {
+        j ?: return null
+        val key = j.optString("key").trim().take(180).takeIf(String::isNotEmpty) ?: return null
+        val bucket = BriefBucket.entries.firstOrNull { it.name == j.optString("bucket") } ?: return null
+        val delta = j.optInt("delta").takeIf { it == 1 || it == -1 } ?: return null
+        return BriefFeedback(
+            key, bucket, delta, j.optLong("at"), j.optLong("seq"),
+            briefStrings(j.optJSONArray("terms"), 32, 64),
+        )
+    }
+
+    private fun undo(j: JSONObject?): BriefUndo? {
+        j ?: return null
+        val key = j.optString("key").trim().take(180).takeIf(String::isNotEmpty) ?: return null
+        val from = BriefDisposition.entries.firstOrNull { it.name == j.optString("from") } ?: return null
+        val to = BriefDisposition.entries.firstOrNull { it.name == j.optString("to") } ?: return null
+        val added = j.optLong("added")
+        if (added <= 0L) return null
+        return BriefUndo(key, from, to, added, j.optJSONObject("replaced")?.let { feedback(it) })
+    }
+
+    private fun decodeBrief(j: JSONObject): BriefState {
+        val saved = briefStrings(j.optJSONArray("saved"), 6000, 180)
+            .map { it.lowercase(Locale.ROOT) }.toSet()
+        val ignored = briefStrings(j.optJSONArray("ignored"), 6000, 180)
+            .map { it.lowercase(Locale.ROOT) }.toSet() - saved
+        val events = j.optJSONArray("feedback")?.let { values ->
+            (0 until minOf(values.length(), 48)).mapNotNull { feedback(values.optJSONObject(it)) }
+        }.orEmpty()
+        val history = j.optJSONArray("history")?.let { values ->
+            (0 until minOf(values.length(), 20)).mapNotNull { undo(values.optJSONObject(it)) }
+        }.orEmpty()
+        return BriefState(saved, ignored, events, history, j.optLong("seq").coerceAtLeast(0L))
+    }
+
     fun encode(atlas: Atlas): String {
         val spaces = JSONArray()
         for (cabinet in atlas.spaces) with(cabinet) {
@@ -65,10 +123,12 @@ internal object InterestCodec {
                 JSONObject().put("name", saved.label).put("when", saved.date).put("pages", saved.pages)
                     .put("rows", saved.rows).put("skipped", saved.skipped).put("gap", saved.gap).put("full", saved.lastFull)
             })
-            spaces.put(JSONObject().put("name", name).put("user", github).put("entries", JSONArray(entries.map { entry(it) }))
+            val box = JSONObject().put("name", name).put("user", github).put("entries", JSONArray(entries.map { entry(it) }))
                 .put("removed", JSONObject(removed))
                 .put("reports", batches).put("analyze", analyze).put("hidden", JSONArray(hidden))
-                .put("checked", lastChecked).put("info", updateInfo))
+                .put("checked", lastChecked).put("info", updateInfo)
+            if (!brief.isEmpty) box.put("brief", encodeBrief(brief))
+            spaces.put(box)
         }
         return JSONObject().put("schema", 1).put("selected", atlas.current)
             .put("revision", atlas.revision).put("spaces", spaces).toString()
@@ -91,6 +151,7 @@ internal object InterestCodec {
                 removed = it.optJSONObject("removed")?.let { ids ->
                     ids.keys().asSequence().associateWith { key -> ids.getLong(key) }
                 }.orEmpty(),
+                brief = it.optJSONObject("brief")?.let { raw -> decodeBrief(raw) } ?: BriefState(),
             )
         }
         val selected = obj.getInt("selected")
