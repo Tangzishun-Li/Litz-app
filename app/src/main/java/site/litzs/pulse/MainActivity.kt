@@ -477,6 +477,18 @@ private fun RemoteControlApp(
                                         Destination.GATEWAY ->
                                             if (behind) Heading("飞牛网关")
                                             else GatewayDesk(settings) { open(Destination.CONNECTION) }
+                                        Destination.NAS ->
+                                            if (behind) Heading("飞牛 NAS")
+                                            else site.litzs.pulse.ops.NasDesk(settings, open)
+                                        Destination.OPS ->
+                                            if (behind) Heading("巡检与备份")
+                                            else site.litzs.pulse.ops.OpsDesk(0, open)
+                                        Destination.OPS_BACKUP ->
+                                            if (behind) Heading("备份中心")
+                                            else site.litzs.pulse.ops.OpsDesk(2, open)
+                                        Destination.OPS_SETTINGS ->
+                                            if (behind) Heading("巡检设置")
+                                            else site.litzs.pulse.ops.OpsDesk(4, open)
                                         Destination.MANAGE ->
                                             ManageDevices(settings, {open(Destination.CONNECTION)}) {
                                                 scope.launch {

@@ -112,6 +112,12 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
                 SettingRow(Mark.GRID,"模块与底部导航","已启用 "+active.size+" 项  ·  排列常用入口"){open(Destination.MODULES)}
                 HorizontalDivider(color=Line)
                 SettingRow(Mark.CLOCK,"刷新与提醒","小组件更新、采样计划与负载阈值"){open(Destination.SCHEDULE)}
+                if (Part.DEVICES in active) {
+                    HorizontalDivider(color = Line)
+                    SettingRow(Mark.SERVER, "巡检与备份", "开关、卡片与通知，后台间隔、静默和预期离线") {
+                        open(Destination.OPS_SETTINGS)
+                    }
+                }
             }
         }
         if (readingEnabled) {
