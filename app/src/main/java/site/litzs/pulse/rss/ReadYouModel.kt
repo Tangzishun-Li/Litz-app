@@ -87,7 +87,7 @@ internal data class ReadingStyle(
     val markdown: Boolean = true,
     val left: SwipeAction = SwipeAction.Star,
     val right: SwipeAction = SwipeAction.Read,
-    val markOnOpen: Boolean = false,
+    val markOnOpen: Boolean = true,
     val compact: Boolean = false,
     val recommend: Boolean = true,
     val showSource: Boolean = true,

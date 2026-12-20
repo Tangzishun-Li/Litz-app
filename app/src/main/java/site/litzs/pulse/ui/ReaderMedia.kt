@@ -158,7 +158,7 @@ internal fun ReaderVoice(
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
 }
 
-internal class ReaderAlbum(val urls: List<String>) {
+internal class ReaderAlbum(val urls: List<String>, val source: String = "") {
     var index by mutableIntStateOf(-1)
     var opened: Pair<String, ImageBitmap>? by mutableStateOf(null)
 
@@ -192,9 +192,10 @@ internal class ReaderPicture(initial: ImageBitmap?, auto: Boolean) {
 @Composable
 internal fun readerPicture(
     session: ReaderSession, url: String?, edge: Int, automatic: Boolean, initial: ImageBitmap? = null,
+    source: String? = null,
 ): ReaderPicture {
     val active = readerVisible()
-    val photo = remember(session, url, edge, automatic, initial) { ReaderPicture(initial, automatic && url != null) }
+    val photo = remember(session, url, edge, automatic, initial, source) { ReaderPicture(initial, automatic && url != null) }
     val request = photo.request
     LaunchedEffect(photo, active, request) {
         if (url == null || photo.bitmap != null || !active || request < 0 || !automatic && request == 0)
@@ -203,7 +204,7 @@ internal fun readerPicture(
         photo.error = false
         try {
             if (request == 0) delay(90) // Do not start a download for every card crossed during a fling.
-            photo.bitmap = session.image(url, edge, automatic = request == 0).asImageBitmap()
+            photo.bitmap = session.image(url, edge, automatic = request == 0, source = source).asImageBitmap()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -217,7 +218,7 @@ internal fun readerPicture(
 
 @Composable
 internal fun ReaderInlineFigure(
-    ref: ReaderFigure, album: ReaderAlbum, session: ReaderSession, style: ReadingStyle,
+    ref: ReaderFigure, album: ReaderAlbum, session: ReaderSession, style: ReadingStyle, source: String? = null,
 ) {
     val c = LocalContext.current
     var confirm by remember(ref) { mutableStateOf(false) }
@@ -225,7 +226,7 @@ internal fun ReaderInlineFigure(
         else ref.url.toHttpUrlOrNull()?.host ?: return
     val image = ref.type == "image"
     val kind = when (ref.type) { "audio" -> "音频"; "video" -> "视频"; else -> "图片" }
-    val photo = readerPicture(session, ref.url.takeIf { image }, 1800, style.autoImages)
+    val photo = readerPicture(session, ref.url.takeIf { image }, 1800, style.autoImages, source = source)
     val picture = photo.bitmap
     val label = ref.label.ifEmpty { if (image) "正文插图" else kind }
     val width = Modifier.fillMaxWidth().padding(horizontal = style.picturePadding.dp).padding(bottom = style.gap.dp)
@@ -267,7 +268,7 @@ internal fun ReaderGallery(album: ReaderAlbum, session: ReaderSession, style: Re
             val c = LocalContext.current
             val scope = rememberCoroutineScope()
             val photo = readerPicture(session, url, 2048, style.autoImages,
-                album.opened?.takeIf { it.first == url }?.second)
+                album.opened?.takeIf { it.first == url }?.second, source = album.source)
             val bitmap = photo.bitmap
             var saved by remember { mutableStateOf("") }
             val output = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->

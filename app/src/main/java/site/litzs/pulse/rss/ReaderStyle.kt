@@ -141,7 +141,7 @@ internal fun savedStyle(value: String?): ReadingStyle {
     return ReadingStyle().importDisplay(json).copy(
         paper = json.optInt("paper").coerceIn(0, 2),
         compact = json.optBoolean("compact"),
-        markOnOpen = json.optBoolean("markOnOpen"),
+        markOnOpen = json.optBoolean("markOnOpen", true),
         recommend = json.optBoolean("recommend", true),
         markOnScroll = json.optBoolean("markOnScroll"),
         swipeNext = json.optBoolean("pullToSwitchArticle", json.optBoolean("swipeNext", true)),

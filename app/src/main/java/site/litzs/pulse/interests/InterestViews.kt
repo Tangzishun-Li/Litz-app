@@ -21,9 +21,14 @@ private val pageSpacing = Arrangement.spacedBy(10.dp)
 private val bottom = PaddingValues(bottom = 28.dp)
 
 @Composable
-internal fun DiscoverShelf(state: InterestDeskState, index: EntryIndex) {
+internal fun DiscoverShelf(state: InterestDeskState, index: EntryIndex, openRss: () -> Unit) {
     val results = state.found
     LazyColumn(Modifier.fillMaxSize(), contentPadding = bottom, verticalArrangement = pageSpacing) {
+        item {
+            Shortcut(Mark.NOTE, "GitHub 项目雷达", "读取本机 RSS 已缓存的每日简报图文推荐；未缓存或账号不匹配时打开 RSS") {
+                state.openBrief(openRss)
+            }
+        }
         item {
             Section("探索开源项目")
             Small("仅在点搜索时将关键词发给 GitHub。不会附带你的收藏、备注或兴趣分析。", lines = 3)

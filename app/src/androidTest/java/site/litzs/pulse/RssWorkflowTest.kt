@@ -6,6 +6,8 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -25,6 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -39,9 +44,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 import okhttp3.MediaType.Companion.toMediaType
@@ -53,6 +63,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import site.litzs.pulse.data.*
+import site.litzs.pulse.interests.*
 import site.litzs.pulse.rss.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
@@ -93,6 +104,81 @@ class RssWorkflowTest {
         override suspend fun submit(batch: FlagBatch): Set<String> {
             writes.add(batch)
             return writer(batch)
+        }
+    }
+
+    private val briefHtml = """
+        <html><head><title>合成 GitHub 日报</title></head><body>
+        <h2>🔥 最近在升温</h2>
+        <p><strong>01 <a href="https://github.com/example/brief-widgets">example/brief-widgets</a> · 合成自托管面板</strong><br>
+        <img src="https://images.invalid/brief.png"><em>合成插图</em><br>本机缓存的合成描述，涉及 Kotlin 与绘画面板。</p>
+        <h2>🔭 值得早发现</h2>
+        <p><strong>02 example/brief-reader - 合成阅读器</strong><br>
+        <img src="https://images.invalid/reader.png"><em>合成阅读器插图</em><br>第二段合成说明。</p>
+        <h2>🇨🇳 中国大陆实用项目</h2>
+        <p><strong>03. example/brief-cloud - 合成云端工具</strong><br>第三段合成说明。</p>
+        </body></html>
+    """.trimIndent()
+    private val ordinaryHtml = """<html><body><h1>普通通知</h1><p>普通正文段落，不应进入日报推荐。</p></body></html>"""
+
+    private class BriefFixture(
+        private val rows: List<RssEntry>,
+        private val feedTitle: String = "GitHub 项目雷达",
+    ) : ReaderRemote {
+        val writes = CopyOnWriteArrayList<FlagBatch>()
+        override val account = readerScope("fixture", "brief", java.util.UUID.randomUUID().toString())
+        override var writable = true
+        override fun current() = true
+        override suspend fun directory() = RssSnapshot(
+            listOf(FeedCategory(0, "日报")),
+            listOf(Feed(91L, feedTitle, "", 0, false, 0)),
+            System.currentTimeMillis() / 1000,
+        )
+        override suspend fun fetch(query: RssQuery, directory: RssSnapshot) = RssBatch(
+            rows.filter { (query.feed == null || it.feed == query.feed) && (!query.unreadOnly || it.unread) }
+                .take(query.limit),
+            null,
+        )
+        override suspend fun submit(batch: FlagBatch): Set<String> {
+            writes.add(batch)
+            return batch.ids
+        }
+    }
+
+    private fun briefFixture(feedTitle: String = "GitHub 项目雷达"): BriefFixture =
+        BriefFixture(
+            listOf(
+                RssEntry("brief-ordinary", 91L, "合成普通通知", "https://example.invalid/notice",
+                    1_797_000_100L, "合成普通通知摘要", true, false, ordinaryHtml),
+                RssEntry("brief-daily", 91L, "合成 GitHub 日报", "https://example.invalid/brief",
+                    1_797_000_000L, "合成日报摘要", true, false, briefHtml),
+            ),
+            feedTitle,
+        ).also { libraries.add(it.account) }
+
+    private fun cacheBriefImage(account: String, url: String) {
+        val directory = java.io.File(c.cacheDir, "rss-media/$account").apply { mkdirs() }
+        val bitmap = Bitmap.createBitmap(48, 24, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xff8ccfae.toInt())
+        val file = java.io.File(directory, readerScope("image", account, url))
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+
+    private class VaultSnapshot(private val c: Context) {
+        private val names = listOf("interest-atlas-v1.bin", "interest-atlas-v1.bin.bak")
+        private val saved = names.associateWith { name ->
+            java.io.File(c.noBackupFilesDir, name).takeIf { it.exists() }?.readBytes()
+        }
+        fun clear() {
+            names.forEach { java.io.File(c.noBackupFilesDir, it).delete() }
+        }
+        fun restore() {
+            names.forEach { name ->
+                val file = java.io.File(c.noBackupFilesDir, name)
+                val bytes = saved[name]
+                if (bytes == null) file.delete() else file.writeBytes(bytes)
+            }
         }
     }
 
@@ -180,7 +266,8 @@ class RssWorkflowTest {
         calls: MutableList<okhttp3.Request>, beforeResponse: (okhttp3.Request) -> Unit = {},
     ): okhttp3.OkHttpClient {
         val pictures = mapOf("lake.jpg" to lake(false, true), "reeds.png" to lake(false, false),
-            "sun.png" to lake(true, true), "river.png" to lake(true, false))
+            "sun.png" to lake(true, true), "river.png" to lake(true, false),
+            "brief.png" to lake(false, false), "reader.png" to lake(false, true))
         return okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
             val req = chain.request()
             calls.add(req)
@@ -280,6 +367,10 @@ class RssWorkflowTest {
                 ui.onAllNodesWithContentDescription(label, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             ui.waitForIdle()
+        }
+        runBlocking {
+            val seed = ReaderSession(c, source)
+            try { seed.style(ReadingStyle(markOnOpen = false)) } finally { seed.stop() }
         }
         ui.runOnIdle { ui.activity.enableEdgeToEdge(statusBarStyle = SystemBarStyle.light(0, 0)) }
         ui.setContent {
@@ -446,6 +537,7 @@ class RssWorkflowTest {
         runBlocking {
             val seed = ReaderSession(c, source)
             seed.sync(source.account, null)
+            seed.style(ReadingStyle(markOnOpen = false))
             seed.openArticle("002")
             seed.stop()
         }
@@ -825,19 +917,25 @@ class RssWorkflowTest {
         assertTrue(runCatching { decodeInbox(json, owner, query) }.isFailure)
         item.put("feed", 81L).put("id", 1)
         assertTrue(runCatching { decodeInbox(json, owner, query) }.isFailure)
-        val prefs = ReadingStyle(gap = 9).importDisplay(JSONObject("""{
+        val marker = JSONObject("""{
             "readingTextFontSize":24,"readingTextLineHeight":1.8,"readingFonts":7,
             "swipeStartAction":0,"swipeEndAction":2,"markOnOpen":true,
-            "password":"fixture","server":"https://test.invalid","recommend":false}"""))
+            "password":"fixture","server":"https://test.invalid","recommend":false}""")
+        val prefs = ReadingStyle(gap = 9).importDisplay(marker)
         assertEquals(24, prefs.size)
         assertEquals(9, prefs.gap)
         assertEquals(SwipeAction.None, prefs.left)
         assertEquals(SwipeAction.Star, prefs.right)
-        assertFalse(prefs.markOnOpen)
+        assertTrue(prefs.markOnOpen)
+        assertFalse(ReadingStyle(gap = 9, markOnOpen = false).importDisplay(marker).markOnOpen)
         assertTrue(prefs.recommend)
         assertFalse(prefs.encode().contains("fixture"))
         assertEquals(prefs, savedStyle(prefs.encode()))
         assertFalse(savedStyle("""{"flowArticleListImage":false}""").autoImages)
+        assertTrue(ReadingStyle().markOnOpen)
+        assertTrue(savedStyle(null).markOnOpen)
+        assertTrue(savedStyle("""{"flowArticleListImage":false}""").markOnOpen)
+        assertFalse(savedStyle("""{"flowArticleListImage":true,"markOnOpen":false}""").markOnOpen)
         val privacy = prefs.copy(autoFull = false, autoImages = false)
         assertEquals(privacy, savedStyle(privacy.encode()))
         val external = privacy.importDisplay(JSONObject(
@@ -2464,6 +2562,1598 @@ class RssWorkflowTest {
             plan.set(c,0)
             ui.waitUntil(10_000) { scheduled() == 0 && periodic() == 0 }
         } finally { plan.save(c, before, bg, grab) }
+    }
+
+    private fun storedArticle(account: String, id: String): Story {
+        val file = readerDatabase(c, account)
+        return android.database.sqlite.SQLiteDatabase.openDatabase(file.path, null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+            site.litzs.pulse.rss.ReaderStore(db, account).article(id)
+        }
+    }
+
+    @Test fun gatewayFlagWritesUseTheActiveAccountTransportAndRejectMismatchedAck() {
+        withTwoAccounts { feed, _, _ ->
+            val owner = readerScope("fixture", "flags", java.util.UUID.randomUUID().toString())
+            SourceSchedule.bind(c, owner)
+            val snapshot = index.value.copy(feedUnavailable = false, account = owner,
+                route = SourceSchedule.scope(), capabilities = setOf("inbox", "articleFlags"))
+            val profile = Pairing("https://test.invalid/pulse", "device-signature", "")
+            val payloads = CopyOnWriteArrayList<JSONObject>()
+            val paths = CopyOnWriteArrayList<String>()
+            var accepted = "001"
+            val transport = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    paths.add(request.url.encodedPath)
+                    val bytes = okio.Buffer()
+                    checkNotNull(request.body).writeTo(bytes)
+                    payloads.add(JSONObject(bytes.readUtf8()))
+                    val answer = if (request.url.encodedPath.endsWith("/rss/flags"))
+                        JSONObject().put("account", owner)
+                            .put("accepted", org.json.JSONArray().put(accepted)).toString()
+                    else "{}"
+                    okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200).message("Fixture")
+                        .body(answer.toResponseBody("application/json".toMediaType())).build()
+                }.build()
+            val remote = GatewayReader(c, profile, snapshot, transport)
+            libraries.add(remote.account)
+            runBlocking {
+                val batch = FlagBatch(Flag.Star, true, listOf(ArticleTarget("001", feed.id)))
+                assertEquals(setOf("001"), remote.submit(batch))
+                val data = payloads.single()
+                assertEquals(owner, data.getString("account"))
+                assertEquals("starred", data.getString("field"))
+                assertTrue(data.getBoolean("value"))
+                val item = data.getJSONArray("items").getJSONObject(0)
+                assertEquals(feed.id, item.getLong("feed"))
+                assertEquals("001", item.getString("id"))
+                assertTrue(paths.single().endsWith("/rss/flags"))
+                accepted = "002"
+                assertTrue(runCatching { remote.submit(batch) }.isFailure)
+                assertEquals(2, payloads.size)
+            }
+        }
+    }
+
+    @Test fun readYouSspaiRefererIsBoundToArticleAndExactHostWithoutRedirect(): Unit = runBlocking {
+        val source = fixture()
+        val link = "https://sspai.com/post/119798"
+        val story = source.story.copy(link = link, content = "<p>导语</p>",
+            thumbnail = "https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png?" +
+                "imageView2/2/w/1120/q/90/interlace/1/ignore-error/1")
+        source.page = { RssBatch(listOf(story), null) }
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val png = lake(false, true)
+        val client = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                calls.add(request)
+                val redirect = request.url.host == "cdnfile.sspai.com" &&
+                    request.url.encodedPath.endsWith("/moved.png")
+                okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(if (redirect) 302 else 200).message("Fixture").apply {
+                        if (redirect) header("Location", "https://cdnfile.sspai.com/moved-target.png")
+                    }.body(if (redirect) "".toResponseBody("text/html".toMediaType())
+                        else png.toResponseBody("image/png".toMediaType())).build()
+            }.build()
+        val reader = ReaderSession(c, source, client)
+        try {
+            reader.sync(source.account, null)
+            val image = story.thumbnail!!
+            reader.image(image, 420, automatic = false, source = link)
+            assertEquals("https://sspai.com/", calls.single().header("Referer"))
+            assertEquals(1, calls.single().headers.size)
+            assertNull(calls.single().header("Cookie"))
+            assertNull(calls.single().header("Authorization"))
+            val noQuery = "https://cdnfile.sspai.com/2026/11/30/7bb4cd6dbac561dd0ad89b94f590f5be.png"
+            reader.image(noQuery, 420, automatic = false, source = link)
+            assertEquals("https://sspai.com/", calls.last().header("Referer"))
+            assertEquals(noQuery, calls.last().url.toString())
+            reader.image("https://cdnfile.sspai.com/negative-null.png", 420, automatic = false, source = null)
+            assertNull(calls.last().header("Referer"))
+            assertEquals(0, calls.last().headers.size)
+            for ((index, badSource) in listOf(
+                "https://sspai.com.evil.invalid/post/1",
+                "https://evilsspai.com/post/1",
+                "http://sspai.com/post/1",
+                "https://news.invalid/post/1",
+                "https://sspai.com/post/1?token=private",
+                "https://sspai.com/feed"
+            ).withIndex()) {
+                reader.image("https://cdnfile.sspai.com/negative-$index.png", 420, automatic = false, source = badSource)
+                assertNull(calls.last().header("Referer"))
+            }
+            val before = calls.size
+            assertTrue(runCatching {
+                reader.image("https://cdnfile.sspai.com/private.png?token=private", 420, automatic = false, source = link)
+            }.isFailure)
+            assertTrue(runCatching {
+                reader.image("http://cdnfile.sspai.com/clear.png", 420, automatic = false, source = link)
+            }.isFailure)
+            assertEquals(before, calls.size)
+            reader.image("https://cdnfile.sspai.com.evil.invalid/a.png", 420, automatic = false, source = link)
+            assertNull(calls.last().header("Referer"))
+            assertEquals("cdnfile.sspai.com.evil.invalid", calls.last().url.host)
+            val redirectBefore = calls.size
+            assertTrue(runCatching {
+                reader.image("https://cdnfile.sspai.com/moved.png", 420, automatic = false, source = link)
+            }.isFailure)
+            assertEquals(redirectBefore + 1, calls.size)
+            assertTrue(calls.last().url.encodedPath.endsWith("/moved.png"))
+        } finally {
+            reader.stop()
+        }
+    }
+
+    @Test fun readYouReadStarChainPersistsRetriesReversesAndIgnoresStaleResponses(): Unit = runBlocking {
+        val source = fixture()
+        val other = fixture()
+        val session = ReaderSession(c, source)
+        session.sync(source.account, null)
+        assertTrue(ReadingStyle().markOnOpen)
+        session.style(ReadingStyle(markOnOpen = true))
+        assertTrue(savedStyle(session.shelf.value.style.encode()).markOnOpen)
+        assertEquals(listOf("001", "002", "003"),
+            session.entries(source.account, RssQuery()).items.map { it.id })
+        source.writer = { throw java.io.IOException("offline fixture") }
+        val undoRead = checkNotNull(session.markRead("001"))
+        assertEquals(RssMutation("001", read = false), undoRead)
+        assertTrue(session.article("001").let { !it.entry.unread && it.pending })
+        assertTrue(runCatching { session.retry() }.isFailure)
+        assertTrue(session.article("001").let { !it.entry.unread && it.pending })
+        assertNull(session.markRead("001"))
+        assertEquals(RssMutation("001", read = true), session.flip("001", Flag.Read))
+        assertTrue(session.article("001").let { it.entry.unread && it.pending })
+        source.writer = { it.ids }
+        assertEquals(1, session.retry())
+        assertEquals(Flag.Read to false, source.writes.last().field to source.writes.last().value)
+        assertTrue(session.article("001").let { it.entry.unread && !it.pending })
+        assertNotNull(session.markRead("001"))
+        assertEquals(1, session.retry())
+        assertTrue(session.article("001").let { !it.entry.unread && !it.pending })
+        assertNotNull(session.flip("001", Flag.Star))
+        assertTrue(session.article("001").let { it.entry.starred && it.pending })
+        source.writer = { throw java.io.IOException("offline fixture") }
+        assertTrue(runCatching { session.retry() }.isFailure)
+        assertTrue(session.article("001").let { it.entry.starred && it.pending })
+        assertEquals(RssMutation("001", starred = true), session.flip("001", Flag.Star))
+        assertTrue(session.article("001").let { !it.entry.starred && it.pending })
+        source.writer = { it.ids }
+        assertEquals(1, session.retry())
+        assertEquals(Flag.Star to false, source.writes.last().field to source.writes.last().value)
+        assertTrue(session.article("001").let { !it.entry.starred && !it.pending })
+        assertNotNull(session.flip("001", Flag.Star))
+        assertEquals(1, session.retry())
+        assertEquals(Flag.Star to true, source.writes.last().field to source.writes.last().value)
+        val second = ReaderSession(c, other)
+        second.sync(other.account, null)
+        assertTrue(second.article("001").entry.unread)
+        assertFalse(second.article("001").entry.starred || second.article("001").pending)
+        assertEquals(0, second.retry())
+        assertTrue(other.writes.isEmpty())
+        session.stop()
+        assertTrue(runCatching { session.flip("001", Flag.Star) }.exceptionOrNull() is CancellationException)
+        second.stop()
+
+        val stale = fixture()
+        val directory = source.directory()
+        val entry = source.story.copy(id = "stale", unread = true, starred = false)
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, stale.account), null).use { db ->
+            val store = site.litzs.pulse.rss.ReaderStore(db, stale.account)
+            store.saveSources(directory)
+            store.accept(RssQuery(), RssBatch(listOf(entry), null), 1_000)
+            store.enqueue(listOf(RssMutation("stale", read = true, starred = true)))
+            store.acknowledge(FlagBatch(Flag.Read, true, listOf(ArticleTarget("stale", 81))), 5_000)
+            store.acknowledge(FlagBatch(Flag.Star, true, listOf(ArticleTarget("stale", 81))), 5_000)
+            store.accept(RssQuery(), RssBatch(listOf(entry.copy(unread = true, starred = false)), null),
+                6_000, observedAt = 4_999)
+            assertTrue(store.article("stale").let { !it.entry.unread && it.entry.starred && !it.pending })
+            store.accept(RssQuery(), RssBatch(listOf(entry.copy(unread = true, starred = false)), null),
+                7_000, observedAt = 5_001)
+            assertTrue(store.article("stale").let { it.entry.unread && !it.entry.starred && !it.pending })
+            store.enqueue(listOf(RssMutation("stale", read = true)))
+            store.acknowledge(FlagBatch(Flag.Read, true, listOf(ArticleTarget("stale", 81))), 9_000)
+            store.clearRead(true)
+            assertTrue(store.query(RssQuery()).items.isEmpty())
+            assertFalse(db.rawQuery("SELECT 1 FROM meta WHERE key GLOB 'acked.*'", null).use { it.moveToFirst() })
+        }
+    }
+
+    @Test fun readYouMarkOnOpenCoversListManualUnreadAndWidget() {
+        val source = fixture()
+        val accounts = ReaderAccounts.load(c)
+        val previousOwner = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                    ReaderSchedule.changed(c, source.account)
+                    ReaderCards.save(c, seed, ReaderFace(enabled = true, mode = ViewMode.Unread))
+                } finally { seed.stop() }
+            }
+            assertTrue(ReaderCards.content(c, 150).first.endsWith("2"))
+            val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        RssReaderHost(null, null, embedded = true) { }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+            ui.onNodeWithText(source.story.title).performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("沿河走一公里").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(12_000) { source.writes.any { it.field == Flag.Read && it.value } }
+            ui.waitUntil(12_000) { ReaderCards.content(c, 150).first.endsWith("1") }
+            ui.waitForIdle()
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.waitForIdle()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(12_000) {
+                runCatching { storedArticle(source.account, "001") }.getOrNull()
+                    ?.let { !it.entry.unread && !it.pending } == true
+            }
+            ui.onNodeWithText(source.story.title).performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("沿河走一公里").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithContentDescription("标为未读").performClick()
+            ui.waitUntil(12_000) { source.writes.any { it.field == Flag.Read && !it.value } }
+            ui.waitUntil(12_000) { ReaderCards.content(c, 150).first.endsWith("2") }
+            ui.waitForIdle()
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.waitForIdle()
+            ui.waitUntil(12_000) {
+                runCatching { storedArticle(source.account, "001") }.getOrNull()
+                    ?.let { it.entry.unread && !it.pending } == true
+            }
+        } finally {
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousOwner != accounts.selected)
+                ReaderSchedule.changed(c, previousOwner)
+        }
+    }
+
+    @Test fun readYouResumeMarksOpenedArticleReadOnce() {
+        val source = fixture()
+        val accounts = ReaderAccounts.load(c)
+        val previousOwner = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                    seed.style(ReadingStyle(markOnOpen = true))
+                    seed.openArticle("001")
+                } finally { seed.stop() }
+            }
+            val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        RssReaderHost(null, null, start = ReaderStart.Resume, embedded = true) { }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText("沿河走一公里").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(12_000) { source.writes.any { it.field == Flag.Read && it.value } }
+            ui.waitUntil(12_000) {
+                storedArticle(source.account, "001").let { !it.entry.unread && !it.pending }
+            }
+            ui.onNodeWithContentDescription("返回最新文章").performClick()
+            ui.waitForIdle()
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(1, source.writes.size)
+        } finally {
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousOwner != accounts.selected)
+                ReaderSchedule.changed(c, previousOwner)
+        }
+    }
+
+    @Test fun readYouListOpenPersistsReadBeforePageTeardown() {
+        val source = fixture()
+        val accounts = ReaderAccounts.load(c)
+        val previousOwner = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                } finally { seed.stop() }
+            }
+            source.writer = { throw java.io.IOException("offline fixture") }
+            val active = mutableStateOf(true)
+            val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        if (active.value) RssReaderHost(null, null, embedded = true) { active.value = false }
+                        else Box(Modifier.fillMaxSize())
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+            val click = pendingClick(ui.onNodeWithText(source.story.title))
+            ui.runOnIdle {
+                assertTrue(click())
+                active.value = false
+            }
+            ui.waitForIdle()
+            ui.waitUntil(15_000) {
+                runCatching { storedArticle(source.account, "001") }.getOrNull()
+                    ?.let { !it.entry.unread } == true
+            }
+            assertTrue(runCatching { storedArticle(source.account, "001") }.getOrNull()
+                ?.let { !it.entry.unread && it.pending } == true)
+            runBlocking {
+                val reopened = ReaderSession(c, source)
+                try {
+                    reopened.open()
+                    assertTrue(reopened.article("001").let { !it.entry.unread && it.pending })
+                    source.writer = { it.ids }
+                    assertTrue(reopened.retry() > 0)
+                    assertTrue(reopened.article("001").let { !it.entry.unread && !it.pending })
+                } finally { reopened.stop() }
+            }
+        } finally {
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousOwner != accounts.selected)
+                ReaderSchedule.changed(c, previousOwner)
+        }
+    }
+
+    @Test fun readYouListOpenWaitsForDiskLockWithoutBlockingUi() {
+        val source = fixture()
+        val accounts = ReaderAccounts.load(c)
+        val previousOwner = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ticket = RssRequests.reading.generation.value
+        val holderScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        try {
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                } finally { seed.stop() }
+            }
+            val factory: (android.content.Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalRssReader provides factory) {
+                        RssReaderHost(null, null, embedded = true) { }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(source.story.title).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+            val lock = ReaderIntents.lock(source.account)
+            val holder = holderScope.launch {
+                lock.withLock {
+                    held.complete(Unit)
+                    release.await()
+                }
+            }
+            runBlocking { withTimeout(5_000) { held.await() } }
+            val click = pendingClick(ui.onNodeWithText(source.story.title))
+            ui.runOnIdle {
+                val started = SystemClock.elapsedRealtime()
+                assertTrue(click())
+                assertTrue(SystemClock.elapsedRealtime() - started < 1_000)
+            }
+            assertTrue(runCatching { storedArticle(source.account, "001") }.getOrNull()?.entry?.unread == true)
+            release.complete(Unit)
+            runBlocking { withTimeout(5_000) { holder.join() } }
+            ui.waitUntil(15_000) {
+                runCatching { storedArticle(source.account, "001") }.getOrNull()
+                    ?.let { !it.entry.unread && !it.pending } == true
+            }
+        } finally {
+            if (!release.isCompleted) release.complete(Unit)
+            holderScope.cancel()
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousOwner != accounts.selected)
+                ReaderSchedule.changed(c, previousOwner)
+        }
+    }
+
+    @Test fun readYouQueuedIntentIsInvalidatedOnAccountChangeOrDisable(): Unit = runBlocking {
+        val previousSelected = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val accounts = ReaderAccounts.load(c)
+        val wasEnabled = Part.READ_YOU.enabled(c)
+        val source = fixture()
+        val session = ReaderSession(c, source)
+        try {
+            session.sync(source.account, null)
+            val lock = ReaderIntents.lock(source.account)
+            val held = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val holder = launch(Dispatchers.IO) {
+                lock.withLock {
+                    held.complete(Unit)
+                    release.await()
+                }
+            }
+            held.await()
+            val epoch = ReaderSchedule.epoch
+            val ticket = session.intentTicket
+            var changed = false
+            ReaderIntents.submit(source.account) {
+                session.commitIntent(epoch, ticket) {
+                    changed = true
+                    markReadChange("001", session.localOnly)
+                }
+            }
+            ReaderSchedule.changed(c, readerScope("fixture", "other", java.util.UUID.randomUUID().toString()))
+            release.complete(Unit)
+            holder.join()
+            val after = CompletableDeferred<Unit>()
+            ReaderIntents.submit(source.account) { after.complete(Unit) }
+            withTimeout(5_000) { after.await() }
+            assertFalse(changed)
+            assertTrue(storedArticle(source.account, "001").entry.unread)
+
+            val held2 = CompletableDeferred<Unit>()
+            val release2 = CompletableDeferred<Unit>()
+            val holder2 = launch(Dispatchers.IO) {
+                lock.withLock {
+                    held2.complete(Unit)
+                    release2.await()
+                }
+            }
+            held2.await()
+            val epoch2 = ReaderSchedule.epoch
+            val ticket2 = session.intentTicket
+            var changed2 = false
+            ReaderIntents.submit(source.account) {
+                session.commitIntent(epoch2, ticket2) {
+                    changed2 = true
+                    markReadChange("001", session.localOnly)
+                }
+            }
+            Part.READ_YOU.change(c, false)
+            release2.complete(Unit)
+            holder2.join()
+            val after2 = CompletableDeferred<Unit>()
+            ReaderIntents.submit(source.account) { after2.complete(Unit) }
+            withTimeout(5_000) { after2.await() }
+            assertFalse(changed2)
+            assertTrue(storedArticle(source.account, "001").entry.unread)
+        } finally {
+            if (!Part.READ_YOU.enabled(c) && wasEnabled) Part.READ_YOU.change(c, true)
+            session.stop()
+            accounts.save(c, RssRequests.reading.generation.value)
+            if (previousSelected != accounts.selected)
+                ReaderSchedule.changed(c, previousSelected)
+        }
+    }
+
+    @Test fun briefNoticeIsOneShotBoundAndDoesNotLeakPrivateData(): Unit = runBlocking {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        try {
+            check(Part.READ_YOU.enabled(c) && Part.INTERESTS.enabled(c))
+            val seed = ReaderSession(c, source)
+            seed.sync(source.account, null)
+            seed.stop()
+            ReaderSchedule.changed(c, source.account)
+            val latest = checkNotNull(BriefSource.latestForCurrent(c))
+            assertEquals(source.account, latest.account)
+            assertEquals("GitHub 项目雷达", latest.feedTitle)
+            assertEquals("brief-daily", latest.entryId)
+            assertTrue(latest.digest.items.any {
+                it.kind == BriefItemKind.REPOSITORY && it.repo == "example/brief-widgets"
+            })
+            val token = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 1_000_000L))
+            assertTrue(token.matches(Regex("[0-9a-f]{32}")))
+            val notice = BriefNotices.noticeIntent(c, token)
+            assertEquals(BriefNotices.ACTION, notice.action)
+            assertEquals(MainActivity::class.java.name, notice.component?.className)
+            assertEquals(setOf(BriefNotices.TOKEN_EXTRA), notice.extras?.keySet())
+            assertEquals(token, notice.getStringExtra(BriefNotices.TOKEN_EXTRA))
+            assertNull(notice.data)
+            val shown = notice.toUri(0) + "\n" + notice.extras?.toString()
+            for (secret in listOf("example.invalid", "GitHub", "brief-daily", "合成", source.account))
+                assertFalse(secret, shown.contains(secret))
+            assertNull(BriefNotices.tokenFrom(Intent(Destination.READ_YOU.action)))
+            assertEquals(token, BriefNotices.tokenFrom(notice))
+            assertNull(BriefNotices.claim(c, "f".repeat(32), 1_000_001L))
+            val claimed = checkNotNull(BriefNotices.claim(c, token, 1_000_001L))
+            assertEquals("brief-daily", claimed.entryId)
+            assertNull(BriefNotices.claim(c, token, 1_000_002L))
+
+            val expiring = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 2_000_000L))
+            assertNull(BriefNotices.claim(c, expiring, 2_000_000L + 8L * 24 * 60 * 60 * 1000))
+            assertNull(BriefNotices.issue(c, source.account, 91L, "missing", 3_000_000L))
+            assertNull(BriefNotices.issue(c, source.account, 91L, "brief-ordinary", 3_000_000L))
+            assertNull(BriefNotices.issue(c, "b".repeat(64), 91L, "brief-daily", 3_000_000L))
+            assertNotNull(BriefNotices.directIntent(c, source.account, 91L, "brief-daily", 3_000_000L))
+
+            ReaderSchedule.changed(c, source.account)
+            val switched = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 4_000_000L))
+            ReaderSchedule.changed(c, "c".repeat(64))
+            assertNull(BriefNotices.claim(c, switched, 4_000_001L))
+
+            val normal = briefFixture("普通订阅")
+            val normalSeed = ReaderSession(c, normal)
+            normalSeed.sync(normal.account, null)
+            normalSeed.stop()
+            ReaderSchedule.changed(c, normal.account)
+            assertNull(BriefSource.latestForCurrent(c))
+            assertNull(BriefNotices.issue(c, normal.account, 91L, "brief-daily", 5_000_000L))
+
+            ReaderSchedule.changed(c, source.account)
+            val staleSave = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 6_100_000L))
+            ReaderSchedule.save(c, source.account, ReaderPlan())
+            assertNull(BriefNotices.claim(c, staleSave, 6_100_001L))
+            val staleReconcile = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 6_200_000L))
+            ReaderSchedule.reconcile(c)
+            assertNull(BriefNotices.claim(c, staleReconcile, 6_200_001L))
+            ReaderSchedule.changed(c, source.account)
+            val disabledInterests = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 6_300_000L))
+            Part.INTERESTS.change(c, false)
+            Part.INTERESTS.change(c, true)
+            assertNull(BriefNotices.claim(c, disabledInterests, 6_300_001L))
+            ReaderSchedule.changed(c, source.account)
+            val disabledReading = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 6_400_000L))
+            Part.READ_YOU.change(c, false)
+            Part.READ_YOU.change(c, true)
+            assertNull(BriefNotices.claim(c, disabledReading, 6_400_001L))
+            val gone = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 6_000_000L))
+            assertTrue(readerDatabase(c, source.account).delete())
+            assertNull(BriefNotices.claim(c, gone, 6_000_001L))
+        } finally {
+            if (!Part.READ_YOU.enabled(c)) Part.READ_YOU.change(c, true)
+            if (!Part.INTERESTS.enabled(c)) Part.INTERESTS.change(c, true)
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefFeedReaderOpensNativePageAndFallsBackForOrdinaryContent() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        runBlocking {
+            runCatching { InterestVault(c).load() }
+            val seed = ReaderSession(c, source)
+            seed.sync(source.account, null)
+            seed.stop()
+        }
+        ReaderSchedule.changed(c, source.account)
+        val factory: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+        fun awaitText(text: String) {
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+        }
+        fun awaitTag(tag: String, present: Boolean = true) {
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() == present
+            }
+            ui.waitForIdle()
+        }
+        try {
+            cacheBriefImage(source.account, "https://images.invalid/reader.png")
+            val pictureCalls = CopyOnWriteArrayList<okhttp3.Request>()
+            val resources = offlineResources(pictureCalls)
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(
+                        LocalRssReader provides factory,
+                        LocalReaderResources provides resources,
+                        LocalParts provides setOf(Part.READ_YOU, Part.INTERESTS),
+                    ) {
+                        Box(Modifier.fillMaxSize().background(Paper)) {
+                            RssReaderHost(null, null, embedded = true) {}
+                        }
+                    }
+                }
+            }
+            awaitText("合成 GitHub 日报")
+            ui.onNodeWithText("合成 GitHub 日报").performClick()
+            awaitTag("brief-page")
+            awaitText("本期图文推荐")
+            ui.waitUntil(8_000) {
+                val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    readerDatabase(c, source.account).path, null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+                )
+                try {
+                    site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened == "brief-daily"
+                } finally {
+                    db.close()
+                }
+            }
+            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithText("🔥 最近在升温").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithContentDescription("合成插图", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("图注  ·  合成插图").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-reason-0").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("🔥 最近在升温").assertExists()
+            assertTrue("first brief picture goes through the reader media cache",
+                pictureCalls.any { it.url.encodedPath.endsWith("/brief.png") })
+            ui.onNodeWithText("图注  ·  合成插图").assertExists()
+            ui.onNodeWithTag("brief-reason-0").assertExists()
+
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-save-0").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithContentDescription("查看仓库 example/brief-widgets", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-save-0").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            val saved = runBlocking { InterestVault(c).load().active.brief.saved }
+            assertTrue(saved.contains("g:example/brief-widgets"))
+            ui.onNodeWithText("撤销").performClick()
+            awaitText("已撤销刚才的收藏或忽略")
+            assertTrue(runBlocking { InterestVault(c).load().active.brief.saved }.isEmpty())
+
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            ui.waitUntil(8_000) { ui.onAllNodesWithTag("brief-ignore-1").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithContentDescription("合成阅读器插图", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-ignore-1").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.contains("g:example/brief-reader"))
+            ui.onNodeWithText("撤销").performClick()
+            awaitText("已撤销刚才的收藏或忽略")
+            assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.isEmpty())
+
+            ui.onNodeWithContentDescription("返回").performClick()
+            awaitTag("brief-page", false)
+            ui.onNodeWithText("合成普通通知").performClick()
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithContentDescription("返回最新文章").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitForIdle()
+            assertTrue(ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithContentDescription("更多文章操作").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("查看原文").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("查看原文").assertExists()
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun interestMuseumEntryOpensSameBriefPageAndFallsBackToRss() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        runBlocking {
+            runCatching { InterestVault(c).load() }
+            val seed = ReaderSession(c, source)
+            seed.sync(source.account, null)
+            seed.style(ReadingStyle(autoImages = false))
+            seed.stop()
+        }
+        ReaderSchedule.changed(c, source.account)
+        val fallback = java.util.concurrent.atomic.AtomicInteger(0)
+        fun awaitText(text: String) {
+            ui.waitUntil(12_000) { ui.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            ui.waitForIdle()
+        }
+        fun awaitTag(tag: String, present: Boolean = true) {
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() == present
+            }
+            ui.waitForIdle()
+        }
+        try {
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(LocalParts provides setOf(Part.INTERESTS, Part.READ_YOU)) {
+                        InterestDesk(active = true, shared = null, consumed = {}, openRss = { fallback.incrementAndGet() })
+                    }
+                }
+            }
+            awaitText("兴趣馆")
+            awaitText("发现")
+            ui.onNodeWithText("发现").performClick()
+            awaitText("GitHub 项目雷达")
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("整理本机收藏").fetchSemanticsNodes().isEmpty() }
+            ui.onNodeWithText("GitHub 项目雷达").performClick()
+            awaitTag("brief-page")
+            awaitText("本期图文推荐")
+            ui.onNodeWithText("本期图文推荐").assertIsDisplayed()
+            ui.onNodeWithContentDescription("返回").performClick()
+            awaitTag("brief-page", false)
+            ReaderSchedule.changed(c, "d".repeat(64))
+            ui.onNodeWithText("GitHub 项目雷达").performClick()
+            ui.waitUntil(10_000) { fallback.get() == 1 }
+            assertTrue(ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty())
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefDeskUsesPicksOrderRefillUndoOriginalAndCachedMediaOnNarrowLargeText() {
+        val account = "e".repeat(64)
+        libraries.add(account)
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val secondUrl = "https://images.invalid/r.png?w=480"
+        val html = """
+            <html><body>
+            <h2>🔥 最近在升温</h2>
+            <p><strong>01 <a href="https://github.com/example/hot-1">example/hot-1</a> · 合成热榜一</strong><br>
+            <img src="https://images.invalid/q.png?w=640&utm_source=fixture"><em>查询插图</em><br>查询缓存图片说明。</p>
+            <p><strong>02 <a href="https://github.com/example/hot-2">example/hot-2</a> · 合成热榜二</strong><br>
+            <img src="$secondUrl&utm_source=fixture"><em>第二插图</em><br>第二缓存图片说明。</p>
+            <p><strong>03 example/hot-1 · 重复条目</strong><br>重复说明。</p>
+            <p><strong>04 example/hot-3 · 合成热榜三</strong><br>合成说明四。</p>
+            <p><strong>05 example/hot-4 · 合成热榜四</strong><br>合成说明五。</p>
+            <h2>🔭 值得早发现</h2>
+            <p><strong>06 example/early-1 · 合成早发现一</strong><br>合成说明六。</p>
+            <p><strong>07 example/early-2 · 合成早发现二</strong><br>合成说明七。</p>
+            <p><strong>08 example/early-3 · 合成早发现三</strong><br>合成说明八。</p>
+            <p><strong>09 example/early-4 · 合成早发现四</strong><br>合成说明九。</p>
+            <h2>🇨🇳 中国大陆实用项目</h2>
+            <p><strong>10 example/china-1 · 合成中文一</strong><br>合成说明十。</p>
+            <p><strong>11 example/china-2 · 合成中文二</strong><br>合成说明十一。</p>
+            <p><strong>12 example/china-3 · 合成中文三</strong><br>合成说明十二。</p>
+            <p><strong>13 example/china-4 · 合成中文四</strong><br>合成说明十三。</p>
+            </body></html>
+        """.trimIndent()
+        val day = java.time.LocalDate.of(2026, 12, 19)
+        val digest = BriefParser.parse(html, day, "narrow-brief")
+        assertEquals(13, digest.items.size)
+        val document = BriefDocument(account, 91L, "GitHub 项目雷达", "narrow-brief", "合成窄屏日报", day, digest)
+        val initial = planBrief(digest.items)
+        assertEquals(10, initial.picks.size)
+        assertEquals("example/hot-1", initial.picks[0].item.repo)
+        assertEquals("example/hot-2", initial.picks[1].item.repo)
+        val ignored = initial.picks[0]
+        val afterIgnore = planBrief(
+            digest.items,
+            state = BriefState().ignore(ignored.item, ignored.bucket, 1L),
+        )
+        assertEquals(10, afterIgnore.picks.size)
+        assertTrue(afterIgnore.picks.none { it.item.key == ignored.item.key })
+        assertTrue(afterIgnore.picks.any { it.item.repo == "example/china-3" })
+        cacheBriefImage(account, "https://images.invalid/q.png?w=640")
+        cacheBriefImage(account, secondUrl)
+        fun display(item: BriefItem) = if (item.kind == BriefItemKind.REPOSITORY) item.repo else item.title
+        fun awaitTitle(index: Int, text: String) {
+            ui.waitUntil(8_000) {
+                ui.onAllNodes(
+                    hasTestTag("brief-title-$index") and hasText(text),
+                    useUnmergedTree = true,
+                ).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        try {
+            val narrowDensity = c.resources.displayMetrics.widthPixels / 320f
+            ui.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(narrowDensity, 1.45f)) {
+                    ChajianTheme {
+                        BriefDesk(document, close = {}, accountCurrent = { true })
+                    }
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(
+                ui.onAllNodesWithText("配额", substring = true).fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodesWithText("冷启动", substring = true).fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodesWithText("补齐", substring = true).fetchSemanticsNodes().isEmpty(),
+            )
+            assertTrue("first screen keeps explanatory copy behind on-demand help",
+                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isEmpty())
+            initial.picks.forEachIndexed { index, pick ->
+                ui.onNodeWithTag("brief-list").performScrollToIndex(1 + index)
+                awaitTitle(index, display(pick.item))
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            awaitTitle(0, "example/hot-1")
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithContentDescription("查询插图", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            awaitTitle(1, "example/hot-2")
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-image-1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithContentDescription("第二插图", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            awaitTitle(0, "example/hot-1")
+            ui.onNodeWithTag("brief-ignore-0").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("可撤销", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(
+                setOf(ignored.item.key),
+                runBlocking { InterestVault(c).load().active.brief.ignored },
+            )
+            awaitTitle(0, display(afterIgnore.picks[0].item))
+            ui.onNodeWithTag("brief-list").performScrollToIndex(10)
+            awaitTitle(9, display(afterIgnore.picks[9].item))
+            assertEquals("example/china-3", display(afterIgnore.picks[9].item))
+            ui.onNodeWithText("撤销").performClick()
+            ui.waitUntil(8_000) { ui.onAllNodesWithText("已撤销刚才的收藏或忽略").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            awaitTitle(0, "example/hot-1")
+            assertTrue(runBlocking { InterestVault(c).load().active.brief.ignored }.isEmpty())
+
+            ui.onNodeWithTag("brief-list").performScrollToIndex(0)
+            ui.onNodeWithTag("brief-all-open").performClick()
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-all-head").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            awaitTitle(0, "example/hot-1")
+            ui.onNodeWithTag("brief-list").performScrollToIndex(3)
+            awaitTitle(1, "example/hot-2")
+            ui.onNodeWithContentDescription("返回推荐").performClick()
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+        }
+    }
+
+    @Test fun briefDeskUsesReaderSessionMediaAndRespectsPictureSettings() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val resources = offlineResources(calls)
+        var session: ReaderSession? = null
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, source.account)
+            val active = ReaderSession(c, source, resources)
+            session = active
+            runBlocking {
+                active.sync(source.account, null)
+                active.style(ReadingStyle(showImage = false, autoImages = true))
+            }
+            val document = checkNotNull(BriefSource.latestForCurrent(c))
+            ui.setContent {
+                ChajianTheme {
+                    BriefDesk(document, close = {}, accountCurrent = { true }, session = active)
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-help").performClick()
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("插图沿用 RSS 阅读的图片开关", substring = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("知道了").performClick()
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithText("只在设备上计算", substring = true).fetchSemanticsNodes().isEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitForIdle()
+            assertTrue(ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+            assertTrue(ui.onAllNodesWithTag("brief-placeholder-0", useUnmergedTree = true)
+                .fetchSemanticsNodes().isEmpty())
+            assertTrue("showImage=false must not fetch brief media", calls.isEmpty())
+
+            runBlocking { active.style(ReadingStyle(showImage = true, autoImages = false)) }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-placeholder-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("自动载入已关闭，可按需载入", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("autoImages=false must wait for an explicit tap", calls.isEmpty())
+            ui.onNodeWithTag("brief-load-0", useUnmergedTree = true).performClick()
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithContentDescription("合成插图", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("manual media load should use the reader image cache transport",
+                calls.any { it.url.encodedPath.endsWith("/brief.png") })
+
+            runBlocking { active.style(ReadingStyle(showImage = false, autoImages = true)) }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodesWithTag("brief-placeholder-0", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isEmpty()
+            }
+        } finally {
+            runCatching { session?.stop() }
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun detachedBriefDeskReadsSavedImageSettingsAndLoadsCachedMediaOnDemand() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                    seed.style(ReadingStyle(showImage = true, autoImages = false))
+                } finally {
+                    seed.stop()
+                }
+            }
+            ReaderSchedule.changed(c, source.account)
+            cacheBriefImage(source.account, "https://images.invalid/brief.png")
+            val document = checkNotNull(BriefSource.latestForCurrent(c))
+            ui.setContent {
+                ChajianTheme {
+                    BriefDesk(
+                        document,
+                        close = {},
+                        accountCurrent = { BriefSource.isCurrentAccount(c, document.account) },
+                    )
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-placeholder-0", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("自动载入已关闭，可按需载入", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithTag("brief-load-0", useUnmergedTree = true).performClick()
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithContentDescription("合成插图", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefReaderContentCachePreservesQueryAndLoadsFirstMediaThroughReader() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val page = readerContent(
+            """<article><p>合成正文段落。</p><img src="https://images.invalid/brief.png?w=640&utm_source=fixture" alt="查询插图"></article>""",
+            "https://example.invalid/brief",
+        )
+        val html = """
+            <html><body><h2>🔥 最近在升温</h2>
+            <p><strong>01 example/brief-widgets · 合成图文</strong><br>${page.html}</p>
+            <p><strong>02 example/brief-reader · 合成阅读器</strong><br>合成说明。</p>
+            </body></html>
+        """.trimIndent()
+        val source = BriefFixture(
+            listOf(RssEntry("brief-daily", 91L, "合成 GitHub 日报", "https://example.invalid/brief",
+                1_797_000_000L, "合成日报摘要", true, false, html)),
+            "GitHub 项目雷达",
+        ).also { libraries.add(it.account) }
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val resources = offlineResources(calls)
+        var session: ReaderSession? = null
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, source.account)
+            val active = ReaderSession(c, source, resources)
+            session = active
+            runBlocking {
+                active.sync(source.account, null)
+                active.open()
+            }
+            val document = checkNotNull(BriefSource.latestForCurrent(c))
+            val item = document.digest.items.first { it.repo == "example/brief-widgets" }
+            assertEquals("https://images.invalid/brief.png?w=640", item.image)
+            assertEquals("查询插图", item.caption)
+            ui.setContent {
+                ChajianTheme {
+                    BriefDesk(document, close = {}, accountCurrent = { true }, session = active)
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithContentDescription("查询插图", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            val request = calls.firstOrNull { it.url.encodedPath.endsWith("/brief.png") }
+            assertNotNull(request)
+            assertEquals("640", request?.url?.queryParameter("w"))
+            assertTrue(java.io.File(c.cacheDir, "rss-media/${source.account}").listFiles().orEmpty().isNotEmpty())
+        } finally {
+            runCatching { session?.stop() }
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefOpenFromListUpdatesLastOpenedAndResumeShowsBrief() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val accounts = ReaderAccounts.load(c)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                    seed.style(ReadingStyle(autoImages = false))
+                } finally {
+                    seed.stop()
+                }
+            }
+            ReaderSchedule.changed(c, source.account)
+            fun lastOpened(): String? {
+                val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    readerDatabase(c, source.account).path, null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+                )
+                return try {
+                    site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened
+                } finally {
+                    db.close()
+                }
+            }
+            val start = mutableStateOf(ReaderStart.Inbox)
+            val factory: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(
+                        LocalRssReader provides factory,
+                        LocalParts provides setOf(Part.READ_YOU, Part.INTERESTS),
+                    ) {
+                        Box(Modifier.fillMaxSize().background(Paper)) {
+                            RssReaderHost(null, null, start = start.value, embedded = true) {}
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithText("合成 GitHub 日报").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("合成 GitHub 日报").performClick()
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitUntil(8_000) { lastOpened() == "brief-daily" }
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.waitUntil(12_000) { ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty() }
+            ui.runOnIdle { start.value = ReaderStart.Resume }
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals("brief-daily", lastOpened())
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            accounts.save(c, ticket)
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefDeskLoadsSignedGatewayMediaOnFirstUseAndReusesCache() {
+        withTwoAccounts { _, _, _ ->
+            val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+            val owner = readerScope("fixture", "brief-gateway", java.util.UUID.randomUUID().toString())
+            SourceSchedule.bind(c, owner)
+            val route = SourceSchedule.scope()
+            val snapshot = index.value.copy(account = owner, route = route, capabilities = setOf("inbox"))
+            val feed = Feed(91L, "GitHub 项目雷达", "", 0, false, 0)
+            val directory = RssSnapshot(snapshot.categories, listOf(feed), System.currentTimeMillis() / 1000)
+            val profile = Pairing("https://test.invalid/pulse", "device-signature", "")
+            val ref = "litz-rss:" + "ab".repeat(32)
+            val body = """<h2>🔥 最近在升温</h2><p><strong>01 example/brief-gateway · 合成网关日报</strong><br><figure></figure><br>合成网关说明。</p>"""
+            val row = JSONObject().put("id", "brief-daily").put("feed", 91L).put("title", "合成网关日报")
+                .put("summary", "合成网关摘要").put("unread", true).put("starred", false)
+                .put("link", "https://example.invalid/brief").put("content", body)
+                .put("images", org.json.JSONArray().put(JSONObject().put("src", ref).put("alt", "网关头图")))
+            val inbox = JSONObject().put("account", owner).put("feed", 91L)
+                .put("items", org.json.JSONArray().put(row)).toString()
+            val signed = CopyOnWriteArrayList<JSONObject>()
+            val png = lake(false, false)
+            val transport = okhttp3.OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val bodyBytes = when {
+                        req.url.encodedPath.endsWith("/rss/inbox") ->
+                            inbox.toResponseBody("application/json".toMediaType())
+                        req.url.encodedPath.endsWith("/rss/image") -> {
+                            val bytes = okio.Buffer()
+                            checkNotNull(req.body).writeTo(bytes)
+                            signed.add(JSONObject(bytes.readUtf8()))
+                            png.toResponseBody("image/png".toMediaType())
+                        }
+                        else -> throw java.io.IOException("Unexpected synthetic request")
+                    }
+                    okhttp3.Response.Builder().request(req).protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200).message("Fixture").body(bodyBytes).build()
+                }.build()
+            val remote = GatewayReader(c, profile, snapshot, transport)
+            libraries.add(remote.account)
+            val vault = VaultSnapshot(c)
+            vault.clear()
+            val query = RssQuery(feed = 91L, limit = 12)
+            var session: ReaderSession? = null
+            try {
+                runBlocking { runCatching { InterestVault(c).load() } }
+                val batch = runBlocking { remote.fetch(query, directory) }
+                android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(readerDatabase(c, remote.account), null).use { db ->
+                    val store = site.litzs.pulse.rss.ReaderStore(db, remote.account, gateway = true)
+                    store.saveSources(directory)
+                    store.accept(query, batch, System.currentTimeMillis())
+                }
+                ReaderSchedule.changed(c, remote.account)
+                val active = ReaderSession(c, remote)
+                session = active
+                runBlocking { active.open() }
+                val document = checkNotNull(BriefSource.latestForCurrent(c))
+                val item = document.digest.items.first { it.repo == "example/brief-gateway" }
+                assertEquals(ref, item.image)
+                assertEquals("网关头图", item.caption)
+                val activeSession = mutableStateOf<ReaderSession?>(active)
+                ui.setContent {
+                    ChajianTheme {
+                        BriefDesk(document, close = {}, accountCurrent = { true }, session = activeSession.value)
+                    }
+                }
+                ui.waitUntil(8_000) {
+                    ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                        ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+                }
+                ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+                ui.waitUntil(8_000) {
+                    ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                        ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                        ui.onAllNodesWithContentDescription("网关头图", useUnmergedTree = true)
+                            .fetchSemanticsNodes().isNotEmpty()
+                }
+                assertEquals(1, signed.size)
+                assertEquals(ref.removePrefix("litz-rss:"), signed.single().getString("id"))
+                val cached = runBlocking { active.image(ref, 720, true) }
+                assertTrue(cached.width in 3..720)
+                assertTrue("cached image must not contact the signed gateway again", signed.size == 1)
+                assertTrue(java.io.File(c.cacheDir, "rss-media/${remote.account}").listFiles().orEmpty().isNotEmpty())
+                ui.runOnIdle { activeSession.value = null }
+                ui.waitUntil(8_000) {
+                    ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                        ui.onAllNodesWithContentDescription("网关头图", useUnmergedTree = true)
+                            .fetchSemanticsNodes().isNotEmpty()
+                }
+                assertTrue("cached detached reuse must not contact the signed gateway", signed.size == 1)
+            } finally {
+                runCatching { session?.stop() }
+                vault.restore()
+                runBlocking { runCatching { InterestVault(c).load() } }
+                ReaderSchedule.changed(c, previous)
+            }
+        }
+    }
+
+    @Test fun briefDeskRejectsGatewayMediaOutsideGatewayAccountAndShowsOfflinePlaceholder() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val ref = "litz-rss:" + "ef".repeat(32)
+        val html = """
+            <html><body><h2>值得早发现</h2>
+            <p><strong>01 example/gateway-ref · 合成网关</strong><br><figure data-media="image" data-url="$ref" data-label="网关头图"></figure><br>合成说明一。</p>
+            <p><strong>02 example/offline · 合成离线</strong><br><img src="https://images.invalid/offline.png?w=640" alt="离线插图"><br>合成说明二。</p>
+            </body></html>
+        """.trimIndent()
+        val source = BriefFixture(
+            listOf(RssEntry("brief-daily", 91L, "合成离线日报", "https://example.invalid/brief",
+                1_797_000_000L, "合成离线摘要", true, false, html)),
+            "GitHub 项目雷达",
+        ).also { libraries.add(it.account) }
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val calls = CopyOnWriteArrayList<okhttp3.Request>()
+        val offline = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            calls.add(chain.request())
+            throw java.io.IOException("synthetic offline")
+        }.build()
+        var session: ReaderSession? = null
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, source.account)
+            val active = ReaderSession(c, source, offline)
+            session = active
+            runBlocking {
+                active.sync(source.account, null)
+                active.open()
+            }
+            val document = checkNotNull(BriefSource.latestForCurrent(c))
+            assertTrue(document.digest.items[0].image.startsWith("litz-rss:"))
+            ui.setContent {
+                ChajianTheme {
+                    BriefDesk(document, close = {}, accountCurrent = { true }, session = active)
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-placeholder-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("图片暂时不可用", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+            ui.onNodeWithTag("brief-list").performScrollToIndex(2)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-placeholder-1", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue(ui.onAllNodesWithTag("brief-image-1", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+            assertTrue("non-gateway account must not fetch gateway media as an external image",
+                calls.none { it.url.host.contains("litz") || it.url.encodedPath.contains("rss") })
+            assertTrue("offline HTTPS media request should be attempted then fall back to placeholder",
+                calls.any { it.url.encodedPath.endsWith("/offline.png") && it.url.queryParameter("w") == "640" })
+        } finally {
+            runCatching { session?.stop() }
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefDeskRejectsMediaForMismatchedSessionAccount() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val documentAccount = "a".repeat(64)
+        val url = "https://images.invalid/mismatch.png?w=640"
+        val html = """
+            <html><body><h2>值得早发现</h2>
+            <p><strong>01 example/mismatch · 合成不匹配</strong><br><img src="$url&utm_source=fixture"><em>不匹配图注</em><br>合成说明。</p>
+            </body></html>
+        """.trimIndent()
+        val digest = BriefParser.parse(html, java.time.LocalDate.of(2026, 12, 19), "mismatch")
+        val document = BriefDocument(documentAccount, 91L, "GitHub 项目雷达", "mismatch", "合成不匹配日报",
+            java.time.LocalDate.of(2026, 12, 19), digest)
+        cacheBriefImage(documentAccount, url)
+        val otherSource = briefFixture()
+        val otherSession = ReaderSession(c, otherSource)
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ui.setContent {
+                ChajianTheme {
+                    BriefDesk(document, close = {}, accountCurrent = { true }, session = otherSession)
+                }
+            }
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithTag("brief-title-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithTag("brief-placeholder-0", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("图片暂时不可用", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("a mismatched session must not expose another account's cached media",
+                ui.onAllNodesWithTag("brief-image-0", useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        } finally {
+            otherSession.stop()
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefResumeMarksOpenedBriefReadWhenMarkOnOpenEnabled() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val accounts = ReaderAccounts.load(c)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                    seed.style(ReadingStyle(markOnOpen = true, autoImages = false))
+                    seed.openArticle("brief-daily")
+                } finally {
+                    seed.stop()
+                }
+            }
+            ReaderSchedule.changed(c, source.account)
+            val factory: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(
+                        LocalRssReader provides factory,
+                        LocalParts provides setOf(Part.READ_YOU, Part.INTERESTS),
+                    ) {
+                        Box(Modifier.fillMaxSize().background(Paper)) {
+                            RssReaderHost(null, null, start = ReaderStart.Resume, embedded = true) {}
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitUntil(12_000) {
+                runCatching { storedArticle(source.account, "brief-daily") }.getOrNull()
+                    ?.let { !it.entry.unread } == true
+            }
+            ui.waitUntil(12_000) { source.writes.any { it.field == Flag.Read && it.value } }
+            assertTrue("opening a brief on resume must follow feeds markRead queue",
+                source.writes.any { batch -> batch.field == Flag.Read && batch.value && "brief-daily" in batch.ids })
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            accounts.save(c, ticket)
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun briefResumeKeepsBriefUnreadWhenMarkOnOpenDisabled() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        val accounts = ReaderAccounts.load(c)
+        val ticket = RssRequests.reading.generation.value
+        try {
+            runBlocking { runCatching { InterestVault(c).load() } }
+            accounts.copy(selected = null).save(c, ticket)
+            runBlocking {
+                val seed = ReaderSession(c, source)
+                try {
+                    seed.sync(source.account, null)
+                    seed.style(ReadingStyle(markOnOpen = false, autoImages = false))
+                    seed.openArticle("brief-daily")
+                } finally {
+                    seed.stop()
+                }
+            }
+            ReaderSchedule.changed(c, source.account)
+            val factory: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(
+                        LocalRssReader provides factory,
+                        LocalParts provides setOf(Part.READ_YOU, Part.INTERESTS),
+                    ) {
+                        Box(Modifier.fillMaxSize().background(Paper)) {
+                            RssReaderHost(null, null, start = ReaderStart.Resume, embedded = true) {}
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.waitForIdle()
+            SystemClock.sleep(300)
+            ui.waitForIdle()
+            assertTrue("resume must keep markOnOpen=false brief unread",
+                storedArticle(source.account, "brief-daily").entry.unread)
+            assertTrue("resume with markOnOpen=false must not enqueue read flags", source.writes.isEmpty())
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            accounts.save(c, ticket)
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun notificationBriefTargetUsesReaderReadRulesLastOpenedAndAccountFallback() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        try {
+            runBlocking {
+                runCatching { InterestVault(c).load() }
+                val seed = ReaderSession(c, source)
+                seed.sync(source.account, null)
+                seed.style(ReadingStyle(markOnOpen = true, autoImages = false))
+                seed.stop()
+            }
+            ReaderSchedule.changed(c, source.account)
+            val document = checkNotNull(BriefSource.latestForCurrent(c))
+            assertEquals("brief-daily", document.entryId)
+            fun shelfNow(): ReaderShelf {
+                val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    readerDatabase(c, source.account).path, null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+                )
+                return try {
+                    site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis())
+                } finally {
+                    db.close()
+                }
+            }
+            assertTrue(shelfNow().rows.first { it.entry.id == "brief-daily" }.entry.unread)
+            val target = mutableStateOf<BriefDocument?>(document)
+            val opened = java.util.concurrent.atomic.AtomicInteger(0)
+            val factory: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            fun awaitTag(tag: String, present: Boolean = true) {
+                ui.waitUntil(12_000) {
+                    ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() == present
+                }
+                ui.waitForIdle()
+            }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(
+                        LocalRssReader provides factory,
+                        LocalParts provides setOf(Part.READ_YOU, Part.INTERESTS),
+                    ) {
+                        Box(Modifier.fillMaxSize().background(Paper)) {
+                            RssReaderHost(
+                                null, null, embedded = true,
+                                initialBrief = target.value,
+                                onBriefOpen = {
+                                    target.value = null
+                                    opened.incrementAndGet()
+                                },
+                            ) {}
+                        }
+                    }
+                }
+            }
+            awaitTag("brief-page")
+            ui.waitUntil(8_000) { opened.get() == 1 }
+            ui.onNodeWithContentDescription("返回").performClick()
+            awaitTag("brief-page", false)
+            ui.waitUntil(8_000) {
+                val shelf = shelfNow()
+                shelf.lastOpened == "brief-daily" &&
+                    !shelf.rows.first { it.entry.id == "brief-daily" }.entry.unread
+            }
+            val afterOpen = shelfNow()
+            assertEquals("brief-daily", afterOpen.lastOpened)
+            assertFalse(afterOpen.rows.first { it.entry.id == "brief-daily" }.entry.unread)
+            assertEquals(1, opened.get())
+            ui.waitUntil(8_000) {
+                ui.onAllNodesWithText("合成 GitHub 日报").fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("合成 GitHub 日报").performClick()
+            awaitTag("brief-page")
+            ReaderSchedule.changed(c, null)
+            awaitTag("brief-page", false)
+            assertTrue(ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isEmpty())
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
+    }
+
+    @Test fun notificationBriefTargetKeepsBriefUnreadWhenMarkOnOpenDisabled() {
+        val previous = c.getSharedPreferences("rss-reader-clock", 0).getString("selected", null)
+        val source = briefFixture()
+        val vault = VaultSnapshot(c)
+        vault.clear()
+        try {
+            runBlocking {
+                runCatching { InterestVault(c).load() }
+                val seed = ReaderSession(c, source)
+                seed.sync(source.account, null)
+                seed.style(ReadingStyle(markOnOpen = false, autoImages = false))
+                seed.stop()
+            }
+            ReaderSchedule.changed(c, source.account)
+            val document = checkNotNull(BriefSource.latestForCurrent(c))
+            val target = mutableStateOf<BriefDocument?>(document)
+            val opened = java.util.concurrent.atomic.AtomicInteger(0)
+            val factory: (Context, Pairing?, FeedIndex?) -> ReaderRemote? = { _, _, _ -> source }
+            ui.setContent {
+                ChajianTheme {
+                    CompositionLocalProvider(
+                        LocalRssReader provides factory,
+                        LocalParts provides setOf(Part.READ_YOU, Part.INTERESTS),
+                    ) {
+                        Box(Modifier.fillMaxSize().background(Paper)) {
+                            RssReaderHost(
+                                null, null, embedded = true,
+                                initialBrief = target.value,
+                                onBriefOpen = {
+                                    target.value = null
+                                    opened.incrementAndGet()
+                                },
+                            ) {}
+                        }
+                    }
+                }
+            }
+            ui.waitUntil(12_000) {
+                ui.onAllNodesWithTag("brief-page").fetchSemanticsNodes().isNotEmpty() &&
+                    ui.onAllNodesWithText("本期图文推荐").fetchSemanticsNodes().isNotEmpty() &&
+                    opened.get() == 1
+            }
+            ui.waitUntil(8_000) {
+                val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    readerDatabase(c, source.account).path, null,
+                    android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+                )
+                try {
+                    site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis()).lastOpened == "brief-daily"
+                } finally {
+                    db.close()
+                }
+            }
+            ui.waitForIdle()
+            SystemClock.sleep(300)
+            ui.waitForIdle()
+            val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+                readerDatabase(c, source.account).path, null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+            )
+            val shelf = try {
+                site.litzs.pulse.rss.ReaderStore(db, source.account).shelf(System.currentTimeMillis())
+            } finally {
+                db.close()
+            }
+            assertTrue("notification open must keep markOnOpen=false brief unread",
+                shelf.rows.first { it.entry.id == "brief-daily" }.entry.unread)
+            assertTrue("notification open must not enqueue read flags when disabled", source.writes.isEmpty())
+        } finally {
+            vault.restore()
+            runBlocking { runCatching { InterestVault(c).load() } }
+            ReaderSchedule.changed(c, previous)
+        }
     }
 
 }

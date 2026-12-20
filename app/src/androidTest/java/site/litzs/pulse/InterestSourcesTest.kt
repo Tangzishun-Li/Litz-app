@@ -148,4 +148,45 @@ class InterestSourcesTest {
         }
         assertTrue(cancelled.exceptionOrNull() is CancellationException)
     }
+
+    @Test fun briefPreferenceStateIsIsolatedBySpaceAndSurvivesTheEncryptedCodec() {
+        val one = BriefItem(
+            "g:example/one", BriefItemKind.REPOSITORY, "最近在升温", BriefSectionKind.RISING, 1,
+            title = "example/one", repo = "example/one", url = "https://github.com/example/one",
+        )
+        val two = BriefItem(
+            "g:example/two", BriefItemKind.REPOSITORY, "值得早发现", BriefSectionKind.EARLY, 2,
+            title = "example/two", repo = "example/two", url = "https://github.com/example/two",
+        )
+        val brief = BriefState().save(one, BriefBucket.HOT, 100L).ignore(two, BriefBucket.FRESH, 200L)
+        val atlas = Atlas(
+            spaces = listOf(Cabinet(name = "甲"), Cabinet(name = "乙", brief = brief)),
+            current = 1, revision = 4L,
+        )
+        val round = InterestCodec.decode(InterestCodec.encode(atlas))
+        assertEquals(atlas, round)
+        assertTrue(round.spaces[0].brief.isEmpty)
+        assertEquals(BriefDisposition.SAVED, round.spaces[1].brief.disposition(one.key))
+        assertEquals(BriefDisposition.IGNORED, round.spaces[1].brief.disposition(two.key))
+        assertEquals(brief.feedback, round.spaces[1].brief.feedback)
+        assertEquals(brief, round.spaces[1].brief)
+        val accountOne = round.copy(current = 0)
+        val accountTwo = round.copy(current = 1)
+        assertTrue(accountOne.active.brief.isEmpty)
+        assertEquals(brief, accountTwo.active.brief)
+        assertTrue(InterestCodec.decode(InterestCodec.encode(accountOne)).active.brief.isEmpty)
+        assertEquals(brief, InterestCodec.decode(InterestCodec.encode(accountTwo)).active.brief)
+        val undone = round.spaces[1].brief.undoLast()
+        assertEquals(BriefDisposition.NONE, undone.disposition(two.key))
+        assertEquals(BriefDisposition.SAVED, undone.disposition(one.key))
+
+        // An archive saved before brief existed has no "brief" object and reads as empty state.
+        val legacyJson = JSONObject(InterestCodec.encode(Atlas(spaces = listOf(Cabinet(name = "旧档", brief = brief)))))
+        legacyJson.getJSONArray("spaces").getJSONObject(0).remove("brief")
+        val legacy = InterestCodec.decode(legacyJson.toString())
+        assertTrue(legacy.active.brief.isEmpty)
+        assertEquals("旧档", legacy.active.name)
+        val reencoded = JSONObject(InterestCodec.encode(legacy))
+        assertFalse(reencoded.getJSONArray("spaces").getJSONObject(0).has("brief"))
+    }
 }
