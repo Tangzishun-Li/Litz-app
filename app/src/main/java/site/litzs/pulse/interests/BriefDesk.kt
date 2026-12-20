@@ -270,6 +270,9 @@ internal fun BriefDesk(
                     }
                 }
             }
+            Box(Modifier.fillMaxWidth().padding(horizontal = 17.dp).height(4.dp)) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxSize(), color = Tide)
+            }
             LaunchedEffect(original) {
                 briefList.scrollToItem(0)
             }
@@ -318,7 +321,6 @@ internal fun BriefDesk(
                             }
                         }
                     }
-                    if (busy) item(key = "brief-busy") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                     if (plan.picks.isEmpty()) item(key = "brief-empty") {
                         Notice("本期可推荐的条目都已处理，可查看全部原刊或撤销刚才的操作。")
                     }
@@ -352,7 +354,6 @@ internal fun BriefDesk(
                             ) { Text("返回推荐") }
                         }
                     }
-                    if (busy) item(key = "brief-busy") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                     if (allSections.isEmpty()) item { Notice("这一期没有可显示的条目。") }
                     var cardIndex = 0
                     allSections.forEach { section ->

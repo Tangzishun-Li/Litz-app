@@ -3388,7 +3388,9 @@ class RssWorkflowTest {
                 setOf(ignored.item.key),
                 runBlocking { InterestVault(c).load().active.brief.ignored },
             )
+            ui.onNodeWithTag("brief-list").performScrollToIndex(1)
             awaitTitle(0, display(afterIgnore.picks[0].item))
+            ui.onNodeWithTag("brief-title-0", useUnmergedTree = true).assertIsDisplayed()
             ui.onNodeWithTag("brief-list").performScrollToIndex(10)
             awaitTitle(9, display(afterIgnore.picks[9].item))
             assertEquals("example/china-3", display(afterIgnore.picks[9].item))
