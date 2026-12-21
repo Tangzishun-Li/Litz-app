@@ -38,6 +38,7 @@ internal enum class PcIssue(val title: String, val detail: String) {
     RUST_DISABLED("服务已禁用", "请在电脑的「服务」中启用 RustDesk。"),
     LOCAL("请先打开 Litz", "完成本机设置后再试。"),
     RELAY_BINDING("请确认服务端连接", "请先绑定手机，再关闭并重新开启「通过服务端连接」。也可以关闭开关，改用直连。"),
+    RELAY_OFFLINE("无法连接转发服务", "请检查手机网络、服务端转发设置和电脑助手。手机无需开启 Tailscale。"),
     UNPAIRED("未配对电脑", "在连接设置中扫描 Litz 电脑助手的专属二维码。"),
     BAD_CODE("连接串无效", "请使用 Litz 电脑助手为这部手机生成的完整连接串。"),
     STORAGE("凭据不可用", "请检查手机安全设置，必要时断开后重新配对。"),
@@ -111,6 +112,13 @@ internal data class PcView(
 internal fun phoneLocked(context: Context): Boolean =
     context.getSystemService(KeyguardManager::class.java)?.let { it.isDeviceLocked || it.isKeyguardLocked } ?: true
 
+// A failed SharedPreferences commit can still change memory. Force a fresh
+// generation on every retry, including a second removal of an absent key.
+internal fun commitRelay(scope: String?, persist: (String?, String) -> Boolean) {
+    if (!persist(scope, java.util.UUID.randomUUID().toString()))
+        throw IOException("relay preference was not saved")
+}
+
 /** One gate for the two tiles and both in-app entry points. Nothing is queued for later execution. */
 internal class PcActions(
     private val exists: () -> Boolean,
@@ -137,19 +145,19 @@ internal class PcActions(
         throw PcFailure(PcIssue.STORAGE)
     }
 
-    private fun issueFor(e: Exception, dispatch: PcRequest?): PcIssue {
+    private fun issueFor(e: Exception, dispatch: PcRequest?, transport: PcMode): PcIssue {
         val uncertainWrite = dispatch != null && dispatch != PcRequest.STATUS
         return when (e) {
             is PcFailure -> e.issue
             is InterruptedIOException -> PcIssue.TIMEOUT
-            is SSLHandshakeException, is SSLPeerUnverifiedException -> when {
-                dispatch == null -> PcIssue.CERTIFICATE
+            is GeneralSecurityException, is IllegalStateException -> PcIssue.STORAGE
+            is IOException -> when {
+                transport == PcMode.DIRECT && (e is ConnectException || e is NoRouteToHostException) -> PcIssue.OFFLINE
                 uncertainWrite -> PcIssue.UNCONFIRMED
+                transport == PcMode.RELAY -> PcIssue.RELAY_OFFLINE
+                dispatch == null && (e is SSLHandshakeException || e is SSLPeerUnverifiedException) -> PcIssue.CERTIFICATE
                 else -> PcIssue.OFFLINE
             }
-            is ConnectException, is NoRouteToHostException -> PcIssue.OFFLINE
-            is GeneralSecurityException, is IllegalStateException -> PcIssue.STORAGE
-            is IOException -> if (uncertainWrite) PcIssue.UNCONFIRMED else PcIssue.OFFLINE
             else -> PcIssue.UNCONFIRMED
         }
     }
@@ -258,7 +266,7 @@ internal class PcActions(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    PcResult(action, issue = issueFor(e, dispatch))
+                    PcResult(action, issue = issueFor(e, dispatch, transport))
                 }
                 // Keep the confirmed result even if the user dismissed the panel after transmission.
                 view.value = PcView(exists(), last = result, mode = modeOf(exists()))
@@ -297,13 +305,13 @@ internal class PcActions(
                 local::load,
                 local::save,
                 ::denied,
-                relayConsent = { prefs.getString(RELAY_KEY, null) },
+                relayConsent = { prefs.all[RELAY_KEY] as? String },
                 currentScope = { runBlocking { PcRelay.scope(settings) } },
                 saveRelay = { scope ->
-                    if (scope != prefs.getString(RELAY_KEY, null)) {
-                        val editor = prefs.edit()
-                        if (scope != null) editor.putString(RELAY_KEY, scope) else editor.remove(RELAY_KEY)
-                        if (!editor.commit()) throw IOException("relay preference was not saved")
+                    commitRelay(scope) { value, revision ->
+                        val editor = prefs.edit().putString("revision", revision)
+                        if (value != null) editor.putString(RELAY_KEY, value) else editor.remove(RELAY_KEY)
+                        editor.commit()
                     }
                 },
                 relayExchange = PcRelay::exchange,

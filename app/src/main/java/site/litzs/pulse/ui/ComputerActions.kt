@@ -37,7 +37,7 @@ internal fun ComputerActionsEntry(rustEnabled: Boolean, console: PcActions = PcA
     var open by remember { mutableStateOf(false) }
     Shortcut(Mark.PC, "电脑快捷操作",
         when {
-            !state.paired -> "通过 Tailscale 配对 Litz 电脑助手"
+            !state.paired -> "配对 Litz 电脑助手，可直连或通过服务端连接"
             state.mode == PcMode.RELAY -> "服务端转发  ·  启动 RustDesk、切换 Bettbox 和添加磁贴"
             else -> "直连电脑  ·  启动 RustDesk、切换 Bettbox 和添加磁贴"
         },
@@ -99,7 +99,7 @@ internal fun ComputerActionsPanel(
                     Strong("电脑快捷操作", 20, lines = 2)
                     Small(
                         when {
-                            !view.paired -> "Tailscale  ·  未配对"
+                            !view.paired -> "电脑助手  ·  未配对"
                             view.mode == PcMode.RELAY -> "服务端转发  ·  已配对"
                             else -> "Tailscale 直连  ·  已配对"
                         },
@@ -188,7 +188,7 @@ private fun PairComputer(busy: Boolean, pair: (String, Boolean) -> Unit) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    Text("让手机和电脑连上同一个 Tailscale 网络。在 Litz 电脑助手中为这部手机生成连接串。", color = Quiet)
+    Text("在 Litz 电脑助手中为这部手机生成连接串。请保持电脑端 Tailscale 在线。", color = Quiet)
     RelayModeRow(
         checked = relay,
         enabled = !busy,
@@ -244,10 +244,10 @@ private fun RelayModeRow(
             Strong("通过服务端连接", 15)
             Small(
                 when {
-                    pairing && checked -> "首次核验和后续操作经 Litz 服务器转发；失败不会自动改用直连。"
-                    pairing -> "默认直连电脑核验。开启后首次核验和后续操作经 Litz 服务器转发。"
-                    checked -> "已启用：操作经 Litz 服务器转发。不会自动切回直连。"
-                    else -> "默认直连电脑。开启后经 Litz 服务器转发，电脑地址和连接串不发送给服务器。"
+                    pairing && checked -> "手机无需开启 Tailscale。首次核验和后续操作都经已绑定的服务端转发。"
+                    pairing -> "直连时，手机和电脑需在同一个 Tailscale 网络。已开通转发可打开此开关。"
+                    checked -> "手机无需开启 Tailscale。操作经已绑定的服务端转发，失败时不会自动切回直连。"
+                    else -> "手机通过 Tailscale 直连。开启后改由服务端转发，电脑地址和连接串留在本机。"
                 },
                 lines = 4,
             )

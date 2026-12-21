@@ -688,6 +688,33 @@ class DesktopActionsTest {
     }
 
     @Test fun relayModeIsExplicitNeverFallsBackAndCleansOnSwitchAndForget() = runBlocking {
+        // A failed commit may still mutate memory. The next attempt must
+        // explicitly persist the same selection, even if the key is absent.
+        var disk: String? = "registered"
+        var memory = disk
+        val revisions = mutableSetOf<String>()
+        fun recreated() = PcActions(
+            { true }, { code() }, {}, { null },
+            relayConsent = { disk },
+            currentScope = { "registered" },
+            saveRelay = { scope ->
+                commitRelay(scope) { value, revision ->
+                    memory = value
+                    check(revisions.add(revision))
+                    val succeeded = revisions.size > 1
+                    if (succeeded) disk = value
+                    succeeded
+                }
+            },
+        )
+        val retry = recreated()
+        assertEquals(PcIssue.STORAGE, retry.setRelay(false).issue)
+        assertNull(memory)
+        assertEquals(PcMode.RELAY, retry.state.value.mode)
+        assertEquals(PcMode.RELAY, recreated().state.value.mode)
+        assertNull(retry.setRelay(false).issue)
+        assertEquals(2, revisions.size)
+        assertEquals(PcMode.DIRECT, recreated().state.value.mode)
         val phone = Phone(null)
         phone.answer = { PcStatus("running", "system", false) }
         assertNull(phone.console.perform(PcAction.PAIR, code()).issue)
@@ -761,6 +788,12 @@ class DesktopActionsTest {
     }
 
     @Test fun relayFirstPairUsesExplicitChoiceAndNeverFallsBack() = runBlocking {
+        val offline = Phone(null)
+        offline.beforeRelay = { throw SSLHandshakeException("fixture") }
+        assertEquals(PcIssue.RELAY_OFFLINE,
+            offline.console.perform(PcAction.PAIR, code(), relay = true).issue)
+        assertNull(offline.secret)
+        assertTrue(offline.calls.isEmpty())
         val phone = Phone(null)
         phone.relayAnswer = { throw PcFailure(PcIssue.DENIED) }
         assertEquals(PcIssue.DENIED, phone.console.perform(PcAction.PAIR, code(), relay = true).issue)
