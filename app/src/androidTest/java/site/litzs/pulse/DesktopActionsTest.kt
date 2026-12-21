@@ -563,8 +563,8 @@ class DesktopActionsTest {
             assertTrue(request.headers.names().none {
                 it.equals("Authorization", ignoreCase = true) || it.startsWith("X-Litz-PC", ignoreCase = true)
             })
-            assertTrue(request.headers.values.none {
-                it.contains(token) || it.contains(pin) || it.contains("100.64.0.1")
+            assertTrue(request.headers.none { (_, value) ->
+                value.contains(token) || value.contains(pin) || value.contains("100.64.0.1")
             })
             assertFalse(request.url.toString().contains(token))
             assertFalse(request.url.toString().contains(pin))
