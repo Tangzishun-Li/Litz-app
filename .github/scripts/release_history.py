@@ -19,6 +19,7 @@ STABLE = {
     "5.3.5": (44, "5.3.4",  "3c398eca7ff1982abbfd876fe17f3c20c3235b82c4a254d49322b812f2831695"),
     "5.3.6": (45, "5.3.5",  "72610ca168153f16e05a73f9c0be1b786af06dc4c898f31eeaae529b8c01a228"),
     "5.3.8": (47, "5.3.6",  "9448987e4c2a765c95898e30036cad60382d48617cd4a1fb5daac8194cf69d75"),
+    "5.3.9": (48, "5.3.8",  "66095957c59638f34caf32a0fb94f15e4be43b40f3e34e485aaf5ac0c0bcd989"),
 }
 # 5.3.7 was signed for local testing only. Never fetch it as a public upgrade source.
 TRIALS = {

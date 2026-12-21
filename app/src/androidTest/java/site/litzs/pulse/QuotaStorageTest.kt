@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import site.litzs.pulse.data.*
+import site.litzs.pulse.desktop.PcRelay
 import site.litzs.pulse.widget.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -183,13 +184,19 @@ class QuotaStorageTest {
             assertEquals(cached, seeded.subscriptions.single { it.id == id })
             assertTrue(seeded.quotaProviderFailures.containsAll(setOf(id, "fixture-glm")))
 
+            val priorRelay = requireNotNull(PcRelay.scope(repo))
             repo.lockPhone()
+            assertNull(PcRelay.scope(repo))
             val locked = SettingsRepository(context).current()
             assertNull(locked.pairing)
             assertTrue(locked.quotaProviderFailures.isEmpty())
             assertFalse(locked.quotaDocumentFailed)
 
+            repo.useLocally()
+            assertTrue(repo.canEnter())
+            assertNull(PcRelay.scope(repo))
             repo.authorizePhone(fingerprint)
+            assertNotEquals(priorRelay, requireNotNull(PcRelay.scope(repo)))
             val reauthorized = SettingsRepository(context).current()
             assertTrue(reauthorized.servicesReady)
             assertTrue(reauthorized.quotaProviderFailures.isEmpty())
