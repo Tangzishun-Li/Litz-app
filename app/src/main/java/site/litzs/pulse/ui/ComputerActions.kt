@@ -3,6 +3,7 @@ package site.litzs.pulse.ui
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -14,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -34,7 +36,11 @@ internal fun ComputerActionsEntry(rustEnabled: Boolean, console: PcActions = PcA
     val state by console.state.collectAsState()
     var open by remember { mutableStateOf(false) }
     Shortcut(Mark.PC, "电脑快捷操作",
-        if (state.paired) "启动 RustDesk、切换 Bettbox 和添加磁贴" else "通过 Tailscale 配对 Litz 电脑助手",
+        when {
+            !state.paired -> "通过 Tailscale 配对 Litz 电脑助手"
+            state.mode == PcMode.RELAY -> "服务端转发  ·  启动 RustDesk、切换 Bettbox 和添加磁贴"
+            else -> "直连电脑  ·  启动 RustDesk、切换 Bettbox 和添加磁贴"
+        },
         Plum, SoftPlum) { open = true }
     if (open) ComputerActionsDialog(console, rustEnabled, { open = false })
 }
@@ -69,11 +75,19 @@ internal fun ComputerActionsPanel(
     val busy = active != null
     var confirm by remember(view.paired) { mutableStateOf(false) }
     var tileNote by remember { mutableStateOf("") }
-    fun send(action: PcAction, code: String = "") {
+    fun send(action: PcAction, code: String = "", relay: Boolean = false) {
         tileNote = ""
         confirm = false
         scope.launch {
-            val result = console.perform(action, code)
+            val result = console.perform(action, code, relay)
+            if (result.issue == PcIssue.BUSY) Toast.makeText(context, result.title, Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun setRelay(enabled: Boolean) {
+        tileNote = ""
+        confirm = false
+        scope.launch {
+            val result = console.setRelay(enabled)
             if (result.issue == PcIssue.BUSY) Toast.makeText(context, result.title, Toast.LENGTH_SHORT).show()
         }
     }
@@ -83,7 +97,14 @@ internal fun ComputerActionsPanel(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Strong("电脑快捷操作", 20, lines = 2)
-                    Small(if (view.paired) "Tailscale  ·  已配对" else "Tailscale  ·  未配对", Tide)
+                    Small(
+                        when {
+                            !view.paired -> "Tailscale  ·  未配对"
+                            view.mode == PcMode.RELAY -> "服务端转发  ·  已配对"
+                            else -> "Tailscale 直连  ·  已配对"
+                        },
+                        Tide,
+                    )
                 }
                 IconButton(close) { Glyph(Mark.CLOSE, Quiet, 23.dp, "关闭电脑快捷操作") }
             }
@@ -111,8 +132,15 @@ internal fun ComputerActionsPanel(
                     TextButton({ confirm = false }, Modifier.fillMaxWidth()) { Text("保留配对") }
                 } else {
                     if (!view.paired) {
-                        PairComputer(busy) { send(PcAction.PAIR, it) }
+                        PairComputer(busy) { code, relay -> send(PcAction.PAIR, code, relay) }
                     } else {
+                        RelayModeRow(
+                            checked = view.mode == PcMode.RELAY,
+                            enabled = !busy,
+                            onChange = { setRelay(it) },
+                            tag = "pc-relay-mode",
+                            pairing = false,
+                        )
                         AppCommands(rustEnabled, !busy) { send(it) }
                     }
                     HorizontalDivider(color = Line)
@@ -146,11 +174,12 @@ internal fun ComputerActionsPanel(
 }
 
 @Composable
-private fun PairComputer(busy: Boolean, pair: (String) -> Unit) {
+private fun PairComputer(busy: Boolean, pair: (String, Boolean) -> Unit) {
     val focus = LocalFocusManager.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var code by remember { mutableStateOf("") }
     var scan by remember { mutableStateOf(false) }
+    var relay by remember { mutableStateOf(false) }
     val candidate = remember(code) { PcKey.parse(code) }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -160,6 +189,13 @@ private fun PairComputer(busy: Boolean, pair: (String) -> Unit) {
         onDispose { lifecycle.removeObserver(observer) }
     }
     Text("让手机和电脑连上同一个 Tailscale 网络。在 Litz 电脑助手中为这部手机生成连接串。", color = Quiet)
+    RelayModeRow(
+        checked = relay,
+        enabled = !busy,
+        onChange = { relay = it },
+        tag = "pc-pair-relay",
+        pairing = true,
+    )
     FilledTonalButton({ scan = true }, Modifier.fillMaxWidth(), enabled = !busy) {
         Glyph(Mark.SCAN, Tide, 21.dp, null)
         Spacer(Modifier.width(8.dp))
@@ -174,7 +210,7 @@ private fun PairComputer(busy: Boolean, pair: (String) -> Unit) {
     else if (code.isNotEmpty()) Small(PcIssue.BAD_CODE.detail, Copper, lines = 3)
     Button({
         focus.clearFocus()
-        pair(code)
+        pair(code, relay)
     }, Modifier.fillMaxWidth(), enabled = candidate != null && !busy) { Text("验证并配对") }
     if (scan) CodeCamera("扫描电脑二维码", "对准 Litz 电脑助手中的专属二维码。",
         PcIssue.BAD_CODE.detail, { scan = false }) { raw ->
@@ -183,6 +219,40 @@ private fun PairComputer(busy: Boolean, pair: (String) -> Unit) {
             scan = false
             true
         }
+    }
+}
+
+@Composable
+private fun RelayModeRow(
+    checked: Boolean,
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+    tag: String,
+    pairing: Boolean,
+) {
+    Row(
+        Modifier.fillMaxWidth().toggleable(
+            value = checked,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = onChange,
+        ).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Strong("通过服务端连接", 15)
+            Small(
+                when {
+                    pairing && checked -> "首次核验和后续操作经 Litz 服务器转发；失败不会自动改用直连。"
+                    pairing -> "默认直连电脑核验。开启后首次核验和后续操作经 Litz 服务器转发。"
+                    checked -> "已启用：操作经 Litz 服务器转发。不会自动切回直连。"
+                    else -> "默认直连电脑。开启后经 Litz 服务器转发，电脑地址和连接串不发送给服务器。"
+                },
+                lines = 4,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

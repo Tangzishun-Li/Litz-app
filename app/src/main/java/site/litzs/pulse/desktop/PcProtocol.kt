@@ -41,11 +41,13 @@ internal class PcKey private constructor(val address: String, val fingerprint: S
 
     fun authorize(request: Request): Request =
         request.newBuilder().header("Authorization", "Bearer $token").build()
+
+    fun relayKey(): ByteArray = PcRelayProof.key(token, fingerprint)
 }
 
-internal enum class PcRequest(val path: String) {
-    STATUS("/v1/status"), START("/v1/rustdesk/start"),
-    SYSTEM("/v1/bettbox/system"), TUN("/v1/bettbox/tun")
+internal enum class PcRequest(val path: String, val relay: String) {
+    STATUS("/v1/status", "status"), START("/v1/rustdesk/start", "start"),
+    SYSTEM("/v1/bettbox/system", "system"), TUN("/v1/bettbox/tun", "tun")
 }
 
 internal data class PcStatus(val rustdesk: String, val mode: String, val already: Boolean)
