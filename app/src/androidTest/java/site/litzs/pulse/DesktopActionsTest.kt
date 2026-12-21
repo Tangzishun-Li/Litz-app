@@ -54,7 +54,10 @@ class DesktopActionsTest {
         """{"v":1,"code":"$code","rustdesk":"$state","mode":"unknown"}"""
 
     private class Phone(var secret: String?, initialRelay: Boolean = false) {
-        var relay = initialRelay
+        var binding: String? = "registered"
+        var consent = binding.takeIf { initialRelay }
+        val relay get() = consent != null
+        var beforeRelay: () -> Unit = {}
         var denied: PcIssue? = null
         val calls = mutableListOf<PcRequest>()
         val relayCalls = mutableListOf<PcRequest>()
@@ -64,9 +67,11 @@ class DesktopActionsTest {
         var relayAnswer: (PcRequest) -> PcStatus = { op -> answer(op) }
         val console = PcActions(
             { secret != null }, { secret }, { secret = it }, { denied },
-            relayEnabled = { relay },
-            saveRelay = { relay = it },
+            relayConsent = { consent },
+            currentScope = { binding },
+            saveRelay = { consent = it },
             relayExchange = { _, op, guard ->
+                beforeRelay()
                 guard()
                 relayCalls += op
                 relayAnswer(op)
@@ -520,6 +525,7 @@ class DesktopActionsTest {
             .protocol(Protocol.HTTP_1_1)
             .code(code)
             .message("synthetic")
+            .header("Content-Type", "application/json")
             .body(body.toResponseBody("application/json".toMediaType()))
         if (includeLength) builder.header("Content-Length", body.size.toString())
         if (proof != null) builder.header("X-Litz-PC-Proof", proof)
@@ -633,6 +639,9 @@ class DesktopActionsTest {
                 failure(call, relayResponse(call, http, body, proof = "0".repeat(64))))
         }
         assertEquals(PcIssue.UNCONFIRMED, failure(call, relayResponse(call, 200, rawOk, null)))
+        assertEquals(PcIssue.UNCONFIRMED, failure(call, relayResponse(call, 200, rawOk, proof()) {
+            it.header("Content-Type", "text/html")
+        }))
         assertEquals(PcIssue.UNCONFIRMED, failure(call, relayResponse(call, 200, rawOk, "0".repeat(64))))
         assertEquals(PcIssue.UNCONFIRMED, failure(call, relayResponse(call, 200, rawOk, proof().uppercase())))
         assertEquals(PcIssue.UNCONFIRMED, failure(call, relayResponse(call, 200, rawOk, proof().dropLast(1))))
@@ -789,6 +798,21 @@ class DesktopActionsTest {
 
     @Test fun relaySwitchChecksModeAndRechecksGuardBeforeAction() = runBlocking {
         val phone = Phone(code(), initialRelay = true)
+        phone.binding = null
+        for (action in listOf(PcAction.START, PcAction.SWITCH, PcAction.CHECK, PcAction.TUN)) {
+            assertEquals(PcIssue.RELAY_BINDING, phone.console.perform(action).issue)
+        }
+        assertEquals(PcIssue.RELAY_BINDING, phone.console.perform(PcAction.PAIR, code(), relay = true).issue)
+        assertEquals(PcIssue.RELAY_BINDING, phone.console.setRelay(true).issue)
+        phone.binding = "different-server"
+        assertEquals(PcIssue.RELAY_BINDING, phone.console.perform(PcAction.CHECK).issue)
+        assertNull(phone.console.setRelay(false).issue)
+        assertEquals(code(), phone.secret)
+        assertNull(phone.console.setRelay(true).issue)
+        phone.beforeRelay = { phone.binding = null }
+        assertEquals(PcIssue.RELAY_BINDING, phone.console.perform(PcAction.START).issue)
+        phone.beforeRelay = {}
+        phone.binding = "different-server"
         assertEquals(PcMode.RELAY, phone.console.state.value.mode)
         phone.denied = PcIssue.BLOCKED
         assertEquals(PcIssue.BLOCKED, phone.console.perform(PcAction.START).issue)

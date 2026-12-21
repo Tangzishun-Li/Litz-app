@@ -2,6 +2,7 @@ package site.litzs.pulse.desktop
 
 import java.net.Proxy
 import java.security.SecureRandom
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import okhttp3.MediaType
 import okhttp3.OkHttpClient
@@ -11,6 +12,8 @@ import okhttp3.RequestBody
 import okhttp3.Response
 import okio.BufferedSink
 import site.litzs.pulse.data.PhoneIdentity
+import site.litzs.pulse.data.ServiceProfile
+import site.litzs.pulse.data.SettingsRepository
 
 internal class PcRelayCall internal constructor(
     val op: PcRequest,
@@ -25,6 +28,17 @@ internal object PcRelay {
     private const val STATUS_TIMEOUT_SECONDS = 10L
     private const val ACTION_TIMEOUT_SECONDS = 18L
     private val random = SecureRandom()
+
+    // The phone binding epoch rotates on unlock, removal and local-only use.
+    // Persist only its scoped digest. Re-enrollment cannot revive old consent.
+    suspend fun scope(settings: SettingsRepository): String? {
+        val auth = settings.quotaScope()
+        val routes = ServiceProfile.routes
+        if (!routes.ready || auth.binding.isEmpty() || auth.binding != PhoneIdentity.fingerprint() ||
+            auth.pairing?.url != routes.hub) return null
+        val scope = listOf(auth.binding, auth.authEpoch.toString(), routes.hub, routes.edge).joinToString("\n")
+        return PcRelayProof.hex(MessageDigest.getInstance("SHA-256").digest(scope.toByteArray()))
+    }
 
     fun request(key: PcKey, op: PcRequest): PcRelayCall =
         request(key, op, epochNow(), nonceNow())
@@ -76,6 +90,8 @@ internal object PcRelay {
         fun invalid(): Nothing = throw PcFailure(PcIssue.UNCONFIRMED)
         if (response.isRedirect || response.code in 300..399) invalid()
         if (response.headers.names().any { response.headers(it).size != 1 }) invalid()
+        if (!response.header("Content-Type")?.substringBefore(';')?.trim().equals("application/json", true))
+            invalid()
         if (response.header("Content-Encoding") != null || response.header("Transfer-Encoding") != null)
             invalid()
         val length = response.headers("Content-Length").singleOrNull()?.toLongOrNull()

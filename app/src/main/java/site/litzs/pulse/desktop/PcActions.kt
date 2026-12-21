@@ -37,6 +37,7 @@ internal enum class PcIssue(val title: String, val detail: String) {
     RUST_MISSING("服务未登记", "请在电脑上的 RustDesk 中安装服务。"),
     RUST_DISABLED("服务已禁用", "请在电脑的「服务」中启用 RustDesk。"),
     LOCAL("请先打开 Litz", "完成本机设置后再试。"),
+    RELAY_BINDING("请确认服务端连接", "请先绑定手机，再关闭并重新开启「通过服务端连接」。也可以关闭开关，改用直连。"),
     UNPAIRED("未配对电脑", "在连接设置中扫描 Litz 电脑助手的专属二维码。"),
     BAD_CODE("连接串无效", "请使用 Litz 电脑助手为这部手机生成的完整连接串。"),
     STORAGE("凭据不可用", "请检查手机安全设置，必要时断开后重新配对。"),
@@ -116,18 +117,19 @@ internal class PcActions(
     private val load: () -> String?,
     private val save: (String?) -> Unit,
     private val denied: (PcAction) -> PcIssue?,
-    private val relayEnabled: () -> Boolean = { false },
-    private val saveRelay: (Boolean) -> Unit = {},
+    private val relayConsent: () -> String? = { null },
+    private val currentScope: () -> String? = { null },
+    private val saveRelay: (String?) -> Unit = {},
     private val relayExchange: (PcKey, PcRequest, () -> Unit) -> PcStatus = PcRelay::exchange,
     private val exchange: (PcKey, PcRequest, () -> Unit) -> PcStatus = PcProtocol::exchange,
 ) {
     private val lock = Mutex()
-    private var relayOn = runCatching { relayEnabled() }.getOrDefault(false)
+    private var selectedScope = relayConsent()
     private val view = MutableStateFlow(PcView(exists(), mode = modeOf(exists())))
     val state = view.asStateFlow()
 
     private fun modeOf(paired: Boolean): PcMode =
-        if (paired && relayOn) PcMode.RELAY else PcMode.DIRECT
+        if (paired && selectedScope != null) PcMode.RELAY else PcMode.DIRECT
 
     private inline fun <T> credential(block: () -> T): T = try {
         block()
@@ -161,9 +163,13 @@ internal class PcActions(
                 val job = currentCoroutineContext()
                 var dispatch: PcRequest? = null
                 var transport = PcMode.DIRECT
+                var scope = selectedScope
+                fun requireScope() = currentScope() ?: throw PcFailure(PcIssue.RELAY_BINDING)
                 fun guard() {
                     job.ensureActive()
                     denied(action)?.let { throw PcFailure(it) }
+                    if (transport == PcMode.RELAY && requireScope() != scope)
+                        throw PcFailure(PcIssue.RELAY_BINDING)
                 }
                 fun request(key: PcKey, op: PcRequest): PcStatus {
                     guard()
@@ -183,42 +189,43 @@ internal class PcActions(
                         PcAction.FORGET -> {
                             credential { save(null) }
                             try {
-                                credential { saveRelay(false) }
+                                credential { saveRelay(null) }
                             } finally {
-                                relayOn = false
+                                selectedScope = null
                             }
                             null
                         }
                         PcAction.PAIR -> {
                             val candidate = PcKey.parse(code) ?: throw PcFailure(PcIssue.BAD_CODE)
+                            scope = if (relay) requireScope() else null
                             transport = if (relay) PcMode.RELAY else PcMode.DIRECT
                             val verified = request(candidate, PcRequest.STATUS)
                             guard()
                             try {
                                 credential {
+                                    saveRelay(scope)
                                     save(code)
-                                    saveRelay(relay)
                                 }
                             } catch (e: Exception) {
-                                runCatching { save(null) }
-                                runCatching { saveRelay(false) }
-                                relayOn = false
+                                // LocalSecret replaces the PC credential atomically.
+                                runCatching { saveRelay(selectedScope) }
                                 throw e
                             }
-                            relayOn = relay
+                            selectedScope = scope
                             verified
                         }
                         PcAction.MODE -> {
                             guard()
                             if (relay && !exists()) throw PcFailure(PcIssue.UNPAIRED)
-                            credential { saveRelay(relay) }
-                            relayOn = relay
+                            scope = if (relay) requireScope() else null
+                            credential { saveRelay(scope) }
+                            selectedScope = scope
                             null
                         }
                         else -> {
                             val raw = credential { load() } ?: throw PcFailure(PcIssue.UNPAIRED)
                             val key = PcKey.parse(raw) ?: throw PcFailure(PcIssue.STORAGE)
-                            transport = if (relayOn) PcMode.RELAY else PcMode.DIRECT
+                            transport = modeOf(true)
                             val op = when (action) {
                                 PcAction.START -> PcRequest.START
                                 PcAction.CHECK -> PcRequest.STATUS
@@ -290,13 +297,12 @@ internal class PcActions(
                 local::load,
                 local::save,
                 ::denied,
-                relayEnabled = { prefs.getBoolean(RELAY_KEY, false) },
-                saveRelay = { enabled ->
-                    val current = prefs.getBoolean(RELAY_KEY, false)
-                    val changed = if (enabled) !prefs.contains(RELAY_KEY) || !current else prefs.contains(RELAY_KEY)
-                    if (changed) {
+                relayConsent = { prefs.getString(RELAY_KEY, null) },
+                currentScope = { runBlocking { PcRelay.scope(settings) } },
+                saveRelay = { scope ->
+                    if (scope != prefs.getString(RELAY_KEY, null)) {
                         val editor = prefs.edit()
-                        if (enabled) editor.putBoolean(RELAY_KEY, true) else editor.remove(RELAY_KEY)
+                        if (scope != null) editor.putString(RELAY_KEY, scope) else editor.remove(RELAY_KEY)
                         if (!editor.commit()) throw IOException("relay preference was not saved")
                     }
                 },
