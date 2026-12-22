@@ -1,7 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod local_windows;
 mod pages;
 mod platform;
+mod setup;
 mod shared;
 mod shell;
 
@@ -30,7 +33,18 @@ fn renderer() -> eframe::Renderer {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    local_windows::handle_command();
     let preview = std::env::args_os().skip(1).any(|s| s == "--smoke");
+    #[cfg(windows)]
+    let _instance = if preview {
+        None
+    } else {
+        let Some(instance) = local_windows::Instance::enter() else {
+            return Ok(());
+        };
+        Some(instance)
+    };
     let done = Arc::new(AtomicBool::new(false));
     let completed = done.clone();
     let small = preview && std::env::var_os("LITZ_PREVIEW_COMPACT").is_some();

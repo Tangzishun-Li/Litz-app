@@ -21,6 +21,7 @@ pub(super) enum Section {
 #[derive(Default)]
 pub(super) struct Settings {
     pub section: Section,
+    pub setup: super::provision::Import,
     login: Option<Result<Login, &'static str>>,
     clear: bool,
     reveal_startup: bool,
@@ -95,6 +96,17 @@ impl Shell {
     }
 
     fn general(&mut self, ui: &mut Ui) {
+        group(ui, "从服务器接入", |ui| {
+            #[cfg(windows)]
+            if !self.store.is_preview()
+                && crate::local_windows::has_enrollment()
+                && ui.button("接入手机和 Mac").clicked()
+                && !crate::local_windows::open_enrollment()
+            {
+                self.settings.setup.message = "无法打开接入工具，请检查本机安装。".into();
+            }
+            self.setup_ui(ui);
+        });
         group(ui, "启动与登录", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("起始页面");
@@ -107,7 +119,11 @@ impl Shell {
                 }
             });
             ui.separator();
-            ui.strong("开机后随登录启动");
+            ui.strong("登录后打开主窗口");
+            #[cfg(windows)]
+            if !self.store.is_preview() && crate::local_windows::backend().is_some() {
+                ui.weak("本机接收独立在托盘运行。关掉主窗口，仍可接收已配对手机的操作。");
+            }
             if self.store.is_preview() {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_enabled(false, egui::Button::new("开启登录启动"));
@@ -191,7 +207,14 @@ impl Shell {
             ui.horizontal_wrapped(|ui| {
                 for (p, title) in [
                     (Devices, "服务器只读配对"),
-                    (Tools, "配对电脑助手"),
+                    (
+                        Tools,
+                        if cfg!(windows) {
+                            "本机管理与配对"
+                        } else {
+                            "配对电脑助手"
+                        },
+                    ),
                     (Sync, "同步与设备"),
                     (Feeds, "RSS 订阅"),
                 ] {
