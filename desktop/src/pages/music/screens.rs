@@ -237,7 +237,7 @@ impl Music {
         }
     }
 
-    fn new_list(&mut self, title: String, songs: Vec<String>) {
+    pub(super) fn new_list(&mut self, title: String, songs: Vec<String>) {
         if self.db.playlists.len() >= 256 {
             self.tell("歌单已满，请先整理已有歌单");
             return;

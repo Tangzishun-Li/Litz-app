@@ -136,6 +136,7 @@ impl Music {
                         (Tab::All, "曲库"),
                         (Tab::Lists, "歌单"),
                         (Tab::Nas, "飞牛"),
+                        (Tab::Cloud, "网易云"),
                         (Tab::Handoff, "接续"),
                     ] {
                         if tab(ui, title, self.tab == page).clicked() {

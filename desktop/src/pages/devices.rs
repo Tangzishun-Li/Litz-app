@@ -17,11 +17,56 @@ use gateway::{Credentials, Mode, Pairing, RemoteQuota, Report};
 use meter::Meter;
 use net::{Job, Result};
 use serde::{de::DeserializeOwned, Serialize};
+use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 const READ_KEY: &str = "devices.read.v1";
 const AGENT_KEY: &str = "devices.agent.v1";
 const ON_OPEN: &str = "devices.refresh.on.open.v1";
+
+pub(crate) struct DesktopRead {
+    pub(crate) origin: String,
+    pub(crate) token: Zeroizing<String>,
+    pub(crate) identity: String,
+}
+
+/// The saved desktop monitoring bearer. Agent collectors and unreadable or
+/// invalid records never authorize the read-only NetEase endpoint.
+pub(crate) fn desktop_read(store: &Store) -> Option<DesktopRead> {
+    if !store.enabled("devices") || !store.enabled("music") {
+        return None;
+    }
+    let raw = Zeroizing::new(store.secret(READ_KEY)?);
+    let keys: Credentials = serde_json::from_str(raw.as_str()).ok()?;
+    keys.checked().ok()?;
+    let Credentials::Read { origin, token } = keys else {
+        return None;
+    };
+    let mut digest = Sha256::new();
+    digest.update(origin.as_bytes());
+    digest.update([0u8]);
+    digest.update(token.as_bytes());
+    let identity = hex::encode(digest.finalize());
+    Some(DesktopRead {
+        origin,
+        token: Zeroizing::new(token),
+        identity,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn set_read_for_test(store: &mut Store, origin: &str, token: Option<&str>) {
+    let raw = token.map(|token| {
+        let keys = Credentials::Read {
+            origin: origin.into(),
+            token: token.into(),
+        };
+        keys.checked().unwrap();
+        serde_json::to_string(&keys).unwrap()
+    });
+    store.set_secret(READ_KEY, raw.as_deref()).unwrap();
+}
 
 pub(crate) fn provision(
     store: &mut Store,
