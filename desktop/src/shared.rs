@@ -70,7 +70,7 @@ fn valid(c: &Change) -> bool {
         .is_ok_and(|v| v.len() <= MAX_CHANGE - 28)
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Data {
     values: BTreeMap<String, Value>,
     secrets: BTreeMap<String, String>,
@@ -327,6 +327,21 @@ impl Store {
     }
     pub fn dirty(&self) -> bool {
         self.dirty
+    }
+    /// Install related connection records together. Callers only stage
+    /// in-memory changes; no network requests or intermediate flushes.
+    pub fn install(
+        &mut self,
+        stage: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let previous = self.data.clone();
+        let dirty = self.dirty;
+        if let Err(err) = stage(self).and_then(|_| self.flush()) {
+            self.data = previous;
+            self.dirty = dirty;
+            return Err(err);
+        }
+        Ok(())
     }
     pub fn flush(&mut self) -> Result<(), String> {
         if !self.dirty {

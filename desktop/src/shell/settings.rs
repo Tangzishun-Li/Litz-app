@@ -21,6 +21,7 @@ pub(super) enum Section {
 #[derive(Default)]
 pub(super) struct Settings {
     pub section: Section,
+    pub setup: super::provision::Import,
     login: Option<Result<Login, &'static str>>,
     clear: bool,
     reveal_startup: bool,
@@ -95,6 +96,7 @@ impl Shell {
     }
 
     fn general(&mut self, ui: &mut Ui) {
+        group(ui, "从服务器接入", |ui| self.setup_ui(ui));
         group(ui, "启动与登录", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("起始页面");

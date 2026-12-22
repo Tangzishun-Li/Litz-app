@@ -2,6 +2,7 @@
 
 mod pages;
 mod platform;
+mod setup;
 mod shared;
 mod shell;
 

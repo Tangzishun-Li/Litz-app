@@ -21,6 +21,27 @@ use std::time::{Duration, Instant};
 
 const READ_KEY: &str = "devices.read.v1";
 const AGENT_KEY: &str = "devices.agent.v1";
+const ON_OPEN: &str = "devices.refresh.on.open.v1";
+
+pub(crate) fn provision(
+    store: &mut Store,
+    origin: &str,
+    token: &str,
+) -> std::result::Result<(), String> {
+    if store.secret(READ_KEY).is_some() {
+        return Err("这台电脑已连接监控，原授权已保留".into());
+    }
+    let keys = Credentials::Read {
+        origin: origin.into(),
+        token: token.into(),
+    };
+    keys.checked()?;
+    store.set_secret(
+        READ_KEY,
+        Some(&serde_json::to_string(&keys).map_err(|_| SAVE_ERROR)?),
+    )?;
+    store.put(ON_OPEN, &true)
+}
 const CODEX_CACHE: &str = "devices.quota.v1";
 const SAVE_ERROR: &str = "未能保存，请确认本机加密存储可用后重试";
 const READ_ERROR: &str = "无法读取已有资料，已停止写入，请检查版本和加密存储";
@@ -615,6 +636,9 @@ impl Devices {
         if !self.loaded {
             self.problem = self.restore(cx.store).err();
             self.blocked = self.problem.is_some();
+            if !self.blocked && self.read.is_some() && cx.store.get::<bool>(ON_OPEN) == Some(true) {
+                self.refresh(cx.store, ctx);
+            }
         }
         self.meter.tick(ctx);
         if !self.meter.running() {
@@ -688,6 +712,7 @@ impl Devices {
     fn disconnect(&mut self, store: &mut Store, agent: bool) -> Result<()> {
         if !agent {
             store.remove(CODEX_CACHE);
+            store.remove(ON_OPEN);
         }
         save::<Credentials>(store, if agent { AGENT_KEY } else { READ_KEY }, None)?;
         self.forget = None;
@@ -751,6 +776,12 @@ impl Devices {
                     self.refresh(cx.store, ui.ctx());
                 }
                 ui.checkbox(&mut self.auto_read, "本次每 30 秒刷新");
+                let mut on_open = cx.store.get::<bool>(ON_OPEN).unwrap_or_default();
+                if ui.checkbox(&mut on_open, "启动时查询").changed() {
+                    if let Err(e) = cx.store.put(ON_OPEN, &on_open) {
+                        cx.notice = Some(e);
+                    }
+                }
             } else if primary(ui, "连接服务器") {
                 self.form = Some(Form::default());
             }
