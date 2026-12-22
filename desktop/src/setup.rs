@@ -128,7 +128,7 @@ impl Bundle {
         if self.expires <= now_ms() / 1000 {
             return Err("导入期限已过，请重新生成连接文件".into());
         }
-        if self.session.owner && self.platform != "windows" {
+        if self.session.owner {
             return Err("不能导入其他设备的管理授权".into());
         }
         for (_, site) in self.sites() {
@@ -251,6 +251,11 @@ mod tests {
     #[test]
     fn wrong_target_bad_scope_and_existing_connection_fail_closed() {
         let mut st = Store::memory();
+        let mut owner = bundle();
+        owner.session.owner = true;
+        assert!(owner.check().is_err());
+        assert!(st.trial(|draft| bundle().install(draft, true)).is_ok());
+        assert!(st.secret("devices.read.v1").is_none());
         let mut data = bundle();
         data.session.vault = "invalid".into();
         assert!(data.install(&mut st, true).is_err());

@@ -171,6 +171,9 @@ pub struct SyncPage {
     show_lan: bool,
 }
 impl SyncPage {
+    pub(crate) fn busy(&self) -> bool {
+        self.job.is_some() || self.show_lan
+    }
     fn load(&mut self, store: &Store) -> Result<()> {
         self.loaded = true;
         self.settings = store.get(SETTINGS).unwrap_or_default();

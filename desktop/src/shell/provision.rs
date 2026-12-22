@@ -84,6 +84,12 @@ impl Shell {
             return;
         };
         let result = (|| {
+            self.store.trial(|draft| b.install(draft, running))?;
+            if self.sessions.devices.as_ref().is_some_and(|d| d.pairing())
+                || self.sessions.sync.as_ref().is_some_and(|s| s.busy())
+            {
+                return Err("请先完成配对或退出局域网互传，再导入连接".into());
+            }
             for page in [Page::Sync, Page::Music, Page::Feeds, Page::Devices] {
                 if let Some(msg) = self.sessions.stop(page, &mut self.store) {
                     return Err(msg);

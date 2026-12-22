@@ -507,6 +507,9 @@ pub struct Devices {
 }
 
 impl Devices {
+    pub(crate) fn pairing(&self) -> bool {
+        self.pairing
+    }
     fn restore(&mut self, store: &mut Store) -> Result<()> {
         self.loaded = true;
         // The live gateway snapshot never survives restart or a disabled module.

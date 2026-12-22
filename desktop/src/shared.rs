@@ -80,6 +80,15 @@ struct Data {
     incoming: BTreeSet<String>,
 }
 
+impl Drop for Data {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for secret in self.secrets.values_mut() {
+            secret.zeroize();
+        }
+    }
+}
+
 struct Disk {
     _lock: File,
     id: [u8; 16],
@@ -327,6 +336,16 @@ impl Store {
     }
     pub fn dirty(&self) -> bool {
         self.dirty
+    }
+    pub fn trial(&self, stage: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+        let mut scratch = Self {
+            base: self.base.clone(),
+            data: self.data.clone(),
+            disk: None,
+            scratch: None,
+            dirty: false,
+        };
+        stage(&mut scratch)
     }
     /// Install related connection records together. Callers only stage
     /// in-memory changes; no network requests or intermediate flushes.
