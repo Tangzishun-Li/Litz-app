@@ -97,6 +97,14 @@ class DesktopAPI(unittest.TestCase):
         lists = field(op="lists")
         self.assertEqual(403, post(lists)[0])
         self.assertEqual(401, post(lists, "")[0])
+        from music_shelf import Problem
+        with self.assertRaises(Problem) as error:
+            desktop_music.allow(self.root, library)
+        self.assertEqual(403, error.exception.status)
+        library.personal.account_scope(library)
+        with self.assertRaises(Problem):
+            desktop_music.allow(self.root, library)
+        library.personal.finish_change(library, True)
         desktop_music.allow(self.root, library)
         self.assertEqual(401, post(lists, scheme="http")[0])
         for bad in (field(op="shared"), field(op="lists", url="unexpected"),
@@ -114,6 +122,10 @@ class DesktopAPI(unittest.TestCase):
         self.assertEqual([dict(name="曲名", ar=[dict(name="歌手")], al=dict(name="专辑"), dt=61000)],
                          json.loads(raw)["tracks"])
         with library.connect() as conn:
+            conn.execute("DELETE FROM options WHERE k='netease_bound'")
+        self.assertEqual(403, post(lists)[0])
+        with library.connect() as conn:
+            conn.execute("INSERT INTO options VALUES('netease_bound', '1')")
             conn.execute("UPDATE options SET value=? WHERE k='netease_scope'", ("f"*32,))
         self.assertEqual(409, post(data)[0])
         self.assertEqual(403, post(lists)[0])

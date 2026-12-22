@@ -274,6 +274,8 @@ python3 export_codex_quota.py "$HOME/litz-quota.json" &&
 docker compose exec litz python manage.py desktop-netease-on
 ```
 
+旧安装仅有歌单缓存代次、缺少手机绑定记录时会拒绝开通。请先在手机重新绑定网易云，桌面无须输入网易云令牌。
+
 可随时运行 `docker compose exec litz python manage.py desktop-netease-off` 撤销歌单权限，保留监控和手机绑定。桌面令牌轮换或网易云通过网关换绑后，旧授权自动失效。直接在上游管理页切换网易云账号不会轮换网关的绑定代次，请先撤销歌单权限并在手机重新绑定。
 
 仅允许同一 HTTPS 入口的 `POST /pulse-edge/desktop/netease`，沿用桌面只读认证。请求 `{"op":"lists"}` 至多返回 50 张歌单的名称、预估首数、标识及授权代次。传入 `{"op":"open","key":"…","scope":"…"}` 时重新核实该歌单仍在账号列表内，返回至多 3000 首歌的标题、歌手、专辑、时长。响应不缓存，不含封面链接、音频链接、会话凭据或下载任务。接口不接受任意歌单地址，不能修改红心、下载、换绑或调用其他音乐操作。

@@ -21,11 +21,22 @@ def _binding(active, scope):
     return hashlib.sha256(("netease-v1:" + active + ":" + scope).encode("ascii")).hexdigest().encode("ascii")
 
 
+def _bound_scope(owner):
+    # A scope alone can be bootstrapped by an ordinary list request on older gateways.
+    # Granting or reading desktop access never creates account state.
+    with owner.connect() as conn:
+        rows = dict(conn.execute(
+            "SELECT k, value FROM options WHERE k IN ('netease_changing','netease_bound','netease_scope')"))
+    check("netease_changing" not in rows, 503, "netease_review")
+    check(rows.get("netease_bound") == "1" and bool(rows.get("netease_scope")), 403)
+    return rows["netease_scope"]
+
+
 def allow(root, library):
     """Local administrator action only. Pairing or changing NetEase does not grant access."""
     with library.personal.session_lock, desktop._file(root, "desktop.lock", lock=True):
         active = desktop._state(root)[0]
-        scope = library.personal.account_scope(library, reject_changing=True)
+        scope = _bound_scope(library)
         content = _binding(active, scope)
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
             temp = Path(f.name)
@@ -94,13 +105,14 @@ def handle(root, owner, auth, raw):
             check(owner.engine.limit.acquire(False), 429)
             try:
                 with owner.personal.session_lock:
-                    scope = owner.personal.account_scope(owner, reject_changing=True)
+                    scope = _bound_scope(owner)
                     if data.get("scope", scope) != scope:
                         return 409, None
                     _check(root, auth, scope)
                     owner.engine.start()
                     result = _read(owner, data, scope)
-                    _check(root, auth, owner.personal.account_scope(owner, reject_changing=True))
+                    check(_bound_scope(owner) == scope, 409)
+                    _check(root, auth, scope)
                     check(len(json.dumps(result, ensure_ascii=False).encode()) <= 4 * 1024 * 1024, 413)
                     return 200, result
             finally:

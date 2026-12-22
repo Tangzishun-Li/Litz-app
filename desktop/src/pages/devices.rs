@@ -34,6 +34,9 @@ pub(crate) struct DesktopRead {
 /// The saved desktop monitoring bearer. Agent collectors and unreadable or
 /// invalid records never authorize the read-only NetEase endpoint.
 pub(crate) fn desktop_read(store: &Store) -> Option<DesktopRead> {
+    if !store.enabled("devices") || !store.enabled("music") {
+        return None;
+    }
     let raw = Zeroizing::new(store.secret(READ_KEY)?);
     let keys: Credentials = serde_json::from_str(raw.as_str()).ok()?;
     keys.checked().ok()?;

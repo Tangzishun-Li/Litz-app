@@ -14,7 +14,7 @@ const MAX_BYTES: usize = 48 * 1024 - 320;
 const MAX_INBOX: usize = 512;
 const NET_ERROR: &str = "请选择含歌单名和歌曲明细的网易云歌单 JSON";
 pub(super) fn netease_title(title: &str) -> bool {
-    !title.trim().is_empty() && text(title, 80)
+    !title.trim().is_empty() && text(title, 96)
 }
 fn text(s: &str, n: usize) -> bool {
     let a = s.trim().to_ascii_lowercase();
@@ -258,7 +258,7 @@ impl Snapshot {
         let list = root.get("playlist").unwrap_or(root);
         let title = list["name"]
             .as_str()
-            .filter(|v| netease_title(v))
+            .filter(|v| netease_title(v) && (allow_empty || v.chars().count() <= 80))
             .ok_or(NET_ERROR)?;
         let entries = list
             .get("tracks")

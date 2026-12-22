@@ -26,7 +26,7 @@ const MAX_LISTS: usize = 50;
 // limit before reusing the public NetEase converter.
 const MAX_TRACKS: usize = 3000;
 
-const NO_AUTH: &str = "尚未连接设备监控或桌面只读授权已失效，请先在设备页连接服务器";
+const NO_AUTH: &str = "请先启用设备监控，并在设备页连接服务器。已有配对无需再次登录网易云。";
 const AUTH_CHANGED: &str = "设备监控配对已变更，已清除旧歌单并重新读取";
 const AUTH_REMOVED: &str = "设备监控授权已解除，旧歌单已清除";
 const AUTH_FAILED: &str = "请确认设备连接有效，并在服务器为当前桌面开启网易云歌单只读权限";
@@ -414,6 +414,15 @@ fn request(auth: &devices::DesktopRead, body: Value, stop: &Stop) -> Outcome<Vec
             if status != 200 {
                 return Err(http_error(status));
             }
+            if !response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.split(';').next())
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+            {
+                return Err(INVALID);
+            }
             if response
                 .content_length()
                 .is_some_and(|len| len > MAX_RESPONSE as u64)
@@ -723,6 +732,10 @@ mod tests {
         assert_eq!(data.scope, scope);
         assert_eq!(data.key, key);
         assert_eq!(data.snapshot.title, "空歌单");
+        let long = "名".repeat(96);
+        assert!(bridge::netease_title(&long));
+        assert!(Snapshot::netease_cloud(&long, &[], 42).is_ok());
+        assert!(!bridge::netease_title(&"名".repeat(97)));
         assert!(data.snapshot.songs.is_empty());
 
         let tracks = vec![json!({
@@ -892,6 +905,34 @@ mod tests {
         assert!(cloud.entries.is_empty());
         assert_eq!(cloud.scope, None);
         assert_eq!(cloud.message, Some(AUTH_FAILED));
+    }
+
+    #[test]
+    fn disabling_either_module_hides_lists_without_losing_the_saved_pairing() {
+        let mut store = Store::memory();
+        crate::pages::devices::set_read_for_test(
+            &mut store,
+            "https://example.invalid",
+            Some(&"a".repeat(43)),
+        );
+        for disabled in ["devices", "music"] {
+            let mut cloud = Cloud::default();
+            cloud.entered = true;
+            cloud.identity = Some(devices::desktop_read(&store).unwrap().identity);
+            cloud.entries.push(CloudEntry {
+                key: "e".repeat(24),
+                name: "合成歌单".into(),
+                count: 3,
+            });
+            store.put("shell.disabled.v1", &[disabled]).unwrap();
+            assert!(cloud.tick(&store));
+            assert!(cloud.entries.is_empty());
+            assert!(devices::desktop_read(&store).is_none());
+            cloud.refresh(&store);
+            assert!(!cloud.busy());
+            store.remove("shell.disabled.v1");
+            assert!(devices::desktop_read(&store).is_some());
+        }
     }
 
     #[test]
