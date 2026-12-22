@@ -9,7 +9,7 @@ pub(super) struct Import {
     code: Zeroizing<String>,
     preview: Option<Bundle>,
     sync: bool,
-    message: String,
+    pub(super) message: String,
 }
 
 impl Shell {

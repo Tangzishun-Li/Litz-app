@@ -1,9 +1,10 @@
 //! Local Windows integration. Only inspect the fixed installation and local
-//! service status. The trusted tray owns pairing, authorization and actions.
+//! service status. The local receiver owns pairing, authorization and actions.
 use egui::{vec2, Color32 as C, RichText, Ui};
 use std::{
     ffi::OsString,
-    os::windows::{ffi::OsStringExt, fs::MetadataExt},
+    mem::size_of,
+    os::windows::{ffi::OsStringExt, fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
     ptr::{null, null_mut},
@@ -17,7 +18,10 @@ use windows_sys::Win32::{
     NetworkManagement::IpHelper::{GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER},
     System::{
         Services::*,
-        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{
+            OpenProcess, QueryFullProcessImageNameW, CREATE_NO_WINDOW,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     },
     UI::Shell::{SHGetFolderPathW, CSIDL_PROGRAM_FILES},
 };
@@ -33,6 +37,7 @@ enum State {
     Pending,
     Missing,
     Unknown,
+    Disabled,
 }
 impl State {
     fn text(self) -> &'static str {
@@ -42,11 +47,12 @@ impl State {
             Self::Pending => "切换中",
             Self::Missing => "未登记",
             Self::Unknown => "待确认",
+            Self::Disabled => "已禁用",
         }
     }
 }
 
-fn installation() -> Option<PathBuf> {
+pub(crate) fn installation() -> Option<PathBuf> {
     let mut buf = [0u16; 260];
     // SAFETY: the API writes a nul-terminated MAX_PATH string. Request the OS
     // machine directory, never a user-supplied path or a PATH search.
@@ -75,6 +81,38 @@ fn installation() -> Option<PathBuf> {
     (exe.is_file() && exe.is_absolute()).then_some(exe)
 }
 
+fn has_unified_marker(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let Ok(meta) = dir.join("unified.v1").symlink_metadata() else {
+        return false;
+    };
+    meta.is_file() && meta.file_attributes() & 0x400 == 0
+}
+
+pub(crate) fn restore_executable() -> Option<PathBuf> {
+    let exe = installation()?;
+    (exe.is_absolute() && has_unified_marker(&exe)).then_some(exe)
+}
+
+fn restore_command(exe: &Path) -> Option<Command> {
+    if !exe.is_absolute() {
+        return None;
+    }
+    let mut command = Command::new(exe);
+    command
+        .current_dir(exe.parent()?)
+        .arg("--start-rustdesk")
+        .creation_flags(CREATE_NO_WINDOW);
+    Some(command)
+}
+
+fn run_restore(exe: &Path) -> Option<i32> {
+    let mut child = restore_command(exe)?.spawn().ok()?;
+    child.wait().ok()?.code()
+}
+
 fn services() -> [State; 3] {
     // SAFETY: all names are NUL terminated. Handles are read-only and closed
     // here, output is one SERVICE_STATUS with the layout from the SDK.
@@ -101,7 +139,30 @@ fn services() -> [State; 3] {
             }
             match st.dwCurrentState {
                 SERVICE_RUNNING => State::Running,
-                SERVICE_STOPPED => State::Stopped,
+                SERVICE_STOPPED => {
+                    let mut disabled = None;
+                    let config = OpenServiceW(scm, w.as_ptr(), SERVICE_QUERY_CONFIG);
+                    if !config.is_null() {
+                        let mut needed = 0u32;
+                        if QueryServiceConfigW(config, null_mut(), 0, &mut needed) == 0
+                            && needed as usize >= size_of::<QUERY_SERVICE_CONFIGW>()
+                            && needed <= 1_048_576
+                        {
+                            let mut buffer =
+                                vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+                            let config_ptr = buffer.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+                            if QueryServiceConfigW(config, config_ptr, needed, &mut needed) != 0 {
+                                disabled = Some((*config_ptr).dwStartType == SERVICE_DISABLED);
+                            }
+                        }
+                        CloseServiceHandle(config);
+                    }
+                    match disabled {
+                        Some(true) => State::Disabled,
+                        Some(false) => State::Stopped,
+                        None => State::Unknown,
+                    }
+                }
                 SERVICE_START_PENDING | SERVICE_STOP_PENDING => State::Pending,
                 _ => State::Unknown,
             }
@@ -182,14 +243,17 @@ fn listening(exe: &Path) -> Option<bool> {
 #[derive(Clone, Copy)]
 struct Snapshot {
     installed: bool,
+    unified: bool,
     ready: Option<bool>,
     services: [State; 3],
 }
 impl Snapshot {
     fn read() -> Self {
         let exe = installation();
+        let unified = exe.as_deref().is_some_and(has_unified_marker);
         Self {
             installed: exe.is_some(),
+            unified,
             ready: exe.as_deref().and_then(listening),
             services: services(),
         }
@@ -197,23 +261,66 @@ impl Snapshot {
     fn sample() -> Self {
         Self {
             installed: true,
+            unified: false,
             ready: Some(true),
             services: [State::Running; 3],
         }
     }
     fn title(&self) -> &'static str {
         match (self.installed, self.ready) {
-            (false, _) => "本机尚未安装助手",
-            (_, Some(true)) => "本机助手已就绪",
-            (_, Some(false)) => "本机暂未监听",
-            (_, None) => "接收状态待确认",
+            (false, _) => "本机接收组件未安装",
+            (_, Some(true)) => "本机接收组件已就绪",
+            (_, Some(false)) => "本机接收组件未监听",
+            (_, None) => "本机接收组件待确认",
         }
     }
 }
+
+fn restore_offer(status: &Snapshot) -> bool {
+    status.installed
+        && status.unified
+        && matches!(status.services[0], State::Stopped | State::Missing)
+}
+
+fn restore_allowed(status: &Snapshot, preview: bool, pending: bool) -> bool {
+    !preview && !pending && restore_offer(status)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreOutcome {
+    Started,
+    Disabled,
+    Unauthorized,
+    Busy,
+    Unconfirmed,
+}
+impl RestoreOutcome {
+    fn from_code(code: Option<i32>) -> Self {
+        match code {
+            Some(0) => Self::Started,
+            Some(2) => Self::Disabled,
+            Some(3) => Self::Unauthorized,
+            Some(4) => Self::Busy,
+            _ => Self::Unconfirmed,
+        }
+    }
+    fn message(self) -> &'static str {
+        match self {
+            Self::Started => "RustDesk 服务已运行。",
+            Self::Disabled => "RustDesk 已禁用，请先启用服务。",
+            Self::Unauthorized => "未获授权，请检查 RustDesk 授权或服务权限。",
+            Self::Busy => "RustDesk 正忙，请稍后刷新状态后重试。",
+            Self::Unconfirmed => "结果未确认，请刷新状态后查看。",
+        }
+    }
+}
+
 pub(super) struct LocalHost {
     pub(super) local: bool,
     state: Option<Snapshot>,
     pending: Option<mpsc::Receiver<Snapshot>>,
+    restore: Option<mpsc::Receiver<Option<i32>>>,
+    restore_result: Option<RestoreOutcome>,
     last: Option<Instant>,
     failed: bool,
 }
@@ -223,6 +330,8 @@ impl Default for LocalHost {
             local: true,
             state: None,
             pending: None,
+            restore: None,
+            restore_result: None,
             last: None,
             failed: false,
         }
@@ -244,7 +353,7 @@ impl LocalHost {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.;
-                    for (val, label) in [(true, "本机助手"), (false, "连接其他电脑")] {
+                    for (val, label) in [(true, "本机管理"), (false, "连接其他电脑")] {
                         let active = self.local == val;
                         let ink = if active {
                             C::WHITE
@@ -269,7 +378,55 @@ impl LocalHost {
             });
         ui.add_space(12.);
     }
+    fn begin_restore(&mut self, ctx: egui::Context, preview: bool) {
+        let Some(status) = self.state else {
+            return;
+        };
+        let busy = self.restore.is_some() || self.pending.is_some();
+        if !self.local || !restore_allowed(&status, preview, busy) {
+            return;
+        }
+        let Some(exe) = restore_executable() else {
+            self.restore_result = Some(RestoreOutcome::Unconfirmed);
+            self.pending = None;
+            self.last = None;
+            return;
+        };
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.restore = Some(rx);
+        self.restore_result = None;
+        self.failed = false;
+        let spawned = std::thread::Builder::new()
+            .name("Litz restore RustDesk".into())
+            .spawn(move || {
+                let _ = tx.send(run_restore(&exe));
+                ctx.request_repaint();
+            });
+        if spawned.is_err() {
+            self.restore = None;
+            self.restore_result = Some(RestoreOutcome::Unconfirmed);
+            self.pending = None;
+            self.last = None;
+        }
+    }
     pub(super) fn show(&mut self, ui: &mut Ui, preview: bool) {
+        if let Some(rx) = &self.restore {
+            match rx.try_recv() {
+                Ok(code) => {
+                    self.restore = None;
+                    self.restore_result = Some(RestoreOutcome::from_code(code));
+                    self.pending = None;
+                    self.last = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.restore = None;
+                    self.restore_result = Some(RestoreOutcome::Unconfirmed);
+                    self.pending = None;
+                    self.last = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if preview {
             self.state = Some(Snapshot::sample());
         } else {
@@ -341,28 +498,28 @@ impl LocalHost {
                 ui.add_space(4.);
                 let caption = match (status.installed, status.ready) {
                     (false, _) => {
-                        "接收手机操作需要安装 Litz 电脑助手。要控制另一台电脑，请用上方入口。"
+                        "接收手机操作需要安装 Litz 本机接收组件。要控制另一台电脑，请用上方入口。"
                     }
                     (_, Some(true)) => {
-                        "手机可以请求启动 RustDesk 或切换 Bettbox。关闭主窗口后，助手仍在托盘运行。"
+                        "手机可以请求启动 RustDesk 或切换 Bettbox。本机接收组件在后台运行。"
                     }
-                    _ => "打开助手检查本机配对和 Tailscale 连接，然后刷新状态。",
+                    _ => "检查本机配对和 Tailscale 连接，然后刷新状态。",
                 };
-                ui.label(RichText::new(caption).color(C::from_rgb(192, 211, 225)));
+                ui.add(
+                    egui::Label::new(RichText::new(caption).color(C::from_rgb(192, 211, 225)))
+                        .wrap(),
+                );
                 if status.installed {
                     ui.add_space(9.);
-                    let label = if status.ready == Some(true) {
-                        "管理手机与 Mac 配对"
-                    } else {
-                        "打开电脑助手"
-                    };
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(label).strong().color(NAVY))
-                                .fill(MINT)
-                                .stroke(egui::Stroke::NONE)
-                                .corner_radius(12)
-                                .min_size(vec2(175., 35.)),
+                            egui::Button::new(
+                                RichText::new("手机与 Mac 配对").strong().color(NAVY),
+                            )
+                            .fill(MINT)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(12)
+                            .min_size(vec2(175., 35.)),
                         )
                         .clicked()
                         && !preview
@@ -373,11 +530,57 @@ impl LocalHost {
                         self.last = None;
                     }
                 }
+                if restore_offer(&status) {
+                    ui.add_space(9.);
+                    let button = egui::Button::new(
+                        RichText::new("恢复并启动 RustDesk").strong().color(NAVY),
+                    )
+                    .fill(MINT)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(12)
+                    .min_size(vec2(ui.available_width().min(220.), 35.))
+                    .wrap();
+                    let allowed = restore_allowed(
+                        &status,
+                        preview,
+                        self.restore.is_some() || self.pending.is_some(),
+                    );
+                    if ui.add_enabled(allowed, button).clicked() {
+                        self.begin_restore(ui.ctx().clone(), preview);
+                    }
+                    ui.label(
+                        RichText::new(if self.restore.is_some() {
+                            "正在核对服务，请稍候…"
+                        } else {
+                            "恢复服务登记时可能重新打开 RustDesk 窗口。"
+                        })
+                        .color(C::from_rgb(210, 224, 239)),
+                    );
+                }
+                if let Some(outcome) = self.restore_result {
+                    let outcome = if outcome == RestoreOutcome::Started
+                        && status.services[0] != State::Running
+                    {
+                        RestoreOutcome::Unconfirmed
+                    } else {
+                        outcome
+                    };
+                    let color = if outcome == RestoreOutcome::Started {
+                        if ui.visuals().dark_mode {
+                            MINT
+                        } else {
+                            SEA
+                        }
+                    } else {
+                        ui.visuals().warn_fg_color
+                    };
+                    ui.add(egui::Label::new(RichText::new(outcome.message()).color(color)).wrap());
+                }
             });
         if self.failed {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                "助手未能打开，请检查本机安装。",
+                "本机接收组件未能打开，请检查本机安装。",
             );
         }
         ui.add_space(16.);
@@ -465,19 +668,88 @@ mod tests {
         let _ = egui::Context::default().run(Default::default(), |c| {
             egui::CentralPanel::default().show(c, |ui| host.show(ui, true));
         });
-        assert!(host.local && host.pending.is_none() && host.last.is_none());
+        assert!(
+            host.local
+                && host.pending.is_none()
+                && host.restore.is_none()
+                && host.restore_result.is_none()
+                && host.last.is_none()
+        );
         assert_eq!(host.state.unwrap().ready, Some(true));
         host.pending = Some(mpsc::sync_channel(1).1);
+        host.restore = Some(mpsc::sync_channel(1).1);
         host.clear();
-        assert!(host.pending.is_none() && host.state.is_none());
+        assert!(host.pending.is_none() && host.restore.is_none() && host.state.is_none());
         assert_ne!(
             Snapshot {
                 installed: true,
+                unified: false,
                 ready: None,
                 services: [State::Unknown; 3]
             }
             .title(),
             Snapshot::sample().title()
         );
+    }
+    #[test]
+    fn restore_requires_controlled_unified_install_and_known_service_state() {
+        let stopped = Snapshot {
+            installed: true,
+            unified: true,
+            ready: Some(false),
+            services: [State::Stopped, State::Running, State::Running],
+        };
+        assert!(restore_offer(&stopped));
+        assert!(restore_allowed(&stopped, false, false));
+        assert!(!restore_allowed(&stopped, true, false));
+        assert!(!restore_allowed(&stopped, false, true));
+        assert!(restore_offer(&Snapshot {
+            services: [State::Missing, State::Running, State::Running],
+            ..stopped
+        }));
+        for state in [
+            State::Running,
+            State::Pending,
+            State::Unknown,
+            State::Disabled,
+        ] {
+            assert!(!restore_offer(&Snapshot {
+                services: [state, State::Running, State::Running],
+                ..stopped
+            }));
+        }
+        assert!(!restore_offer(&Snapshot {
+            unified: false,
+            ..stopped
+        }));
+        assert!(!restore_offer(&Snapshot {
+            installed: false,
+            ..stopped
+        }));
+    }
+    #[test]
+    fn restore_exit_codes_map_and_unknown_requires_refresh() {
+        assert_eq!(RestoreOutcome::from_code(Some(0)), RestoreOutcome::Started);
+        assert_eq!(RestoreOutcome::from_code(Some(2)), RestoreOutcome::Disabled);
+        assert_eq!(
+            RestoreOutcome::from_code(Some(3)),
+            RestoreOutcome::Unauthorized
+        );
+        assert_eq!(RestoreOutcome::from_code(Some(4)), RestoreOutcome::Busy);
+        for code in [Some(1), Some(5), Some(-1), None] {
+            assert_eq!(RestoreOutcome::from_code(code), RestoreOutcome::Unconfirmed);
+        }
+        for outcome in [
+            RestoreOutcome::Started,
+            RestoreOutcome::Disabled,
+            RestoreOutcome::Unauthorized,
+            RestoreOutcome::Busy,
+            RestoreOutcome::Unconfirmed,
+        ] {
+            assert!(!outcome.message().is_empty());
+        }
+        assert!(RestoreOutcome::Unconfirmed.message().contains("未确认"));
+        assert!(RestoreOutcome::Unconfirmed.message().contains("刷新"));
+        assert!(RestoreOutcome::Started.message().contains("RustDesk"));
     }
 }

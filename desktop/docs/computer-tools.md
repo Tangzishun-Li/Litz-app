@@ -1,12 +1,23 @@
 # 在桌面端使用电脑快捷操作
 
-电脑工具沿用 [Android 电脑快捷操作](../../docs/desktop-actions-android.md) 和 [独立 Mac 客户端](../../macos/Computer/PCProtocol.swift) 的 PC1 约定。Windows 和 Apple 芯片 Mac 都可以作为客户端。被连接的 Windows 电脑仍需另装原有 Litz 电脑助手，并由所有者授权。此应用不安装远程桌面服务，不改系统网络配置，不代替助手。
+电脑工具沿用 [Android 电脑快捷操作](../../docs/desktop-actions-android.md) 和 [独立 Mac 客户端](../../macos/Computer/PCProtocol.swift) 的 PC1 约定。Windows 和 Apple 芯片 Mac 都可以作为客户端。被连接的 Windows 电脑需有所有者授权的本机接收组件。公开桌面压缩包不含该组件、配对资料或系统权限。
 
-## 在 Windows 上管理本机助手
+## 本机管理
 
-工作台的「电脑助手」和「电脑工具 → 本机助手」会打开同一页。页面读取本机监听进程与 RustDesk、Bettbox 辅助服务、Tailscale 的 Windows 服务状态。切走后停止刷新。监听已就绪只说明本机在等待请求，跨网连接仍需用手机核对。Bettbox 辅助服务的运行状态也不能说明当前代理模式。
+在工作台点「本机管理」，也可通过「电脑工具 → 本机管理」进入。页面读取本机监听进程与 RustDesk、Bettbox 辅助服务、Tailscale 的 Windows 服务状态。切走后停止刷新。监听就绪只说明本机在等待请求，跨网连接仍需用手机核对。Bettbox 辅助服务的运行状态也不能说明当前代理模式。
 
-点「管理手机与 Mac 配对」会打开已安装的助手面板。若未显示，可以从系统托盘双击助手图标。配对凭据继续由助手保管。停用桌面端的电脑工具只关闭本页和桌面客户端操作，若要停用手机接收，请从原助手托盘菜单退出。
+点「手机与 Mac 配对」打开本机受保护的配对窗口。原授权继续保留。装有配套组件时，双击托盘打开主窗口。关闭主窗口会保留接收，停止接收请在托盘中选择「停止接收手机操作并退出托盘」。主窗口登录启动与手机接收分开管理。
+
+### 仅恢复已安装的 RustDesk
+
+安装支持恢复的组件后，服务已停止或未登记时可在「本机管理」点「恢复并启动 RustDesk」。只对已核验的程序恢复登记，期间可能重新打开 RustDesk 窗口。已禁用或无法检查的服务不会自动修改。也可以从安装目录运行以下 PowerShell 命令。
+
+```powershell
+$p = Start-Process -FilePath .\Litz.exe -ArgumentList '--start-rustdesk' -WindowStyle Hidden -Wait -PassThru
+$p.ExitCode
+```
+
+退出码 0 表示服务已运行，1 表示未确认或组件不可用，2 表示已禁用，3 表示未获授权，4 表示忙，64 表示参数无效。超时后先核对状态。命令不会把其他参数传给接收组件。旧版组件只提供配对和状态入口。
 
 ## 连接另一台电脑
 

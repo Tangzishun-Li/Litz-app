@@ -1,6 +1,6 @@
 mod channel;
 #[cfg(windows)]
-mod host;
+pub(crate) mod host;
 mod protocol;
 mod tls;
 mod view;

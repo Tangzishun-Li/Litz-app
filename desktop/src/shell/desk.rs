@@ -52,7 +52,7 @@ impl Shell {
                         if home
                             && live(&self.store, Tools)
                             && ui
-                                .button(if narrow { "助手" } else { "电脑助手" })
+                                .button(if narrow { "本机" } else { "本机管理" })
                                 .clicked()
                         {
                             if let Some(tools) = self.sessions.tools.as_mut() {

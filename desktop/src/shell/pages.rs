@@ -109,7 +109,7 @@ impl Page {
                 "tools",
                 "电脑工具",
                 if cfg!(windows) {
-                    "本机助手与远程连接"
+                    "本机管理与远程连接"
                 } else {
                     "连接 Windows 电脑助手"
                 },
