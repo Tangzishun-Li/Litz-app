@@ -14,6 +14,7 @@ const MAGIC: &[u8; 8] = b"LITZSET1";
 const LIMIT: u64 = 32768;
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Bundle {
     platform: String,
@@ -24,12 +25,14 @@ pub(crate) struct Bundle {
     session: Session,
 }
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 struct Monitor {
     origin: String,
     token: String,
 }
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 struct Music {
     address: String,
@@ -38,6 +41,7 @@ struct Music {
     gate: String,
 }
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 struct Rss {
     endpoint: String,
@@ -179,27 +183,42 @@ impl Bundle {
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-    use serde_json::json;
     const CODE: &str = "ABCD-EFGH-IJKL-MNOP-QRST-UVWX";
     fn bundle() -> Bundle {
-        serde_json::from_value(json!({
-      "platform":std::env::consts::OS,"expires":now_ms()/1000+3600,
-      "monitor":{"origin":"https://example.org","token":"a".repeat(43)},
-      "music":{"address":"https://example.org/media","user":"listener","password":"sample","gate":"x".repeat(48)},
-      "rss":{"endpoint":"https://example.org/api/greader.php","user":"test","auth":"session"},
-      "session":{"root":"https://example.org/litz-sync/v1/","token":B64.encode([0;32]),"device":"a".repeat(16),"vault":"1".repeat(32),"secret":B64.encode([1;64]),"owner":false}
-    })).unwrap()
+        Bundle {
+            platform: std::env::consts::OS.into(),
+            expires: now_ms() / 1000 + 3600,
+            monitor: Monitor {
+                origin: "https://example.org".into(),
+                token: "a".repeat(43),
+            },
+            music: Music {
+                address: "https://example.org/media".into(),
+                user: "listener".into(),
+                password: "sample".into(),
+                gate: "x".repeat(48),
+            },
+            rss: Rss {
+                endpoint: "https://example.org/api/greader.php".into(),
+                user: "test".into(),
+                auth: "session".into(),
+            },
+            session: Session {
+                root: "https://example.org/litz-sync/v1/".into(),
+                token: B64.encode([0; 32]),
+                device: "a".repeat(16),
+                vault: "1".repeat(32),
+                secret: B64.encode([1; 64]),
+                owner: false,
+            },
+        }
     }
     #[test]
     fn sealed_and_bounded() {
         let mut header = MAGIC.to_vec();
         header.extend([1; 16]);
         header.extend([2; 12]);
-        let mut body = br#"{}"#.to_vec();
-        let good = bundle();
-        let data = json!({"platform":std::env::consts::OS,"expires":good.expires,"monitor":{"origin":"https://example.org","token":"a".repeat(43)},"music":{"address":"https://example.org","user":"listener","password":"safe","gate":"x".repeat(48)},"rss":{"endpoint":"https://example.org/api/greader.php","user":"test","auth":"abc"},"session":good.session});
-        body.clear();
-        serde_json::to_writer(&mut body, &data).unwrap();
+        let mut body = serde_json::to_vec(&bundle()).unwrap();
         key(CODE, &[1; 16])
             .unwrap()
             .seal_in_place_append_tag(
