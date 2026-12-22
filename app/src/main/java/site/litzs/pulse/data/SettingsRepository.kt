@@ -184,7 +184,11 @@ class SettingsRepository(context: Context) {
             bumpQuotaAuth(it)
         }
         withContext(NonCancellable) {
-            site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
+            try {
+                site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
+            } finally {
+                QuotaAlerts.onAuthorizationChanged(app)
+            }
         }
     }
 
@@ -232,13 +236,17 @@ class SettingsRepository(context: Context) {
         // A binding change can dismiss the screen and cancel its coroutine.
         withContext(NonCancellable) {
             try {
-                CloudCache.unpair(app)
-            } finally {
                 try {
-                    site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
+                    CloudCache.unpair(app)
                 } finally {
-                    OwnedTraffic.stop(app, forget = true)
+                    try {
+                        site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
+                    } finally {
+                        OwnedTraffic.stop(app, forget = true)
+                    }
                 }
+            } finally {
+                QuotaAlerts.onAuthorizationChanged(app)
             }
         }
     }
@@ -259,9 +267,13 @@ class SettingsRepository(context: Context) {
         }
         withContext(NonCancellable) {
             try {
-                OwnedTraffic.stop(app, forget = true)
+                try {
+                    OwnedTraffic.stop(app, forget = true)
+                } finally {
+                    site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, true)
+                }
             } finally {
-                site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, true)
+                QuotaAlerts.onAuthorizationChanged(app)
             }
         }
     }

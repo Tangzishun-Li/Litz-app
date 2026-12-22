@@ -1567,6 +1567,34 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun timedAlertsRecheckUnreadSourceAndLocalOptInBeforeDelivery() {
+        val source = fixture()
+        val entry = source.story.copy(unread = true)
+        val directory = runBlocking { source.directory() }
+        val file = readerDatabase(c, source.account)
+        val rule = site.litzs.pulse.rss.SourceRule(ReaderPriority.Urgent, notify = true,
+            reminders = setOf(480, 1200))
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            val store = site.litzs.pulse.rss.ReaderStore(db, source.account)
+            store.saveSources(directory)
+            store.accept(RssQuery(), RssBatch(listOf(entry), null), System.currentTimeMillis())
+            store.rule(entry.feed, rule)
+            assertEquals(rule, store.shelf(System.currentTimeMillis()).rules[entry.feed])
+            assertEquals(entry.id, store.waitingNotices().single().id)
+            store.rule(entry.feed, rule.copy(notify = false))
+            assertTrue(store.waitingNotices().isEmpty())
+            store.rule(entry.feed, rule.copy(reminders = emptySet()))
+            assertTrue(store.waitingNotices().isEmpty())
+            store.rule(entry.feed, rule)
+            store.saveSources(directory.copy(feeds = directory.feeds.map { it.copy(disabled = true) }))
+            assertTrue(store.waitingNotices().isEmpty())
+            store.saveSources(directory)
+            assertEquals(1, store.waitingNotices().size)
+            store.acknowledge(FlagBatch(Flag.Read, true, listOf(ArticleTarget(entry.id, entry.feed))))
+            assertTrue(store.waitingNotices().isEmpty())
+        }
+    }
+
     @Test fun readYouDownloadedFullTextStaysSeparateAndIsInvalidatedByAChangedLink() {
         val source = fixture()
         val entry = source.story.copy(link = "https://source.invalid/a", author = "合成编辑")

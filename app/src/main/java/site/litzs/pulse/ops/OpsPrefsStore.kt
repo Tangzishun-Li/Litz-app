@@ -17,6 +17,7 @@ internal object OpsPrefsStore {
             enabled = prefs.getBoolean("enabled", defaults.enabled),
             card = prefs.getBoolean("card", defaults.card),
             notify = prefs.getBoolean("notify", defaults.notify),
+            faultHigh = prefs.getBoolean("fault_high", defaults.faultHigh),
             intervalMin = interval,
             repeatMin = repeat,
             quietStart = prefs.getInt("quiet_start", defaults.quietStart).takeIf { it in -1..1439 }
@@ -36,6 +37,7 @@ internal object OpsPrefsStore {
             .putBoolean("enabled", valid.enabled)
             .putBoolean("card", valid.card)
             .putBoolean("notify", valid.notify)
+            .putBoolean("fault_high", valid.faultHigh)
             .putInt("interval_min", valid.intervalMin)
             .putInt("repeat_min", valid.repeatMin)
             .putInt("quiet_start", valid.quietStart)

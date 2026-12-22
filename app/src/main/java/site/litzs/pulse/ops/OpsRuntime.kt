@@ -638,17 +638,20 @@ internal object OpsRuntime {
                     val zone = ZoneId.systemDefault()
                     val quiet = OpsPolicy.silentAt(prefsNow, wall, zone)
                     val expectedOffline = OpsPolicy.expectedOfflineAt(prefsNow, wall, zone)
+                    val allowed = OpsNotify.allowed(app)
+                    if (!allowed) OpsNotify.cancel(app)
+                    val canDeliver = !quiet && allowed
                     val plan = planNotice(
                         state = eventState,
                         prefs = prefsNow,
                         nowWall = wall,
-                        canDeliver = !quiet && OpsNotify.allowed(app),
+                        canDeliver = canDeliver,
                         quiet = quiet,
                         expectedOffline = expectedOffline,
                     )
                     var finalState = plan.state
                     val posted = when (plan.action) {
-                        OpsNoticeAction.POST_OPEN -> OpsNotify.postOpen(app)
+                        OpsNoticeAction.POST_OPEN -> OpsNotify.postOpen(app, prefsNow.faultHigh)
                         OpsNoticeAction.POST_RECOVERY -> OpsNotify.postRecovery(app)
                         OpsNoticeAction.CANCEL -> {
                             OpsNotify.cancel(app)

@@ -133,6 +133,7 @@ internal data class SourceRule(
     val notify: Boolean = false,
     val fullContent: Boolean = false,
     val browser: Boolean = false,
+    val reminders: Set<Int> = emptySet(),
 )
 
 internal data class InboxFilter(

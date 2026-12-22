@@ -2,6 +2,7 @@ package site.litzs.pulse.widget
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -305,6 +306,114 @@ internal fun SourcePlanList() {
     val session = rssEditorSession()
     // Retire the selection, pending removal and saved input together on an identity change.
     key(session) { SourcePlanList(session) }
+}
+
+@Composable
+internal fun QuotaAlertEntry() {
+    val c = LocalContext.current
+    var saved by remember { mutableStateOf(QuotaAlerts.prefs(c)) }
+    var open by rememberSaveable { mutableStateOf(false) }
+    val summary =
+        if (saved.enabled) "剩余不高于 " + saved.threshold + "% 时提醒 · 跟随 AI 订阅后台刷新"
+        else "关闭"
+    Shortcut(Mark.QUOTA, "AI 额度低余量提醒", summary, Tide, SoftSea) { open = true }
+    if (!open) return
+    var enabled by remember(saved) { mutableStateOf(saved.enabled) }
+    var threshold by remember(saved) { mutableStateOf(saved.threshold.toString()) }
+    var notice by remember { mutableStateOf("") }
+    val permission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                enabled = true
+                notice = ""
+            } else {
+                enabled = false
+                notice = "未授予通知权限，额度提醒保持关闭。"
+            }
+        }
+    fun changeEnabled(on: Boolean) {
+        if (!on) {
+            enabled = false
+            return
+        }
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+                c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+        ) {
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            enabled = true
+        }
+    }
+    fun save() {
+        val value = threshold.toIntOrNull()
+        if (value == null || value !in 1..100) {
+            notice = "低余量阈值需在 1% 到 100% 之间。"
+            return
+        }
+        if (
+            enabled &&
+                Build.VERSION.SDK_INT >= 33 &&
+                c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+        ) {
+            changeEnabled(true)
+            notice = "请先允许通知权限再保存。"
+            return
+        }
+        runCatching {
+            QuotaAlerts.save(c, QuotaAlertPrefs(enabled, value))
+            RefreshPlan.QUOTA.schedule(c, true)
+            if (enabled && !RefreshPlan.QUOTA.clock(c).manual) QuotaRefreshWorker.enqueue(c)
+        }.onSuccess {
+            saved = QuotaAlerts.prefs(c)
+            open = false
+        }.onFailure {
+            notice = it.message ?: "保存失败，请重试。"
+        }
+    }
+    LibrarySheet(
+        "AI 额度低余量提醒",
+        { open = false },
+        "复用 AI 订阅后台刷新；低于阈值且读数新鲜时提醒一次，恢复后更新",
+    ) {
+        Column(
+            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                .padding(vertical = 8.dp)
+        ) {
+            BookSwitch(
+                "低余量提醒",
+                enabled,
+                "仅在已绑定账号且有新鲜百分比额度时判断；过期、同步失败、未知或未授权不会按零提醒。",
+                showFullText = true,
+            ) { changeEnabled(it) }
+            OutlinedTextField(
+                threshold,
+                { threshold = it.filter(Char::isDigit).take(3) },
+                Modifier.fillMaxWidth().testTag("quota-alert-threshold"),
+                label = { Text("剩余阈值 (%)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                shape = RoundedCornerShape(16.dp),
+                enabled = enabled,
+            )
+            Small("可设 1–100%，剩余百分比小于等于阈值时提醒。未开启提醒时不会通知。", lines = 3)
+            Small("沿用「AI 订阅」的刷新计划；设为仅手动时不会自动检查或提醒。", lines = 3)
+            if (notice.isNotBlank()) {
+                Spacer(Modifier.height(7.dp))
+                Notice(notice, true)
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                ::save,
+                Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp)
+                    .testTag("quota-alert-save"),
+            ) {
+                Text("保存")
+            }
+        }
+    }
 }
 
 @Composable

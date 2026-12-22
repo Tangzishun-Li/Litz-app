@@ -38,6 +38,7 @@ internal data class OpsPrefs(
     val enabled: Boolean = false, val card: Boolean = true, val notify: Boolean = false,
     val intervalMin: Int = 30, val repeatMin: Int = 360,
     val quietStart: Int = -1, val quietEnd: Int = -1, val offlineStart: Int = -1, val offlineEnd: Int = -1,
+    val faultHigh: Boolean = false,
 )
 internal data class OpsView(
     val prefs: OpsPrefs = OpsPrefs(), val summary: OpsSummary? = null, val loading: Boolean = false,
