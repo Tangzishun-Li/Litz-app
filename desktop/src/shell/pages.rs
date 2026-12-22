@@ -108,8 +108,12 @@ impl Page {
             Tools => (
                 "tools",
                 "电脑工具",
-                "连接 Windows 电脑助手",
-                "配对 快捷操作 rustdesk bettbox pc1 tailscale",
+                if cfg!(windows) {
+                    "本机助手与远程连接"
+                } else {
+                    "连接 Windows 电脑助手"
+                },
+                "配对 电脑助手 本机 快捷操作 rustdesk bettbox pc1 tailscale",
             ),
             Sync => (
                 "sync",

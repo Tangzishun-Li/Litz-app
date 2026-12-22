@@ -3,6 +3,8 @@ Litz Desktop · Windows 与 Apple 芯片 Mac 预览版
 首次启动
 
 • Windows 请解压整个「Litz Desktop」文件夹到准备长期使用的位置，双击 Litz.exe。无需管理员权限。
+• 在 Windows 工作台点「电脑助手」，可查看本机是否正在监听和三项服务的运行状态。点「管理手机与 Mac 配对」打开受保护的配对窗口，已配对的手机无需重新登记。即使关闭桌面主窗口，原有托盘助手仍能接收操作请求。
+• 若要控制另一台 Windows 电脑，请进「电脑工具 → 连接其他电脑」。本机状态只用于检查本地服务，无法确认远程网络是否畅通。
 • Mac 请将 Litz Desktop.app 移到「应用程序」再打开。预览包使用本地临时签名，未经 Apple 公证。保留旧版 Litz.app，它们有独立的配置和登录项。
 • 先核对随包提供的 SHA-256。若电脑无法验证来源，请先确认下载来源，不必关闭系统保护。
 • 常规启动默认使用 Direct3D 或 Metal。显示异常时可从终端带 --opengl 参数重新启动。
@@ -22,7 +24,8 @@ Litz Desktop · Windows 与 Apple 芯片 Mac 预览版
 • 修改同一条资料发生冲突时，在同步页确认采用哪一端。保留重要资料的独立备份，同步不能代替备份。
 • 本地配置和索引由操作系统凭据库保护。请勿删除凭据库中的 Litz 条目。安装新包时保留原系统账户。
 • 预览版功能、已知差异和自建说明可在项目的 desktop 目录查看。
-https://github.com/Tangzishun-Li/Litz-app/tree/{revision}/desktop
+https://github.com/Tangzishun-Li/Litz-app/tree/main/desktop
+本地测试版源码提交为 {revision}，项目主页可能与本机版本不同。
 
 来源与许可
 

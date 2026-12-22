@@ -191,7 +191,14 @@ impl Shell {
             ui.horizontal_wrapped(|ui| {
                 for (p, title) in [
                     (Devices, "服务器只读配对"),
-                    (Tools, "配对电脑助手"),
+                    (
+                        Tools,
+                        if cfg!(windows) {
+                            "电脑助手与配对"
+                        } else {
+                            "配对电脑助手"
+                        },
+                    ),
                     (Sync, "同步与设备"),
                     (Feeds, "RSS 订阅"),
                 ] {

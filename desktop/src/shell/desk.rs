@@ -48,6 +48,18 @@ impl Shell {
                         {
                             self.go(Sync);
                         }
+                        #[cfg(windows)]
+                        if home
+                            && live(&self.store, Tools)
+                            && ui
+                                .button(if narrow { "助手" } else { "电脑助手" })
+                                .clicked()
+                        {
+                            if let Some(tools) = self.sessions.tools.as_mut() {
+                                tools.open_host();
+                            }
+                            self.go(Tools);
+                        }
                         if home
                             && ui
                                 .button("开机自启")
