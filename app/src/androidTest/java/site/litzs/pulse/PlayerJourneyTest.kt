@@ -13,6 +13,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.content.FileProvider
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.nio.ByteBuffer
@@ -892,5 +893,26 @@ class PlayerJourneyTest {
         until("explicit resume") { LitzPlayer.state.value.playing }
         assertSame(service, LitzPlayer.service)
         ui.runOnIdle { assertEquals(1, service.sessions.size) }
+    }
+
+    @Test fun mediaNotificationUsesMonochromeLitzSmallIconWithoutReplacingControls() {
+        ui.runOnIdle { LitzPlayer.toggle(c) }
+        until("local audio starts") { LitzPlayer.state.value.playing }
+        val manager = c.getSystemService(android.app.NotificationManager::class.java)
+        fun matches(sbn: android.service.notification.StatusBarNotification) =
+            sbn.packageName == c.packageName &&
+                sbn.id == DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID &&
+                sbn.notification.getSmallIcon()?.resId == R.drawable.ic_litz_notification &&
+                sbn.notification.actions?.isNotEmpty() == true
+        until("real media notification uses Litz icon and keeps controls") {
+            manager.activeNotifications.any { matches(it) }
+        }
+        val posted = manager.activeNotifications.first { matches(it) }.notification
+        val icon = requireNotNull(posted.getSmallIcon())
+        assertEquals(R.drawable.ic_litz_notification, icon.resId)
+        assertEquals(c.packageName, icon.resPackage)
+        assertEquals(android.app.Notification.CATEGORY_TRANSPORT, posted.category)
+        val actions = requireNotNull(posted.actions)
+        assertTrue("real media controls must remain", actions.isNotEmpty())
     }
 }

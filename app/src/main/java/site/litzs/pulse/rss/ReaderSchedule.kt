@@ -1,8 +1,5 @@
 package site.litzs.pulse.rss
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
 import androidx.work.*
 import java.util.UUID
@@ -13,7 +10,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import site.litzs.pulse.R
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.SourceSchedule
 
@@ -71,7 +67,6 @@ internal class ReaderSyncScope(val plan: ReaderPlan, val period: Int? = null) {
 internal object ReaderSchedule {
     private const val NAME = "rss-reader-periodic"
     private const val EXTRA = "rss-reader-cadence"
-    private const val NOTICE = 2718
     private val workers = Mutex()
     private fun prefs(c: Context) = c.getSharedPreferences("rss-reader-clock", 0)
     private var running: ReaderSession? = null
@@ -126,18 +121,13 @@ internal object ReaderSchedule {
             .putBoolean("notify." + who, value.notify).putString("revision", UUID.randomUUID().toString())
             .remove("report." + who).apply()
         interrupt()
-        if (!value.automatic || !value.notify) {
-            c.getSystemService(NotificationManager::class.java).cancel(NOTICE)
-            BriefNotices.clear(c)
-        }
         reconcile(c, true)
     }
 
     fun changed(c: Context, selected: String?) = synchronized(RssRequests) {
         epoch++
         interrupt()
-        c.getSystemService(NotificationManager::class.java).cancel(NOTICE)
-        BriefNotices.clear(c)
+        ReaderReminders.clear(c)
         prefs(c).edit().putString("selected", selected).putString("revision", UUID.randomUUID().toString()).apply()
         accounts.value = accounts.value + 1
         ReaderCards.clear(c)
@@ -166,10 +156,10 @@ internal object ReaderSchedule {
                 store.edit().putString("revision", UUID.randomUUID().toString()).apply()
             manager.cancelUniqueWork(NAME)
             manager.cancelAllWorkByTag(EXTRA)
-            c.getSystemService(NotificationManager::class.java).cancel(NOTICE)
-            BriefNotices.clear(c)
+            ReaderReminders.clear(c)
             return@synchronized
         }
+        if (settings.notify) ReaderReminders.arm(c) else ReaderReminders.clear(c)
         // Replace the legacy part-RSS work once, without creating a plan or changing constraints.
         val migrate = !store.getBoolean("independent", false)
         val revision = if (migrate) UUID.randomUUID().toString() else previous
@@ -194,57 +184,20 @@ internal object ReaderSchedule {
 
     fun increases(before: ReaderShelf, after: ReaderShelf): Int = changes(before, after).size
 
-    private data class ReaderIncrease(val priority: ReaderPriority, val row: Story)
-
-    private fun newRows(before: ReaderShelf, after: ReaderShelf): List<ReaderIncrease> {
+    internal fun newRows(before: ReaderShelf, after: ReaderShelf): List<ReaderNotice> {
         if (before.directory.fetchedAt == 0L) return emptyList()
         val ids = before.rows.mapTo(hashSetOf()) { it.entry.id }
         val active = after.directory.feeds.filterNot { it.disabled }.mapTo(hashSetOf()) { it.id }
         return after.rows.mapNotNull { row ->
             val rule = after.rules[row.entry.feed]
             if (row.entry.unread && row.entry.id !in ids && row.entry.feed in active &&
-                rule?.notify == true && rule.priority != ReaderPriority.Off) ReaderIncrease(rule.priority, row) else null
+                rule?.notify == true && rule.priority != ReaderPriority.Off)
+                ReaderNotice(row.entry.id, row.entry.feed, row.source, rule) else null
         }
     }
 
     private fun changes(before: ReaderShelf, after: ReaderShelf): List<ReaderPriority> =
-        newRows(before, after).map { it.priority }
-
-    private fun announce(c: Context, additions: List<ReaderIncrease>) {
-        val top = additions.minByOrNull { it.priority.ordinal }?.priority ?: return
-        if (top == ReaderPriority.Off || !SourceSchedule.canNotify(c)) {
-            BriefNotices.clear(c)
-            return
-        }
-        try {
-            val manager = c.getSystemService(NotificationManager::class.java)
-            val channel = "rss-reader-" + top.code
-            val importance = when (top) {
-                ReaderPriority.Urgent -> NotificationManager.IMPORTANCE_HIGH
-                ReaderPriority.Normal -> NotificationManager.IMPORTANCE_DEFAULT
-                ReaderPriority.Quiet -> NotificationManager.IMPORTANCE_LOW
-                ReaderPriority.Off -> return
-            }
-            manager.createNotificationChannel(NotificationChannel(channel, "阅读 · " + top.label, importance))
-            val now = System.currentTimeMillis()
-            val account = ReaderSchedule.owner(c)
-            val direct = if (account != null) additions.firstNotNullOfOrNull { increase ->
-                if (!BriefSource.isBriefFeed(increase.row.source)) null
-                else BriefNotices.directIntent(c, account, increase.row.entry.feed, increase.row.entry.id, now)
-            } else null
-            val contentIntent = direct ?: run {
-                BriefNotices.clear(c)
-                ReaderCards.open(c)
-            }
-            manager.notify(NOTICE, Notification.Builder(c, channel).setSmallIcon(R.drawable.ic_notice)
-                .setContentTitle("最新文章").setContentText("关注的来源新增 " + additions.size + " 篇未读文章")
-                .setContentIntent(contentIntent).setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setAutoCancel(true).build())
-        } catch (_: SecurityException) {
-            /* Notification permission may have changed; never keep an undelivered token. */
-            BriefNotices.clear(c)
-        }
-    }
+        newRows(before, after).map { it.rule.priority }
 
     suspend fun run(c: Context, revision: String, period: Int? = null) {
         workers.withLock { runPeriod(c, revision, period) }
@@ -281,7 +234,7 @@ internal object ReaderSchedule {
             synchronized(RssRequests) {
                 if (!current() || running !== reader) return
                 val after = reader.shelf.value
-                if (settings.notify) announce(c, newRows(previous, after))
+                if (settings.notify) ReaderReminders.accept(c, who, newRows(previous, after))
                 result = when {
                     page == null -> "本次超时，已完成的来源保留"
                     reader.warning != null -> "部分来源读取失败，请在最新文章重试"

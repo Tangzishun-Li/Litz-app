@@ -119,6 +119,7 @@ enum class Part(val title: String, val explanation: String) {
             else -> ShelfCards.redraw(app, this)
         }
         if (this == DEVICES) site.litzs.pulse.ops.OpsRuntime.onModuleChanged(app, enabled)
+        if (this == AI) QuotaAlerts.onModuleChanged(app, enabled)
     }
 }
 

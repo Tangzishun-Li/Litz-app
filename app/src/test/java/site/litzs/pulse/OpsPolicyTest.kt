@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -69,6 +70,17 @@ class OpsPolicyTest {
         assertThrows(IllegalArgumentException::class.java) {
             OpsPolicy.validatePrefs(OpsPrefs(offlineEnd = 1440))
         }
+        assertFalse(OpsPrefs().faultHigh)
+        OpsPolicy.validatePrefs(OpsPrefs(notify = true, faultHigh = true))
+    }
+
+    @Test
+    fun optionalFaultHighChannelNeverRevivesDisabledLegacyChannel() {
+        assertNull(OpsPolicy.notifyChannel(highPriority = true, legacyAllowed = false, highAllowed = true))
+        assertNull(OpsPolicy.notifyChannel(highPriority = false, legacyAllowed = false, highAllowed = true))
+        assertEquals("ops_fault", OpsPolicy.notifyChannel(true, legacyAllowed = true, highAllowed = true))
+        assertNull(OpsPolicy.notifyChannel(true, legacyAllowed = true, highAllowed = false))
+        assertEquals("ops", OpsPolicy.notifyChannel(false, legacyAllowed = true, highAllowed = true))
     }
 
     @Test

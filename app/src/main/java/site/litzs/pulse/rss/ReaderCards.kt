@@ -36,7 +36,7 @@ internal object ReaderCards {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     /** Opaque one-shot daily-brief claim; the Intent carries only a random local token. */
-    fun briefOpen(c: Context, token: String): PendingIntent = PendingIntent.getActivity(c, 7802,
+    fun briefOpen(c: Context, token: String, priority: ReaderPriority): PendingIntent = PendingIntent.getActivity(c, 7802 + priority.ordinal,
         BriefNotices.noticeIntent(c, token),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
