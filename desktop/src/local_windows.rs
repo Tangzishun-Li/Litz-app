@@ -14,7 +14,8 @@ use windows_sys::Win32::{
         PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindowAsync,
+        FindWindowW, FlashWindowEx, GetWindowThreadProcessId, IsIconic, MessageBoxW,
+        SetForegroundWindow, ShowWindowAsync, FLASHWINFO, FLASHW_TRAY, MB_ICONINFORMATION, MB_OK,
         SW_RESTORE,
     },
 };
@@ -46,9 +47,8 @@ pub(crate) fn handle_command() {
         if !accepts(&args) {
             std::process::exit(64);
         }
-        let code = component("--start-rustdesk")
-            .and_then(|mut cmd| cmd.status().ok())
-            .and_then(|s| s.code())
+        let code = backend()
+            .and_then(|exe| host::run_restore(&exe))
             .filter(|c| (0..=4).contains(c))
             .unwrap_or(1);
         std::process::exit(code);
@@ -71,13 +71,23 @@ impl Instance {
         }
         let own = Self(raw);
         if err == ERROR_ALREADY_EXISTS {
-            for _ in 0..18 {
+            for _ in 0..38 {
                 if activate() {
                     return None;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(105));
             }
-            // Do not open a second writer while the first window is still loading.
+            // Do not open another writer or silently discard a second launch.
+            if !std::env::args_os().any(|s| s == "--litz-login") {
+                unsafe {
+                    MessageBoxW(
+                        std::ptr::null_mut(),
+                        windows_sys::w!("已有 Litz 正在打开。请从任务栏切回，或稍后再试。"),
+                        windows_sys::w!("Litz"),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+            }
             return None;
         }
         Some(own)
@@ -122,7 +132,18 @@ fn activate() -> bool {
         if IsIconic(hwnd) != 0 {
             ShowWindowAsync(hwnd, SW_RESTORE);
         }
-        SetForegroundWindow(hwnd);
+        if SetForegroundWindow(hwnd) == 0 {
+            // Windows can reserve the foreground for the current application.
+            // Notify through the taskbar without stealing keyboard focus.
+            let blink = FLASHWINFO {
+                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                hwnd,
+                dwFlags: FLASHW_TRAY,
+                uCount: 3,
+                dwTimeout: 0,
+            };
+            FlashWindowEx(&blink);
+        }
         true
     }
 }
@@ -133,6 +154,7 @@ mod tests {
     fn only_a_single_explicit_request_can_start_the_service() {
         assert!(accepts(&["--start-rustdesk".into()]));
         assert!(!accepts(&[]));
+        assert!(!accepts(&["--smoke".into(), "--start-rustdesk".into()]));
         assert!(!accepts(&["--litz-login".into()]));
         assert!(!accepts(&["--start-rustdesk".into(), "other".into()]));
     }

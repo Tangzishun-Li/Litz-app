@@ -33,12 +33,13 @@ fn renderer() -> eframe::Renderer {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    local_windows::handle_command();
     let preview = std::env::args_os().skip(1).any(|s| s == "--smoke");
     #[cfg(windows)]
     let _instance = if preview {
         None
     } else {
-        local_windows::handle_command();
         let Some(instance) = local_windows::Instance::enter() else {
             return Ok(());
         };

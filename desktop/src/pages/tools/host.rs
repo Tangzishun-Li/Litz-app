@@ -108,9 +108,24 @@ fn restore_command(exe: &Path) -> Option<Command> {
     Some(command)
 }
 
-fn run_restore(exe: &Path) -> Option<i32> {
+pub(crate) fn run_restore(exe: &Path) -> Option<i32> {
+    if restore_executable()?.as_path() != exe {
+        return None;
+    }
     let mut child = restore_command(exe)?.spawn().ok()?;
-    child.wait().ok()?.code()
+    let deadline = Instant::now() + Duration::from_secs(54);
+    loop {
+        if let Some(status) = child.try_wait().ok()? {
+            return status.code();
+        }
+        if Instant::now() >= deadline {
+            // This handle is only for the short-lived status client. The scheduled
+            // repair, Windows service and resident receiver have separate lifetimes.
+            let _ = child.kill();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn services() -> [State; 3] {
