@@ -50,6 +50,7 @@ data class SettingsState(
     val serverLabels: Map<String,String> = emptyMap(),
     val quotaProviderFailures: Set<String> = emptySet(),
     val quotaDocumentFailed: Boolean = false,
+    val quotaAlertGenerations: Map<String, Long> = emptyMap(),
 )
 
 val SettingsState.deviceToMeasure: String
@@ -120,6 +121,8 @@ class SettingsRepository(context: Context) {
     private val keyQuotaProviderFailures =
         androidx.datastore.preferences.core.stringSetPreferencesKey("quota_provider_failures")
     private val keyQuotaDocumentFailed = booleanPreferencesKey("quota_document_failed")
+    private fun alertGeneration(id: String) =
+        androidx.datastore.preferences.core.longPreferencesKey("quota_alert_generation_$id")
     private val keyQuotaAuthEpoch =
         androidx.datastore.preferences.core.longPreferencesKey("quota_auth_epoch")
     private val keySubscriptions = stringPreferencesKey("subscriptions")
@@ -301,6 +304,9 @@ class SettingsRepository(context: Context) {
                 hiddenSubscriptions = prefs[keyInvisible].orEmpty(),
                 quotaProviderFailures = prefs[keyQuotaProviderFailures].orEmpty(),
                 quotaDocumentFailed = prefs[keyQuotaDocumentFailed] == true,
+                quotaAlertGenerations = AiProvider.entries.filter { it.requiresKey }.associate {
+                    it.id to (prefs[alertGeneration(it.id)] ?: 0L)
+                },
                 reminders = decodeReminders(prefs[keyReminders]),
                 sampleNote = prefs[keySampleNote].orEmpty(),
                 loaded = true,
@@ -471,7 +477,9 @@ class SettingsRepository(context: Context) {
         saveProviderReading(record, null)
     }
 
-    internal suspend fun saveProviderReading(record: Subscription, scope: QuotaScope?): Boolean {
+    internal suspend fun saveProviderReading(
+        record: Subscription, scope: QuotaScope?, newCredential: Boolean = false,
+    ): Boolean {
         var accepted = false
         store.edit { prefs ->
             if (scope != null) {
@@ -481,6 +489,10 @@ class SettingsRepository(context: Context) {
                 }
             }
             accepted = true
+            if (newCredential) {
+                val generation = alertGeneration(record.id)
+                prefs[generation] = (prefs[generation] ?: 0L) + 1L
+            }
             val failures = prefs[keyQuotaProviderFailures].orEmpty()
             if (record.id in failures) {
                 val left = failures - record.id
@@ -490,7 +502,7 @@ class SettingsRepository(context: Context) {
             val rows =
                 decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
             val old = rows[record.id]
-            if ((old?.measuredAt ?: 0) > (record.measuredAt ?: 0)) return@edit
+            if (!newCredential && (old?.measuredAt ?: 0) > (record.measuredAt ?: 0)) return@edit
             rows[record.id] =
                 record.copy(expireDate = old?.expireDate.orEmpty(), note = old?.note.orEmpty())
             prefs[keySubscriptions] = encodeSubscriptions(rows.values.toList())

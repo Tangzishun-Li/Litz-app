@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import site.litzs.pulse.MainActivity
@@ -74,7 +76,11 @@ internal object QuotaAlerts {
             .apply()
     }
 
-    suspend fun evaluate(context: Context) {
+    private val evaluation = Mutex()
+
+    suspend fun evaluate(context: Context) = evaluation.withLock { evaluateOnce(context) }
+
+    private suspend fun evaluateOnce(context: Context) {
         val app = context.applicationContext
         try {
             if (!Part.AI.enabled(app)) {
@@ -107,9 +113,15 @@ internal object QuotaAlerts {
                 previous = QuotaAlertState()
             }
             val now = System.currentTimeMillis() / 1000
+            val service = QuotaService(app)
+            val connected = service.configured()
+            val disconnected = AiProvider.entries.filter { it.requiresKey && it !in connected }.map { it.id }
             val scan =
                 scanQuotaAlerts(
-                    subscriptions = settings.visibleSubscriptions,
+                    subscriptions = settings.visibleSubscriptions.filterNot {
+                        it.id in disconnected && it.source != QUOTA_DOCUMENT_SOURCE
+                    },
+                    generations = settings.quotaAlertGenerations,
                     failures = settings.quotaFailures,
                     now = now,
                     threshold = alertPrefs.threshold,
@@ -128,16 +140,20 @@ internal object QuotaAlerts {
             if (!scope.sameAccount(latest.pairing, latest.binding, latest.authEpoch) ||
                 pairing.quotaAccount() != latest.pairing.quotaAccount() ||
                 alertPrefs != prefs(app) || !Part.AI.enabled(app)) return
+            val current = repo.current()
+            if (settings.quotaAlertGenerations != current.quotaAlertGenerations ||
+                settings.visibleSubscriptions != current.visibleSubscriptions ||
+                settings.quotaFailures != current.quotaFailures || connected != service.configured()) return
             var next = plan.state
             when (plan.action) {
                 QuotaAlertAction.POST_LOW -> {
                     if (!QuotaNotice.postLow(app)) {
-                        next = next.copy(noticeState = previous.noticeState)
+                        next = next.copy(noticeState = "none")
                     }
                 }
                 QuotaAlertAction.POST_RECOVERY -> {
                     if (!QuotaNotice.postRecovery(app)) {
-                        next = previous.copy(low = next.low)
+                        next = previous
                     }
                 }
                 QuotaAlertAction.CLEAR -> {

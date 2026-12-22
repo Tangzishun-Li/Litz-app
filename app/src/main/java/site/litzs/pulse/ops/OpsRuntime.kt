@@ -638,7 +638,7 @@ internal object OpsRuntime {
                     val zone = ZoneId.systemDefault()
                     val quiet = OpsPolicy.silentAt(prefsNow, wall, zone)
                     val expectedOffline = OpsPolicy.expectedOfflineAt(prefsNow, wall, zone)
-                    val allowed = OpsNotify.allowed(app)
+                    val allowed = OpsNotify.allowed(app, prefsNow.faultHigh)
                     if (!allowed) OpsNotify.cancel(app)
                     val canDeliver = !quiet && allowed
                     val plan = planNotice(

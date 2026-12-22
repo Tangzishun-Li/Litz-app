@@ -3101,6 +3101,15 @@ class RssWorkflowTest {
             assertEquals("brief-daily", claimed.entryId)
             assertNull(BriefNotices.claim(c, token, 1_000_002L))
 
+            val urgent = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 1_100_000L, ReaderPriority.Urgent))
+            val normalToken = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 1_100_000L, ReaderPriority.Normal))
+            assertNotEquals(urgent, normalToken)
+            assertNotEquals(site.litzs.pulse.rss.ReaderCards.briefOpen(c, urgent, ReaderPriority.Urgent),
+                site.litzs.pulse.rss.ReaderCards.briefOpen(c, normalToken, ReaderPriority.Normal))
+            assertNotNull(BriefNotices.claim(c, normalToken, 1_100_001L))
+            assertNotNull(BriefNotices.claim(c, urgent, 1_100_002L))
+            assertNull(BriefNotices.claim(c, normalToken, 1_100_003L))
+
             val expiring = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 2_000_000L))
             assertNull(BriefNotices.claim(c, expiring, 2_000_000L + 8L * 24 * 60 * 60 * 1000))
             assertNull(BriefNotices.issue(c, source.account, 91L, "missing", 3_000_000L))

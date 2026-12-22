@@ -35,6 +35,8 @@ internal data class QuotaAlertPlan(val action: QuotaAlertAction, val state: Quot
 internal data class QuotaAlertScan(
     val low: Set<String>,
     val unavailable: Set<String>,
+    val tracked: Set<String>,
+    val measured: Set<String>,
 )
 
 private fun quotaDigest(raw: String): String =
@@ -53,15 +55,17 @@ internal fun quotaAlertAccountKey(
             .joinToString("\n")
     )
 
-internal fun quotaAlertSubscriptionHash(id: String): String = quotaDigest("sub\n$id")
+internal fun quotaAlertSubscriptionHash(id: String, generation: Long = 0L): String =
+    quotaDigest("sub\n$id\n$generation")
 
 internal fun quotaAlertWindowKey(
     subscriptionId: String,
     label: String,
     resetsAt: Long?,
+    generation: Long = 0L,
 ): String =
-    quotaAlertSubscriptionHash(subscriptionId) + ":" +
-        quotaDigest("window\n$label\n${resetsAt ?: 0L}")
+    quotaAlertSubscriptionHash(subscriptionId, generation) + ":" +
+        quotaDigest("window\n$label") + ":" + quotaDigest("reset\n${resetsAt ?: 0L}")
 
 internal fun scanQuotaAlerts(
     subscriptions: List<Subscription>,
@@ -70,12 +74,17 @@ internal fun scanQuotaAlerts(
     threshold: Int,
     minMeasuredAt: Long = 0L,
     maxAgeSeconds: Long = QUOTA_ALERT_MAX_AGE_SECONDS,
+    generations: Map<String, Long> = emptyMap(),
 ): QuotaAlertScan {
     require(threshold in 1..100)
     val low = LinkedHashSet<String>()
     val unavailable = HashSet<String>()
+    val tracked = HashSet<String>()
+    val measuredWindows = HashSet<String>()
     for (subscription in subscriptions) {
-        val subHash = quotaAlertSubscriptionHash(subscription.id)
+        val generation = generations[subscription.id] ?: 0L
+        val subHash = quotaAlertSubscriptionHash(subscription.id, generation)
+        tracked += subHash
         val measured = subscription.measuredAt
         val age = measured?.let { now - it }
         if (
@@ -103,12 +112,12 @@ internal fun scanQuotaAlerts(
             continue
         }
         for (window in current) {
-            if (window.remaining <= threshold) {
-                low += quotaAlertWindowKey(subscription.id, window.label, window.resetsAt)
-            }
+            val key = quotaAlertWindowKey(subscription.id, window.label, window.resetsAt, generation)
+            measuredWindows += key.substringBeforeLast(':')
+            if (window.remaining <= threshold) low += key
         }
     }
-    return QuotaAlertScan(low = low, unavailable = unavailable)
+    return QuotaAlertScan(low, unavailable, tracked, measuredWindows)
 }
 
 /**
@@ -128,15 +137,17 @@ internal fun planQuotaAlert(
         return QuotaAlertPlan(QuotaAlertAction.CLEAR, QuotaAlertState())
     }
     val base = if (previous.account == account) previous else QuotaAlertState(account = account)
-    val preserved =
-        base.low.filterTo(LinkedHashSet()) { key ->
-            scan.unavailable.any { subHash -> key.startsWith("$subHash:") }
-        }
+    // A hidden, disconnected or replaced account leaves the watch list silently.
+    // Recovery requires a fresh reading of the SAME window label, even after reset.
+    val watched = base.low.filter { it.substringBefore(':') in scan.tracked }
+    val preserved = watched.filterTo(LinkedHashSet()) { it.substringBeforeLast(':') !in scan.measured }
     val low = LinkedHashSet<String>(preserved).apply { addAll(scan.low) }
-    val next = base.copy(account = account, low = low)
+    val removed = base.low.isNotEmpty() && watched.isEmpty()
+    if (removed && low.isEmpty()) return QuotaAlertPlan(QuotaAlertAction.CLEAR, QuotaAlertState())
+    val next = base.copy(account = account, low = low, noticeState = if (removed) "none" else base.noticeState)
     if (low.isNotEmpty()) {
         return when {
-            base.noticeState == "open" -> QuotaAlertPlan(QuotaAlertAction.NONE, next)
+            next.noticeState == "open" || scan.low.isEmpty() -> QuotaAlertPlan(QuotaAlertAction.NONE, next)
             canDeliver ->
                 QuotaAlertPlan(QuotaAlertAction.POST_LOW, next.copy(noticeState = "open"))
             else -> QuotaAlertPlan(QuotaAlertAction.NONE, next)
@@ -147,7 +158,7 @@ internal fun planQuotaAlert(
             if (canDeliver) {
                 QuotaAlertPlan(QuotaAlertAction.POST_RECOVERY, next.copy(noticeState = "recovery"))
             } else {
-                QuotaAlertPlan(QuotaAlertAction.NONE, next.copy(noticeState = "open"))
+                QuotaAlertPlan(QuotaAlertAction.NONE, next.copy(low = watched.toSet(), noticeState = "open"))
             }
         "recovery" -> QuotaAlertPlan(QuotaAlertAction.NONE, next.copy(noticeState = "recovery"))
         else -> QuotaAlertPlan(QuotaAlertAction.NONE, next.copy(noticeState = "none"))

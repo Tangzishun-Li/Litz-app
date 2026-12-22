@@ -275,7 +275,7 @@ internal class QuotaService(
                 val hadKey = keys.configured(p)
                 val previousKey = if (hadKey) runCatching { keys.read(p) }.getOrNull() else null
                 keys.write(p, key)
-                if (!repo.saveProviderReading(record, scope)) {
+                if (!repo.saveProviderReading(record, scope, newCredential = previousKey != key)) {
                     if (previousKey != null) runCatching { keys.write(p, previousKey) }
                     else runCatching { keys.remove(p) }
                     throw IllegalStateException("配对或授权已更改，请重新验证")

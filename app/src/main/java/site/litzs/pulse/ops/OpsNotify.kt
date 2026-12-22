@@ -27,11 +27,11 @@ internal object OpsNotify {
     private const val NOTICE_ID = 9001
     private const val REQUEST_CODE = 605
 
-    fun allowed(context: Context): Boolean {
+    fun allowed(context: Context, highPriority: Boolean = false): Boolean {
         if (!permissionGranted(context)) return false
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         if (!manager.areNotificationsEnabled()) return false
-        return channelAllowed(manager, CHANNEL)
+        return channelAllowed(manager, CHANNEL) && (!highPriority || channelAllowed(manager, FAULT_CHANNEL))
     }
 
     fun postOpen(context: Context, highPriority: Boolean = false): Boolean =

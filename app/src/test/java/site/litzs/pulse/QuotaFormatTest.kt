@@ -171,7 +171,8 @@ class QuotaFormatTest {
     @Test fun quotaAlertDeduplicatesRecoversAndPreservesUnavailableData() {
         val key = quotaAlertWindowKey("go", "7d", 200L)
         val prefs = QuotaAlertPrefs(enabled = true, threshold = 20)
-        val lowScan = QuotaAlertScan(low = setOf(key), unavailable = emptySet())
+        val sub = Subscription("go", "Go", "", windows = listOf(QuotaWindow("7d", 10.0, 200L)), measuredAt = 100L)
+        val lowScan = scanQuotaAlerts(listOf(sub), emptySet(), 100L, 20)
 
         val first = planQuotaAlert(QuotaAlertState(), "acct", prefs, lowScan, canDeliver = true)
         assertEquals(QuotaAlertAction.POST_LOW, first.action)
@@ -183,14 +184,16 @@ class QuotaFormatTest {
         assertEquals("open", repeated.state.noticeState)
 
         val unavailable =
-            QuotaAlertScan(low = emptySet(), unavailable = setOf(quotaAlertSubscriptionHash("go")))
+            scanQuotaAlerts(listOf(sub), setOf("go"), 100L, 20)
         val held = planQuotaAlert(repeated.state, "acct", prefs, unavailable, canDeliver = true)
         assertEquals(QuotaAlertAction.NONE, held.action)
         assertEquals(setOf(key), held.state.low)
         assertEquals("open", held.state.noticeState)
 
         val recovered =
-            planQuotaAlert(held.state, "acct", prefs, QuotaAlertScan(emptySet(), emptySet()), canDeliver = true)
+            planQuotaAlert(held.state, "acct", prefs, scanQuotaAlerts(
+                listOf(sub.copy(windows = listOf(QuotaWindow("7d", 90.0, 300L)))), emptySet(), 100L, 20
+            ), canDeliver = true)
         assertEquals(QuotaAlertAction.POST_RECOVERY, recovered.action)
         assertEquals("recovery", recovered.state.noticeState)
         assertTrue(recovered.state.low.isEmpty())
@@ -220,6 +223,26 @@ class QuotaFormatTest {
         assertEquals(QuotaAlertAction.POST_LOW, switched.action)
         assertEquals("other", switched.state.account)
         assertEquals(setOf(key), switched.state.low)
+    }
+
+    @Test fun quotaAlertNamesAreScopedToCredentialAndRecoveryRequiresTheAffectedWindow() {
+        val prefs = QuotaAlertPrefs(true, 20)
+        val short = QuotaWindow("5h", 10.0, 150L)
+        val week = QuotaWindow("7d", 85.0, 400L)
+        val sub = Subscription("go", "Go", "", windows = listOf(short, week), measuredAt = 100L)
+        fun scan(row: Subscription?, generation: Long = 1L, now: Long = 100L) =
+            scanQuotaAlerts(listOfNotNull(row), emptySet(), now, 20, generations = mapOf("go" to generation))
+        val first = planQuotaAlert(QuotaAlertState(), "phone", prefs, scan(sub), true)
+        fun after(state: QuotaAlertScan) = planQuotaAlert(first.state, "phone", prefs, state, true)
+        assertEquals(QuotaAlertAction.POST_LOW, first.action)
+        assertEquals(QuotaAlertAction.CLEAR, after(scan(null)).action)
+        assertEquals(QuotaAlertAction.NONE, after(scan(sub, now = 150L)).action)
+        assertEquals(first.state.low, after(scan(sub.copy(windows = listOf(week)))).state.low)
+        val full = sub.copy(windows = listOf(short.copy(remaining = 99.0, resetsAt = 350L), week))
+        assertEquals(QuotaAlertAction.POST_RECOVERY, after(scan(full)).action)
+        assertEquals(QuotaAlertAction.CLEAR, after(scan(full, generation = 2L)).action)
+        assertEquals(QuotaAlertAction.POST_LOW, after(scan(sub, generation = 2L)).action)
+        assertNotEquals(first.state.low, after(scan(sub, generation = 2L)).state.low)
     }
 
     @Test fun quotaAlertThresholdPrefsAreOptionalAndBounded() {

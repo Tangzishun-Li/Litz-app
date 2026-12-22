@@ -29,7 +29,7 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
         return try {
             if (inputData.getBoolean("redraw", false)) {
                 QuotaWidgetProvider.update(context, afterReset = true)
-                if (QuotaAlerts.enabled(context)) QuotaAlerts.evaluate(context)
+                // A reset redraw has no fresh reading, even with alerts enabled.
                 return Result.success()
             }
             val shouldRefresh = if (inputData.getString("schedule") != null) {

@@ -57,8 +57,9 @@ internal object ReaderDelivery {
             try {
                 val id = channel(c, priority)
                 if (manager.getNotificationChannel(id)?.importance == NotificationManager.IMPORTANCE_NONE) continue
+                BriefNotices.clear(c, priority)
                 val direct = rows.firstNotNullOfOrNull {
-                    if (BriefSource.isBriefFeed(it.source)) BriefNotices.directIntent(c, owner, it.feed, it.id) else null
+                    if (BriefSource.isBriefFeed(it.source)) BriefNotices.directIntent(c, owner, it.feed, it.id, priority = priority) else null
                 }
                 val summary = "关注的来源新增 " + rows.size + " 篇未读文章"
                 val public = Notification.Builder(c, id).setSmallIcon(R.drawable.ic_notice)
@@ -70,7 +71,7 @@ internal object ReaderDelivery {
                     .setPublicVersion(public).setAutoCancel(true).build()
                 manager.notify(BASE + priority.ordinal, note)
             } catch (_: SecurityException) {
-                BriefNotices.clear(c)
+                BriefNotices.clear(c, priority)
             }
         }
     }

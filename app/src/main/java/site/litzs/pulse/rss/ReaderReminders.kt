@@ -94,7 +94,9 @@ internal object ReaderReminders {
             val file = readerDatabase(c, who)
             val candidates = if (!file.isFile) emptyList() else
                 SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-                    if (db.version != 4) emptyList() else ReaderStore(db, who).waitingNotices()
+                    // Preserve pending alarms during schema migration.
+                    if (db.version != 4) return
+                    ReaderStore(db, who).waitingNotices()
                 }
             synchronized(RssRequests) {
                 if (epoch != ReaderSchedule.epoch || !allowed(c, who)) return
@@ -113,6 +115,8 @@ internal object ReaderReminders {
                         due.isAfter(now.minusDays(1)) -> batch += item
                     }
                 }
+                // Leave the persisted queue intact if the system service fails unexpectedly.
+                ReaderDelivery.post(c, who, batch)
                 if (next.isEmpty()) {
                     prefs(c).edit().clear().apply()
                     disarm(c)
@@ -120,7 +124,6 @@ internal object ReaderReminders {
                     store(c, next)
                     arm(c)
                 }
-                ReaderDelivery.post(c, who, batch)
             }
         }
     }
