@@ -76,6 +76,55 @@ class DesktopAPI(unittest.TestCase):
     def redeem(self, code):
         return self.send(path=PAIR, method="POST", body=field(code=code))
 
+    def test_optional_playlists_are_read_only_and_pinned_to_both_grants(self):
+        import desktop_music
+        from unittest.mock import Mock
+        path = PATH + "/netease"
+        auth = "Bearer " + desktop.issue(self.root)
+        library = self.app.db
+        engine = library.engine
+        engine.start = Mock()
+        key = "a" * 24
+        def source(action, params):
+            if action == "user_playlists":
+                return [dict(source="netease", kind="playlist", name="示例", id="31", key=key, duration=1)]
+            self.assertEqual(("playlist", {"source": "netease", "id": "31"}), (action, params))
+            return [dict(source="netease", kind="song", name="曲名", artist="歌手", duration=61,
+                         album="专辑", cover="unwanted", extra="private")]
+        engine.query = Mock(side_effect=source)
+        def post(data, bearer=auth, **kw):
+            return self.send(bearer, path, "POST", body=data, **kw)
+        lists = field(op="lists")
+        self.assertEqual(403, post(lists)[0])
+        self.assertEqual(401, post(lists, "")[0])
+        desktop_music.allow(self.root, library)
+        self.assertEqual(401, post(lists, scheme="http")[0])
+        for bad in (field(op="shared"), field(op="lists", url="unexpected"),
+                    b'{"op":"lists","op":"lists"}', b"1" * 513):
+            self.assertEqual(400, post(bad)[0])
+        engine.start.assert_not_called()
+        status, raw = post(lists)
+        self.assertEqual(200, status)
+        scope = json.loads(raw)["scope"]
+        self.assertEqual([dict(name="示例", count=1, key=key)], json.loads(raw)["items"])
+        self.assertEqual(409, post(field(op="open", key="b"*24, scope=scope))[0])
+        data = field(op="open", key=key, scope=scope)
+        status, raw = post(data)
+        self.assertEqual(200, status)
+        self.assertEqual([dict(name="曲名", ar=[dict(name="歌手")], al=dict(name="专辑"), dt=61000)],
+                         json.loads(raw)["tracks"])
+        with library.connect() as conn:
+            conn.execute("UPDATE options SET value=? WHERE k='netease_scope'", ("f"*32,))
+        self.assertEqual(409, post(data)[0])
+        self.assertEqual(403, post(lists)[0])
+        desktop_music.allow(self.root, library)
+        other = "Bearer " + desktop.issue(self.root)
+        self.assertEqual(401, post(lists)[0])
+        self.assertEqual(403, post(lists, other)[0])
+        desktop_music.allow(self.root, library)
+        engine.query.side_effect = lambda *args: (desktop_music.disable(self.root), [])[1]
+        self.assertEqual(403, post(lists, other)[0])
+
     def test_signed_phone_can_replace_one_mac_without_interrupting_it_early(self):
         self.activate()
         self.assertEqual(dict(enabled=False, expiresAt=0), self.link("status"))

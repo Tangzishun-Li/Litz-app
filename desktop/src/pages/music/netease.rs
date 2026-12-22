@@ -345,6 +345,7 @@ impl Music {
 
     pub(super) fn cloud_page(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         ScrollArea::vertical().id_salt("music.cloud").auto_shrink([false,false]).show(ui,|ui|{
+            self.bound_netease(ui, cx);
             section(ui,"网易云歌单");
             card(ui).show(ui,|ui|{
                 ui.set_min_width(ui.available_width());

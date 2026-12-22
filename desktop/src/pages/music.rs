@@ -9,6 +9,7 @@ mod library;
 mod lyrics;
 mod nas;
 mod netease;
+mod netease_cloud;
 mod play;
 mod screens;
 mod tasks;
@@ -137,6 +138,7 @@ pub struct Music {
     remote: Remote,
     tasks: tasks::ImportTasks,
     share: netease::Share,
+    cloud: netease_cloud::Cloud,
     art: art::Art,
     words: art::Words,
     tab: Tab,
@@ -209,6 +211,7 @@ impl Music {
     fn set_page(&mut self, dest: Tab) {
         if self.tab == Tab::Cloud && dest != Tab::Cloud {
             self.share = Default::default();
+            self.cloud.leave();
         }
         self.matched = None;
         self.creating_for = None;
@@ -500,6 +503,9 @@ impl Music {
         if let Some(e) = warning {
             self.tell(e);
         }
+        if self.cloud.tick(cx.store) {
+            self.matched = None;
+        }
         self.poll_tasks(cx.store);
         self.poll_share();
         self.pulse(cx.store);
@@ -507,6 +513,7 @@ impl Music {
         if drawing
             || self.tasks.busy()
             || self.share.busy()
+            || self.cloud.busy()
             || self.remote.load.is_some()
             || self.remote.verify.is_some()
         {

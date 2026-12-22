@@ -12,6 +12,10 @@ const PRIVATE: &str = "曲目信息含路径、链接或凭据，仅保存在本
 const BIG: &str = "音乐列表较大，完整列表已保存在本机，未同步。可以拆成多个歌单";
 const MAX_BYTES: usize = 48 * 1024 - 320;
 const MAX_INBOX: usize = 512;
+const NET_ERROR: &str = "请选择含歌单名和歌曲明细的网易云歌单 JSON";
+pub(super) fn netease_title(title: &str) -> bool {
+    !title.trim().is_empty() && text(title, 80)
+}
 fn text(s: &str, n: usize) -> bool {
     let a = s.trim().to_ascii_lowercase();
     s.chars().count() <= n
@@ -238,29 +242,37 @@ impl Snapshot {
     // Import one user-selected export. Paths, IDs, cover URLs and any account
     // details in the source document are deliberately not retained.
     pub fn netease(bytes: &[u8], when: i64) -> Outcome<Self> {
-        const ERROR: &str = "请选择含歌单名和歌曲明细的网易云歌单 JSON";
         if bytes.len() > 4 * 1024 * 1024 {
-            return Err(ERROR);
+            return Err(NET_ERROR);
         }
-        let root: Value = serde_json::from_slice(bytes).map_err(|_| ERROR)?;
-        let list = root.get("playlist").unwrap_or(&root);
+        let root: Value = serde_json::from_slice(bytes).map_err(|_| NET_ERROR)?;
+        Self::netease_from(&root, when, false).map_err(|_| NET_ERROR)
+    }
+    /// Same conversion as a public NetEase page. The cloud endpoint may
+    /// explicitly return an empty playlist, which is still readable metadata.
+    pub(super) fn netease_cloud(name: &str, tracks: &[Value], when: i64) -> Outcome<Self> {
+        let root = json!({"name": name, "tracks": tracks});
+        Self::netease_from(&root, when, true)
+    }
+    fn netease_from(root: &Value, when: i64, allow_empty: bool) -> Outcome<Self> {
+        let list = root.get("playlist").unwrap_or(root);
         let title = list["name"]
             .as_str()
-            .filter(|v| !v.trim().is_empty() && text(v, 80))
-            .ok_or(ERROR)?;
+            .filter(|v| netease_title(v))
+            .ok_or(NET_ERROR)?;
         let entries = list
             .get("tracks")
             .or_else(|| list.get("songs"))
             .and_then(Value::as_array)
-            .filter(|items| !items.is_empty() && items.len() <= LIMIT)
-            .ok_or(ERROR)?;
+            .filter(|items| (allow_empty || !items.is_empty()) && items.len() <= LIMIT)
+            .ok_or(NET_ERROR)?;
         let mut songs = Vec::with_capacity(entries.len());
         for entry in entries {
             let artist = entry
                 .get("ar")
                 .or_else(|| entry.get("artists"))
                 .and_then(Value::as_array)
-                .ok_or(ERROR)?
+                .ok_or(NET_ERROR)?
                 .iter()
                 .filter_map(|a| a["name"].as_str())
                 .collect::<Vec<_>>()
@@ -278,7 +290,7 @@ impl Snapshot {
                 / 1000;
             let s = Song {
                 kind: "station".into(),
-                title: entry["name"].as_str().ok_or(ERROR)?.into(),
+                title: entry["name"].as_str().ok_or(NET_ERROR)?.into(),
                 artist,
                 album: album.into(),
                 seconds,
@@ -286,7 +298,7 @@ impl Snapshot {
                 provider: "netease".into(),
             };
             if !s.valid() {
-                return Err(ERROR);
+                return Err(NET_ERROR);
             }
             songs.push(s);
         }

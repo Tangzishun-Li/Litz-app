@@ -104,7 +104,7 @@ def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser()
     cli.add_argument("action", choices=["pair", "revoke", "backup-token", "backup-revoke",
-                                        "desktop-token", "desktop-revoke", "library-token", "library-revoke",
+                                        "desktop-token", "desktop-revoke", "desktop-netease-on", "desktop-netease-off", "library-token", "library-revoke",
                                         "audit", "import-rss", "import-codex"])
     cli.add_argument("--replace", action="store_true")
     args = cli.parse_args()
@@ -125,6 +125,19 @@ def main():
     elif args.action == "backup-token":
         print("此令牌只能读写加密备份，之前的备份令牌已失效。请安全保存。")
         print(backup_token(root))
+    elif args.action in ("desktop-netease-on", "desktop-netease-off"):
+        import desktop_music
+        if args.action == "desktop-netease-on":
+            from collection_service import Library
+            from music_shelf import Problem
+            try:
+                desktop_music.allow(root, Library(root / "collection.sqlite3"))
+            except Problem:
+                raise SystemExit("请先配对桌面并确认网易云登录。")
+            print("已为当前桌面和当前网易云账号开启歌单只读访问。")
+        else:
+            desktop_music.disable(root)
+            print("已关闭桌面网易云歌单访问。")
     elif args.action == "desktop-token":
         token = desktop.issue(root)
         print("仅供 Mac 读取状态。旧的 Mac 令牌及待用配对码已失效。请勿分享或截图。")

@@ -78,7 +78,7 @@ Mac 访问默认关闭。同一个网关可以同时绑定一部手机和一台 
 
 仅提供 HTTPS 入口。后端端口只允许本机或受控的 Docker 网络访问。自建反代应覆盖 `X-Forwarded-Proto` 为实际协议，并保留 `Authorization`。随附的 [Caddy 会设置这些转发头](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults)。手机通过签名的 `POST /pulse-edge/desktop/link` 管理配对，Mac 仅通过 `POST /pulse-edge/desktop/pair` 兑换。两者都使用 JSON 请求体。不要在网址、日志或截图中保存请求头、配对码、令牌或请求与响应正文。网关只持久保存凭据的摘要和待用码有效期。请用网关账户管理数据目录，建议权限为 `0700`，`desktop.sha256` 和 `desktop.lock` 仅允许该账户读写。
 
-Mac 凭据只允许读取 `GET /pulse-edge/desktop` 的状态摘要。未授权返回空的 401。摘要包括网关和已配对主机的显示名、最近一次 CPU 与内存读数、采样时间、有效的 Codex 剩余额度，以及可用时的 FreshRSS 未读总数。请不要用地址、账号或密钥给主机起名。超过 35 秒未上报会标为离线，缺失的读数会留空。时间为 Unix 秒，百分比取值 0 到 100。
+默认情况下，桌面凭据只允许读取 `GET /pulse-edge/desktop` 的状态摘要。管理员可单独启用[桌面网易云只读歌单](#桌面网易云只读歌单)。未授权返回空的 401。摘要包括网关和已配对主机的显示名、最近一次 CPU 与内存读数、采样时间、有效的 Codex 剩余额度，以及可用时的 FreshRSS 未读总数。请不要用地址、账号或密钥给主机起名。超过 35 秒未上报会标为离线，缺失的读数会留空。时间为 Unix 秒，百分比取值 0 到 100。
 
 未读数来自已配置的 [FreshRSS 全部未读计数](https://github.com/FreshRSS/FreshRSS/blob/edge/p/api/greader.php#L494-L550)，不抓取正文，也不标记已读。每次读取最多等候 2.5 秒，同一进程合并并发查询，成功结果最多复用 60 秒，失败后 15 秒内不重复请求。计数缺失表示暂时不可用，只有明确返回 0 才表示没有未读。仅在手机上直连 FreshRSS 时，网关没有这项数据。
 
@@ -264,3 +264,16 @@ python3 export_codex_quota.py "$HOME/litz-quota.json" &&
 - 手机配对失败时检查系统时间、域名、令牌用途和有效期。服务对未授权请求使用相同的空响应，不会返回要求绑定的设备型号。
 - 若订阅查询要排除自己服务器的公网地址，可将 `LITZ_BLOCK_NETWORKS` 设为用逗号分隔的 CIDR 列表并重建网关容器。该项只作用于节点用量代查。请在服务器同时限制不需要的出站访问。
 - 请勿向问题区提交 `.env`、`pair.txt`、`rss.json`、任何数据库、私钥、订阅链接或带授权头的调试记录。
+
+
+## 桌面网易云只读歌单
+
+此扩展默认关闭。手机端完成网易云绑定，桌面使用已有的设备监控只读连接。自托管管理员在 selfhost 目录执行以下命令，为**当前桌面凭据和当前网易云绑定**开启歌单访问。使用同一份桌面凭据的设备获得相同的只读范围。请先确认这些设备均由本人控制。
+
+```sh
+docker compose exec litz python manage.py desktop-netease-on
+```
+
+可随时运行 `docker compose exec litz python manage.py desktop-netease-off` 撤销歌单权限，保留监控和手机绑定。桌面令牌轮换或网易云通过网关换绑后，旧授权自动失效。直接在上游管理页切换网易云账号不会轮换网关的绑定代次，请先撤销歌单权限并在手机重新绑定。
+
+仅允许同一 HTTPS 入口的 `POST /pulse-edge/desktop/netease`，沿用桌面只读认证。请求 `{"op":"lists"}` 至多返回 50 张歌单的名称、预估首数、标识及授权代次。传入 `{"op":"open","key":"…","scope":"…"}` 时重新核实该歌单仍在账号列表内，返回至多 3000 首歌的标题、歌手、专辑、时长。响应不缓存，不含封面链接、音频链接、会话凭据或下载任务。接口不接受任意歌单地址，不能修改红心、下载、换绑或调用其他音乐操作。
