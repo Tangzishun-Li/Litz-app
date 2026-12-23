@@ -4,7 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.material3.*
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.MediaType.Companion.toMediaType
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +32,9 @@ class MusicShelfUiTest {
             release()
         }
     }
+    // NAS loading resumes after Dispatchers.IO. Use the v2 scheduled test
+    // dispatcher so recomposition stays on the main-looper thread instead of
+    // resuming inline on the IO worker.
     @get:Rule val ui = createComposeRule()
     private val key = "a".repeat(24)
     private val list = "b".repeat(24)

@@ -467,8 +467,9 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
 
     // Media3 can replace metadata on the same media item without reopening the
     // stream. Only the active occurrence carries bytes, never the whole queue.
+    // NAS and identified NetEase online tracks use the same entry/late-result guards.
     private fun sessionArt(t:Track,entry:String?) {
-        val next=if(t.onNas && entry!=null)entry to t else null
+        val next=if((t.onNas || t.routeOnlineAudio) && entry!=null)entry to t else null
         if(next==artEntry)return
         artJob?.cancel()
         val previous=artEntry?.first
