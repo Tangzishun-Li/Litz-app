@@ -12,6 +12,7 @@ import android.view.View
 import android.widget.RemoteViews
 import kotlin.math.roundToInt
 import org.json.JSONArray
+import org.json.JSONObject
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
 import site.litzs.pulse.data.Part
@@ -34,28 +35,53 @@ internal data class ReaderCardPlan(
     val bodySizeSp: Float,
     val titleMaxLines: Int,
     val bodyMaxLines: Int,
+    val showMeta: Boolean,
 ) {
     val showBody: Boolean get() = bodyMaxLines > 0
 }
 
 /** Keep the count/label visible first; only spend remaining compact height on lines. */
-internal fun readerCardPlan(widthDp: Int, heightDp: Int, fontScale: Float): ReaderCardPlan {
+internal fun readerCardPlan(
+    widthDp: Int,
+    heightDp: Int,
+    fontScale: Float,
+    hasMeta: Boolean = false,
+): ReaderCardPlan {
     val scale = fontScale.coerceIn(1f, 2f)
     val compact = widthDp < 190 || heightDp < 86
     val titleSize = if (compact) 13f else 15f
     val bodySize = if (compact) 12f else 14f
-    val bodyLines =
+    val rawLines =
         if (compact) {
             val available = heightDp - 16f - 17f * scale - 4f
             if (available < 18f * scale) 0
-            else (available / (18f * scale)).toInt().coerceIn(1, 2)
+            else (available / (18f * scale)).toInt().coerceIn(1, 5)
         } else {
             ((heightDp - 45f) / (22f * scale)).toInt().coerceIn(0, 5)
         }
-    return ReaderCardPlan(compact, titleSize, bodySize, 1, bodyLines)
+    val showMeta = hasMeta && rawLines >= 2 && widthDp >= 254 && heightDp >= 104
+    val bodyLines = if (showMeta) (rawLines - 1).coerceAtLeast(1) else rawLines
+    return ReaderCardPlan(compact, titleSize, bodySize, 1, bodyLines, showMeta)
 }
 
-private data class ReaderCardText(val title: String, val lines: List<String>)
+internal data class ReaderCardLine(
+    val title: String,
+    val source: String = "",
+    val unread: Boolean? = null,
+)
+
+private data class ReaderCardText(val title: String, val lines: List<ReaderCardLine>)
+
+internal fun readerMetaText(lines: List<ReaderCardLine>): String {
+    val known = lines.filter { it.unread != null }
+    if (known.isEmpty()) return ""
+    val sources = known.map { it.source.trim() }.filter { it.isNotBlank() }.distinct().take(3)
+    val unread = known.count { it.unread == true }
+    return buildList {
+        if (sources.isNotEmpty()) add("来源 " + sources.joinToString("、") { it.take(12) })
+        add("未读 $unread / ${known.size}")
+    }.joinToString(" · ")
+}
 
 internal object ReaderCards {
     private const val READING = "site.litzs.pulse.RSS_INBOX"
@@ -99,7 +125,7 @@ internal object ReaderCards {
     }
 
     fun clear(c: Context) {
-        prefs(c).edit().remove("account").remove("count").remove("display").apply()
+        prefs(c).edit().remove("account").remove("count").remove("display").remove("display_v2").apply()
         redraw(c)
         WidgetListChanges.invalidate()
     }
@@ -110,12 +136,23 @@ internal object ReaderCards {
         val choice = face(c, who)
         val items = choice.visible(shelf)
         val lines = JSONArray()
+        val details = JSONArray()
         if (choice.titles) for (row in items.take(5)) {
-            lines.put(row.entry.title.replace(Regex("\\s+"), " ").take(80))
+            val title = row.entry.title.replace(Regex("\\s+"), " ").take(80)
+            lines.put(title)
+            details.put(
+                JSONObject()
+                    .put("title", title)
+                    .put("source", row.source.replace(Regex("\\s+"), " ").trim().take(32))
+                    .put("unread", row.entry.unread),
+            )
         }
         if (who == p.getString("account", null) && items.size == p.getInt("count", -1) &&
-            lines.toString() == p.getString("display", null)) return
-        p.edit().putString("account", who).putInt("count", items.size).putString("display", lines.toString()).apply()
+            lines.toString() == p.getString("display", null) &&
+            details.toString() == p.getString("display_v2", null)) return
+        p.edit().putString("account", who).putInt("count", items.size)
+            .putString("display", lines.toString())
+            .putString("display_v2", details.toString()).apply()
         redraw(c)
         WidgetListChanges.invalidate()
     }
@@ -131,11 +168,27 @@ internal object ReaderCards {
         val title = listOfNotNull(choice.kind?.label, if (choice.source != null) "单源" else null,
             if (choice.folder != null) "分类" else null, choice.mode.label)
             .joinToString(" · ") + "   " + count
-        val lines = JSONArray(p.getString("display", "[]") ?: "[]")
+        val legacy = runCatching { JSONArray(p.getString("display", "[]") ?: "[]") }.getOrNull() ?: JSONArray()
+        val detailed = p.getString("display_v2", null)?.let { raw ->
+            runCatching { JSONArray(raw) }.getOrNull()
+        }
         val body = when {
-            count == 0 -> listOf("暂时没有匹配的文章")
-            !choice.titles || lines.length() == 0 -> listOf("打开最新文章")
-            else -> List(minOf(lines.length(), 5)) { lines.getString(it) }
+            count == 0 -> listOf(ReaderCardLine("暂时没有匹配的文章"))
+            !choice.titles -> listOf(ReaderCardLine("打开最新文章"))
+            detailed != null && detailed.length() > 0 -> {
+                val rows = detailed
+                List(minOf(rows.length(), 5)) { i ->
+                    val row = rows.optJSONObject(i)
+                    if (row == null) ReaderCardLine(rows.optString(i))
+                    else ReaderCardLine(
+                        row.optString("title"),
+                        row.optString("source"),
+                        if (row.has("unread")) row.optBoolean("unread") else null,
+                    )
+                }
+            }
+            legacy.length() > 0 -> List(minOf(legacy.length(), 5)) { ReaderCardLine(legacy.getString(it)) }
+            else -> listOf(ReaderCardLine("打开最新文章"))
         }
         return ReaderCardText(title, body)
     }
@@ -143,14 +196,17 @@ internal object ReaderCards {
     fun content(c: Context, height: Int): Pair<String, String> {
         val status = text(c)
         val max = ((height - 45) / 22).coerceIn(1, 5)
-        return status.title to status.lines.take(max).joinToString("\n")
+        return status.title to status.lines.take(max).joinToString("\n") { it.title }
     }
 
     private fun views(c: Context, width: Int, height: Int): RemoteViews {
         val scale = c.resources.configuration.fontScale
-        val plan = readerCardPlan(width, height, scale)
         val status = text(c)
-        val body = status.lines.take(plan.bodyMaxLines).joinToString("\n")
+        val hasMeta = status.lines.any { it.unread != null }
+        val plan = readerCardPlan(width, height, scale, hasMeta)
+        val shown = status.lines.take(plan.bodyMaxLines)
+        val body = shown.joinToString("\n") { it.title }
+        val meta = if (plan.showMeta) readerMetaText(shown) else ""
         val showBody = plan.showBody && body.isNotEmpty()
         val layout = if (plan.compact) R.layout.widget_rss_articles_compact else R.layout.widget_rss_articles
         return RemoteViews(c.packageName, layout).apply {
@@ -161,10 +217,14 @@ internal object ReaderCards {
             setTextViewText(R.id.inbox_lines, if (showBody) body else "")
             setInt(R.id.inbox_lines, "setMaxLines", if (showBody) minOf(plan.bodyMaxLines, status.lines.size) else 1)
             setViewVisibility(R.id.inbox_lines, if (showBody) View.VISIBLE else View.GONE)
+            setTextViewTextSize(R.id.inbox_meta, TypedValue.COMPLEX_UNIT_SP, (plan.bodySizeSp - 2f).coerceAtLeast(9f))
+            setTextViewText(R.id.inbox_meta, meta)
+            setViewVisibility(R.id.inbox_meta, if (meta.isNotEmpty()) View.VISIBLE else View.GONE)
             setOnClickPendingIntent(R.id.inbox_card, open(c))
             setContentDescription(
                 R.id.inbox_card,
-                if (showBody) status.title + "，" + body.replace('\n', '，')
+                if (showBody) status.title + "，" + body.replace('\n', '，') +
+                    if (meta.isNotEmpty()) "，" + meta else ""
                 else status.title + "，点按打开",
             )
         }

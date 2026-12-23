@@ -10,6 +10,9 @@
         <TextView android:id="@+id/playback_sub" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:text="@string/card_waiting_words" android:maxLines="1" android:ellipsize="end"
             android:textColor="#ABDED3" android:textSize="14sp" />
+        <TextView android:id="@+id/record_extra" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textSize="11sp" android:textColor="#ABDED3" android:maxLines="1" android:ellipsize="end"
+            android:visibility="gone" />
     </LinearLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:orientation="horizontal"
         android:gravity="center_vertical">

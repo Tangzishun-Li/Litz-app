@@ -21,6 +21,7 @@ internal data class ReadingFace(
     val kind: Int = 0,
     val id: String = "",
     val annotation: String = "",
+    val detail: Boolean = false,
 ) {
     val label
         get() = BookWidgets.names[kind]
@@ -33,19 +34,50 @@ internal data class ReadingCardPlan(
     val showIntro: Boolean,
     val showNote: Boolean,
     val showDayLabels: Boolean,
+    val showDetail: Boolean,
 )
 
-internal fun readingCardPlan(widthDp: Float, heightDp: Float, fontScale: Float): ReadingCardPlan {
-    val compact = widthDp < 150f || heightDp < 88f
+internal fun readingCardPlan(
+    widthDp: Float,
+    heightDp: Float,
+    fontScale: Float,
+    detail: Boolean = false,
+): ReadingCardPlan {
+    val compact = widthDp < 142f || heightDp < 82f
     val dense = fontScale >= 1.3f
     return ReadingCardPlan(
         compact = compact,
         denseText = dense,
-        showCover = widthDp >= 170f && heightDp >= 90f && !dense,
-        showIntro = !compact && !dense,
-        showNote = !compact && !dense && heightDp >= 116f,
-        showDayLabels = !compact && !dense,
+        // Cover, label and progress stay; compact only thins secondary captions.
+        showCover = widthDp >= 120f,
+        showIntro = true,
+        showNote = !compact,
+        showDayLabels = !compact,
+        showDetail = detail && !compact && widthDp >= 150f && heightDp >= 124f,
     )
+}
+
+internal fun readingExcerptRows(heightDp: Float, detail: Boolean): Int {
+    val lineH = min(30f, max(14f, heightDp * .18f))
+    val fits = (heightDp * .72f / (lineH * .80f)).toInt().coerceIn(1, 6)
+    val base = (heightDp * .56f / lineH).toInt().coerceIn(1, fits)
+    return if (detail) (base + 2).coerceAtMost(fits) else base
+}
+
+internal fun readingDuration(seconds: Int): String =
+    when {
+        seconds <= 0 -> "0 分"
+        seconds >= 3600 -> {
+            val minutes = seconds % 3600 / 60
+            (seconds / 3600).toString() + " 时 " + minutes + " 分"
+        }
+        seconds >= 60 -> (seconds / 60).toString() + " 分"
+        else -> seconds.toString() + " 秒"
+    }
+
+internal fun readingDaySummary(values: List<Int>): String {
+    val active = values.count { it > 0 }
+    return if (active == 0) "暂无记录" else active.toString() + " 天 · " + readingDuration(values.sum())
 }
 
 internal object BookWidgets {
@@ -66,6 +98,7 @@ internal object BookWidgets {
             opt.optInt("kind").coerceIn(0, 2),
             opt.optString("book"),
             opt.optString("mark"),
+            opt.optBoolean("detail", false),
         )
     }
 
@@ -79,6 +112,7 @@ internal object BookWidgets {
                     .put("kind", config.kind)
                     .put("book", config.id)
                     .put("mark", config.annotation)
+                    .put("detail", config.detail)
                     .toString(),
             )
             .apply()
@@ -144,11 +178,19 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
     val vanilla = Color(0xfffff1d8)
     val accent = Color(0xfff8c684)
     val muted = Color(0xffc4dace)
-    val plan = readingCardPlan(w, h, ctx.resources.configuration.fontScale)
+    val plan = readingCardPlan(w, h, ctx.resources.configuration.fontScale, face.detail)
     val small = h < 94f || w < 142f || plan.compact
     if (face.kind == 2) {
         base(Color(0xffe0eded))
-        if (plan.showIntro) label("近七天", pad, h * .18f, if (small) 10f else 13f, Tide, room)
+        label(
+            if (plan.showDetail) ("近七天 · " + readingDaySummary(g.values))
+            else "近七天",
+            pad,
+            h * .18f,
+            if (small) 10f else 13f,
+            Tide,
+            room,
+        )
         literary = ctx.resources.getFont(R.font.lxgw_wenkai_medium)
         label(g.title, pad, h * .40f, min(24f, h * .20f), ink, room, true)
         literary = null
@@ -187,8 +229,7 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
         box(pad, h * .16f, 2.5f, h * .49f, paper, 1.5f)
         literary = ctx.resources.getFont(R.font.lxgw_wenkai_regular)
         val lineH = min(30f, max(14f, h * .18f))
-        val rows = (h * .56f / lineH).toInt().coerceIn(1, 6)
-            .let { if (plan.denseText) max(1, (it * .65f).toInt()) else it }
+        val rows = readingExcerptRows(h, plan.showDetail)
         val brush =
             TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 typeface = literary
@@ -277,7 +318,7 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
         offset += cw + min(16f, w * .045f)
     }
     val space = w - offset - pad
-    if (plan.showIntro) label(
+    label(
         if (face.id.isEmpty()) "继续阅读" else "在读",
         offset,
         h * .20f,
@@ -297,6 +338,8 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
     )
     literary = null
     if (plan.showNote) label(g.note.ifBlank { "选择一本书" }, offset, h * .62f, 12f, muted, space)
+    if (plan.showDetail && g.at > 0)
+        label("上次 " + site.litzs.pulse.ui.minuteTime(g.at), offset, h * .715f, min(11f, h * .09f), muted, space)
     val track = space - 40
     if (track > 12) {
         box(offset, h * .813f - 2, track, 4f, muted.copy(.25f), 3f)

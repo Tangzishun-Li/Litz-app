@@ -60,31 +60,85 @@ internal data class RecordCardPlan(
     val showSub: Boolean,
     val showBadge: Boolean,
     val showPrevious: Boolean,
+    val showDetail: Boolean,
     val titleMaxLines: Int,
     val titleSizeSp: Float,
     val subSizeSp: Float,
+    val badgeSizeSp: Float,
+    val detailSizeSp: Float,
 )
 
-/** Preserve the current lyric/title and transport buttons, shedding secondary metadata first. */
-internal fun recordCardPlan(style: RecordStyle, widthDp: Int, heightDp: Int, fontScale: Float): RecordCardPlan {
+/**
+ * Keep the original card hierarchy at every legal 4x2 size: artwork, title, sub,
+ * badge and all visible keys. Font growth is absorbed by fitting the text column,
+ * not by deleting artist/song/previous. Only artwork cards below 308dp drop the
+ * previous key because three 48dp targets do not fit beside the cover.
+ */
+internal fun recordCardPlan(
+    style: RecordStyle,
+    widthDp: Int,
+    heightDp: Int,
+    fontScale: Float,
+    detail: Boolean = false,
+): RecordCardPlan {
     val scale = fontScale.coerceIn(1f, 2f)
     val lyrics = style == RecordStyle.LYRICS
     // Reserve the 48dp transport row (and lyric card vertical padding) before text.
-    val space = (heightDp - if (lyrics) 58f else 48f) / scale.coerceAtLeast(.85f)
-    val compact = widthDp < 236 || space < 40f
+    val textBudget = heightDp - if (lyrics) 58f else 48f
+    val showSub = textBudget >= 20f
+    val titleMaxLines = if (lyrics) (if (textBudget >= 72f) 2 else 1) else 1
+    val showDetail = detail && textBudget >= 72f
+    val baseTitle = if (lyrics) 19f else 18f
+    val baseSub = if (lyrics) 14f else 12f
+    val baseBadge = if (lyrics) 12f else 11f
+    val baseDetail = if (lyrics) 11f else 10f
+    val baseRows =
+        if (lyrics) baseTitle * titleMaxLines + baseSub
+        else baseTitle + baseSub + baseBadge
+    val needed = (baseRows + if (showDetail) baseDetail else 0f) * 1.48f
+    val safeBudget = (textBudget - 1.5f).coerceAtLeast(12f)
+    val fit = (safeBudget / (needed * scale)).coerceIn(.45f, 1f)
     return RecordCardPlan(
-        compact = compact,
-        showSub = space >= 48f,
-        showBadge = space >= 62f,
-        showPrevious = widthDp >= 276 && !compact,
-        titleMaxLines = if (lyrics) (if (space >= 78f) 2 else 1) else 1,
-        titleSizeSp = when {
-            lyrics -> if (space < 34f) 16f else 19f
-            widthDp < 246 || space < 40f -> 16f
-            else -> 18f
-        },
-        subSizeSp = if (lyrics) 14f else 12f,
+        compact = widthDp < 236,
+        showSub = showSub,
+        showBadge = true,
+        showPrevious = if (lyrics) true else widthDp >= 308,
+        showDetail = showDetail,
+        titleMaxLines = titleMaxLines,
+        titleSizeSp = baseTitle * fit,
+        subSizeSp = baseSub * fit,
+        badgeSizeSp = baseBadge * fit,
+        detailSizeSp = baseDetail * fit,
     )
+}
+
+internal fun recordDetail(c: Context, id: Int): Boolean =
+    id > 0 && MusicRoutes.prefs(c).getBoolean("detail-record-$id", false)
+
+/** Projection additive to the lyrics/record style; absent key keeps the original card. */
+internal fun recordDetailText(
+    style: RecordStyle,
+    song: Track?,
+    deck: Deck,
+    masked: Boolean,
+    enabled: Boolean,
+): String {
+    if (!enabled || song == null || masked) return ""
+    return if (style == RecordStyle.LYRICS)
+        listOf(song.artist.ifBlank { song.provider }, song.album)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" · ")
+            .take(60)
+    else {
+        val next = deck.songs.getOrNull(deck.index + 1)?.name?.takeIf { it.isNotBlank() }
+        when {
+            next != null -> "下一首 · ${next.take(28)}"
+            deck.songs.isNotEmpty() ->
+                "队列末尾 · ${(deck.index + 1).coerceIn(1, deck.songs.size)} / ${deck.songs.size}"
+            else -> "LP · 第 ${(deck.index + 1).coerceAtLeast(1)} 首"
+        }
+    }
 }
 
 internal object RecordCards {
@@ -101,6 +155,12 @@ internal object RecordCards {
     private data class Frame(val deck:Deck,val art:Bitmap?,val lines:List<LyricLine>)
     fun hidden(c:Context,id:Int)=MusicRoutes.prefs(c).getBoolean("hide-song",false) ||
         MusicRoutes.prefs(c).getBoolean("hide-record-$id",false)
+
+    internal fun setRecordDetail(c: Context, id: Int, detail: Boolean) {
+        if (id <= 0) return
+        MusicRoutes.prefs(c).edit().putBoolean("detail-record-$id", detail).apply()
+        redrawCached(c)
+    }
 
     @Synchronized fun ensure(c:Context) {
         if(watcher==null)refresh(c)
@@ -244,7 +304,9 @@ internal object RecordCards {
             lyrics -> lines.getOrNull(index+1)?.text?.substringBefore('\n') ?: song.artist.ifBlank {song.provider}
             else -> listOf(song.artist,song.album).filter(String::isNotBlank).joinToString(" · ").ifEmpty {song.provider}
         }
-        val plan=recordCardPlan(style,width,height,c.resources.configuration.fontScale)
+        val detail=recordDetail(c,id)
+        val detailText=recordDetailText(style,song,deck,masked,enabled)
+        val plan=recordCardPlan(style,width,height,c.resources.configuration.fontScale,detail)
         return RemoteViews(c.packageName,style.layout).apply {
             setOnClickPendingIntent(R.id.playback_panel,open)
             setTextViewText(R.id.playback_title,title.take(180))
@@ -252,11 +314,16 @@ internal object RecordCards {
             setInt(R.id.playback_title,"setMaxLines",plan.titleMaxLines)
             setTextViewText(R.id.playback_sub,sub.take(180))
             setTextViewTextSize(R.id.playback_sub,TypedValue.COMPLEX_UNIT_SP,plan.subSizeSp)
+            setTextViewTextSize(R.id.music_badge,TypedValue.COMPLEX_UNIT_SP,plan.badgeSizeSp)
             setTextViewText(R.id.music_badge,when {
                 masked || song==null -> "LITZ"
                 lyrics -> if(index>=0) song.name else "LITZ  /  随身听"
                 else -> "LP    "+(deck.index+1).toString().padStart(2,'0')+"    /    "+deck.songs.size
             })
+            setTextViewTextSize(R.id.record_extra,TypedValue.COMPLEX_UNIT_SP,plan.detailSizeSp)
+            setTextViewText(R.id.record_extra,detailText.take(60))
+            setViewVisibility(R.id.record_extra,
+                if(plan.showDetail && detailText.isNotEmpty())View.VISIBLE else View.GONE)
             // Budget content after reserving the transport row. Keep the primary
             // text and controls usable when a launcher shrinks the card or fonts grow.
             setViewVisibility(R.id.playback_sub,if(plan.showSub)View.VISIBLE else View.GONE)

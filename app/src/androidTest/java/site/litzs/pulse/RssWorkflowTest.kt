@@ -1394,8 +1394,28 @@ class RssWorkflowTest {
             assertEquals(0, ReaderSchedule.plan(c, source.account).minutes)
             ReaderCards.save(c, session, ReaderFace(enabled = true))
             assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
+            val wideCfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = 1f }
+            val wideCtx = c.createConfigurationContext(wideCfg)
+            fun previewView(ctx: android.content.Context, w: Int, h: Int): android.view.ViewGroup =
+                ReaderCards.preview(ctx, w, h)
+                    .apply(ctx, android.widget.FrameLayout(ctx)) as android.view.ViewGroup
+            val privateWide = previewView(wideCtx, 320, 140)
+            val privateLines = privateWide.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.inbox_lines)
+            assertEquals("打开最新文章", privateLines.text.toString())
+            assertFalse(privateLines.text.contains(source.story.title))
+            assertEquals(android.view.View.GONE, privateWide.findViewById<android.view.View>(
+                site.litzs.pulse.R.id.inbox_meta).visibility)
             ReaderCards.save(c, session, ReaderFace(enabled = true, titles = true, source = 81))
             assertEquals(source.story.title, ReaderCards.content(c, 150).second)
+            val wide = previewView(wideCtx, 320, 140)
+            val wideLines = wide.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.inbox_lines)
+            assertEquals(android.view.View.VISIBLE, wideLines.visibility)
+            assertTrue(wideLines.text.contains(source.story.title))
+            val wideMeta = wide.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.inbox_meta)
+            assertEquals(android.view.View.VISIBLE, wideMeta.visibility)
+            assertTrue(wideMeta.text.contains("河岸观察"))
+            assertTrue(wideMeta.text.contains("未读 1 / 1"))
             val compactCfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = 1.7f }
             val compactCtx = c.createConfigurationContext(compactCfg)
             val compactRoot = ReaderCards.preview(compactCtx, 132, 72)

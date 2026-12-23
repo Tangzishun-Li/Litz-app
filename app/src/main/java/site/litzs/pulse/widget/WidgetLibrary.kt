@@ -75,7 +75,8 @@ private fun trafficSummary(c: Context, id: Int): String {
 private fun readingSummary(face: ReadingFace): String =
     "样式 ${BookWidgets.names[face.kind]}" +
         (if (face.id.isNotBlank()) " · 已选书目" else "") +
-        (if (face.annotation.isNotBlank()) " · 摘录批注" else "")
+        (if (face.annotation.isNotBlank()) " · 摘录批注" else "") +
+        (if (face.detail) " · 增量样式" else "")
 
 private fun opsSummary(c: Context): String {
     val prefs = OpsPrefsStore.read(c)
@@ -457,7 +458,8 @@ internal fun WidgetLibrary(
                     lines = 3,
                 )
             }
-            if(Part.MUSIC in active && playbackIds.isNotEmpty()) item {PlaybackSample(playbackIds.size,::addPlayer)}
+            if(Part.MUSIC in active && playbackIds.isNotEmpty())
+                item { PlaybackSample(playbackIds.size, ::addPlayer, playbackIds, true) }
             if(Part.MUSIC in active)RecordStyle.entries.forEach { style->
                 val existing=recordIds[style].orEmpty()
                 if(existing.isNotEmpty()) item { RecordSample(style,existing,true){addRecord(style)} }
@@ -606,7 +608,8 @@ internal fun WidgetLibrary(
                         DisabledCardRow(
                             Part.MUSIC,
                             style.label,
-                            "${style.label} · 隐私隐藏${if (RecordCards.hidden(context, id)) "开启" else "关闭"}",
+                            "${style.label} · 隐私隐藏${if (RecordCards.hidden(context, id)) "开启" else "关闭"}" +
+                                " · 增量样式${if (RecordCards.recordDetail(context, id)) "开启" else "关闭"}",
                             id,
                         ) { openWidgetSettings(context) }
                     }
@@ -995,7 +998,8 @@ internal fun CardEditor(
 }
 
 @Composable
-private fun PlaybackSample(count:Int,add:()->Unit) {
+private fun PlaybackSample(count:Int,add:()->Unit,ids:List<Int> = emptyList(),manage:Boolean=false) {
+    val c=LocalContext.current
     PanelBox(color=Panel,pad=14) {
         Row(Modifier.fillMaxWidth().testTag("playback-widget-preview").clip(Corners).background(Navy).padding(13.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -1006,8 +1010,20 @@ private fun PlaybackSample(count:Int,add:()->Unit) {
             Glyph(Mark.NEXT,Foam,18.dp)
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Small("播放控制 · "+if(count>0)"桌面已有 "+count+" 张" else "4 × 1",Tide,Modifier.weight(1f))
+            Small(
+                "播放控制 · " + (if(count>0) "桌面已有 $count 张" else "4 × 1") +
+                    (if(!manage) " · 可选增量样式" else ""),
+                Tide,
+                Modifier.weight(1f),
+            )
             TextButton(add){Text(if(count==0)"添加到桌面" else "再加一张")}
+        }
+        if(manage) ids.forEachIndexed { i,id ->
+            var detail by remember(id) { mutableStateOf(PlaybackCard.playbackDetail(c,id)) }
+            BookSwitch("第 ${i+1} 张 · 增量样式", detail, "空间足够时追加专辑、队列序号等真实信息") {
+                detail=it
+                PlaybackCard.setPlaybackDetail(c,id,it)
+            }
         }
     }
 }
@@ -1042,7 +1058,7 @@ private fun RecordSample(style:RecordStyle,ids:List<Int>,manage:Boolean,add:()->
             }
         }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Small(style.label+"  ·  4 × 2",Tide,Modifier.weight(1f))
+            Small(style.label+"  ·  4 × 2" + (if(manage) "" else "  ·  可选增量样式"),Tide,Modifier.weight(1f))
             TextButton(add){Text(if(ids.isEmpty())"添加到桌面" else "再加一张")}
         }
         if(manage) {
@@ -1050,9 +1066,14 @@ private fun RecordSample(style:RecordStyle,ids:List<Int>,manage:Boolean,add:()->
             if(prefs.getBoolean("hide-song",false))Small("音乐设置已统一隐藏播放资料。",Copper)
             ids.forEachIndexed { i,id ->
                 var on by remember(id) { mutableStateOf(prefs.getBoolean("hide-record-$id",false)) }
+                var detail by remember(id) { mutableStateOf(RecordCards.recordDetail(c,id)) }
                 BookSwitch("第 ${i+1} 张 · 隐私模式",on,"隐藏歌曲、歌词与专辑图片") {
                     on=it
                     setRecordHidden(c,id,it)
+                }
+                BookSwitch("第 ${i+1} 张 · 增量样式",detail,"空间足够时追加下一首或歌手/专辑信息") {
+                    detail=it
+                    RecordCards.setRecordDetail(c,id,it)
                 }
             }
         }
