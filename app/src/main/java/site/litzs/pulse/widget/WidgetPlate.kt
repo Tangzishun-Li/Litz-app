@@ -48,6 +48,36 @@ internal fun deviceDataToken(settings: SettingsState): String = buildString {
     }
 }
 
+internal const val DEVICE_ACTION_WIDTH = 48f
+internal const val DEVICE_ACTION_TOUCH = 48f
+internal const val DEVICE_ACTION_HEADER = 44f
+internal const val DEVICE_ACTION_INSET = 56f
+
+internal fun deviceHeaderHeight(actionHeader: Boolean, height: Float): Float =
+    if (actionHeader) DEVICE_ACTION_HEADER else min(32f, height * .24f)
+
+internal fun deviceContentTop(header: Float, actionHeader: Boolean = false): Float =
+    header + (if (actionHeader) DEVICE_ACTION_TOUCH - DEVICE_ACTION_HEADER else 2f)
+
+internal fun deviceContentUsable(height: Float, header: Float, actionHeader: Boolean = false): Float =
+    (height - deviceContentTop(header, actionHeader) - min(14f, height * .08f)).coerceAtLeast(0f)
+
+internal fun deviceTitleWidth(width: Float, actionHeader: Boolean, notice: Boolean, pcTag: Boolean): Float =
+    if (actionHeader) {
+        val timeReserve = if (notice) 88f else 40f
+        val pcReserve = if (pcTag) 92f else 0f
+        (width - DEVICE_ACTION_INSET - timeReserve - pcReserve - 6f - DEVICE_ACTION_INSET)
+            .coerceAtLeast(16f)
+    } else {
+        val pad = min(18f, max(10f, width * .05f))
+        val room = width - 2 * pad
+        room - when {
+            pcTag -> 162f
+            width > 202f -> if (notice) 98f else 74f
+            else -> if (notice) 58f else 30f
+        }
+    }
+
 internal object WidgetPlate {
     fun render(
         context: Context,
@@ -60,8 +90,17 @@ internal object WidgetPlate {
         budget: Int = widgetPixels(context, 1),
         notice: RefreshNotice? = null,
         refreshEnabled: Boolean = true,
+        actionHeader: Boolean = false,
     ): Bitmap =
-        Board.render(context, width, height, budget, notice = notice, refreshEnabled = refreshEnabled) {
+        Board.render(
+            context,
+            width,
+            height,
+            budget,
+            notice = notice,
+            refreshEnabled = refreshEnabled && !actionHeader,
+            endInset = if (actionHeader) DEVICE_ACTION_INSET - 4f else 0f,
+        ) {
             if (rows.isEmpty()) {
                 dormant(Part.DEVICES, "请选择显示的设备")
                 return@render
@@ -73,12 +112,12 @@ internal object WidgetPlate {
             val accent = f.accent
             val title = style.title(face)
             val n = rows.size
-            val compactMode = h < 90f
+            val header = deviceHeaderHeight(actionHeader, h)
+            val headerY = if (actionHeader) header * .5f else header * .59f
+            val top = deviceContentTop(header, actionHeader)
+            val usable = deviceContentUsable(h, header, actionHeader)
+            val compactMode = h < 90f || (actionHeader && usable < 75f)
             val titleText = compactDeviceTitle(title, n, compactMode)
-            val header = min(32f, h * .24f)
-            val headerY = header * .59f
-            val top = header + 2f
-            val usable = h - top - min(14f, h * .08f)
             val stamp = rows.mapNotNull { it.at }.maxOrNull()
             val bigText = textScale > 1.22f
             val noticeActive = notice?.visible == true
@@ -115,25 +154,35 @@ internal object WidgetPlate {
                 }
             }
             val pc = rows.firstOrNull { it.device.node == "pc" }
-            val pcTag = pc != null && rows.size > 1 && room > 227f
+            val pcTag =
+                pc != null && rows.size > 1 &&
+                    (if (actionHeader) w >= 360f && !noticeActive else room > 227f)
+            if (actionHeader) {
+                val buttonBg = face.surface.copy(alpha = .92f)
+                box(4f, 0f, DEVICE_ACTION_WIDTH, header, buttonBg, 14f)
+                center("编辑", 28f, headerY, min(11f, header * .25f), ink, 42f, true)
+                box(w - 4f - DEVICE_ACTION_WIDTH, 0f, DEVICE_ACTION_WIDTH, header, buttonBg, 14f)
+                val primary =
+                    if (rows.singleOrNull()?.device?.node == "pc" && Part.TOOLS.enabled(context)) "采样"
+                    else "刷新"
+                center(primary, w - 28f, headerY, min(11f, header * .25f), accent, 42f, true)
+            }
+            val titleX = if (actionHeader) DEVICE_ACTION_INSET else pad
+            val titleMax = deviceTitleWidth(w, actionHeader, noticeActive, pcTag)
             if (titleText.isNotEmpty())
                 label(
                     titleText,
-                    pad,
+                    titleX,
                     headerY,
-                    min(14f, header * .52f),
+                    if (actionHeader) min(12f, header * .30f) else min(14f, header * .52f),
                     ink,
-                    room - when {
-                        pcTag -> 162f
-                        w > 202 -> if (noticeActive) 98f else 74f
-                        else -> if (noticeActive) 58f else 30f
-                    },
+                    titleMax,
                     true,
                 )
             else if (w > 160f) {
                 listOf(4, 12, 7, 16, 10, 4).forEachIndexed { i, v ->
                     line(
-                        pad + i * 4,
+                        titleX + i * 4,
                         headerY - v * .35f,
                         pad + i * 4,
                         headerY + v * .35f,
@@ -145,9 +194,9 @@ internal object WidgetPlate {
             if (pcTag)
                 right(
                     "主电脑 " + (pc?.at?.let(::minuteTime) ?: "待采样"),
-                    w - pad - 67,
+                    if (actionHeader) w - DEVICE_ACTION_INSET - 34f else w - pad - 67,
                     headerY,
-                    10f,
+                    if (actionHeader) 9.5f else 10f,
                     muted,
                     88f,
                 )
@@ -176,167 +225,184 @@ internal object WidgetPlate {
                     Color(0xfff7e4ec),
                 )
             if (compactMode) {
-                // The Glance action bar reserves its own 48dp below this bitmap.
-                // Keep each face's identity and several devices instead of one uniform strip.
+                // Keep every selected device visible with each face's own compact graphic.
                 val shown = rows.take(WidgetCards.deviceCompactShown(f, n))
-                val count = shown.size.coerceAtLeast(1)
+                val cols = WidgetCards.deviceCompactColumns(f, n)
+                val gridRows = WidgetCards.deviceCompactRows(f, n)
                 val bottom = h - min(14f, h * .08f)
                 val areaH = (bottom - top).coerceAtLeast(18f)
+                val gridH = areaH / gridRows.coerceAtLeast(1)
                 val coral = if (f == Face.TERMINAL) Apricot else Copper
+                val tones = listOf(Foam, Lilac, Apricot, Color(0xffdaa9dd))
                 when (f) {
-                    Face.ORBIT -> {
-                        val colW = room / count
-                        val cy = top + areaH * .42f
-                        val radius = min(areaH * .31f, colW * .27f).coerceAtLeast(5f)
-                        val stroke = max(1.4f, radius * .23f)
-                        val innerStroke = max(1.2f, stroke * .72f)
-                        shown.forEachIndexed { i, r ->
-                            val cx = pad + colW * (i + .5f)
-                            arc(cx, cy, radius, -90f, 360f, f.surface, stroke)
+                    Face.ORBIT -> shown.forEachIndexed { i, r ->
+                        val row = i / cols
+                        val col = i % cols
+                        val inRow = min(cols, shown.size - row * cols)
+                        val cw = room / inRow
+                        val x = pad + cw * col
+                        val y = top + gridH * row
+                        val cx = x + cw * .5f
+                        val cpu = percent(r.cpu)
+                        val ram = percent(r.ram)
+                        if (gridH >= 38f) {
+                            val radius = min(gridH * .27f, cw * .22f).coerceAtLeast(5f)
+                            val ringY = y + gridH * .48f
+                            val stroke = max(1.4f, radius * .23f)
+                            val innerStroke = max(1.2f, stroke * .72f)
+                            arc(cx, ringY, radius, -90f, 360f, f.surface, stroke)
                             r.cpu?.let {
-                                arc(cx, cy, radius, -90f, (it.coerceIn(0.0, 100.0) * 3.6).toFloat(), accent, stroke)
+                                arc(cx, ringY, radius, -90f, (it.coerceIn(0.0, 100.0) * 3.6).toFloat(), accent, stroke)
                             }
                             val inner = radius * .68f
-                            arc(cx, cy, inner, -90f, 360f, f.surface, innerStroke)
+                            arc(cx, ringY, inner, -90f, 360f, f.surface, innerStroke)
                             r.ram?.let {
-                                arc(cx, cy, inner, -90f, (it.coerceIn(0.0, 100.0) * 3.6).toFloat(), coral, innerStroke)
+                                arc(cx, ringY, inner, -90f, (it.coerceIn(0.0, 100.0) * 3.6).toFloat(), coral, innerStroke)
                             }
-                            center(percent(r.cpu), cx, cy, min(9f, radius * .58f), ink, radius * 1.6f, true)
+                            center(cpu, cx, ringY, min(10f, radius * .62f), ink, radius * 1.6f, true)
                             center(
-                                r.device.short,
-                                cx,
-                                top + areaH * .89f,
-                                min(9.5f, colW * .17f),
-                                ink,
-                                colW - 3f,
-                                true,
+                                r.device.short, cx, y + gridH * .13f,
+                                min(10.5f, min(gridH * .17f, cw * .20f)), ink, cw - 4f, true,
                             )
-                        }
-                    }
-                    Face.PAPER -> {
-                        val rowH = areaH / count
-                        val valueW = room * .24f
-                        val barX = pad + room * .22f
-                        val barW = (room - room * .22f - valueW - 4f).coerceAtLeast(18f)
-                        val th = min(3.4f, rowH * .17f).coerceAtLeast(1.8f)
-                        shown.forEachIndexed { i, r ->
-                            val y = top + rowH * (i + .5f)
-                            label(r.device.short, pad, y, min(9.5f, rowH * .42f), ink, room * .21f, true)
-                            seg(barX, y - rowH * .16f - th / 2, barW, th, r.cpu, accent, 12)
-                            seg(barX, y + rowH * .16f - th / 2, barW, th, r.ram, coral, 12)
-                            right(
-                                percent(r.cpu) + "/" + percent(r.ram),
-                                w - pad,
-                                y,
-                                min(9f, rowH * .38f),
-                                ink,
-                                valueW,
-                                true,
+                            center(
+                                "内存 " + ram, cx, y + gridH * .90f,
+                                min(9.5f, min(gridH * .15f, cw * .17f)), coral, cw - 4f, true,
                             )
-                        }
-                    }
-                    Face.TERMINAL -> {
-                        val colW = room / count
-                        val barTop = top + areaH * .18f
-                        val barBottom = top + areaH * .72f
-                        val barH = (barBottom - barTop).coerceAtLeast(8f)
-                        val bw = min(6.5f, colW * .13f).coerceAtLeast(3f)
-                        shown.forEachIndexed { i, r ->
-                            val x = pad + colW * i + colW * .14f
-                            label(r.device.short, x, top + areaH * .09f, min(9f, colW * .18f), ink, colW - 5f, true)
-                            box(x, barBottom - barH, bw, barH, f.surface, 2f)
-                            val cf = barH * ((r.cpu ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
-                            box(x, barBottom - cf, bw, cf, accent, 2f)
-                            val rx = x + bw + 2f
-                            box(rx, barBottom - barH, bw, barH, f.surface, 2f)
-                            val rf = barH * ((r.ram ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
-                            box(rx, barBottom - rf, bw, rf, Apricot, 2f)
-                            label(
-                                percent(r.cpu) + "·" + percent(r.ram),
-                                x,
-                                top + areaH * .91f,
-                                min(8.5f, colW * .17f),
-                                ink,
-                                colW - 4f,
-                            )
-                        }
-                    }
-                    Face.GRAPH -> {
-                        val rowH = areaH / count
-                        val waveX = pad + room * .20f
-                        val valueW = room * .27f
-                        val waveW = (room - room * .20f - valueW - 4f).coerceAtLeast(20f)
-                        val tones = listOf(Foam, Lilac, Apricot, accent)
-                        val wh = (rowH * .54f).coerceAtLeast(4f)
-                        shown.forEachIndexed { i, r ->
-                            val y = top + rowH * (i + .5f)
-                            label(r.device.short, pad, y, min(9.5f, rowH * .42f), ink, room * .19f, true)
-                            wave(r.history, waveX, y - wh * .5f, waveW, wh, tones[i % tones.size])
-                            right(
-                                percent(r.cpu) + "/" + percent(r.ram),
-                                w - pad,
-                                y,
-                                min(9f, rowH * .38f),
-                                ink,
-                                valueW,
-                                true,
-                            )
-                        }
-                    }
-                    Face.BLOCKS -> {
-                        val gap = 3f
-                        val cellW = ((room - gap * (count - 1)) / count).coerceAtLeast(18f)
-                        shown.forEachIndexed { i, r ->
-                            val x = pad + i * (cellW + gap)
-                            box(x, top, cellW, areaH, palette[i % palette.size], min(areaH * .27f, 10f))
-                            label(
-                                r.device.short,
-                                x + 4f,
-                                top + areaH * .25f,
-                                min(9.5f, areaH * .185f),
-                                ink,
-                                cellW - 7f,
-                                true,
-                            )
-                            label(
-                                "C " + percent(r.cpu),
-                                x + 4f,
-                                top + areaH * .55f,
-                                min(9f, areaH * .17f),
-                                ink,
-                                cellW - 7f,
-                                true,
-                            )
-                            label(
-                                "M " + percent(r.ram),
-                                x + 4f,
-                                top + areaH * .80f,
-                                min(8.5f, areaH * .16f),
-                                Lime,
-                                cellW - 7f,
-                            )
-                        }
-                    }
-                    Face.TABLE -> {
-                        val rowH = areaH / count
-                        val colW = room * .17f
-                        val startX = w - pad - colW * 3f
-                        val nameW = (startX - pad - 4f).coerceAtLeast(24f)
-                        shown.forEachIndexed { i, r ->
-                            val y = top + rowH * (i + .5f)
-                            if (i > 0) line(pad, top + rowH * i, w - pad, top + rowH * i, face.surface, .7f)
-                            label(r.device.short, pad, y, min(9.5f, rowH * .46f), ink, nameW, true)
-                            listOf(percent(r.cpu), percent(r.ram), percent(r.disk)).forEachIndexed { j, value ->
-                                right(
-                                    value,
-                                    startX + colW * (j + 1) - 2f,
-                                    y,
-                                    min(9f, rowH * .42f),
-                                    ink,
-                                    colW - 2f,
-                                    j == 0,
-                                )
+                        } else {
+                            val radius = min(gridH * .30f, cw * .15f).coerceAtLeast(4.5f)
+                            val rx = x + radius + 4f
+                            val ringY = y + gridH * .5f
+                            val stroke = max(1.3f, radius * .25f)
+                            arc(rx, ringY, radius, -90f, 360f, f.surface, stroke)
+                            r.cpu?.let {
+                                arc(rx, ringY, radius, -90f, (it.coerceIn(0.0, 100.0) * 3.6).toFloat(), accent, stroke)
                             }
+                            val inner = radius * .66f
+                            arc(rx, ringY, inner, -90f, 360f, f.surface, max(1.1f, stroke * .7f))
+                            r.ram?.let {
+                                arc(rx, ringY, inner, -90f, (it.coerceIn(0.0, 100.0) * 3.6).toFloat(), coral, max(1.1f, stroke * .7f))
+                            }
+                            val tx = rx + radius + 3f
+                            val tw = (x + cw - 2f - tx).coerceAtLeast(12f)
+                            label(r.device.short, tx, y + gridH * .28f, min(9.5f, gridH * .27f), ink, tw, true)
+                            label(
+                                "C" + cpu + " M" + ram,
+                                tx, y + gridH * .70f, min(8f, gridH * .24f), accent, tw, true,
+                            )
+                        }
+                    }
+                    Face.PAPER -> shown.forEachIndexed { i, r ->
+                        val row = i / cols
+                        val col = i % cols
+                        val inRow = min(cols, shown.size - row * cols)
+                        val cw = room / inRow
+                        val x = pad + cw * col
+                        val y = top + gridH * row
+                        val nameSize = min(9.5f, min(gridH * .26f, cw * .18f))
+                        label(r.device.short, x + 3f, y + gridH * .16f, nameSize, ink, cw - 6f, true)
+                        val lab = min(8.5f, gridH * .20f)
+                        val barH = min(3.2f, gridH * .11f).coerceAtLeast(1.5f)
+                        val cpuY = y + gridH * .44f
+                        val ramY = y + gridH * .74f
+                        label("CPU " + percent(r.cpu), x + 3f, cpuY, lab, accent, cw - 6f, true)
+                        seg(x + 3f, cpuY + max(2f, gridH * .08f), cw - 6f, barH, r.cpu, accent, 10)
+                        label("内存 " + percent(r.ram), x + 3f, ramY, lab, coral, cw - 6f, true)
+                        seg(x + 3f, ramY + max(2f, gridH * .08f), cw - 6f, barH, r.ram, coral, 10)
+                    }
+                    Face.TERMINAL -> shown.forEachIndexed { i, r ->
+                        val row = i / cols
+                        val col = i % cols
+                        val inRow = min(cols, shown.size - row * cols)
+                        val cw = room / inRow
+                        val x = pad + cw * col
+                        val y = top + gridH * row
+                        label(
+                            r.device.short, x + 3f, y + gridH * .14f,
+                            min(10f, min(gridH * .19f, cw * .18f)), ink, cw - 6f, true,
+                        )
+                        val valueSize = min(9f, gridH * .16f)
+                        label("C " + percent(r.cpu), x + 3f, y + gridH * .46f, valueSize, accent, cw * .55f, true)
+                        label("M " + percent(r.ram), x + 3f, y + gridH * .69f, valueSize, coral, cw * .55f)
+                        val bw = min(4.5f, cw * .075f).coerceAtLeast(2f)
+                        val barTop = y + gridH * .24f
+                        val barH = gridH * .58f
+                        val first = x + cw * .68f
+                        for (b in 0..1) {
+                            val bx = first + b * (bw + 2.4f)
+                            val ratio = if (b == 0) r.cpu else r.ram
+                            box(bx, barTop, bw, barH, f.surface, 2f)
+                            val fill = barH * ((ratio ?: 0.0).coerceIn(0.0, 100.0) / 100.0).toFloat()
+                            box(bx, barTop + barH - fill, bw, fill, if (b == 0) accent else Apricot, 2f)
+                        }
+                    }
+                    Face.GRAPH -> shown.forEachIndexed { i, r ->
+                        val row = i / cols
+                        val col = i % cols
+                        val inRow = min(cols, shown.size - row * cols)
+                        val cw = room / inRow
+                        val x = pad + cw * col
+                        val y = top + gridH * row
+                        label(
+                            r.device.short, x + 3f, y + gridH * .16f,
+                            min(10f, min(gridH * .19f, cw * .17f)), ink, cw - 6f, true,
+                        )
+                        val wh = (gridH * .28f).coerceAtLeast(4f)
+                        wave(r.history, x + 3f, y + gridH * .32f, cw - 6f, wh, tones[i % tones.size])
+                        label(
+                            "CPU " + percent(r.cpu) + "  内存 " + percent(r.ram),
+                            x + 3f, y + gridH * .84f, min(8.5f, gridH * .19f), ink, cw - 6f, true,
+                        )
+                    }
+                    Face.BLOCKS -> shown.forEachIndexed { i, r ->
+                        val row = i / cols
+                        val col = i % cols
+                        val inRow = min(cols, shown.size - row * cols)
+                        val cw = room / inRow
+                        val x = pad + cw * col
+                        val y = top + gridH * row
+                        box(
+                            x + 1.5f, y + 1.5f, cw - 3f, (gridH - 3f).coerceAtLeast(8f),
+                            palette[i % palette.size], min(gridH * .25f, 10f),
+                        )
+                        label(
+                            r.device.short, x + 5f, y + gridH * .24f,
+                            min(10f, min(gridH * .20f, cw * .18f)), ink, cw - 9f, true,
+                        )
+                        label(
+                            "C " + percent(r.cpu), x + 5f, y + gridH * .54f,
+                            min(9f, gridH * .17f), ink, cw - 9f, true,
+                        )
+                        label(
+                            "M " + percent(r.ram), x + 5f, y + gridH * .80f,
+                            min(8.5f, gridH * .16f), Lime, cw - 9f,
+                        )
+                    }
+                    Face.TABLE -> shown.forEachIndexed { i, r ->
+                        val row = i / cols
+                        val col = i % cols
+                        val inRow = min(cols, shown.size - row * cols)
+                        val cw = room / inRow
+                        val x = pad + cw * col
+                        val y = top + gridH * row
+                        if (row > 0) line(x, y, x + cw, y, face.surface, .7f)
+                        if (col > 0) line(x, y + 2f, x, y + gridH - 2f, face.surface, .7f)
+                        val valueSize = min(9f, gridH * .36f)
+                        label(
+                            r.device.short, x + 3f, y + gridH * .5f,
+                            min(9.5f, min(gridH * .42f, cw * .18f)), ink, cw * .36f, true,
+                        )
+                        val colW = cw * .20f
+                        val start = x + cw * .38f
+                        listOf(percent(r.cpu), percent(r.ram), percent(r.disk)).forEachIndexed { j, value ->
+                            right(
+                                value,
+                                start + colW * (j + 1) - 2f,
+                                y + gridH * .5f,
+                                valueSize,
+                                ink,
+                                colW - 2f,
+                                j == 0,
+                            )
                         }
                     }
                 }

@@ -48,6 +48,17 @@ internal fun opsWidgetActionKind(action: String?): Int = when (action) {
 
 internal fun opsWidgetRefreshVisible(active: Boolean): Boolean = active
 
+/** Standard cards prioritize real capacity and backup lines instead of truncating them. */
+internal fun opsWidgetEssentialDetail(detail: String): String {
+    val parts = detail.split("  ·  ").filter { it.isNotBlank() }
+    val picked =
+        parts.filter {
+            it.startsWith("原因") || it.startsWith("NAS 容量") || it.startsWith("活动事件") ||
+                it.startsWith("备份失败") || it.startsWith("空书库")
+        }
+    return if (picked.isNotEmpty()) picked.joinToString("  ·  ") else detail
+}
+
 /**
  * Home-screen summary only. OPS_REDRAW and option changes redraw from the current
  * account's cached view; they never start a request. A standard widget update asks
@@ -241,7 +252,10 @@ class OpsWidget : AppWidgetProvider() {
                     RemoteViews(context.packageName, layout).apply {
                         setTextViewText(R.id.ops_widget_title, "巡检与备份")
                         setTextViewText(R.id.ops_widget_state, headline)
-                        setTextViewText(R.id.ops_widget_detail, detail)
+                        setTextViewText(
+                            R.id.ops_widget_detail,
+                            if (kind == OPS_WIDGET_STANDARD) opsWidgetEssentialDetail(detail) else detail,
+                        )
                         setViewVisibility(
                             R.id.ops_widget_title,
                             if (kind == OPS_WIDGET_COMPACT) View.GONE else View.VISIBLE,

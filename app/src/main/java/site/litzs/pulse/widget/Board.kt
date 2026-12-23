@@ -284,13 +284,25 @@ internal object WidgetCards {
     fun ownedCompact(width: Float, height: Float, fontScale: Float): Boolean =
         width < 262f || height < 96f || fontScale > 1.25f
 
-    fun deviceCompactShown(face: Face, count: Int): Int = minOf(
-        count.coerceAtLeast(0),
-        when (face) {
-            Face.ORBIT, Face.TERMINAL, Face.BLOCKS -> 4
-            Face.PAPER, Face.GRAPH, Face.TABLE -> 3
-        },
-    )
+    fun deviceCompactColumns(face: Face, count: Int): Int {
+        val n = count.coerceAtLeast(1)
+        return when {
+            face == Face.PAPER || face == Face.GRAPH || face == Face.TABLE -> if (n <= 3) 1 else 2
+            n <= 3 -> n
+            n == 4 -> 2
+            else -> 3
+        }
+    }
+
+    fun deviceCompactRows(face: Face, count: Int): Int {
+        val n = count.coerceAtLeast(1)
+        val cols = deviceCompactColumns(face, count)
+        return (n + cols - 1) / cols
+    }
+
+    fun deviceCompactShown(face: Face, count: Int): Int =
+        if (count <= 0) 0
+        else minOf(count, deviceCompactColumns(face, count) * deviceCompactRows(face, count))
 }
 
 internal fun redactMusicGlimpse(g: Glimpse, hidden: Boolean): Glimpse =
@@ -306,6 +318,7 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
     var editVisible: Boolean = false
     var refreshEnabled: Boolean = true
     var musicHidden: Boolean = false
+    var endInset: Float = 0f
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val heavy = Typeface.create("sans-serif", Typeface.BOLD)
     val pad = min(18f, max(10f, w * .05f))
@@ -393,7 +406,7 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
     ) = label(s, x, y, size, color, width, bold, Paint.Align.RIGHT)
 
     fun time(y: Float, at: Long?, tint: Color) {
-        val x = w - pad - 6
+        val x = w - max(pad + 6f, endInset + 4f)
         val state = notice?.takeIf { it.visible }
         if (refreshEnabled) {
             val checkpoint = c.save()
@@ -418,7 +431,7 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
                 if (w > 202) 10.6f else 9.3f,
                 if (state.phase == RefreshPhase.FAILED) Apricot
                 else if (state.phase == RefreshPhase.STALE) Copper else tint,
-                if (w > 202) 104f else 58f,
+                if (w > 202) (if (endInset > 0f) 88f else 104f) else 58f,
                 state.phase == RefreshPhase.FAILED || state.phase == RefreshPhase.REFRESHING,
             )
         } else if (w > 202) {
@@ -656,6 +669,7 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
             notice: RefreshNotice? = null,
             editVisible: Boolean = false,
             refreshEnabled: Boolean = true,
+            endInset: Float = 0f,
             draw: Board.() -> Unit,
         ): Bitmap {
             val w = width.coerceIn(75f, 920f)
@@ -678,6 +692,7 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
                 it.editVisible = editVisible
                 it.refreshEnabled = refreshEnabled
                 it.musicHidden = MusicRoutes.prefs(context).getBoolean("hide-song", false)
+                it.endInset = endInset
             }.draw()
             return b
         }

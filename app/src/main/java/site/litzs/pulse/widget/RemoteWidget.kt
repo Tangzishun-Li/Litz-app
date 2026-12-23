@@ -14,19 +14,12 @@ import androidx.glance.action.*
 import androidx.glance.appwidget.*
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
-import androidx.glance.background
 import androidx.glance.layout.*
 import androidx.glance.text.*
 import androidx.glance.unit.ColorProvider
 import kotlinx.coroutines.coroutineScope
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.data.*
-
-internal const val REMOTE_ACTION_BAR_DP = 48f
-
-/** The action bar gets its own row; the bitmap never renders underneath it. */
-internal fun remoteContentHeight(height: Float, hasActions: Boolean): Float =
-    if (hasActions) (height - REMOTE_ACTION_BAR_DP).coerceAtLeast(40f) else height
 
 class RemoteWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
@@ -74,20 +67,20 @@ class RemoteWidget : GlanceAppWidget() {
                     context, "DEVICES", now, dataAt, staleAfter = 6 * 3600L,
                     dataToken = dataToken,
                 ) else RefreshNotice(RefreshPhase.IDLE, "")
-            val contentHeight = remoteContentHeight(size.height.value, on)
             val bitmap =
-                remember(face, rows, style, size, pixelBudget, now / 60, on, notice, contentHeight) {
+                remember(face, rows, style, size, pixelBudget, now / 60, on, notice) {
                     if (on)
                         WidgetPlate.render(
                             context,
                             face,
                             rows,
                             size.width.value,
-                            contentHeight,
+                            size.height.value,
                             now,
                             style,
                             pixelBudget,
                             notice = notice,
+                            actionHeader = true,
                         )
                     else
                         Board.render(context, size.width.value, size.height.value, pixelBudget) {
@@ -109,51 +102,45 @@ class RemoteWidget : GlanceAppWidget() {
                         .setData(Uri.parse("pulse-widget://options/$widgetId"))
                         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
                 )
-            Column(GlanceModifier.fillMaxSize().cornerRadius(22.dp)) {
+            Box(GlanceModifier.fillMaxSize().cornerRadius(22.dp)) {
                 Image(
                     ImageProvider(bitmap),
                     if (on && rows.isEmpty()) "设备监控，请选择显示的设备"
                     else if (on) deviceDescription(rows) +
                         (if (notice.visible) "，" + notice.short else "")
                     else "设备监控已关闭",
-                    if (on) GlanceModifier.fillMaxWidth().defaultWeight().clickable(open)
-                    else GlanceModifier.fillMaxSize().clickable(open),
+                    GlanceModifier.fillMaxSize().clickable(open),
                     contentScale = ContentScale.FillBounds,
                 )
                 if (on) {
-                    Row(
-                        GlanceModifier.fillMaxWidth().height(48.dp)
-                            .background(ColorProvider(Color(0xFF17283E)))
-                            .cornerRadius(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Row(GlanceModifier.fillMaxWidth().height(DEVICE_ACTION_TOUCH.dp)) {
+                        Spacer(GlanceModifier.width(4.dp))
                         Text(
                             "编辑",
                             style = TextStyle(
-                                color = ColorProvider(Color.White),
+                                color = ColorProvider(Color.Transparent),
                                 fontSize = 12.sp,
                             ),
                             modifier =
-                                GlanceModifier.width(64.dp).fillMaxHeight()
-                                    .background(ColorProvider(Color(0xFF24384F)))
-                                    .cornerRadius(12.dp).clickable(edit),
+                                GlanceModifier.width(DEVICE_ACTION_WIDTH.dp)
+                                    .height(DEVICE_ACTION_TOUCH.dp)
+                                    .clickable(edit),
                         )
-                        Spacer(GlanceModifier.defaultWeight().fillMaxHeight().clickable(edit))
+                        Spacer(GlanceModifier.defaultWeight().fillMaxHeight().clickable(open))
                         val singlePc =
                             rows.singleOrNull()?.device?.node == "pc" && Part.TOOLS.enabled(context)
                         Text(
                             if (singlePc) "采样" else "刷新",
                             style = TextStyle(
-                                color = ColorProvider(Color.White),
+                                color = ColorProvider(Color.Transparent),
                                 fontSize = 12.sp,
                             ),
                             modifier =
-                                GlanceModifier.width(72.dp)
-                                    .fillMaxHeight()
-                                    .background(ColorProvider(Color(0xFF24384F)))
-                                    .cornerRadius(12.dp)
+                                GlanceModifier.width(DEVICE_ACTION_WIDTH.dp)
+                                    .height(DEVICE_ACTION_TOUCH.dp)
                                     .clickable(callback(if (singlePc) "sample" else "fleet")),
                         )
+                        Spacer(GlanceModifier.width(4.dp))
                     }
                 }
             }

@@ -282,20 +282,27 @@ class WidgetDataCardsTest {
         assertEquals("海岸电台 · 6台", compactDeviceTitle("海岸电台", 6, true))
         assertEquals("海岸电台", compactDeviceTitle("海岸电台", 6, false))
         assertEquals("", compactDeviceTitle("", 6, true))
-        val expected = mapOf(
-            Face.ORBIT to 4,
-            Face.TERMINAL to 4,
-            Face.BLOCKS to 4,
-            Face.PAPER to 3,
-            Face.GRAPH to 3,
-            Face.TABLE to 3,
-        )
         assertEquals(6, Face.entries.size)
         for (face in Face.entries) {
+            assertEquals(0, WidgetCards.deviceCompactShown(face, 0))
             assertEquals(1, WidgetCards.deviceCompactShown(face, 1))
-            assertEquals(expected.getValue(face), WidgetCards.deviceCompactShown(face, 6))
-            assertTrue(WidgetCards.deviceCompactShown(face, 6) >= 3)
+            assertEquals(6, WidgetCards.deviceCompactShown(face, 6))
+            assertTrue(
+                WidgetCards.deviceCompactColumns(face, 6) *
+                    WidgetCards.deviceCompactRows(face, 6) >= 6,
+            )
         }
+        assertEquals(3, WidgetCards.deviceCompactColumns(Face.ORBIT, 6))
+        assertEquals(2, WidgetCards.deviceCompactRows(Face.ORBIT, 6))
+        assertEquals(3, WidgetCards.deviceCompactColumns(Face.TERMINAL, 6))
+        assertEquals(2, WidgetCards.deviceCompactRows(Face.TERMINAL, 6))
+        assertEquals(2, WidgetCards.deviceCompactColumns(Face.BLOCKS, 4))
+        assertEquals(2, WidgetCards.deviceCompactRows(Face.BLOCKS, 4))
+        assertEquals(1, WidgetCards.deviceCompactColumns(Face.PAPER, 3))
+        assertEquals(3, WidgetCards.deviceCompactRows(Face.PAPER, 3))
+        assertEquals(2, WidgetCards.deviceCompactColumns(Face.GRAPH, 6))
+        assertEquals(2, WidgetCards.deviceCompactColumns(Face.TABLE, 6))
+        assertEquals(3, WidgetCards.deviceCompactRows(Face.TABLE, 6))
     }
 
     @Test
@@ -382,8 +389,25 @@ class WidgetDataCardsTest {
         assertEquals(OPS_ACTION_REDRAW, opsWidgetActionKind(OpsWidget.REDRAW_ACTION))
         assertEquals(OPS_ACTION_REFRESH, opsWidgetActionKind(OpsWidget.REFRESH_ACTION))
         assertEquals(OPS_ACTION_OTHER, opsWidgetActionKind("site.litzs.pulse.OPS_OTHER"))
-        assertTrue(kotlin.math.abs(remoteContentHeight(110f, true) - 62f) < 0.0001f)
-        assertTrue(kotlin.math.abs(remoteContentHeight(110f, false) - 110f) < 0.0001f)
-        assertTrue(remoteContentHeight(60f, true) >= 40f)
+        // Header actions live in the themed title band; the old fixed 48dp bottom bar is gone.
+        assertEquals(DEVICE_ACTION_HEADER, deviceHeaderHeight(true, 120f))
+        assertEquals(DEVICE_ACTION_WIDTH, 48f)
+        assertEquals(DEVICE_ACTION_TOUCH, 48f)
+        assertTrue(DEVICE_ACTION_INSET > DEVICE_ACTION_WIDTH)
+        assertTrue(deviceContentTop(DEVICE_ACTION_HEADER, true) >= DEVICE_ACTION_TOUCH)
+        assertTrue(deviceContentUsable(120f, deviceHeaderHeight(true, 120f), true) >= 60f)
+        assertTrue(deviceContentUsable(110f, deviceHeaderHeight(true, 110f), true) >= 50f)
+        assertTrue(deviceTitleWidth(250f, true, false, false) >= 80f)
+        assertTrue(deviceTitleWidth(250f, true, true, false) >= 16f)
+        assertTrue(deviceTitleWidth(250f, false, false, false) > 0f)
+        val essential =
+            opsWidgetEssentialDetail(
+                "巡检正常  ·  原因 磁盘空间  ·  服务器 4 / 4 正常  ·  NAS 容量 剩余 42%  ·  " +
+                    "活动事件 1  ·  备份失败 2 · 待传 1  ·  空书库 1 项无归档",
+            )
+        assertTrue(essential.contains("NAS 容量 剩余 42%"))
+        assertTrue(essential.contains("备份失败 2 · 待传 1"))
+        assertFalse(essential.contains("巡检正常"))
+        assertEquals("尚未收到巡检报告", opsWidgetEssentialDetail("尚未收到巡检报告"))
     }
 }
