@@ -676,4 +676,88 @@ class QuotaStorageTest {
             },
         )
     }
+
+    @Test fun groupTrafficRendersLargeFontRowsInsideMeasuredBands() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val cfg = Configuration(base.resources.configuration).apply { fontScale = 1.7f }
+        val c = base.createConfigurationContext(cfg)
+        val scale = WidgetSizing.textScale(1.7f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun textHeight(text: String, baseSize: Float, bold: Boolean): Float {
+            paint.typeface =
+                Typeface.create(
+                    if (bold) "sans-serif" else "sans-serif-medium",
+                    if (bold) Typeface.BOLD else Typeface.NORMAL,
+                )
+            paint.textSize = baseSize.coerceAtLeast(6f) * scale
+            val fm = paint.fontMetrics
+            return fm.descent - fm.ascent
+        }
+        fun fits(label: String, text: String, size: Float, band: Float, bold: Boolean): Float {
+            val height = textHeight(text, size, bold)
+            assertTrue("$label text=$text height=$height band=$band", height <= band + .75f)
+            return height
+        }
+        fun drawn(bitmap: Bitmap) {
+            assertTrue(bitmap.width > 0 && bitmap.height > 0)
+            val colors = mutableSetOf<Int>()
+            for (i in 1..4) {
+                for (j in 1..4) {
+                    colors += bitmap.getPixel(
+                        bitmap.width * i / 5,
+                        bitmap.height * j / 5,
+                    )
+                }
+            }
+            assertTrue("rendered group traffic must contain panel and text", colors.size >= 2)
+            bitmap.recycle()
+        }
+        val now = System.currentTimeMillis() / 1000
+        val items =
+            (0 until 6).map { i ->
+                TrafficSummary(
+                    label = "套餐 ${i + 1}",
+                    left = "12.5 GiB",
+                    fraction = (.62f - i * .07f).coerceAtLeast(.1f),
+                    expires = now + (i + 1) * 86400,
+                    quota = "100 GiB",
+                    at = now - i,
+                    failed = i == 0,
+                    id = "plan-$i",
+                )
+            }
+        val glimpse = Glimpse(traffic = items, d = 1)
+        for ((width, height, expectedRows) in listOf(
+            Triple(320f, 180f, 3),
+            Triple(160f, 105f, 2),
+        )) {
+            val plan = groupTrafficPlan(width, height, scale, 6, noticeActive = true)
+            assertEquals(1, plan.columns)
+            assertEquals(expectedRows, plan.rows)
+            assertEquals(expectedRows, plan.shown)
+            val headerH = fits("group header", "套餐余量", plan.headerSize, plan.headerBand, true)
+            val nameH = fits("group name", "套餐 1", plan.nameSize, plan.nameBand, true)
+            val metaH = fits("group meta", "上次记录", plan.metaSize, plan.nameBand, false)
+            val mainH = fits("group main", "12.5 GiB", plan.mainSize, plan.mainBand, true)
+            val auxH = fits("group aux", "62%", plan.auxSize, plan.mainBand, true)
+            assertTrue(plan.headerY + headerH / 2f <= plan.contentTop + .01f)
+            val nameCenter = plan.contentTop + plan.nameBand * .5f
+            val mainCenter =
+                plan.contentTop + plan.nameBand + plan.innerGap + plan.mainBand * .5f
+            val barTop = plan.contentTop + plan.rowBand - plan.barH
+            assertTrue(nameCenter + maxOf(nameH, metaH) / 2f <= mainCenter - mainH / 2f - .1f)
+            assertTrue(mainCenter + maxOf(mainH, auxH) / 2f <= barTop + .05f)
+            val lastBottom =
+                plan.contentTop + plan.rows * plan.rowBand + (plan.rows - 1) * plan.rowGap
+            assertTrue("group rows exceed height", lastBottom <= height + .01f)
+            for (phase in listOf(RefreshPhase.FAILED, RefreshPhase.IDLE)) {
+                drawn(
+                    Board.render(
+                        c, width, height, 620_000,
+                        notice = RefreshNotice(phase, if (phase == RefreshPhase.FAILED) "刷新失败" else "", now),
+                    ) { shelf(Part.TRAFFIC, glimpse) },
+                )
+            }
+        }
+    }
 }
