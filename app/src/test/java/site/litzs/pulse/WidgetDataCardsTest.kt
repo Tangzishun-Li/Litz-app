@@ -541,4 +541,39 @@ class WidgetDataCardsTest {
         fits("quota single main", info.mainSize, info.mainBand, 1.7f)
         fits("quota single hint", info.hintSize, info.hintBand, 1.7f)
     }
+
+    @Test
+    fun groupTrafficAllocatesReadableRowsAtLargeFont() {
+        for ((width, height, expectedRows) in listOf(
+            Triple(320f, 180f, 3),
+            Triple(160f, 105f, 2),
+        )) {
+            val plan = groupTrafficPlan(width, height, 1.7f, 6, noticeActive = true)
+            assertEquals(1, plan.columns)
+            assertEquals(expectedRows, plan.rows)
+            assertEquals(expectedRows, plan.shown)
+            fun fits(label: String, size: Float, band: Float) {
+                val line = size.coerceAtLeast(6f) * 1.7f * 1.35f
+                assertTrue("$label line=$line band=$band", line <= band + .05f)
+            }
+            fits("group header", plan.headerSize, plan.headerBand)
+            fits("group name", plan.nameSize, plan.nameBand)
+            fits("group meta", plan.metaSize, plan.nameBand)
+            fits("group main", plan.mainSize, plan.mainBand)
+            fits("group aux", plan.auxSize, plan.mainBand)
+            assertTrue(
+                plan.nameBand + plan.innerGap + plan.mainBand + plan.innerGap + plan.barH <=
+                    plan.rowBand + .05f,
+            )
+            assertTrue(plan.headerY + plan.headerBand * .5f <= plan.contentTop + .01f)
+            assertTrue(plan.barH >= 2f)
+            val lastBottom =
+                plan.contentTop + plan.rows * plan.rowBand + (plan.rows - 1) * plan.rowGap
+            assertTrue("$width x $height bottom=$lastBottom", lastBottom <= height + .01f)
+            val nameCenter = plan.contentTop + plan.nameBand * .5f
+            val mainCenter =
+                plan.contentTop + plan.nameBand + plan.innerGap + plan.mainBand * .5f
+            assertTrue(nameCenter + plan.nameBand * .5f <= mainCenter - plan.mainBand * .5f + .01f)
+        }
+    }
 }
