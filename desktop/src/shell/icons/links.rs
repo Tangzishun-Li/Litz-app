@@ -75,9 +75,10 @@ fn directory(folder: &GUID) -> Result<PathBuf> {
 }
 
 fn resource(icon: Choice) -> i32 {
-    // Negative indexes select the fixed RT_GROUP_ICON identifier in build.rs.
+    // Index zero is the default group. -1 doubles as a count-only request in
+    // ExtractIconExW. Use negative RT_GROUP_ICON IDs only for alternatives.
     match icon {
-        Choice::Paws => -1,
+        Choice::Paws => 0,
         Choice::Flowers => -2,
         Choice::Music => -3,
         Choice::Stretch => -4,
@@ -181,6 +182,20 @@ fn icon_changes_only_for_a_shortcut_targeting_this_executable() {
             let mut index = 0;
             link.GetIconLocation(&mut buf, &mut index).unwrap();
             assert_eq!(index, resource(icon));
+            let mut large = std::ptr::null_mut();
+            let mut small = std::ptr::null_mut();
+            let count = windows_sys::Win32::UI::Shell::ExtractIconExW(
+                buf.as_ptr(),
+                index,
+                &mut large,
+                &mut small,
+                1,
+            );
+            for handle in [large, small] {
+                assert!(!handle.is_null(), "missing shortcut icon {index}");
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon(handle);
+            }
+            assert!(count > 0);
             link.GetArguments(&mut buf).unwrap();
             assert_eq!(String::from_utf16_lossy(&buf[..7]), "--smoke");
         }
