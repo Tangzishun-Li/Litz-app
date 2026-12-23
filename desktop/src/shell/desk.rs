@@ -9,7 +9,42 @@ use chrono::{Datelike, Local};
 use egui::{pos2, vec2, Color32 as C, Rect, RichText, Ui};
 use Page::*;
 
+const CONTINUE_PAGES: [Page; 5] = [Books, Music, Feeds, Interests, Blog];
+
+fn continue_label(page: Page) -> &'static str {
+    match page {
+        Books => "继续阅读",
+        Music => "继续听",
+        Feeds => "继续读文章",
+        Interests => "继续整理",
+        Blog => "继续写作",
+        _ => "继续",
+    }
+}
+
 impl Shell {
+    fn continuations(&self) -> Vec<(Page, String, String)> {
+        let mut out = Vec::new();
+        let mut seen = Vec::new();
+        for page in self
+            .prefs
+            .recent
+            .iter()
+            .copied()
+            .filter(|page| CONTINUE_PAGES.contains(page))
+            .chain(CONTINUE_PAGES)
+        {
+            if seen.contains(&page) || !live(&self.store, page) {
+                continue;
+            }
+            seen.push(page);
+            if let Some((main, detail)) = page.card_summary(&self.store) {
+                out.push((page, main, detail));
+            }
+        }
+        out
+    }
+
     pub(super) fn desk(&mut self, ui: &mut Ui) {
         let home = self.current == Home;
         egui::ScrollArea::vertical()
@@ -89,6 +124,45 @@ impl Shell {
                     if self.prefs.focus_time {
                         self.activity.chart(ui, &self.store);
                     }
+                    let continuations = self.continuations();
+                    if !continuations.is_empty() {
+                        ui.add_space(8.);
+                        section(ui, "可用内容");
+                        let columns: usize = match ui.available_width() {
+                            w if w >= 1060. => 3,
+                            w if w >= 690. => 2,
+                            _ => 1,
+                        };
+                        let gap = 12.;
+                        let cell = ((ui.available_width()
+                            - gap * (columns.saturating_sub(1)) as f32)
+                            / columns as f32)
+                            .max(1.);
+                        let mut jump = None;
+                        for (row, chunk) in continuations.chunks(columns).enumerate() {
+                            ui.push_id(("desk.continue", row), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = gap;
+                                    for (page, main, detail) in chunk {
+                                        ui.allocate_ui_with_layout(
+                                            vec2(cell, 92.),
+                                            egui::Layout::top_down(egui::Align::Min),
+                                            |ui| {
+                                                ui.set_width(cell);
+                                                if continue_tile(ui, *page, main, detail, 92.) {
+                                                    jump = Some(*page);
+                                                }
+                                            },
+                                        );
+                                    }
+                                });
+                            });
+                        }
+                        if let Some(page) = jump {
+                            self.go(page);
+                            return;
+                        }
+                    }
                     let cards: Vec<_> = self
                         .prefs
                         .cards
@@ -155,25 +229,40 @@ impl Shell {
         let weekday = ["一", "二", "三", "四", "五", "六", "日"]
             [date.weekday().num_days_from_monday() as usize];
         let date = format!("{} 月 {} 日    星期{weekday}", date.month(), date.day());
+        let real = self.continuations().into_iter().next();
         let recent = self
             .prefs
             .recent
             .iter()
             .copied()
             .find(|&p| live(&self.store, p) && self.prefs.show_recent);
-        let target = recent.unwrap_or(Library);
-        let summary = target.card_summary(&self.store);
-        let action_text = match (target, summary.is_some()) {
-            (Books, true) => "返回书架",
-            (Music, true) => "返回音乐",
-            (Feeds, true) => "阅读文章",
-            (Library, _) => "浏览全部",
-            (Sync, _) => "同步设置",
-            _ => "进入模块",
+        let (target, summary, real_content) = match real {
+            Some((page, main, detail)) => (page, Some((main, detail)), true),
+            None => (
+                recent.unwrap_or(Library),
+                recent.and_then(|page| page.card_summary(&self.store)),
+                false,
+            ),
         };
-        let heading = match recent {
-            Some(p) => format!("上次打开 · {}", p.title()),
-            None => "从收藏馆开始".to_owned(),
+        let action_text = if real_content {
+            continue_label(target)
+        } else {
+            match (target, summary.is_some()) {
+                (Books, true) => "返回书架",
+                (Music, true) => "返回音乐",
+                (Feeds, true) => "阅读文章",
+                (Library, _) => "浏览全部",
+                (Sync, _) => "同步设置",
+                _ => "进入模块",
+            }
+        };
+        let heading = if real_content {
+            format!("可用内容 · {}", target.title())
+        } else {
+            match recent {
+                Some(p) => format!("上次打开 · {}", p.title()),
+                None => "从收藏馆开始".to_owned(),
+            }
         };
         let secondary = summary
             .map(|(a, b)| {
@@ -326,6 +415,75 @@ impl Shell {
             }
         }
     }
+}
+
+fn continue_tile(ui: &mut Ui, page: Page, main: &str, detail: &str, height: f32) -> bool {
+    let (r, resp) = button(
+        ui,
+        ui.available_width(),
+        height,
+        &format!("{} {}", page.title(), continue_label(page)),
+    );
+    let focus = resp.hovered() || resp.has_focus();
+    let p = ui.painter();
+    let tint = tone(page, ui.visuals().dark_mode);
+    let surface = ui.visuals().window_fill;
+    let bg = if focus {
+        surface.lerp_to_gamma(tint, 0.08)
+    } else {
+        surface.lerp_to_gamma(tint, 0.035)
+    };
+    p.rect_filled(r, 16, bg);
+    p.rect_stroke(
+        r,
+        16,
+        egui::Stroke::new(
+            if focus { 1.45_f32 } else { 1.0_f32 },
+            if focus {
+                tint
+            } else {
+                bg.lerp_to_gamma(quiet(ui), 0.21)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let l = r.left_top() + vec2(15., 0.);
+    let pill = Rect::from_min_size(pos2(r.right() - 93., r.top() + 11.), vec2(78., 24.));
+    p.rect_filled(pill, 12, bg.lerp_to_gamma(tint, 0.15));
+    label(
+        ui,
+        pill.left_center() + vec2(8., 0.),
+        pill.width() - 12.,
+        12.,
+        tint,
+        continue_label(page),
+    );
+    label(
+        ui,
+        l + vec2(0., 23.),
+        r.width() - 118.,
+        12.5,
+        tint,
+        page.title(),
+    );
+    label(
+        ui,
+        l + vec2(0., 46.),
+        r.width() - 30.,
+        16.5,
+        ui.visuals().text_color(),
+        main,
+    );
+    label(
+        ui,
+        l + vec2(0., height - 20.),
+        r.width() - 30.,
+        13.,
+        quiet(ui),
+        detail,
+    );
+    resp.on_hover_text(format!("{main}\n{detail}").trim())
+        .clicked()
 }
 
 fn section(ui: &mut Ui, title: &str) {
