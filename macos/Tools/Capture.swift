@@ -10,6 +10,11 @@ enum Capture {
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
         loadType()
+        for choice in CatIcon.allCases {
+            guard let image = choice.image, image.isValid, image.size.width == image.size.height else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
         guard NSFont(name: "LXGWWenKai-Medium", size: 18) != nil else { throw CocoaError(.fileReadCorruptFile) }
         let clock = Date(timeIntervalSince1970: 1_800_009_000)
         let machines = [

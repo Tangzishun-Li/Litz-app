@@ -12,6 +12,7 @@ cp Resources/Info.plist "$host/Contents/Info.plist"
 cp Resources/Widget.plist "$widget/Contents/Info.plist"
 cp Resources/*.entitlements "$stage"
 cp Resources/Litz.png "$host/Contents/Resources/"
+cp ../app/src/main/res/drawable-nodpi/litz_{flowers,music,stretch}.png "$host/Contents/Resources/"
 cp ../app/src/main/res/font/lxgw_wenkai_medium.ttf "$host/Contents/Resources/WenKai.ttf"
 cp ../app/src/main/assets/licenses/LXGWWenKai-OFL.txt ../LICENSE "$host/Contents/Resources/"
 revision=$(git rev-parse HEAD 2>/dev/null || echo source)

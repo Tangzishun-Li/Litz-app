@@ -26,6 +26,7 @@ struct LitzApp: App {
     @NSApplicationDelegateAdaptor(DesktopLifecycle.self) private var lifecycle
     @StateObject private var store = DeskStore()
     @AppStorage("LitzMac.showBar") private var showBar = true
+    @AppStorage(CatIcon.preference) private var icon = CatIcon.paws
 
     init() { loadType() }
 
@@ -33,7 +34,11 @@ struct LitzApp: App {
         // A single Window scene quits on close. A keyed group keeps meters running,
         // while openWindow(value:) raises the same workspace on every menu click.
         WindowGroup("Litz", id: Position.main, for: String.self) { _ in
-            Workbench(store: store).onAppear { store.start() }
+            Workbench(store: store)
+                .onAppear { store.start() }
+                .onChange(of: icon, initial: true) { _, selected in
+                    NSApplication.shared.applicationIconImage = selected.image
+                }
         } defaultValue: {
             Position.main
         }

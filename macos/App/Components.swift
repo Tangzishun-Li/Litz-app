@@ -1,14 +1,39 @@
 import AppKit
 import SwiftUI
 
+enum CatIcon: String, CaseIterable {
+    case paws = "Litz", flowers = "litz_flowers", music = "litz_music", stretch = "litz_stretch"
+
+    static let preference = "LitzMac.appIcon"
+    var title: String {
+        switch self {
+        case .paws: return "搓手手"
+        case .flowers: return "捧花"
+        case .music: return "听音乐"
+        case .stretch: return "伸懒腰"
+        }
+    }
+
+    @MainActor private static let images: [CatIcon: NSImage] = {
+        var result: [CatIcon: NSImage] = [:]
+        for icon in CatIcon.allCases {
+            if let url = Bundle.main.url(forResource: icon.rawValue, withExtension: "png") {
+                result[icon] = NSImage(contentsOf: url)
+            }
+        }
+        return result
+    }()
+
+    @MainActor var image: NSImage? { Self.images[self] }
+}
+
 struct Logo: View {
     let size: CGFloat
-    private static let logo = Bundle.main.url(forResource: "Litz", withExtension: "png")
-        .flatMap { NSImage(contentsOf: $0) }
+    @AppStorage(CatIcon.preference) private var icon = CatIcon.paws
 
     var body: some View {
         Group {
-            if let picture = Self.logo {
+            if let picture = icon.image ?? CatIcon.paws.image {
                 Image(nsImage: picture).resizable().interpolation(.high)
             } else {
                 Image(systemName: "pawprint.fill").foregroundStyle(Color.foam)
