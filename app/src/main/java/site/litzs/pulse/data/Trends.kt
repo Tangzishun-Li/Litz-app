@@ -39,7 +39,11 @@ internal class Trends private constructor(c: Context) : SQLiteOpenHelper(c, "tre
                 if (
                     node != null &&
                         settings.nodeOptions[key]?.hidden != true &&
-                        node.seen >= f.now - 604800
+                        node.seen > 0L &&
+                        f.now > 0L &&
+                        node.seen >= f.now - 604800 &&
+                        node.cpuKnown && node.memoryKnown && node.diskKnown &&
+                        node.rxKnown && node.txKnown
                 ) {
                     db.execSQL(
                         "INSERT OR IGNORE INTO points VALUES(?,?,?,?,?,?,?)",
@@ -107,9 +111,9 @@ internal class Trends private constructor(c: Context) : SQLiteOpenHelper(c, "tre
 }
 
 internal fun NodeSample.issues(opts: NodeOptions) = buildList {
-    if (cpu >= opts.cpuLimit) add("CPU " + cpu.toInt() + "%")
-    if (memory >= opts.memoryLimit) add("内存 " + memory.toInt() + "%")
-    if (disk >= opts.diskLimit) add("磁盘 " + disk.toInt() + "%")
+    if (cpuKnown && cpu >= opts.cpuLimit) add("CPU " + cpu.toInt() + "%")
+    if (memoryKnown && memory >= opts.memoryLimit) add("内存 " + memory.toInt() + "%")
+    if (diskKnown && disk >= opts.diskLimit) add("磁盘 " + disk.toInt() + "%")
 }
 
 internal suspend fun logSamples(c: Context, settings: SettingsState, f: Fleet) =

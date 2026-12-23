@@ -232,4 +232,55 @@ class MobileShelfTest {
         assertTrue(Trends.get(c).history("seoul", 3600, now).size >= 10)
         assertTrue(repo.current().fleet!!.linked.size == 2)
     }
+
+    @Test
+    fun syntheticStatusSamples() {
+        val now = 1000L
+        val old = NodeSample.parse(
+            JSONObject("""{"seen":995,"cpu":0,"memory":40,"disk":29}""")
+        )
+        assertEquals(Freshness.Valid, old.freshness(now))
+        assertEquals(0.0, old.cpu, 0.0)
+        assertFalse(old.coresKnown)
+        assertFalse(old.memoryGbKnown)
+
+        val legacy = Fleet.parse(
+            """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":0,"memory":40},"linux":{"seen":964,"cpu":10,"memory":20}}}"""
+        )
+        assertEquals(Freshness.Valid, legacy.nodes["seoul"]!!.freshness(now))
+        assertEquals(Freshness.Stale, legacy.nodes["linux"]!!.freshness(now))
+        assertFalse(legacy.partial)
+
+        val noTime = Fleet.parse(
+            """{"nodes":{"seoul":{"cpu":0,"memory":0},"linux":{"online":false}}}"""
+        )
+        assertEquals(0L, noTime.now)
+        assertEquals(Freshness.Missing, noTime.nodes["seoul"]!!.freshness(now))
+        assertEquals(Freshness.Offline, noTime.nodes["linux"]!!.freshness(now))
+
+        val partial = Fleet.parse(
+            """{"now":1000,"hub_missing":true,"local_missing":true,"nodes":{"seoul":{"status":"missing"},"linux":{"seen":995,"online":true,"cpu":10,"memory":20},"node":{"seen":990,"online":false}}}"""
+        )
+        assertTrue(partial.partial)
+        assertEquals(Freshness.Missing, partial.nodes["seoul"]!!.freshness(now))
+        assertEquals(Freshness.Valid, partial.nodes["linux"]!!.freshness(now))
+        assertEquals(Freshness.Offline, partial.nodes["node"]!!.freshness(now))
+
+        val route = DesktopRoute("123456789", "example.org", "", false, 995, 900)
+        assertEquals(RouteFreshness.Offline, route.freshness(now))
+        assertEquals(RouteFreshness.Stale, route.copy(online = true, checked = 964).freshness(now))
+        assertEquals(RouteFreshness.Missing, route.copy(online = null).freshness(now))
+
+        val legacyCodex = providerReading(
+            AiProvider.CODEX,
+            JSONObject("""{"id":"codex-local","name":"Codex","windows":[{"label":"7d","remaining":0}]}"""),
+            now,
+        )
+        assertNull(legacyCodex.measuredAt)
+        assertEquals(0.0, legacyCodex.windows.single().remaining, 0.0)
+        val unknown = legacyCodex.quotaReading(now, failed = false)
+        assertEquals(Freshness.Missing, unknown.freshness)
+        assertTrue(unknown.windows.isEmpty())
+        assertTrue(unknown.reason().contains("缺少采样时间"))
+    }
 }

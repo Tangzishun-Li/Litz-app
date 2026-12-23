@@ -43,26 +43,64 @@ internal data class HostView(
     val options = settings.nodeOptions[d.node] ?: NodeOptions()
     val host = settings.fleet?.nodes?.get(d.node)
     val reading = settings.savedPcMetrics.takeIf { pc }
-    val at = host?.seen ?: reading?.at
-    val cpu = host?.cpu ?: reading?.cpu
-    val ram = host?.memory ?: reading?.memoryPercent?.toDouble()
-    val live =
-        !stale &&
-            if (pc) settings.desktopRoute?.statusAt(now) == true
-            else host != null && now - host.seen in -12..45
+    val at = host?.seen?.takeIf { it > 0L } ?: reading?.at
+    val cpu = host?.takeIf { it.cpuKnown }?.cpu ?: reading?.cpu
+    val ram = host?.takeIf { it.memoryKnown }?.memory ?: reading?.memoryPercent?.toDouble()
+    val disk = host?.takeIf { it.diskKnown }?.disk
+    val clockKnown = settings.fleet?.let { it.now > 0L } ?: false
+    val declaredOffline =
+        host?.online == false || host?.status?.trim()?.lowercase() == "offline"
+    val hostStatus =
+        if (pc) {
+            when (settings.desktopRoute?.freshness(now)) {
+                RouteFreshness.Online -> Freshness.Valid
+                RouteFreshness.Offline -> Freshness.Offline
+                RouteFreshness.Stale -> Freshness.Stale
+                RouteFreshness.Missing, null -> Freshness.Missing
+            }
+        } else if (!clockKnown) {
+            if (declaredOffline) Freshness.Offline else Freshness.Missing
+        } else {
+            host?.freshness(now) ?: Freshness.Missing
+        }
+    val sourceMissing =
+        !pc && d.node == "seoul" && settings.fleet?.localMissing == true &&
+            hostStatus != Freshness.Offline
+    val live = !stale && hostStatus == Freshness.Valid && !sourceMissing
     val warnings = if (live) host?.issues(options).orEmpty() else emptyList()
     val state =
         when {
             entry?.pending == true -> if (now < entry.expires) "待配对" else "已过期"
-            pc -> if (live) "在线 · 按需" else "按需采样"
+            hostStatus == Freshness.Offline -> "已离线"
+            sourceMissing -> "服务暂不可用"
+            pc ->
+                when {
+                    stale && hostStatus == Freshness.Valid -> "上次记录"
+                    hostStatus == Freshness.Valid -> "在线 · 按需"
+                    hostStatus == Freshness.Stale -> "采样已过期"
+                    host == null && reading == null -> "按需采样"
+                    stale -> "上次记录"
+                    else -> "按需采样"
+                }
             host == null -> "待上报"
-            !live -> "上次记录"
-            warnings.isNotEmpty() -> "负载偏高"
-            else -> "在线"
+            stale -> "上次记录"
+            hostStatus == Freshness.Valid -> if (warnings.isNotEmpty()) "负载偏高" else "在线"
+            hostStatus == Freshness.Stale -> "采样已过期"
+            hostStatus == Freshness.Missing ->
+                if (at == null || at <= 0L) "缺少采样时间" else "缺少有效读数"
+            else -> "待确认"
+        }
+    val sampleLabel =
+        when {
+            at == null || at <= 0L -> "采样时间未知"
+            hostStatus == Freshness.Missing -> "采样于 " + minuteTime(at)
+            hostStatus == Freshness.Stale || stale -> "上次 " + minuteTime(at)
+            else -> minuteTime(at)
         }
     val tint =
         when {
             warnings.isNotEmpty() -> Copper
+            hostStatus == Freshness.Offline -> Copper
             live -> Tide
             else -> Quiet
         }
@@ -83,11 +121,13 @@ private fun MiniMetric(title: String, v: Double?, tint: Color, modifier: Modifie
         Strong(value(v), 19)
         Spacer(Modifier.height(4.dp))
         Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Line)) {
-            Box(
-                Modifier.fillMaxWidth(((v ?: 0.0) / 100).toFloat().coerceIn(0f, 1f))
-                    .fillMaxHeight()
-                    .background(tint, CircleShape)
-            )
+            if (v != null) {
+                Box(
+                    Modifier.fillMaxWidth((v / 100).toFloat().coerceIn(0f, 1f))
+                        .fillMaxHeight()
+                        .background(tint, CircleShape)
+                )
+            }
         }
     }
 }
@@ -108,7 +148,7 @@ private fun ServerCard(row: HostView, click: () -> Unit) {
             )
             Column(Modifier.weight(1f)) {
                 Strong(row.d.title, 17)
-                Small(row.system + "   ·   " + minuteTime(row.at), lines = 1)
+                Small(row.system + "   ·   " + row.sampleLabel, lines = 1)
             }
             Dot(row.tint)
             Small(row.state, row.tint)
@@ -135,8 +175,8 @@ private fun ServerCard(row: HostView, click: () -> Unit) {
             if (!row.pc)
                 MiniMetric(
                     "磁盘",
-                    n?.disk,
-                    if ((n?.disk ?: 0.0) >= row.options.diskLimit) Copper else Plum,
+                    row.disk,
+                    if ((row.disk ?: 0.0) >= row.options.diskLimit) Copper else Plum,
                     Modifier.weight(1f),
                 )
             if (!n?.history.isNullOrEmpty())
@@ -149,12 +189,22 @@ private fun ServerCard(row: HostView, click: () -> Unit) {
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = Line)
             Spacer(Modifier.height(10.dp))
+            val resources =
+                buildList {
+                    if (n.coresKnown) add(n.cores.toString() + " 核")
+                    if (n.memoryGbKnown) add("%.1f".format(n.memoryGb) + " GB")
+                }.joinToString("  ·  ")
+            val traffic =
+                buildList {
+                    if (n.rxKnown) add("下行 " + formatTraffic(n.rx))
+                    if (n.txKnown) add("上行 " + formatTraffic(n.tx))
+                }.joinToString("    ")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Small(
-                    n.cores.toString() + " 核  ·  " + "%.1f".format(n.memoryGb) + " GB",
+                    resources.ifBlank { "资源信息未提供" },
                     modifier = Modifier.weight(1f),
                 )
-                Small("下行 " + formatTraffic(n.rx) + "    上行 " + formatTraffic(n.tx))
+                Small(traffic.ifBlank { "速率未提供" })
             }
         }
         OpsDeviceInline(row.d.node)
@@ -199,7 +249,9 @@ internal fun Monitors(
             }
         }
     }
-    val stale = ui.fleetError != null || s.fleet == null || stamp - s.fleet.now > 60
+    val stale =
+        ui.fleetError != null || !ui.fresh || s.fleet == null || s.fleet.now <= 0L ||
+            stamp - s.fleet.now > 60
     val hosts = Device.visible(s).map { HostView(it, s, stamp, stale) }
     var position by rememberSaveable { mutableIntStateOf(0) }
     var order by rememberSaveable { mutableIntStateOf(0) }
@@ -219,8 +271,9 @@ internal fun Monitors(
                     )) &&
                     when (position) {
                         1 -> it.live
-                        2 -> it.warnings.isNotEmpty()
-                        3 -> !it.live
+                        2 -> it.hostStatus != Freshness.Offline && !it.live
+                        3 -> it.hostStatus == Freshness.Offline
+                        4 -> it.warnings.isNotEmpty()
                         else -> true
                     } &&
                     (group.isBlank() || group !in groups || it.d.group == group)
@@ -258,15 +311,32 @@ internal fun Monitors(
             }
         if (s.pairing != null && !s.servicesReady) item {
             Notice("已保留手机绑定。连网后会自动恢复服务配置，也可以在连接设置中重试。")
-        } else if (ui.fleetError != null) item { Notice(ui.fleetError + "，显示已缓存的数据。", true) }
+        } else if (ui.fleetError != null) {
+            item {
+                Notice(
+                    ui.fleetError +
+                        if (s.fleet == null) "，暂无缓存读数。" else "，显示已缓存的数据。",
+                    true,
+                )
+            }
+        } else if (s.fleet != null && s.fleet.now <= 0L) {
+            item { Notice("服务未提供采样时间，设备状态未知；保留已有记录。", true) }
+        } else if (s.fleet?.partial == true) {
+            item { Notice("部分服务暂无法连接，保留可用主机的读数；未确认主机不标为离线。", true) }
+        }
         item {
             PanelBox(color = Navy, pad = 17) {
                 Row {
+                    val pending =
+                        hosts.count {
+                            it.hostStatus != Freshness.Offline && !it.live
+                        }
                     listOf(
                             "已显示" to hosts.size,
                             "在线" to hosts.count { it.live },
+                            "待确认" to pending,
+                            "已离线" to hosts.count { it.hostStatus == Freshness.Offline },
                             "负载偏高" to hosts.count { it.warnings.isNotEmpty() },
-                            (if (stale) "待确认" else "未在线") to hosts.count { !it.live },
                         )
                         .forEachIndexed { i, v ->
                             Column(

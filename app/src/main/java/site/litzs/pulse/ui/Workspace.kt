@@ -186,11 +186,28 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
     val f = s.fleet
     val hosts = nodes.filter { it.node != "pc" }
     val today = System.currentTimeMillis() / 1000
-    val stale = status.fleetError != null || f == null || today - f.now > 60
-    val live =
-        hosts.filter { d ->
-            !stale && f?.nodes?.get(d.node)?.let { today - it.seen in -15..45 } == true
+    val clockKnown = f?.now?.let { it > 0L } ?: false
+    val stale =
+        status.fleetError != null || !status.fresh || f == null || !clockKnown ||
+            today - f.now > 60
+    val partial = f?.partial == true
+    val nodeFreshness =
+        hosts.associate { d ->
+            val sample = f?.nodes?.get(d.node)
+            val base =
+                when {
+                    sample?.online == false || sample?.status?.trim()?.lowercase() == "offline" ->
+                        Freshness.Offline
+                    !clockKnown -> Freshness.Missing
+                    else -> sample?.freshness(today) ?: Freshness.Missing
+                }
+            d.node to
+                if (f?.localMissing == true && d.node == "seoul" && base != Freshness.Offline)
+                    Freshness.Missing
+                else base
         }
+    val live =
+        hosts.filter { d -> !stale && nodeFreshness[d.node] == Freshness.Valid }
     val colored = listOf(Foam, Lilac, Apricot, Color(0xffe0b4e4), Color(0xffc9dba9))
     var picked by rememberSaveable { mutableIntStateOf(0) }
     val segment = hosts.chunked(3).getOrNull(picked) ?: hosts.take(3)
@@ -201,16 +218,36 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Dot(if (live.isEmpty()) Apricot else Foam)
-                Caption(if (f == null) "设备监控" else if (stale) "上次记录" else "主机负载", Color.White)
+                Caption(
+                    when {
+                        f == null -> "设备监控"
+                        stale -> "上次记录"
+                        partial -> "部分服务不可用 · 主机负载"
+                        else -> "主机负载"
+                    },
+                    Color.White,
+                )
                 Spacer(Modifier.weight(1f))
-                Small(f?.let { minuteTime(it.now) + " 更新" } ?: "等待采样", Cloud)
+                Small(
+                    f?.let {
+                        if (it.now > 0L) minuteTime(it.now) + " 更新" else "采样时间未知"
+                    } ?: "等待采样",
+                    Cloud,
+                )
                 Glyph(Mark.NEXT, Cloud, 14.dp)
             }
             Row(verticalAlignment = Alignment.Bottom) {
                 if (stale) {
-                    Strong(hosts.size.toString(), 39, Color.White)
+                    Strong(if (f == null) "—" else hosts.size.toString(), 39, Color.White)
                     Small(
-                        " 台服务器  ·  " + if (f == null) "等待连接" else "暂无实时数据",
+                        " 台服务器  ·  " +
+                            when {
+                                f == null -> "等待连接"
+                                f.now <= 0L -> "采样时间未知"
+                                status.fleetError != null -> "无法确认 · 显示缓存"
+                                !status.fresh -> "显示缓存 · 尚未刷新"
+                                else -> "暂无实时数据"
+                            },
                         Cloud,
                         Modifier.padding(bottom = 8.dp),
                     )
@@ -222,9 +259,9 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 val warn =
                     live.count {
-                        f!!
-                            .nodes[it.node]!!
-                            .issues(s.nodeOptions[it.node] ?: NodeOptions())
+                        f?.nodes?.get(it.node)
+                            ?.issues(s.nodeOptions[it.node] ?: NodeOptions())
+                            .orEmpty()
                             .isNotEmpty()
                     }
                 if (warn > 0) Tag(warn.toString() + " 台负载偏高", Apricot, Color(0xff483e42))
@@ -271,6 +308,7 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
             ) {
                 segment.forEachIndexed { i, d ->
                     val m = f?.nodes?.get(d.node)
+                    val sampleState = nodeFreshness[d.node] ?: Freshness.Missing
                     Column(Modifier.weight(1f)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -280,8 +318,14 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
                             Small(d.short, Cloud, Modifier.weight(1f), 1)
                         }
                         Strong(
-                            if (d in live) value(m?.cpu)
-                            else if (m == null) "待连接" else "上次 " + value(m.cpu),
+                            when {
+                                d in live -> value(m?.takeIf { it.cpuKnown }?.cpu)
+                                m == null -> "待连接"
+                                sampleState == Freshness.Offline -> "已离线"
+                                f?.localMissing == true && d.node == "seoul" -> "服务暂不可用"
+                                sampleState == Freshness.Missing -> "缺少采样"
+                                else -> "上次 " + value(m?.let { n -> n.cpu.takeIf { n.cpuKnown } })
+                            },
                             if (d in live) 19 else 14,
                             colored[i],
                         )
@@ -592,12 +636,41 @@ internal fun Workspace(
                         Glyph(Mark.NEXT, Quiet, 15.dp)
                     }
                     val single = subs.singleOrNull()
-                    val windows = single?.currentQuotaWindows(now).orEmpty()
-                    if (single != null && windows.isNotEmpty()) {
-                        val failed = single.id in failures
-                        if (failed) {
-                            val lastSample = single.measuredAt?.let { " · 上次采样 " + minuteTime(it) }.orEmpty()
-                            Small("最近同步失败" + lastSample, Copper, Modifier.padding(top = 6.dp))
+                    val reading =
+                        single?.let { it.quotaReading(now, failed = it.id in failures) }
+                    val windows = reading?.windows.orEmpty()
+                    if (
+                        single != null && reading != null &&
+                            (windows.isNotEmpty() || reading.failed ||
+                                (reading.freshness != Freshness.Valid &&
+                                    single.id != AiProvider.QWEN.id && single.balance.isBlank()))
+                    ) {
+                        val failed = reading.failed
+                        val failureReason =
+                            settings.quotaProviderFailureReasons[single.id].orEmpty()
+                        val lastSample =
+                            single.measuredAt?.let { " · 上次采样 " + minuteTime(it) }.orEmpty()
+                        val note =
+                            when {
+                                failed ->
+                                    "最近同步失败" +
+                                        (if (failureReason.isNotBlank()) " · $failureReason" else "") +
+                                        lastSample +
+                                        (if (reading.freshness != Freshness.Valid)
+                                            " · " + reading.reason()
+                                        else "")
+                                reading.freshness != Freshness.Valid ->
+                                    (if (reading.freshness == Freshness.Stale) "额度采样已过期"
+                                    else "暂无有效读数") +
+                                        lastSample + " · " + reading.reason()
+                                else -> null
+                            }
+                        if (note != null) {
+                            Small(
+                                note,
+                                if (failed || reading.freshness == Freshness.Stale) Copper else Quiet,
+                                Modifier.padding(top = 6.dp),
+                            )
                         }
                         windows.take(2).forEachIndexed { i, window ->
                             val color = if (failed) Quiet else if (i == 0) Lime else Tide
@@ -642,15 +715,18 @@ internal fun Workspace(
                                 Column(Modifier.weight(1f)) {
                                     Strong(single.name + "  ·  " + quotaPeriod(window.label), 15)
                                     Small(
-                                        if (window.resetsAt != null) resetHint(window.resetsAt, now)
-                                        else "采样于 " + minuteTime(single.measuredAt),
-                                        lines = 1,
+                                        listOfNotNull(
+                                            window.resetsAt?.let { resetHint(it, now) },
+                                            (if (failed) "上次采样 " else "采样于 ") +
+                                                minuteTime(single.measuredAt),
+                                        ).joinToString(" · "),
+                                        lines = 2,
                                     )
                                 }
                             }
                         }
                     } else if (subs.isNotEmpty()) {
-                        SubscriptionPages(subs, now, failures)
+                        SubscriptionPages(subs, now, failures, settings.quotaProviderFailureReasons)
                     }
                 }
             }
@@ -765,6 +841,7 @@ internal fun SubscriptionPages(
     subscriptions: List<Subscription>,
     now: Long = System.currentTimeMillis() / 1000,
     failures: Set<String> = emptySet(),
+    failureReasons: Map<String, String> = emptyMap(),
 ) {
     if (subscriptions.isEmpty()) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -789,10 +866,14 @@ internal fun SubscriptionPages(
                             Spacer(Modifier.weight(1f))
                             continue
                         }
-                        val slot = item.currentQuotaWindows(now).firstOrNull()
-                        val failed = item.id in failures
+                        val reading = item.quotaReading(now, failed = item.id in failures)
+                        val slot = reading.windows.firstOrNull()
+                        val failed = reading.failed
+                        val failureReason = failureReasons[item.id].orEmpty()
+                        val fresh = reading.freshness == Freshness.Valid
                         val color = when {
                             failed -> Quiet
+                            !fresh -> Quiet
                             slot != null && slot.remaining < 15 -> Copper
                             else -> accents[i]
                         }
@@ -800,7 +881,12 @@ internal fun SubscriptionPages(
                             .background(fills[i]).padding(horizontal = 10.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Strong(item.name, 13, Print)
-                            val amount = slot?.let { quotaPercent(it.remaining) } ?: item.balance.ifBlank { "—" }
+                            val amount =
+                                when {
+                                    slot != null -> quotaPercent(slot.remaining)
+                                    fresh && item.balance.isNotBlank() -> item.balance
+                                    else -> "—"
+                                }
                             Strong(amount, if (amount.length > 6) 15 else 20, color)
                             if (slot != null) {
                                 Box(Modifier.fillMaxWidth().height(5.dp).background(Navy.copy(.10f), CircleShape)) {
@@ -810,14 +896,23 @@ internal fun SubscriptionPages(
                             } else Spacer(Modifier.height(5.dp))
                             Small(when {
                                 slot != null -> slot.label + "剩余"
-                                item.balance.isNotBlank() -> "余额 " + item.currency
                                 item.id == AiProvider.QWEN.id -> "官方控制台"
+                                reading.freshness == Freshness.Stale -> "采样已过期"
+                                reading.freshness == Freshness.Missing -> "缺少采样时间"
+                                fresh && item.balance.isNotBlank() -> "余额 " + item.currency
                                 else -> "暂无有效读数"
                             }, color)
                             if (failed) {
-                                Small("同步失败", Copper, lines = 1)
-                                item.measuredAt?.let { Small("上次采样 " + minuteTime(it)) }
+                                Small(
+                                    if (failureReason.isNotBlank()) "同步失败 · $failureReason"
+                                    else "同步失败",
+                                    Copper,
+                                    lines = 1,
+                                )
+                            } else if (!fresh) {
+                                Small(reading.reason(), Copper, lines = 1)
                             }
+                            Small("采样于 " + minuteTime(item.measuredAt), Quiet, lines = 1)
                         }
                     }
                 }

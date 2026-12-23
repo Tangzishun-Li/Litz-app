@@ -43,6 +43,107 @@ class QuotaFormatTest {
         assertNull(listOf(go, balance).nextQuotaReset(200))
     }
 
+    @Test fun quotaReadingSeparatesRealZeroMissingStaleAndFailedCache() {
+        val now = 1_000_000L
+        val zero = Subscription(
+            "opencode-go",
+            "OpenCode Go",
+            "",
+            windows = listOf(QuotaWindow("7d", 0.0, now + 3600)),
+            measuredAt = now - 10,
+        )
+        val valid = zero.quotaReading(now)
+        assertEquals(Freshness.Valid, valid.freshness)
+        assertFalse(valid.failed)
+        assertEquals(listOf(0.0), valid.windows.map { it.remaining })
+        assertEquals(Freshness.Valid, zero.quotaFreshness(now))
+
+        val missing = zero.copy(measuredAt = null).quotaReading(now)
+        assertEquals(Freshness.Missing, missing.freshness)
+        assertTrue(missing.windows.isEmpty())
+        assertTrue(missing.reason().contains("缺少采样时间"))
+
+        val stale = zero.copy(measuredAt = now - QUOTA_DISPLAY_MAX_AGE_SECONDS - 1).quotaReading(now)
+        assertEquals(Freshness.Stale, stale.freshness)
+        assertTrue(stale.windows.isEmpty())
+        assertTrue(stale.reason().contains("24"))
+
+        val failedFresh = zero.quotaReading(now, failed = true)
+        assertEquals(Freshness.Valid, failedFresh.freshness)
+        assertTrue(failedFresh.failed)
+        assertEquals(listOf(0.0), failedFresh.windows.map { it.remaining })
+        val failedStale = stale.quotaReading(now, failed = true)
+        assertTrue(failedStale.failed)
+        assertEquals(Freshness.Stale, failedStale.freshness)
+        assertTrue(failedStale.windows.isEmpty())
+
+        val codexEdge = zero.copy(
+            id = "codex-local",
+            measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS,
+        )
+        assertEquals(Freshness.Valid, codexEdge.quotaReading(now).freshness)
+        assertEquals(
+            Freshness.Stale,
+            codexEdge.copy(measuredAt = codexEdge.measuredAt!! - 1).quotaReading(now).freshness,
+        )
+        assertEquals(
+            Freshness.Valid,
+            codexEdge.copy(measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS - 1)
+                .copy(id = "deepseek", balance = "1.00", currency = "CNY", windows = emptyList())
+                .quotaReading(now).freshness,
+        )
+    }
+
+    @Test fun staleOrMissingQuotaNeverReportsRecovery() {
+        val now = 1_000_000L
+        val prefs = QuotaAlertPrefs(enabled = true, threshold = 20)
+        val key = quotaAlertWindowKey("go", "7d", now + 3600)
+        val low = Subscription(
+            "go",
+            "Go",
+            "",
+            windows = listOf(QuotaWindow("7d", 10.0, now + 3600)),
+            measuredAt = now - 60,
+        )
+        val first = planQuotaAlert(
+            QuotaAlertState(),
+            "acct",
+            prefs,
+            scanQuotaAlerts(listOf(low), emptySet(), now, 20),
+            canDeliver = true,
+        )
+        assertEquals(QuotaAlertAction.POST_LOW, first.action)
+        assertEquals(setOf(key), first.state.low)
+        for (stale in listOf(
+            low.copy(measuredAt = now - QUOTA_ALERT_MAX_AGE_SECONDS - 1),
+            low.copy(measuredAt = null),
+            low.copy(windows = listOf(QuotaWindow("7d", 10.0, now - 1))),
+        )) {
+            val plan = planQuotaAlert(
+                first.state,
+                "acct",
+                prefs,
+                scanQuotaAlerts(listOf(stale), emptySet(), now, 20),
+                canDeliver = true,
+            )
+            assertEquals(QuotaAlertAction.NONE, plan.action)
+            assertEquals(setOf(key), plan.state.low)
+        }
+        val recovered = planQuotaAlert(
+            first.state,
+            "acct",
+            prefs,
+            scanQuotaAlerts(
+                listOf(low.copy(windows = listOf(QuotaWindow("7d", 90.0, now + 3600)))),
+                emptySet(),
+                now,
+                20,
+            ),
+            canDeliver = true,
+        )
+        assertEquals(QuotaAlertAction.POST_RECOVERY, recovered.action)
+    }
+
     @Test fun strictLocalTimesRoundTrip() {
         assertEquals("2026-01-19 18:30",quotaTime(parseQuotaTime("2026-01-19 18:30")))
         assertTrue(runCatching{parseQuotaTime("2026-02-30 18:30")}.isFailure)

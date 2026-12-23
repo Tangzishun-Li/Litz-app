@@ -46,12 +46,25 @@ internal fun providerReading(provider: AiProvider, body: JSONObject, at: Long): 
         raw?.takeIf { it.isNotBlank() && it != "null" }?.let { Instant.parse(it).epochSecond }
     return when (provider) {
         AiProvider.CODEX -> {
+            val source = JSONObject(body.toString())
+            if (!source.has("measuredAt") && source.has("measured_at")) {
+                source.opt("measured_at")?.let { source.put("measuredAt", it) }
+            }
+            val missingTime = !source.has("measuredAt") || source.isNull("measuredAt")
+            val candidate = JSONObject(source.toString())
+            if (missingTime) candidate.put("measuredAt", 1L)
             val snapshot =
-                JSONObject().put("version", 1).put("subscriptions", org.json.JSONArray().put(body))
-            importQuotaSnapshot(snapshot.toString())
-                .single()
-                .also { require(it.id == provider.id && it.windows.isNotEmpty()) }
-                .copy(source = "官方用量 · 服务器", name = provider.title)
+                JSONObject().put("version", 1).put("subscriptions", org.json.JSONArray().put(candidate))
+            val parsed =
+                importQuotaSnapshot(snapshot.toString())
+                    .single()
+                    .also { require(it.id == provider.id && it.windows.isNotEmpty()) }
+            parsed
+                .copy(
+                    measuredAt = if (missingTime) null else parsed.measuredAt,
+                    source = "官方用量 · 服务器",
+                    name = provider.title,
+                )
         }
         AiProvider.QWEN -> error("请在百炼个人控制台查看")
         AiProvider.MINIMAX -> {
@@ -328,7 +341,7 @@ internal class QuotaService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            repo.markQuotaProviderFailed(p.id, scope)
+            repo.markQuotaProviderFailed(p.id, scope, connectionMessage(e))
             throw e
         }
         checkRefreshScope(scope)

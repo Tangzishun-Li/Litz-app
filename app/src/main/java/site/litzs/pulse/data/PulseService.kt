@@ -137,22 +137,89 @@ data class NodeSample(
     val tx: Double,
     val uptime: Long,
     val history: List<Float>,
+    val online: Boolean? = null,
+    val status: String? = null,
+    val cpuKnown: Boolean = true,
+    val memoryKnown: Boolean = true,
+    val diskKnown: Boolean = true,
+    val coresKnown: Boolean = true,
+    val memoryGbKnown: Boolean = true,
+    val diskGbKnown: Boolean = true,
+    val rxKnown: Boolean = true,
+    val txKnown: Boolean = true,
+    val uptimeKnown: Boolean = true,
 ) {
+    val hasObservation: Boolean
+        get() = seen > 0L || online != null || status != null ||
+            cpuKnown || memoryKnown || diskKnown || coresKnown || memoryGbKnown ||
+            diskGbKnown || rxKnown || txKnown || uptimeKnown
+
     companion object {
+        private fun number(j: JSONObject, vararg keys: String): Double? =
+            keys.firstNotNullOfOrNull { key ->
+                if (!j.has(key) || j.isNull(key)) null
+                else runCatching { j.getDouble(key) }.getOrNull()?.takeIf { it.isFinite() }
+            }
+
+        private fun whole(j: JSONObject, vararg keys: String): Long? =
+            keys.firstNotNullOfOrNull { key ->
+                if (!j.has(key) || j.isNull(key)) null
+                else runCatching { j.getLong(key) }.getOrNull()
+            }
+
         fun parse(j: JSONObject): NodeSample {
-            val h = j.getJSONArray("history")
+            val cpu = number(j, "cpu", "cpu_percent", "cpuPercent")
+            val memory = number(j, "memory", "memory_percent", "memoryPercent")
+            val disk = number(j, "disk", "disk_percent", "diskPercent")
+            val cores = whole(j, "cores", "cpu_count", "cpuCount")
+            val memoryGb = number(j, "memory_gb", "memoryGb")
+            val diskGb = number(j, "disk_gb", "diskGb")
+            val rx = number(j, "rx", "rx_kibps", "rxKiBps")
+            val tx = number(j, "tx", "tx_kibps", "txKiBps")
+            val uptime = whole(j, "uptime", "uptime_seconds", "uptimeSeconds")
+            val seen = whole(
+                j, "seen", "measured_at", "measuredAt", "collected_at", "collectedAt"
+            )?.takeIf { it > 0L } ?: 0L
+            val h = j.optJSONArray("history")
+            val history: List<Float> =
+                if (h == null) emptyList()
+                else (0 until h.length()).mapNotNull { i ->
+                    runCatching {
+                        h.optJSONArray(i)?.let { row ->
+                            row.optDouble(1).takeIf { it.isFinite() }?.toFloat()
+                        }
+                    }.getOrNull()
+                }
+            val online =
+                if (j.has("online") && !j.isNull("online")) {
+                    runCatching { j.getBoolean("online") }.getOrNull()
+                } else null
+            val status =
+                j.optString("status", "").trim().lowercase()
+                    .takeIf { it in setOf("valid", "stale", "missing", "offline") }
             return NodeSample(
-                j.getLong("seen"),
-                j.getDouble("cpu"),
-                j.getInt("cores"),
-                j.getDouble("memory"),
-                j.getDouble("memory_gb"),
-                j.getDouble("disk"),
-                j.getDouble("disk_gb"),
-                j.getDouble("rx"),
-                j.getDouble("tx"),
-                j.getLong("uptime"),
-                (0 until h.length()).map { h.getJSONArray(it).getDouble(1).toFloat() },
+                seen = seen,
+                cpu = cpu ?: 0.0,
+                cores = cores?.toInt() ?: 0,
+                memory = memory ?: 0.0,
+                memoryGb = memoryGb ?: 0.0,
+                disk = disk ?: 0.0,
+                diskGb = diskGb ?: 0.0,
+                rx = rx ?: 0.0,
+                tx = tx ?: 0.0,
+                uptime = uptime ?: 0L,
+                history = history,
+                online = online,
+                status = status,
+                cpuKnown = cpu != null,
+                memoryKnown = memory != null,
+                diskKnown = disk != null,
+                coresKnown = cores != null,
+                memoryGbKnown = memoryGb != null,
+                diskGbKnown = diskGb != null,
+                rxKnown = rx != null,
+                txKnown = tx != null,
+                uptimeKnown = uptime != null,
             )
         }
     }
@@ -197,21 +264,35 @@ data class Fleet(
     val desktop: DesktopRoute? = null,
     val pcMetrics: PcMetrics? = null,
     val linked: Map<String, LinkedNode> = emptyMap(),
+    val hubMissing: Boolean = false,
+    val localMissing: Boolean = false,
 ) {
-    fun live(node: NodeSample?) = node != null && now - node.seen in 0..35
+    val partial: Boolean
+        get() = hubMissing || localMissing
+
+    fun live(node: NodeSample?) = node?.freshness(now) == Freshness.Valid
 
     companion object {
         fun parse(raw: String): Fleet {
             val j = JSONObject(raw)
-            val nodes = j.getJSONObject("nodes")
+            val nodes = j.optJSONObject("nodes") ?: JSONObject()
+            val now = j.optLong("now", 0L).takeIf { it > 0L } ?: 0L
+            val linked =
+                runCatching { parseLinks(j.optJSONObject("linked")) }.getOrDefault(emptyMap())
             return Fleet(
-                j.getLong("now"),
+                now,
                 (listOf("pc", "windows", "linux", "seoul") +
-                        parseLinks(j.optJSONObject("linked")).keys)
-                    .associateWith { nodes.optJSONObject(it)?.let(NodeSample::parse) },
-                j.optJSONObject("desktop")?.let(DesktopRoute::parse),
-                j.optJSONObject("pc_metrics")?.let(PcMetrics::parse),
-                parseLinks(j.optJSONObject("linked")),
+                        linked.keys)
+                    .associateWith { id ->
+                        nodes.optJSONObject(id)?.let { obj ->
+                            runCatching { NodeSample.parse(obj) }.getOrNull()
+                        }
+                    },
+                j.optJSONObject("desktop")?.let { runCatching { DesktopRoute.parse(it) }.getOrNull() },
+                j.optJSONObject("pc_metrics")?.let { runCatching { PcMetrics.parse(it) }.getOrNull() },
+                linked,
+                j.optBoolean("hub_missing", false),
+                j.optBoolean("local_missing", false),
             )
         }
     }
@@ -376,7 +457,9 @@ object PulseService {
         val local =
             async(Dispatchers.IO) {
                 try {
-                    JSONObject(Seoul.read(profile, "/node")).also { NodeSample.parse(it) }
+                    JSONObject(Seoul.read(profile, "/node")).also {
+                        require(NodeSample.parse(it).hasObservation)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -393,7 +476,9 @@ object PulseService {
                     .put("nodes", JSONObject())
                     .put("hub_missing", true)
             }
-        local.await()?.let { seoul ->
+        val localSample = local.await()
+        if (localSample == null) result.put("local_missing", true)
+        localSample?.let { seoul ->
             val nodes = result.getJSONObject("nodes")
             (seoul.remove("labels") as? JSONObject)?.let { result.put("labels", it) }
             val linked = seoul.remove("linked") as? JSONObject ?: JSONObject()

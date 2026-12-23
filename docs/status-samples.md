@@ -1,0 +1,37 @@
+# 状态判定合成样本表（A1）
+
+手机端与桌面参考使用同一组脱敏合成输入，时间均为 Unix 秒。手机端规则集中在 [StatusRules.kt](../app/src/main/java/site/litzs/pulse/data/StatusRules.kt)，设备解析在 [PulseService.kt](../app/src/main/java/site/litzs/pulse/data/PulseService.kt)，显示入口在 [Monitors.kt](../app/src/main/java/site/litzs/pulse/ui/Monitors.kt)、[Workspace.kt](../app/src/main/java/site/litzs/pulse/ui/Workspace.kt) 和 [SubscriptionDesk.kt](../app/src/main/java/site/litzs/pulse/ui/SubscriptionDesk.kt)。桌面只读参考为 `eca01a5e6896ed3c290349c4beacce335702369b` 的 `Freshness`（有效/过期/未采/确证离线）与 35 秒主机新鲜度、Codex 2 小时展示阈值；本批未改桌面详情树或 C2。
+
+## 设备监控与工作台
+
+| 样本 | 合成输入（`now=1000`） | 手机端判定与显示 | 桌面参考 `eca01a5` | 防回归要点 |
+| --- | --- | --- | --- | --- |
+| 真实零用量 | `{"seen":995,"cpu":0,"memory":0,"disk":0}` | `有效`，在线；卡片显示 `0%`，不显示 `—` | `host_freshness` 为 `Valid`，读数 0 仍是有效读数 | 0 不能被当成缺失 |
+| 无数据/旧服务缺时间 | `{}` 或缺少 `seen/measured_at/collectedAt` | `未采` 或 `缺少采样时间`/`缺少有效读数`；卡片显示真实采样时刻或 `采样时间未知`，不显示假零 | `Missing`；缺少 `measuredAt` 且有读数时不会变为在线 | 缺字段不导致整组解析失败 |
+| 采样过期 | `{"seen":964,"cpu":10,"memory":40}`（年龄 36 秒） | `过期`，显示 `采样已过期` 与上次时间；**不叫离线** | `Stale`；超过 35 秒只降为过期 | 模糊的旧样本不能被推断为确证离线 |
+| 明确主机离线 | `{"seen":990,"online":false}` 或 `{"status":"offline"}` | `确证离线`，显示 `已离线`；保留最后采样时刻 | 详情 `status=offline` → `Offline`（`确证离线`） | 只有明确状态才显示离线 |
+| 网络失败看缓存 | `fleetError != null` + 已有 `fleet` | 提示“显示已缓存的数据”；总览在线/待确认显示 `—`，卡片标 `上次记录`；不把全部主机写成未在线 | 整次刷新失败保留上次报告并标“断网”；`REVOKED` 清除本次只读结果 | 断网不能把七台主机一起误报离线 |
+| 失去授权 | `/nodes` 返回 401/403，或签名/绑定失效 | 保留错误原因横幅，明确“暂时无法确认”；不进入正常在线状态 | 只读授权撤销后清除只读结果并提示重新授权 | 授权错误与服务离线分开 |
+| 个别服务异常 | `hub_missing:true` 或 `local_missing:true`，其余节点仍新鲜 | 仅提示“部分服务暂无法连接”；可确认节点仍有效，旧样本只标过期，来源失败节点标 `服务暂不可用` | 详情失败保留摘要；节点按逐项状态处理 | 单侧断网不能把整组设备标离线 |
+| 设备端桌面通道 | `desktop.checked=100, online=true` | 35 秒内 `Online`；36 秒 `Stale`（状态已过期）；`online=false` 为 `Offline`（已离线）；缺 `online/checked` 为 `Missing`（待确认） | `Host::live` 要求 `online`、采样时间在 35 秒内且有读数 | 未知、离线、过期四态独立 |
+
+手机端总览/工作台主机卡状态对应：在线 `Valid`、待确认/已过期 `Stale/Missing`、已离线 `Offline`；`hub_missing/local_missing` 是来源状态，不改变单个主机是否有效。
+
+## 额度显示与提醒
+
+| 样本 | 合成输入（`now=1_000_000`） | 手机端判定与显示 | 防回归要点 |
+| --- | --- | --- | --- |
+| 真实零余额/额度 | `measuredAt=999990`，窗口 `remaining=0`，`resetsAt>now` | `Valid`，显示 `0%`；非 Codex 最长 24 小时，Codex 最长 2 小时 | 明确 0% 仍有效，不写 `—` |
+| 缺少采样时间（旧接口/旧快照） | `measuredAt=null`，窗口仍存在 | `Missing`，显示 `缺少采样时间`，不显示数值、不当成 0% 或恢复 | 旧 Codex 响应缺少 `measuredAt` 时保留原始窗口但采样时间未知 |
+| 采样已过期 | 非 Codex `measuredAt=now-24h-1`，或 Codex `now-2h-1` | `Stale`，显示 `额度采样已过期 · 距上次采样已超过 24/2 小时`；不显示当前数值 | Codex 7200 秒边界含端点；过期窗口不写零 |
+| 同步失败（缓存新鲜） | `failed=true` 且采样仍在阈值内 | 仅该服务标 `最近同步失败 · <原因>`，数值标为上次/缓存并显示上次采样时间；其他服务照常 | 个别服务异常不扩大为全部额度异常 |
+| 同步失败（缓存过期） | `failed=true` 且采样超阈值 | 失败原因 + 过期依据；隐藏当前数值，标 `上次余额`（若有）与采样时间 | 失败不能把过期缓存写零 |
+| 重置换算过期窗口 | `resetsAt<=now` | 该窗口从当前窗口移除；没有当前窗口时显示“暂无有效读数/已过期”，不显示 0% | 重置时间过去不是补充额度，也不是恢复证据 |
+| 低余量提醒恢复 | 先前低余量，后续 epoch 过期、缺失、失败或无窗口 | 保持低余量状态，不发送恢复；只有同一账号、同一窗口的新鲜有效读数不再低于阈值才恢复 | 过期/失败不误报恢复 |
+| 旧服务字段兼容 | 缺少可选 `status`、`measured_at`、`collected_at` 或数值字段 | `status/online` 缺失时按时间与读数判断；时间缺失显示未知；缺失指标使用“未提供”占位，不用 0 填充；失败原因按服务 ID 保存并在成功/换绑/移除时清理 | 解析不因单个节点或旧字段失败 |
+
+## 合成验证入口
+
+- JVM 规则：`FleetTest`（[FleetTest.kt](../app/src/test/java/site/litzs/pulse/FleetTest.kt)）与 `QuotaFormatTest`（[QuotaFormatTest.kt](../app/src/test/java/site/litzs/pulse/QuotaFormatTest.kt)）覆盖设备/桌面路由四态、真实零值、缺失时间、部分来源失败、额度 2/24 小时边界、失败缓存及不过期误报恢复。
+- 已登记仪器测试：`MobileShelfTest.syntheticStatusSamples`（[MobileShelfTest.kt](../app/src/androidTest/java/site/litzs/pulse/MobileShelfTest.kt)）用 Android `org.json` 锁定旧字段/新可选字段、`hub_missing/local_missing`、桌面路由四态与缺少 `measuredAt` 的 Codex 样本。
+- 全部样本为合成字符串；未使用真实账号、服务地址、令牌、订阅、设备或生产数据。

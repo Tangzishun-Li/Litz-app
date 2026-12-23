@@ -49,6 +49,7 @@ data class SettingsState(
     val servicesReady: Boolean = false,
     val serverLabels: Map<String,String> = emptyMap(),
     val quotaProviderFailures: Set<String> = emptySet(),
+    val quotaProviderFailureReasons: Map<String, String> = emptyMap(),
     val quotaDocumentFailed: Boolean = false,
     val quotaAlertGenerations: Map<String, Long> = emptyMap(),
 )
@@ -120,6 +121,7 @@ class SettingsRepository(context: Context) {
         androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_quota_ids")
     private val keyQuotaProviderFailures =
         androidx.datastore.preferences.core.stringSetPreferencesKey("quota_provider_failures")
+    private val keyQuotaFailureReasons = stringPreferencesKey("quota_provider_failure_reasons")
     private val keyQuotaDocumentFailed = booleanPreferencesKey("quota_document_failed")
     private fun alertGeneration(id: String) =
         androidx.datastore.preferences.core.longPreferencesKey("quota_alert_generation_$id")
@@ -137,6 +139,46 @@ class SettingsRepository(context: Context) {
                 throw throwable
             }
         }
+
+    private fun decodeFailureReasons(raw: String?): Map<String, String> =
+        runCatching {
+                if (raw.isNullOrBlank()) emptyMap()
+                else {
+                    val obj = JSONObject(raw)
+                    obj.keys().asSequence().mapNotNull { key ->
+                        obj.optString(key, "").trim().takeIf { it.isNotEmpty() }?.let { key to it }
+                    }.toMap()
+                }
+            }
+            .getOrDefault(emptyMap())
+
+    private fun encodeFailureReasons(reasons: Map<String, String>): String =
+        JSONObject().apply { reasons.forEach { (key, value) -> put(key, value) } }.toString()
+
+    private fun cleanFailureReason(raw: String): String =
+        raw.trim().map { if (it.isISOControl()) ' ' else it }.joinToString("").take(160)
+
+    private fun clearProviderFailure(prefs: MutablePreferences, id: String) {
+        val left = prefs[keyQuotaProviderFailures].orEmpty() - id
+        if (left.isEmpty()) prefs.remove(keyQuotaProviderFailures)
+        else prefs[keyQuotaProviderFailures] = left
+        val reasons = decodeFailureReasons(prefs[keyQuotaFailureReasons]) - id
+        if (reasons.isEmpty()) prefs.remove(keyQuotaFailureReasons)
+        else prefs[keyQuotaFailureReasons] = encodeFailureReasons(reasons)
+    }
+
+    private fun setProviderFailed(prefs: MutablePreferences, id: String, reason: String) {
+        val failures = prefs[keyQuotaProviderFailures].orEmpty() + id
+        prefs[keyQuotaProviderFailures] = failures
+        val reasons =
+            decodeFailureReasons(prefs[keyQuotaFailureReasons])
+                .filterKeys { it in failures }
+                .toMutableMap()
+        val clean = cleanFailureReason(reason)
+        if (clean.isNotEmpty()) reasons[id] = clean
+        if (reasons.isEmpty()) prefs.remove(keyQuotaFailureReasons)
+        else prefs[keyQuotaFailureReasons] = encodeFailureReasons(reasons)
+    }
 
     /** Explicit, credential-free allowlist. New settings are device-only until reviewed. */
     internal suspend fun portable():JSONObject {
@@ -198,6 +240,7 @@ class SettingsRepository(context: Context) {
     private fun bumpQuotaAuth(prefs: MutablePreferences) {
         prefs[keyQuotaAuthEpoch] = (prefs[keyQuotaAuthEpoch] ?: 0L) + 1L
         prefs.remove(keyQuotaProviderFailures)
+        prefs.remove(keyQuotaFailureReasons)
         prefs.remove(keyQuotaDocumentFailed)
     }
 
@@ -303,6 +346,7 @@ class SettingsRepository(context: Context) {
                 quotaDocument = prefs[keyQuotaDocument].orEmpty(),
                 hiddenSubscriptions = prefs[keyInvisible].orEmpty(),
                 quotaProviderFailures = prefs[keyQuotaProviderFailures].orEmpty(),
+                quotaProviderFailureReasons = decodeFailureReasons(prefs[keyQuotaFailureReasons]),
                 quotaDocumentFailed = prefs[keyQuotaDocumentFailed] == true,
                 quotaAlertGenerations = AiProvider.entries.filter { it.requiresKey }.associate {
                     it.id to (prefs[alertGeneration(it.id)] ?: 0L)
@@ -340,18 +384,32 @@ class SettingsRepository(context: Context) {
             if (it[keyPairing]?.let(Pairing::parse) != profile) return@edit
             val incoming = JSONObject(raw)
             val previous = it[keyFleet]?.let(::JSONObject)
-            if (incoming.getLong("now") < (previous?.optLong("now") ?: 0L)) return@edit
+            val incomingNow = incoming.optLong("now", 0L)
+            val previousNow = previous?.optLong("now", 0L) ?: 0L
+            if (incomingNow > 0L && incomingNow < previousNow) return@edit
             if (profile.url == PhoneIdentity.HUB)
                 ServiceProfile.updateLabels(RecoveredProfile.labels(incoming.remove("labels") as? JSONObject))
-            val nodes = incoming.getJSONObject("nodes")
+            val nodes = incoming.optJSONObject("nodes") ?: JSONObject().also { incoming.put("nodes", it) }
             val prior = previous?.optJSONObject("nodes")
+            fun nodeTime(value: JSONObject?): Long =
+                value?.let { node ->
+                    listOf("seen", "measured_at", "measuredAt", "collected_at", "collectedAt")
+                        .firstNotNullOfOrNull { key ->
+                            if (node.has(key) && !node.isNull(key)) {
+                                node.optLong(key, 0L).takeIf { it > 0L }
+                            } else null
+                        } ?: 0L
+                } ?: 0L
             if (!incoming.has("linked"))
                 previous?.optJSONObject("linked")?.let { v -> incoming.put("linked", v) }
+            val linkedKeys =
+                runCatching { parseLinks(incoming.optJSONObject("linked")).keys }
+                    .getOrDefault(emptySet())
             for (key in
                 listOf("linux", "windows", "seoul") +
-                    parseLinks(incoming.optJSONObject("linked")).keys) {
+                    linkedKeys) {
                 val old = prior?.optJSONObject(key) ?: continue
-                if (old.optLong("seen") > (nodes.optJSONObject(key)?.optLong("seen") ?: 0))
+                if (nodeTime(old) > nodeTime(nodes.optJSONObject(key)))
                     nodes.put(key, old)
             }
             if (incoming.optBoolean("hub_missing"))
@@ -449,6 +507,10 @@ class SettingsRepository(context: Context) {
             prefs[keySubscriptions] = encodeSubscriptions(merged.values.toList())
             if (failures.isEmpty()) prefs.remove(keyQuotaProviderFailures)
             else if (failures != prefs[keyQuotaProviderFailures].orEmpty()) prefs[keyQuotaProviderFailures] = failures
+            val reasons =
+                decodeFailureReasons(prefs[keyQuotaFailureReasons]).filterKeys { it in failures }
+            if (reasons.isEmpty()) prefs.remove(keyQuotaFailureReasons)
+            else prefs[keyQuotaFailureReasons] = encodeFailureReasons(reasons)
             prefs.remove(keyQuotaDocumentFailed)
         }
     }
@@ -493,11 +555,8 @@ class SettingsRepository(context: Context) {
                 val generation = alertGeneration(record.id)
                 prefs[generation] = (prefs[generation] ?: 0L) + 1L
             }
-            val failures = prefs[keyQuotaProviderFailures].orEmpty()
-            if (record.id in failures) {
-                val left = failures - record.id
-                if (left.isEmpty()) prefs.remove(keyQuotaProviderFailures)
-                else prefs[keyQuotaProviderFailures] = left
+            if (record.id in prefs[keyQuotaProviderFailures].orEmpty()) {
+                clearProviderFailure(prefs, record.id)
             }
             val rows =
                 decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
@@ -510,13 +569,13 @@ class SettingsRepository(context: Context) {
         return accepted
     }
 
-    internal suspend fun markQuotaProviderFailed(id: String, scope: QuotaScope) {
+    internal suspend fun markQuotaProviderFailed(id: String, scope: QuotaScope, reason: String = "") {
         store.edit { prefs ->
             if (!Part.AI.enabled(app)) return@edit
             val current = quotaScopeOf(prefs)
             if (!scope.sameAccount(current.pairing, current.binding, current.authEpoch)) return@edit
             if (decodeSubscriptions(prefs[keySubscriptions]).none { it.id == id }) return@edit
-            prefs[keyQuotaProviderFailures] = prefs[keyQuotaProviderFailures].orEmpty() + id
+            setProviderFailed(prefs, id, reason)
         }
     }
 
@@ -534,7 +593,7 @@ class SettingsRepository(context: Context) {
                 prefs[keyHiddenQuotaIds] = prefs[keyHiddenQuotaIds].orEmpty() + id
             val list = decodeSubscriptions(prefs[keySubscriptions]).filterNot { it.id == id }
             prefs[keySubscriptions] = encodeSubscriptions(list)
-            prefs[keyQuotaProviderFailures] = prefs[keyQuotaProviderFailures].orEmpty() - id
+            clearProviderFailure(prefs, id)
         }
     }
 

@@ -35,10 +35,11 @@ private fun desktopTitle(
         ui.fleetError != null -> "暂时无法确认"
         !ui.fresh -> "最近一次记录"
         else ->
-            when (route?.statusAt(fleet?.now ?: 0)) {
-                true -> "主电脑 RustDesk 在线"
-                false -> "主电脑 RustDesk 离线"
-                null -> "电脑通道状态待确认"
+            when (route?.freshness(fleet?.now ?: 0)) {
+                RouteFreshness.Online -> "主电脑 RustDesk 在线"
+                RouteFreshness.Offline -> "主电脑 RustDesk 已离线"
+                RouteFreshness.Stale -> "主电脑 RustDesk 状态已过期"
+                RouteFreshness.Missing, null -> "电脑通道状态待确认"
             }
     }
 
