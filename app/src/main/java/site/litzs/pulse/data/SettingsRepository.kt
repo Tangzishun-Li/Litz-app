@@ -484,7 +484,7 @@ class SettingsRepository(context: Context) {
         return current().pairing?.takeIf { it == pair }
     }
 
-    suspend fun saveFleet(profile: Pairing, raw: String): FleetSaveResult {
+    internal suspend fun saveFleet(profile: Pairing, raw: String): FleetSaveResult {
         var result = FleetSaveResult.Rejected
         store.edit {
             if (it[keyPairing]?.let(Pairing::parse) != profile) return@edit
