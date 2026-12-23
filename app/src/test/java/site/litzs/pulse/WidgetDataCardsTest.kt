@@ -453,4 +453,92 @@ class WidgetDataCardsTest {
             opsWidgetCompactState(false, false, RefreshPhase.IDLE, "巡检正常"),
         )
     }
+
+    @Test
+    fun largeFontDataPanelsAllocateNonOverlappingTextBands() {
+        fun fits(label: String, size: Float, band: Float, scale: Float) {
+            val line = size.coerceAtLeast(6f) * scale * 1.35f
+            assertTrue("$label line=$line band=$band", line <= band + .05f)
+        }
+
+        for (scale in listOf(1.7f, 2f)) {
+            for (height in listOf(88f, 110f)) {
+                for (index in 0..1) {
+                    val slot = ownedSlotGeometry(height, index, scale, compact = true)
+                    assertTrue(slot.titleY - slot.band * .5f >= slot.slotTop - .01f)
+                    assertTrue(slot.subY + slot.band * .5f <= slot.slotBottom + .01f)
+                    assertTrue(
+                        slot.titleY + slot.band * .5f + slot.gap <=
+                            slot.subY - slot.band * .5f + .01f,
+                    )
+                    fits("owned title", slot.titleSize, slot.band, scale)
+                    fits("owned total", slot.totalSize, slot.band, scale)
+                    fits("owned sub", slot.subSize, slot.band, scale)
+                }
+            }
+        }
+
+        val rss110 = shelfBands(110f, 1.7f, 13f, minOf(38f, 110f * .264f), 11.6f)
+        val rss220 = shelfBands(220f, 1.7f, 13f, minOf(38f, 220f * .264f), 11.6f)
+        val music72 = shelfBands(72f, 1.7f, 12.5f, minOf(22f, 72f * .18f), 11.5f)
+        for ((name, b) in listOf("rss110" to rss110, "rss220" to rss220, "music72" to music72)) {
+            assertTrue("$name header/main", b.headerY + b.headerBand * .5f <= b.mainTop + .01f)
+            assertTrue("$name main/stats", b.mainTop + b.mainBand <= b.statsY - b.statsBand * .5f + .01f)
+            assertTrue("$name main band", b.mainBand > 0f)
+            fits("$name header", b.headerSize, b.headerBand, 1.7f)
+            fits("$name main", b.mainSize, b.mainBand, 1.7f)
+            fits("$name stats", b.statsSize, b.statsBand, 1.7f)
+        }
+        val sideLarge = shelfSidePlan(3, rss220.mainBand, 1.7f)
+        assertEquals(3, sideLarge.rows)
+        assertTrue(sideLarge.band * 3 + sideLarge.gap * 2 <= rss220.mainBand + .01f)
+        fits("side large", sideLarge.fontSize, sideLarge.band, 1.7f)
+        val sideSmall = shelfSidePlan(3, rss110.mainBand, 1.7f)
+        assertTrue(sideSmall.rows in 1..3)
+        assertTrue(sideSmall.band * sideSmall.rows + sideSmall.gap * (sideSmall.rows - 1) <= rss110.mainBand + .01f)
+        fits("side small", sideSmall.fontSize, sideSmall.band, 1.7f)
+
+        for ((area, meta) in listOf(160f to true, 110f to false)) {
+            val b = trafficBands(area, 1.7f)
+            assertEquals(meta, b.showMeta)
+            val metaTop = if (meta) b.metaY - b.metaBand * .5f else b.mainTop
+            assertTrue("traffic header/meta", b.headerY + b.headerBand * .5f <= metaTop + .01f)
+            if (meta) assertTrue(b.metaY + b.metaBand * .5f <= b.mainTop + .01f)
+            assertTrue("traffic main/due", b.mainTop + b.mainBand <= b.dueY - b.dueBand * .5f + .01f)
+            assertTrue(b.dueY + b.dueBand * .5f <= area + .01f)
+            fits("traffic header", b.headerSize, b.headerBand, 1.7f)
+            if (meta) fits("traffic meta", b.metaSize, b.metaBand, 1.7f)
+            fits("traffic main", b.mainSize, b.mainBand, 1.7f)
+            fits("traffic due", b.dueSize, b.dueBand, 1.7f)
+        }
+
+        val h = 110f
+        val top = minOf(20f, h * .172f)
+        val start = top * 1.75f
+        val available = h - start - minOf(h * .085f, 13f)
+        val room = 250f - 2f * minOf(18f, maxOf(10f, 250f * .05f))
+        val headerSize = WidgetCards.quotaHeaderSize(h, 1.7f)
+        fits("quota header", headerSize, h * .22f, 1.7f)
+        assertTrue(top + h * .22f * .5f <= start + .01f)
+        val plan3 = WidgetCards.quotaCompactPlan(3, available, room, 1.7f)
+        assertEquals(3, plan3.shown)
+        assertEquals(3, plan3.rows)
+        assertEquals(1, plan3.columns)
+        assertTrue(plan3.totalHeight <= available + .01f)
+        fits("quota row", plan3.fontSize, plan3.rowBand, 1.7f)
+        val plan2 = WidgetCards.quotaCompactPlan(2, available, room, 1.7f)
+        assertEquals(2, plan2.shown)
+        assertTrue(plan2.totalHeight <= available + .01f)
+        fits("quota stale row", plan2.fontSize, plan2.rowBand, 1.7f)
+        val info =
+            WidgetCards.quotaDetailBands(
+                available,
+                1.7f,
+                minOf(26f, available * .258f),
+                minOf(15f, available * .162f),
+            )
+        assertTrue(info.mainY + info.mainBand * .5f <= info.hintY - info.hintBand * .5f + .01f)
+        fits("quota single main", info.mainSize, info.mainBand, 1.7f)
+        fits("quota single hint", info.hintSize, info.hintBand, 1.7f)
+    }
 }
