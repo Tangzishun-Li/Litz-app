@@ -651,7 +651,7 @@ class MusicShelfUiTest {
                     val cfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = scale }
                     val ctx = c.createConfigurationContext(cfg)
                     val panel = site.litzs.pulse.widget.PlaybackCard.view(ctx, Deck(listOf(track)), w, h)
-                        .apply(ctx, android.widget.FrameLayout(ctx)) as android.widget.ViewGroup
+                        .apply(ctx, android.widget.FrameLayout(ctx)) as android.view.ViewGroup
                     val density = ctx.resources.displayMetrics.density
                     val widthSpec = android.view.View.MeasureSpec.makeMeasureSpec(
                         (w * density).toInt(), android.view.View.MeasureSpec.EXACTLY,
@@ -748,7 +748,7 @@ class MusicShelfUiTest {
                         val ctx = c.createConfigurationContext(cfg)
                         val panel = site.litzs.pulse.widget.RecordCards.content(
                             ctx, style, 0, w, Deck(listOf(track)), words, 0, null, h,
-                        ).apply(ctx, android.widget.FrameLayout(ctx)) as android.widget.ViewGroup
+                        ).apply(ctx, android.widget.FrameLayout(ctx)) as android.view.ViewGroup
                         val density = ctx.resources.displayMetrics.density
                         panel.measure(
                             android.view.View.MeasureSpec.makeMeasureSpec((w * density).toInt(), android.view.View.MeasureSpec.EXACTLY),
