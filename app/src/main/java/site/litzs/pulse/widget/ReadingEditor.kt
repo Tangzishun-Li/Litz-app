@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
@@ -37,7 +38,8 @@ class ReadingPin : BroadcastReceiver() {
         val kind = intent.getIntExtra("kind", 0).coerceIn(0, 2)
         val book = intent.getStringExtra("book").orEmpty().take(32)
         val note = intent.getStringExtra("note").orEmpty().take(64)
-        BookWidgets.save(c, id, ReadingFace(kind, book, note))
+        val detail = intent.getBooleanExtra("detail", false)
+        BookWidgets.save(c, id, ReadingFace(kind, book, note, detail))
     }
 
     companion object {
@@ -49,6 +51,7 @@ class ReadingPin : BroadcastReceiver() {
                     putExtra("kind", face.kind)
                     putExtra("book", face.id)
                     putExtra("note", face.annotation)
+                    putExtra("detail", face.detail)
                 }
             val flags =
                 PendingIntent.FLAG_ONE_SHOT or
@@ -63,7 +66,11 @@ internal fun ReadingPreview(face: ReadingFace) {
     val ctx = LocalContext.current
     val g = rememberHighlight(Part.READER)
     val tick by ReaderStore.rev.collectAsState()
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(320f / 136).clip(RoundedCornerShape(19.dp))) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().aspectRatio(320f / 136)
+            .clip(RoundedCornerShape(19.dp))
+            .testTag("reading-widget-preview")
+    ) {
         val w=maxWidth.value
         val h=maxHeight.value
         val image=remember(g,tick,face,w,h) {
@@ -82,6 +89,7 @@ internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -
     var mode by remember { mutableIntStateOf(original.kind) }
     var key by remember { mutableStateOf(original.id) }
     var mark by remember { mutableStateOf(original.annotation) }
+    var detail by remember { mutableStateOf(original.detail) }
     val chosen = books.find { it.id == key }
     LaunchedEffect(chosen?.id) {
         chosen?.let {
@@ -106,13 +114,14 @@ internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -
         }
     val face =
         when (mode) {
-            0 -> ReadingFace(0, chosen?.id.orEmpty())
-            1 -> ReadingFace(1, key, mark)
-            else -> ReadingFace(2)
+            0 -> ReadingFace(0, chosen?.id.orEmpty(), detail = detail)
+            1 -> ReadingFace(1, key, mark, detail = detail)
+            else -> ReadingFace(2, detail = detail)
         }
     val valid = mode != 1 || entries.any { it.first.id == key && it.second.id == mark }
     LibrarySheet(if (id > 0) "编辑阅读卡" else "添加阅读卡", close) {
         ChoiceRow(BookWidgets.names, mode) { mode = it }
+        BookSwitch("增量信息", detail, "空间足够时显示上次阅读、更多摘录行或七日合计") { detail = it }
         ReadingPreview(face)
         Spacer(Modifier.height(10.dp))
         when (mode) {
@@ -186,7 +195,9 @@ internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -
         Button(
             onClick = { done(face) },
             enabled = valid,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp)
+                .heightIn(min = 48.dp)
+                .testTag("reading-widget-save"),
         ) {
             Text(if (id > 0) "保存这张卡" else "添加到桌面")
         }

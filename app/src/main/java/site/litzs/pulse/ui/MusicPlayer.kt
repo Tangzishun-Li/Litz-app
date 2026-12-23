@@ -557,7 +557,8 @@ internal fun MusicPreferences(pairing:Pairing?=null,close:()->Unit) {
                 record=it;prefs.edit().putBoolean("record",it).apply()
             }
             BookSwitch("隐藏桌面曲名",privacy,"所有播放卡隐藏曲名、歌手、封面与歌词。"){
-                privacy=it;prefs.edit().putBoolean("hide-song",it).apply();site.litzs.pulse.widget.PlaybackCard.redraw(c)
+                privacy=it
+                setMusicHideSong(c,it)
             }
             Small("手机队列最多 20,000 项，允许重复。服务器歌单按曲目去重，单张上限 1,000 首。",lines=3)
         }
@@ -566,4 +567,15 @@ internal fun MusicPreferences(pairing:Pairing?=null,close:()->Unit) {
     if(nas)NasListening(close={nas=false}, pairing=pairing) {songs,start->
         if(LitzPlayer.play(c,songs,start).accepted){nas=false;close()}
     }
+}
+
+/**
+ * Single write path for the hide-song privacy key. Redraw playback/record cards
+ * and the shelf MusicCard from cached data immediately; imports, restores and
+ * resets that touch this preference must call this helper too.
+ */
+internal fun setMusicHideSong(c: Context, hidden: Boolean) {
+    site.litzs.pulse.data.MusicRoutes.prefs(c).edit().putBoolean("hide-song", hidden).apply()
+    site.litzs.pulse.widget.PlaybackCard.redraw(c)
+    site.litzs.pulse.widget.MusicCard.redraw(c)
 }

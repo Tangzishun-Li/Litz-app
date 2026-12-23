@@ -23,7 +23,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
             WorkManager.getInstance(context).cancelUniqueWork("pc-sample-" + identity(profile))
         }
 
-        fun enqueue(context: Context, profile: Pairing) {
+        fun enqueue(context: Context, profile: Pairing, attempt: Long? = null) {
             if (
                 !site.litzs.pulse.data.Part.TOOLS.enabled(context) ||
                     !site.litzs.pulse.data.Part.DEVICES.enabled(context)
@@ -33,7 +33,11 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
             val request =
                 OneTimeWorkRequestBuilder<PcSampleWorker>()
                     .setInputData(
-                        workDataOf("profile" to key, "created" to System.currentTimeMillis())
+                        workDataOf(
+                            "profile" to key,
+                            "created" to System.currentTimeMillis(),
+                            "attempt" to (attempt ?: -1L),
+                        )
                     )
                     .build()
             WorkManager.getInstance(context)
@@ -53,15 +57,38 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
     }
 
     override suspend fun doWork(): Result {
+        val attempt = inputData.getLong("attempt", -1L)
+        suspend fun finishWidget(ok: Boolean) {
+            if (attempt >= 0L) {
+                WidgetRefresh.complete(
+                    applicationContext,
+                    "DEVICES",
+                    ok,
+                    System.currentTimeMillis() / 1000,
+                    attempt,
+                )
+                runCatching { RemoteWidget().updateAll(applicationContext) }
+            }
+        }
         if (
             !site.litzs.pulse.data.Part.TOOLS.enabled(applicationContext) ||
                 !site.litzs.pulse.data.Part.DEVICES.enabled(applicationContext)
-        )
+        ) {
+            finishWidget(false)
             return Result.success()
+        }
         val repo = SettingsRepository(applicationContext)
         val settings = repo.current()
-        val profile = settings.pairing ?: return Result.success()
-        if (identity(profile) != inputData.getString("profile")) return Result.success()
+        val profile =
+            settings.pairing
+                ?: run {
+                    finishWidget(false)
+                    return Result.success()
+                }
+        if (identity(profile) != inputData.getString("profile")) {
+            finishWidget(false)
+            return Result.success()
+        }
         val widget = RemoteWidget()
         val deadline = inputData.getLong("created", 0L) + 112_000
         suspend fun note(message: String) {
@@ -71,6 +98,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
         try {
             if (System.currentTimeMillis() >= deadline) {
                 note("上次请求已超时")
+                finishWidget(false)
                 return Result.success()
             }
             val fleet = retryRead { PulseService.nodes(profile) }
@@ -81,7 +109,10 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
             var reachable = true
             while (System.currentTimeMillis() < deadline) {
                 delay(3500)
-                if (repo.current().pairing != profile) return Result.success()
+                if (repo.current().pairing != profile) {
+                    finishWidget(false)
+                    return Result.success()
+                }
                 val status =
                     try {
                         PulseService.sampleStatus(profile, job).also { reachable = true }
@@ -97,6 +128,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                         require(Fleet.parse(raw).pcMetrics?.id == device) { "未收到电脑读数" }
                         repo.saveFleet(profile, raw)
                         note("")
+                        finishWidget(true)
                         return Result.success()
                     }
                     "queued",
@@ -104,11 +136,13 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     "expired" -> break
                     else -> {
                         note("电脑采样失败")
+                        finishWidget(false)
                         return Result.success()
                     }
                 }
             }
             note(if (reachable) "电脑未响应 · 保留上次读数" else "网络未连通 · 保留上次读数")
+            finishWidget(false)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -119,6 +153,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     else -> "监控服务暂未连通"
                 }
             )
+            finishWidget(false)
         }
         return Result.success()
     }

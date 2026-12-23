@@ -50,8 +50,65 @@ class RemoteWidgetActions : ActionCallback {
                 SettingsState()
             }
         if (action == "sample") {
-            settings.pairing?.let { PcSampleWorker.enqueue(context, it) }
+            val now = System.currentTimeMillis() / 1000
+            val profile = settings.pairing
+            if (profile == null || !site.litzs.pulse.data.Part.TOOLS.enabled(context)) {
+                if (
+                    WidgetRefresh.begin(
+                        context,
+                        "DEVICES",
+                        now,
+                        pendingSeconds = 120L,
+                        dataToken = deviceDataToken(settings),
+                    )
+                ) {
+                    val failedAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+                    WidgetRefresh.complete(
+                        context,
+                        "DEVICES",
+                        sampleRefreshOk(false, false),
+                        now,
+                        failedAttempt,
+                    )
+                }
+                runCatching { RemoteWidget().update(context, glanceId) }
+                return
+            }
+            val began = WidgetRefresh.begin(
+                context,
+                "DEVICES",
+                now,
+                pendingSeconds = 120L,
+                dataToken = deviceDataToken(settings),
+            )
+            if (!began) return
+            val sampleAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            runCatching { RemoteWidget().update(context, glanceId) }
+            val queued =
+                runCatching { PcSampleWorker.enqueue(context, profile, sampleAttempt) }.isSuccess
+            if (!queued) {
+                WidgetRefresh.complete(
+                    context,
+                    "DEVICES",
+                    sampleRefreshOk(true, false),
+                    now,
+                    sampleAttempt,
+                )
+            }
+            runCatching { RemoteWidget().update(context, glanceId) }
             return
+        }
+        var fleetAttempt: Long? = null
+        if (action == "fleet") {
+            val began = WidgetRefresh.begin(
+                context,
+                "DEVICES",
+                System.currentTimeMillis() / 1000,
+                dataToken = deviceDataToken(settings),
+            )
+            if (!began) return
+            fleetAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            runCatching { RemoteWidget().update(context, glanceId) }
         }
         val previous =
             try {
@@ -62,14 +119,28 @@ class RemoteWidgetActions : ActionCallback {
 
         var snapshot = previous.copy(updatedAt = System.currentTimeMillis(), stationMessage = false)
         if (action == "fleet" || action == "rss") {
-            val profile = repository.networkPairing() ?: return
+            val profile = repository.networkPairing() ?: run {
+                if (action == "fleet") {
+                    WidgetRefresh.complete(
+                        context,
+                        "DEVICES",
+                        fleetRefreshOk(false, false),
+                        System.currentTimeMillis() / 1000,
+                        fleetAttempt,
+                    )
+                    runCatching { RemoteWidget().update(context, glanceId) }
+                }
+                return
+            }
             val ticket = site.litzs.pulse.data.RssRequests.generation.value
+            var ok = false
             val message =
                 try {
                     if (action == "fleet") {
                         val raw = site.litzs.pulse.data.PulseService.nodes(profile)
                         site.litzs.pulse.data.Fleet.parse(raw)
                         repository.saveFleet(profile, raw)
+                        ok = true
                         "VPS 已刷新  " + clock()
                     } else {
                         val service = site.litzs.pulse.data.PulseService
@@ -83,8 +154,17 @@ class RemoteWidgetActions : ActionCallback {
                     throw e
                 } catch (e: Exception) {
                     "请求失败 · " + if (action == "rss") site.litzs.pulse.data.rssMessage(e)
-                        else (e.localizedMessage ?: "网络不可达")
+                        else "网络或服务不可用"
                 }
+            if (action == "fleet") {
+                WidgetRefresh.complete(
+                    context,
+                    "DEVICES",
+                    fleetRefreshOk(true, ok),
+                    System.currentTimeMillis() / 1000,
+                    fleetAttempt,
+                )
+            }
             if (action == "rss" && !site.litzs.pulse.data.RssRequests.active(context, ticket)) return
             repository.saveWidgetSnapshot(snapshot.copy(message = message, stationMessage = true))
             RemoteWidget().update(context, glanceId)
@@ -153,7 +233,7 @@ class RemoteWidgetActions : ActionCallback {
                 }
             }
         } catch (e: Exception) {
-            snapshot = snapshot.copy(online = false, message = e.message ?: "请求失败")
+            snapshot = snapshot.copy(online = false, message = "请求失败，请检查连接")
         } finally {
             client.close()
         }

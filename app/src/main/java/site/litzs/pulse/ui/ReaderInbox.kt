@@ -179,6 +179,7 @@ internal fun ReaderInbox(
     session: ReaderSession, accountName: String, back: () -> Unit,
     embedded: Boolean, resume: Boolean, syncFirst: Boolean, consumed: () -> Unit, accounts: () -> Unit,
     initialBrief: BriefDocument? = null, onBriefOpen: () -> Unit = {},
+    initialArticle: String? = null, onArticleOpen: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val jobs = rememberCoroutineScope()
@@ -367,6 +368,18 @@ internal fun ReaderInbox(
             selected = null
         }
         onBriefOpen()
+    }
+    LaunchedEffect(session, initialArticle, actions.ready, accountRevision) {
+        val id = initialArticle ?: return@LaunchedEffect
+        if (!actions.ready) return@LaunchedEffect
+        val row = session.shelf.value.rows.firstOrNull { it.entry.id == id }
+        if (row != null && accountStillCurrent(session.account)) {
+            cancelBriefLoad()
+            brief = false
+            selected = id
+            markOpened(row, id)
+        }
+        onArticleOpen()
     }
     fun refresh() = actions.fetch(if (brief) RssQuery(limit = 12) else query, 3)
     LaunchedEffect(session) {

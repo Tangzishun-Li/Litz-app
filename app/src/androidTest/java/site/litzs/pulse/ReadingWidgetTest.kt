@@ -39,6 +39,7 @@ class ReadingWidgetTest {
                 ReadingFace(0, txt.id),
                 ReadingFace(1, v.id, entry.id),
                 ReadingFace(2),
+                ReadingFace(0, v.id, detail = true),
             )
         val ids = mutableListOf<Int>()
         try {
@@ -60,11 +61,25 @@ class ReadingWidgetTest {
                     val file = File(c.getExternalFilesDir(null), "reading-$i-$w.png")
                     file.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 }
+                if (i == 4) {
+                    val bigCfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = 1.7f }
+                    val bigCtx = c.createConfigurationContext(bigCfg)
+                    for ((w, h) in listOf(320 to 138, 152 to 92)) {
+                        val b =
+                            Board.render(bigCtx, w.toFloat(), h.toFloat(), 570000) {
+                                reading(bigCtx, config, g)
+                            }
+                        val file = File(c.getExternalFilesDir(null), "reading-detail-big-$w.png")
+                        file.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    }
+                }
             }
             assertEquals(v.id, BookWidgets.target(c, ids[0])!!.id)
             assertEquals(txt.id, BookWidgets.target(c, ids[1])!!.id)
             assertEquals(entry.point.section, BookWidgets.target(c, ids[2])!!.page)
             assertEquals(2, BookWidgets.face(c, ids[3]).kind)
+            assertEquals(0, BookWidgets.face(c, ids[4]).kind)
+            assertTrue(BookWidgets.face(c, ids[4]).detail)
             BookWidgets.save(c, ids[1], ReadingFace(2))
             assertEquals(v.id, BookWidgets.target(c, ids[0])!!.id)
             assertEquals(2, BookWidgets.face(c, ids[1]).kind)

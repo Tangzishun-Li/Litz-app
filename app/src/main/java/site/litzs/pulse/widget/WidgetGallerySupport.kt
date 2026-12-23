@@ -127,7 +127,10 @@ internal fun addToDesktop(
         RemoteViews(context.packageName, R.layout.widget_pin_preview).apply {
             setImageViewBitmap(
                 R.id.pin_art,
-                WidgetPlate.render(context, face, rows, 320f, 155f, style = style, budget = 230_000),
+                WidgetPlate.render(
+                    context, face, rows, 320f, 155f, style = style, budget = 230_000,
+                    actionHeader = true,
+                ),
             )
             setContentDescription(
                 R.id.pin_art,
@@ -200,7 +203,10 @@ internal fun PlatePreview(
             val height = maxHeight.value
             val image =
                 remember(face, rows, width, height, style) {
-                    WidgetPlate.render(context, face, rows, width, height, style = style).asImageBitmap()
+                    WidgetPlate.render(
+                        context, face, rows, width, height,
+                        style = style, actionHeader = true,
+                    ).asImageBitmap()
                 }
             Image(
                 image,

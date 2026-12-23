@@ -4,6 +4,8 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.*
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.Preferences
@@ -14,6 +16,7 @@ import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.layout.*
 import androidx.glance.text.*
+import androidx.glance.unit.ColorProvider
 import kotlinx.coroutines.coroutineScope
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.data.*
@@ -33,9 +36,13 @@ class RemoteWidget : GlanceAppWidget() {
                     .getParcelableArrayList<android.util.SizeF>(
                         AppWidgetManager.OPTION_APPWIDGET_SIZES
                     )
-                    ?.distinct()
-                    ?.size
-                    ?.takeIf { it > 0 } ?: 2
+                    .orEmpty()
+                    .mapNotNull { size ->
+                        WidgetSizing.normalize(size.width, size.height)
+                    }
+                    .distinct()
+                    .size
+                    .coerceIn(1, WidgetSizing.MAX_VARIANTS)
             else 2
         val pixelBudget = widgetPixels(context, variants)
         val initialOptions = widgetPreferences(context, id, widgetId)
@@ -53,8 +60,15 @@ class RemoteWidget : GlanceAppWidget() {
             val style = PlateStyle.read(options)
             val size = LocalSize.current
             val now = System.currentTimeMillis() / 1000
+            val dataAt = rows.mapNotNull { it.at }.maxOrNull() ?: 0L
+            val dataToken = deviceDataToken(settings)
+            val notice =
+                if (on) WidgetRefresh.notice(
+                    context, "DEVICES", now, dataAt, staleAfter = 6 * 3600L,
+                    dataToken = dataToken,
+                ) else RefreshNotice(RefreshPhase.IDLE, "")
             val bitmap =
-                remember(face, rows, style, size, pixelBudget, now / 60, on) {
+                remember(face, rows, style, size, pixelBudget, now / 60, on, notice) {
                     if (on)
                         WidgetPlate.render(
                             context,
@@ -65,6 +79,8 @@ class RemoteWidget : GlanceAppWidget() {
                             now,
                             style,
                             pixelBudget,
+                            notice = notice,
+                            actionHeader = true,
                         )
                     else
                         Board.render(context, size.width.value, size.height.value, pixelBudget) {
@@ -89,26 +105,42 @@ class RemoteWidget : GlanceAppWidget() {
             Box(GlanceModifier.fillMaxSize().cornerRadius(22.dp)) {
                 Image(
                     ImageProvider(bitmap),
-                    if (on) deviceDescription(rows) else "设备监控已关闭",
+                    if (on && rows.isEmpty()) "设备监控，请选择显示的设备"
+                    else if (on) deviceDescription(rows) +
+                        (if (notice.visible) "，" + notice.short else "")
+                    else "设备监控已关闭",
                     GlanceModifier.fillMaxSize().clickable(open),
                     contentScale = ContentScale.FillBounds,
                 )
                 if (on) {
-                    Row(GlanceModifier.fillMaxWidth().height(40.dp)) {
+                    Row(GlanceModifier.fillMaxWidth().height(DEVICE_ACTION_TOUCH.dp)) {
+                        Spacer(GlanceModifier.width(4.dp))
                         Text(
-                            " ",
+                            "编辑",
+                            style = TextStyle(
+                                color = ColorProvider(Color.Transparent),
+                                fontSize = 12.sp,
+                            ),
                             modifier =
-                                GlanceModifier.defaultWeight().fillMaxHeight().clickable(edit),
+                                GlanceModifier.width(DEVICE_ACTION_WIDTH.dp)
+                                    .height(DEVICE_ACTION_TOUCH.dp)
+                                    .clickable(edit),
                         )
+                        Spacer(GlanceModifier.defaultWeight().fillMaxHeight().clickable(open))
                         val singlePc =
                             rows.singleOrNull()?.device?.node == "pc" && Part.TOOLS.enabled(context)
                         Text(
-                            " ",
+                            if (singlePc) "采样" else "刷新",
+                            style = TextStyle(
+                                color = ColorProvider(Color.Transparent),
+                                fontSize = 12.sp,
+                            ),
                             modifier =
-                                GlanceModifier.width(76.dp)
-                                    .fillMaxHeight()
+                                GlanceModifier.width(DEVICE_ACTION_WIDTH.dp)
+                                    .height(DEVICE_ACTION_TOUCH.dp)
                                     .clickable(callback(if (singlePc) "sample" else "fleet")),
                         )
+                        Spacer(GlanceModifier.width(4.dp))
                     }
                 }
             }
