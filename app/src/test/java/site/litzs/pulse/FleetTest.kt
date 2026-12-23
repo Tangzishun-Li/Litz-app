@@ -5,7 +5,10 @@ import site.litzs.pulse.data.Freshness
 import site.litzs.pulse.data.Fleet
 import site.litzs.pulse.data.NodeSample
 import site.litzs.pulse.data.RouteFreshness
+import site.litzs.pulse.data.clockAt
 import site.litzs.pulse.data.freshness
+import site.litzs.pulse.data.resourceDetails
+import site.litzs.pulse.data.sampleFreshness
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -89,5 +92,100 @@ class FleetTest {
         assertTrue(fleet.live(fleet.nodes["linux"]))
         assertFalse(fleet.live(fleet.nodes["node"]))
         assertFalse(fleet.live(fleet.nodes["seoul"]))
+    }
+
+    @Test
+    fun resourceDetailsSeparateKnownZerosFromLegacyMissingFields() {
+        val legacy = NodeSample(
+            seen = 995, cpu = 10.0, cores = 0, memory = 20.0, memoryGb = 0.0,
+            disk = 0.0, diskGb = 0.0, rx = 0.0, tx = 0.0, uptime = 0,
+            history = emptyList(), cpuKnown = true, memoryKnown = true,
+            diskKnown = false, coresKnown = false, memoryGbKnown = false,
+            diskGbKnown = false, rxKnown = false, txKnown = false, uptimeKnown = false,
+        )
+        assertFalse(legacy.coresKnown)
+        assertFalse(legacy.memoryGbKnown)
+        assertFalse(legacy.diskKnown)
+        assertFalse(legacy.diskGbKnown)
+        assertFalse(legacy.uptimeKnown)
+        val legacyRows = legacy.resourceDetails().toMap()
+        assertEquals("未提供", legacyRows["处理器"])
+        assertEquals("20.0% · 总量未提供", legacyRows["内存占用"])
+        assertEquals("未提供", legacyRows["磁盘占用"])
+        assertEquals("未提供", legacyRows["持续运行"])
+        assertFalse(legacyRows.values.any { it.contains("0 核") || it.contains("/ 0.00 GB") || it.contains("/ 0.0 GB") || it.contains("0 天 0 小时") })
+
+        val partialOld = NodeSample(
+            seen = 995, cpu = 10.0, cores = 0, memory = 40.0, memoryGb = 0.0,
+            disk = 29.0, diskGb = 0.0, rx = 0.0, tx = 0.0, uptime = 0,
+            history = emptyList(), cpuKnown = true, memoryKnown = true,
+            diskKnown = true, coresKnown = false, memoryGbKnown = false,
+            diskGbKnown = false, rxKnown = false, txKnown = false, uptimeKnown = false,
+        )
+        val partialRows = partialOld.resourceDetails().toMap()
+        assertEquals("未提供", partialRows["处理器"])
+        assertEquals("40.0% · 总量未提供", partialRows["内存占用"])
+        assertEquals("29.0% · 总量未提供", partialRows["磁盘占用"])
+        assertEquals("未提供", partialRows["持续运行"])
+
+        val totalOnly = NodeSample(
+            seen = 995, cpu = 10.0, cores = 0, memory = 0.0, memoryGb = 8.0,
+            disk = 0.0, diskGb = 100.0, rx = 0.0, tx = 0.0, uptime = 0,
+            history = emptyList(), cpuKnown = true, memoryKnown = false,
+            diskKnown = false, coresKnown = false, memoryGbKnown = true,
+            diskGbKnown = true, rxKnown = false, txKnown = false, uptimeKnown = false,
+        )
+        val totalRows = totalOnly.resourceDetails().toMap()
+        assertEquals("总量 8.00 GB · 占比未提供", totalRows["内存占用"])
+        assertEquals("总量 100.0 GB · 占比未提供", totalRows["磁盘占用"])
+
+        val zeros = NodeSample(
+            seen = 995, cpu = 0.0, cores = 0, memory = 0.0, memoryGb = 0.0,
+            disk = 0.0, diskGb = 0.0, rx = 0.0, tx = 0.0, uptime = 0,
+            history = emptyList(), cpuKnown = true, memoryKnown = true,
+            diskKnown = true, coresKnown = true, memoryGbKnown = true,
+            diskGbKnown = true, rxKnown = true, txKnown = true, uptimeKnown = true,
+        )
+        assertTrue(zeros.coresKnown && zeros.memoryKnown && zeros.memoryGbKnown)
+        assertTrue(zeros.diskKnown && zeros.diskGbKnown && zeros.uptimeKnown)
+        val zeroRows = zeros.resourceDetails().toMap()
+        assertEquals("0 核", zeroRows["处理器"])
+        assertEquals("0.00 / 0.00 GB", zeroRows["内存占用"])
+        assertEquals("0.0 / 0.0 GB", zeroRows["磁盘占用"])
+        assertEquals("0 天 0 小时 0 分钟", zeroRows["持续运行"])
+
+        val populated = NodeSample(
+            seen = 995, cpu = 10.0, cores = 4, memory = 50.0, memoryGb = 8.0,
+            disk = 25.0, diskGb = 100.0, rx = 0.0, tx = 0.0, uptime = 90061,
+            history = emptyList(), cpuKnown = true, memoryKnown = true,
+            diskKnown = true, coresKnown = true, memoryGbKnown = true,
+            diskGbKnown = true, rxKnown = true, txKnown = true, uptimeKnown = true,
+        )
+        val populatedRows = populated.resourceDetails().toMap()
+        assertEquals("4 核", populatedRows["处理器"])
+        assertEquals("4.00 / 8.00 GB", populatedRows["内存占用"])
+        assertEquals("25.0 / 100.0 GB", populatedRows["磁盘占用"])
+        assertEquals("1 天 1 小时 1 分钟", populatedRows["持续运行"])
+    }
+
+    @Test
+    fun fleetFreshnessUsesServerTimeWithLocalElapsedAndNeverStaysFreshForever() {
+        val sample = NodeSample(995, 10.0, 2, 20.0, 2.0, 30.0, 40.0, 0.0, 0.0, 80, emptyList())
+        val fleet = Fleet(1000, mapOf("seoul" to sample))
+        assertEquals(1000L, fleet.clockAt().reference)
+        assertEquals(1030L, fleet.clockAt(30).reference)
+        assertEquals(1000L, fleet.clockAt(-20).reference)
+        assertFalse(fleet.clockAt(60).expired)
+        assertTrue(fleet.clockAt(61).expired)
+        assertEquals(Freshness.Valid, fleet.sampleFreshness(sample, 30))
+        assertEquals(Freshness.Stale, fleet.sampleFreshness(sample, 31))
+        assertTrue(fleet.live(sample))
+        assertFalse(fleet.live(sample, 31))
+
+        val unknownClock = Fleet(0, mapOf("seoul" to sample))
+        assertEquals(0L, unknownClock.clockAt(0).reference)
+        assertTrue(unknownClock.clockAt(0).expired)
+        assertEquals(Freshness.Missing, unknownClock.sampleFreshness(sample, 0))
+        assertFalse(unknownClock.live(sample, 0))
     }
 }

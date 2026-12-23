@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import androidx.glance.appwidget.updateAll
@@ -35,6 +36,7 @@ import site.litzs.pulse.widget.*
 internal data class HostView(
     val d: Device,
     val settings: SettingsState,
+    // Server-referenced second: fleet.now plus local elapsed, never device wall time.
     val now: Long,
     val stale: Boolean = false,
 ) {
@@ -111,7 +113,40 @@ internal data class HostView(
             "linux",
             "seoul" -> "Ubuntu"
             else -> d.group
+    }
+}
+
+/**
+ * Ages a fleet snapshot with the local monotonic clock while keeping all
+ * server sample comparisons on the fleet's own server time. The receipt is
+ * carried in PulseUi so navigating away/back cannot reset cache age.
+ */
+@Composable
+internal fun rememberFleetClock(fleet: Fleet?, ui: PulseUi): FleetClock {
+    val sample = fleet?.now
+    val receipt = ui.fleetReceivedElapsed
+    val active =
+        ui.fresh && ui.fleetError == null && sample != null && sample > 0L && receipt > 0L
+    val fallback = remember(sample) { android.os.SystemClock.elapsedRealtime() }
+    val startElapsed =
+        if (receipt > 0L)
+            (android.os.SystemClock.elapsedRealtime() - receipt).coerceAtLeast(0L) / 1000L
+        else 0L
+    var elapsed by remember(sample, receipt) { mutableLongStateOf(startElapsed) }
+    LaunchedEffect(sample, receipt, ui.fresh, ui.fleetError) {
+        fun seconds(): Long {
+            val base = if (receipt > 0L) receipt else fallback
+            return ((android.os.SystemClock.elapsedRealtime() - base).coerceAtLeast(0L)) / 1000L
         }
+        elapsed = seconds()
+        if (!active) return@LaunchedEffect
+        while (true) {
+            elapsed = seconds()
+            if (elapsed > FLEET_CACHE_MAX_AGE_SECONDS) break
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
+    return FleetClock(sample ?: 0L, elapsed)
 }
 
 @Composable
@@ -236,23 +271,10 @@ internal fun Monitors(
     var refreshing by remember { mutableStateOf(false) }
     val revision by RefreshPlan.changed.collectAsState()
     val rule = remember(context,revision) { RefreshPlan.DEVICES.clock(context) }
-    // A single expiry invalidation keeps a manual snapshot from looking live all day.
-    // It does not request a sample, wake a server or start a periodic timer.
     val sample = s.fleet?.now
-    var stamp by remember(sample, ui.fleetError) { mutableLongStateOf(System.currentTimeMillis() / 1000) }
-    LaunchedEffect(sample, ui.fleetError) {
-        if (sample != null && ui.fleetError == null) {
-            val left = (sample + 61 - stamp).coerceIn(0, 73)
-            if (left > 0) {
-                kotlinx.coroutines.delay(left * 1000)
-                stamp = System.currentTimeMillis() / 1000
-            }
-        }
-    }
-    val stale =
-        ui.fleetError != null || !ui.fresh || s.fleet == null || s.fleet.now <= 0L ||
-            stamp - s.fleet.now > 60
-    val hosts = Device.visible(s).map { HostView(it, s, stamp, stale) }
+    val clock = rememberFleetClock(s.fleet, ui)
+    val stale = ui.fleetError != null || !ui.fresh || s.fleet == null || clock.expired
+    val hosts = Device.visible(s).map { HostView(it, s, clock.reference, stale) }
     var position by rememberSaveable { mutableIntStateOf(0) }
     var order by rememberSaveable { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf(false) }
@@ -555,7 +577,12 @@ private fun NodeEdit(d: Device, s: SettingsState, close: () -> Unit, save: (Node
 }
 
 @Composable
-internal fun ManageDevices(s: SettingsState, connect: () -> Unit = {}, reload: () -> Unit) {
+internal fun ManageDevices(s: SettingsState, connect: () -> Unit = {}, reload: () -> Unit) =
+    ManageDevices(s, connect, PulseUi(fresh = true), reload)
+
+@Composable
+internal fun ManageDevices(s: SettingsState, connect: () -> Unit, ui: PulseUi, reload: () -> Unit) {
+    val clock = rememberFleetClock(s.fleet, ui)
     if(s.localOnly){
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(screenPadding),
             verticalArrangement=Arrangement.spacedBy(14.dp)){
@@ -635,7 +662,7 @@ internal fun ManageDevices(s: SettingsState, connect: () -> Unit = {}, reload: (
                                 when {
                                     extra == null -> "内置"
                                     extra.pending ->
-                                        if (extra.expires < System.currentTimeMillis() / 1000)
+                                        if (clock.reference > 0L && extra.expires < clock.reference)
                                             "配对过期"
                                         else "等待配对"
                                     else -> "已配对"
@@ -796,7 +823,12 @@ internal fun MonitoringOptions() {
 }
 
 @Composable
-internal fun DeviceDetail(s: SettingsState, id: String, open: (Destination) -> Unit) {
+internal fun DeviceDetail(
+    s: SettingsState,
+    id: String,
+    open: (Destination) -> Unit,
+    ui: PulseUi = PulseUi(fresh = true),
+) {
     val c = LocalContext.current
     val activeParts = LocalParts.current
     val target = Device.visible(s).find { it.node == id }
@@ -804,8 +836,10 @@ internal fun DeviceDetail(s: SettingsState, id: String, open: (Destination) -> U
         Box(Modifier.padding(20.dp)) { Notice("设备已隐藏或已解除配对") }
         return
     }
-    val now = System.currentTimeMillis() / 1000
-    val row = HostView(target, s, now)
+    val clock = rememberFleetClock(s.fleet, ui)
+    val stale = ui.fleetError != null || !ui.fresh || s.fleet == null || clock.expired
+    val now = clock.reference
+    val row = HostView(target, s, now, stale)
     val n = row.host
     var details by remember(id) { mutableStateOf(false) }
     val allowCosts = !row.pc && row.entry?.pending!=true && Part.DEVICES in activeParts
@@ -842,7 +876,7 @@ internal fun DeviceDetail(s: SettingsState, id: String, open: (Destination) -> U
     fun number(x: Float?): String =
         if (x == null) "—" else if (graph < 3) "%.1f%%".format(x) else formatTraffic(x.toDouble())
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().testTag("device-detail"),
         contentPadding = screenPadding,
         verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {
@@ -914,21 +948,8 @@ internal fun DeviceDetail(s: SettingsState, id: String, open: (Destination) -> U
             item {
                 PanelBox {
                     Strong("资源明细", 18)
-                    listOf(
-                            "处理器" to (n.cores.toString() + " 核"),
-                            "内存占用" to
-                                ("%.2f / %.2f GB".format(n.memory * n.memoryGb / 100, n.memoryGb)),
-                            "磁盘占用" to ("%.1f / %.1f GB".format(n.disk * n.diskGb / 100, n.diskGb)),
-                            "持续运行" to
-                                ("" +
-                                    (n.uptime / 86400) +
-                                    " 天 " +
-                                    (n.uptime / 3600 % 24) +
-                                    " 小时 " +
-                                    (n.uptime / 60 % 60) +
-                                    " 分钟"),
-                            "上次采样" to pulseTime(row.at),
-                        )
+                    n.resourceDetails()
+                        .plus("上次采样" to pulseTime(row.at))
                         .forEach { (k, v) ->
                             Row(
                                 Modifier.fillMaxWidth().padding(top = 13.dp),

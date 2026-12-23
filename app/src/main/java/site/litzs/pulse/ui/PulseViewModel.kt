@@ -27,6 +27,7 @@ data class PulseUi(
     val fresh: Boolean = false,
     val checking: Boolean = false,
     val receipts: List<FeedReceipt> = emptyList(),
+    val fleetReceivedElapsed: Long = 0L,
 )
 
 class PulseViewModel(app: Application) : AndroidViewModel(app) {
@@ -111,7 +112,13 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
                 if (!Part.DEVICES.enabled(getApplication())) return@withLock
                 Fleet.parse(raw)
                 repo.saveFleet(profile, raw)
-                state.update { it.copy(fleetError = null, fresh = true) }
+                state.update {
+                    it.copy(
+                        fleetError = null,
+                        fresh = true,
+                        fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime(),
+                    )
+                }
                 RemoteWidget().updateAll(getApplication<Application>())
             } catch (e: CancellationException) {
                 throw e

@@ -270,7 +270,8 @@ data class Fleet(
     val partial: Boolean
         get() = hubMissing || localMissing
 
-    fun live(node: NodeSample?) = node?.freshness(now) == Freshness.Valid
+    fun live(node: NodeSample?, elapsedSeconds: Long = 0L) =
+        sampleFreshness(node, elapsedSeconds) == Freshness.Valid
 
     companion object {
         fun parse(raw: String): Fleet {

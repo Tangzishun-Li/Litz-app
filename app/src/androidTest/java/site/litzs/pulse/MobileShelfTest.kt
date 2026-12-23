@@ -243,6 +243,25 @@ class MobileShelfTest {
         assertEquals(0.0, old.cpu, 0.0)
         assertFalse(old.coresKnown)
         assertFalse(old.memoryGbKnown)
+        assertFalse(old.diskGbKnown)
+        assertFalse(old.uptimeKnown)
+        val oldDetail = old.resourceDetails().toMap()
+        assertEquals("未提供", oldDetail["处理器"])
+        assertEquals("40.0% · 总量未提供", oldDetail["内存占用"])
+        assertEquals("29.0% · 总量未提供", oldDetail["磁盘占用"])
+        assertEquals("未提供", oldDetail["持续运行"])
+
+        val knownZero = NodeSample.parse(
+            JSONObject(
+                """{"seen":995,"cpu":0,"memory":0,"cores":0,"memory_gb":0,"disk":0,"disk_gb":0,"uptime":0}"""
+            )
+        )
+        assertTrue(knownZero.coresKnown && knownZero.memoryGbKnown && knownZero.diskGbKnown && knownZero.uptimeKnown)
+        val zeroDetail = knownZero.resourceDetails().toMap()
+        assertEquals("0 核", zeroDetail["处理器"])
+        assertEquals("0.00 / 0.00 GB", zeroDetail["内存占用"])
+        assertEquals("0.0 / 0.0 GB", zeroDetail["磁盘占用"])
+        assertEquals("0 天 0 小时 0 分钟", zeroDetail["持续运行"])
 
         val legacy = Fleet.parse(
             """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":0,"memory":40},"linux":{"seen":964,"cpu":10,"memory":20}}}"""

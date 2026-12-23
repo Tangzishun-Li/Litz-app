@@ -185,11 +185,10 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
     val nodes = Device.visible(s)
     val f = s.fleet
     val hosts = nodes.filter { it.node != "pc" }
-    val today = System.currentTimeMillis() / 1000
+    val clock = rememberFleetClock(f, status)
     val clockKnown = f?.now?.let { it > 0L } ?: false
     val stale =
-        status.fleetError != null || !status.fresh || f == null || !clockKnown ||
-            today - f.now > 60
+        status.fleetError != null || !status.fresh || f == null || !clockKnown || clock.expired
     val partial = f?.partial == true
     val nodeFreshness =
         hosts.associate { d ->
@@ -199,7 +198,7 @@ private fun NetworkHero(s: SettingsState, status: PulseUi, click: () -> Unit) {
                     sample?.online == false || sample?.status?.trim()?.lowercase() == "offline" ->
                         Freshness.Offline
                     !clockKnown -> Freshness.Missing
-                    else -> sample?.freshness(today) ?: Freshness.Missing
+                    else -> f?.sampleFreshness(sample, clock.elapsedSeconds) ?: Freshness.Missing
                 }
             d.node to
                 if (f?.localMissing == true && d.node == "seoul" && base != Freshness.Offline)

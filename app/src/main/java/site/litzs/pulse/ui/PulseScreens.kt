@@ -24,24 +24,29 @@ internal fun pulseTime(sec: Long?) =
 
 @Composable internal fun PageTitle(title: String) = Heading(title, "主电脑")
 
+@Composable
 private fun desktopTitle(
     paired: Boolean,
     ui: PulseUi,
     fleet: Fleet?,
     route: DesktopRoute?,
-): String =
-    when {
+): String {
+    val clock = rememberFleetClock(fleet, ui)
+    return when {
         !paired -> "连接你的设备"
         ui.fleetError != null -> "暂时无法确认"
         !ui.fresh -> "最近一次记录"
+        fleet == null || fleet.now <= 0L -> "电脑通道状态待确认"
+        clock.expired -> "最近一次记录"
         else ->
-            when (route?.freshness(fleet?.now ?: 0)) {
+            when (route?.freshness(clock.reference)) {
                 RouteFreshness.Online -> "主电脑 RustDesk 在线"
                 RouteFreshness.Offline -> "主电脑 RustDesk 已离线"
                 RouteFreshness.Stale -> "主电脑 RustDesk 状态已过期"
                 RouteFreshness.Missing, null -> "电脑通道状态待确认"
             }
     }
+}
 
 @Composable
 internal fun DesktopButton(route: DesktopRoute?, files: Boolean = false, relay: Boolean = true) {
