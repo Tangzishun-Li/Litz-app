@@ -740,6 +740,52 @@ class MusicShelfUiTest {
         assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
     }
 
+    @Test fun recordPrivacyToggleRedrawsMaskedStateFromCacheOnly() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val id = 990001
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val priorMusic = sections.getBoolean(Part.MUSIC.name, true)
+        val priorHideSong = prefs.getBoolean("hide-song", false)
+        val priorHide = prefs.getBoolean("hide-record-$id", false)
+        val track = Track(key, "隐藏测试曲名", "隐藏测试歌手", "隐藏测试专辑", "本机", 150, "song", "", "", 0, "")
+        val words = LyricTimeline.parse("[00:01]不应泄露的歌词行")
+        val lyricTitle = words.first().text.substringBefore('\n')
+        fun title(context: android.content.Context): String {
+            val panel = site.litzs.pulse.widget.RecordCards.content(
+                context,
+                site.litzs.pulse.widget.RecordStyle.LYRICS,
+                id,
+                300,
+                Deck(listOf(track)),
+                words,
+                0,
+                null,
+                150,
+            ).apply(context, android.widget.FrameLayout(context)) as android.view.ViewGroup
+            return panel.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title).text.toString()
+        }
+        try {
+            sections.edit().putBoolean(Part.MUSIC.name, true).apply()
+            prefs.edit().putBoolean("hide-song", false).remove("hide-record-$id").apply()
+            val before = site.litzs.pulse.widget.RecordCards.refreshCount()
+            assertEquals(lyricTitle, title(c))
+            site.litzs.pulse.widget.setRecordHidden(c, id, true)
+            assertTrue(site.litzs.pulse.widget.RecordCards.hidden(c, id))
+            assertEquals(site.litzs.pulse.widget.RecordStyle.LYRICS.label, title(c))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+            site.litzs.pulse.widget.setRecordHidden(c, id, false)
+            assertFalse(site.litzs.pulse.widget.RecordCards.hidden(c, id))
+            assertEquals(lyricTitle, title(c))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+        } finally {
+            prefs.edit().putBoolean("hide-song", priorHideSong)
+                .let { if (priorHide) it.putBoolean("hide-record-$id", true) else it.remove("hide-record-$id") }
+                .apply()
+            sections.edit().putBoolean(Part.MUSIC.name, priorMusic).apply()
+        }
+    }
+
     @Test fun musicFinderScopesNeverFallThroughOrSelectTheWrongEdition():Unit=kotlinx.coroutines.runBlocking {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val id=java.util.UUID.randomUUID().toString().take(9)

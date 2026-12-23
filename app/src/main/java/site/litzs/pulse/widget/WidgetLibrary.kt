@@ -127,6 +127,11 @@ private fun openWidgetSettings(context: Context) {
     }
 }
 
+internal fun setRecordHidden(c: Context, id: Int, hidden: Boolean) {
+    MusicRoutes.prefs(c).edit().putBoolean("hide-record-$id", hidden).apply()
+    RecordCards.redrawCached(c)
+}
+
 @Composable
 private fun DormantCardPreview(part: Part, id: Int) {
     val c = LocalContext.current
@@ -1047,8 +1052,7 @@ private fun RecordSample(style:RecordStyle,ids:List<Int>,manage:Boolean,add:()->
                 var on by remember(id) { mutableStateOf(prefs.getBoolean("hide-record-$id",false)) }
                 BookSwitch("第 ${i+1} 张 · 隐私模式",on,"隐藏歌曲、歌词与专辑图片") {
                     on=it
-                    prefs.edit().putBoolean("hide-record-$id",it).apply()
-                    RecordCards.refresh(c)
+                    setRecordHidden(c,id,it)
                 }
             }
         }

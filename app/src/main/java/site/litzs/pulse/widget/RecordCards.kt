@@ -92,7 +92,10 @@ internal object RecordCards {
     private var watcher:Job?=null
     private val generation=java.util.concurrent.atomic.AtomicLong()
     private data class Cache(val trackKey:String?,val art:Bitmap?,val lines:List<LyricLine>)
+    private val cacheLock=Any()
     @Volatile private var cache=Cache(null,null,emptyList())
+    private fun cacheSnapshot():Cache=synchronized(cacheLock){cache}
+    private fun cacheUpdate(value:Cache){synchronized(cacheLock){cache=value}}
     private data class Source(val t:Track?,val active:Boolean,val embedded:String?,val revision:Long,val profile:Long)
     private data class Line(val id:Long?,val action:Boolean,val index:Int,val status:String,val art:Bitmap?,val words:List<LyricLine>)
     private data class Frame(val deck:Deck,val art:Bitmap?,val lines:List<LyricLine>)
@@ -111,7 +114,7 @@ internal object RecordCards {
         if(widgets.isEmpty())return
         val enabled=Part.MUSIC.enabled(app)
         val deck=if(enabled)LitzPlayer.state.value else Deck()
-        val saved=cache.takeIf {enabled && it.trackKey==deck.track?.key}
+        val saved=cacheSnapshot().takeIf {enabled && it.trackKey==deck.track?.key}
         val lines=saved?.lines.orEmpty()
         val art=saved?.art
         val index=if(lines.isEmpty())-1 else {
@@ -155,7 +158,7 @@ internal object RecordCards {
                 }
             }
             if(!Part.MUSIC.enabled(app)) {
-                cache=Cache(null,null,emptyList())
+                cacheUpdate(Cache(null,null,emptyList()))
                 render(Deck(),emptyList(),-1,null)
                 return@launch
             }
@@ -167,7 +170,7 @@ internal object RecordCards {
             }.distinctUntilChanged().collectLatest { source ->
                 val track=source.t
                 if(track==null) {
-                    cache=Cache(null,null,emptyList())
+                    cacheUpdate(Cache(null,null,emptyList()))
                     render(LitzPlayer.state.value,emptyList(),-1,null)
                     return@collectLatest
                 }
@@ -196,7 +199,7 @@ internal object RecordCards {
                         val updated=Line(deck.currentId,deck.playing || deck.loading,current,deck.error,cover,lines)
                         val old=last
                         if(old!=updated) {
-                            cache=Cache(track.key,cover,lines)
+                            cacheUpdate(Cache(track.key,cover,lines))
                             render(deck,lines,current,cover,old!=null && old.copy(index=current,words=lines)==updated)
                             last=updated
                         }
