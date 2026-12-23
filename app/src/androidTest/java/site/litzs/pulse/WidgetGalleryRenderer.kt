@@ -514,10 +514,13 @@ internal object WidgetGalleryRenderer {
                 "合成标题二：海岸线清晨",
                 "合成标题三：旧码头散步",
                 "合成标题四：山脊上等风",
-                "合成标题五：返程的慢车",
+                "合成标题五：返程慢车穿过很长的海岸线并停在旧码头尽头",
             )
-        val articleSources = listOf("河岸观察", "湿地画报", "河岸观察", "山野笔记", "城市来信")
-        val articleUnread = listOf(true, true, false, true, false)
+        val articleSources = listOf("河岸观察", "湿地画报", "山野笔记", "城市来信", "海岸周刊")
+        val articleSourcesAll = List(15) { i -> articleSources[i % articleSources.size] }
+        val articleTitlesAll = List(15) { i ->
+            if (i < articleTitles.size) articleTitles[i] else "合成滚动文章 $i：潮汐与社区花园的来信"
+        }
         val who = "a".repeat(64)
         val sections = base.getSharedPreferences("sections_v3", 0)
         val clock = base.getSharedPreferences("rss-reader-clock", 0)
@@ -530,29 +533,42 @@ internal object WidgetGalleryRenderer {
         try {
             sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
             clock.edit().putString("selected", who).apply()
-            fun writeArticlePrefs(titles: Boolean) {
+            fun writeArticlePrefs(titles: Boolean, variant: String = "normal") {
                 val display = JSONArray()
                 val details = JSONArray()
-                if (titles) articleTitles.indices.forEach { i ->
-                    display.put(articleTitles[i])
+                val targets = JSONObject()
+                val shown = if (variant == "normal15") articleTitlesAll else articleTitles
+                val count = if (variant == "zero") 0 else shown.size
+                val nowSeconds = System.currentTimeMillis() / 1000
+                if (titles && variant != "zero" && variant != "legacy") shown.indices.forEach { i ->
+                    val token = "0123456789abcdef012345" + "%02x".format(i)
+                    display.put(shown[i])
+                    targets.put(token, JSONObject().put("account", who).put("id", "gallery-article-$i"))
                     details.put(
                         JSONObject()
-                            .put("title", articleTitles[i])
-                            .put("source", articleSources[i])
-                            .put("unread", articleUnread[i]),
+                            .put("title", shown[i])
+                            .put("source", if (variant == "normal15") articleSourcesAll[i] else articleSources[i % articleSources.size])
+                            .put("published", nowSeconds - 3600L * (i + 1))
+                            .put("unread", i != 2)
+                            .put("token", token),
                     )
-                }
-                glance.edit().clear()
+                } else if (titles && variant == "legacy") articleTitles.forEach { display.put(it) }
+                val editor = glance.edit().clear()
                     .putBoolean("enabled.$who", true)
                     .putString("mode.$who", "Unread")
                     .putLong("feed.$who", 0L)
                     .putLong("folder.$who", -1L)
                     .putBoolean("titles.$who", titles)
+                    .putInt("limit.$who", if (variant == "normal15") 15 else 5)
                     .putString("account", who)
-                    .putInt("count", articleTitles.size)
+                    .putInt("count", count)
+                    .putString("title", "未读 " + count)
+                    .putString("scope", if (titles) "所有订阅" else "")
+                    .putLong("syncedAt", if (variant == "legacy") 0L else nowSeconds - 120)
                     .putString("display", display.toString())
-                    .putString("display_v2", details.toString())
-                    .apply()
+                    .putString("targets", targets.toString())
+                if (variant != "legacy") editor.putString("display_v2", details.toString())
+                editor.apply()
             }
             val articleShots =
                 listOf(
@@ -562,19 +578,39 @@ internal object WidgetGalleryRenderer {
                     ArticleShot(320f, 140f, 1f, true, "320x140-fs1.0-titles"),
                     ArticleShot(320f, 140f, 1.7f, true, "320x140-fs1.7-titles"),
                     ArticleShot(365f, 180f, 1f, true, "365x180-fs1.0-titles"),
+                    ArticleShot(365f, 180f, 1.7f, true, "365x180-fs1.7-long-title"),
+                    ArticleShot(320f, 140f, 1f, true, "320x140-fs1.0-scroll15", "normal15"),
+                    ArticleShot(320f, 140f, 1f, true, "320x140-fs1.0-empty-zero", "zero"),
+                    ArticleShot(320f, 140f, 1f, true, "320x140-fs1.0-legacy-old", "legacy"),
                     ArticleShot(320f, 140f, 1f, false, "320x140-fs1.0-privacy-off"),
                     ArticleShot(320f, 140f, 1.7f, false, "320x140-fs1.7-privacy-off"),
                 )
             for (shot in articleShots) {
-                writeArticlePrefs(shot.titles)
+                writeArticlePrefs(shot.titles, shot.variant)
                 remote(
                     "widget-card-article-${shot.suffix}", shot.scale, shot.w, shot.h,
-                    "latest article; titles=${shot.titles}; privacy=${shot.titles}",
+                    "latest article; titles=${shot.titles}; variant=${shot.variant}; privacy=${shot.titles}",
                     validate = { root ->
                         if (!shot.titles) {
-                            val lines = root.findViewById<TextView>(R.id.inbox_lines)
-                            check(lines.text.toString() == "打开最新文章") { "privacy leak in article gallery" }
-                            check(root.findViewById<View>(R.id.inbox_meta).visibility == View.GONE)
+                            val message = root.findViewById<TextView>(R.id.inbox_message)
+                            check(message.text.toString() == "打开最新文章") { "privacy leak in article gallery" }
+                            fun texts(v: View): List<String> = buildList {
+                                if (v is TextView) add(v.text.toString())
+                                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) addAll(texts(v.getChildAt(i)))
+                            }
+                            check(texts(root).none { it.contains("合成标题") || it.contains("河岸观察") }) {
+                                "privacy leak in article gallery"
+                            }
+                        } else if (shot.variant != "zero" && shot.variant != "legacy") {
+                            fun texts(v: View): List<String> = buildList {
+                                if (v is TextView) add(v.text.toString())
+                                if (v is android.view.ViewGroup) for (i in 0 until v.childCount) addAll(texts(v.getChildAt(i)))
+                            }
+                            val allTexts = texts(root)
+                            check(allTexts.any { it.contains("合成") }) { "article gallery missing row title" }
+                            check(allTexts.none { it.contains("未读 1 / 1") || it.contains("来源 河岸观察、") }) {
+                                "shared source/unread denominator returned"
+                            }
                         }
                     },
                 ) { ctx -> ReaderCards.preview(ctx, shot.w.roundToInt(), shot.h.roundToInt()) }
@@ -737,8 +773,11 @@ internal object WidgetGalleryRenderer {
         }
 
         // 13. Ops/backup: actual RemoteViews compact/standard/large, failure/updating/stale.
-        val opsFull =
-            "巡检正常  ·  原因 磁盘空间  ·  服务器 4 / 4 正常  ·  NAS 容量 剩余 42%  ·  " +
+        val opsNormal =
+            "巡检正常  ·  服务器 4 / 4 正常  ·  NAS 容量 剩余 42%  ·  " +
+                "活动事件 0  ·  备份失败 0 · 待传 0 ·  空书库 0 项"
+        val opsBackupIssue =
+            "巡检提醒  ·  原因 磁盘空间  ·  服务器 3 / 4 正常  ·  NAS 容量 剩余 42%  ·  " +
                 "活动事件 1  ·  备份失败 2 · 待传 1 ·  空书库 1 项无归档"
         fun opsShot(
             name: String,
@@ -784,7 +823,9 @@ internal object WidgetGalleryRenderer {
                     }
                 val detail =
                     if (!useCapacity) "保留上次巡检结果：$previous"
-                    else opsWidgetDetailText(opsFull, kind)
+                    else opsWidgetDetailText(
+                        if (note.contains("backup-issue")) opsBackupIssue else opsNormal, kind,
+                    )
                 RemoteViews(ctx.packageName, layout).apply {
                     setTextViewText(R.id.ops_widget_title, "巡检与备份")
                     setTextViewText(R.id.ops_widget_state, state)
@@ -827,11 +868,14 @@ internal object WidgetGalleryRenderer {
         opsShot("widget-card-ops-140x70-fs1.0-stale", 1f, 140f, 70f,
             RefreshPhase.STALE, false, "巡检正常 · 上次旧值", false, "compact stale, old value kept")
         opsShot("widget-card-ops-180x90-fs1.0-capacity-backup", 1f, 180f, 90f,
-            RefreshPhase.IDLE, false, "巡检正常", true, "standard capacity/backup detail")
+            RefreshPhase.IDLE, false, "巡检正常", true, "normal patrol/capacity sample; backup failures 0")
         opsShot("widget-card-ops-320x140-fs1.0-capacity-backup", 1f, 320f, 140f,
-            RefreshPhase.IDLE, false, "巡检正常", true, "large capacity/backup detail")
+            RefreshPhase.IDLE, false, "巡检正常", true, "normal patrol/capacity sample; backup failures 0")
         opsShot("widget-card-ops-320x180-fs1.7-capacity-backup", 1.7f, 320f, 180f,
-            RefreshPhase.IDLE, false, "巡检正常", true, "capacity/backup; 1.7 font")
+            RefreshPhase.IDLE, false, "巡检正常", true, "normal patrol/capacity sample; 1.7 font")
+        opsShot("widget-card-ops-320x140-fs1.0-backup-issue", 1f, 320f, 140f,
+            RefreshPhase.IDLE, false, "巡检提醒", true,
+            "backup-issue synthetic anomaly sample; not a real fault")
         opsShot("widget-card-ops-180x90-fs1.7-compact-failed", 1.7f, 180f, 90f,
             RefreshPhase.FAILED, false, "巡检正常 · 上次旧值", false, "1.7 font compact failed")
 
@@ -1249,7 +1293,10 @@ internal object WidgetGalleryRenderer {
 
     private data class PlateShot(val count: Int, val scale: Float, val notice: RefreshNotice?, val suffix: String)
     private data class ReadingShot(val w: Float, val h: Float, val scale: Float, val detail: Boolean)
-    private data class ArticleShot(val w: Float, val h: Float, val scale: Float, val titles: Boolean, val suffix: String)
+private data class ArticleShot(
+    val w: Float, val h: Float, val scale: Float, val titles: Boolean, val suffix: String,
+    val variant: String = "normal",
+)
     private data class GroupTarget(
         val width: Float,
         val height: Float,

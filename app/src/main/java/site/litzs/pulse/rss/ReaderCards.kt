@@ -6,11 +6,19 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
+import androidx.annotation.RequiresApi
+import java.security.MessageDigest
+import java.util.UUID
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import site.litzs.pulse.MainActivity
@@ -18,13 +26,16 @@ import site.litzs.pulse.R
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.RssRequests
 import site.litzs.pulse.ui.Destination
+import site.litzs.pulse.ui.minuteTime
 import site.litzs.pulse.widget.sizedLayouts
 import site.litzs.pulse.widget.WidgetListChanges
 
 internal data class ReaderFace(
     val enabled: Boolean = false, val mode: ViewMode = ViewMode.Unread,
-    val source: Long? = null, val kind: Kind? = null, val titles: Boolean = false, val folder: Long? = null,
+    val source: Long? = null, val kind: Kind? = null, val titles: Boolean = false,
+    val folder: Long? = null, val limit: Int = 5,
 ) {
+    val rowLimit: Int get() = if (limit >= 15) 15 else 5
     fun visible(shelf: ReaderShelf): List<Story> =
         if (enabled) InboxFilter(kind, mode, source, folder).select(shelf.rows) else emptyList()
 }
@@ -36,11 +47,14 @@ internal data class ReaderCardPlan(
     val titleMaxLines: Int,
     val bodyMaxLines: Int,
     val showMeta: Boolean,
+    val rowTitleSizeSp: Float = bodySizeSp,
+    val rowMetaSizeSp: Float = (bodySizeSp - 2.5f).coerceAtLeast(9f),
+    val syncSizeSp: Float = 10f,
 ) {
     val showBody: Boolean get() = bodyMaxLines > 0
 }
 
-/** Keep the count/label visible first; only spend remaining compact height on lines. */
+/** Count stays legible first; standard/large cards scroll rows, compact keeps count + title. */
 internal fun readerCardPlan(
     widthDp: Int,
     heightDp: Int,
@@ -49,42 +63,76 @@ internal fun readerCardPlan(
 ): ReaderCardPlan {
     val scale = fontScale.coerceIn(1f, 2f)
     val compact = widthDp < 190 || heightDp < 86
-    val titleSize = if (compact) 13f else 15f
-    val bodySize = if (compact) 12f else 14f
-    val rawLines =
-        if (compact) {
-            val available = heightDp - 16f - 17f * scale - 4f
-            if (available < 18f * scale) 0
-            else (available / (18f * scale)).toInt().coerceIn(1, 5)
-        } else {
-            ((heightDp - 45f) / (22f * scale)).toInt().coerceIn(0, 5)
-        }
-    val showMeta = hasMeta && rawLines >= 2 && widthDp >= 254 && heightDp >= 104
-    val bodyLines = if (showMeta) (rawLines - 1).coerceAtLeast(1) else rawLines
-    return ReaderCardPlan(compact, titleSize, bodySize, 1, bodyLines, showMeta)
+    if (compact) {
+        val count = if (scale >= 1.6f) 12.5f else 14f
+        val title = if (scale >= 1.6f) 10.5f else 12.5f
+        val titleLines = if (scale >= 1.6f) 1 else if (heightDp >= 96) 2 else 1
+        return ReaderCardPlan(
+            compact = true,
+            titleSizeSp = count,
+            bodySizeSp = title,
+            titleMaxLines = 1,
+            bodyMaxLines = titleLines,
+            showMeta = heightDp >= 92 && scale < 1.5f,
+            rowTitleSizeSp = title,
+            rowMetaSizeSp = (title - 2f).coerceAtLeast(8.5f),
+            syncSizeSp = (title - 1.5f).coerceAtLeast(8.5f),
+        )
+    }
+    val count = if (widthDp >= 280 && heightDp >= 150) 19f else 17f
+    val row = if (scale >= 1.45f) 15f else 14f
+    val previewRows = ((heightDp - 46f) / (22f * scale)).toInt().coerceIn(1, 5)
+    return ReaderCardPlan(
+        compact = false,
+        titleSizeSp = count,
+        bodySizeSp = row,
+        titleMaxLines = 1,
+        bodyMaxLines = previewRows,
+        showMeta = true,
+        rowTitleSizeSp = row,
+        rowMetaSizeSp = (row - 2.5f).coerceAtLeast(9f),
+        syncSizeSp = if (scale >= 1.45f) 10.5f else 10f,
+    )
 }
 
 internal data class ReaderCardLine(
     val title: String,
     val source: String = "",
     val unread: Boolean? = null,
+    val published: Long = 0L,
+    val token: String = "",
+    val id: String = "",
 )
 
-private data class ReaderCardText(val title: String, val lines: List<ReaderCardLine>)
+internal data class ReaderSample(
+    val title: String,
+    val scope: String,
+    val sync: String,
+    val message: String?,
+    val lines: List<ReaderCardLine>,
+    val syncedAt: Long,
+    val enabled: Boolean,
+    val configured: Boolean,
+    val titles: Boolean,
+)
 
-internal fun readerMetaText(lines: List<ReaderCardLine>): String {
-    val known = lines.filter { it.unread != null }
-    if (known.isEmpty()) return ""
-    val sources = known.map { it.source.trim() }.filter { it.isNotBlank() }.distinct().take(3)
-    val unread = known.count { it.unread == true }
-    return buildList {
-        if (sources.isNotEmpty()) add("来源 " + sources.joinToString("、") { it.take(12) })
-        add("未读 $unread / ${known.size}")
-    }.joinToString(" · ")
+internal data class ReaderScrollRow(
+    val stableId: Long,
+    val line: ReaderCardLine,
+    val view: RemoteViews,
+)
+
+internal fun readerRowMeta(line: ReaderCardLine): String {
+    val source = line.source.replace(Regex("\\s+"), " ").trim().take(24)
+    val time = if (line.published > 0L) minuteTime(line.published) else "时间未知"
+    return if (source.isBlank()) time else source + " · " + time
 }
 
 internal object ReaderCards {
     private const val READING = "site.litzs.pulse.RSS_INBOX"
+    const val ARTICLE_TOKEN = "site.litzs.pulse.rss.ARTICLE_TOKEN"
+    const val REFRESH_ACTION = "site.litzs.pulse.rss.REFRESH_ARTICLES"
+    private val tokenPattern = Regex("[a-f0-9]{24}")
     private fun prefs(c: Context) = c.getSharedPreferences("rss-reader-glance", 0)
     private fun component(c: Context) = ComponentName(c, ReaderCardProvider::class.java)
     fun count(c: Context): Int = AppWidgetManager.getInstance(c).getAppWidgetIds(component(c)).size
@@ -93,6 +141,22 @@ internal object ReaderCards {
         Intent(c, MainActivity::class.java).setAction(
             if (Part.READ_YOU.enabled(c)) Destination.READ_YOU.action else Destination.SETTINGS.action),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    fun articleOpen(c: Context, token: String): PendingIntent = PendingIntent.getActivity(
+        c,
+        7900 + (token.hashCode() and 0x3fff),
+        Intent(c, MainActivity::class.java)
+            .setAction(if (Part.READ_YOU.enabled(c)) Destination.READ_YOU.action else Destination.SETTINGS.action)
+            .setData(Uri.parse("litz://rss-widget/" + token))
+            .putExtra(ARTICLE_TOKEN, token),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun refreshIntent(c: Context): PendingIntent = PendingIntent.getBroadcast(
+        c, 7810,
+        Intent(c, ReaderCardProvider::class.java).setAction(REFRESH_ACTION),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
     /** Opaque one-shot daily-brief claim; the Intent carries only a random local token. */
     fun briefOpen(c: Context, token: String, priority: ReaderPriority): PendingIntent = PendingIntent.getActivity(c, 7802 + priority.ordinal,
@@ -106,12 +170,20 @@ internal object ReaderCards {
         return true
     }
 
+    fun consumeArticle(intent: Intent?): String? {
+        if (intent == null || intent.action != Destination.READ_YOU.action) return null
+        val token = intent.getStringExtra(ARTICLE_TOKEN) ?: return null
+        intent.removeExtra(ARTICLE_TOKEN)
+        return token.takeIf(tokenPattern::matches)
+    }
+
     fun face(c: Context, account: String): ReaderFace {
         val p = prefs(c)
         return ReaderFace(p.getBoolean("enabled." + account, false),
             ViewMode.entries.find { it.name == p.getString("mode." + account, null) } ?: ViewMode.Unread,
             p.getLong("feed." + account, 0).takeIf { it > 0 }, Kind.parse(p.getString("kind." + account, null)),
-            p.getBoolean("titles." + account, false), p.getLong("folder." + account, -1).takeIf { it >= 0 })
+            p.getBoolean("titles." + account, false), p.getLong("folder." + account, -1).takeIf { it >= 0 },
+            p.getInt("limit." + account, 5).takeIf { it == 15 } ?: 5)
     }
 
     fun save(c: Context, session: ReaderSession, face: ReaderFace) = synchronized(RssRequests) {
@@ -120,118 +192,306 @@ internal object ReaderCards {
         prefs(c).edit().remove("account").putBoolean("enabled." + who, face.enabled)
             .putString("mode." + who, face.mode.name).putLong("feed." + who, face.source ?: 0)
             .putLong("folder." + who, face.folder ?: -1)
-            .putString("kind." + who, face.kind?.code).putBoolean("titles." + who, face.titles).apply()
+            .putString("kind." + who, face.kind?.code).putBoolean("titles." + who, face.titles)
+            .putInt("limit." + who, face.rowLimit).apply()
         if (face.enabled) publish(c, who, session.shelf.value) else clear(c)
     }
 
     fun clear(c: Context) {
-        prefs(c).edit().remove("account").remove("count").remove("display").remove("display_v2").apply()
+        prefs(c).edit().remove("account").remove("count").remove("display").remove("display_v2")
+            .remove("targets").remove("signature").remove("syncedAt").remove("scope").apply()
         redraw(c)
         WidgetListChanges.invalidate()
     }
+
+    private fun digest(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+            .joinToString("") { "%02x".format(it) }
 
     fun publish(c: Context, who: String, shelf: ReaderShelf) {
         val p = prefs(c)
-        if (!p.getBoolean("enabled." + who, false) || !Part.READ_YOU.enabled(c) || who != ReaderSchedule.owner(c)) return
+        if (!p.getBoolean("enabled." + who, false) || !Part.READ_YOU.enabled(c) || who != ReaderSchedule.owner(c)) {
+            if (p.getString("account", null) == who) {
+                p.edit().remove("targets").remove("display").remove("display_v2").apply()
+            }
+            return
+        }
         val choice = face(c, who)
         val items = choice.visible(shelf)
-        val lines = JSONArray()
-        val details = JSONArray()
-        if (choice.titles) for (row in items.take(5)) {
-            val title = row.entry.title.replace(Regex("\\s+"), " ").take(80)
-            lines.put(title)
-            details.put(
-                JSONObject()
-                    .put("title", title)
-                    .put("source", row.source.replace(Regex("\\s+"), " ").trim().take(32))
-                    .put("unread", row.entry.unread),
-            )
+        val shown = if (choice.titles) items.take(choice.rowLimit) else emptyList()
+        val scope = when {
+            choice.source != null -> shelf.directory.feeds.find { it.id == choice.source }?.title?.take(28) ?: "单源"
+            choice.folder != null -> shelf.directory.categories.find { it.id == choice.folder }?.title?.take(28) ?: "分类"
+            choice.kind != null -> choice.kind.label
+            else -> "所有订阅"
         }
-        if (who == p.getString("account", null) && items.size == p.getInt("count", -1) &&
-            lines.toString() == p.getString("display", null) &&
-            details.toString() == p.getString("display_v2", null)) return
+        val modeTitle = when (choice.mode) {
+            ViewMode.Unread -> "未读"; ViewMode.All -> "全部"; ViewMode.Stars -> "星标"; ViewMode.Marked -> "标记"
+        }
+        val title = modeTitle + " " + items.size
+        val syncedAt = shelf.directory.fetchedAt.takeIf { it > 0L } ?: p.getLong("syncedAt", 0L)
+        val sigRows = shown.joinToString("\u001f") {
+            listOf(
+                it.entry.id, it.entry.title, it.source, it.entry.published,
+                it.entry.unread, it.entry.starred, it.section?.code, it.marker?.name,
+            ).joinToString("\u001e")
+        }
+        val signature = digest(
+            listOf(who, title, scope, syncedAt, choice.enabled, choice.titles, choice.mode,
+                choice.source, choice.folder, choice.kind, choice.rowLimit, sigRows).joinToString("\u001d"),
+        )
+        if (who == p.getString("account", null) && signature == p.getString("signature", null)) return
+        val display = JSONArray()
+        val details = JSONArray()
+        val targets = JSONObject()
+        for (row in shown) {
+            val name = row.entry.title.replace(Regex("\\s+"), " ").take(80)
+            val token = UUID.randomUUID().toString().replace("-", "").take(24)
+            display.put(name)
+            details.put(
+                JSONObject().put("title", name)
+                    .put("source", row.source.replace(Regex("\\s+"), " ").trim().take(32))
+                    .put("published", row.entry.published)
+                    .put("unread", row.entry.unread)
+                    .put("id", row.entry.id)
+                    .put("token", token),
+            )
+            targets.put(token, JSONObject().put("account", who).put("id", row.entry.id))
+        }
         p.edit().putString("account", who).putInt("count", items.size)
-            .putString("display", lines.toString())
-            .putString("display_v2", details.toString()).apply()
+            .putString("display", display.toString())
+            .putString("display_v2", details.toString())
+            .putString("targets", targets.toString())
+            .putString("title", title).putString("scope", scope)
+            .putLong("syncedAt", syncedAt).putString("signature", signature).apply()
         redraw(c)
         WidgetListChanges.invalidate()
     }
 
-    private fun text(c: Context): ReaderCardText {
-        if (!Part.READ_YOU.enabled(c))
-            return ReaderCardText("RSS 已停用", listOf(ReaderCardLine("资料已保留")))
+    /** Resolve a row's opaque local token against the current account, card and snapshot. */
+    fun claimTarget(c: Context, token: String): String? {
+        if (!tokenPattern.matches(token) || !Part.READ_YOU.enabled(c)) return null
+        val who = ReaderSchedule.owner(c) ?: return null
+        val p = prefs(c)
+        if (p.getString("account", null) != who) return null
+        val choice = face(c, who)
+        if (!choice.enabled || !choice.titles) return null
+        val details = runCatching { JSONArray(p.getString("display_v2", "[]")) }.getOrNull() ?: return null
+        var present = false
+        for (i in 0 until details.length()) {
+            if (details.optJSONObject(i)?.optString("token") == token) { present = true; break }
+        }
+        if (!present) return null
+        val targets = runCatching { JSONObject(p.getString("targets", "{}")) }.getOrNull() ?: return null
+        val target = targets.optJSONObject(token) ?: return null
+        if (target.optString("account") != who) return null
+        return target.optString("id").takeIf { it.isNotBlank() }
+    }
+
+    private fun linesFrom(p: JSONObject, limit: Int, titles: Boolean): List<ReaderCardLine> {
+        if (!titles) return emptyList()
+        val detailed = p.optString("display_v2", "").let { raw ->
+            raw.takeIf { it.isNotBlank() }?.let { runCatching { JSONArray(it) }.getOrNull() }
+        }
+        if (detailed != null && detailed.length() > 0) {
+            return List(minOf(detailed.length(), limit)) { i ->
+                val row = detailed.optJSONObject(i)
+                if (row == null) ReaderCardLine(detailed.optString(i))
+                else ReaderCardLine(
+                    row.optString("title"),
+                    row.optString("source"),
+                    if (row.has("unread")) row.optBoolean("unread") else null,
+                    row.optLong("published", 0L),
+                    row.optString("token"),
+                    row.optString("id"),
+                )
+            }
+        }
+        val legacy = p.optString("display", "").let { raw ->
+            raw.takeIf { it.isNotBlank() }?.let { runCatching { JSONArray(it) }.getOrNull() }
+        } ?: return emptyList()
+        return List(minOf(legacy.length(), limit)) { ReaderCardLine(legacy.optString(it)) }
+    }
+
+    internal fun sample(c: Context): ReaderSample {
+        if (!Part.READ_YOU.enabled(c)) {
+            return ReaderSample("RSS 已停用", "", "", "资料已保留", emptyList(), 0L, false, false, false)
+        }
         val p = prefs(c)
         val who = ReaderSchedule.owner(c)
-        if (who == null || who != p.getString("account", null) || !face(c, who).enabled)
-            return ReaderCardText("最新文章", listOf(ReaderCardLine("在「设置 → 桌面小组件」选择展示内容")))
+        if (who == null || who != p.getString("account", null) || !face(c, who).enabled) {
+            return ReaderSample(
+                "最新文章", "", "", "在「设置 → 桌面小组件」选择展示内容",
+                emptyList(), 0L, true, false, false,
+            )
+        }
         val choice = face(c, who)
         val count = p.getInt("count", 0)
-        val title = listOfNotNull(choice.kind?.label, if (choice.source != null) "单源" else null,
-            if (choice.folder != null) "分类" else null, choice.mode.label)
-            .joinToString(" · ") + "   " + count
-        val legacy = runCatching { JSONArray(p.getString("display", "[]") ?: "[]") }.getOrNull() ?: JSONArray()
-        val detailed = p.getString("display_v2", null)?.let { raw ->
-            runCatching { JSONArray(raw) }.getOrNull()
+        val title = p.getString("title", null) ?: (when (choice.mode) {
+            ViewMode.Unread -> "未读"; ViewMode.All -> "全部"; ViewMode.Stars -> "星标"; ViewMode.Marked -> "标记"
+        } + " " + count)
+        val scope = p.getString("scope", "").orEmpty()
+        val syncedAt = p.getLong("syncedAt", 0L)
+        val plan = ReaderSchedule.plan(c, who)
+        val syncLabel = (if (plan.automatic) "自动" else "仅手动") + " · " +
+            (if (syncedAt > 0L) "上次同步 " + minuteTime(syncedAt) else "尚未同步")
+        val lines = linesFrom(p, choice.rowLimit, choice.titles)
+        val message = when {
+            count == 0 -> "暂时没有匹配的文章"
+            !choice.titles -> "打开最新文章"
+            lines.isEmpty() -> "打开最新文章"
+            else -> null
         }
-        val body = when {
-            count == 0 -> listOf(ReaderCardLine("暂时没有匹配的文章"))
-            !choice.titles -> listOf(ReaderCardLine("打开最新文章"))
-            detailed != null && detailed.length() > 0 -> {
-                val rows = detailed
-                List(minOf(rows.length(), 5)) { i ->
-                    val row = rows.optJSONObject(i)
-                    if (row == null) ReaderCardLine(rows.optString(i))
-                    else ReaderCardLine(
-                        row.optString("title"),
-                        row.optString("source"),
-                        if (row.has("unread")) row.optBoolean("unread") else null,
-                    )
-                }
-            }
-            legacy.length() > 0 -> List(minOf(legacy.length(), 5)) { ReaderCardLine(legacy.getString(it)) }
-            else -> listOf(ReaderCardLine("打开最新文章"))
-        }
-        return ReaderCardText(title, body)
+        return ReaderSample(title, scope, syncLabel, message, lines, syncedAt, true, true, choice.titles)
     }
 
     fun content(c: Context, height: Int): Pair<String, String> {
-        val status = text(c)
-        val max = ((height - 45) / 22).coerceIn(1, 5)
-        return status.title to status.lines.take(max).joinToString("\n") { it.title }
+        val status = sample(c)
+        val max = ((height - 32) / 22).coerceIn(1, 5)
+        return status.title to (status.message ?: status.lines.take(max).joinToString("\n") { it.title })
     }
 
-    private fun views(c: Context, width: Int, height: Int): RemoteViews {
-        val scale = c.resources.configuration.fontScale
-        val status = text(c)
-        val hasMeta = status.lines.any { it.unread != null }
-        val plan = readerCardPlan(width, height, scale, hasMeta)
-        val shown = status.lines.take(plan.bodyMaxLines)
-        val body = shown.joinToString("\n") { it.title }
-        val meta = if (plan.showMeta) readerMetaText(shown) else ""
-        val showBody = plan.showBody && body.isNotEmpty()
+    internal fun currentLines(c: Context): List<ReaderCardLine> = sample(c).lines
+
+    internal fun scrollable(c: Context, width: Int, height: Int): Boolean {
+        val status = sample(c)
+        val plan = readerCardPlan(width, height, c.resources.configuration.fontScale, status.lines.any { it.unread != null })
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !plan.compact && status.lines.isNotEmpty()
+    }
+
+    /** Test hook for scrolling the same independent rows used by the API 31 collection. */
+    internal fun scrollRowsForTest(c: Context, width: Int, height: Int): List<ReaderScrollRow>? {
+        if (!scrollable(c, width, height)) return null
+        val status = sample(c)
+        val plan = readerCardPlan(width, height, c.resources.configuration.fontScale,
+            status.lines.any { it.unread != null })
+        return status.lines.mapIndexed { i, line ->
+            val id = ((line.id.ifBlank { line.title }).hashCode().toLong() * 31L + i) and 0x7fffffffL
+            ReaderScrollRow(id, line, rowView(c, line, i == 0, plan))
+        }
+    }
+
+    private fun rowView(c: Context, line: ReaderCardLine, first: Boolean, plan: ReaderCardPlan): RemoteViews =
+        RemoteViews(c.packageName, R.layout.widget_rss_articles_row).apply {
+            setTextViewText(R.id.inbox_row_title, line.title)
+            setTextViewTextSize(R.id.inbox_row_title, TypedValue.COMPLEX_UNIT_SP,
+                if (first) plan.rowTitleSizeSp + 1f else plan.rowTitleSizeSp)
+            setTextColor(R.id.inbox_row_title, if (first) 0xFF8FE5D6.toInt() else 0xFFF2FAFD.toInt())
+            val meta = readerRowMeta(line)
+            setTextViewText(R.id.inbox_row_meta, meta)
+            setTextViewTextSize(R.id.inbox_row_meta, TypedValue.COMPLEX_UNIT_SP, plan.rowMetaSizeSp)
+            setViewVisibility(R.id.inbox_row_meta, if (meta.isBlank()) View.GONE else View.VISIBLE)
+            setOnClickPendingIntent(
+                R.id.inbox_row,
+                if (tokenPattern.matches(line.token)) articleOpen(c, line.token) else open(c),
+            )
+            setContentDescription(
+                R.id.inbox_row,
+                line.title + (if (meta.isNotBlank()) "，" + meta else "") + "，打开文章",
+            )
+        }
+
+    /** Kept in a separate API-31 class so older runtimes never verify the collection API. */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private object ScrollApi {
+        fun attach(view: RemoteViews, rows: List<Pair<Long, RemoteViews>>) {
+            val builder = RemoteViews.RemoteCollectionItems.Builder()
+                .setHasStableIds(true)
+                .setViewTypeCount(1)
+            rows.forEach { (id, item) -> builder.addItem(id, item) }
+            view.setRemoteAdapter(R.id.inbox_list, builder.build())
+        }
+    }
+
+    private fun build(c: Context, width: Int, height: Int, preview: Boolean): RemoteViews {
+        val status = sample(c)
+        val plan = readerCardPlan(width, height, c.resources.configuration.fontScale, status.lines.any { it.unread != null })
         val layout = if (plan.compact) R.layout.widget_rss_articles_compact else R.layout.widget_rss_articles
         return RemoteViews(c.packageName, layout).apply {
             setTextViewText(R.id.inbox_title, status.title.take(if (plan.compact) 42 else 80))
             setTextViewTextSize(R.id.inbox_title, TypedValue.COMPLEX_UNIT_SP, plan.titleSizeSp)
-            setInt(R.id.inbox_title, "setMaxLines", plan.titleMaxLines)
-            setTextViewTextSize(R.id.inbox_lines, TypedValue.COMPLEX_UNIT_SP, plan.bodySizeSp)
-            setTextViewText(R.id.inbox_lines, if (showBody) body else "")
-            setInt(R.id.inbox_lines, "setMaxLines", if (showBody) minOf(plan.bodyMaxLines, status.lines.size) else 1)
-            setViewVisibility(R.id.inbox_lines, if (showBody) View.VISIBLE else View.GONE)
-            setTextViewTextSize(R.id.inbox_meta, TypedValue.COMPLEX_UNIT_SP, (plan.bodySizeSp - 2f).coerceAtLeast(9f))
-            setTextViewText(R.id.inbox_meta, meta)
-            setViewVisibility(R.id.inbox_meta, if (meta.isNotEmpty()) View.VISIBLE else View.GONE)
+            setInt(R.id.inbox_title, "setMaxLines", 1)
             setOnClickPendingIntent(R.id.inbox_card, open(c))
+            setOnClickPendingIntent(R.id.inbox_title, open(c))
+            setContentDescription(R.id.inbox_title, status.title + "，打开最新文章")
+            if (plan.compact) {
+                val first = status.lines.firstOrNull()?.takeIf { status.message == null }
+                val message = status.message
+                val showTitle = first != null && plan.showBody
+                val showMessage = message != null && plan.showBody &&
+                    (status.enabled && status.configured || c.resources.configuration.fontScale < 1.6f)
+                val body = if (showTitle) first!!.title else if (showMessage) message.orEmpty() else ""
+                setTextViewTextSize(R.id.inbox_lines, TypedValue.COMPLEX_UNIT_SP, plan.bodySizeSp)
+                setInt(R.id.inbox_lines, "setMaxLines", if (showTitle) plan.bodyMaxLines else 1)
+                setTextViewText(R.id.inbox_lines, body)
+                setViewVisibility(R.id.inbox_lines, if (body.isNotEmpty()) View.VISIBLE else View.GONE)
+                if (showTitle && tokenPattern.matches(first!!.token)) {
+                    setOnClickPendingIntent(R.id.inbox_lines, articleOpen(c, first.token))
+                } else {
+                    setOnClickPendingIntent(R.id.inbox_lines, open(c))
+                }
+                val meta = if (showTitle && plan.showMeta) readerRowMeta(first!!) else ""
+                setTextViewTextSize(R.id.inbox_meta, TypedValue.COMPLEX_UNIT_SP, plan.rowMetaSizeSp)
+                setTextViewText(R.id.inbox_meta, meta)
+                setViewVisibility(R.id.inbox_meta, if (meta.isNotEmpty()) View.VISIBLE else View.GONE)
+                setOnClickPendingIntent(R.id.inbox_meta, open(c))
+                setContentDescription(R.id.inbox_card,
+                    listOfNotNull(status.title, body.takeIf { it.isNotEmpty() }).joinToString("，") + "，点按打开")
+                return@apply
+            }
+            val scope = if (status.titles && status.scope.isNotBlank()) status.scope + " · " else ""
+            setTextViewTextSize(R.id.inbox_sync, TypedValue.COMPLEX_UNIT_SP, plan.syncSizeSp)
+            setTextViewText(R.id.inbox_sync, scope + status.sync)
+            setOnClickPendingIntent(R.id.inbox_sync, open(c))
+            if (status.enabled && status.configured) {
+                setViewVisibility(R.id.inbox_refresh, View.VISIBLE)
+                setTextViewText(R.id.inbox_refresh, "刷新")
+                setContentDescription(R.id.inbox_refresh, "刷新文章")
+                setOnClickPendingIntent(R.id.inbox_refresh, refreshIntent(c))
+            } else {
+                setViewVisibility(R.id.inbox_refresh, View.GONE)
+            }
+            val message = status.message
+            if (message != null || status.lines.isEmpty()) {
+                setViewVisibility(R.id.inbox_list, View.GONE)
+                setViewVisibility(R.id.inbox_rows, View.GONE)
+                setViewVisibility(R.id.inbox_message, View.VISIBLE)
+                setTextViewTextSize(R.id.inbox_message, TypedValue.COMPLEX_UNIT_SP, plan.bodySizeSp)
+                setTextViewText(R.id.inbox_message, message ?: "打开最新文章")
+                setOnClickPendingIntent(R.id.inbox_message, open(c))
+                setContentDescription(R.id.inbox_card, status.title + "，" + (message ?: "打开最新文章"))
+                return@apply
+            }
+            setViewVisibility(R.id.inbox_message, View.GONE)
+            val rows = status.lines.mapIndexed { i, line ->
+                val id = ((line.id.ifBlank { line.title }).hashCode().toLong() * 31L + i) and 0x7fffffffL
+                id to rowView(c, line, i == 0, plan)
+            }
+            val liveCollection = !preview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            if (liveCollection) {
+                setViewVisibility(R.id.inbox_rows, View.GONE)
+                setViewVisibility(R.id.inbox_list, View.VISIBLE)
+                ScrollApi.attach(this, rows)
+            } else {
+                setViewVisibility(R.id.inbox_list, View.GONE)
+                setViewVisibility(R.id.inbox_rows, View.VISIBLE)
+                removeAllViews(R.id.inbox_rows)
+                rows.take(if (preview) plan.bodyMaxLines else plan.bodyMaxLines).forEach { (_, row) ->
+                    addView(R.id.inbox_rows, row)
+                }
+            }
             setContentDescription(
                 R.id.inbox_card,
-                if (showBody) status.title + "，" + body.replace('\n', '，') +
-                    if (meta.isNotEmpty()) "，" + meta else ""
-                else status.title + "，点按打开",
+                status.title + "，" + status.lines.take(plan.bodyMaxLines).joinToString("，") {
+                    it.title + "，" + readerRowMeta(it)
+                } + "，点按打开最新文章",
             )
         }
     }
 
-    internal fun preview(c: Context, width: Int, height: Int): RemoteViews = views(c, width, height)
+    internal fun preview(c: Context, width: Int, height: Int): RemoteViews = build(c, width, height, preview = true)
+
+    private fun views(c: Context, width: Int, height: Int): RemoteViews = build(c, width, height, preview = false)
 
     fun pin(c: Context): Boolean {
         val manager = AppWidgetManager.getInstance(c)
@@ -252,6 +512,14 @@ internal object ReaderCards {
             runCatching { manager.updateAppWidget(id, view) }
         }
     }
+
+    internal fun allowWidgetRefresh(c: Context, nowMs: Long = System.currentTimeMillis()): Boolean =
+        synchronized(RssRequests) {
+            val p = prefs(c)
+            if (nowMs - p.getLong("refreshAt", 0L) < 3_000L) return@synchronized false
+            p.edit().putLong("refreshAt", nowMs).apply()
+            true
+        }
 }
 
 class ReaderCardProvider : AppWidgetProvider() {
@@ -262,4 +530,19 @@ class ReaderCardProvider : AppWidgetProvider() {
     override fun onDeleted(c: Context, ids: IntArray) = WidgetListChanges.invalidate()
     override fun onAppWidgetOptionsChanged(c: Context, manager: AppWidgetManager, id: Int, options: Bundle) =
         ReaderCards.redraw(c)
+    override fun onReceive(c: Context, intent: Intent) {
+        if (intent.action == ReaderCards.REFRESH_ACTION) {
+            val app = c.applicationContext
+            if (!Part.READ_YOU.enabled(app) || !ReaderCards.allowWidgetRefresh(app)) return
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try { ReaderSchedule.refreshNow(app) } finally {
+                    pending.finish()
+                    ReaderCards.redraw(app)
+                }
+            }
+            return
+        }
+        super.onReceive(c, intent)
+    }
 }

@@ -6,7 +6,7 @@ import site.litzs.pulse.data.Deck
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.Track
 import site.litzs.pulse.rss.ReaderCardLine
-import site.litzs.pulse.rss.readerMetaText
+import site.litzs.pulse.rss.readerRowMeta
 import site.litzs.pulse.rss.readerCardPlan
 import site.litzs.pulse.widget.*
 import org.junit.Assert.*
@@ -60,37 +60,37 @@ class WidgetChoicesTest {
     fun readerCardKeepsCountAtMinimumAndDropsLinesForLargeText() {
         val compact = readerCardPlan(132, 72, 1f)
         assertTrue(compact.compact)
-        assertEquals(13f, compact.titleSizeSp, 0f)
+        assertEquals(14f, compact.titleSizeSp, 0f)
         assertEquals(1, compact.titleMaxLines)
         assertEquals(1, compact.bodyMaxLines)
         assertTrue(compact.showBody)
 
         val normal = readerCardPlan(320, 140, 1f)
         assertFalse(normal.compact)
-        assertEquals(15f, normal.titleSizeSp, 0f)
+        assertEquals(17f, normal.titleSizeSp, 0f)
         assertEquals(4, normal.bodyMaxLines)
 
         val large = readerCardPlan(132, 72, 1.7f)
         assertTrue(large.compact)
-        assertEquals(0, large.bodyMaxLines)
-        assertFalse(large.showBody)
+        assertEquals(1, large.bodyMaxLines)
+        assertTrue(large.showBody)
+        assertEquals(10.5f, large.bodySizeSp, 0f)
 
         val tallNarrow = readerCardPlan(132, 140, 1f)
         assertTrue(tallNarrow.compact)
-        assertEquals(5, tallNarrow.bodyMaxLines)
+        assertEquals(2, tallNarrow.bodyMaxLines)
         assertFalse(tallNarrow.showMeta)
 
         val wideMeta = readerCardPlan(320, 140, 1f, hasMeta = true)
         assertTrue(wideMeta.showMeta)
-        assertEquals(3, wideMeta.bodyMaxLines)
+        assertEquals(4, wideMeta.bodyMaxLines)
         assertEquals(
-            "来源 河岸观察、山海摄影 · 未读 1 / 2",
-            readerMetaText(
-                listOf(
-                    ReaderCardLine("标题 A", "河岸观察", true),
-                    ReaderCardLine("标题 B", "山海摄影", false),
-                ),
-            ),
+            "河岸观察 · 时间未知",
+            readerRowMeta(ReaderCardLine("标题 A", "河岸观察", true)),
+        )
+        assertEquals(
+            "山海摄影 · 时间未知",
+            readerRowMeta(ReaderCardLine("标题 B", "山海摄影", false)),
         )
     }
 

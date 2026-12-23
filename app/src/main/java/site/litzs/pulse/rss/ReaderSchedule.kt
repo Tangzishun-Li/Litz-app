@@ -203,6 +203,60 @@ internal object ReaderSchedule {
         workers.withLock { runPeriod(c, revision, period) }
     }
 
+    /** Explicit widget refresh reuses the same verified session/download path and lock.
+     * It never schedules work or changes the user's periodic/manual plan. */
+    suspend fun refreshNow(c: Context): String = workers.withLock { refreshLocked(c.applicationContext) }
+
+    private suspend fun refreshLocked(app: Context): String {
+        val who = owner(app) ?: return ""
+        if (!Part.READ_YOU.enabled(app)) return ""
+        val ticket = RssRequests.reading.generation.value
+        if (!RssRequests.reading.active(app, ticket)) return ""
+        val settings = plan(app, who)
+        val live = RssIntegration.installed(app)
+        if (live != null) {
+            val session = live as? ReaderSession ?: return ""
+            if (session.account != who) return ""
+            return try {
+                session.open()
+                val page = withTimeoutOrNull(420_000L) {
+                    session.download(RssQuery(limit = 12), settings.pages, null)
+                }
+                if (page == null) "手动刷新超时" else "手动刷新完成 · " + page.items.size + " 篇"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "手动刷新失败"
+            }
+        }
+        var session: ReaderSession? = null
+        return try {
+            val login = ReaderAccounts.load(app).login
+            val remote = if (login != null) DirectReader.open(app, login, ticket) else {
+                val pair = SettingsRepository(app).networkPairing() ?: return ""
+                val index = PulseService.readerIndex(app) ?: return ""
+                GatewayReader(app, pair, index)
+            }
+            if (remote.account != who) return ""
+            val reader = ReaderSession(app, remote).also { session = it }
+            reader.open()
+            val page = withTimeoutOrNull(420_000L) {
+                reader.download(RssQuery(limit = 12), settings.pages, null)
+            }
+            when {
+                page == null -> "手动刷新超时"
+                reader.warning != null -> "部分来源读取失败"
+                else -> "手动刷新完成 · " + page.items.size + " 篇"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "手动刷新失败"
+        } finally {
+            session?.stop()
+        }
+    }
+
     private suspend fun runPeriod(c: Context, revision: String, period: Int?) {
         val who = owner(c) ?: return
         val ticket = RssRequests.reading.generation.value

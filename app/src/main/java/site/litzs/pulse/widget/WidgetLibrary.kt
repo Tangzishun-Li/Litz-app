@@ -710,21 +710,31 @@ internal fun WidgetLibrary(
 private fun ArticleSample(installed: Int, edit: () -> Unit) {
     val context = LocalContext.current
     val revision by WidgetListChanges.revision.collectAsState()
-    val (title, content) = remember(context, revision) { ReaderCards.content(context, 130) }
+    val sample = remember(context, revision) { ReaderCards.sample(context) }
     PanelBox(pad = 12, click = edit) {
         Column(Modifier.fillMaxWidth().heightIn(min = 124.dp).testTag("article-widget-preview")
             .background(Color(0xff102d3e), Corners).padding(horizontal = 17.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.Center) {
-            Strong(title, 15, Color(0xff8fe5d6))
-            Spacer(Modifier.height(4.dp))
-            Text(content, color = Color(0xfff2fafd), fontSize = 14.sp, lineHeight = 21.sp, maxLines = 3,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Strong(sample.title, 15, Color(0xff8fe5d6))
+            Spacer(Modifier.height(3.dp))
+            if (sample.message != null) {
+                Text(sample.message, color = Color(0xfff2fafd), fontSize = 13.sp, lineHeight = 19.sp, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            } else {
+                for (line in sample.lines.take(2)) {
+                    Text(line.title, color = Color(0xfff2fafd), fontSize = 13.sp, lineHeight = 18.sp,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(site.litzs.pulse.rss.readerRowMeta(line), color = Color(0xffabded3), fontSize = 10.sp,
+                        lineHeight = 14.sp, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(top = 7.dp, start = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
                 Strong("文章小组件", 16, lines = 2)
-                Small(if (installed > 0) "已添加 " + installed + " 张 · 共用当前账号设置" else "RSS 阅读 · 来源、状态与标题")
+                Small(if (installed > 0) "已添加 " + installed + " 张 · 共用当前账号设置" else "最新文章 · 按源频率更新 · 可设 5/15 条")
             }
             FilledTonalButton(edit, Modifier.testTag("rss-widget-settings")) {
                 Text(if (installed > 0) "管理" else "配置并添加")

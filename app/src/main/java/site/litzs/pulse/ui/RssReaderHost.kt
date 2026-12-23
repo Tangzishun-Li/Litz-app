@@ -34,20 +34,23 @@ internal val LocalReaderResources = staticCompositionLocalOf<okhttp3.Call.Factor
 internal fun RssReaderHost(
     profile: Pairing?, index: FeedIndex?, start: ReaderStart = ReaderStart.Inbox,
     embedded: Boolean = false, initialBrief: BriefDocument? = null,
-    onBriefOpen: () -> Unit = {}, close: () -> Unit,
+    onBriefOpen: () -> Unit = {}, initialArticle: String? = null,
+    onArticleOpen: () -> Unit = {}, close: () -> Unit,
 ) {
     val c = LocalContext.current.applicationContext
     val ticket by RssRequests.reading.generation.collectAsState()
     if (!Part.READ_YOU.enabled(c)) return
     key(ticket, profile, start) {
-        ReaderRoute(c, ticket, profile, index, start, embedded, initialBrief, onBriefOpen, close)
+        ReaderRoute(c, ticket, profile, index, start, embedded, initialBrief, onBriefOpen,
+            initialArticle, onArticleOpen, close)
     }
 }
 
 @Composable
 private fun ReaderRoute(
     c: Context, ticket: Long, profile: Pairing?, index: FeedIndex?, start: ReaderStart,
-    embedded: Boolean, initialBrief: BriefDocument?, onBriefOpen: () -> Unit, close: () -> Unit,
+    embedded: Boolean, initialBrief: BriefDocument?, onBriefOpen: () -> Unit,
+    initialArticle: String?, onArticleOpen: () -> Unit, close: () -> Unit,
 ) {
     val gatewayFactory = LocalRssReader.current
     var connected by remember { mutableStateOf<FeedIndex?>(null) }
@@ -123,7 +126,8 @@ private fun ReaderRoute(
         if (start == ReaderStart.Inbox || start == ReaderStart.Resume) {
             val inbox: @Composable () -> Unit = {
                 ReaderInbox(session, login?.user ?: "网关", close, embedded, start == ReaderStart.Resume,
-                    syncFirst, { syncFirst = false }, { accounts = true }, initialBrief, onBriefOpen)
+                    syncFirst, { syncFirst = false }, { accounts = true }, initialBrief, onBriefOpen,
+                    initialArticle, onArticleOpen)
             }
             if (embedded) Box(Modifier.fillMaxSize().background(Paper), contentAlignment = Alignment.TopCenter) {
                 inbox()

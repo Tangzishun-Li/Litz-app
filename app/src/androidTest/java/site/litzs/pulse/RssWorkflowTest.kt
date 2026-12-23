@@ -1399,23 +1399,24 @@ class RssWorkflowTest {
             fun previewView(ctx: android.content.Context, w: Int, h: Int): android.view.ViewGroup =
                 ReaderCards.preview(ctx, w, h)
                     .apply(ctx, android.widget.FrameLayout(ctx)) as android.view.ViewGroup
+            fun texts(view: android.view.View): List<String> = buildList {
+                if (view is android.widget.TextView) add(view.text.toString())
+                if (view is android.view.ViewGroup) for (i in 0 until view.childCount) addAll(texts(view.getChildAt(i)))
+            }
             val privateWide = previewView(wideCtx, 320, 140)
-            val privateLines = privateWide.findViewById<android.widget.TextView>(
-                site.litzs.pulse.R.id.inbox_lines)
-            assertEquals("打开最新文章", privateLines.text.toString())
-            assertFalse(privateLines.text.contains(source.story.title))
-            assertEquals(android.view.View.GONE, privateWide.findViewById<android.view.View>(
-                site.litzs.pulse.R.id.inbox_meta).visibility)
+            val privateMessage = privateWide.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.inbox_message)
+            assertEquals("打开最新文章", privateMessage.text.toString())
+            assertTrue(texts(privateWide).none { it.contains(source.story.title) })
+            assertTrue(texts(privateWide).none { it.contains("河岸观察") })
             ReaderCards.save(c, session, ReaderFace(enabled = true, titles = true, source = 81))
             assertEquals(source.story.title, ReaderCards.content(c, 150).second)
             val wide = previewView(wideCtx, 320, 140)
-            val wideLines = wide.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.inbox_lines)
-            assertEquals(android.view.View.VISIBLE, wideLines.visibility)
-            assertTrue(wideLines.text.contains(source.story.title))
-            val wideMeta = wide.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.inbox_meta)
-            assertEquals(android.view.View.VISIBLE, wideMeta.visibility)
-            assertTrue(wideMeta.text.contains("河岸观察"))
-            assertTrue(wideMeta.text.contains("未读 1 / 1"))
+            val wideTexts = texts(wide)
+            assertTrue(wideTexts.any { it.contains(source.story.title) })
+            assertTrue(wideTexts.any { it.contains("河岸观察") })
+            assertTrue(wideTexts.none { it.contains("未读 1 / 1") })
+            assertTrue(wideTexts.none { it.contains("来源 河岸观察、") })
             val compactCfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = 1.7f }
             val compactCtx = c.createConfigurationContext(compactCfg)
             val compactRoot = ReaderCards.preview(compactCtx, 132, 72)
@@ -1425,8 +1426,10 @@ class RssWorkflowTest {
             assertEquals(ReaderCards.content(c, 150).first, compactTitle.text.toString())
             assertEquals(1, compactTitle.maxLines)
             assertEquals(android.view.View.VISIBLE, compactTitle.visibility)
-            assertEquals(android.view.View.GONE, compactRoot.findViewById<android.view.View>(
-                site.litzs.pulse.R.id.inbox_lines).visibility)
+            val compactLines = compactRoot.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.inbox_lines)
+            assertEquals(android.view.View.VISIBLE, compactLines.visibility)
+            assertTrue(compactLines.text.contains(source.story.title))
             val prefs = c.getSharedPreferences("rss-reader-clock", 0)
             ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30))
             assertEquals(30, prefs.getInt("minutes." + source.account, -1))
@@ -4256,6 +4259,295 @@ class RssWorkflowTest {
         } finally {
             prefs.edit().putBoolean(Part.READ_YOU.name, prior).apply()
         }
+    }
+
+    @Test fun articleWidgetDefaultFiveFifteenDedupPrivacyAndAccountClear() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val who = readerScope("fixture", "w76", java.util.UUID.randomUUID().toString())
+        val other = readerScope("fixture", "w76-other", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        fun story(index: Int, title: String = "合成文章标题 $index", unread: Boolean = true) = Story(
+            RssEntry("w76-$index", 81L, title, "https://example.invalid/$index", now - 3600L - index * 600L,
+                "合成摘要", unread, false, null, null),
+            if (index % 2 == 0) "河岸观察" else "湿地画报", "自然笔记", 9L, Kind.entries.first(),
+        )
+        val directory = RssSnapshot(
+            listOf(FeedCategory(9, "自然笔记")),
+            listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9)),
+            now - 120,
+        )
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear()
+                .putBoolean("enabled.$who", true).putString("mode.$who", "Unread")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L).putBoolean("titles.$who", true)
+                .apply()
+            val rows = (0 until 15).map { story(it) }
+            fun publish(list: List<Story>, at: Long = directory.fetchedAt) {
+                ReaderCards.publish(c, who, ReaderShelf(rows = list, directory = directory.copy(fetchedAt = at)))
+            }
+            publish(rows)
+            val five = ReaderCards.currentLines(c)
+            assertEquals(5, five.size)
+            assertTrue(five.all { it.token.matches(Regex("[a-f0-9]{24}")) })
+            assertEquals(5, five.map { it.token }.toSet().size)
+            assertTrue(readerRowMeta(five[0]).startsWith("河岸观察 · "))
+            assertTrue(readerRowMeta(five[1]).startsWith("湿地画报 · "))
+            assertFalse(readerRowMeta(five[0]).contains("未读"))
+            assertFalse(readerRowMeta(five[0]).contains(" / "))
+            val fiveTokens = five.map { it.token }
+            publish(rows)
+            assertEquals(fiveTokens, ReaderCards.currentLines(c).map { it.token })
+
+            glance.edit().putInt("limit.$who", 15).apply()
+            publish(rows)
+            val fifteen = ReaderCards.currentLines(c)
+            assertEquals(15, fifteen.size)
+            assertTrue(readerRowMeta(fifteen[14]).startsWith("河岸观察 · "))
+
+            // Same titles/count but different IDs must replace row targets, not reuse stale tokens.
+            val beforeIds = fifteen.map { it.token }
+            val retitled = rows.map { it.copy(entry = it.entry.copy(id = "new-" + it.entry.id)) }
+            publish(retitled)
+            val after = ReaderCards.currentLines(c)
+            assertEquals(15, after.size)
+            assertTrue(beforeIds.toSet().intersect(after.map { it.token }.toSet()).isEmpty())
+            assertEquals("new-" + rows[0].entry.id, ReaderCards.claimTarget(c, after[0].token))
+            assertNull(ReaderCards.claimTarget(c, beforeIds[0]))
+            assertNull(ReaderCards.claimTarget(c, "not-a-token"))
+            assertNull(ReaderCards.claimTarget(c, "f".repeat(24)))
+
+            val intent = Intent(c, MainActivity::class.java)
+                .setAction(Destination.READ_YOU.action)
+                .setData(android.net.Uri.parse("litz://rss-widget/" + after[0].token))
+                .putExtra(ReaderCards.ARTICLE_TOKEN, after[0].token)
+            val rendered = intent.toUri(Intent.URI_INTENT_SCHEME)
+            assertFalse(rendered.contains("new-" + rows[0].entry.id))
+            assertFalse(rendered.contains(rows[0].entry.title))
+            assertFalse(rendered.contains(who))
+            assertEquals(after[0].token, ReaderCards.consumeArticle(intent))
+            assertNull(ReaderCards.consumeArticle(intent))
+
+            glance.edit().putBoolean("titles.$who", false).apply()
+            publish(retitled)
+            assertTrue(ReaderCards.currentLines(c).isEmpty())
+            assertEquals("打开最新文章", ReaderCards.sample(c).message)
+            assertNull(ReaderCards.claimTarget(c, after[0].token))
+            val privacyView = ReaderCards.preview(c, 320, 140)
+                .apply(c, android.widget.FrameLayout(c)) as android.view.ViewGroup
+            assertEquals("打开最新文章",
+                privacyView.findViewById<android.widget.TextView>(R.id.inbox_message).text.toString())
+
+            glance.edit().putBoolean("titles.$who", true).putInt("limit.$who", 15)
+                .putString("mode.$who", "Unread").apply()
+            publish(rows.map { it.copy(entry = it.entry.copy(unread = false)) })
+            val zero = ReaderCards.sample(c)
+            assertTrue(zero.title.endsWith("0"))
+            assertEquals("暂时没有匹配的文章", zero.message)
+            assertTrue(zero.lines.isEmpty())
+
+            glance.edit().putString("mode.$who", "All").apply()
+            publish(retitled)
+            val sample = ReaderCards.sample(c)
+            assertTrue(sample.sync.contains("上次同步"))
+            assertEquals(directory.fetchedAt, sample.syncedAt)
+            val liveToken = ReaderCards.currentLines(c)[0].token
+            ReaderCards.clear(c)
+            assertTrue(ReaderCards.currentLines(c).isEmpty())
+            assertNull(ReaderCards.claimTarget(c, liveToken))
+
+            glance.edit().clear()
+                .putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            publish(retitled)
+            val accountToken = ReaderCards.currentLines(c)[0].token
+            glance.edit().putBoolean("enabled.$who", false).apply()
+            assertNull(ReaderCards.claimTarget(c, accountToken))
+            sections.edit().putBoolean(Part.READ_YOU.name, false).apply()
+            assertEquals("RSS 已停用", ReaderCards.sample(c).title)
+            assertNull(ReaderCards.claimTarget(c, accountToken))
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, other)
+            assertNull(ReaderCards.claimTarget(c, accountToken))
+            assertTrue(ReaderCards.currentLines(c).isEmpty())
+            val nowMs = System.currentTimeMillis() + 100_000L
+            assertTrue(ReaderCards.allowWidgetRefresh(c, nowMs))
+            assertFalse(ReaderCards.allowWidgetRefresh(c, nowMs + 1_000L))
+            assertTrue(ReaderCards.allowWidgetRefresh(c, nowMs + 3_100L))
+        } finally {
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun articleWidgetScrollsOffscreenRowsAndConfigShowsSourcePlans() = runBlocking {
+        Assume.assumeTrue(Build.VERSION.SDK_INT >= 31)
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val who = readerScope("fixture", "w76-scroll", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear()
+                .putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            val directory = RssSnapshot(
+                listOf(FeedCategory(9, "自然笔记")),
+                listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9)),
+                now - 120,
+            )
+            val rows = (0 until 15).map { i ->
+                Story(
+                    RssEntry("w76-scroll-$i", 81L, "合成滚动标题 $i", "https://example.invalid/$i",
+                        now - 3600L - i * 60L, "摘要", true, false, null, null),
+                    if (i % 2 == 0) "河岸观察" else "湿地画报", "自然笔记", 9L, Kind.entries.first(),
+                )
+            }
+            ReaderCards.publish(c, who, ReaderShelf(rows = rows, directory = directory))
+            val scrollRows = ReaderCards.scrollRowsForTest(c, 320, 140)
+            assertNotNull("standard card must use scrollable rows", scrollRows)
+            assertEquals(15, scrollRows!!.size)
+            val list = android.widget.ListView(c)
+            val clicked = java.util.concurrent.atomic.AtomicReference<ReaderCardLine?>(null)
+            list.adapter = object : android.widget.BaseAdapter() {
+                override fun getCount(): Int = scrollRows.size
+                override fun getItem(position: Int): Any = scrollRows[position]
+                override fun getItemId(position: Int): Long = scrollRows[position].stableId
+                override fun getView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup?): android.view.View =
+                    scrollRows[position].view.apply(c, parent ?: android.widget.FrameLayout(c))
+            }
+            list.setOnItemClickListener { _, _, position, _ -> clicked.set(scrollRows[position].line) }
+            ui.setContent {
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        factory = { list },
+                        modifier = Modifier.fillMaxWidth().height(140.dp),
+                    )
+                }
+            }
+            ui.waitForIdle()
+            ui.runOnUiThread { list.setSelection(14) }
+            ui.waitForIdle()
+            assertTrue("list must scroll past the first screen", list.firstVisiblePosition > 0)
+            val pos = list.lastVisiblePosition.coerceAtMost(14)
+            assertTrue("offscreen row must be reachable", pos >= 12)
+            ui.runOnUiThread {
+                val child = list.getChildAt(pos - list.firstVisiblePosition)
+                list.performItemClick(child, pos, list.adapter.getItemId(pos))
+            }
+            ui.waitForIdle()
+            val target = requireNotNull(clicked.get())
+            assertEquals(scrollRows[pos].line.id, ReaderCards.claimTarget(c, target.token))
+            assertNull(ReaderCards.claimTarget(c, "0".repeat(24)))
+
+            val plan = ReaderPlan(minutes = 30, wifi = true,
+                intervals = mapOf(82L to 0), notify = false)
+            val shelf = ReaderShelf(rows = rows, directory = directory)
+            val single = readerCardScheduleSummary(ReaderFace(enabled = true, titles = true, source = 81), shelf, plan)
+            assertTrue(single.contains("河岸观察 30 分钟"))
+            assertTrue(single.contains("后台最短 15 分钟"))
+            assertTrue(single.contains("仅 Wi-Fi"))
+            val multi = readerCardScheduleSummary(ReaderFace(enabled = true, titles = true), shelf, plan)
+            assertTrue(multi.contains("默认 30 分钟"))
+            assertTrue(multi.contains("河岸观察 30 分钟"))
+            assertTrue(multi.contains("湿地画报 仅手动"))
+            val manual = readerCardScheduleSummary(ReaderFace(enabled = true, titles = true), shelf, ReaderPlan())
+            assertTrue(manual.contains("仅手动"))
+            assertFalse(manual.contains("后台最短 15 分钟"))
+        } finally {
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun articleWidgetSyncUpdatesEvenWithNotificationsOffAndReadStar() = runBlocking {
+        val remote = fixture()
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        var session: ReaderSession? = null
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, remote.account)
+            ReaderSchedule.save(c, remote.account,
+                ReaderPlan(minutes = 30, wifi = false, charging = false, notify = false))
+            assertFalse(ReaderSchedule.plan(c, remote.account).notify)
+            val reader = ReaderSession(c, remote).also { session = it }
+            reader.open()
+            reader.sync(remote.account, null)
+            ReaderCards.save(c, reader, ReaderFace(enabled = true, mode = ViewMode.All, titles = true, limit = 15))
+            val synced = ReaderCards.currentLines(c)
+            assertTrue("sync must arrive at the widget", synced.isNotEmpty())
+            val tokens = synced.map { it.token }
+            val target = reader.shelf.value.rows.first()
+            reader.update(remote.account, listOf(RssMutation(target.entry.id, read = !target.entry.unread)))
+            val afterRead = ReaderCards.currentLines(c)
+            assertTrue("read commit must refresh row targets",
+                tokens.toSet().intersect(afterRead.map { it.token }.toSet()).isEmpty())
+            val readTokens = afterRead.map { it.token }
+            reader.update(remote.account, listOf(RssMutation(target.entry.id, starred = !target.entry.starred)))
+            val afterStar = ReaderCards.currentLines(c)
+            assertTrue("star commit must refresh row targets",
+                readTokens.toSet().intersect(afterStar.map { it.token }.toSet()).isEmpty())
+
+            val oldPage = remote.page
+            val arrival = remote.story.copy(
+                id = "arrival-w76", title = remote.story.title, unread = true, published = remote.now + 1,
+            )
+            remote.page = { RssBatch(listOf(arrival) + remote.rows, null) }
+            try {
+                reader.sync(remote.account, null)
+            } finally {
+                remote.page = oldPage
+            }
+            val arrived = ReaderCards.currentLines(c)
+            assertTrue("same-title new ID must arrive with a fresh target",
+                arrived.any { ReaderCards.claimTarget(c, it.token) == "arrival-w76" })
+            assertTrue("sync arrival must replace old targets",
+                afterStar.map { it.token }.toSet().intersect(arrived.map { it.token }.toSet()).isEmpty())
+        } finally {
+            session?.stop()
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    private fun restoreTestPrefs(prefs: android.content.SharedPreferences, values: Map<String, *>) {
+        val e = prefs.edit().clear()
+        for ((key, value) in values) when (value) {
+            is String -> e.putString(key, value)
+            is Boolean -> e.putBoolean(key, value)
+            is Int -> e.putInt(key, value)
+            is Long -> e.putLong(key, value)
+            is Float -> e.putFloat(key, value)
+            is Set<*> -> e.putStringSet(key, value.filterIsInstance<String>().toSet())
+        }
+        e.apply()
     }
 
 }
