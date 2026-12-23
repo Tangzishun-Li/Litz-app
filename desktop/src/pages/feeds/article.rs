@@ -201,6 +201,21 @@ impl Reader {
     }
 }
 
+// Allocate from the article column, not the whole desktop (the sidebar can collapse).
+fn preview_size(width: f32) -> Vec2 {
+    let w = (width * 0.24).clamp(112., 248.);
+    Vec2::new(w, (w * 0.60).max(83.))
+}
+
+#[test]
+fn article_preview_keeps_room_for_text_and_scales_on_desktop() {
+    let compact = preview_size(340.);
+    let wide = preview_size(1080.);
+    assert!(340. - compact.x - 14. >= 210.);
+    assert!(wide.x > 210. && wide.y > 130.);
+    assert_eq!(wide, preview_size(2200.));
+}
+
 fn thumb(
     ui: &mut Ui,
     images: &mut Pictures,
@@ -586,13 +601,19 @@ impl Feeds {
                             let has_thumb = pics.is_some()
                                 && !row.thumbnail.is_empty()
                                 && ui.available_width() > 330.;
-                            let width = ui.available_width() - if has_thumb { 126. } else { 0. };
+                            let size = preview_size(ui.available_width());
+                            let width = ui.available_width()
+                                - if has_thumb {
+                                    size.x + ui.spacing().item_spacing.x
+                                } else {
+                                    0.
+                                };
                             ui.allocate_ui_with_layout(
                                 Vec2::new(width, 22.),
                                 Layout::top_down(Align::Min),
                                 |ui| {
-                                    ui.set_max_width(width);
-                                    let text = RichText::new(&row.title).size(18.);
+                                    ui.set_width(width);
+                                    let text = RichText::new(&row.title).size(19.);
                                     let title = if row.read { text.weak() } else { text.strong() };
                                     clicked |= ui
                                         .add(egui::Label::new(title).wrap().sense(Sense::click()))
@@ -601,9 +622,12 @@ impl Feeds {
                                         clicked |= ui
                                             .add(
                                                 egui::Label::new(
-                                                    RichText::new(parser::clean(&row.summary, 104))
-                                                        .weak()
-                                                        .size(14.),
+                                                    RichText::new(parser::clean(
+                                                        &row.summary,
+                                                        (width / 5.).clamp(72., 180.) as usize,
+                                                    ))
+                                                    .weak()
+                                                    .size(15.),
                                                 )
                                                 .wrap()
                                                 .sense(Sense::click()),
@@ -619,7 +643,7 @@ impl Feeds {
                                     pics,
                                     &row.thumbnail,
                                     &source.title,
-                                    Vec2::new(112., 83.),
+                                    size,
                                 )
                                 .clicked();
                             }
