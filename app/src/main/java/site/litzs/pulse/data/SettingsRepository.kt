@@ -102,6 +102,8 @@ internal fun mergeFleet(previousRaw: String?, incoming: JSONObject): FleetMerge 
     val previousHigh = fleetHighWater(previousRaw)
     val result = fleetSaveResult(incomingNow, previousHigh)
     if (result == FleetSaveResult.Rejected) return FleetMerge(result, null)
+    val hubMissing = incoming.optBoolean("hub_missing", false)
+    val localMissing = incoming.optBoolean("local_missing", false)
     val nodes = incoming.optJSONObject("nodes") ?: JSONObject().also { incoming.put("nodes", it) }
     val prior = previous?.optJSONObject("nodes")
     fun nodeTime(value: JSONObject?): Long =
@@ -113,28 +115,65 @@ internal fun mergeFleet(previousRaw: String?, incoming: JSONObject): FleetMerge 
                     } else null
                 } ?: 0L
         } ?: 0L
-    if (!incoming.has("linked"))
-        previous?.optJSONObject("linked")?.let { v -> incoming.put("linked", v) }
-    val linkedKeys =
-        runCatching { parseLinks(incoming.optJSONObject("linked")).keys }
-            .getOrDefault(emptySet())
-    for (key in
-        listOf("linux", "windows", "seoul") +
-            linkedKeys) {
-        val old = prior?.optJSONObject(key) ?: continue
-        if (nodeTime(old) > nodeTime(nodes.optJSONObject(key)))
-            nodes.put(key, old)
+    fun keepNewer(key: String) {
+        val old = prior?.optJSONObject(key) ?: return
+        val fresh = nodes.optJSONObject(key)
+        if (fresh == null || nodeTime(old) > nodeTime(fresh)) nodes.put(key, old)
     }
-    if (incoming.optBoolean("hub_missing"))
+    // linked belongs to the local /node source. Only an explicit linked object
+    // from that successful response (including {}) is authoritative; source
+    // unavailable or a missing field preserves the previous confirmed map.
+    val incomingLinked = incoming.optJSONObject("linked")
+    val finalLinked =
+        if (!localMissing && incomingLinked != null) {
+            incomingLinked
+        } else {
+            previous?.optJSONObject("linked") ?: JSONObject()
+        }
+    val linkedKeys =
+        runCatching { parseLinks(finalLinked).keys }
+            .getOrDefault(emptySet())
+    incoming.put("linked", finalLinked)
+    for (key in linkedKeys) keepNewer(key)
+    val linkedId = Regex("n[a-f0-9]{16}")
+    for (key in nodes.keys().asSequence().toList()) {
+        if (key.matches(linkedId) && key !in linkedKeys) nodes.remove(key)
+    }
+    // Main /nodes owns the classic nodes (pc/linux/windows) and its desktop
+    // records. When that source is unavailable keep its previous samples;
+    // a successful response is authoritative and omitted nodes are not
+    // resurrected from old data.
+    val mainNodes = listOf("pc", "windows", "linux")
+    if (hubMissing) {
+        for (key in mainNodes) {
+            prior?.optJSONObject(key)?.let { nodes.put(key, it) }
+        }
+    } else {
+        for (key in mainNodes) {
+            if (nodes.optJSONObject(key) != null) keepNewer(key)
+        }
+    }
+    // seoul belongs to the local /node source too; local_missing preserves its
+    // last sample and never lets the main response replace/remove it.
+    if (localMissing) {
+        nodes.remove("seoul")
+        prior?.optJSONObject("seoul")?.let { nodes.put("seoul", it) }
+    } else if (nodes.optJSONObject("seoul") != null) {
+        keepNewer("seoul")
+    }
+    if (hubMissing) {
         previous?.optJSONObject("desktop")?.let { incoming.put("desktop", it) }
-    val last = previous?.optJSONObject("pc_metrics")
-    if (
-        last != null &&
-            last.optString("id") == incoming.optJSONObject("desktop")?.optString("id") &&
-            last.optLong("measured_at") >
-                (incoming.optJSONObject("pc_metrics")?.optLong("measured_at") ?: 0L)
-    ) {
-        incoming.put("pc_metrics", last)
+        previous?.optJSONObject("pc_metrics")?.let { incoming.put("pc_metrics", it) }
+    } else {
+        val last = previous?.optJSONObject("pc_metrics")
+        if (
+            last != null &&
+                last.optString("id") == incoming.optJSONObject("desktop")?.optString("id") &&
+                last.optLong("measured_at") >
+                    (incoming.optJSONObject("pc_metrics")?.optLong("measured_at") ?: 0L)
+        ) {
+            incoming.put("pc_metrics", last)
+        }
     }
     incoming.put("now", incomingNow)
     incoming.put(FLEET_SERVER_NOW, maxOf(previousHigh, incomingNow))

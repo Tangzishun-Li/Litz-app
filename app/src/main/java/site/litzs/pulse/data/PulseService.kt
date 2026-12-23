@@ -498,16 +498,42 @@ object PulseService {
                     .put("hub_missing", true)
             }
         val localSample = local.await()?.second
-        if (localSample == null) result.put("local_missing", true)
+        if (localSample == null) {
+            result.put("local_missing", true)
+            // Seoul/local source is unavailable; its linked map must not be
+            // inferred from the main service response.
+            result.remove("linked")
+            val linkedId = Regex("n[a-f0-9]{16}")
+            result.optJSONObject("nodes")?.let { nodes ->
+                for (key in nodes.keys().asSequence().toList()) {
+                    if (key.matches(linkedId)) nodes.remove(key)
+                }
+            }
+        }
         localSample?.let { seoul ->
             val nodes = result.getJSONObject("nodes")
             (seoul.remove("labels") as? JSONObject)?.let { result.put("labels", it) }
-            val linked = seoul.remove("linked") as? JSONObject ?: JSONObject()
-            parseLinks(linked).keys.forEach { id ->
-                val value = linked.optJSONObject(id)?.remove("sample")
-                if (value is JSONObject) nodes.put(id, value)
+            val linked = seoul.remove("linked") as? JSONObject
+            if (linked == null) {
+                // Missing/malformed linked is unknown, not an explicit empty
+                // unbind. Merge preserves the last confirmed local mapping.
+                result.remove("linked")
+                val linkedId = Regex("n[a-f0-9]{16}")
+                for (key in nodes.keys().asSequence().toList()) {
+                    if (key.matches(linkedId)) nodes.remove(key)
+                }
+            } else {
+                val linkedIds = parseLinks(linked).keys
+                val linkedId = Regex("n[a-f0-9]{16}")
+                for (key in nodes.keys().asSequence().toList()) {
+                    if (key.matches(linkedId) && key !in linkedIds) nodes.remove(key)
+                }
+                linkedIds.forEach { id ->
+                    val value = linked.optJSONObject(id)?.remove("sample")
+                    if (value is JSONObject) nodes.put(id, value)
+                }
+                result.put("linked", linked)
             }
-            result.put("linked", linked)
             nodes.put("seoul", seoul)
         }
         result.toString()
