@@ -15,11 +15,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.*
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
+import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import site.litzs.pulse.data.NodeOptions
@@ -193,6 +195,7 @@ class WidgetOptions : ComponentActivity() {
                             mutableStateOf(PlateStyle.read(saved))
                         }
                     var saving by remember { mutableStateOf(false) }
+                    var message by rememberSaveable { mutableStateOf("") }
                     val settings by repo.settings.collectAsState(initial = initial)
                     Surface(Modifier.fillMaxSize()) {
                         Column(
@@ -214,7 +217,8 @@ class WidgetOptions : ComponentActivity() {
                                         ),
                                         Modifier.fillMaxWidth()
                                             .height(145.dp)
-                                            .clip(RoundedCornerShape(14.dp)),
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .testTag("widget-options-preview"),
                                         style,
                                     )
                                 StyleControls(
@@ -287,32 +291,46 @@ class WidgetOptions : ComponentActivity() {
                                         }
                                     }
                                 }
+                                if (message.isNotBlank())
+                                    Text(
+                                        message,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
                             }
                             Button(
                                 enabled = devices.isNotEmpty() && !saving,
                                 onClick = {
                                     saving = true
+                                    message = ""
                                     lifecycleScope.launch {
-                                        updateAppWidgetState(this@WidgetOptions, id) { p ->
-                                            style.save(p)
-                                            p[faceKey] = face
-                                            p[devicesKey] = devices.toSet()
-                                            p[manuallyConfigured] = true
+                                        try {
+                                            updateAppWidgetState(this@WidgetOptions, id) { p ->
+                                                style.save(p)
+                                                p[faceKey] = face
+                                                p[devicesKey] = devices.toSet()
+                                                p[manuallyConfigured] = true
+                                            }
+                                            RemoteWidget().update(this@WidgetOptions, id)
+                                            WidgetListChanges.invalidate()
+                                            setResult(
+                                                RESULT_OK,
+                                                Intent()
+                                                    .putExtra(
+                                                        AppWidgetManager.EXTRA_APPWIDGET_ID,
+                                                        widgetId,
+                                                    ),
+                                            )
+                                            finish()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            message = "无法保存这张卡片的样式，请重试。"
+                                            saving = false
                                         }
-                                        RemoteWidget().update(this@WidgetOptions, id)
-                                        WidgetListChanges.invalidate()
-                                        setResult(
-                                            RESULT_OK,
-                                            Intent()
-                                                .putExtra(
-                                                    AppWidgetManager.EXTRA_APPWIDGET_ID,
-                                                    widgetId,
-                                                ),
-                                        )
-                                        finish()
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) {
                                 Text("应用到这张小组件")
                             }

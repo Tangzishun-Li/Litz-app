@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
@@ -63,7 +64,11 @@ internal fun ReadingPreview(face: ReadingFace) {
     val ctx = LocalContext.current
     val g = rememberHighlight(Part.READER)
     val tick by ReaderStore.rev.collectAsState()
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(320f / 136).clip(RoundedCornerShape(19.dp))) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().aspectRatio(320f / 136)
+            .clip(RoundedCornerShape(19.dp))
+            .testTag("reading-widget-preview")
+    ) {
         val w=maxWidth.value
         val h=maxHeight.value
         val image=remember(g,tick,face,w,h) {
@@ -186,7 +191,9 @@ internal fun EditReadingWidget(id: Int, close: () -> Unit, done: (ReadingFace) -
         Button(
             onClick = { done(face) },
             enabled = valid,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp)
+                .heightIn(min = 48.dp)
+                .testTag("reading-widget-save"),
         ) {
             Text(if (id > 0) "保存这张卡" else "添加到桌面")
         }

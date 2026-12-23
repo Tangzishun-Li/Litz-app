@@ -9,9 +9,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import site.litzs.pulse.MainActivity
@@ -53,6 +55,37 @@ internal enum class RecordStyle(val label:String,val component:Class<out RecordC
     }
 }
 
+internal data class RecordCardPlan(
+    val compact: Boolean,
+    val showSub: Boolean,
+    val showBadge: Boolean,
+    val showPrevious: Boolean,
+    val titleMaxLines: Int,
+    val titleSizeSp: Float,
+    val subSizeSp: Float,
+)
+
+/** Preserve the current lyric/title and transport buttons, shedding secondary metadata first. */
+internal fun recordCardPlan(style: RecordStyle, widthDp: Int, heightDp: Int, fontScale: Float): RecordCardPlan {
+    val scale = fontScale.coerceIn(1f, 2f)
+    val lyrics = style == RecordStyle.LYRICS
+    val space = (heightDp - if (lyrics) 52f else 44f) / scale.coerceAtLeast(.85f)
+    val compact = widthDp < 236 || space < 40f
+    return RecordCardPlan(
+        compact = compact,
+        showSub = space >= 48f,
+        showBadge = if (lyrics) space >= 48f else space >= 62f,
+        showPrevious = widthDp >= 276 && !compact,
+        titleMaxLines = if (lyrics) (if (space >= 78f) 2 else 1) else 1,
+        titleSizeSp = when {
+            lyrics -> if (space < 34f) 16f else 19f
+            widthDp < 246 || space < 40f -> 16f
+            else -> 18f
+        },
+        subSizeSp = if (lyrics) 14f else 12f,
+    )
+}
+
 internal object RecordCards {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     private var watcher:Job?=null
@@ -81,16 +114,14 @@ internal object RecordCards {
                     if(token!=generation.get())return
                     if(lyricsOnly && style!=RecordStyle.LYRICS)continue
                     runCatching {
-                        val options=manager.getAppWidgetOptions(id)
-                        fun size(key:String,fallback:Int)=options.getInt(key).takeIf {it>0}?:fallback
-                        val width=size(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,280)
-                        val height=size(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,
-                            size(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,124))
-                        val wide=size(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,width)
-                        val short=size(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,height)
-                        val portrait=content(app,style,id,width,d,lines,i,art,height)
-                        val view=if(wide==width && short==height)portrait
-                            else RemoteViews(content(app,style,id,wide,d,lines,i,art,short),portrait)
+                        val view=sizedLayouts(app,manager.getAppWidgetOptions(id)) { size,_ ->
+                            content(
+                                app,style,id,
+                                size.width.roundToInt().coerceAtLeast(1),
+                                d,lines,i,art,
+                                size.height.roundToInt().coerceAtLeast(1),
+                            )
+                        }
                         if(token==generation.get())manager.updateAppWidget(id,view)
                     }
                 }
@@ -179,10 +210,14 @@ internal object RecordCards {
             lyrics -> lines.getOrNull(index+1)?.text?.substringBefore('\n') ?: song.artist.ifBlank {song.provider}
             else -> listOf(song.artist,song.album).filter(String::isNotBlank).joinToString(" · ").ifEmpty {song.provider}
         }
+        val plan=recordCardPlan(style,width,height,c.resources.configuration.fontScale)
         return RemoteViews(c.packageName,style.layout).apply {
             setOnClickPendingIntent(R.id.playback_panel,open)
             setTextViewText(R.id.playback_title,title.take(180))
+            setTextViewTextSize(R.id.playback_title,TypedValue.COMPLEX_UNIT_SP,plan.titleSizeSp)
+            setInt(R.id.playback_title,"setMaxLines",plan.titleMaxLines)
             setTextViewText(R.id.playback_sub,sub.take(180))
+            setTextViewTextSize(R.id.playback_sub,TypedValue.COMPLEX_UNIT_SP,plan.subSizeSp)
             setTextViewText(R.id.music_badge,when {
                 masked || song==null -> "LITZ"
                 lyrics -> if(index>=0) song.name else "LITZ  /  随身听"
@@ -190,19 +225,12 @@ internal object RecordCards {
             })
             // Budget content after reserving the transport row. Keep the primary
             // text and controls usable when a launcher shrinks the card or fonts grow.
-            val space=(height-if(lyrics)52 else 44)/c.resources.configuration.fontScale.coerceAtLeast(.85f)
-            setViewVisibility(R.id.playback_sub,if(space>=48f)View.VISIBLE else View.GONE)
-            if(lyrics) {
-                setInt(R.id.playback_title,"setMaxLines",if(space>=78f)2 else 1)
-                setTextViewTextSize(R.id.playback_title,android.util.TypedValue.COMPLEX_UNIT_SP,
-                    if(space<34f)16f else 19f)
-            } else {
-                setViewVisibility(R.id.music_badge,if(space>=62f)View.VISIBLE else View.GONE)
-                setTextViewTextSize(R.id.playback_title,android.util.TypedValue.COMPLEX_UNIT_SP,
-                    if(width<246 || space<40f)16f else 18f)
+            setViewVisibility(R.id.playback_sub,if(plan.showSub)View.VISIBLE else View.GONE)
+            setViewVisibility(R.id.music_badge,if(plan.showBadge)View.VISIBLE else View.GONE)
+            setViewVisibility(R.id.playback_prev,if(plan.showPrevious)View.VISIBLE else View.GONE)
+            if(!lyrics) {
                 if(!masked && song!=null && art!=null)setImageViewBitmap(R.id.album_window,art)
                 else setImageViewResource(R.id.album_window,R.drawable.player_disk)
-                setViewVisibility(R.id.playback_prev,if(width<276) View.GONE else View.VISIBLE)
             }
             setImageViewResource(R.id.playback_toggle,if(active)R.drawable.transport_pause else R.drawable.transport_play)
             setContentDescription(R.id.playback_toggle,if(active)"暂停" else if(song==null)"打开音乐库" else "继续播放")

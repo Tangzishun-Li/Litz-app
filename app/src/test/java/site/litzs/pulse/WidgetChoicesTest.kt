@@ -2,8 +2,10 @@ package site.litzs.pulse
 
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.preferencesOf
+import site.litzs.pulse.data.Part
+import site.litzs.pulse.rss.readerCardPlan
 import site.litzs.pulse.widget.*
-import org.junit.Assert.assertEquals
+import org.junit.Assert.*
 import org.junit.Test
 
 class WidgetChoicesTest {
@@ -48,5 +50,94 @@ class WidgetChoicesTest {
             assertEquals(Device.entries, devicesOf(it))
             assertEquals(Face.ORBIT, faceOf(it))
         }
+    }
+
+    @Test
+    fun readerCardKeepsCountAtMinimumAndDropsLinesForLargeText() {
+        val compact = readerCardPlan(132, 72, 1f)
+        assertTrue(compact.compact)
+        assertEquals(13f, compact.titleSizeSp, 0f)
+        assertEquals(1, compact.titleMaxLines)
+        assertEquals(1, compact.bodyMaxLines)
+        assertTrue(compact.showBody)
+
+        val normal = readerCardPlan(320, 140, 1f)
+        assertFalse(normal.compact)
+        assertEquals(15f, normal.titleSizeSp, 0f)
+        assertEquals(4, normal.bodyMaxLines)
+
+        val large = readerCardPlan(132, 72, 1.7f)
+        assertTrue(large.compact)
+        assertEquals(0, large.bodyMaxLines)
+        assertFalse(large.showBody)
+    }
+
+    @Test
+    fun playbackAndRecordCardsPreservePrimaryContentInSmallSlots() {
+        val compact = playbackCardLayout(185, 48, 1f)
+        assertTrue(compact.compact)
+        assertFalse(compact.showDisk)
+        assertFalse(compact.showPrevious)
+        assertFalse(compact.showSub)
+        assertEquals(1, compact.titleMaxLines)
+        assertEquals(14f, compact.titleSizeSp, 0f)
+
+        val normal = playbackCardLayout(250, 52, 1f)
+        assertFalse(normal.compact)
+        assertTrue(normal.showPrevious)
+        assertTrue(normal.showSub)
+        assertFalse(normal.showDisk)
+
+        val large = playbackCardLayout(340, 60, 1.7f)
+        assertTrue(large.compact)
+        assertFalse(large.showDisk)
+
+        val lyricCompact = recordCardPlan(RecordStyle.LYRICS, 208, 102, 1.7f)
+        assertFalse(lyricCompact.showSub)
+        assertFalse(lyricCompact.showPrevious)
+        assertEquals(1, lyricCompact.titleMaxLines)
+
+        val lyricWide = recordCardPlan(RecordStyle.LYRICS, 340, 150, 1f)
+        assertTrue(lyricWide.showSub)
+        assertTrue(lyricWide.showPrevious)
+        assertEquals(2, lyricWide.titleMaxLines)
+
+        val albumWide = recordCardPlan(RecordStyle.ALBUM, 340, 150, 1f)
+        assertTrue(albumWide.showBadge)
+        assertEquals(1, albumWide.titleMaxLines)
+    }
+
+    @Test
+    fun readingCardKeepsCoreModeInMinimumAndDropsDecorationsForLargeText() {
+        val narrow = readingCardPlan(132f, 72f, 1.7f)
+        assertTrue(narrow.compact)
+        assertFalse(narrow.showCover)
+        assertFalse(narrow.showIntro)
+        assertFalse(narrow.showNote)
+        assertFalse(narrow.showDayLabels)
+
+        val normal = readingCardPlan(320f, 140f, 1f)
+        assertFalse(normal.compact)
+        assertTrue(normal.showCover)
+        assertTrue(normal.showIntro)
+        assertTrue(normal.showNote)
+        assertTrue(normal.showDayLabels)
+    }
+
+    @Test
+    fun disabledInstalledModulesStayVisibleToManagement() {
+        val active = setOf(Part.MUSIC, Part.READ_YOU)
+        val health = widgetModuleHealth(
+            active,
+            mapOf(Part.AI to 1, Part.MUSIC to 2, Part.READER to 0, Part.RSS to 1),
+        )
+        assertEquals(
+            listOf(
+                WidgetModuleHealth(Part.AI, 1, false),
+                WidgetModuleHealth(Part.RSS, 1, false),
+                WidgetModuleHealth(Part.MUSIC, 2, true),
+            ),
+            health,
+        )
     }
 }

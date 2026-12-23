@@ -1,6 +1,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:initialLayout="@layout/card_sleeve" android:previewLayout="@layout/card_sleeve"
     android:previewImage="@drawable/player_disk"
+    android:description="@string/widget_album_description"
     android:minWidth="240dp" android:minHeight="112dp"
     android:targetCellWidth="4" android:targetCellHeight="2"
     android:minResizeWidth="208dp" android:minResizeHeight="102dp"

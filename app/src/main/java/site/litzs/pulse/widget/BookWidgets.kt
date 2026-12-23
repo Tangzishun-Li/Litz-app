@@ -26,6 +26,28 @@ internal data class ReadingFace(
         get() = BookWidgets.names[kind]
 }
 
+internal data class ReadingCardPlan(
+    val compact: Boolean,
+    val denseText: Boolean,
+    val showCover: Boolean,
+    val showIntro: Boolean,
+    val showNote: Boolean,
+    val showDayLabels: Boolean,
+)
+
+internal fun readingCardPlan(widthDp: Float, heightDp: Float, fontScale: Float): ReadingCardPlan {
+    val compact = widthDp < 150f || heightDp < 88f
+    val dense = fontScale >= 1.3f
+    return ReadingCardPlan(
+        compact = compact,
+        denseText = dense,
+        showCover = widthDp >= 170f && heightDp >= 90f && !dense,
+        showIntro = !compact && !dense,
+        showNote = !compact && !dense && heightDp >= 116f,
+        showDayLabels = !compact && !dense,
+    )
+}
+
 internal object BookWidgets {
     val names = listOf("续读", "摘录", "七日足迹")
 
@@ -122,10 +144,11 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
     val vanilla = Color(0xfffff1d8)
     val accent = Color(0xfff8c684)
     val muted = Color(0xffc4dace)
-    val small = h < 94f || w < 142f
+    val plan = readingCardPlan(w, h, ctx.resources.configuration.fontScale)
+    val small = h < 94f || w < 142f || plan.compact
     if (face.kind == 2) {
         base(Color(0xffe0eded))
-        label("近七天", pad, h * .18f, if (small) 10f else 13f, Tide, room)
+        if (plan.showIntro) label("近七天", pad, h * .18f, if (small) 10f else 13f, Tide, room)
         literary = ctx.resources.getFont(R.font.lxgw_wenkai_medium)
         label(g.title, pad, h * .40f, min(24f, h * .20f), ink, room, true)
         literary = null
@@ -144,7 +167,7 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
                 if (i == 6) Copper else if (value > 0) Tide else Tide.copy(.22f),
                 6f,
             )
-            if (!small)
+            if (plan.showDayLabels)
                 center(
                     if (i == 6) "今" else g.labels.getOrNull(i).orEmpty(),
                     x,
@@ -165,6 +188,7 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
         literary = ctx.resources.getFont(R.font.lxgw_wenkai_regular)
         val lineH = min(30f, max(14f, h * .18f))
         val rows = (h * .56f / lineH).toInt().coerceIn(1, 6)
+            .let { if (plan.denseText) max(1, (it * .65f).toInt()) else it }
         val brush =
             TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 typeface = literary
@@ -187,7 +211,7 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
             "《" + g.title.ifBlank { "读书摘录" } + "》",
             pad + 2,
             h * .84f,
-            min(14f, h * .14f),
+            min(if (plan.denseText) 12f else 14f, h * .14f),
             paper,
             room,
         )
@@ -201,7 +225,7 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
     val ch = cw * 1.435f
     val top = (h - ch) * .5f
     var offset = pad
-    if (w >= 170f && cw > 22f) {
+    if (plan.showCover && cw > 22f) {
         val cover =
             if (key.matches(Regex("[0-9a-f]{32}")))
                 File(ReaderStore.folder(ctx, key), "widget-cover")
@@ -253,7 +277,7 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
         offset += cw + min(16f, w * .045f)
     }
     val space = w - offset - pad
-    label(
+    if (plan.showIntro) label(
         if (face.id.isEmpty()) "继续阅读" else "在读",
         offset,
         h * .20f,
@@ -272,7 +296,7 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
         true,
     )
     literary = null
-    if (!small) label(g.note.ifBlank { "选择一本书" }, offset, h * .62f, 12f, muted, space)
+    if (plan.showNote) label(g.note.ifBlank { "选择一本书" }, offset, h * .62f, 12f, muted, space)
     val track = space - 40
     if (track > 12) {
         box(offset, h * .813f - 2, track, 4f, muted.copy(.25f), 3f)

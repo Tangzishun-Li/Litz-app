@@ -1,0 +1,21 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/inbox_card"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:paddingStart="12dp" android:paddingEnd="12dp"
+    android:paddingTop="8dp" android:paddingBottom="8dp"
+    android:background="@drawable/rss_card_paper" android:gravity="center_vertical"
+    android:orientation="vertical">
+    <TextView
+        android:id="@+id/inbox_title"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:includeFontPadding="false"
+        android:textColor="#8FE5D6" android:textSize="13sp" android:textStyle="bold"
+        android:maxLines="1" android:ellipsize="end" />
+    <TextView
+        android:id="@+id/inbox_lines"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="3dp" android:lineSpacingExtra="2dp"
+        android:includeFontPadding="false"
+        android:textColor="#F2FAFD" android:textSize="12sp"
+        android:maxLines="2" android:ellipsize="end" />
+</LinearLayout>

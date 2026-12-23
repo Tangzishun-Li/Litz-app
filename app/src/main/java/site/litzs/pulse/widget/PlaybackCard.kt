@@ -7,13 +7,38 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
+import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.Destination
+
+internal data class PlaybackCardLayout(
+    val compact: Boolean,
+    val showDisk: Boolean,
+    val showPrevious: Boolean,
+    val showSub: Boolean,
+    val titleSizeSp: Float,
+    val titleMaxLines: Int,
+)
+
+/** Keep play/pause and the title first; drop artwork/secondary controls before clipping text. */
+internal fun playbackCardLayout(widthDp: Int, heightDp: Int, fontScale: Float): PlaybackCardLayout {
+    val scale = fontScale.coerceIn(1f, 2f)
+    val compact = widthDp < 236 || heightDp < 50 || scale >= 1.3f
+    return PlaybackCardLayout(
+        compact = compact,
+        showDisk = !compact && widthDp >= 272,
+        showPrevious = !compact && widthDp >= 218,
+        showSub = !compact && heightDp >= 52,
+        titleSizeSp = if (compact || widthDp < 246) 14f else 15f,
+        titleMaxLines = 1,
+    )
+}
 
 /** Transport events only. No repeating worker, network request or personal URI in the widget. */
 class PlaybackCard:AppWidgetProvider() {
@@ -27,6 +52,7 @@ class PlaybackCard:AppWidgetProvider() {
         val app=c.applicationContext
         CoroutineScope(Dispatchers.Main.immediate).launch {
             try {
+                if(action==AppWidgetManager.ACTION_APPWIDGET_UPDATE)WidgetListChanges.invalidate()
                 if(Part.MUSIC.enabled(app)) {
                     LitzPlayer.restore(app)
                     if(Part.MUSIC.enabled(app))when(action) {
@@ -39,6 +65,8 @@ class PlaybackCard:AppWidgetProvider() {
             } finally {pending.finish()}
         }
     }
+    override fun onDeleted(c:Context,ids:IntArray) { WidgetListChanges.invalidate() }
+    override fun onDisabled(c:Context) { WidgetListChanges.invalidate() }
     override fun onAppWidgetOptionsChanged(c:Context,m:AppWidgetManager,id:Int,b:Bundle)=redraw(c)
 
     companion object {
@@ -52,15 +80,16 @@ class PlaybackCard:AppWidgetProvider() {
             val m=AppWidgetManager.getInstance(c)
             return m.isRequestPinAppWidgetSupported && m.requestPinAppWidget(name(c),null,null)
         }
-        internal fun view(c:Context,d:Deck,width:Int):RemoteViews {
+        internal fun view(c:Context,d:Deck,width:Int,height:Int=52):RemoteViews {
             val on=Part.MUSIC.enabled(c)
             val hide=MusicRoutes.prefs(c).getBoolean("hide-song",false)
             val target=if(on)Destination.MUSIC else Destination.SETTINGS
             val playing=on && (d.playing || d.loading)
             val t=d.track.takeIf {on}
+            val layout=playbackCardLayout(width,height,c.resources.configuration.fontScale)
             val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             val open=PendingIntent.getActivity(c,305,Intent(c,MainActivity::class.java).setAction(target.action),flags)
-            return RemoteViews(c.packageName,R.layout.now_listening).apply {
+            return RemoteViews(c.packageName,if(layout.compact)R.layout.now_listening_compact else R.layout.now_listening).apply {
                 setOnClickPendingIntent(R.id.playback_panel,open)
                 setTextViewText(R.id.playback_title,when{
                     !on -> "音乐已关闭"
@@ -75,8 +104,11 @@ class PlaybackCard:AppWidgetProvider() {
                     hide -> if(d.playing)"正在播放" else "已暂停"
                     else -> t.artist.ifBlank {t.provider}+"  ·  "+(d.index+1)+" / "+d.songs.size
                 })
-                setViewVisibility(R.id.playback_disk,if(width>=272)View.VISIBLE else View.GONE)
-                setViewVisibility(R.id.playback_prev,if(width>=218)View.VISIBLE else View.GONE)
+                setViewVisibility(R.id.playback_disk,if(layout.showDisk)View.VISIBLE else View.GONE)
+                setViewVisibility(R.id.playback_prev,if(layout.showPrevious)View.VISIBLE else View.GONE)
+                setViewVisibility(R.id.playback_sub,if(layout.showSub)View.VISIBLE else View.GONE)
+                setInt(R.id.playback_title,"setMaxLines",layout.titleMaxLines)
+                setTextViewTextSize(R.id.playback_title,TypedValue.COMPLEX_UNIT_SP,layout.titleSizeSp)
                 setImageViewResource(R.id.playback_toggle,if(playing)R.drawable.transport_pause else R.drawable.transport_play)
                 setContentDescription(R.id.playback_toggle,if(playing)"暂停" else if(t==null)"打开音乐库" else "继续播放")
                 bind(c,this,t==null,open)
@@ -95,8 +127,12 @@ class PlaybackCard:AppWidgetProvider() {
             runCatching {
                 val manager=AppWidgetManager.getInstance(c)
                 for(id in manager.getAppWidgetIds(name(c))) {
-                    val width=manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,270)
-                    manager.updateAppWidget(id,view(c,LitzPlayer.state.value,width))
+                    val view=runCatching {
+                        sizedLayouts(c,manager.getAppWidgetOptions(id)) { size,_ ->
+                            view(c,LitzPlayer.state.value,size.width.roundToInt().coerceAtLeast(1),size.height.roundToInt().coerceAtLeast(1))
+                        }
+                    }.getOrNull() ?: view(c,LitzPlayer.state.value,214,52)
+                    runCatching { manager.updateAppWidget(id,view) }
                 }
             }
         }

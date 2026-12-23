@@ -7,13 +7,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.TypedValue
+import android.view.View
 import android.widget.RemoteViews
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.RssRequests
 import site.litzs.pulse.ui.Destination
+import site.litzs.pulse.widget.sizedLayouts
 import site.litzs.pulse.widget.WidgetListChanges
 
 internal data class ReaderFace(
@@ -23,6 +27,35 @@ internal data class ReaderFace(
     fun visible(shelf: ReaderShelf): List<Story> =
         if (enabled) InboxFilter(kind, mode, source, folder).select(shelf.rows) else emptyList()
 }
+
+internal data class ReaderCardPlan(
+    val compact: Boolean,
+    val titleSizeSp: Float,
+    val bodySizeSp: Float,
+    val titleMaxLines: Int,
+    val bodyMaxLines: Int,
+) {
+    val showBody: Boolean get() = bodyMaxLines > 0
+}
+
+/** Keep the count/label visible first; only spend remaining compact height on lines. */
+internal fun readerCardPlan(widthDp: Int, heightDp: Int, fontScale: Float): ReaderCardPlan {
+    val scale = fontScale.coerceIn(1f, 2f)
+    val compact = widthDp < 190 || heightDp < 86
+    val titleSize = if (compact) 13f else 15f
+    val bodySize = if (compact) 12f else 14f
+    val bodyLines =
+        if (compact) {
+            val available = heightDp - 16f - 17f * scale - 4f
+            if (available < 18f * scale) 0
+            else (available / (18f * scale)).toInt().coerceIn(1, 2)
+        } else {
+            ((heightDp - 45f) / (22f * scale)).toInt().coerceIn(0, 5)
+        }
+    return ReaderCardPlan(compact, titleSize, bodySize, 1, bodyLines)
+}
+
+private data class ReaderCardText(val title: String, val lines: List<String>)
 
 internal object ReaderCards {
     private const val READING = "site.litzs.pulse.RSS_INBOX"
@@ -87,48 +120,75 @@ internal object ReaderCards {
         WidgetListChanges.invalidate()
     }
 
-    fun content(c: Context, height: Int): Pair<String, String> {
-        if (!Part.READ_YOU.enabled(c)) return "RSS 已停用" to "资料已保留"
+    private fun text(c: Context): ReaderCardText {
+        if (!Part.READ_YOU.enabled(c)) return ReaderCardText("RSS 已停用", listOf("资料已保留"))
         val p = prefs(c)
         val who = ReaderSchedule.owner(c)
         if (who == null || who != p.getString("account", null) || !face(c, who).enabled)
-            return "最新文章" to "在「设置 → 桌面小组件」选择展示内容"
+            return ReaderCardText("最新文章", listOf("在「设置 → 桌面小组件」选择展示内容"))
         val choice = face(c, who)
         val count = p.getInt("count", 0)
         val title = listOfNotNull(choice.kind?.label, if (choice.source != null) "单源" else null,
             if (choice.folder != null) "分类" else null, choice.mode.label)
             .joinToString(" · ") + "   " + count
         val lines = JSONArray(p.getString("display", "[]") ?: "[]")
-        val text = when {
-            count == 0 -> "暂时没有匹配的文章"
-            !choice.titles || lines.length() == 0 -> "打开最新文章"
-            else -> List(minOf(lines.length(), ((height - 45) / 22).coerceIn(1, 5))) { lines.getString(it) }.joinToString("\n")
+        val body = when {
+            count == 0 -> listOf("暂时没有匹配的文章")
+            !choice.titles || lines.length() == 0 -> listOf("打开最新文章")
+            else -> List(minOf(lines.length(), 5)) { lines.getString(it) }
         }
-        return title to text
+        return ReaderCardText(title, body)
     }
 
-    private fun views(c: Context, height: Int): RemoteViews {
-        val (title, text) = content(c, height)
-        return RemoteViews(c.packageName, R.layout.widget_rss_articles).apply {
-            setTextViewText(R.id.inbox_title, title)
-            setTextViewText(R.id.inbox_lines, text)
-            setInt(R.id.inbox_lines, "setMaxLines", ((height - 45) / 22).coerceIn(1, 5))
+    fun content(c: Context, height: Int): Pair<String, String> {
+        val status = text(c)
+        val max = ((height - 45) / 22).coerceIn(1, 5)
+        return status.title to status.lines.take(max).joinToString("\n")
+    }
+
+    private fun views(c: Context, width: Int, height: Int): RemoteViews {
+        val scale = c.resources.configuration.fontScale
+        val plan = readerCardPlan(width, height, scale)
+        val status = text(c)
+        val body = status.lines.take(plan.bodyMaxLines).joinToString("\n")
+        val showBody = plan.showBody && body.isNotEmpty()
+        val layout = if (plan.compact) R.layout.widget_rss_articles_compact else R.layout.widget_rss_articles
+        return RemoteViews(c.packageName, layout).apply {
+            setTextViewText(R.id.inbox_title, status.title.take(if (plan.compact) 42 else 80))
+            setTextViewTextSize(R.id.inbox_title, TypedValue.COMPLEX_UNIT_SP, plan.titleSizeSp)
+            setInt(R.id.inbox_title, "setMaxLines", plan.titleMaxLines)
+            setTextViewTextSize(R.id.inbox_lines, TypedValue.COMPLEX_UNIT_SP, plan.bodySizeSp)
+            setTextViewText(R.id.inbox_lines, if (showBody) body else "")
+            setInt(R.id.inbox_lines, "setMaxLines", if (showBody) minOf(plan.bodyMaxLines, status.lines.size) else 1)
+            setViewVisibility(R.id.inbox_lines, if (showBody) View.VISIBLE else View.GONE)
             setOnClickPendingIntent(R.id.inbox_card, open(c))
+            setContentDescription(
+                R.id.inbox_card,
+                if (showBody) status.title + "，" + body.replace('\n', '，')
+                else status.title + "，点按打开",
+            )
         }
     }
+
+    internal fun preview(c: Context, width: Int, height: Int): RemoteViews = views(c, width, height)
 
     fun pin(c: Context): Boolean {
         val manager = AppWidgetManager.getInstance(c)
         if (!Part.READ_YOU.enabled(c) || !manager.isRequestPinAppWidgetSupported) return false
         return manager.requestPinAppWidget(component(c),
-            Bundle().apply { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, views(c, 130)) }, null)
+            Bundle().apply { putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, preview(c, 132, 72)) }, null)
     }
 
     fun redraw(c: Context) {
         val manager = AppWidgetManager.getInstance(c)
         for (id in manager.getAppWidgetIds(component(c))) {
-            val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 100)
-            manager.updateAppWidget(id, views(c, height))
+            val view =
+                runCatching {
+                    sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, _ ->
+                        views(c, size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+                    }
+                }.getOrNull() ?: views(c, 132, 72)
+            runCatching { manager.updateAppWidget(id, view) }
         }
     }
 }

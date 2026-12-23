@@ -602,6 +602,72 @@ class MusicShelfUiTest {
         }
     }
 
+    @Test fun playbackCardKeepsTransportAtMinimumSizeAndLargeFont() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val priorHide = prefs.getBoolean("hide-song", false)
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val priorMusic = sections.getBoolean(Part.MUSIC.name, true)
+        val track = Track(key, "海面与远处的山", "沿岸录音室", "海岸", "本机", 150, "song", "", "", 0, "")
+        try {
+            sections.edit().putBoolean(Part.MUSIC.name, true).apply()
+            prefs.edit().putBoolean("hide-song", false).apply()
+            ui.runOnUiThread {
+                for ((w, h, scale) in listOf(Triple(185, 48, 1f), Triple(185, 48, 1.7f), Triple(250, 52, 1f), Triple(340, 60, 1f))) {
+                    val cfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = scale }
+                    val ctx = c.createConfigurationContext(cfg)
+                    val panel = site.litzs.pulse.widget.PlaybackCard.view(ctx, Deck(listOf(track)), w, h)
+                        .apply(ctx, android.widget.FrameLayout(ctx)) as android.widget.ViewGroup
+                    val density = ctx.resources.displayMetrics.density
+                    val widthSpec = android.view.View.MeasureSpec.makeMeasureSpec(
+                        (w * density).toInt(), android.view.View.MeasureSpec.EXACTLY,
+                    )
+                    val heightSpec = android.view.View.MeasureSpec.makeMeasureSpec(
+                        (h * density).toInt(), android.view.View.MeasureSpec.EXACTLY,
+                    )
+                    panel.measure(widthSpec, heightSpec)
+                    panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+                    val title = panel.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title)
+                    val toggle = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_toggle)
+                    val next = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_next)
+                    val prev = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_prev)
+                    val sub = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_sub)
+                    val disk = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_disk)
+                    assertEquals("$w×$h font$scale", track.name, title.text.toString())
+                    assertEquals("$w×$h font$scale", 1, title.maxLines)
+                    for (target in listOf(toggle, next)) {
+                        assertEquals("$w×$h font$scale", android.view.View.VISIBLE, target.visibility)
+                        val bounds = android.graphics.Rect()
+                        target.getDrawingRect(bounds)
+                        panel.offsetDescendantRectToMyCoords(target, bounds)
+                        assertFalse("$w×$h font$scale $bounds", bounds.isEmpty)
+                        assertTrue("$w×$h font$scale $bounds", bounds.left >= 0 && bounds.right <= panel.width &&
+                            bounds.top >= 0 && bounds.bottom <= panel.height)
+                        assertTrue("touch target $w×$h font$scale ${bounds.width()}",
+                            bounds.width() >= (48 * density).toInt() - 1)
+                    }
+                    if (w == 185 || scale >= 1.3f) {
+                        assertEquals(android.view.View.GONE, sub.visibility)
+                        assertEquals(android.view.View.GONE, prev.visibility)
+                        assertEquals(android.view.View.GONE, disk.visibility)
+                    }
+                    if (w == 250) {
+                        assertEquals(android.view.View.VISIBLE, sub.visibility)
+                        assertEquals(android.view.View.VISIBLE, prev.visibility)
+                        assertEquals(android.view.View.GONE, disk.visibility)
+                    }
+                    if (w == 340) {
+                        assertEquals(android.view.View.VISIBLE, disk.visibility)
+                        assertEquals(android.view.View.VISIBLE, prev.visibility)
+                    }
+                }
+            }
+        } finally {
+            prefs.edit().putBoolean("hide-song", priorHide).apply()
+            sections.edit().putBoolean(Part.MUSIC.name, priorMusic).apply()
+        }
+    }
+
     @Test fun musicFinderScopesNeverFallThroughOrSelectTheWrongEdition():Unit=kotlinx.coroutines.runBlocking {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val id=java.util.UUID.randomUUID().toString().take(9)

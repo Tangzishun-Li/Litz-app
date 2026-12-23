@@ -4196,4 +4196,35 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun articleCardCompactLayoutUsesMinimumSlotAndFontScale() {
+        val prefs = c.getSharedPreferences("sections_v3", 0)
+        val prior = Part.READ_YOU.enabled(c)
+        fun render(width: Int, height: Int, fontScale: Float): android.view.ViewGroup {
+            val cfg = android.content.res.Configuration(c.resources.configuration).apply { this.fontScale = fontScale }
+            val ctx = c.createConfigurationContext(cfg)
+            return ReaderCards.preview(ctx, width, height)
+                .apply(ctx, android.widget.FrameLayout(ctx)) as android.view.ViewGroup
+        }
+        try {
+            prefs.edit().putBoolean(Part.READ_YOU.name, false).apply()
+            val compact = render(132, 72, 1f)
+            val normal = render(320, 140, 1f)
+            val large = render(132, 72, 1.7f)
+            assertEquals("RSS 已停用", compact.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.inbox_title).text.toString())
+            assertEquals(android.view.View.VISIBLE, compact.findViewById<android.view.View>(
+                site.litzs.pulse.R.id.inbox_lines).visibility)
+            assertEquals(1, compact.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.inbox_title).maxLines)
+            assertTrue("compact layout must use tighter padding than normal",
+                compact.paddingStart < normal.paddingStart)
+            assertEquals(android.view.View.GONE, large.findViewById<android.view.View>(
+                site.litzs.pulse.R.id.inbox_lines).visibility)
+            assertEquals("RSS 已停用", large.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.inbox_title).text.toString())
+        } finally {
+            prefs.edit().putBoolean(Part.READ_YOU.name, prior).apply()
+        }
+    }
+
 }

@@ -3,6 +3,7 @@ package site.litzs.pulse.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,8 +31,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import site.litzs.pulse.MainActivity
 import site.litzs.pulse.data.*
 import site.litzs.pulse.rss.ReaderCards
+import site.litzs.pulse.rss.ReaderCardProvider
 import site.litzs.pulse.ops.OpsWidget
 import site.litzs.pulse.ops.OpsWidgetSample
 import site.litzs.pulse.ui.*
@@ -48,6 +51,48 @@ private data class DesktopCard(
     val devices: List<Device>,
     val style: PlateStyle,
 )
+
+internal data class WidgetModuleHealth(val part: Part, val installed: Int, val enabled: Boolean)
+
+/** Management still lists disabled module cards; it never hides or deletes the fixed desktop instance. */
+internal fun widgetModuleHealth(active: Set<Part>, counts: Map<Part, Int>): List<WidgetModuleHealth> =
+    listOf(Part.DEVICES, Part.AI, Part.TRAFFIC, Part.RSS, Part.MUSIC, Part.READER, Part.READ_YOU)
+        .mapNotNull { part ->
+            val installed = counts[part] ?: 0
+            if (installed <= 0) null else WidgetModuleHealth(part, installed, part in active)
+        }
+
+private fun openWidgetSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(context, MainActivity::class.java)
+                .setAction(Destination.SETTINGS.action)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        )
+    }
+}
+
+@Composable
+private fun DisabledCardRow(label: String, onSettings: () -> Unit) {
+    PanelBox(pad = 12) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Strong(label + " · 已停用", 15, Quiet)
+                Small("模块已停用，原配置保留；重新启用后恢复显示。移除请在系统桌面长按该卡片。", lines = 3)
+            }
+            TextButton(
+                onClick = onSettings,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("widget-disabled-settings"),
+            ) {
+                Text("打开设置")
+            }
+        }
+    }
+}
 
 private suspend fun readCard(context: Context, id: Int): DesktopCard? {
     val sys = AppWidgetManager.getInstance(context)
@@ -90,7 +135,11 @@ internal fun WidgetLibrary(
     var ownedIds by remember { mutableStateOf(emptyList<Int>()) }
     val traffic = rememberHighlight(Part.TRAFFIC)
     var adding by rememberSaveable { mutableStateOf("") }
-    var playbackCount by remember {mutableIntStateOf(0)}
+    var quotaIds by remember { mutableStateOf(emptyList<Int>()) }
+    var rssIds by remember { mutableStateOf(emptyList<Int>()) }
+    var musicIds by remember { mutableStateOf(emptyList<Int>()) }
+    var articleIds by remember { mutableStateOf(emptyList<Int>()) }
+    var playbackIds by remember { mutableStateOf(emptyList<Int>()) }
     var recordIds by remember {mutableStateOf<Map<RecordStyle,List<Int>>>(emptyMap())}
     var opsIds by remember { mutableStateOf(emptyList<Int>()) }
     fun addRecord(style:RecordStyle) {
@@ -113,6 +162,20 @@ internal fun WidgetLibrary(
     val hosts = Device.visible(settings)
     val routes = listOf("样式库", "已在桌面", "刷新计划")
     val parts = (listOf(Part.AI, Part.READ_YOU) + ShelfCards.parts).filter { it in active }
+    val moduleHealth =
+        widgetModuleHealth(
+            active,
+            mapOf(
+                Part.DEVICES to ((cards?.size ?: 0) + opsIds.size),
+                Part.AI to quotaIds.size,
+                Part.TRAFFIC to (trafficIds.size + ownedIds.size),
+                Part.RSS to rssIds.size,
+                Part.MUSIC to (musicIds.size + playbackIds.size + recordIds.values.sumOf { it.size }),
+                Part.READER to readingIds.size,
+                Part.READ_YOU to articleIds.size,
+            ),
+        )
+    val installedCount = moduleHealth.sumOf { it.installed }
     var articleSettings by rememberSaveable(Part.READ_YOU in active) { mutableStateOf(false) }
     if (articleSettings && Part.READ_YOU in active)
         RssReaderHost(settings.pairing, null, start = ReaderStart.Cards) { articleSettings = false }
@@ -138,10 +201,14 @@ internal fun WidgetLibrary(
                         system.getAppWidgetIds(ShelfCards.provider(context, Part.READER)).sorted()
                     trafficIds =
                         ShelfCards.ids(context, Part.TRAFFIC).sorted()
-                    ownedIds = if (Part.TRAFFIC in active) OwnedCards.ids(context).sorted() else emptyList()
-                    playbackCount=system.getAppWidgetIds(ComponentName(context,PlaybackCard::class.java)).size
+                    ownedIds = OwnedCards.ids(context).sorted()
+                    quotaIds = system.getAppWidgetIds(QuotaWidgetProvider.component(context)).sorted()
+                    rssIds = system.getAppWidgetIds(ShelfCards.provider(context, Part.RSS)).sorted()
+                    musicIds = system.getAppWidgetIds(ShelfCards.provider(context, Part.MUSIC)).sorted()
+                    articleIds = system.getAppWidgetIds(ComponentName(context, ReaderCardProvider::class.java)).sorted()
+                    playbackIds = system.getAppWidgetIds(ComponentName(context, PlaybackCard::class.java)).sorted()
                     recordIds=RecordStyle.entries.associateWith { it.ids(context).sorted() }
-                    opsIds = if (Part.DEVICES in active) OpsWidget.ids(context).sorted() else emptyList()
+                    opsIds = OpsWidget.ids(context).sorted()
                     if (adding == "OPS" && opsIds.size > previousCount) {
                         help = "巡检与备份已添加到桌面"
                         adding = ""
@@ -208,7 +275,7 @@ internal fun WidgetLibrary(
                         (if (Part.READER in active) 2 else 0))
                     .toString() +
                     " 款样式  ·  " +
-                    (cards.orEmpty().size + counts.values.sum() + ownedIds.size + opsIds.size) +
+                    installedCount +
                     " 张已添加",
             ) {
                 if (parts.isNotEmpty() || Part.DEVICES in active)
@@ -235,7 +302,7 @@ internal fun WidgetLibrary(
                     else FeatureCard(p, settings, counts[p] ?: 0, { pin(p) }, onSubscriptions)
                     if(p==Part.MUSIC){
                         Spacer(Modifier.height(12.dp))
-                        PlaybackSample(playbackCount,::addPlayer)
+                        PlaybackSample(playbackIds.size,::addPlayer)
                         RecordStyle.entries.forEach { style ->
                             RecordSample(style,recordIds[style].orEmpty(),false){addRecord(style)}
                         }
@@ -303,13 +370,18 @@ internal fun WidgetLibrary(
             if (parts.isEmpty() && Part.DEVICES !in active) item { Notice("请先在设置中启用想放到桌面的模块。") }
         } else if (choice == 1) {
             item { Section("管理桌面卡片", "刷新列表") { WidgetListChanges.invalidate() } }
-            if(Part.MUSIC in active && playbackCount>0) item {PlaybackSample(playbackCount,::addPlayer)}
+            item {
+                Small(
+                    "移除卡片请在系统桌面长按对应卡片；这里保留原配置和重新启用路径，不会把未删除的桌面实例说成已移除。",
+                    lines = 3,
+                )
+            }
+            if(Part.MUSIC in active && playbackIds.isNotEmpty()) item {PlaybackSample(playbackIds.size,::addPlayer)}
             if(Part.MUSIC in active)RecordStyle.entries.forEach { style->
                 val existing=recordIds[style].orEmpty()
                 if(existing.isNotEmpty()) item { RecordSample(style,existing,true){addRecord(style)} }
             }
-            if (cards?.isEmpty() == true && counts.values.sum() == 0 && playbackCount==0 && ownedIds.isEmpty() &&
-                opsIds.isEmpty() && recordIds.values.all { it.isEmpty() })
+            if (moduleHealth.isEmpty())
                 item { Shortcut(Mark.ADD, "还没有卡片", "浏览样式库，添加第一张") { choice = 0 } }
             if (Part.DEVICES in active)
                 items(cards.orEmpty(), key = { it.id }) { card ->
@@ -337,9 +409,19 @@ internal fun WidgetLibrary(
                         }
                     }
                 }
+            else items(cards.orEmpty(), key = { "disabled-device-" + it.id }) {
+                DisabledCardRow("设备监控") { openWidgetSettings(context) }
+            }
             if (Part.TRAFFIC in active) items(ownedIds, key = { "owned-" + it }) { OwnedWidgetEntry(it) }
+            else items(ownedIds, key = { "disabled-owned-" + it }) {
+                DisabledCardRow("自有节点 · 双行流量") { openWidgetSettings(context) }
+            }
             if (Part.DEVICES in active && opsIds.isNotEmpty())
                 item { OpsWidgetSample(opsIds.size, ::addOps) }
+            else if (Part.DEVICES !in active)
+                items(opsIds, key = { "disabled-ops-" + it }) {
+                    DisabledCardRow("巡检与备份") { openWidgetSettings(context) }
+                }
             if (Part.TRAFFIC in active)
                 items(trafficIds, key = { "traffic" + it }) { id ->
                     val rev by WidgetListChanges.revision.collectAsState()
@@ -369,6 +451,11 @@ internal fun WidgetLibrary(
                         }
                     }
                 }
+            else items(trafficIds, key = { "disabled-traffic-" + it }) { id ->
+                DisabledCardRow(if (ShelfCards.isGroup(context, id)) "套餐余量 · 多订阅" else "节点流量") {
+                    openWidgetSettings(context)
+                }
+            }
             if (Part.READER in active)
                 items(readingIds, key = { "read" + it }) { id ->
                     val rev by WidgetListChanges.revision.collectAsState()
@@ -382,6 +469,34 @@ internal fun WidgetLibrary(
                         }
                     }
                 }
+            else items(readingIds, key = { "disabled-read-" + it }) {
+                DisabledCardRow("继续阅读") { openWidgetSettings(context) }
+            }
+            if (Part.READ_YOU !in active)
+                items(articleIds, key = { "disabled-article-" + it }) {
+                    DisabledCardRow("最新文章") { openWidgetSettings(context) }
+                }
+            if (Part.RSS !in active)
+                items(rssIds, key = { "disabled-rss-" + it }) {
+                    DisabledCardRow("订阅动态") { openWidgetSettings(context) }
+                }
+            if (Part.AI !in active)
+                items(quotaIds, key = { "disabled-ai-" + it }) {
+                    DisabledCardRow("AI 订阅") { openWidgetSettings(context) }
+                }
+            if (Part.MUSIC !in active) {
+                items(playbackIds, key = { "disabled-playback-" + it }) {
+                    DisabledCardRow("随身听") { openWidgetSettings(context) }
+                }
+                RecordStyle.entries.forEach { style ->
+                    items(recordIds[style].orEmpty(), key = { "disabled-record-${style.name}-$it" }) {
+                        DisabledCardRow(style.label) { openWidgetSettings(context) }
+                    }
+                }
+                items(musicIds, key = { "disabled-music-" + it }) {
+                    DisabledCardRow("音乐入库") { openWidgetSettings(context) }
+                }
+            }
             items(
                 parts.filter { it != Part.TRAFFIC && it != Part.READER && (counts[it] ?: 0) > 0 },
                 key = { it.name },
@@ -474,7 +589,7 @@ private fun ArticleSample(installed: Int, edit: () -> Unit) {
     val revision by WidgetListChanges.revision.collectAsState()
     val (title, content) = remember(context, revision) { ReaderCards.content(context, 130) }
     PanelBox(pad = 12, click = edit) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 124.dp)
+        Column(Modifier.fillMaxWidth().heightIn(min = 124.dp).testTag("article-widget-preview")
             .background(Color(0xff102d3e), Corners).padding(horizontal = 17.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.Center) {
             Strong(title, 15, Color(0xff8fe5d6))
@@ -755,7 +870,7 @@ internal fun CardEditor(
 @Composable
 private fun PlaybackSample(count:Int,add:()->Unit) {
     PanelBox(color=Panel,pad=14) {
-        Row(Modifier.fillMaxWidth().clip(Corners).background(Navy).padding(13.dp),
+        Row(Modifier.fillMaxWidth().testTag("playback-widget-preview").clip(Corners).background(Navy).padding(13.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(site.litzs.pulse.R.drawable.player_disk),
                 null,Modifier.size(46.dp))
@@ -775,7 +890,7 @@ private fun RecordSample(style:RecordStyle,ids:List<Int>,manage:Boolean,add:()->
     val c=LocalContext.current
     val album=style==RecordStyle.ALBUM
     PanelBox(color=Panel,pad=14) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(23.dp))
+        Column(Modifier.fillMaxWidth().testTag("record-widget-preview-${style.name}").clip(RoundedCornerShape(23.dp))
             .background(androidx.compose.ui.graphics.Brush.linearGradient(if(album)
                 listOf(Color(0xff392f44),Color(0xff95543c)) else listOf(Color(0xff142f39),Color(0xff1a504a))))
             .padding(16.dp)) {
