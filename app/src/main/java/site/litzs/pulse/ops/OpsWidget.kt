@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import android.widget.RemoteViews
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -14,30 +15,36 @@ import kotlinx.coroutines.sync.withLock
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
 import site.litzs.pulse.data.Part
+import site.litzs.pulse.widget.RefreshNotice
+import site.litzs.pulse.widget.RefreshPhase
 import site.litzs.pulse.widget.WidgetListChanges
+import site.litzs.pulse.widget.WidgetRefresh
+import site.litzs.pulse.widget.WidgetSizing
+import site.litzs.pulse.widget.sizedLayouts
+
+internal const val OPS_WIDGET_COMPACT = 0
+internal const val OPS_WIDGET_STANDARD = 1
+internal const val OPS_WIDGET_LARGE = 2
+
+/** Chooses a layout from real launcher dp size and system font scale. */
+internal fun opsWidgetLayoutKind(width: Float, height: Float, fontScale: Float): Int = when {
+    !width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f -> OPS_WIDGET_COMPACT
+    width < 170f || height < 80f -> OPS_WIDGET_COMPACT
+    fontScale >= 1.35f && height < 105f -> OPS_WIDGET_COMPACT
+    width >= 280f && height >= 125f && fontScale < 1.5f -> OPS_WIDGET_LARGE
+    else -> OPS_WIDGET_STANDARD
+}
 
 /**
  * Home-screen summary only. OPS_REDRAW and option changes redraw from the current
  * account's cached view; they never start a request. A standard widget update asks
- * OpsCenter to refresh once, and OpsCenter's resulting OPS_REDRAW only redraws.
+ * OpsCenter to refresh once, and the explicit refresh action uses the same one-shot
+ * path with feedback. OpsCenter's resulting OPS_REDRAW only redraws.
  */
 class OpsWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         WidgetListChanges.invalidate()
-        val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val active = Part.DEVICES.enabled(context) && OpsPrefsStore.read(context).enabled
-                if (active) {
-                    // Broadcast receivers have a short deadline. Show the last available
-                    // state even on a slow connection and let periodic work catch up.
-                    runCatching { withTimeout(5_000L) { OpsCenter.refresh(context) } }
-                }
-                ids.forEach { updateOne(context, manager, it) }
-            } finally {
-                pending.finish()
-            }
-        }
+        refreshAsync(context, ids)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -49,6 +56,11 @@ class OpsWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == REDRAW_ACTION) {
             redrawAsync(context)
+            return
+        }
+        if (intent.action == REFRESH_ACTION) {
+            val current = ids(context)
+            if (current.isNotEmpty()) refreshAsync(context, current)
             return
         }
         super.onReceive(context, intent)
@@ -65,6 +77,38 @@ class OpsWidget : AppWidgetProvider() {
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         WidgetListChanges.invalidate()
+    }
+
+    private fun refreshAsync(context: Context, ids: IntArray) {
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val targets = if (ids.isNotEmpty()) ids else ids(context)
+                if (targets.isEmpty()) return@launch
+                val manager = AppWidgetManager.getInstance(context)
+                val active = Part.DEVICES.enabled(context) && OpsPrefsStore.read(context).enabled
+                if (active) {
+                    val now = System.currentTimeMillis() / 1000
+                    val began = WidgetRefresh.begin(context, "OPS", now)
+                    targets.forEach { runCatching { updateOne(context, manager, it) } }
+                    if (began) {
+                        // Broadcast receivers have a short deadline. Show the last available
+                        // state even on a slow connection and let periodic work catch up.
+                        val ok =
+                            runCatching { withTimeout(5_000L) { OpsCenter.refresh(context) } }.isSuccess &&
+                                runCatching {
+                                    OpsCenter.current(context).let {
+                                        it.summary != null && !it.loading && !it.cached && it.message == null
+                                    }
+                                }.getOrDefault(false)
+                        WidgetRefresh.complete(context, "OPS", ok, System.currentTimeMillis() / 1000)
+                    }
+                }
+                targets.forEach { runCatching { updateOne(context, manager, it) } }
+            } finally {
+                pending.finish()
+            }
+        }
     }
 
     private fun redrawAsync(context: Context) {
@@ -93,6 +137,7 @@ class OpsWidget : AppWidgetProvider() {
 
     companion object {
         const val REDRAW_ACTION = "site.litzs.pulse.OPS_REDRAW"
+        const val REFRESH_ACTION = "site.litzs.pulse.OPS_REFRESH"
         private val lock = Mutex()
 
         fun component(context: Context) = ComponentName(context, OpsWidget::class.java)
@@ -125,32 +170,83 @@ class OpsWidget : AppWidgetProvider() {
             val view = OpsCenter.current(context)
             val module = Part.DEVICES.enabled(context)
             val active = module && view.prefs.enabled
-            val views = RemoteViews(context.packageName, R.layout.ops_widget)
-            val headline = if (active) opsWidgetHeadline(view) else "巡检已关闭"
-            val detail = if (!module) {
-                "设备模块已停用"
-            } else if (!active) {
-                "在设置或设备中开启巡检后显示摘要"
-            } else {
-                runCatching { opsWidgetDetail(view) }.getOrDefault("尚未收到巡检报告")
-                    .ifBlank { view.message?.takeIf { it.isNotBlank() } ?: "尚无巡检报告" }
-            }
-            views.setTextViewText(R.id.ops_widget_title, "巡检与备份")
-            views.setTextViewText(R.id.ops_widget_state, headline)
-            views.setTextViewText(R.id.ops_widget_detail, detail)
-            views.setContentDescription(
-                R.id.ops_widget_root,
-                "巡检与备份，$headline，$detail，点按打开",
+            val now = System.currentTimeMillis() / 1000
+            val dataAt = view.summary?.latest?.checked ?: view.summary?.now ?: 0L
+            val baseNotice =
+                if (active) WidgetRefresh.notice(
+                    context, "OPS", now, dataAt, staleAfter = 5400L,
+                ) else RefreshNotice(RefreshPhase.IDLE, "")
+            val notice =
+                if (active && view.loading) RefreshNotice(RefreshPhase.REFRESHING, "更新中", dataAt)
+                else baseNotice
+            val refreshing = active && notice.phase == RefreshPhase.REFRESHING
+            val previous = if (active) runCatching { opsWidgetHeadline(view) }.getOrDefault("等待首次巡检") else ""
+            val headline =
+                when {
+                    !active -> "巡检已关闭"
+                    refreshing -> "正在更新巡检…"
+                    else -> previous
+                }
+            val detail =
+                when {
+                    !module -> "设备模块已停用"
+                    !active -> "在设置或设备中开启巡检后显示摘要"
+                    refreshing -> "保留上次结果：" + previous
+                    notice.phase == RefreshPhase.FAILED -> "刷新失败 · 上次：" + previous
+                    notice.phase == RefreshPhase.STALE -> "数据已过期 · " + previous
+                    else ->
+                        runCatching { opsWidgetDetail(view) }
+                            .getOrDefault("尚未收到巡检报告")
+                            .ifBlank { view.message?.takeIf { it.isNotBlank() } ?: "尚无巡检报告" }
+                }
+            val description = "巡检与备份，$headline，$detail，点按打开"
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            val openIntent = Intent(context, MainActivity::class.java)
+                .setAction(opsWidgetClickAction(active))
+            val open = PendingIntent.getActivity(context, 0, openIntent, flags)
+            val refresh = PendingIntent.getBroadcast(
+                context,
+                541,
+                Intent(context, OpsWidget::class.java).setAction(REFRESH_ACTION),
+                flags,
             )
-            val action = opsWidgetClickAction(active)
-            val intent = Intent(context, MainActivity::class.java).setAction(action)
-            val pending = PendingIntent.getActivity(
-                context, 0, intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            views.setOnClickPendingIntent(R.id.ops_widget_root, pending)
+            val fontScale = WidgetSizing.textScale(context.resources.configuration.fontScale)
+            val layouts =
+                sizedLayouts(context, manager.getAppWidgetOptions(id)) { size, _ ->
+                    val kind = opsWidgetLayoutKind(size.width, size.height, fontScale)
+                    val layout =
+                        when (kind) {
+                            OPS_WIDGET_COMPACT -> R.layout.ops_widget_compact
+                            OPS_WIDGET_LARGE -> R.layout.ops_widget_large
+                            else -> R.layout.ops_widget
+                        }
+                    RemoteViews(context.packageName, layout).apply {
+                        setTextViewText(R.id.ops_widget_title, "巡检与备份")
+                        setTextViewText(R.id.ops_widget_state, headline)
+                        setTextViewText(R.id.ops_widget_detail, detail)
+                        setViewVisibility(
+                            R.id.ops_widget_title,
+                            if (kind == OPS_WIDGET_COMPACT && fontScale >= 1.45f) View.GONE else View.VISIBLE,
+                        )
+                        setViewVisibility(
+                            R.id.ops_widget_detail,
+                            if (kind == OPS_WIDGET_COMPACT) View.GONE else View.VISIBLE,
+                        )
+                        val showRefresh = active && kind != OPS_WIDGET_COMPACT
+                        setViewVisibility(
+                            R.id.ops_widget_refresh,
+                            if (showRefresh) View.VISIBLE else View.GONE,
+                        )
+                        if (showRefresh) {
+                            setContentDescription(R.id.ops_widget_refresh, "刷新巡检")
+                            setOnClickPendingIntent(R.id.ops_widget_refresh, refresh)
+                        }
+                        setContentDescription(R.id.ops_widget_root, description)
+                        setOnClickPendingIntent(R.id.ops_widget_root, open)
+                    }
+                }
             try {
-                manager.updateAppWidget(id, views)
+                manager.updateAppWidget(id, layouts)
             } catch (_: IllegalArgumentException) {
                 // Launchers may remove a widget while its update is being delivered.
             }
