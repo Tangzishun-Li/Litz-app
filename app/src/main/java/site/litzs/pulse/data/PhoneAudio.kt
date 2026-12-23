@@ -43,10 +43,7 @@ internal object PhoneAudio {
     private const val MAX_ONLINE_PIXELS=16_000_000L
     private const val MAX_ONLINE_CACHED=512*1024
     private const val ONLINE_ART_EDGE=560
-    private val onlineCoverHosts=listOf(
-        "music.126.net","qpic.cn","gtimg.cn","kugou.com","kuwo.cn",
-        "mzstatic.com","migu.cn","hdslb.com","scdn.co","qq.com",
-    )
+    private const val ONLINE_COVER_HOST="music.126.net"
     private val onlineCoverPath=Regex("[A-Za-z0-9._~!\\$&'()*+,;=:@/-]+")
     private val hostLabel=Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     private val formats=setOf("mp3","flac","ogg","opus","m4a","wav","aac","amr","aiff","mid","mka","mp4","alac","oga","weba")
@@ -92,11 +89,12 @@ internal object PhoneAudio {
         if(host.length>253 || '.' !in host)return null
         val labels=host.split('.')
         if(labels.any { !hostLabel.matches(it) })return null
-        if(onlineCoverHosts.none { host.endsWith("."+it) })return null
+        if(!host.endsWith("."+ONLINE_COVER_HOST))return null
         return parsed.toString()
     }
 
     private fun onlineFile(c:Context,url:String)=File(art(c),"online-"+digest(url))
+    private fun atomicSidecar(name:String)=name.endsWith(".new") || name.endsWith(".bak")
     private fun encodeOnlineCover(raw:ByteArray):ByteArray? {
         if(raw.isEmpty() || raw.size>MAX_ONLINE_ART)return null
         val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
@@ -124,45 +122,31 @@ internal object PhoneAudio {
             } finally { if(scaled!==decoded)scaled.recycle() }
         } finally { decoded.recycle() }
     }
-    private suspend fun fetchOnlineCover(url:String):ByteArray?=withContext(Dispatchers.IO) {
+    private suspend fun fetchOnlineCover(url:String):ByteArray?=suspendCancellableCoroutine { wait ->
         val request=Request.Builder().url(url)
             .header("Accept","image/jpeg,image/png,image/webp,image/gif")
             .header("Accept-Encoding","identity").build()
         val call=PlaybackTransport.use(coverClient).newCall(request)
-        val response=suspendCancellableCoroutine<Response?> { wait ->
-            wait.invokeOnCancellation { runCatching { call.cancel() } }
-            call.enqueue(object:Callback {
-                override fun onFailure(call:Call,e:IOException) {
-                    if(wait.isActive)wait.resumeWith(Result.success(null))
-                }
-                override fun onResponse(call:Call,response:Response) {
-                    if(!wait.isActive){response.close();return}
-                    wait.resumeWith(Result.success(response))
-                }
-            })
-        } ?: return@withContext null
-        try {
-            if(response.code!=200)return@withContext null
-            val body=response.body ?: return@withContext null
-            if(body.contentLength()>MAX_ONLINE_ART)return@withContext null
-            val source=body.source()
-            val out=ByteArrayOutputStream()
-            val buffer=ByteArray(16*1024)
-            while(true) {
-                currentCoroutineContext().ensureActive()
-                val count=source.read(buffer,0,buffer.size)
-                if(count<0)break
-                if(out.size()+count>MAX_ONLINE_ART)return@withContext null
-                out.write(buffer,0,count)
+        wait.invokeOnCancellation { runCatching { call.cancel() } }
+        call.enqueue(object:Callback {
+            override fun onFailure(call:Call,e:IOException) {
+                if(wait.isActive)wait.resumeWith(Result.success<ByteArray?>(null))
             }
-            out.toByteArray().takeIf { it.isNotEmpty() }
-        } catch(e:CancellationException) {
-            throw e
-        } catch(_:Exception) {
-            null
-        } finally {
-            response.close()
-        }
+            override fun onResponse(call:Call,response:Response) {
+                if(!wait.isActive){response.close();return}
+                val value=try {
+                    Result.success<ByteArray?>(response.use { res ->
+                        if(res.code!=200)return@use null
+                        if(res.body?.contentLength()?.let { it>MAX_ONLINE_ART.toLong() }==true)return@use null
+                        val bytes=res.peekBody((MAX_ONLINE_ART+1).toLong()).bytes()
+                        bytes.takeIf { it.isNotEmpty() && it.size<=MAX_ONLINE_ART }
+                    })
+                } catch(_:Exception) {
+                    Result.success<ByteArray?>(null)
+                }
+                if(wait.isActive)wait.resumeWith(value)
+            }
+        })
     }
     private suspend fun onlineCover(c:Context,t:Track,network:Boolean):File? {
         if(!t.routeOnlineAudio)return null
@@ -203,7 +187,9 @@ internal object PhoneAudio {
     }
     suspend fun clearCovers(c:Context)=withContext(Dispatchers.IO) {
         writes.withLock {
-            art(c).listFiles().orEmpty().filter {it.isFile}.forEach { it.delete() }
+            art(c).listFiles().orEmpty()
+                .filter { it.isFile && !atomicSidecar(it.name) }
+                .forEach { it.delete() }
             artwork.clear()
             misses.evictAll()
             validFiles.evictAll()
@@ -325,7 +311,9 @@ internal object PhoneAudio {
         try {
             if(!Part.MUSIC.enabled(c))return@withContext null
             localArt(c,t)?.let {return@withContext it}
-            if(t.routeOnlineAudio)return@withContext onlineCover(c,t,network)
+            // List thumbnails are not the current playback item: only reuse local
+            // or already cached art unless the current track is being loaded.
+            if(t.routeOnlineAudio)return@withContext onlineCover(c,t,network && !small)
             if(!t.onNas || t.key!="nas-"+digest(t.document))return@withContext null
             val candidates=ids(t)
             if(candidates.isEmpty())return@withContext null
@@ -411,7 +399,8 @@ internal object PhoneAudio {
     private fun trimArtCache(c:Context) {
         if(++imageWrites%128!=0)return
         val files=art(c).listFiles().orEmpty().filter {
-            (it.name.startsWith("nas2-") && '.' !in it.name) || it.name.startsWith("online-")
+            it.isFile && !atomicSidecar(it.name) &&
+                ((it.name.startsWith("nas2-") && '.' !in it.name) || it.name.startsWith("online-"))
         }
         var size=files.sumOf {it.length()}
         if(size<=64L*1024*1024)return

@@ -20,6 +20,7 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -713,10 +714,13 @@ class MusicFastStartTest {
     @Test fun onlineCoverPolicyOnlyAllowsPublicHttpsArtwork() {
         val good="https://p1.music.126.net/cover.jpg"
         assertEquals(good,PhoneAudio.safeOnlineCover(good))
-        assertEquals("https://i0.hdslb.com/bfs/archive/cover.webp",
-            PhoneAudio.safeOnlineCover("https://i0.hdslb.com/bfs/archive/cover.webp"))
+        assertEquals("https://p2.music.126.net/cover.png",
+            PhoneAudio.safeOnlineCover("https://p2.music.126.net/cover.png"))
         listOf(
             "http://p1.music.126.net/cover.jpg",
+            "https://i0.hdslb.com/bfs/archive/cover.webp",
+            "https://p1.qpic.cn/cover.jpg",
+            "https://p1.gtimg.cn/cover.jpg",
             "https://p1.music.126.net.evil.invalid/cover.jpg",
             "https://p1.music.126.net@evil.invalid/cover.jpg",
             "https://user:pass@p1.music.126.net/cover.jpg",
@@ -801,6 +805,15 @@ class MusicFastStartTest {
             assertEquals(4,requests.size)
             assertNull(runBlocking { PhoneAudio.notificationArt(c,track(fixtureKey(),"https://evil.invalid/cover.png")) })
             assertEquals(4,requests.size)
+            val listOnly=track(fixtureKey(),"$base$token-list.png")
+            assertNull(runBlocking { PhoneAudio.listArt(c,listOnly) })
+            assertEquals(4,requests.size)
+            controls.edit().putBoolean("wifiOnly",true).apply()
+            if(!MusicRoutes.wifi(c)) {
+                assertNull(runBlocking { PhoneAudio.playingArt(c,track(fixtureKey(),"$base$token-wifi.png")) })
+                assertEquals(4,requests.size)
+            }
+            controls.edit().putBoolean("wifiOnly",false).apply()
             val offline=track(fixtureKey(),"$base$token-offline.png")
             val copy=PhoneAudio.offline(c,offline)
             copy.parentFile?.mkdirs()
@@ -809,6 +822,19 @@ class MusicFastStartTest {
                 assertNull(runBlocking { PhoneAudio.notificationArt(c,offline) })
                 assertEquals(4,requests.size)
             } finally {copy.delete()}
+            val artDir=File(c.cacheDir,"song-art").apply {mkdirs()}
+            val sidecarNew=File(artDir,"online-sidecar-test.new")
+            val sidecarBak=File(artDir,"online-sidecar-test.bak")
+            sidecarNew.writeBytes(byteArrayOf(1))
+            sidecarBak.writeBytes(byteArrayOf(2))
+            try {
+                runBlocking { PhoneAudio.clearCovers(c) }
+                assertTrue(sidecarNew.isFile)
+                assertTrue(sidecarBak.isFile)
+            } finally {
+                sidecarNew.delete()
+                sidecarBak.delete()
+            }
         } finally {
             sections.edit().putBoolean(Part.MUSIC.name,oldMusic).apply()
             controls.edit().putBoolean("wifiOnly",oldWifi).apply()
