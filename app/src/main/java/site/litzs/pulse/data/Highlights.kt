@@ -69,9 +69,14 @@ internal data class Glimpse(
 internal object Highlights {
     val changes = MutableStateFlow(0)
 
-    fun get(c: Context, part: Part) =
-        if(part==Part.READER && site.litzs.pulse.reader.ShelfFolders.hidden(c,ReaderStore.last(c))) Glimpse()
-        else Glimpse.parse(c.getSharedPreferences("highlights", 0).getString(part.name, null))
+    fun get(c: Context, part: Part): Glimpse {
+        val g =
+            if(part==Part.READER && site.litzs.pulse.reader.ShelfFolders.hidden(c,ReaderStore.last(c))) Glimpse()
+            else Glimpse.parse(c.getSharedPreferences("highlights", 0).getString(part.name, null))
+        return if (part == Part.MUSIC && MusicRoutes.prefs(c).getBoolean("hide-song", false))
+            g.copy(title = "")
+        else g
+    }
 
     fun put(c: Context, part: Part, g: Glimpse) {
         if (!part.enabled(c)) return

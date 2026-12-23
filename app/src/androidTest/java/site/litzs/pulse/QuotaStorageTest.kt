@@ -1,10 +1,19 @@
 package site.litzs.pulse
 
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.ui.graphics.toArgb
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.RemoteViews
+import android.widget.TextView
 import java.io.IOException
+import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
 import site.litzs.pulse.data.*
 import site.litzs.pulse.desktop.PcRelay
+import site.litzs.pulse.ops.*
 import site.litzs.pulse.widget.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -265,5 +274,211 @@ class QuotaStorageTest {
                 multi.recycle()
             }
         }
+    }
+
+    @Test fun deviceFacesRenderActionHeaderCompactAt250x110WithoutOverlap() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val now = System.currentTimeMillis() / 1000
+        val devices =
+            listOf(
+                Device("LINUX", "Linux 主机", "Linux", "linux"),
+                Device("WINDOWS", "Windows 主机", "Windows", "windows"),
+                Device("SEOUL", "服务器", "服务器", "seoul"),
+                Device("STUDIO", "工作室", "工作室", "studio"),
+                Device("LIBRARY", "音乐库", "音乐库", "library"),
+                Device("LIVING", "客厅", "客厅", "living"),
+            )
+        val rows =
+            devices.mapIndexed { i, d ->
+                DeviceReading(
+                    d,
+                    13.0 + i * 7,
+                    31.0 + i * 9,
+                    now - i,
+                    listOf(12f, 19f, 9f, 24f, 15f, 20f),
+                    29.0 + i * 5,
+                )
+            }
+        fun signature(b: Bitmap): Long {
+            var hash = 1125899906842597L
+            val stepX = (b.width / 17).coerceAtLeast(1)
+            val stepY = (b.height / 11).coerceAtLeast(1)
+            var y = 0
+            while (y < b.height) {
+                var x = 0
+                while (x < b.width) {
+                    hash = 31 * hash + b.getPixel(x, y)
+                    x += stepX
+                }
+                y += stepY
+            }
+            return hash
+        }
+        for ((scale, count) in listOf(1f to 3, 1f to 6, 1.3f to 6, 1.7f to 3, 1.7f to 6)) {
+            val cfg = Configuration(base.resources.configuration).apply { fontScale = scale }
+            val context = base.createConfigurationContext(cfg)
+            val selected = rows.take(count)
+            val signatures = mutableSetOf<Long>()
+            for (face in Face.entries) {
+                val bmp =
+                    WidgetPlate.render(
+                        context,
+                        face,
+                        selected,
+                        250f,
+                        110f,
+                        now = now,
+                        style = PlateStyle(showArt = false),
+                        budget = 620_000,
+                        actionHeader = true,
+                    )
+                assertTrue(bmp.width > 0 && bmp.height > 0)
+                assertEquals(
+                    (250.0 / 110.0),
+                    bmp.width.toDouble() / bmp.height.toDouble(),
+                    .04,
+                )
+                val sx = bmp.width / 250f
+                val sy = bmp.height / 110f
+                fun px(xDp: Float, yDp: Float): Int =
+                    bmp.getPixel((xDp * sx).roundToInt(), (yDp * sy).roundToInt())
+                val bg = face.bg.toArgb()
+                // Touch targets end at 48dp; content starts below, so the 44..48dp gap stays background.
+                for (x in listOf(70f, 125f, 180f)) {
+                    for (y in listOf(45.5f, 46.5f)) {
+                        assertTrue(
+                            "gap painted face=$face scale=$scale count=$count y=$y",
+                            px(x, y) == bg,
+                        )
+                    }
+                }
+                assertTrue("edit control missing face=$face scale=$scale", px(28f, 38f) != bg)
+                assertTrue("refresh control missing face=$face scale=$scale", px(222f, 38f) != bg)
+                var nonBackground = 0
+                for (x in 20..230 step 10) {
+                    for (y in 52..100 step 6) {
+                        if (px(x.toFloat(), y.toFloat()) != bg) nonBackground++
+                    }
+                }
+                assertTrue("content missing face=$face scale=$scale count=$count", nonBackground > 10)
+                if (count == 3) signatures += signature(bmp)
+                bmp.recycle()
+            }
+            if (count == 3) assertEquals("faces must remain distinct at $scale", 6, signatures.size)
+        }
+        val customCfg = Configuration(base.resources.configuration).apply { fontScale = 1.7f }
+        val customContext = base.createConfigurationContext(customCfg)
+        val failed = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now)
+        val maxTimeWidth = 88f
+        assertTrue(
+            deviceActionTitleEnd(250f, maxTimeWidth, false) <=
+                deviceActionTimeLeft(250f, maxTimeWidth) - 6f + .01f,
+        )
+        for (face in Face.entries) {
+            val bmp =
+                WidgetPlate.render(
+                    customContext,
+                    face,
+                    rows.take(6),
+                    250f,
+                    110f,
+                    now = now,
+                    style = PlateStyle(caption = "海岸电台超长自定义名称", showArt = false),
+                    budget = 620_000,
+                    notice = failed,
+                    actionHeader = true,
+                )
+            assertTrue(bmp.width > 0 && bmp.height > 0)
+            val sx = bmp.width / 250f
+            val sy = bmp.height / 110f
+            assertTrue(
+                "custom header gap painted face=$face",
+                bmp.getPixel((125f * sx).roundToInt(), (46f * sy).roundToInt()) == face.bg.toArgb(),
+            )
+            bmp.recycle()
+        }
+    }
+
+    @Test fun opsWidgetLayoutsRenderFailureCapacityAndBackupReadably() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dm = context.resources.displayMetrics
+        val full =
+            "巡检正常  ·  原因 磁盘空间  ·  服务器 4 / 4 正常  ·  NAS 容量 剩余 42%  ·  " +
+                "活动事件 1  ·  备份失败 2 · 待传 1  ·  空书库 1 项无归档"
+        val compactState = opsWidgetCompactState(true, false, RefreshPhase.FAILED, "巡检正常")
+        val compact =
+            RemoteViews(context.packageName, R.layout.ops_widget_compact).apply {
+                setTextViewText(R.id.ops_widget_state, compactState)
+                setViewVisibility(R.id.ops_widget_title, View.GONE)
+                setViewVisibility(R.id.ops_widget_detail, View.GONE)
+                setViewVisibility(R.id.ops_widget_refresh, View.VISIBLE)
+            }
+        val compactRoot = compact.apply(context, FrameLayout(context))
+        compactRoot.measure(
+            View.MeasureSpec.makeMeasureSpec((140f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((70f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+        )
+        compactRoot.layout(0, 0, compactRoot.measuredWidth, compactRoot.measuredHeight)
+        val state = compactRoot.findViewById<TextView>(R.id.ops_widget_state)
+        val refresh = compactRoot.findViewById<TextView>(R.id.ops_widget_refresh)
+        assertEquals(View.VISIBLE, state.visibility)
+        assertEquals(compactState, state.text.toString())
+        assertTrue(state.text.toString().contains("刷新失败"))
+        assertTrue(state.text.toString().contains("巡检正常"))
+        assertTrue(state.width > 0 && state.height > 0)
+        assertTrue(state.lineCount in 2..3)
+        for (line in 0 until state.lineCount) {
+            assertEquals(0, state.layout.getEllipsisCount(line))
+        }
+        assertEquals(View.VISIBLE, refresh.visibility)
+        val dp48 = (48f * dm.density).roundToInt()
+        assertTrue(refresh.width >= dp48 - 1)
+        assertTrue(refresh.height >= dp48 - 1)
+
+        val standard = opsWidgetDetailText(full, OPS_WIDGET_STANDARD)
+        val standardRoot =
+            RemoteViews(context.packageName, R.layout.ops_widget).apply {
+                setTextViewText(R.id.ops_widget_title, "巡检与备份")
+                setTextViewText(R.id.ops_widget_state, "巡检正常")
+                setTextViewText(R.id.ops_widget_detail, standard)
+                setViewVisibility(R.id.ops_widget_title, View.VISIBLE)
+                setViewVisibility(R.id.ops_widget_detail, View.VISIBLE)
+                setViewVisibility(R.id.ops_widget_refresh, View.VISIBLE)
+            }.apply(context, FrameLayout(context))
+        standardRoot.measure(
+            View.MeasureSpec.makeMeasureSpec((180f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((90f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+        )
+        standardRoot.layout(0, 0, standardRoot.measuredWidth, standardRoot.measuredHeight)
+        val standardDetail = standardRoot.findViewById<TextView>(R.id.ops_widget_detail)
+        assertEquals(View.VISIBLE, standardDetail.visibility)
+        assertTrue(standardDetail.text.toString().contains("NAS 容量 剩余 42%"))
+        assertTrue(standardDetail.text.toString().contains("备份失败 2"))
+        assertTrue(standardDetail.width > 0 && standardDetail.height > 0)
+        assertTrue(standardDetail.lineCount in 1..2)
+        assertEquals(0, standardDetail.layout.getEllipsisCount(standardDetail.lineCount - 1))
+
+        val largeRoot =
+            RemoteViews(context.packageName, R.layout.ops_widget_large).apply {
+                setTextViewText(R.id.ops_widget_title, "巡检与备份")
+                setTextViewText(R.id.ops_widget_state, "巡检正常")
+                setTextViewText(R.id.ops_widget_detail, opsWidgetDetailText(full, OPS_WIDGET_LARGE))
+                setViewVisibility(R.id.ops_widget_title, View.VISIBLE)
+                setViewVisibility(R.id.ops_widget_detail, View.VISIBLE)
+                setViewVisibility(R.id.ops_widget_refresh, View.VISIBLE)
+            }.apply(context, FrameLayout(context))
+        largeRoot.measure(
+            View.MeasureSpec.makeMeasureSpec((320f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((140f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+        )
+        largeRoot.layout(0, 0, largeRoot.measuredWidth, largeRoot.measuredHeight)
+        val largeDetail = largeRoot.findViewById<TextView>(R.id.ops_widget_detail)
+        assertEquals(View.VISIBLE, largeDetail.visibility)
+        assertTrue(largeDetail.text.toString().contains("NAS 容量 剩余 42%"))
+        assertTrue(largeDetail.text.toString().contains("备份失败 2"))
+        assertTrue(largeDetail.text.toString().contains("空书库 1 项无归档"))
+        assertTrue(largeDetail.width > 0 && largeDetail.height > 0)
+        assertTrue(largeDetail.lineCount in 1..6)
+        assertEquals(0, largeDetail.layout.getEllipsisCount(largeDetail.lineCount - 1))
     }
 }
