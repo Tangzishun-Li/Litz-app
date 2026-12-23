@@ -198,6 +198,73 @@ internal fun compactDeviceTitle(
         "$title · ${badge}台"
     } else title
 
+internal data class ShelfBands(
+    val padY: Float,
+    val gap: Float,
+    val headerBand: Float,
+    val headerY: Float,
+    val headerSize: Float,
+    val mainTop: Float,
+    val mainBottom: Float,
+    val mainBand: Float,
+    val mainY: Float,
+    val mainSize: Float,
+    val statsBand: Float,
+    val statsY: Float,
+    val statsSize: Float,
+)
+
+internal fun shelfBands(
+    height: Float,
+    textScale: Float,
+    headerDesired: Float,
+    mainDesired: Float,
+    statsDesired: Float,
+): ShelfBands {
+    val padY = min(12f, height * .08f)
+    val gap = min(4f, height * .04f)
+    val headerBand =
+        min(headerDesired * 1.35f * textScale, height * .24f).coerceAtLeast(0f)
+    val statsBand =
+        min(statsDesired * 1.35f * textScale, height * .22f).coerceAtLeast(0f)
+    val mainTop = padY + headerBand + gap
+    val mainBottom = height - padY - statsBand - gap
+    val mainBand = (mainBottom - mainTop).coerceAtLeast(0f)
+    return ShelfBands(
+        padY = padY,
+        gap = gap,
+        headerBand = headerBand,
+        headerY = padY + headerBand * .5f,
+        headerSize = compactFont(headerDesired, headerBand, textScale),
+        mainTop = mainTop,
+        mainBottom = mainBottom,
+        mainBand = mainBand,
+        mainY = (mainTop + mainBottom) * .5f,
+        mainSize = compactFont(mainDesired, mainBand, textScale),
+        statsBand = statsBand,
+        statsY = height - padY - statsBand * .5f,
+        statsSize = compactFont(statsDesired, statsBand, textScale),
+    )
+}
+
+internal data class ShelfSidePlan(
+    val rows: Int,
+    val band: Float,
+    val gap: Float,
+    val fontSize: Float,
+)
+
+internal fun shelfSidePlan(count: Int, bandHeight: Float, textScale: Float): ShelfSidePlan {
+    if (count <= 0 || bandHeight <= 0f) return ShelfSidePlan(0, 0f, 0f, 0f)
+    val gap = min(4f, bandHeight * .08f)
+    val minLine = 8.1f * textScale.coerceAtLeast(1f)
+    if (bandHeight < minLine) return ShelfSidePlan(0, 0f, 0f, 0f)
+    val maxRows = ((bandHeight + gap) / (minLine + gap)).toInt().coerceIn(1, 4)
+    val rows = minOf(count, maxRows, 3)
+    val band = ((bandHeight - gap * (rows - 1)) / rows).coerceAtLeast(0f)
+    return ShelfSidePlan(rows, band, gap, compactFont(10.5f, band, textScale))
+}
+
 internal object WidgetSizing {
     const val MAX_VARIANTS = 4
 
@@ -276,6 +343,60 @@ internal object WidgetCards {
     fun quotaSingleDetails(available: Float, fontScale: Float): Boolean =
         available >= 130f && fontScale <= 1.25f
 
+    fun quotaHeaderSize(height: Float, textScale: Float): Float =
+        compactFont(min(14f, height * .15f), height * .22f, textScale)
+
+    fun quotaCompactPlan(
+        count: Int,
+        available: Float,
+        room: Float,
+        textScale: Float,
+    ): QuotaCompactPlan {
+        val n = count.coerceAtLeast(1)
+        val big = textScale > 1.25f
+        val columns = if (!big && n >= 4 && room > 225f) 2 else 1
+        val gap = min(4f, available.coerceAtLeast(0f) * .05f)
+        val minLine = 8.1f * textScale.coerceAtLeast(1f)
+        val maxRows = ((available + gap) / (minLine + gap)).toInt().coerceAtLeast(1)
+        val rowsWanted = (n + columns - 1) / columns
+        val rows = minOf(rowsWanted, maxRows).coerceAtLeast(1)
+        val shown = minOf(n, rows * columns)
+        val actualRows = (shown + columns - 1) / columns
+        val rowBand = ((available - gap * (actualRows - 1)) / actualRows).coerceAtLeast(1f)
+        return QuotaCompactPlan(
+            shown = shown,
+            columns = columns,
+            rows = actualRows,
+            rowBand = rowBand,
+            rowGap = gap,
+            fontSize = compactFont(14f, rowBand, textScale),
+            cellWidth = room / columns,
+            totalHeight = rowBand * actualRows + gap * (actualRows - 1),
+        )
+    }
+
+    fun quotaDetailBands(
+        available: Float,
+        textScale: Float,
+        mainDesired: Float,
+        hintDesired: Float,
+    ): QuotaDetailBands {
+        val gap = min(4f, available.coerceAtLeast(0f) * .06f)
+        val hintBand =
+            min(hintDesired * 1.35f * textScale, available * .26f).coerceAtLeast(0f)
+        val hintY = available - hintBand * .5f
+        val mainBand = (available - hintBand - gap).coerceAtLeast(0f)
+        return QuotaDetailBands(
+            gap = gap,
+            mainBand = mainBand,
+            mainY = mainBand * .5f,
+            mainSize = compactFont(mainDesired, mainBand, textScale),
+            hintBand = hintBand,
+            hintY = hintY,
+            hintSize = compactFont(hintDesired, hintBand, textScale),
+        )
+    }
+
     fun trafficOthers(width: Float, height: Float, fontScale: Float): Int =
         if (width < 203f || height < 176f || fontScale > 1.25f) 0
         else ((height - 134f) / 34f).toInt().coerceIn(0, 3)
@@ -323,6 +444,27 @@ internal object WidgetCards {
 }
 
 internal data class CompactDevicePlan(val shown: Int, val columns: Int, val rows: Int)
+
+internal data class QuotaCompactPlan(
+    val shown: Int,
+    val columns: Int,
+    val rows: Int,
+    val rowBand: Float,
+    val rowGap: Float,
+    val fontSize: Float,
+    val cellWidth: Float,
+    val totalHeight: Float,
+)
+
+internal data class QuotaDetailBands(
+    val gap: Float,
+    val mainBand: Float,
+    val mainY: Float,
+    val mainSize: Float,
+    val hintBand: Float,
+    val hintY: Float,
+    val hintSize: Float,
+)
 
 internal fun redactMusicGlimpse(g: Glimpse, hidden: Boolean): Glimpse =
     if (hidden) g.copy(title = "") else g
@@ -562,9 +704,20 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
             box(pad, h * .89f, room, 3.5f, tint.copy(alpha = .17f), 4f)
             box(pad, h * .89f, room * g.a / 100f, 3.5f, tint, 4f)
         } else if (music) {
-            val r = min(h * .39f, w * .234f)
+            val bands =
+                shelfBands(
+                    h, textScale,
+                    headerDesired = 12.5f,
+                    mainDesired = min(22f, h * .18f),
+                    statsDesired = 11.5f,
+                )
+            val r =
+                if (largeText) min(h * .27f, w * .19f)
+                else min(h * .39f, w * .234f)
             val x = w - .87f * r
-            val y = h * .655f
+            val y =
+                max(h * .655f, bands.headerY + bands.headerBand * .5f + r + 2f)
+                    .coerceAtMost((h - r).coerceAtLeast(bands.headerY))
             circle(x, y, r, Navy)
             for (i in 0..13) circle(
                 x,
@@ -578,32 +731,51 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
             arc(x, y, r * .60f, 183f, 54f, Color.White.copy(alpha = .08f), .43f * r)
             val l = w - pad - r * 1.95f
             val hasData = g.at > 0
-            label("音乐库", pad, top, 12.5f, tint, l, true)
-            time(top, if (hasData) g.at else null, tint)
+            val timeReserve =
+                when {
+                    noticeActive -> if (w > 202f) 104f else 58f
+                    else -> if (w > 202f) 74f else 0f
+                }
+            val headerMax = max(18f, room - timeReserve - 21f)
+            val headerText =
+                if (measure("音乐库", bands.headerSize, true) <= headerMax) "音乐库" else "音乐"
+            label(headerText, pad, bands.headerY, bands.headerSize, tint, headerMax, true)
+            time(bands.headerY, if (hasData) g.at else null, tint)
+            val count = WidgetCards.countText(true, g.b + g.a)
+            val fullMain = if (hasData) "$count 首待入库" else "—"
+            val mainText =
+                if (hasData && measure(fullMain, bands.mainSize, true) > l) "$count 首" else fullMain
             label(
-                if (hasData) WidgetCards.countText(true, g.b + g.a) + " 首待入库" else "—",
-                pad, h * .44f, min(h * .18f, 22f), ink, l, true,
+                mainText,
+                pad, bands.mainY, bands.mainSize, ink, l, true,
             )
-            if (big && !largeText)
-                label(musicCardTitle(g, musicHidden), pad, h * .61f, 12f, ink, l)
-            label(
+            val fullStats =
                 if (hasData) {
                     "已入库 " + g.c + (if (g.d > 0) "  ·  失败 " + g.d else "")
                 } else {
                     "打开音乐管理"
-                },
-                pad,
-                h * .81f,
-                11.5f,
+                }
+            val statsText =
+                when {
+                    !hasData -> fullStats
+                    measure(fullStats, bands.statsSize) <= l -> fullStats
+                    g.d > 0 -> "失败 " + g.d
+                    else -> "已入库 " + g.c
+                }
+            label(
+                statsText,
+                pad, bands.statsY, bands.statsSize,
                 if (g.d > 0) Apricot else tint,
                 l,
             )
+            if (big && !largeText) {
+                val mainLine = bands.mainSize * 1.35f * textScale
+                val titleLine = 12f * 1.35f * textScale
+                val titleY = bands.mainY + mainLine * .5f + bands.gap + titleLine * .5f
+                if (titleY + titleLine * .5f <= bands.statsY - bands.statsBand * .5f - bands.gap)
+                    label(musicCardTitle(g, musicHidden), pad, titleY, 12f, ink, l)
+            }
         } else {
-            label(
-                "FreshRSS", pad, top, 13f, ink,
-                if (noticeActive) max(24f, room - 58f) else room * .6f, true,
-            )
-            time(top, g.at, tint)
             val detail = WidgetCards.shelfRssDetail(w, h, textScale)
             val available = g.at > 0
             val unavailable = g.note == "订阅源不可用"
@@ -617,6 +789,11 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
             val vals = g.values
             val high = vals.firstOrNull()?.coerceAtLeast(1) ?: 1
             if (detail) {
+                label(
+                    "FreshRSS", pad, top, 13f, ink,
+                    if (noticeActive) max(24f, room - 58f) else room * .6f, true,
+                )
+                time(top, g.at, tint)
                 label(main, pad, h * .278f, min(h * .206f, 54f), ink, room * .51f, true)
                 label("未读文章", pad, h * .427f, 12f, tint, room * .46f)
                 val start = pad + room * .5f
@@ -664,36 +841,79 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
                 }
                 label(stats, pad, h * .916f, 11.8f, if (g.b > 0 || unavailable) Apricot else tint, room)
             } else {
+                val bands =
+                    shelfBands(
+                        h,
+                        textScale,
+                        headerDesired = 13f,
+                        mainDesired = min(38f, h * .264f),
+                        statsDesired = 11.6f,
+                    )
+                val timeReserve =
+                    when {
+                        noticeActive -> if (w > 202f) 104f else 58f
+                        else -> if (w > 202f) 74f else 0f
+                    }
+                val headerMax =
+                    if (noticeActive) max(24f, room - timeReserve - 21f)
+                    else max(24f, min(room * .6f, room - timeReserve - 21f))
+                label("FreshRSS", pad, bands.headerY, bands.headerSize, ink, headerMax, true)
+                time(bands.headerY, g.at, tint)
                 val start = if (small) w * .56f else w * .44f
                 val width = w - pad - start
-                val n = if (small) 0 else min(3, vals.size)
-                label(main, pad, h * .46f, min(h * .264f, 38f), ink, start - pad - 4, true)
-                if (big) label("未读文章", pad, h * .654f, 11f, tint, start - pad)
-                if (n > 0 && h >= 105f && g.labels.size >= n) {
-                    for (i in 0 until n) {
-                        val yy = h * (.275f + .475f * (i + .5f) / n)
-                        val col = if (i == 0) Apricot else Foam
-                        label(g.labels[i], start, yy, 10.5f, ink, width * .45f)
-                        val x = start + width * .5f
-                        box(x, yy - 2.4f, width * .3f, 4.8f, ink.copy(alpha = .12f), 3f)
-                        box(x, yy - 2.4f, width * .3f * vals[i] / high, 4.8f, col, 3f)
-                        right(vals[i].toString(), w - pad, yy, 11.5f, col, width * .19f, true)
-                    }
-                } else if (vals.isNotEmpty()) {
-                    val bar = width / min(9, vals.size)
-                    vals.take(9).forEachIndexed { i, v ->
-                        val height = 2 + h * .35f * v / high
-                        box(
-                            start + bar * i,
-                            h * .705f - height,
-                            min(19f, bar * .64f),
-                            height,
-                            if (i == 0) Apricot else Foam,
-                            3f,
-                        )
+                label(main, pad, bands.mainY, bands.mainSize, ink, start - pad - 4f, true)
+                if (big && !largeText) {
+                    val mainLine = bands.mainSize * 1.35f * textScale
+                    val capLine = 11f * 1.35f * textScale
+                    val capY = bands.mainY + mainLine * .5f + bands.gap + capLine * .5f
+                    if (capY + capLine * .5f <= bands.statsY - bands.statsBand * .5f - bands.gap)
+                        label("未读文章", pad, capY, 11f, tint, start - pad - 4f)
+                }
+                val sideCount = minOf(vals.size, if (small) 0 else 3)
+                if (sideCount > 0) {
+                    val sidePlan = shelfSidePlan(sideCount, bands.mainBand, textScale)
+                    val rows = minOf(sidePlan.rows, vals.size)
+                    if (rows > 0) {
+                        val totalH = sidePlan.band * rows + sidePlan.gap * (rows - 1)
+                        val firstY = bands.mainTop + (bands.mainBand - totalH) * .5f + sidePlan.band * .5f
+                        if (g.labels.size >= rows) {
+                            for (i in 0 until rows) {
+                                val yy = firstY + i * (sidePlan.band + sidePlan.gap)
+                                val color = if (i == 0) Apricot else Foam
+                                label(g.labels[i], start, yy, sidePlan.fontSize, ink, width * .45f)
+                                val x = start + width * .5f
+                                box(x, yy - 2.4f, width * .3f, 4.8f, ink.copy(alpha = .12f), 3f)
+                                box(
+                                    x, yy - 2.4f, width * .3f * vals[i] / high, 4.8f, color, 3f,
+                                )
+                                right(
+                                    vals[i].toString(), w - pad, yy, sidePlan.fontSize, color,
+                                    width * .19f, true,
+                                )
+                            }
+                        } else if (!largeText) {
+                            val bar = width / min(9, vals.size)
+                            vals.take(9).forEachIndexed { i, v ->
+                                val ratio = (v.toFloat() / high).coerceIn(0f, 1f)
+                                val height = 2f + bands.mainBand * .35f * ratio
+                                box(
+                                    start + bar * i,
+                                    bands.mainBottom - height,
+                                    min(19f, bar * .64f),
+                                    height,
+                                    if (i == 0) Apricot else Foam,
+                                    3f,
+                                )
+                            }
+                        }
                     }
                 }
-                label(stats, pad, h * .86f, 11.6f, if (g.b > 0 || unavailable) Apricot else tint, room)
+                label(
+                    stats,
+                    pad, bands.statsY, bands.statsSize,
+                    if (g.b > 0 || unavailable) Apricot else tint,
+                    room,
+                )
             }
         }
     }

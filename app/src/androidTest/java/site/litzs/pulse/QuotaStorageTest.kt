@@ -4,6 +4,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.graphics.toArgb
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.RemoteViews
@@ -480,5 +482,198 @@ class QuotaStorageTest {
         assertTrue(largeDetail.width > 0 && largeDetail.height > 0)
         assertTrue(largeDetail.lineCount in 1..6)
         assertEquals(0, largeDetail.layout.getEllipsisCount(largeDetail.lineCount - 1))
+    }
+
+    @Test fun dataPanelsKeepMeasuredTextInsideSlotsAtLargeFont() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val cfg = Configuration(base.resources.configuration).apply { fontScale = 1.7f }
+        val c = base.createConfigurationContext(cfg)
+        val scale = WidgetSizing.textScale(1.7f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun textHeight(text: String, baseSize: Float, bold: Boolean): Float {
+            paint.typeface =
+                Typeface.create(
+                    if (bold) "sans-serif" else "sans-serif-medium",
+                    if (bold) Typeface.BOLD else Typeface.NORMAL,
+                )
+            paint.textSize = baseSize.coerceAtLeast(6f) * scale
+            val fm = paint.fontMetrics
+            return fm.descent - fm.ascent
+        }
+        fun fits(label: String, text: String, size: Float, band: Float, bold: Boolean = true): Float {
+            val height = textHeight(text, size, bold)
+            assertTrue("$label text=$text height=$height band=$band", height <= band + .75f)
+            return height
+        }
+        fun drawn(bitmap: Bitmap) {
+            assertTrue(bitmap.width > 0 && bitmap.height > 0)
+            val colors = mutableSetOf<Int>()
+            for (i in 1..4) {
+                for (j in 1..4) {
+                    colors += bitmap.getPixel(
+                        bitmap.width * i / 5,
+                        bitmap.height * j / 5,
+                    )
+                }
+            }
+            assertTrue("rendered bitmap must contain a panel and text", colors.size >= 2)
+            bitmap.recycle()
+        }
+        val now = System.currentTimeMillis() / 1000
+
+        val ownedNode =
+            OwnedNode("coast", "海岸一号", now, "", 3_500_000_000L, 15_500_000_000L)
+        val ownedFace =
+            OwnedFace(
+                listOf(ownedNode, ownedNode.copy(id = "wood", label = "林间二号")),
+                now,
+                failed = true,
+            )
+        for ((width, height) in listOf(176f to 88f, 242f to 110f)) {
+            for (index in 0..1) {
+                val slot = ownedSlotGeometry(height, index, scale, compact = true)
+                val titleH = fits("owned title", "海岸一号", slot.titleSize, slot.band)
+                val totalH = fits("owned total", "19.0 GiB", slot.totalSize, slot.band)
+                val subH = fits("owned sub", "刷新失败", slot.subSize, slot.band)
+                assertTrue(slot.titleY + maxOf(titleH, totalH) / 2f <= slot.subY - subH / 2f + .1f)
+                assertTrue(slot.titleY - slot.band / 2f >= slot.slotTop - .01f)
+                assertTrue(slot.subY + slot.band / 2f <= slot.slotBottom + .01f)
+            }
+            drawn(
+                Board.render(c, width, height, 420_000, notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now)) {
+                    owned(ownedFace)
+                },
+            )
+        }
+
+        val rss =
+            Glimpse(
+                title = "FreshRSS",
+                note = "订阅源不可用",
+                at = now,
+                a = 12,
+                b = 0,
+                c = 24,
+                d = 3,
+                values = listOf(9, 7, 4),
+                labels = listOf("科技", "阅读", "视频"),
+                ready = 2,
+                services = 3,
+            )
+        for ((width, height) in listOf(250f to 110f, 320f to 220f)) {
+            val bands =
+                shelfBands(height, scale, 13f, minOf(38f, height * .264f), 11.6f)
+            val headerH = fits("rss header", "FreshRSS", bands.headerSize, bands.headerBand)
+            val mainH = fits("rss main", "12", bands.mainSize, bands.mainBand)
+            val statsH =
+                fits("rss stats", "订阅源不可用 · 上次数据", bands.statsSize, bands.statsBand, false)
+            assertTrue(bands.headerY + headerH / 2f <= bands.mainY - mainH / 2f - .5f)
+            assertTrue(bands.mainY + mainH / 2f <= bands.statsY - statsH / 2f - .5f)
+            val side = shelfSidePlan(3, bands.mainBand, scale)
+            if (height >= 200f) assertEquals(3, side.rows) else assertTrue(side.rows in 1..2)
+            if (side.rows > 0) {
+                val sideH = fits("rss side", "科技", side.fontSize, side.band, false)
+                assertTrue(sideH <= side.band + .75f)
+                assertTrue(side.band * side.rows + side.gap * (side.rows - 1) <= bands.mainBand + .1f)
+            }
+            drawn(
+                Board.render(
+                    c, width, height, 620_000,
+                    notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now),
+                ) { shelf(Part.RSS, rss) },
+            )
+        }
+
+        val music = Glimpse(title = "潮汐信笺", at = now, d = 1)
+        val musicBands = shelfBands(72f, scale, 12.5f, minOf(22f, 72f * .18f), 11.5f)
+        val musicHeaderH = fits("music header", "音乐", musicBands.headerSize, musicBands.headerBand)
+        val musicMainH = fits("music main", "0 首", musicBands.mainSize, musicBands.mainBand)
+        val musicStatsH = fits("music stats", "失败 1", musicBands.statsSize, musicBands.statsBand, false)
+        assertTrue(musicBands.headerY + musicHeaderH / 2f <= musicBands.mainY - musicMainH / 2f - .5f)
+        assertTrue(musicBands.mainY + musicMainH / 2f <= musicBands.statsY - musicStatsH / 2f - .5f)
+        drawn(
+            Board.render(c, 120f, 72f, 420_000, notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now)) {
+                shelf(Part.MUSIC, music)
+            },
+        )
+
+        val traffic =
+            TrafficSummary(
+                label = "海岸节点",
+                left = "12.5 GiB",
+                fraction = .62f,
+                expires = now + 2 * 86400,
+                quota = "100 GiB",
+                at = now,
+                failed = true,
+                id = "coast",
+            )
+        val trafficGlimpse = Glimpse(traffic = listOf(traffic))
+        for ((width, height, area) in listOf(Triple(320f, 160f, 160f), Triple(250f, 110f, 110f))) {
+            val bands = trafficBands(area, scale)
+            val headerH = fits("traffic header", "节点", bands.headerSize, bands.headerBand)
+            val mainH = fits("traffic main", "12.5 GiB", bands.mainSize, bands.mainBand)
+            val dueH = fits("traffic due", "剩余 2 天", bands.dueSize, bands.dueBand)
+            if (bands.showMeta) {
+                val metaH = fits("traffic meta", "上次记录", bands.metaSize, bands.metaBand, false)
+                assertTrue(bands.headerY + headerH / 2f <= bands.metaY - metaH / 2f - .25f)
+                assertTrue(bands.metaY + metaH / 2f <= bands.mainY - mainH / 2f - .5f)
+            } else {
+                assertTrue(bands.headerY + headerH / 2f <= bands.mainY - mainH / 2f - .5f)
+            }
+            assertTrue(bands.mainY + mainH / 2f <= bands.dueY - dueH / 2f - .5f)
+            for (phase in listOf(RefreshPhase.REFRESHING, RefreshPhase.STALE)) {
+                drawn(
+                    Board.render(
+                        c, width, height, 560_000,
+                        notice = RefreshNotice(phase, "", now),
+                    ) { shelf(Part.TRAFFIC, trafficGlimpse) },
+                )
+            }
+        }
+
+        val subs =
+            listOf(
+                Subscription("a", "Codex", "", windows = listOf(QuotaWindow("7d", 42.0, now + 86400))),
+                Subscription("b", "Claude", "", windows = listOf(QuotaWindow("7d", 58.0, now + 86400))),
+                Subscription("c", "DeepSeek", "", balance = "2.50", currency = "CNY"),
+            )
+        val top = minOf(20f, 110f * .172f)
+        val start = top * 1.75f
+        val available = 110f - start - minOf(110f * .085f, 13f)
+        val room = 250f - 2f * minOf(18f, maxOf(10f, 250f * .05f))
+        val plan = WidgetCards.quotaCompactPlan(3, available, room, scale)
+        val rowNameH = fits("quota name", "Codex", plan.fontSize, plan.rowBand)
+        val rowFailH = fits("quota fail", "同步失败", plan.fontSize, plan.rowBand)
+        assertTrue(plan.totalHeight <= available + .1f)
+        assertTrue(maxOf(rowNameH, rowFailH) <= plan.rowBand + .75f)
+        drawn(
+            Board.render(c, 250f, 110f, 560_000, notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now)) {
+                quota(subs, true, now, setOf("a", "b", "c"))
+            },
+        )
+        val single =
+            Subscription(
+                "a",
+                "Codex",
+                "",
+                windows = listOf(QuotaWindow("7d", 32.0, now + 86400)),
+                measuredAt = now - 7200,
+            )
+        val info =
+            WidgetCards.quotaDetailBands(
+                available,
+                scale,
+                minOf(26f, available * .258f),
+                minOf(15f, available * .162f),
+            )
+        val singleMainH = fits("quota single main", "上次已用 68%", info.mainSize, info.mainBand)
+        val singleHintH = fits("quota single hint", "同步失败", info.hintSize, info.hintBand)
+        assertTrue(info.mainY + singleMainH / 2f <= info.hintY - singleHintH / 2f - .5f)
+        drawn(
+            Board.render(c, 250f, 110f, 560_000, notice = RefreshNotice(RefreshPhase.STALE, "待更新", now)) {
+                quota(listOf(single), true, now, emptySet())
+            },
+        )
     }
 }

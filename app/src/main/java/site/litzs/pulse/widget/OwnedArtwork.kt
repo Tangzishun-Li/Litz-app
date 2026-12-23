@@ -1,6 +1,7 @@
 package site.litzs.pulse.widget
 
 import androidx.compose.ui.graphics.Color
+import kotlin.math.min
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 
@@ -40,6 +41,48 @@ internal data class OwnedFace(
         if (node != null && current(node)) volume(node.download).replace(" ", "") else ""
 }
 
+internal data class OwnedSlotGeometry(
+    val slotTop: Float,
+    val slotBottom: Float,
+    val band: Float,
+    val gap: Float,
+    val titleY: Float,
+    val subY: Float,
+    val titleSize: Float,
+    val totalSize: Float,
+    val subSize: Float,
+)
+
+internal fun ownedSlotGeometry(
+    height: Float,
+    index: Int,
+    textScale: Float,
+    compact: Boolean,
+): OwnedSlotGeometry {
+    val split = height / 2f
+    val slotTop = split * index
+    val slotBottom = slotTop + split
+    val pad = min(3f, split * .06f)
+    val inner = (split - pad * 2f).coerceAtLeast(1f)
+    val gap = min(3f, inner * .08f)
+    val band = ((inner - gap) / 2f).coerceAtLeast(0f)
+    val base = (split / 5f).coerceIn(10f, 15f)
+    val titleDesired = if (compact) base else base + 1f
+    val totalDesired = if (compact) base + 2f else base + 5f
+    val subDesired = if (compact) 10f else 11f
+    return OwnedSlotGeometry(
+        slotTop = slotTop,
+        slotBottom = slotBottom,
+        band = band,
+        gap = gap,
+        titleY = slotTop + pad + band * .5f,
+        subY = slotTop + pad + band + gap + band * .5f,
+        titleSize = compactFont(titleDesired, band, textScale),
+        totalSize = compactFont(totalDesired, band, textScale),
+        subSize = compactFont(subDesired, band, textScale),
+    )
+}
+
 internal fun Board.owned(face: OwnedFace) {
     if (face.message.isNotEmpty()) {
         dormant(Part.TRAFFIC, face.message)
@@ -50,12 +93,9 @@ internal fun Board.owned(face: OwnedFace) {
     val split = h / 2
     val compact = WidgetCards.ownedCompact(w, h, textScale)
     val status = notice?.takeIf { it.visible }?.short.orEmpty()
-    val size = (split / 5f).coerceIn(10f, 15f)
-    val inset = (split * .15f).coerceIn(6f, 13f)
     line(pad, split, w - pad, split, Cloud.copy(alpha = .23f))
     repeat(2) { i ->
         val node = face.rows.getOrNull(i)
-        val mid = split * (i + .5f)
         val current = node != null && face.current(node)
         val accent = if (!current) Cloud else if (i == 0) Foam else Lilac
         val total = face.totalText(node)
@@ -63,46 +103,69 @@ internal fun Board.owned(face: OwnedFace) {
         val title = node?.label ?: "暂无采样"
         val left = pad + 10f
         val end = w - pad
-        val top = mid - inset
-        val bottom = mid + inset
-        if (current) circle(pad + 3f, top, 3f, accent)
-        else circle(pad + 3f, top, 2.5f, Cloud, 1f)
+        val slot = ownedSlotGeometry(h, i, textScale, compact)
+        if (current) circle(pad + 3f, slot.titleY, 3f, accent)
+        else circle(pad + 3f, slot.titleY, 2.5f, Cloud, 1f)
         if (compact) {
-            label(title, left, top, size, if (current) Color.White else Cloud, room * .52f - 10, true)
-            right(total, end, top, size + 2f, accent, room * .47f, true)
+            label(
+                title, left, slot.titleY, slot.titleSize,
+                if (current) Color.White else Cloud, room * .52f - 10, true,
+            )
+            right(total, end, slot.titleY, slot.totalSize, accent, room * .47f, true)
             if (current && node != null && room >= 150) {
-                label("↑" + face.uploadText(node), pad, bottom, 10.5f, Foam, room * .285f)
-                label("↓" + face.downloadText(node), pad + room * .29f, bottom, 10.5f, Lilac, room * .29f)
-            } else if (node != null && !current) {
-                label(if (face.failed) "刷新失败" else "待更新", pad, bottom, 10f, Cloud, room * .48f)
+                label("↑" + face.uploadText(node), pad, slot.subY, slot.subSize, Foam, room * .285f)
+                label(
+                    "↓" + face.downloadText(node), pad + room * .29f, slot.subY,
+                    slot.subSize, Lilac, room * .29f,
+                )
+            } else if (!current) {
+                label(
+                    if (face.failed) "刷新失败" else "待更新", pad, slot.subY,
+                    slot.subSize, Cloud, room * .48f,
+                )
             }
             right(
                 if (status.isNotBlank()) status else time,
-                end, bottom, 10f, if (status.isNotBlank()) Foam else Cloud,
+                end, slot.subY, slot.subSize, if (status.isNotBlank()) Foam else Cloud,
                 room * if (room >= 150) .41f else .5f,
             )
         } else {
             val middle = pad + room * .365f
             val tail = room * .326f
-            label(title, left, top, size + 1, if (current) Color.White else Cloud, middle - left - 8, true)
+            label(
+                title, left, slot.titleY, slot.titleSize,
+                if (current) Color.White else Cloud, middle - left - 8, true,
+            )
             label(
                 if (status.isNotBlank()) status + (if (time.isNotBlank()) " · " + time else "") else time,
-                left, bottom, 11f, if (status.isNotBlank()) Foam else Cloud, middle - left - 5,
+                left, slot.subY, slot.subSize,
+                if (status.isNotBlank()) Foam else Cloud, middle - left - 5,
             )
             if (current && node != null) {
-                label("↑", middle, top, size, Foam, 14f, true)
-                label("↓", middle, bottom, size, Lilac, 14f, true)
-                label(volume(node.upload), middle + 15, top, size - 1, Color.White, room * .30f - 17)
-                label(volume(node.download), middle + 15, bottom, size - 1, Color.White, room * .30f - 17)
-                right(total, end, top, size + 5, accent, tail, true)
-                box(end - tail, bottom - 2, tail, 4f, Cloud.copy(alpha = .18f), 2f)
+                label("↑", middle, slot.titleY, slot.titleSize, Foam, 14f, true)
+                label("↓", middle, slot.subY, slot.subSize, Lilac, 14f, true)
+                label(
+                    volume(node.upload), middle + 15, slot.titleY, slot.titleSize,
+                    Color.White, room * .30f - 17,
+                )
+                label(
+                    volume(node.download), middle + 15, slot.subY, slot.subSize,
+                    Color.White, room * .30f - 17,
+                )
+                right(total, end, slot.titleY, slot.totalSize, accent, tail, true)
+                val barY = (slot.subY + slot.band * .5f - 4f).coerceAtMost(slot.slotBottom - 4f)
+                box(end - tail, barY, tail, 4f, Cloud.copy(alpha = .18f), 2f)
                 if (peak > 0) {
                     val fill = tail * (node.total.toDouble() / peak).toFloat()
-                    box(end - tail, bottom - 2, fill, 4f, accent, 2f)
+                    box(end - tail, barY, fill, 4f, accent, 2f)
                 }
             } else {
-                if (node != null) label("待更新", middle, mid, 12f, Cloud, room * .3f)
-                right("—", end, mid, 17f, Cloud, tail)
+                if (node != null || face.failed)
+                    label(
+                        if (face.failed) "刷新失败" else if (node != null) "待更新" else "暂无采样",
+                        middle, slot.subY, slot.subSize, Cloud, room * .3f,
+                    )
+                right("—", end, slot.titleY, slot.totalSize, Cloud, tail)
             }
         }
     }
