@@ -47,8 +47,10 @@ internal object WidgetPlate {
         now: Long = System.currentTimeMillis() / 1000,
         style: PlateStyle = PlateStyle(),
         budget: Int = widgetPixels(context, 1),
+        notice: RefreshNotice? = null,
+        refreshEnabled: Boolean = true,
     ): Bitmap =
-        Board.render(context, width, height, budget) {
+        Board.render(context, width, height, budget, notice = notice, refreshEnabled = refreshEnabled) {
             if (rows.isEmpty()) {
                 dormant(Part.DEVICES, "请选择显示的设备")
                 return@render
@@ -64,6 +66,8 @@ internal object WidgetPlate {
             val top = header + 2f
             val usable = h - top - min(14f, h * .08f)
             val stamp = rows.mapNotNull { it.at }.maxOrNull()
+            val bigText = textScale > 1.22f
+            val noticeActive = notice?.visible == true
             if (style.showArt && f == Face.PAPER) {
                 for (i in 0..11) {
                     val path = Path()
@@ -105,7 +109,11 @@ internal object WidgetPlate {
                     headerY,
                     min(14f, header * .52f),
                     ink,
-                    room - if (pcTag) 162 else if (w > 202) 74 else 30,
+                    room - when {
+                        pcTag -> 162f
+                        w > 202 -> if (noticeActive) 98f else 74f
+                        else -> if (noticeActive) 58f else 30f
+                    },
                     true,
                 )
             else if (w > 160f) {
@@ -131,9 +139,7 @@ internal object WidgetPlate {
                 )
             time(headerY, stamp, muted)
             val n = rows.size
-            val cells =
-                if (n <= 3 || (n == 4 && room >= 275f && h < w * .61f && f != Face.BLOCKS)) n
-                else if (n == 4) 2 else 3
+            val cells = WidgetCards.deviceCells(n, room, h, f, textScale)
             val cellW = room / cells
             val cellH = usable / ceil(n.toFloat() / cells)
             fun age(r: DeviceReading): String {
@@ -150,8 +156,8 @@ internal object WidgetPlate {
                     box(x + i * k, y, k * .78f * fill, th, color, 1.5f)
                 }
             }
-            val tight = cellW < 60f || cellH < 39f
-            val low = h < 93f
+            val tight = cellW < (if (bigText) 82f else 60f) || cellH < (if (bigText) 52f else 39f)
+            val low = h < (if (bigText) 102f else 93f)
             val palette =
                 listOf(
                     SoftBlue,
@@ -593,8 +599,5 @@ internal object WidgetPlate {
 // RemoteViews counts all layouts in an update together. Reserve headroom for icons and padding.
 internal fun widgetPixels(context: Context, variants: Int): Int {
     val dm = context.resources.displayMetrics
-    return ((dm.widthPixels.toLong() * dm.heightPixels).coerceIn(1L, 4_500_000L) /
-            variants.coerceAtLeast(1))
-        .coerceIn(1L, 2_000_000L)
-        .toInt()
+    return WidgetSizing.pixels(dm.widthPixels, dm.heightPixels, variants)
 }

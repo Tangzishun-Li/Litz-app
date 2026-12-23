@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent">
     <ImageView android:id="@+id/shelf_art" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" android:contentDescription="@string/app_name" />
-    <TextView android:id="@+id/shelf_edit" android:layout_width="92dp" android:layout_height="44dp" android:layout_gravity="start|top" android:contentDescription="编辑流量卡" android:visibility="gone" />
-    <TextView android:id="@+id/shelf_touch" android:layout_gravity="end|top" android:layout_width="68dp" android:layout_height="44dp" android:contentDescription="更新状态" />
+    <TextView android:id="@+id/shelf_edit" android:layout_width="92dp" android:layout_height="48dp" android:layout_gravity="start|top" android:contentDescription="编辑流量卡" android:importantForAccessibility="yes" android:visibility="gone" />
+    <TextView android:id="@+id/shelf_touch" android:layout_gravity="end|top" android:layout_width="68dp" android:layout_height="48dp" android:contentDescription="刷新" android:importantForAccessibility="yes" />
 </FrameLayout>

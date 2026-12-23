@@ -7,6 +7,9 @@ import android.content.Intent
 import androidx.work.*
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.QuotaAlerts
 import site.litzs.pulse.data.QuotaDocument
@@ -14,7 +17,24 @@ import site.litzs.pulse.data.QuotaService
 
 class QuotaRefreshReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!Part.AI.enabled(context)) {
+            QuotaRefreshWorker.enqueue(context)
+            return
+        }
+        if (!WidgetRefresh.begin(context, "AI", System.currentTimeMillis() / 1000)) return
         QuotaRefreshWorker.enqueue(context)
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                QuotaWidgetProvider.update(
+                    context.applicationContext, afterReset = false, schedule = false,
+                )
+            } catch (_: Exception) {
+                // The worker still redraws the final state.
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }
 
@@ -40,6 +60,8 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
                     QuotaAlerts.enabled(context)
             }
             if (!shouldRefresh) return Result.success()
+            WidgetRefresh.begin(context, "AI", System.currentTimeMillis() / 1000)
+            QuotaWidgetProvider.update(context, afterReset = false, schedule = false)
             val failed = QuotaService(context).refreshVisible()
             val fileOk = try {
                 QuotaDocument(context).refresh()
@@ -49,12 +71,16 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
             } catch (_: Exception) {
                 false
             }
+            val ok = failed.isEmpty() && fileOk
+            WidgetRefresh.complete(context, "AI", ok, System.currentTimeMillis() / 1000)
             QuotaWidgetProvider.update(context)
             if (QuotaAlerts.enabled(context)) QuotaAlerts.evaluate(context)
-            if (failed.isEmpty() && fileOk) Result.success() else Result.failure()
+            if (ok) Result.success() else Result.failure()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            WidgetRefresh.complete(context, "AI", false, System.currentTimeMillis() / 1000)
+            runCatching { QuotaWidgetProvider.update(context) }
             Result.failure()
         }
     }

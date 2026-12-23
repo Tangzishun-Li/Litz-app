@@ -153,16 +153,28 @@ internal object OwnedCards {
             val manager = AppWidgetManager.getInstance(c)
             val data = OwnedTraffic.load(c)
             val now = System.currentTimeMillis() / 1000
+            val dataAt = data.nodes.maxOfOrNull { it.at } ?: data.checked
+            val notice = WidgetRefresh.notice(
+                c, "OWNED", now, dataAt, failed = data.failed, staleAfter = 6 * 3600L,
+            )
             var expires = Long.MAX_VALUE
             for (id in ids) {
                 val enabled = Part.TRAFFIC.enabled(c)
                 val selected = selection(c, id, data.owner)
                 val face = face(data, selected, now, enabled)
+                val description = face.description +
+                    (if (notice.visible && enabled) "，" + notice.short else "")
                 face.rows.filterNotNull().filter(face::current).forEach { expires = minOf(expires, it.expires) }
                 val views = sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, budget ->
                     RemoteViews(c.packageName, R.layout.shelf_widget).apply {
-                        setImageViewBitmap(R.id.shelf_art, Board.render(c, size.width, size.height, budget) { owned(face) })
-                        setContentDescription(R.id.shelf_art, face.description)
+                        setImageViewBitmap(
+                            R.id.shelf_art,
+                            Board.render(
+                                c, size.width, size.height, budget,
+                                notice = notice, refreshEnabled = false,
+                            ) { owned(face) },
+                        )
+                        setContentDescription(R.id.shelf_art, description)
                         setViewVisibility(R.id.shelf_touch, View.GONE)
                         setOnClickPendingIntent(R.id.shelf_art, PendingIntent.getActivity(
                             c, id, open(c, enabled), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

@@ -16,12 +16,14 @@ private fun Board.groupTraffic(g:Glimpse){
     base(bg)
     val count=g.traffic.size
     val header=if(h<95)19f else 29f
-    val wide=w>=263
-    val maxRows=if(h<108)2 else ((h-header-6f)/41f).toInt().coerceIn(2,6)
-    val cols=if(wide && (count>maxRows || (count==2 && h>=104)))2 else 1
-    val shown=minOf(count,maxRows*cols,6)
+    val maxRows=WidgetCards.trafficGroupMaxRows(h,header,textScale)
+    val cols=WidgetCards.trafficGroupColumns(w,count,maxRows,h,textScale)
+    val shown=minOf(count,maxRows*cols,if(textScale>1.25f)4 else 6)
     val title=if(w<170)"套餐" else "套餐余量"
-    label(title+if(count>shown)"  +"+(count-shown) else "   "+count,pad,header*.59f,if(h<95)11f else 13f,sand,room-48,true)
+    val reserve=if(notice?.visible==true)74f else 48f
+    val editShift=if(editVisible)32f else 0f
+    if(editVisible)label("编辑",pad,header*.59f,9.5f,light,30f,true)
+    label(title+if(count>shown)"  +"+(count-shown) else "   "+count,pad+editShift,header*.59f,if(h<95)11f else 13f,sand,max(20f,room-editShift-reserve),true)
     time(header*.59f,g.at,light)
     if(shown==0){
         center("添加节点订阅",w*.5f,h*.60f,16f,mint,room,true)
@@ -71,9 +73,13 @@ internal fun Board.traffic(g: Glimpse) {
     val first = g.traffic.firstOrNull()
     val top = min(21f, h * .18f)
     val narrow = w < 203f
+    val compact = narrow || textScale > 1.25f
     base(bg)
     val name = first?.label ?: "节点流量"
-    label(name, pad, top, min(14f, h * .145f), ink, room - if (narrow) 23 else 77, true)
+    val editShift=if(editVisible)32f else 0f
+    if(editVisible)label("编辑",pad,top,9.5f,ink,30f,true)
+    val reserve=if(notice?.visible==true)74f else if(compact)23f else 77f
+    label(name, pad+editShift, top, min(14f, h * .145f), ink, max(20f, room - editShift - reserve), true)
     time(top, first?.at, if (first?.failed == true) Copper else sub)
     fun gauge(x: Float, y: Float, r: Float, amount: Float?) {
         val tint = if (amount != null && amount < .15) Copper else green
@@ -106,19 +112,17 @@ internal fun Board.traffic(g: Glimpse) {
         if (r > 26) center("剩余", x, y + r * .485f, min(12f, r * .263f), sub, r * 1.24f)
     }
     if (first == null) {
-        if (!narrow) gauge(w - pad - room * .19f, h * .56f, min(h * .31f, room * .18f), null)
+        if (!compact) gauge(w - pad - room * .19f, h * .56f, min(h * .31f, room * .18f), null)
         label("添加订阅", pad, h * .54f, min(21f, h * .22f), ink, room * .61f, true)
         label("流量与到期提醒", pad, h * .81f, min(12f, h * .125f), sub, room * .8f)
         return
     }
-    val others =
-        if (narrow || h < 176f) emptyList()
-        else g.traffic.drop(1).take(((h - 134f) / 34f).toInt().coerceIn(0, 3))
+    val others = g.traffic.drop(1).take(WidgetCards.trafficOthers(w, h, textScale))
     val more = if (others.isEmpty()) 0f else (h * .43f).coerceAtMost(others.size * 43f + 7f)
     val area = h - more
-    val limit = if (narrow) room else room * .59f
+    val limit = if (compact) room else room * .59f
     val due = first.expires?.let { it > 0 && it - now <= 3 * 86400 } == true
-    if (!narrow)
+    if (!compact)
         gauge(w - pad - room * .196f, area * .579f, min(area * .339f, room * .185f), first.fraction)
     if (area >= 119)
         label(
@@ -133,7 +137,7 @@ internal fun Board.traffic(g: Glimpse) {
     label(first.left, pad, top + (area - top) * .478f, min(31f, area * .197f), ink, limit, true)
     val dueText = expiryLabel(first.expires, now)
     val stamp =
-        if (!narrow && first.expires != null && first.expires > 0 && w >= 258)
+        if (!compact && first.expires != null && first.expires > 0 && w >= 258)
             "  ·  " + expiryDate(first.expires).substring(5, 10)
         else ""
     label(

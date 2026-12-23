@@ -13,16 +13,31 @@ internal data class OwnedFace(
 ) {
     fun current(node: OwnedNode) = !failed && node.fresh(now)
 
-    val description: String get() = message.ifEmpty {
-        rows.joinToString("。") { node ->
-            when {
-                node == null -> "未收到采样"
-                !current(node) -> node.label + "，等待新采样，上次 " + node.sampled
-                else -> node.label + "，" + node.sampled + "，上行 " + volume(node.upload) +
-                    "，下行 " + volume(node.download) + "，合计 " + volume(node.total)
-            }
-        }.ifEmpty { "暂无采样" }
-    }
+    val description: String
+        get() {
+            val base =
+                if (message.isNotEmpty()) message
+                else
+                    rows.joinToString("。") { node ->
+                        when {
+                            node == null -> "未收到采样"
+                            !current(node) -> node.label + "，等待新采样，上次 " + node.sampled
+                            else -> node.label + "，" + node.sampled + "，上行 " +
+                                volume(node.upload) + "，下行 " + volume(node.download) +
+                                "，合计 " + volume(node.total)
+                        }
+                    }.ifEmpty { "暂无采样" }
+            return base + if (failed) "，最近刷新失败，保留上次记录" else ""
+        }
+
+    fun totalText(node: OwnedNode?): String =
+        if (node != null && current(node)) volume(node.total) else "—"
+
+    fun uploadText(node: OwnedNode?): String =
+        if (node != null && current(node)) volume(node.upload).replace(" ", "") else ""
+
+    fun downloadText(node: OwnedNode?): String =
+        if (node != null && current(node)) volume(node.download).replace(" ", "") else ""
 }
 
 internal fun Board.owned(face: OwnedFace) {
@@ -33,7 +48,8 @@ internal fun Board.owned(face: OwnedFace) {
     base(Navy)
     val peak = face.rows.filterNotNull().filter(face::current).maxOfOrNull { it.total } ?: 0
     val split = h / 2
-    val compact = w < 262f || h < 96f
+    val compact = WidgetCards.ownedCompact(w, h, textScale)
+    val status = notice?.takeIf { it.visible }?.short.orEmpty()
     val size = (split / 5f).coerceIn(10f, 15f)
     val inset = (split * .15f).coerceIn(6f, 13f)
     line(pad, split, w - pad, split, Cloud.copy(alpha = .23f))
@@ -42,7 +58,7 @@ internal fun Board.owned(face: OwnedFace) {
         val mid = split * (i + .5f)
         val current = node != null && face.current(node)
         val accent = if (!current) Cloud else if (i == 0) Foam else Lilac
-        val total = if (node != null && current) volume(node.total) else "—"
+        val total = face.totalText(node)
         val time = node?.sampled.orEmpty()
         val title = node?.label ?: "暂无采样"
         val left = pad + 10f
@@ -55,17 +71,24 @@ internal fun Board.owned(face: OwnedFace) {
             label(title, left, top, size, if (current) Color.White else Cloud, room * .52f - 10, true)
             right(total, end, top, size + 2f, accent, room * .47f, true)
             if (current && node != null && room >= 150) {
-                label("↑" + volume(node.upload).replace(" ", ""), pad, bottom, 10.5f, Foam, room * .285f)
-                label("↓" + volume(node.download).replace(" ", ""), pad + room * .29f, bottom, 10.5f, Lilac, room * .29f)
+                label("↑" + face.uploadText(node), pad, bottom, 10.5f, Foam, room * .285f)
+                label("↓" + face.downloadText(node), pad + room * .29f, bottom, 10.5f, Lilac, room * .29f)
             } else if (node != null && !current) {
-                label("待更新", pad, bottom, 10f, Cloud, room * .48f)
+                label(if (face.failed) "刷新失败" else "待更新", pad, bottom, 10f, Cloud, room * .48f)
             }
-            right(time, end, bottom, 10f, Cloud, room * if (room >= 150) .41f else .5f)
+            right(
+                if (status.isNotBlank()) status else time,
+                end, bottom, 10f, if (status.isNotBlank()) Foam else Cloud,
+                room * if (room >= 150) .41f else .5f,
+            )
         } else {
             val middle = pad + room * .365f
             val tail = room * .326f
             label(title, left, top, size + 1, if (current) Color.White else Cloud, middle - left - 8, true)
-            label(time, left, bottom, 11f, Cloud, middle - left - 5)
+            label(
+                if (status.isNotBlank()) status + (if (time.isNotBlank()) " · " + time else "") else time,
+                left, bottom, 11f, if (status.isNotBlank()) Foam else Cloud, middle - left - 5,
+            )
             if (current && node != null) {
                 label("↑", middle, top, size, Foam, 14f, true)
                 label("↓", middle, bottom, size, Lilac, 14f, true)

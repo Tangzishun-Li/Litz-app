@@ -61,9 +61,15 @@ internal fun Board.quota(
     failures: Set<String> = emptySet(),
 ) {
     base(Glass)
+    val big = textScale > 1.25f
+    val noticeActive = notice?.visible == true
     val top = min(20f, h * .172f)
     val hasTime = linked && all.isNotEmpty()
-    val cap = if (hasTime && w >= 203) 74f else 21f
+    val cap = when {
+        hasTime && w >= 203 -> if (noticeActive) 88f else 74f
+        noticeActive -> 50f
+        else -> 21f
+    }
     val single = all.singleOrNull()
     val title = single?.name ?: if (all.size > 7) "AI 订阅   7 / " + all.size else "AI 订阅"
     label(title, pad, top, min(14f, h * .15f), Light, room - cap, true)
@@ -102,8 +108,8 @@ internal fun Board.quota(
             quotaPercent(win.remaining),
             if (failed) "上次剩余" else "剩余",
         )
-        val details = win.resetsAt != null && available >= 130f
-        label(
+        val details = win.resetsAt != null && WidgetCards.quotaSingleDetails(available, textScale)
+        if (!big) label(
             quotaPeriod(win.label),
             x,
             start + available * .15f,
@@ -151,20 +157,13 @@ internal fun Board.quota(
             }
         else all.take(7)
     val n = items.size
-    val cols =
-        when {
-            n == 1 -> 1
-            available > 158 && n >= 4 -> (n + 1) / 2
-            available > 128 && n >= 6 -> (n + 1) / 2
-            available > 118 && room / n < 57f -> (n + 1) / 2
-            else -> n
-        }
+    val cols = WidgetCards.quotaColumns(n, available, room, textScale)
     val levels = ceil(n.toFloat() / cols)
     val gap = if (levels > 1 && available > 165f) 10f else 0f
     val cellH = (available - gap * (levels - 1)) / levels
-    val compact = cellH < 62 || room / cols < 46
+    val compact = WidgetCards.quotaCompact(cellH, room / cols, textScale)
     if (compact) {
-        val slots = if (n >= 4 && room > 225f) 2 else 1
+        val slots = if (n >= 4 && room > 225f && !big) 2 else 1
         val cw = room / slots
         val row = available / ceil(n.toFloat() / slots)
         items.forEachIndexed { i, sub ->

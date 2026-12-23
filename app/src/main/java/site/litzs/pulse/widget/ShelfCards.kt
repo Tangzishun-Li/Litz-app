@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.appwidget.*
 import android.content.*
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
@@ -49,13 +51,44 @@ class ShelfTouch : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         val part = Part.entries.find { it.name == intent.action } ?: return
         if (!part.enabled(c) || !ShelfCards.installed(c, part)) return
+        val now = System.currentTimeMillis() / 1000
+        val key = "shelf:" + part.name
+        val changeAt = Highlights.changes.value.toLong()
+        if (!WidgetRefresh.begin(c, key, now, changeAt)) return
+        ShelfCards.redraw(c, part)
         val request =
             OneTimeWorkRequestBuilder<ShelfWorker>()
                 .addTag("part-" + part.name)
                 .setInputData(workDataOf("part" to part.name, "manual" to true))
                 .build()
-        WorkManager.getInstance(c)
-            .enqueueUniqueWork("shelf-" + part.name, ExistingWorkPolicy.KEEP, request)
+        val manager = WorkManager.getInstance(c)
+        manager.enqueueUniqueWork("shelf-" + part.name, ExistingWorkPolicy.KEEP, request)
+        val live = manager.getWorkInfoByIdLiveData(request.id)
+        var settled = false
+        val observer =
+            object : androidx.lifecycle.Observer<androidx.work.WorkInfo?> {
+                override fun onChanged(info: androidx.work.WorkInfo?) {
+                    if (settled || info == null || !info.state.isFinished) return
+                    settled = true
+                    live.removeObserver(this)
+                    val ok = info.state == androidx.work.WorkInfo.State.SUCCEEDED &&
+                        Highlights.changes.value.toLong() > changeAt
+                    WidgetRefresh.complete(
+                        c.applicationContext, key, ok, System.currentTimeMillis() / 1000,
+                    )
+                    ShelfCards.redraw(c.applicationContext, part)
+                }
+            }
+        live.observeForever(observer)
+        Handler(Looper.getMainLooper()).postDelayed(
+            {
+                if (!settled) {
+                    live.removeObserver(observer)
+                    ShelfCards.redraw(c.applicationContext, part)
+                }
+            },
+            60_000L,
+        )
     }
 }
 
@@ -155,9 +188,12 @@ internal object ShelfCards {
         size: SizeF,
         budget: Int,
         widget: Int,
+        notice: RefreshNotice? = null,
     ): RemoteViews {
         val on = p.enabled(c)
         val face = if (p == Part.READER) BookWidgets.face(c, widget) else ReadingFace()
+        val refresh = on && p != Part.READER
+        val edit = on && p == Part.TRAFFIC && size.width >= 166
         val dest =
             if (!on) Destination.SETTINGS
             else
@@ -169,36 +205,40 @@ internal object ShelfCards {
                     else -> Destination.RSS
                 }
         val bitmap =
-            Board.render(c, size.width, size.height, budget) {
+            Board.render(
+                c, size.width, size.height, budget,
+                notice = notice, editVisible = edit, refreshEnabled = refresh,
+            ) {
                 if (!on) dormant(p) else if (p == Part.READER) reading(c, face, g) else shelf(p, g)
             }
+        val baseDescription =
+            if (!on) p.title + "已关闭"
+            else
+                when (p) {
+                    Part.TRAFFIC ->
+                        "节点流量，" +
+                            (g.traffic.take(if(g.d==1)6 else 1).joinToString("。") {
+                                it.label +
+                                    " 剩余 " +
+                                    it.left +
+                                    "，" +
+                                    expiryLabel(it.expires, System.currentTimeMillis() / 1000)
+                            }.ifBlank{"未添加订阅"})
+                    Part.RSS -> "订阅维护，" + g.a + " 条未读，" + g.b + " 个异常源"
+                    Part.MUSIC -> "音乐库，" + g.c + " 首已入库，" + g.a + " 首排队"
+                    else ->
+                        when (face.kind) {
+                            2 -> "最近七天阅读 " + g.title
+                            1 -> "摘录 " + g.title + " " + g.note
+                            else -> "继续阅读 " + g.title + "，已读 " + g.a + "%"
+                        }
+                }
+        val description = notice?.takeIf { it.visible }?.short?.takeIf { it.isNotBlank() }
+            ?.let { baseDescription + "，" + it } ?: baseDescription
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         return RemoteViews(c.packageName, R.layout.shelf_widget).apply {
             setImageViewBitmap(R.id.shelf_art, bitmap)
-            setContentDescription(
-                R.id.shelf_art,
-                if (!on) p.title + "已关闭"
-                else
-                    when (p) {
-                        Part.TRAFFIC ->
-                            "节点流量，" +
-                                (g.traffic.take(if(g.d==1)6 else 1).joinToString("。") {
-                                    it.label +
-                                        " 剩余 " +
-                                        it.left +
-                                        "，" +
-                                        expiryLabel(it.expires, System.currentTimeMillis() / 1000)
-                                }.ifBlank{"未添加订阅"})
-                        Part.RSS -> "订阅维护，" + g.a + " 条未读，" + g.b + " 个异常源"
-                        Part.MUSIC -> "音乐库，" + g.c + " 首已入库，" + g.a + " 首排队"
-                        else ->
-                            when (face.kind) {
-                                2 -> "最近七天阅读 " + g.title
-                                1 -> "摘录 " + g.title + " " + g.note
-                                else -> "继续阅读 " + g.title + "，已读 " + g.a + "%"
-                            }
-                    },
-            )
+            setContentDescription(R.id.shelf_art, description)
             setOnClickPendingIntent(
                 R.id.shelf_art,
                 PendingIntent.getActivity(
@@ -213,9 +253,9 @@ internal object ShelfCards {
                     flags,
                 ),
             )
-            val edit = on && p == Part.TRAFFIC && size.width >= 166
             setViewVisibility(R.id.shelf_edit, if (edit) View.VISIBLE else View.GONE)
             if (edit) {
+                setContentDescription(R.id.shelf_edit, "编辑流量卡")
                 val config =
                     Intent(c, MainActivity::class.java)
                         .setAction(Destination.WIDGETS.action)
@@ -226,9 +266,10 @@ internal object ShelfCards {
                     PendingIntent.getActivity(c, 740 + widget, config, flags),
                 )
             }
-            val refresh = on && p != Part.READER
             setViewVisibility(R.id.shelf_touch, if (refresh) View.VISIBLE else View.GONE)
-            if (refresh)
+            if (refresh) {
+                val status = notice?.takeIf { it.visible }?.short.orEmpty()
+                setContentDescription(R.id.shelf_touch, if (status.isBlank()) "刷新" else "刷新，$status")
                 setOnClickPendingIntent(
                     R.id.shelf_touch,
                     PendingIntent.getBroadcast(
@@ -238,6 +279,7 @@ internal object ShelfCards {
                         flags,
                     ),
                 )
+            }
         }
     }
 
@@ -248,6 +290,7 @@ internal object ShelfCards {
         val ids = ids(c,p)
         if (ids.isEmpty()) return
         val g = Highlights.get(c, p)
+        val now = System.currentTimeMillis() / 1000
         ids.forEach { id ->
             val content =
                 when (p) {
@@ -255,9 +298,19 @@ internal object ShelfCards {
                     Part.READER -> BookWidgets.current(c, BookWidgets.face(c, id), g)
                     else -> g
                 }
+            val failed = when (p) {
+                Part.RSS -> content.note == "订阅源不可用"
+                else -> false
+            }
+            val notice =
+                if (p == Part.READER || !p.enabled(c)) null
+                else WidgetRefresh.notice(
+                    c, "shelf:" + p.name, now, content.at, failed = failed, staleAfter = 6 * 3600L,
+                    change = Highlights.changes.value.toLong(),
+                )
             val result =
                 sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, budget ->
-                    layout(c, p, content, size, budget, id)
+                    layout(c, p, content, size, budget, id, notice)
                 }
             try {
                 manager.updateAppWidget(id, result)
@@ -269,27 +322,29 @@ internal object ShelfCards {
 // Each orientation receives its own density-aware bitmap. The memory budget applies to the bundle.
 @Suppress("DEPRECATION")
 internal fun sizedLayouts(c: Context, b: Bundle, render: (SizeF, Int) -> RemoteViews): RemoteViews {
-    val sizes =
+    val raw =
         if (android.os.Build.VERSION.SDK_INT >= 31)
-            b.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
-                ?.filter { it.width > 0 && it.height > 0 }
-                ?.distinct()
-                ?.take(8)
-                .orEmpty()
+            b.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES).orEmpty()
+                .mapNotNull { value ->
+                    if (value != null && value.width.isFinite() && value.height.isFinite())
+                        WidgetVariant(value.width, value.height)
+                    else null
+                }
         else emptyList()
-    if (android.os.Build.VERSION.SDK_INT >= 31 && sizes.isNotEmpty())
-        return RemoteViews(sizes.associateWith { render(it, widgetPixels(c, sizes.size)) })
-    val portrait =
-        SizeF(
-            b.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 285).toFloat(),
-            b.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 136).toFloat(),
-        )
-    val landscape =
-        SizeF(
-            b.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, portrait.width.toInt()).toFloat(),
-            b.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, portrait.height.toInt())
-                .toFloat(),
-        )
-    return if (landscape == portrait) render(portrait, widgetPixels(c, 1))
-    else RemoteViews(render(landscape, widgetPixels(c, 2)), render(portrait, widgetPixels(c, 2)))
+    val fallback = WidgetSizing.fallback(
+        b.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 285),
+        b.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 136),
+        b.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0),
+        b.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 136),
+    )
+    val variants = WidgetSizing.variants(raw, fallback)
+    val budget = widgetPixels(c, variants.size)
+    val rendered = variants.map { variant ->
+        val size = SizeF(variant.width, variant.height)
+        size to render(size, budget)
+    }
+    if (rendered.size == 1) return rendered.single().second
+    return if (android.os.Build.VERSION.SDK_INT >= 31)
+        RemoteViews(rendered.toMap())
+    else RemoteViews(rendered.first().second, rendered.last().second)
 }
