@@ -4510,15 +4510,32 @@ class RssWorkflowTest {
             assertTrue("sync must arrive at the widget", synced.isNotEmpty())
             val tokens = synced.map { it.token }
             val target = reader.shelf.value.rows.first()
-            reader.update(remote.account, listOf(RssMutation(target.entry.id, read = !target.entry.unread)))
+            // Re-sending the same effective unread state must not rotate title targets.
+            reader.update(remote.account, listOf(RssMutation(target.entry.id, read = false)))
+            assertEquals("no-op read commit must keep title targets",
+                tokens, ReaderCards.currentLines(c).map { it.token })
+            assertTrue(reader.shelf.value.rows.first().entry.unread)
+            // RssMutation.read is the desired read state: an unread row must send true.
+            reader.update(remote.account, listOf(RssMutation(target.entry.id, read = target.entry.unread)))
             val afterRead = ReaderCards.currentLines(c)
             assertTrue("read commit must refresh row targets",
                 tokens.toSet().intersect(afterRead.map { it.token }.toSet()).isEmpty())
+            assertEquals("read refresh must keep the same ordered articles",
+                synced.map { it.id }, afterRead.map { it.id })
+            afterRead.forEach { line ->
+                assertEquals("new read token must keep its own article target",
+                    line.id, ReaderCards.claimTarget(c, line.token))
+            }
             val readTokens = afterRead.map { it.token }
             reader.update(remote.account, listOf(RssMutation(target.entry.id, starred = !target.entry.starred)))
             val afterStar = ReaderCards.currentLines(c)
             assertTrue("star commit must refresh row targets",
                 readTokens.toSet().intersect(afterStar.map { it.token }.toSet()).isEmpty())
+            assertEquals(afterRead.map { it.id }, afterStar.map { it.id })
+            afterStar.forEach { line ->
+                assertEquals("new star token must keep its own article target",
+                    line.id, ReaderCards.claimTarget(c, line.token))
+            }
 
             val oldPage = remote.page
             val arrival = remote.story.copy(

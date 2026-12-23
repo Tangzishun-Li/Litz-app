@@ -585,6 +585,64 @@ internal object WidgetGalleryRenderer {
                     ArticleShot(320f, 140f, 1f, false, "320x140-fs1.0-privacy-off"),
                     ArticleShot(320f, 140f, 1.7f, false, "320x140-fs1.7-privacy-off"),
                 )
+            fun checkArticleRows(root: View, shot: ArticleShot) {
+                if (!shot.titles || shot.variant == "zero") return
+                if (shot.w < 190f || shot.h < 86f) return // compact title/body layout
+                val rowList = root.findViewById<android.view.ViewGroup>(R.id.inbox_rows)
+                check(rowList.visibility == View.VISIBLE) {
+                    "standard article preview must use visible rows at ${shot.suffix}"
+                }
+                val rows = (0 until rowList.childCount).map { rowList.getChildAt(it) }
+                    .filter { it.visibility == View.VISIBLE }
+                val minRows = when {
+                    shot.scale < 1.45f && shot.w >= 360f && shot.h >= 175f -> 4
+                    shot.scale < 1.45f && shot.w >= 315f && shot.h >= 135f -> 3
+                    else -> 1
+                }
+                check(rows.size >= minRows) {
+                    "article preview ${shot.suffix} has ${rows.size} complete rows, needs $minRows"
+                }
+                val last = rows.last()
+                val title = last.findViewById<TextView>(R.id.inbox_row_title)
+                val meta = last.findViewById<TextView>(R.id.inbox_row_meta)
+                val contentBottom = root.height - root.paddingBottom
+                check(title.text.isNotBlank() && !title.text.contains('\uFFFD')) {
+                    "last article row title is blank or garbled at ${shot.suffix}"
+                }
+                check(title.width > 0 && title.height > 0 && title.maxLines == 1) {
+                    "last article row title has no single-line layout at ${shot.suffix}"
+                }
+                check(rowList.top + last.bottom <= contentBottom + 2) {
+                    "last article row outer bounds clip at ${shot.suffix}: " +
+                        "row=${rowList.top + last.bottom} bottom=$contentBottom"
+                }
+                check(rowList.top + last.top + title.bottom <= contentBottom + 2) {
+                    "last article row title clips at ${shot.suffix}: " +
+                        "title=${rowList.top + last.top + title.bottom} bottom=$contentBottom"
+                }
+                if (shot.scale < 1.45f && shot.w >= 240f) {
+                    check(meta.visibility == View.VISIBLE) {
+                        "article source/time must remain visible at ${shot.suffix}"
+                    }
+                    check(meta.text.isNotBlank() && !meta.text.contains('\uFFFD')) {
+                        "article source/time is blank or garbled at ${shot.suffix}"
+                    }
+                    check(title.right <= meta.left + 1) {
+                        "article title overlaps source/time at ${shot.suffix}"
+                    }
+                    check(title.width > meta.width) {
+                        "article title must keep primary width at ${shot.suffix}: " +
+                            "title=${title.width} meta=${meta.width}"
+                    }
+                    check(rowList.top + last.top + meta.bottom <= contentBottom + 2) {
+                        "last article row meta clips at ${shot.suffix}"
+                    }
+                } else {
+                    check(meta.visibility == View.GONE) {
+                        "large/narrow article rows should yield right-side meta at ${shot.suffix}"
+                    }
+                }
+            }
             for (shot in articleShots) {
                 writeArticlePrefs(shot.titles, shot.variant)
                 remote(
@@ -608,10 +666,14 @@ internal object WidgetGalleryRenderer {
                             }
                             val allTexts = texts(root)
                             check(allTexts.any { it.contains("合成") }) { "article gallery missing row title" }
+                            check(allTexts.none { it.contains('\uFFFD') }) {
+                                "garbled article text in gallery"
+                            }
                             check(allTexts.none { it.contains("未读 1 / 1") || it.contains("来源 河岸观察、") }) {
                                 "shared source/unread denominator returned"
                             }
                         }
+                        checkArticleRows(root, shot)
                     },
                 ) { ctx -> ReaderCards.preview(ctx, shot.w.roundToInt(), shot.h.roundToInt()) }
             }

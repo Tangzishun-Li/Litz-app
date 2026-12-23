@@ -208,13 +208,16 @@ internal fun readerCardScheduleSummary(
     fun one(feed: Feed): String {
         val custom = plan.intervals[feed.id]
         val minutes = custom ?: plan.minutes
-        val text = readerInterval(minutes)
+        val text = if (custom == null && minutes == 0 && !plan.automatic && plan.onStart) "打开时同步"
+        else readerInterval(minutes)
         return feed.title.take(16) + " " + text + if (custom != null && custom != plan.minutes) "（单独）" else ""
     }
+    val defaultText = if (plan.minutes == 0 && !plan.automatic && plan.onStart) "打开时同步"
+    else readerInterval(plan.minutes)
     val schedule = when {
-        selected.isEmpty() -> readerInterval(plan.minutes) + "（未选中来源）"
+        selected.isEmpty() -> defaultText + "（未选中来源）"
         selected.size == 1 -> one(selected[0])
-        else -> "默认 " + readerInterval(plan.minutes) + "；" +
+        else -> "默认 " + defaultText + "；" +
             selected.take(5).joinToString("；") { one(it) } +
             (if (selected.size > 5) "；另有 " + (selected.size - 5) + " 源" else "")
     }

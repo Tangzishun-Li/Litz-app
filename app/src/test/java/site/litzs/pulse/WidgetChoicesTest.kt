@@ -69,7 +69,8 @@ class WidgetChoicesTest {
         val normal = readerCardPlan(320, 140, 1f)
         assertFalse(normal.compact)
         assertEquals(17f, normal.titleSizeSp, 0f)
-        assertEquals(4, normal.bodyMaxLines)
+        assertEquals(3, normal.bodyMaxLines)
+        assertTrue(normal.showMeta)
 
         val large = readerCardPlan(132, 72, 1.7f)
         assertTrue(large.compact)
@@ -83,9 +84,25 @@ class WidgetChoicesTest {
         assertEquals(2, tallNarrow.bodyMaxLines)
         assertTrue(tallNarrow.showMeta)
 
+        val largeCard = readerCardPlan(365, 180, 1f, hasMeta = true)
+        assertFalse(largeCard.compact)
+        assertTrue("large normal card must fit at least four single-line rows",
+            largeCard.bodyMaxLines >= 4)
+        assertTrue(largeCard.showMeta)
+
+        val normalLargeFont = readerCardPlan(320, 140, 1.7f, hasMeta = true)
+        assertFalse(normalLargeFont.compact)
+        assertTrue("large font keeps at least one complete readable row",
+            normalLargeFont.bodyMaxLines >= 1)
+        assertFalse("large font prioritizes title width over right-side meta",
+            normalLargeFont.showMeta)
+        assertTrue(normalLargeFont.rowTitleSizeSp > 14f)
+
         val wideMeta = readerCardPlan(320, 140, 1f, hasMeta = true)
         assertTrue(wideMeta.showMeta)
-        assertEquals(4, wideMeta.bodyMaxLines)
+        assertEquals(3, wideMeta.bodyMaxLines)
+        assertTrue(readerCardPlan(240, 110, 1f, hasMeta = true).showMeta)
+        assertFalse(readerCardPlan(230, 110, 1f, hasMeta = true).showMeta)
         assertEquals(
             "河岸观察 · 时间未知",
             readerRowMeta(ReaderCardLine("标题 A", "河岸观察", true)),

@@ -1,19 +1,21 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/inbox_row"
     android:layout_width="match_parent" android:layout_height="wrap_content"
-    android:orientation="vertical" android:clickable="true" android:focusable="true"
-    android:paddingTop="6dp" android:paddingBottom="6dp"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:clickable="true" android:focusable="true"
+    android:paddingTop="1dp" android:paddingBottom="1dp"
     android:background="@android:color/transparent">
     <TextView
         android:id="@+id/inbox_row_title"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:includeFontPadding="false"
+        android:layout_width="0dp" android:layout_height="wrap_content"
+        android:layout_weight="1" android:includeFontPadding="false"
         android:textColor="#F2FAFD" android:textSize="14sp" android:textStyle="bold"
-        android:maxLines="2" android:ellipsize="end" />
+        android:maxLines="1" android:ellipsize="end" />
     <TextView
         android:id="@+id/inbox_row_meta"
-        android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:layout_marginTop="2dp" android:includeFontPadding="false"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginStart="8dp" android:includeFontPadding="false"
+        android:maxWidth="100dp"
         android:textColor="#ABDED3" android:textSize="11sp"
         android:maxLines="1" android:ellipsize="end" />
 </LinearLayout>

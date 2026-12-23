@@ -82,17 +82,34 @@ internal fun readerCardPlan(
     }
     val count = if (widthDp >= 280 && heightDp >= 150) 19f else 17f
     val row = if (scale >= 1.45f) 15f else 14f
-    val previewRows = ((heightDp - 46f) / (22f * scale)).toInt().coerceIn(1, 5)
+    val sync = if (scale >= 1.45f) 10.5f else 10f
+    // Each row is one compact horizontal line: title keeps the primary width and
+    // source/time shares the right side. Size from measured CJK line boxes plus
+    // the 1dp top/bottom row padding, keeping a 2dp safety gap so static previews
+    // never leave a half-clipped last row.
+    val headerDp = 23f + (count + sync) * 1.46f * scale
+    val firstRowDp = (row + 1f) * 1.46f * scale + 2f
+    val otherRowDp = row * 1.46f * scale + 2f
+    val usableDp = heightDp - headerDp - 2f
+    var fitted = 0
+    var used = 0f
+    while (fitted < 5) {
+        val next = if (fitted == 0) firstRowDp else otherRowDp
+        if (used + next > usableDp) break
+        used += next
+        fitted++
+    }
+    val previewRows = fitted.coerceAtLeast(1)
     return ReaderCardPlan(
         compact = false,
         titleSizeSp = count,
         bodySizeSp = row,
         titleMaxLines = 1,
         bodyMaxLines = previewRows,
-        showMeta = true,
+        showMeta = scale < 1.45f && widthDp >= 240,
         rowTitleSizeSp = row,
         rowMetaSizeSp = (row - 2.5f).coerceAtLeast(9f),
-        syncSizeSp = if (scale >= 1.45f) 10.5f else 10f,
+        syncSizeSp = sync,
     )
 }
 
@@ -406,7 +423,7 @@ internal object ReaderCards {
             val meta = readerRowMeta(line)
             setTextViewText(R.id.inbox_row_meta, meta)
             setTextViewTextSize(R.id.inbox_row_meta, TypedValue.COMPLEX_UNIT_SP, plan.rowMetaSizeSp)
-            setViewVisibility(R.id.inbox_row_meta, if (meta.isBlank()) View.GONE else View.VISIBLE)
+            setViewVisibility(R.id.inbox_row_meta, if (plan.showMeta && meta.isNotBlank()) View.VISIBLE else View.GONE)
             setOnClickPendingIntent(
                 R.id.inbox_row,
                 if (tokenPattern.matches(line.token)) articleOpen(c, line.token) else open(c),
