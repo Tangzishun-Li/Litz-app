@@ -48,16 +48,16 @@ internal object WidgetRefresh {
     ): RefreshNotice {
         if (pendingAt > 0L) {
             if (doneAt >= pendingAt) {
-                if (doneOk == true) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
+                if (doneOk == true && !failed) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
                 if (doneOk == false) {
-                    if (dataAdvanced) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
+                    if (!failed && dataAdvanced) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
                     if (now <= doneAt + FAILURE_SECONDS) {
                         return RefreshNotice(RefreshPhase.FAILED, "刷新失败", dataAt)
                     }
                     // Once the short failure notice expires, show the cached value state again.
                 }
             } else {
-                if (dataAdvanced) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
+                if (!failed && dataAdvanced) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
                 if (now >= pendingAt && now - pendingAt <= pendingSeconds.coerceAtLeast(1L)) {
                     return RefreshNotice(RefreshPhase.REFRESHING, "更新中", dataAt)
                 }
@@ -167,12 +167,19 @@ internal data class WidgetVariant(val width: Float, val height: Float)
 
 internal fun widgetDataToken(raw: String?): String = raw.orEmpty().hashCode().toString()
 
-internal fun shelfRefreshSucceeded(
+internal enum class ShelfRefreshOutcome { SUCCESS, UNCHANGED, FAILED }
+
+internal fun shelfRefreshOutcome(
     workSucceeded: Boolean,
-    beforeToken: String,
-    afterToken: String,
-    failedState: Boolean = false,
-): Boolean = workSucceeded && afterToken != beforeToken && !failedState
+    paired: Boolean,
+    hasData: Boolean,
+    failedState: Boolean,
+    changed: Boolean,
+): ShelfRefreshOutcome = when {
+    !workSucceeded || !paired || !hasData || failedState -> ShelfRefreshOutcome.FAILED
+    changed -> ShelfRefreshOutcome.SUCCESS
+    else -> ShelfRefreshOutcome.UNCHANGED
+}
 
 internal fun fleetRefreshOk(pairingAvailable: Boolean, updated: Boolean): Boolean =
     pairingAvailable && updated

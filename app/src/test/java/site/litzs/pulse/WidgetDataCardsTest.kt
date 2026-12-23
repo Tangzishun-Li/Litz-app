@@ -184,21 +184,83 @@ class WidgetDataCardsTest {
     }
 
     @Test
-    fun shelfAndFleetRefreshNeverReportSuccessWithoutActualUpdate() {
-        val before = widgetDataToken("{\"title\":\"FreshRSS\",\"at\":1}")
-        val after = widgetDataToken("{\"title\":\"FreshRSS\",\"at\":2}")
-        // No pairing / no data / no-op ShelfWorker returns SUCCEEDED while the cached token stays equal.
-        assertFalse(shelfRefreshSucceeded(true, before, before))
-        assertFalse(shelfRefreshSucceeded(true, "", ""))
-        assertTrue(shelfRefreshSucceeded(true, before, after))
-        assertFalse(shelfRefreshSucceeded(true, before, after, failedState = true))
-        assertFalse(shelfRefreshSucceeded(false, before, after))
+    fun shelfRefreshDistinguishesFailureNoChangeAndPendingFailedState() {
         val now = 10_000L
-        val noUpdate = shelfRefreshSucceeded(true, before, before)
+        // A failed source writing a new token must stay pending, not auto-succeed.
+        val pendingFailed =
+            WidgetRefresh.classify(
+                now, now - 60L, pendingAt = now - 5L, failed = true, dataAdvanced = true,
+            )
+        assertEquals(RefreshPhase.REFRESHING, pendingFailed.phase)
+        assertTrue(pendingFailed.visible)
         assertEquals(
             RefreshPhase.FAILED,
             WidgetRefresh.classify(
-                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L, doneOk = noUpdate,
+                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L,
+                doneOk = false, failed = true, dataAdvanced = true,
+            ).phase,
+        )
+        assertEquals(
+            RefreshPhase.FAILED,
+            WidgetRefresh.classify(
+                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L,
+                doneOk = true, failed = true, dataAdvanced = true,
+            ).phase,
+        )
+        // No pairing, no data and actual failures must fail and preserve old values.
+        assertEquals(
+            ShelfRefreshOutcome.FAILED,
+            shelfRefreshOutcome(
+                workSucceeded = true, paired = false, hasData = true, failedState = false, changed = true,
+            ),
+        )
+        assertEquals(
+            ShelfRefreshOutcome.FAILED,
+            shelfRefreshOutcome(
+                workSucceeded = true, paired = true, hasData = false, failedState = false, changed = true,
+            ),
+        )
+        assertEquals(
+            ShelfRefreshOutcome.FAILED,
+            shelfRefreshOutcome(
+                workSucceeded = false, paired = true, hasData = true, failedState = false, changed = true,
+            ),
+        )
+        assertEquals(
+            ShelfRefreshOutcome.FAILED,
+            shelfRefreshOutcome(
+                workSucceeded = true, paired = true, hasData = true, failedState = true, changed = true,
+            ),
+        )
+        // A paired worker that truly succeeded but produced the same data fingerprint is not a failure.
+        val unchanged =
+            shelfRefreshOutcome(
+                workSucceeded = true, paired = true, hasData = true, failedState = false, changed = false,
+            )
+        assertEquals(ShelfRefreshOutcome.UNCHANGED, unchanged)
+        assertTrue(unchanged != ShelfRefreshOutcome.FAILED)
+        assertEquals(
+            RefreshPhase.SUCCESS,
+            WidgetRefresh.classify(
+                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L,
+                doneOk = unchanged != ShelfRefreshOutcome.FAILED,
+            ).phase,
+        )
+        assertEquals(
+            ShelfRefreshOutcome.SUCCESS,
+            shelfRefreshOutcome(
+                workSucceeded = true, paired = true, hasData = true, failedState = false, changed = true,
+            ),
+        )
+        val failedOutcome =
+            shelfRefreshOutcome(
+                workSucceeded = true, paired = false, hasData = true, failedState = false, changed = true,
+            )
+        assertEquals(
+            RefreshPhase.FAILED,
+            WidgetRefresh.classify(
+                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L,
+                doneOk = failedOutcome != ShelfRefreshOutcome.FAILED,
             ).phase,
         )
         // Fleet refresh must be a failure when networkPairing() is missing, even with a claimed update.

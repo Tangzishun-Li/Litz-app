@@ -10,6 +10,9 @@ import android.util.SizeF
 import android.view.View
 import android.widget.RemoteViews
 import androidx.work.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
 import site.litzs.pulse.data.*
@@ -81,19 +84,47 @@ class ShelfTouch : BroadcastReceiver() {
                     if (settled || info == null || !info.state.isFinished) return
                     settled = true
                     live.removeObserver(this)
-                    val after = Highlights.get(c.applicationContext, part)
-                    val afterToken = ShelfCards.shelfDataToken(c.applicationContext, part)
-                    val failedState = part == Part.RSS && after.note == "订阅源不可用"
-                    val ok = shelfRefreshSucceeded(
-                        info.state == androidx.work.WorkInfo.State.SUCCEEDED,
-                        beforeToken,
-                        afterToken,
-                        failedState,
-                    )
-                    WidgetRefresh.complete(
-                        c.applicationContext, key, ok, System.currentTimeMillis() / 1000, attempt,
-                    )
-                    ShelfCards.redraw(c.applicationContext, part)
+                    val app = c.applicationContext
+                    val workSucceeded = info.state == androidx.work.WorkInfo.State.SUCCEEDED
+                    CoroutineScope(Dispatchers.IO).launch {
+                        var ok = false
+                        try {
+                            val paired =
+                                try {
+                                    SettingsRepository(app).networkPairing() != null
+                                } catch (_: Exception) {
+                                    false
+                                }
+                            val after = Highlights.get(app, part)
+                            val afterToken = ShelfCards.shelfDataToken(app, part)
+                            val hasSource =
+                                if (part == Part.TRAFFIC) TrafficStore.installed(app) else true
+                            val hasData =
+                                if (part == Part.TRAFFIC)
+                                    after.traffic.isNotEmpty() && after.at > 0
+                                else after.at > 0
+                            val failedState =
+                                when (part) {
+                                    Part.RSS -> after.note == "订阅源不可用"
+                                    Part.TRAFFIC -> after.traffic.any { it.failed }
+                                    else -> false
+                                }
+                            val outcome =
+                                shelfRefreshOutcome(
+                                    workSucceeded = workSucceeded && part.enabled(app) && hasSource,
+                                    paired = paired,
+                                    hasData = hasData,
+                                    failedState = failedState,
+                                    changed = afterToken != beforeToken,
+                                )
+                            ok = outcome != ShelfRefreshOutcome.FAILED
+                        } finally {
+                            WidgetRefresh.complete(
+                                app, key, ok, System.currentTimeMillis() / 1000, attempt,
+                            )
+                            ShelfCards.redraw(app, part)
+                        }
+                    }
                 }
             }
         live.observeForever(observer)
