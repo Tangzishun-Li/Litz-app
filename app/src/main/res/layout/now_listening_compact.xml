@@ -1,15 +1,15 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/playback_panel" android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="horizontal" android:gravity="center_vertical"
-    android:paddingStart="4dp" android:paddingEnd="2dp" android:background="@drawable/player_sleeve">
+    android:paddingStart="0dp" android:paddingEnd="0dp" android:background="@drawable/player_sleeve">
     <ImageView android:id="@+id/playback_disk" android:layout_width="0dp" android:layout_height="0dp"
         android:visibility="gone" android:src="@drawable/player_disk"
         android:importantForAccessibility="no"/>
     <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
-        android:gravity="center_vertical" android:paddingStart="2dp" android:paddingEnd="2dp" android:orientation="vertical">
+        android:gravity="center_vertical" android:paddingStart="0dp" android:paddingEnd="0dp" android:orientation="vertical">
         <TextView android:id="@+id/playback_title" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:text="@string/player_name" android:textSize="13sp" android:textStyle="bold"
-            android:textColor="#FFFFFF" android:maxLines="1" android:ellipsize="end"/>
+            android:includeFontPadding="false" android:textColor="#FFFFFF" android:maxLines="2" android:ellipsize="end"/>
         <TextView android:id="@+id/playback_sub" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:text="@string/player_idle" android:textSize="11sp" android:textColor="#C0DBD1"
             android:visibility="gone" android:maxLines="1" android:ellipsize="end"/>

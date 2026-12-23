@@ -101,8 +101,11 @@ class WidgetChoicesTest {
         assertFalse(compact.showDisk)
         assertTrue(compact.showPrevious)
         assertFalse(compact.showSub)
-        assertEquals(1, compact.titleMaxLines)
+        assertEquals(2, compact.titleMaxLines)
         assertEquals(13f, compact.titleSizeSp, 0f)
+        val compactLarge = playbackCardLayout(185, 48, 1.7f)
+        assertEquals(2, compactLarge.titleMaxLines)
+        assertTrue(compactLarge.titleSizeSp > 8f)
 
         val normal = playbackCardLayout(250, 52, 1f)
         assertFalse(normal.compact)
@@ -145,13 +148,20 @@ class WidgetChoicesTest {
         assertTrue(albumWide.showBadge)
         assertTrue(albumWide.showSub)
         assertTrue(albumWide.showPrevious)
+        assertFalse(albumWide.compact)
         assertEquals(1, albumWide.titleMaxLines)
 
         val albumMinimum = recordCardPlan(RecordStyle.ALBUM, 208, 102, 1.7f)
         assertTrue(albumMinimum.showSub)
         assertTrue(albumMinimum.showBadge)
-        assertFalse(albumMinimum.showPrevious)
+        assertTrue(albumMinimum.showPrevious)
+        assertTrue(albumMinimum.compact)
         assertTrue(albumMinimum.titleSizeSp > 8f)
+        val albumMedium = recordCardPlan(RecordStyle.ALBUM, 250, 110, 1f)
+        assertTrue(albumMedium.compact)
+        assertTrue(albumMedium.showSub)
+        assertTrue(albumMedium.showBadge)
+        assertTrue(albumMedium.showPrevious)
 
         assertTrue(recordCardPlan(RecordStyle.ALBUM, 340, 150, 1f, detail = true).showDetail)
         assertTrue(recordCardPlan(RecordStyle.LYRICS, 340, 150, 1f, detail = true).showDetail)
@@ -205,6 +215,55 @@ class WidgetChoicesTest {
         assertEquals("暂无记录", readingDaySummary(emptyList()))
     }
 
+    @Test
+    fun readingGeometryKeepsAllThreeFacesInsideBoundsWithoutOverlapAtLargeFont() {
+        for ((w, h, detail) in listOf(
+            Triple(152f, 92f, false),
+            Triple(320f, 138f, true),
+            Triple(120f, 72f, false),
+            Triple(350f, 216f, true),
+        )) {
+            val plan = readingCardPlan(w, h, 1.7f, detail)
+            val continuation = readingContinuationGeometry(h, 1.7f, plan)
+            val slots = continuation.slots
+            for (slot in slots) {
+                assertTrue("$w×$h slot inside $slot", slot.top >= -0.01f && slot.bottom <= h + 0.01f)
+            }
+            for ((a, b) in slots.zipWithNext()) {
+                assertTrue(
+                    "$w×$h continuation overlap $a -> $b",
+                    b.centerY - a.centerY >= (a.size + b.size) / 2f - 0.01f,
+                )
+            }
+            val excerpt = readingExcerptGeometry(h, 1.7f, plan)
+            assertTrue(excerpt.rows >= 1)
+            assertTrue(excerpt.blockTop >= excerpt.textTop - 0.01f)
+            assertTrue(excerpt.blockTop + excerpt.blockHeight <= excerpt.textBottom + 0.01f)
+            assertTrue(excerpt.blockTop + excerpt.blockHeight <= excerpt.label.top + 0.01f)
+            assertTrue(excerpt.label.top >= 0f && excerpt.label.bottom <= h + 0.01f)
+            assertTrue(excerpt.barTop >= 0f && excerpt.barBottom > excerpt.barTop)
+            assertTrue(excerpt.barBottom <= h + 0.01f)
+            val footprint = readingFootprintGeometry(w, h, 1.7f, plan)
+            assertTrue(footprint.label.top >= 0f && footprint.label.bottom <= h + 0.01f)
+            assertTrue(footprint.title.bottom <= h + 0.01f)
+            assertTrue(
+                "$w×$h footprint header overlap",
+                footprint.title.centerY - footprint.label.centerY >=
+                    (footprint.title.size + footprint.label.size) / 2f - 0.01f,
+            )
+            assertTrue(footprint.barTopMin >= footprint.title.bottom - 0.01f)
+            assertTrue(footprint.barBottom >= footprint.barTopMin)
+            assertTrue(footprint.barMaxHeight <= footprint.barBottom - footprint.barTopMin + 0.01f)
+            footprint.day?.let { day ->
+                assertTrue(day.top >= footprint.barBottom)
+                assertTrue(day.bottom <= h + 0.01f)
+            }
+        }
+        val compact = readingContinuationGeometry(92f, 1.7f, readingCardPlan(152f, 92f, 1.7f))
+        assertEquals(4, compact.slots.size)
+        val detailed = readingContinuationGeometry(138f, 1.7f, readingCardPlan(320f, 138f, 1.7f, true))
+        assertEquals(5, detailed.slots.size)
+    }
     @Test
     fun previewBoxUsesActualAspectWithinUsableClamp() {
         assertEquals(132f / 72f, WidgetPreviewBox(132f, 72f).aspectRatio, .001f)

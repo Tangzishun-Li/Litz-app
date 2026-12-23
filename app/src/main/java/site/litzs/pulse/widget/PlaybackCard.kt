@@ -39,11 +39,20 @@ internal fun playbackCardLayout(widthDp: Int, heightDp: Int, fontScale: Float): 
     val baseTitle = if (compact) 13f else 15f
     val baseSub = 11f
     val fit =
-        if (showSub) {
-            val budget = (heightDp - 1f).coerceAtLeast(1f)
-            val needed = (baseTitle + baseSub) * 1.48f * scale
-            (budget / needed).coerceIn(.55f, 1f)
-        } else 1f
+        when {
+            showSub -> {
+                val budget = (heightDp - 1f).coerceAtLeast(1f)
+                val needed = (baseTitle + baseSub) * 1.48f * scale
+                (budget / needed).coerceIn(.55f, 1f)
+            }
+            compact -> {
+                // Two title lines stay visible in the width left by three 48dp keys.
+                val budget = (heightDp - 1f).coerceAtLeast(1f)
+                val needed = baseTitle * 2f * 1.6f * scale
+                (budget / needed).coerceIn(.55f, 1f)
+            }
+            else -> 1f
+        }
     return PlaybackCardLayout(
         compact = compact,
         showDisk = !compact && widthDp >= 272 && heightDp >= 46,
@@ -51,7 +60,7 @@ internal fun playbackCardLayout(widthDp: Int, heightDp: Int, fontScale: Float): 
         showSub = showSub,
         titleSizeSp = baseTitle * fit,
         subSizeSp = baseSub * fit,
-        titleMaxLines = 1,
+        titleMaxLines = if (compact) 2 else 1,
     )
 }
 

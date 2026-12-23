@@ -71,8 +71,8 @@ internal data class RecordCardPlan(
 /**
  * Keep the original card hierarchy at every legal 4x2 size: artwork, title, sub,
  * badge and all visible keys. Font growth is absorbed by fitting the text column,
- * not by deleting artist/song/previous. Only artwork cards below 308dp drop the
- * previous key because three 48dp targets do not fit beside the cover.
+ * not by deleting artist/song/previous. Narrow artwork cards use a vertical
+ * cover + text / full-width transport reflow so all three 48dp keys stay usable.
  */
 internal fun recordCardPlan(
     style: RecordStyle,
@@ -99,10 +99,10 @@ internal fun recordCardPlan(
     val safeBudget = (textBudget - 1.5f).coerceAtLeast(12f)
     val fit = (safeBudget / (needed * scale)).coerceIn(.45f, 1f)
     return RecordCardPlan(
-        compact = widthDp < 236,
+        compact = if (lyrics) widthDp < 236 else widthDp < 308,
         showSub = showSub,
         showBadge = true,
-        showPrevious = if (lyrics) true else widthDp >= 308,
+        showPrevious = true,
         showDetail = showDetail,
         titleMaxLines = titleMaxLines,
         titleSizeSp = baseTitle * fit,
@@ -307,7 +307,8 @@ internal object RecordCards {
         val detail=recordDetail(c,id)
         val detailText=recordDetailText(style,song,deck,masked,enabled)
         val plan=recordCardPlan(style,width,height,c.resources.configuration.fontScale,detail)
-        return RemoteViews(c.packageName,style.layout).apply {
+        val layout=if(style==RecordStyle.ALBUM && plan.compact) R.layout.card_sleeve_compact else style.layout
+        return RemoteViews(c.packageName,layout).apply {
             setOnClickPendingIntent(R.id.playback_panel,open)
             setTextViewText(R.id.playback_title,title.take(180))
             setTextViewTextSize(R.id.playback_title,TypedValue.COMPLEX_UNIT_SP,plan.titleSizeSp)

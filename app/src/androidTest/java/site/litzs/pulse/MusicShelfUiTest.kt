@@ -525,7 +525,10 @@ class MusicShelfUiTest {
             on.edit().putBoolean(Part.MUSIC.name,true).apply()
             ui.runOnUiThread {
                 for(style in site.litzs.pulse.widget.RecordStyle.entries) {
-                    for((w,h,scale) in listOf(Triple(208,102,1.7f),Triple(248,110,1f),Triple(340,150,1f))) {
+                    for((w,h,scale) in listOf(
+                        Triple(208,102,1.7f), Triple(248,110,1f),
+                        Triple(250,110,1f), Triple(340,150,1f),
+                    )) {
                         val cfg=android.content.res.Configuration(c.resources.configuration).apply {fontScale=scale}
                         val context=c.createConfigurationContext(cfg)
                         val v=site.litzs.pulse.widget.RecordCards.content(context,style,82190,w,Deck(listOf(track)),
@@ -544,14 +547,9 @@ class MusicShelfUiTest {
                         assertTrue(panel.findViewById<android.widget.TextView>(R.id.playback_sub).text.isNotBlank())
                         if(style==site.litzs.pulse.widget.RecordStyle.LYRICS)
                             assertEquals(if(h>=140)2 else 1,title.maxLines)
-                        val showPrev = style==site.litzs.pulse.widget.RecordStyle.LYRICS || w>=308
-                        assertEquals("$style $w×$h font$scale prev",
-                            if(showPrev)android.view.View.VISIBLE else android.view.View.GONE,
-                            panel.findViewById<android.view.View>(R.id.playback_prev).visibility)
                         val checkedIds=mutableListOf<Int>().apply {
                             add(R.id.playback_title); add(R.id.playback_sub); add(R.id.music_badge)
-                            add(R.id.playback_toggle); add(R.id.playback_next)
-                            if(showPrev) add(R.id.playback_prev)
+                            add(R.id.playback_toggle); add(R.id.playback_next); add(R.id.playback_prev)
                         }
                         for(id in checkedIds) {
                             val target=panel.findViewById<android.view.View>(id)
@@ -562,6 +560,17 @@ class MusicShelfUiTest {
                             assertTrue("layout $style $w × $h font $scale $bounds",
                                 !bounds.isEmpty && bounds.left>=0 && bounds.right<=panel.width &&
                                 bounds.top>=0 && bounds.bottom<=panel.height)
+                        }
+                        if (style == site.litzs.pulse.widget.RecordStyle.ALBUM) {
+                            val cover = panel.findViewById<android.view.View>(R.id.album_window)
+                            assertEquals("$w×$h font$scale cover", android.view.View.VISIBLE, cover.visibility)
+                            val bounds = android.graphics.Rect()
+                            cover.getDrawingRect(bounds)
+                            panel.offsetDescendantRectToMyCoords(cover, bounds)
+                            assertFalse("$w×$h font$scale cover empty $bounds", bounds.isEmpty)
+                            assertTrue("$w×$h font$scale cover inside $bounds",
+                                bounds.left >= 0 && bounds.right <= panel.width &&
+                                    bounds.top >= 0 && bounds.bottom <= panel.height)
                         }
                     }
                 }
@@ -651,7 +660,13 @@ class MusicShelfUiTest {
                     val sub = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_sub)
                     val disk = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_disk)
                     assertEquals("$w×$h font$scale", track.name, title.text.toString())
-                    assertEquals("$w×$h font$scale", 1, title.maxLines)
+                    assertEquals("$w×$h font$scale", if (w == 185) 2 else 1, title.maxLines)
+                    if (w == 185) {
+                        assertTrue(
+                            "$w×$h font$scale compact title width ${title.width}",
+                            title.width >= (40 * density).toInt() - 1,
+                        )
+                    }
                     assertEquals("$w×$h font$scale title visible", android.view.View.VISIBLE, title.visibility)
                     val titleBounds = android.graphics.Rect()
                     title.getDrawingRect(titleBounds)
@@ -669,6 +684,10 @@ class MusicShelfUiTest {
                         assertFalse("$w×$h font$scale $bounds", bounds.isEmpty)
                         assertTrue("$w×$h font$scale $bounds", bounds.left >= 0 && bounds.right <= panel.width &&
                             bounds.top >= 0 && bounds.bottom <= panel.height)
+                        if (w == 185 && target === prev) {
+                            assertTrue("$w×$h font$scale title overlaps prev: $titleBounds / $bounds",
+                                titleBounds.right <= bounds.left + 1)
+                        }
                         assertTrue("touch target $w×$h font$scale ${bounds.width()}×${bounds.height()}",
                             bounds.width() >= (48 * density).toInt() - 1 &&
                                 bounds.height() >= (48 * density).toInt() - 1)
@@ -714,7 +733,8 @@ class MusicShelfUiTest {
             ui.runOnUiThread {
                 for (style in site.litzs.pulse.widget.RecordStyle.entries) {
                     for ((w, h, scale) in listOf(
-                        Triple(208, 102, 1.7f), Triple(248, 110, 1f), Triple(340, 150, 1f),
+                        Triple(208, 102, 1.7f), Triple(248, 110, 1f),
+                        Triple(250, 110, 1f), Triple(340, 150, 1f),
                     )) {
                         val cfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = scale }
                         val ctx = c.createConfigurationContext(cfg)
@@ -734,15 +754,8 @@ class MusicShelfUiTest {
                         )
                         for (id in ids) {
                             val target = panel.findViewById<android.view.View>(id)
-                            val shouldShow = when {
-                                id != site.litzs.pulse.R.id.playback_prev -> true
-                                style == site.litzs.pulse.widget.RecordStyle.LYRICS -> true
-                                else -> w >= 308
-                            }
                             assertEquals("$style ${w}×$h font$scale $id visibility",
-                                if (shouldShow) android.view.View.VISIBLE else android.view.View.GONE,
-                                target.visibility)
-                            if (!shouldShow) continue
+                                android.view.View.VISIBLE, target.visibility)
                             assertTrue("$style ${w}×$h font$scale $id clickable", target.hasOnClickListeners())
                             val bounds = android.graphics.Rect()
                             target.getDrawingRect(bounds)

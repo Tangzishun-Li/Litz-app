@@ -64,6 +64,163 @@ internal fun readingExcerptRows(heightDp: Float, detail: Boolean): Int {
     return if (detail) (base + 2).coerceAtMost(fits) else base
 }
 
+internal data class ReadingTextSlot(val centerY: Float, val size: Float) {
+    val top: Float get() = centerY - size / 2f
+    val bottom: Float get() = centerY + size / 2f
+}
+
+internal data class ReadingContinuationGeometry(
+    val intro: ReadingTextSlot?,
+    val title: ReadingTextSlot,
+    val note: ReadingTextSlot?,
+    val detail: ReadingTextSlot?,
+    val progress: ReadingTextSlot,
+) {
+    val slots: List<ReadingTextSlot>
+        get() = listOfNotNull(intro, title, note, detail, progress)
+}
+
+/**
+ * Stack continuation text by actual canvas height. Centers never come closer
+ * than half of the two effective glyph heights; secondary text can shrink first
+ * but progress and title keep their hierarchy.
+ */
+internal fun readingContinuationGeometry(
+    heightDp: Float,
+    fontScale: Float,
+    plan: ReadingCardPlan,
+): ReadingContinuationGeometry {
+    val ts = fontScale.coerceIn(.94f, 1.13f)
+    val padY = max(4f, heightDp * .055f)
+    val progressSize = 12f * ts
+    val progressCenter = (heightDp - padY - progressSize / 2f).coerceAtLeast(padY + progressSize / 2f)
+    val progress = ReadingTextSlot(progressCenter, progressSize)
+    val gap = max(1.2f, heightDp * .014f)
+    val areaTop = padY
+    val areaBottom =
+        (progress.top - progressSize * .15f - max(2f, heightDp * .022f)).coerceAtLeast(areaTop + 1f)
+    val specs = buildList {
+        if (plan.showIntro) add("intro" to min(13f, heightDp * .15f) * ts)
+        add("title" to min(23f, heightDp * .20f) * ts)
+        if (plan.showNote) add("note" to 12f * ts)
+        if (plan.showDetail) add("detail" to min(11f, heightDp * .09f) * ts)
+    }
+    val available = (areaBottom - areaTop).coerceAtLeast(1f)
+    val gaps = gap * (specs.size - 1).coerceAtLeast(0)
+    val rawSum = specs.sumOf { it.second } * 1.25f
+    val factor =
+        if (rawSum + gaps > available)
+            ((available - gaps).coerceAtLeast(1f) / rawSum).coerceIn(.45f, 1f)
+        else 1f
+    val sized = specs.map { it.first to it.second * factor }
+    val heights = sized.map { it.second * 1.25f }
+    val total = heights.sum() + gaps
+    var cursor = areaTop + ((available - total) / 2f).coerceAtLeast(0f)
+    val centers = mutableMapOf<String, ReadingTextSlot>()
+    sized.forEachIndexed { i, pair ->
+        val name = pair.first
+        val size = pair.second
+        val h = heights[i]
+        centers[name] = ReadingTextSlot(cursor + h / 2f, size)
+        cursor += h + gap
+    }
+    return ReadingContinuationGeometry(
+        intro = centers["intro"],
+        title = centers.getValue("title"),
+        note = centers["note"],
+        detail = centers["detail"],
+        progress = progress,
+    )
+}
+
+internal data class ReadingExcerptGeometry(
+    val textTop: Float,
+    val textBottom: Float,
+    val blockTop: Float,
+    val blockHeight: Float,
+    val rows: Int,
+    val lineH: Float,
+    val textSize: Float,
+    val label: ReadingTextSlot,
+    val barTop: Float,
+    val barBottom: Float,
+)
+
+internal fun readingExcerptGeometry(
+    heightDp: Float,
+    fontScale: Float,
+    plan: ReadingCardPlan,
+): ReadingExcerptGeometry {
+    val ts = fontScale.coerceIn(.94f, 1.13f)
+    val padY = max(4f, heightDp * .05f)
+    val labelBase = min(if (plan.denseText) 12f else 14f, heightDp * .14f)
+    val labelSize = labelBase * ts
+    val labelCenter = (heightDp - padY - labelSize / 2f).coerceAtLeast(labelSize / 2f)
+    val label = ReadingTextSlot(labelCenter, labelSize)
+    val gap = max(1.5f, heightDp * .018f)
+    val textTop = padY
+    val textBottom = (label.top - gap).coerceAtLeast(textTop + 1f)
+    val lineH = min(30f, max(14f, heightDp * .18f))
+    val textSize = lineH * .72f * ts
+    val lineBlock = (textSize * 1.35f).coerceAtLeast(1f)
+    val fits = ((textBottom - textTop) / lineBlock).toInt().coerceAtLeast(1)
+    val rows = readingExcerptRows(heightDp, plan.showDetail).coerceAtMost(fits).coerceAtLeast(1)
+    val blockHeight = rows * lineBlock
+    val blockTop = textTop + ((textBottom - textTop - blockHeight) / 2f).coerceAtLeast(0f)
+    val barTop = max(textTop, heightDp * .16f).coerceAtMost((textBottom - 1f).coerceAtLeast(textTop))
+    val barBottom =
+        min(textBottom, max(heightDp * .65f, blockTop + blockHeight))
+            .coerceAtLeast(barTop + 1f)
+            .coerceAtMost(textBottom.coerceAtLeast(barTop + 1f))
+    return ReadingExcerptGeometry(
+        textTop = textTop,
+        textBottom = textBottom,
+        blockTop = blockTop,
+        blockHeight = blockHeight,
+        rows = rows,
+        lineH = lineH,
+        textSize = textSize,
+        label = label,
+        barTop = barTop,
+        barBottom = barBottom,
+    )
+}
+
+internal data class ReadingFootprintGeometry(
+    val label: ReadingTextSlot,
+    val title: ReadingTextSlot,
+    val day: ReadingTextSlot?,
+    val barTopMin: Float,
+    val barBottom: Float,
+    val barMaxHeight: Float,
+)
+
+internal fun readingFootprintGeometry(
+    widthDp: Float,
+    heightDp: Float,
+    fontScale: Float,
+    plan: ReadingCardPlan,
+): ReadingFootprintGeometry {
+    val ts = fontScale.coerceIn(.94f, 1.13f)
+    val padY = max(4f, heightDp * .05f)
+    val small = heightDp < 94f || widthDp < 142f || plan.compact
+    val labelSize = (if (small) 10f else 13f) * ts
+    val label = ReadingTextSlot(padY + labelSize / 2f, labelSize)
+    val gap = max(2f, heightDp * .025f)
+    val titleSize = min(24f, heightDp * .20f) * ts
+    val title = ReadingTextSlot(label.bottom + gap + titleSize / 2f, titleSize)
+    val daySize = 10f * ts
+    val dayCenter = heightDp - padY - daySize / 2f
+    val day = if (plan.showDayLabels) ReadingTextSlot(dayCenter, daySize) else null
+    val barTopMin = title.bottom + gap
+    val barBottom =
+        if (day != null) (day.top - gap).coerceAtLeast(barTopMin + 1f)
+        else (heightDp - padY).coerceAtLeast(barTopMin + 1f)
+    val area = (barBottom - barTopMin).coerceAtLeast(1f)
+    val barMaxHeight = min(heightDp * .24f, area).coerceAtLeast(2f)
+    return ReadingFootprintGeometry(label, title, day, barTopMin, barBottom, barMaxHeight)
+}
+
 internal fun readingDuration(seconds: Int): String =
     when {
         seconds <= 0 -> "0 分"
@@ -178,28 +335,31 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
     val vanilla = Color(0xfffff1d8)
     val accent = Color(0xfff8c684)
     val muted = Color(0xffc4dace)
-    val plan = readingCardPlan(w, h, ctx.resources.configuration.fontScale, face.detail)
-    val small = h < 94f || w < 142f || plan.compact
+    val fontScale = ctx.resources.configuration.fontScale
+    val drawnScale = fontScale.coerceIn(.94f, 1.13f)
+    val plan = readingCardPlan(w, h, fontScale, face.detail)
     if (face.kind == 2) {
         base(Color(0xffe0eded))
+        val geo = readingFootprintGeometry(w, h, fontScale, plan)
         label(
             if (plan.showDetail) ("近七天 · " + readingDaySummary(g.values))
             else "近七天",
             pad,
-            h * .18f,
-            if (small) 10f else 13f,
+            geo.label.centerY,
+            geo.label.size / drawnScale,
             Tide,
             room,
         )
         literary = ctx.resources.getFont(R.font.lxgw_wenkai_medium)
-        label(g.title, pad, h * .40f, min(24f, h * .20f), ink, room, true)
+        label(g.title, pad, geo.title.centerY, geo.title.size / drawnScale, ink, room, true)
         literary = null
         val step = room / 7
         val peak = max(60, g.values.maxOrNull() ?: 1)
+        val barSpan = (geo.barBottom - geo.barTopMin).coerceAtLeast(1f)
         g.values.take(7).forEachIndexed { i, value ->
-            val y = h * (if (small) .88f else .78f)
+            val y = geo.barBottom
             val x = pad + (i + .5f) * step
-            val ht = max(3f, h * .24f * value / peak)
+            val ht = max(if (value > 0) 3f else 2f, geo.barMaxHeight * value / peak).coerceAtMost(barSpan)
             val bw = min(step * .58f, 20f)
             box(
                 x - bw / 2,
@@ -209,15 +369,16 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
                 if (i == 6) Copper else if (value > 0) Tide else Tide.copy(.22f),
                 6f,
             )
-            if (plan.showDayLabels)
+            geo.day?.let { day ->
                 center(
                     if (i == 6) "今" else g.labels.getOrNull(i).orEmpty(),
                     x,
-                    h * .88f,
-                    10f,
+                    day.centerY,
+                    day.size / drawnScale,
                     ink,
                     step,
                 )
+            }
         }
         return
     }
@@ -225,34 +386,38 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
         base(Color(0xfffaf1dd))
         val paper = Color(0xffb58048)
         val body = g.note.replace(Regex("\\s+"), " ").trim().ifBlank { "选择一段喜欢的摘录" }
+        val geo = readingExcerptGeometry(h, fontScale, plan)
         val left = pad + 8f
-        box(pad, h * .16f, 2.5f, h * .49f, paper, 1.5f)
+        box(pad, geo.barTop, 2.5f, geo.barBottom - geo.barTop, paper, 1.5f)
         literary = ctx.resources.getFont(R.font.lxgw_wenkai_regular)
-        val lineH = min(30f, max(14f, h * .18f))
-        val rows = readingExcerptRows(h, plan.showDetail)
         val brush =
             TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 typeface = literary
-                textSize = lineH * .72f * textScale
+                textSize = geo.textSize
                 color = android.graphics.Color.rgb(25, 58, 59)
             }
         val block =
             StaticLayout.Builder.obtain(body, 0, body.length, brush, max(4, (room - 10).toInt()))
-                .setMaxLines(rows)
+                .setMaxLines(geo.rows)
                 .setEllipsize(TextUtils.TruncateAt.END)
                 .setIncludePad(false)
                 .setLineSpacing(0f, 1.11f)
                 .build()
         c.save()
-        c.translate(left, max(3f, (h * .79f - block.height) / 2))
+        val actualTop =
+            if (block.height <= geo.blockHeight + .5f)
+                geo.blockTop + (geo.blockHeight - block.height) / 2f
+            else geo.textTop
+        val maxTop = (geo.textBottom - block.height).coerceAtLeast(geo.textTop)
+        c.translate(left, actualTop.coerceIn(geo.textTop, maxTop))
         block.draw(c)
         c.restore()
         literary = ctx.resources.getFont(R.font.lxgw_wenkai_medium)
         label(
             "《" + g.title.ifBlank { "读书摘录" } + "》",
             pad + 2,
-            h * .84f,
-            min(if (plan.denseText) 12f else 14f, h * .14f),
+            geo.label.centerY,
+            geo.label.size / drawnScale,
             paper,
             room,
         )
@@ -318,32 +483,37 @@ internal fun Board.reading(ctx: Context, face: ReadingFace, g: Glimpse) {
         offset += cw + min(16f, w * .045f)
     }
     val space = w - offset - pad
+    val geo = readingContinuationGeometry(h, fontScale, plan)
+    geo.intro?.let { slot ->
     label(
         if (face.id.isEmpty()) "继续阅读" else "在读",
         offset,
-        h * .20f,
-        min(13f, h * .15f),
+        slot.centerY,
+        slot.size / drawnScale,
         muted,
         space,
     )
+    }
     literary = ctx.resources.getFont(R.font.lxgw_wenkai_medium)
     label(
         g.title.ifBlank { "打开书房" },
         offset,
-        h * (if (small) .49f else .415f),
-        min(23f, h * .2f),
+        geo.title.centerY,
+        geo.title.size / drawnScale,
         vanilla,
         space,
         true,
     )
     literary = null
-    if (plan.showNote) label(g.note.ifBlank { "选择一本书" }, offset, h * .62f, 12f, muted, space)
-    if (plan.showDetail && g.at > 0)
-        label("上次 " + site.litzs.pulse.ui.minuteTime(g.at), offset, h * .715f, min(11f, h * .09f), muted, space)
+    geo.note?.let { label(g.note.ifBlank { "选择一本书" }, offset, it.centerY, it.size / drawnScale, muted, space) }
+    geo.detail?.let { slot ->
+        if (g.at > 0)
+            label("上次 " + site.litzs.pulse.ui.minuteTime(g.at), offset, slot.centerY, slot.size / drawnScale, muted, space)
+    }
     val track = space - 40
     if (track > 12) {
-        box(offset, h * .813f - 2, track, 4f, muted.copy(.25f), 3f)
-        box(offset, h * .813f - 2, track * g.a.coerceIn(0, 100) / 100, 4f, accent, 3f)
+        box(offset, geo.progress.centerY - 2, track, 4f, muted.copy(.25f), 3f)
+        box(offset, geo.progress.centerY - 2, track * g.a.coerceIn(0, 100) / 100, 4f, accent, 3f)
     }
-    right(g.a.toString() + "%", w - pad, h * .815f, 12f, accent, min(space, 38f), true)
+    right(g.a.toString() + "%", w - pad, geo.progress.centerY, geo.progress.size / drawnScale, accent, min(space, 38f), true)
 }
