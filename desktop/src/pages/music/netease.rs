@@ -578,7 +578,7 @@ impl Music {
 
     pub(super) fn cloud_page(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         ScrollArea::vertical()
-            .id_salt("music.cloud")
+            .id_salt(("music.cloud", self.cloud.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 self.cloud.enter(cx.store);
@@ -731,8 +731,10 @@ impl Music {
                     } else {
                         240.
                     };
+                    let query_id = ("music.cloud.query", self.cloud.view.value());
                     let _field = ui.add(
                         TextEdit::singleline(&mut self.cloud.query)
+                            .id_salt(query_id)
                             .char_limit(80)
                             .hint_text("搜索歌单名称")
                             .desired_width(desired),
@@ -808,12 +810,7 @@ impl Music {
                         });
                     }
                 }
-                let gap = 14.;
-                let grid_width = (width - 16.).max(200.);
-                let (max_cols, _) = packed_grid(grid_width, 140., 220., 5, gap);
-                let cols = max_cols.max(1);
-                let cell = ((grid_width - gap * (cols.saturating_sub(1)) as f32) / cols as f32)
-                    .clamp(1., 220.);
+                let (cols, cell) = cloud_wall_grid(width);
                 let row_height = cell + 96.;
                 if self.cloud.loading_lists() && self.cloud.entries.is_empty() {
                     ui.horizontal(|ui| {

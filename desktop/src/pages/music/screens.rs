@@ -52,7 +52,7 @@ pub(super) fn private_field(ui: &mut Ui, name: &str, value: &mut String, masked:
 
 impl Music {
     pub(super) fn nas_settings(&mut self, ui: &mut Ui, store: &mut Store) {
-        ScrollArea::vertical().id_salt("music.nas.connection").show(ui,|ui|{
+        ScrollArea::vertical().id_salt(("music.nas.connection", self.view.value())).show(ui,|ui|{
             ui.set_max_width(ui.available_width().min(680.));
             section(ui,"连接飞牛音乐");
             card(ui).show(ui,|ui|{
@@ -389,7 +389,7 @@ impl Music {
         let row_height = cell + 66.;
         let rows = (groups.len() + cols - 1) / cols;
         ScrollArea::vertical()
-            .id_salt(("music.nas", query.section.label(), query.index))
+            .id_salt(("music.nas", self.view.value(), query.section.label(), query.index))
             .auto_shrink([false, false])
             .show_rows(ui, row_height, rows, |ui, range| {
                 for row in range {
@@ -619,7 +619,7 @@ impl Music {
         let mut detail_id: Option<String> = None;
         let mut play: Option<usize> = None;
         ScrollArea::vertical()
-            .id_salt(("music.nas.tracks", ids.len()))
+            .id_salt(("music.nas.tracks", self.view.value(), ids.len()))
             .auto_shrink([false, false])
             .show_rows(ui, row_height, ids.len(), |ui, range| {
                 for i in range {
@@ -726,7 +726,7 @@ impl Music {
     }
     pub(super) fn lists(&mut self, ui: &mut Ui) {
         ScrollArea::vertical()
-            .id_salt("music.playlists")
+            .id_salt(("music.playlists", self.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 section(ui, "我的歌单");
@@ -833,7 +833,7 @@ impl Music {
         }
         let mut open = None;
         ScrollArea::vertical()
-            .id_salt("music.handoff")
+            .id_salt(("music.handoff", self.view.value()))
             .show(ui, |ui| {
                 let mut items = self.incoming.pending.iter().collect::<Vec<_>>();
                 items.sort_by_key(|(key, p)| {
@@ -940,7 +940,7 @@ impl Music {
             );
         });
         ScrollArea::vertical()
-            .id_salt(("music.match", key))
+            .id_salt(("music.match", self.view.value(), key))
             .show_rows(ui, 49., snapshot.songs.len(), |ui, range| {
                 for i in range {
                     let s = &snapshot.songs[i];

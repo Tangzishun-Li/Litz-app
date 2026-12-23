@@ -8,6 +8,27 @@ use egui::{
     TextureHandle, Ui, Vec2,
 };
 
+pub(super) const CONTENT_MAX_WIDTH: f32 = 960.;
+pub(super) const DETAIL_MAX_WIDTH: f32 = 760.;
+
+pub(super) fn content_width(width: f32) -> f32 {
+    width.max(1.).min(CONTENT_MAX_WIDTH)
+}
+
+pub(super) fn detail_width(width: f32) -> f32 {
+    width.max(1.).min(DETAIL_MAX_WIDTH)
+}
+
+pub(super) fn cloud_wall_grid(width: f32) -> (usize, f32) {
+    const GAP: f32 = 14.;
+    let grid_width = (width - 16.).max(200.);
+    let (max_cols, _) = packed_grid(grid_width, 140., 220., 5, GAP);
+    let cols = max_cols.max(1);
+    let cell =
+        ((grid_width - GAP * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(1., 220.);
+    (cols, cell)
+}
+
 pub(super) fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(135, 222, 196)
@@ -245,6 +266,11 @@ impl Music {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         self.restore(cx.store);
+        self.sync_view_auth(cx.store);
+        if self.cloud.sync_auth(cx.store) {
+            self.matched = None;
+        }
+        self.sync_cloud_state();
         if self.unreadable {
             ui.label(
                 "暂时读不到这台电脑的音乐资料。已保留原曲库及待接续记录，请检查应用版本后重试。",
@@ -256,32 +282,37 @@ impl Music {
             return;
         }
         ui.spacing_mut().item_spacing = vec2(8., 7.);
-        let global = cx.query.trim();
-        if !global.is_empty() {
-            section(ui, "搜索音乐");
-            self.tracks(ui, self.db.sort_ids.clone(), global);
-        } else {
-            if !self.focus_words {
-                self.navigation(ui);
+        let has_global = !cx.query.trim().is_empty();
+        let width = content_width(ui.available_width());
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.set_min_width(width);
+            if has_global {
+                section(ui, "搜索音乐");
+                self.tracks(ui, self.db.sort_ids.clone(), cx.query.trim());
+            } else {
+                if !self.focus_words {
+                    self.navigation(ui);
+                }
+                match self.tab.clone() {
+                    Tab::All
+                    | Tab::Hearts
+                    | Tab::Recent
+                    | Tab::Frequent
+                    | Tab::List(_)
+                    | Tab::Queue => self.catalog(ui),
+                    Tab::Home => self.home(ui),
+                    Tab::Cloud => self.cloud_page(ui, cx),
+                    Tab::Nas => self.nas_view(ui),
+                    Tab::Settings => self.nas_settings(ui, cx.store),
+                    Tab::Lists => self.lists(ui),
+                    Tab::Player => self.now(ui),
+                    Tab::Handoff => self.handoff(ui),
+                    Tab::Match(key) => self.match_view(ui, &key),
+                }
             }
-            match self.tab.clone() {
-                Tab::All
-                | Tab::Hearts
-                | Tab::Recent
-                | Tab::Frequent
-                | Tab::List(_)
-                | Tab::Queue => self.catalog(ui),
-                Tab::Home => self.home(ui),
-                Tab::Cloud => self.cloud_page(ui, cx),
-                Tab::Nas => self.nas_view(ui),
-                Tab::Settings => self.nas_settings(ui, cx.store),
-                Tab::Lists => self.lists(ui),
-                Tab::Player => self.now(ui),
-                Tab::Handoff => self.handoff(ui),
-                Tab::Match(key) => self.match_view(ui, &key),
-            }
-        }
-        self.player_page = global.is_empty() && self.tab == Tab::Player;
+        });
+        self.player_page = !has_global && self.tab == Tab::Player;
         self.save(cx);
     }
 
@@ -369,7 +400,7 @@ impl Music {
             _ => ("我的曲库".into(), self.db.sort_ids.clone()),
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(title).size(19.).strong());
+            ui.add(Label::new(RichText::new(&title).size(19.).strong()).wrap());
             muted(ui, format!("{} 首", ids.len()));
             if self.tab == Tab::Queue {
                 self.mode_menu(ui);
@@ -381,8 +412,10 @@ impl Music {
                 }
                 self.clear_menu(ui);
             } else {
+                let search_id = ("music.rows.query", self.view.value(), self.tab.clone());
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
+                        .id_salt(search_id)
                         .desired_width(174.)
                         .hint_text("歌曲、歌手、专辑"),
                 );
@@ -437,7 +470,7 @@ impl Music {
         let selected = self.tab.clone();
         let height = ui.text_style_height(&egui::TextStyle::Body).max(20.) * 2. + 16.;
         ScrollArea::vertical()
-            .id_salt(("music.rows", &selected, query.as_str()))
+            .id_salt(("music.rows", self.view.value(), &selected, query.as_str()))
             .auto_shrink([false, false])
             .show_rows(ui, height, ids.len(), |ui, range| {
                 for i in range {

@@ -25,7 +25,8 @@ use nas::Profile;
 use play::Player;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 use work::{Job, Outcome};
@@ -34,7 +35,41 @@ use zeroize::{Zeroize, Zeroizing};
 const KEY: &str = "music.library.v1";
 const PROGRESS: &str = "music.resume.v1";
 
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
+static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
+
+/// Identity for the current page view. Advancing it resets egui scroll memory
+/// for account changes and module restarts without touching the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ViewSalt(u64);
+
+impl Default for ViewSalt {
+    fn default() -> Self {
+        Self(NEXT_VIEW.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl ViewSalt {
+    pub(super) fn value(self) -> u64 {
+        self.0
+    }
+
+    pub(super) fn advance(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn desktop_identity(store: &Store) -> Option<String> {
+    crate::pages::devices::desktop_read(store).map(|auth| auth.identity)
+}
+
+fn page_has_search(tab: &Tab) -> bool {
+    matches!(
+        tab,
+        Tab::All | Tab::Recent | Tab::Frequent | Tab::Hearts | Tab::List(_)
+    )
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 enum Tab {
     #[default]
     Home,
@@ -145,6 +180,10 @@ pub struct Music {
     tab: Tab,
     previous: Vec<Tab>,
     search: String,
+    page_queries: HashMap<Tab, String>,
+    view: ViewSalt,
+    view_auth: Option<Option<String>>,
+    cloud_view: Option<u64>,
     list_title: String,
     creating_for: Option<String>,
     matched: Option<bridge::Matching>,
@@ -159,6 +198,8 @@ impl Music {
         if self.loaded {
             return;
         }
+        self.view_auth = Some(desktop_identity(store));
+        self.cloud_view = Some(self.cloud.view.value());
         let state = store.get::<State>(KEY);
         if state.is_none() && store.get::<serde_json::Value>(KEY).is_some() {
             // Leave the original record and queued sync messages intact.
@@ -209,6 +250,58 @@ impl Music {
         }
         self.set_page(dest);
     }
+
+    /// Sync the page-session identity without clearing on first observation.
+    fn sync_view_auth(&mut self, store: &Store) -> bool {
+        let current = desktop_identity(store);
+        let previous = self.view_auth.clone();
+        match previous {
+            None => {
+                self.view_auth = Some(current);
+                false
+            }
+            Some(previous) if previous == current => false,
+            Some(_) => {
+                self.view_auth = Some(current);
+                self.clear_local_page_state();
+                true
+            }
+        }
+    }
+
+    fn sync_cloud_state(&mut self) -> bool {
+        let current = self.cloud.view.value();
+        match self.cloud_view {
+            None => {
+                self.cloud_view = Some(current);
+                false
+            }
+            Some(previous) if previous == current => false,
+            Some(_) => {
+                self.cloud_view = Some(current);
+                self.clear_local_page_state();
+                true
+            }
+        }
+    }
+
+    /// Clear local page queries and scroll memory while retaining the queue,
+    /// playback and saved library records.
+    fn clear_local_page_state(&mut self) {
+        self.search.zeroize();
+        self.search.clear();
+        for query in self.page_queries.values_mut() {
+            query.zeroize();
+        }
+        self.page_queries.clear();
+        self.list_title.zeroize();
+        self.list_title.clear();
+        self.matched = None;
+        self.creating_for = None;
+        self.share = Default::default();
+        self.view.advance();
+    }
+
     fn set_page(&mut self, dest: Tab) {
         if self.tab == Tab::Cloud && dest != Tab::Cloud {
             self.share = Default::default();
@@ -217,12 +310,28 @@ impl Music {
         if self.tab == Tab::Nas && dest != Tab::Nas {
             self.remote.selected = None;
         }
+        if self.tab != dest {
+            if page_has_search(&self.tab) {
+                let previous = std::mem::take(&mut self.search);
+                if previous.is_empty() {
+                    self.page_queries.remove(&self.tab);
+                } else {
+                    self.page_queries.insert(self.tab.clone(), previous);
+                }
+            } else {
+                self.search.clear();
+            }
+            self.search = if page_has_search(&dest) {
+                self.page_queries.remove(&dest).unwrap_or_default()
+            } else {
+                String::new()
+            };
+        }
         self.matched = None;
         self.creating_for = None;
         self.tab = dest;
         self.focus_words = false;
         self.follow = true;
-        self.search.clear();
         self.list_title.clear();
         if self.tab != Tab::Settings {
             self.remote.edit = Profile::default();
@@ -235,6 +344,16 @@ impl Music {
         if self.focus_words {
             self.focus_words = false;
             return true;
+        }
+        if self.tab == Tab::Cloud {
+            if self.cloud.open.take().is_some() {
+                self.matched = None;
+                return true;
+            }
+            if self.cloud.cancel_open() {
+                self.matched = None;
+                return true;
+            }
         }
         if self.tab == Tab::Nas && self.remote.selected.take().is_some() {
             return true;
@@ -503,6 +622,7 @@ impl Music {
         if self.unreadable {
             return;
         }
+        self.sync_view_auth(cx.store);
         let (changed, warning) = self
             .incoming
             .apply(&mut self.db, cx.store.take_incoming("music"));
@@ -516,6 +636,7 @@ impl Music {
         if self.cloud.tick(cx.store) {
             self.matched = None;
         }
+        self.sync_cloud_state();
         self.poll_tasks(cx.store);
         self.poll_share();
         self.pulse(cx.store);

@@ -601,7 +601,7 @@ impl Music {
         let available = ui.available_height();
         let h = (ui.available_width() * 0.207).clamp(127., 178.);
         ScrollArea::vertical()
-            .id_salt("music.home")
+            .id_salt(("music.home", self.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(13., 14.);
