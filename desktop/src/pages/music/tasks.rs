@@ -180,6 +180,7 @@ impl Music {
         };
         self.remote.page = None;
         self.remote.query = query.clone();
+        self.remote.selected = None;
         self.remote.load = Some(Job::run(move |stop| profile.browse(&query, &stop)));
     }
 

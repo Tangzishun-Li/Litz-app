@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use crate::pages::devices;
-use egui::{RichText, ScrollArea, Ui};
+use egui::{ScrollArea, Ui};
 use reqwest::{
     header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE},
     redirect::Policy,
@@ -102,6 +102,8 @@ pub(super) struct Cloud {
     pub(super) entries: Vec<CloudEntry>,
     pub(super) open: Option<CloudOpen>,
     pub(super) message: Option<&'static str>,
+    pub(super) filter: CloudFilter,
+    pub(super) query: String,
     identity: Option<String>,
     scope: Option<String>,
     entered: bool,
@@ -110,17 +112,35 @@ pub(super) struct Cloud {
     job: Option<Job<Reply>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum CloudFilter {
+    #[default]
+    All,
+    Bound,
+    Local,
+}
+
+impl CloudFilter {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Bound => "已绑定",
+            Self::Local => "本机与导入",
+        }
+    }
+}
+
 impl Cloud {
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
-    fn has_identity(&self) -> bool {
+    pub(super) fn has_identity(&self) -> bool {
         self.identity.is_some()
     }
-    fn loading_lists(&self) -> bool {
+    pub(super) fn loading_lists(&self) -> bool {
         matches!(self.loading.as_ref(), Some(Loading::Lists))
     }
-    fn loading_open(&self, key: &str) -> bool {
+    pub(super) fn loading_open(&self, key: &str) -> bool {
         matches!(self.loading.as_ref(), Some(Loading::Open(open)) if open.as_str() == key)
     }
     pub(super) fn leave(&mut self) {
@@ -473,77 +493,7 @@ fn fetch_open(
 }
 
 impl Music {
-    pub(super) fn bound_netease(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        self.cloud.enter(cx.store);
-        let busy = self.cloud.busy();
-        let mut refresh = false;
-        let mut pending_open: Option<String> = None;
-        section(ui, "网易云");
-        card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("已绑定账号歌单").strong().size(16.));
-                ui.add_enabled_ui(!busy, |ui| {
-                    if link(ui, "刷新").clicked() {
-                        refresh = true;
-                    }
-                });
-            });
-            ui.label("沿用服务器上的网易云账号。可播放电脑或飞牛里匹配到的歌曲。");
-            if self.cloud.loading_lists() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    muted(ui, "正在读取网易云歌单…");
-                });
-            }
-            if let Some(message) = self.cloud.message {
-                ui.colored_label(ui.visuals().error_fg_color, message);
-            }
-            if self.cloud.entries.is_empty() {
-                if !self.cloud.loading_lists()
-                    && self.cloud.has_identity()
-                    && self.cloud.message.is_none()
-                {
-                    ui.label("未读到歌单，请在手机上检查网易云是否仍处于登录状态。");
-                }
-            } else {
-                ScrollArea::vertical()
-                    .id_salt("netease.bound.lists")
-                    .auto_shrink([false, true])
-                    .max_height(200.)
-                    .show(ui, |ui| {
-                        for entry in &self.cloud.entries {
-                            ui.push_id(&entry.key, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    if self.cloud.loading_open(&entry.key) {
-                                        ui.spinner();
-                                    }
-                                    if ui
-                                        .add_enabled_ui(!busy, |ui| link(ui, &entry.name))
-                                        .inner
-                                        .clicked()
-                                    {
-                                        pending_open = Some(entry.key.clone());
-                                    }
-                                    if entry.count > 0 {
-                                        muted(ui, format!("约 {} 首", entry.count));
-                                    }
-                                });
-                            });
-                        }
-                    });
-            }
-        });
-        if refresh {
-            self.cloud.refresh(cx.store);
-        } else if let Some(key) = pending_open {
-            self.matched = None;
-            self.cloud.open(cx.store, &key);
-        }
-        self.cloud_open_ui(ui);
-    }
-
-    fn cloud_open_ui(&mut self, ui: &mut Ui) {
+    pub(super) fn cloud_open_ui(&mut self, ui: &mut Ui) {
         if self.cloud.open.is_none() {
             return;
         }

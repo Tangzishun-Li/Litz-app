@@ -383,6 +383,115 @@ pub(super) fn paper_sleeve(p: &Painter, r: Rect, tone: usize) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArtKind {
+    Playlist,
+    Heart,
+    Bound,
+}
+
+/// Deterministic palette selection for local playlist artwork. No network,
+/// cover URL or private id is needed to paint a missing cover.
+pub(super) fn art_palette(seed: &str) -> usize {
+    let hash = seed.bytes().fold(2166136261u32, |h, byte| {
+        (h ^ u32::from(byte)).wrapping_mul(16777619)
+    });
+    (hash as usize) % 6
+}
+
+fn playlist_cover(p: &Painter, r: Rect, seed: &str, kind: ArtKind) {
+    let palettes = [
+        (rgb(39, 83, 85), rgb(131, 194, 164), rgb(237, 244, 224)),
+        (rgb(72, 63, 112), rgb(179, 150, 203), rgb(252, 231, 200)),
+        (rgb(118, 55, 53), rgb(222, 145, 111), rgb(255, 238, 200)),
+        (rgb(31, 73, 108), rgb(111, 173, 205), rgb(245, 236, 197)),
+        (rgb(77, 86, 52), rgb(174, 186, 112), rgb(251, 241, 208)),
+        (rgb(65, 50, 60), rgb(177, 127, 137), rgb(247, 220, 188)),
+    ];
+    let (a, b, ink) = palettes[art_palette(seed)];
+    gradient(p, r, r.width() * 0.11, a, b);
+    let edge = r.width();
+    let center = r.left_top() + vec2(edge * 0.72, edge * 0.29);
+    p.circle_filled(center, edge * 0.15, ink);
+    for i in 0..4 {
+        let y = r.top() + edge * (0.57 + i as f32 * 0.087);
+        let inset = edge * (0.04 + i as f32 * 0.012);
+        line(
+            p,
+            pos2(r.left() - inset, y + edge * 0.08),
+            pos2(r.right() + inset, y - edge * 0.11),
+            a.linear_multiply(0.55),
+            edge * 0.036,
+        );
+    }
+    let origin = r.left_bottom() + vec2(edge * 0.10, -edge * 0.06);
+    for i in 0..4 {
+        let radius = edge * (0.16 + i as f32 * 0.105);
+        let arc = (0..=24)
+            .map(|j| origin + Vec2::angled(-FRAC_PI_2 + j as f32 * FRAC_PI_2 / 24.) * radius)
+            .collect();
+        p.add(Shape::line(arc, (edge * 0.019, ink.linear_multiply(0.75))));
+    }
+    match kind {
+        ArtKind::Heart => heart(p, r.center() + vec2(-edge * 0.06, 0.), edge * 0.27),
+        ArtKind::Bound => nas_mark(p, r.center() + vec2(-edge * 0.06, 0.), edge * 0.24),
+        ArtKind::Playlist => {
+            let center = r.center() + vec2(-edge * 0.06, 0.);
+            p.circle_stroke(center, edge * 0.135, Stroke::new(edge * 0.026, ink));
+            p.circle_filled(center, edge * 0.042, ink);
+            for i in [-0.08, 0., 0.08] {
+                line(
+                    p,
+                    center + vec2(edge * 0.18, edge * i),
+                    center + vec2(edge * 0.305, edge * (i - 0.025)),
+                    ink,
+                    edge * 0.026,
+                );
+            }
+        }
+    }
+    keyline(
+        p,
+        r,
+        (edge * 0.13).round().clamp(4., 20.) as u8,
+        Color::from_white_alpha(28),
+        false,
+    );
+}
+
+/// Local cover tile used by playlist walls. Real artwork is drawn when
+/// available; otherwise a vector sleeve is painted from the stable local id.
+pub(super) fn art_tile(
+    ui: &mut Ui,
+    id: &str,
+    tex: Option<TextureHandle>,
+    side: f32,
+    kind: ArtKind,
+) -> Response {
+    let (r, hit) = ui.allocate_exact_size(Vec2::splat(side.max(1.)), Sense::click());
+    let p = ui.painter_at(r);
+    if let Some(tex) = tex {
+        let dim = tex.size_vec2();
+        let ratio = dim.x.max(1.) / dim.y.max(1.);
+        let uv = if ratio > 1. {
+            Rect::from_min_size(pos2((1. - 1. / ratio) * 0.5, 0.), vec2(1. / ratio, 1.))
+        } else {
+            Rect::from_min_size(pos2(0., (1. - ratio) * 0.5), vec2(1., ratio))
+        };
+        p.add(
+            egui::epaint::RectShape::filled(
+                r,
+                (side * 0.12).round().clamp(2., 22.) as u8,
+                Color::WHITE,
+            )
+            .with_texture(tex.id(), uv),
+        );
+    } else {
+        playlist_cover(&p, r, id, kind);
+    }
+    hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 impl Music {
     fn leading_cover(&mut self, entry: Option<&CloudItem>, nas: bool) -> Option<TextureHandle> {
         let t = if nas {
@@ -517,43 +626,87 @@ impl Music {
                 if self.art.busy() {
                     ui.ctx().request_repaint_after(Duration::from_millis(80));
                 }
-                ui.columns(2, |cols| {
-                    if feature(&mut cols[0], true, &status, h, left) {
+                let available_width = ui.available_width();
+                if available_width < 600. {
+                    if feature(ui, true, &status, h, left) {
                         self.go(entry.map_or(Tab::Cloud, |e| e.destination.clone()));
                     }
-                    if feature(&mut cols[1], false, server, h, right) {
+                    ui.add_space(2.);
+                    if feature(ui, false, server, h, right) {
                         self.open_nas();
                     }
-                });
-                ui.columns(3, |cols| {
-                    let list = if items.is_empty() {
-                        "链接或编号".to_string()
-                    } else {
-                        format!("{} 张歌单", items.len())
-                    };
-                    if shortcut(&mut cols[0], Quick::Library, &list) {
-                        self.go(Tab::Cloud);
-                    }
-                    if shortcut(
-                        &mut cols[1],
+                } else {
+                    ui.columns(2, |cols| {
+                        if feature(&mut cols[0], true, &status, h, left) {
+                            self.go(entry.map_or(Tab::Cloud, |e| e.destination.clone()));
+                        }
+                        if feature(&mut cols[1], false, server, h, right) {
+                            self.open_nas();
+                        }
+                    });
+                }
+                let list = if items.is_empty() {
+                    "链接或编号".to_string()
+                } else {
+                    format!("{} 张歌单", items.len())
+                };
+                let waiting = self.incoming.pending.len();
+                let sync = if waiting == 0 {
+                    "跨设备同步".to_string()
+                } else {
+                    format!("{waiting} 条待确认")
+                };
+                let shortcuts = [
+                    (Quick::Library, list, Tab::Cloud),
+                    (
                         Quick::Bookmark,
-                        &format!("{} 首", self.db.hearts.len()),
-                    ) {
-                        self.go(Tab::Hearts);
-                    }
-                    let waiting = self.incoming.pending.len();
-                    let sync = if waiting == 0 {
-                        "跨设备同步".to_string()
-                    } else {
-                        format!("{waiting} 条待确认")
-                    };
-                    if shortcut(&mut cols[2], Quick::Handoff, &sync) {
-                        self.go(Tab::Handoff);
-                    }
-                });
+                        format!("{} 首", self.db.hearts.len()),
+                        Tab::Hearts,
+                    ),
+                    (Quick::Handoff, sync, Tab::Handoff),
+                ];
+                let cols: usize = if available_width >= 650. {
+                    3
+                } else if available_width >= 380. {
+                    2
+                } else {
+                    1
+                };
+                let gap = 12.;
+                let cell = ((available_width - gap * (cols.saturating_sub(1)) as f32)
+                    / cols as f32)
+                    .max(1.);
+                let mut click = None;
+                for (row, chunk) in shortcuts.chunks(cols).enumerate() {
+                    ui.push_id(("music.shortcuts", row), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for (kind, sub, dest) in chunk {
+                                ui.allocate_ui_with_layout(
+                                    vec2(cell, 71.),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_width(cell);
+                                        if shortcut(ui, *kind, sub) {
+                                            click = Some(dest.clone());
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    });
+                }
+                if let Some(dest) = click {
+                    self.go(dest);
+                }
                 ui.spacing_mut().item_spacing = vec2(9., 7.);
                 if self.db.tracks.is_empty() {
-                    self.local_card(ui, (available - h - 135.).clamp(146., 264.));
+                    let reserved = if available_width < 600. {
+                        h * 2. + 72.
+                    } else {
+                        h + 135.
+                    };
+                    self.local_card(ui, (available - reserved).clamp(146., 264.));
                     return;
                 }
                 let recent = self.db.recent(false);

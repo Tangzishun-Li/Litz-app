@@ -50,6 +50,32 @@ pub(super) fn link(ui: &mut Ui, title: &str) -> Response {
 pub(super) fn muted(ui: &mut Ui, title: impl Into<String>) -> Response {
     ui.add(Label::new(RichText::new(title).weak().size(13.)).truncate())
 }
+
+/// Shared responsive grid math: cells keep a readable minimum width and the
+/// grid never stretches a few covers across the whole window with huge gaps.
+pub(super) fn packed_grid(
+    width: f32,
+    min_cell: f32,
+    max_cell: f32,
+    max_cols: usize,
+    gap: f32,
+) -> (usize, f32) {
+    let width = width.max(1.);
+    let min_cell = min_cell.max(1.);
+    let gap = gap.max(0.);
+    let cols = (((width + gap) / (min_cell + gap)).floor() as usize).clamp(1, max_cols.max(1));
+    let cell =
+        ((width - gap * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(1., max_cell.max(1.));
+    (cols, cell)
+}
+
+pub(super) fn home_cover_grid(width: f32, count: usize) -> (usize, f32) {
+    let gap = 12.;
+    let (max_cols, _) = packed_grid(width, 132., 200., 6, gap);
+    let cols = count.clamp(1, max_cols.max(1));
+    let cell = ((width - gap * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(1., 200.);
+    (cols, cell)
+}
 pub(super) fn section(ui: &mut Ui, title: &str) {
     ui.add_space(9.);
     ui.label(RichText::new(title).size(19.).strong());
@@ -127,28 +153,6 @@ impl Music {
                 self.back();
             }
             ui.label(RichText::new("音乐").size(26.).strong());
-            ui.add_space(10.);
-            card(ui).inner_margin(3).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.;
-                    for (page, title) in [
-                        (Tab::Home, "首页"),
-                        (Tab::All, "曲库"),
-                        (Tab::Lists, "歌单"),
-                        (Tab::Nas, "飞牛"),
-                        (Tab::Cloud, "网易云"),
-                        (Tab::Handoff, "接续"),
-                    ] {
-                        if tab(ui, title, self.tab == page).clicked() {
-                            if page == Tab::Nas {
-                                self.open_nas();
-                            } else {
-                                self.go(page);
-                            }
-                        }
-                    }
-                });
-            });
             if self.db.current().is_some() {
                 if link(ui, "播放页").clicked() {
                     self.go(Tab::Player);
@@ -164,6 +168,27 @@ impl Music {
             if self.tab != Tab::Cloud && (self.tab != Tab::Home || !self.db.tracks.is_empty()) {
                 self.import_menu(ui);
             }
+        });
+        card(ui).inner_margin(3).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.;
+                for (page, title) in [
+                    (Tab::Home, "首页"),
+                    (Tab::All, "曲库"),
+                    (Tab::Lists, "歌单"),
+                    (Tab::Nas, "飞牛"),
+                    (Tab::Cloud, "网易云"),
+                    (Tab::Handoff, "接续"),
+                ] {
+                    if tab(ui, title, self.tab == page).clicked() {
+                        if page == Tab::Nas {
+                            self.open_nas();
+                        } else {
+                            self.go(page);
+                        }
+                    }
+                }
+            });
         });
         ui.add_space(9.);
         if self.tasks.busy() {
@@ -276,32 +301,55 @@ impl Music {
                 }
                 return;
             }
-            let count = ids
-                .len()
-                .min(((ui.available_width() / 142.) as usize).clamp(1, 6));
-            if count == 0 {
+            if ids.is_empty() {
                 return;
             }
-            ui.columns(count, |cols| {
-                for (index, c) in cols.iter_mut().enumerate() {
-                    let Some(t) = self.db.tracks.get(&ids[index]).cloned() else {
-                        continue;
-                    };
-                    let width = c.available_width().min(188.);
-                    let hit = self
-                        .cover(c, &t, width)
-                        .on_hover_text(format!("播放 {}", t.title));
-                    let label = c.add(
-                        Label::new(RichText::new(&t.title).strong().size(16.))
-                            .truncate()
-                            .sense(Sense::click()),
-                    );
-                    muted(c, t.byline());
-                    if hit.clicked() || label.clicked() {
-                        self.play_list(ids.to_vec(), index);
-                    }
-                }
-            });
+            let width = (ui.available_width() - 12.).max(160.);
+            let gap = 12.;
+            let (cols, cell) = home_cover_grid(width, ids.len());
+            let rows = (ids.len() + cols - 1) / cols;
+            let row_height = cell + 58.;
+            let mut play = None;
+            for row in 0..rows {
+                ui.push_id(row, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for col in 0..cols {
+                            let index = row * cols + col;
+                            let Some(id) = ids.get(index) else {
+                                continue;
+                            };
+                            let Some(t) = self.db.tracks.get(id).cloned() else {
+                                continue;
+                            };
+                            ui.allocate_ui_with_layout(
+                                vec2(cell, row_height),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(cell);
+                                    let hit = self
+                                        .cover(ui, &t, cell)
+                                        .on_hover_text(format!("播放 {}", t.title));
+                                    let label = ui
+                                        .add(
+                                            Label::new(RichText::new(&t.title).strong().size(15.))
+                                                .truncate()
+                                                .sense(Sense::click()),
+                                        )
+                                        .on_hover_text(&t.title);
+                                    muted(ui, t.byline());
+                                    if hit.clicked() || label.clicked() {
+                                        play = Some(index);
+                                    }
+                                },
+                            );
+                        }
+                    });
+                });
+            }
+            if let Some(index) = play {
+                self.play_list(ids.to_vec(), index);
+            }
         });
     }
 

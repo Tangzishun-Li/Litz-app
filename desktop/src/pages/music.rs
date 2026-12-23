@@ -114,6 +114,7 @@ struct Remote {
     query: nas::Query,
     parent: Option<nas::Query>,
     search: String,
+    selected: Option<String>,
     replace: bool,
     disconnect: bool,
 }
@@ -213,6 +214,9 @@ impl Music {
             self.share = Default::default();
             self.cloud.leave();
         }
+        if self.tab == Tab::Nas && dest != Tab::Nas {
+            self.remote.selected = None;
+        }
         self.matched = None;
         self.creating_for = None;
         self.tab = dest;
@@ -232,7 +236,13 @@ impl Music {
             self.focus_words = false;
             return true;
         }
+        if self.tab == Tab::Nas && self.remote.selected.take().is_some() {
+            return true;
+        }
         if self.tab == Tab::Nas && self.remote.parent.is_some() {
+            if matches!(self.remote.query.section, nas::Section::Search(_)) {
+                self.remote.search.clear();
+            }
             if let Some(q) = self.remote.parent.take() {
                 self.browse(q);
             }
