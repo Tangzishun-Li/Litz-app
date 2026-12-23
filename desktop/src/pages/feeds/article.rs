@@ -528,79 +528,10 @@ impl Feeds {
                     let mut clicked = false;
                     surface(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            if thumb(
-                                ui,
-                                &mut self.pictures,
-                                pics,
-                                &source.icon,
-                                &source.title,
-                                Vec2::splat(28.),
-                            )
-                            .on_hover_text("仅看这个来源")
-                            .clicked()
-                            {
-                                self.from = source.id.clone();
-                                self.group.clear();
-                            }
-                            let title = RichText::new(parser::clean(&source.title, 19))
-                                .color(accent(ui))
-                                .size(14.)
-                                .strong();
-                            if ui
-                                .add(egui::Label::new(title).truncate().sense(Sense::click()))
-                                .clicked()
-                            {
-                                self.from = source.id.clone();
-                                self.group.clear();
-                            }
-                            if row.date > 0 {
-                                ui.weak(time_label(row.date));
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            if row.starred {
-                                                RichText::new("★")
-                                                    .color(Color32::from_rgb(197, 136, 30))
-                                            } else {
-                                                RichText::new("☆")
-                                            }
-                                            .size(19.),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text(if row.starred {
-                                        "移除星标"
-                                    } else {
-                                        "添加星标"
-                                    })
-                                    .clicked()
-                                {
-                                    mark = Some((row.key.clone(), Flag::Star, !row.starred));
-                                }
-                                if ui
-                                    .add(
-                                        egui::Button::new(if row.read { "○" } else { "●" })
-                                            .frame(false),
-                                    )
-                                    .on_hover_text(if row.read {
-                                        "标为未读"
-                                    } else {
-                                        "标为已读"
-                                    })
-                                    .clicked()
-                                {
-                                    mark = Some((row.key.clone(), Flag::Read, !row.read));
-                                }
-                            });
-                        });
-                        ui.add_space(5.);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_top(|ui| {
                             let has_thumb = pics.is_some()
                                 && !row.thumbnail.is_empty()
-                                && ui.available_width() > 330.;
+                                && ui.available_width() > 400.;
                             let size = preview_size(ui.available_width());
                             let width = ui.available_width()
                                 - if has_thumb {
@@ -613,6 +544,105 @@ impl Feeds {
                                 Layout::top_down(Align::Min),
                                 |ui| {
                                     ui.set_width(width);
+                                    ui.horizontal(|ui| {
+                                        if thumb(
+                                            ui,
+                                            &mut self.pictures,
+                                            pics,
+                                            &source.icon,
+                                            &source.title,
+                                            Vec2::splat(28.),
+                                        )
+                                        .on_hover_text("仅看这个来源")
+                                        .clicked()
+                                        {
+                                            self.from = source.id.clone();
+                                            self.group.clear();
+                                        }
+                                        let title = RichText::new(parser::clean(&source.title, 19))
+                                            .color(accent(ui))
+                                            .size(14.)
+                                            .strong();
+                                        let show_date =
+                                            row.date > 0 && ui.available_width() >= 328.;
+                                        let reserve = if show_date { 202. } else { 90. };
+                                        if ui
+                                            .scope(|ui| {
+                                                ui.set_max_width(
+                                                    (ui.available_width() - reserve).max(32.),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(title)
+                                                        .truncate()
+                                                        .sense(Sense::click()),
+                                                )
+                                                .on_hover_text(&source.title)
+                                                .clicked()
+                                            })
+                                            .inner
+                                        {
+                                            self.from = source.id.clone();
+                                            self.group.clear();
+                                        }
+                                        if show_date {
+                                            ui.weak(time_label(row.date));
+                                        }
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            if row.starred {
+                                                                RichText::new("★").color(
+                                                                    Color32::from_rgb(197, 136, 30),
+                                                                )
+                                                            } else {
+                                                                RichText::new("☆")
+                                                            }
+                                                            .size(19.),
+                                                        )
+                                                        .frame(false),
+                                                    )
+                                                    .on_hover_text(if row.starred {
+                                                        "移除星标"
+                                                    } else {
+                                                        "添加星标"
+                                                    })
+                                                    .clicked()
+                                                {
+                                                    mark = Some((
+                                                        row.key.clone(),
+                                                        Flag::Star,
+                                                        !row.starred,
+                                                    ));
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(if row.read {
+                                                            "○"
+                                                        } else {
+                                                            "●"
+                                                        })
+                                                        .frame(false),
+                                                    )
+                                                    .on_hover_text(if row.read {
+                                                        "标为未读"
+                                                    } else {
+                                                        "标为已读"
+                                                    })
+                                                    .clicked()
+                                                {
+                                                    mark = Some((
+                                                        row.key.clone(),
+                                                        Flag::Read,
+                                                        !row.read,
+                                                    ));
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(2.);
                                     let text = RichText::new(&row.title).size(19.);
                                     let title = if row.read { text.weak() } else { text.strong() };
                                     clicked |= ui
