@@ -264,7 +264,10 @@ class GatewayStatusTest {
         ui.onNodeWithText("0.0 / 0.0 GB").assertExists()
         ui.onNodeWithText("0 天 0 小时 0 分钟").assertExists()
         assertTrue(
-            ui.onAllNodesWithText("未提供", substring = true).fetchSemanticsNodes().isEmpty()
+            ui.onAllNodesWithText("未提供").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            ui.onAllNodesWithText("总量未提供", substring = true).fetchSemanticsNodes().isEmpty()
         )
     }
 
