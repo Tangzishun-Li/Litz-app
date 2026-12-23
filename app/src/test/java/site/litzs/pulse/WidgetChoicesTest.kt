@@ -217,25 +217,30 @@ class WidgetChoicesTest {
 
     @Test
     fun readingGeometryKeepsAllThreeFacesInsideBoundsWithoutOverlapAtLargeFont() {
-        for ((w, h, detail) in listOf(
+        val sizes = listOf(
             Triple(152f, 92f, false),
             Triple(320f, 138f, true),
             Triple(120f, 72f, false),
             Triple(350f, 216f, true),
-        )) {
-            val plan = readingCardPlan(w, h, 1.7f, detail)
-            val continuation = readingContinuationGeometry(h, 1.7f, plan)
+        )
+        for ((w, h, detail) in sizes) for (fontScale in listOf(1.7f, 2.0f)) {
+            val finalScale = WidgetSizing.textScale(fontScale)
+            val plan = readingCardPlan(w, h, finalScale, detail)
+            val continuation = readingContinuationGeometry(h, finalScale, plan)
             val slots = continuation.slots
             for (slot in slots) {
-                assertTrue("$w×$h slot inside $slot", slot.top >= -0.01f && slot.bottom <= h + 0.01f)
+                assertTrue(
+                    "$w×$h@$fontScale slot inside $slot",
+                    slot.top >= -0.01f && slot.bottom <= h + 0.01f,
+                )
             }
             for ((a, b) in slots.zipWithNext()) {
                 assertTrue(
-                    "$w×$h continuation overlap $a -> $b",
+                    "$w×$h@$fontScale continuation overlap $a -> $b",
                     b.centerY - a.centerY >= (a.size + b.size) / 2f - 0.01f,
                 )
             }
-            val excerpt = readingExcerptGeometry(h, 1.7f, plan)
+            val excerpt = readingExcerptGeometry(h, finalScale, plan)
             assertTrue(excerpt.rows >= 1)
             assertTrue(excerpt.blockTop >= excerpt.textTop - 0.01f)
             assertTrue(excerpt.blockTop + excerpt.blockHeight <= excerpt.textBottom + 0.01f)
@@ -243,11 +248,11 @@ class WidgetChoicesTest {
             assertTrue(excerpt.label.top >= 0f && excerpt.label.bottom <= h + 0.01f)
             assertTrue(excerpt.barTop >= 0f && excerpt.barBottom > excerpt.barTop)
             assertTrue(excerpt.barBottom <= h + 0.01f)
-            val footprint = readingFootprintGeometry(w, h, 1.7f, plan)
+            val footprint = readingFootprintGeometry(w, h, finalScale, plan)
             assertTrue(footprint.label.top >= 0f && footprint.label.bottom <= h + 0.01f)
             assertTrue(footprint.title.bottom <= h + 0.01f)
             assertTrue(
-                "$w×$h footprint header overlap",
+                "$w×$h@$fontScale footprint header overlap",
                 footprint.title.centerY - footprint.label.centerY >=
                     (footprint.title.size + footprint.label.size) / 2f - 0.01f,
             )
@@ -259,9 +264,10 @@ class WidgetChoicesTest {
                 assertTrue(day.bottom <= h + 0.01f)
             }
         }
-        val compact = readingContinuationGeometry(92f, 1.7f, readingCardPlan(152f, 92f, 1.7f))
+        val maxScale = WidgetSizing.textScale(1.7f)
+        val compact = readingContinuationGeometry(92f, maxScale, readingCardPlan(152f, 92f, maxScale))
         assertEquals(4, compact.slots.size)
-        val detailed = readingContinuationGeometry(138f, 1.7f, readingCardPlan(320f, 138f, 1.7f, true))
+        val detailed = readingContinuationGeometry(138f, maxScale, readingCardPlan(320f, 138f, maxScale, true))
         assertEquals(5, detailed.slots.size)
     }
     @Test

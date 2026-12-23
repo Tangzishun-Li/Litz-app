@@ -544,4 +544,55 @@ class GalleryTest {
         ui.waitUntil(10000){ui.onAllNodesWithContentDescription("搜索订阅 林间书单").fetchSemanticsNodes().isNotEmpty()}
         capture("book-subscriptions")
     }
+
+    /**
+     * Synthetic 13-provider widget gallery for the combined candidate. Runs under
+     * the existing workspace "screens -e gallery 1" launch and writes into the
+     * directory the workflow already pulls (files/gallery -> report/gallery).
+     * Engines are real Board/WidgetPlate Canvas and inflated RemoteViews only;
+     * no AppWidgetHost, launcher, ColorOS, device or real account is involved.
+     */
+    @Test fun renderWidgetGallery() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("gallery") == "1")
+        check(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val output = File(c.getExternalFilesDir(null), "gallery").apply { mkdirs() }
+        ui.waitForIdle()
+        ui.runOnUiThread { WidgetGalleryRenderer.render(c, output) }
+        ui.waitForIdle()
+        val manifest = File(output, "widget-gallery-manifest.txt")
+        check(manifest.isFile && manifest.length() > 0) { "missing widget gallery manifest" }
+        val text = manifest.readText()
+        for (required in listOf(
+            "widget-card-device-orbit-",
+            "widget-card-device-paper-",
+            "widget-card-device-terminal-",
+            "widget-card-device-graph-",
+            "widget-card-device-blocks-",
+            "widget-card-device-table-",
+            "widget-card-quota-",
+            "widget-card-traffic-",
+            "widget-card-traffic-group-",
+            "widget-card-rss-",
+            "widget-card-music-",
+            "widget-card-reading-continue-132x72-fs1.0",
+            "widget-card-reading-excerpt-132x72-fs1.0",
+            "widget-card-reading-footprint-132x72-fs1.0",
+            "widget-card-article-132x72-fs1.7-titles",
+            "widget-card-article-320x140-fs1.7-privacy-off",
+            "widget-card-album-208x102-fs1.7-cover",
+            "widget-card-album-340x150-fs1.0-detail",
+            "widget-card-album-340x150-fs1.0-privacy",
+            "widget-card-lyric-208x102-fs1.7",
+            "widget-card-lyric-340x150-fs1.0-detail",
+            "widget-card-playback-185x48-fs1.7-compact",
+            "widget-card-playback-340x60-fs1.0",
+            "widget-card-owned-242x110-fs1.0",
+            "widget-card-owned-176x88-fs1.7-stale",
+            "widget-card-ops-140x70-fs1.0-failed-old",
+            "widget-card-ops-320x140-fs1.0-capacity-backup",
+        )) {
+            check(text.contains(required)) { "widget gallery missing $required" }
+        }
+    }
 }

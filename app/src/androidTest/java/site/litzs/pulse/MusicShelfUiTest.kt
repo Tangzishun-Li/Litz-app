@@ -20,6 +20,14 @@ import org.junit.runner.Description
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
+import site.litzs.pulse.widget.Board
+import site.litzs.pulse.widget.ReadingFace
+import site.litzs.pulse.widget.WidgetSizing
+import site.litzs.pulse.widget.reading
+import site.litzs.pulse.widget.readingCardPlan
+import site.litzs.pulse.widget.readingContinuationGeometry
+import site.litzs.pulse.widget.readingExcerptGeometry
+import site.litzs.pulse.widget.readingFootprintGeometry
 
 class MusicShelfUiTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
@@ -918,6 +926,122 @@ class MusicShelfUiTest {
                 editor.apply()
             }
             sections.edit().putBoolean(Part.MUSIC.name, priorMusic).apply()
+        }
+    }
+
+    @Test fun readingBoardPathUsesFinalTextScaleAndRendersAllFacesWithoutOverlap() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val now = System.currentTimeMillis() / 1000
+        val g = Glimpse(
+            title = "合成书名",
+            note = "第二章 海岸与灯塔",
+            at = now,
+            a = 62,
+            values = listOf(0, 120, 3600, 240, 0, 480, 60),
+            labels = listOf("一", "二", "三", "四", "五", "六", "七"),
+        )
+        for ((w, h) in listOf(152f to 92f, 320f to 138f, 350f to 216f)) {
+            for (fontScale in listOf(1.7f, 2.0f)) {
+                val cfg = android.content.res.Configuration(base.resources.configuration).apply {
+                    this.fontScale = fontScale
+                }
+                val ctx = base.createConfigurationContext(cfg)
+                val finalScale = WidgetSizing.textScale(fontScale)
+                val baseFaces = listOf(
+                    ReadingFace(0, "synthetic-reading"),
+                    ReadingFace(1, "synthetic-reading", "合成摘录正文保留原文"),
+                    ReadingFace(2, "synthetic-reading"),
+                )
+                val faces =
+                    baseFaces + if (w >= 150f && h >= 124f)
+                        listOf(ReadingFace(0, "synthetic-reading", detail = true)) else emptyList()
+                val signatures = mutableMapOf<Int, Int>()
+                for (face in faces) {
+                    val plan = readingCardPlan(w, h, finalScale, face.detail)
+                    val continuation = readingContinuationGeometry(h, finalScale, plan)
+                    for (slot in continuation.slots) {
+                        assertTrue("$w×$h@$fontScale slot inside $slot",
+                            slot.top >= -0.01f && slot.bottom <= h + 0.01f)
+                    }
+                    for ((a, b) in continuation.slots.zipWithNext()) {
+                        assertTrue("$w×$h@$fontScale continuation overlap $a -> $b",
+                            b.centerY - a.centerY >= (a.size + b.size) / 2f - 0.01f)
+                    }
+                    val excerpt = readingExcerptGeometry(h, finalScale, plan)
+                    assertTrue(excerpt.rows >= 1)
+                    assertTrue(excerpt.blockTop >= excerpt.textTop - 0.01f)
+                    assertTrue(excerpt.blockTop + excerpt.blockHeight <= excerpt.textBottom + 0.01f)
+                    assertTrue(excerpt.blockTop + excerpt.blockHeight <= excerpt.label.top + 0.01f)
+                    assertTrue(excerpt.label.top >= 0f && excerpt.label.bottom <= h + 0.01f)
+                    assertTrue(excerpt.barTop >= 0f && excerpt.barBottom > excerpt.barTop)
+                    assertTrue(excerpt.barBottom <= h + 0.01f)
+                    val footprint = readingFootprintGeometry(w, h, finalScale, plan)
+                    assertTrue(footprint.label.top >= 0f && footprint.label.bottom <= h + 0.01f)
+                    assertTrue(footprint.title.bottom <= h + 0.01f)
+                    assertTrue(
+                        "$w×$h@$fontScale footprint header overlap",
+                        footprint.title.centerY - footprint.label.centerY >=
+                            (footprint.title.size + footprint.label.size) / 2f - 0.01f,
+                    )
+                    assertTrue(footprint.barTopMin >= footprint.title.bottom - 0.01f)
+                    assertTrue(footprint.barBottom >= footprint.barTopMin)
+                    assertTrue(footprint.barMaxHeight <= footprint.barBottom - footprint.barTopMin + 0.01f)
+                    footprint.day?.let { day ->
+                        assertTrue(day.top >= footprint.barBottom)
+                        assertTrue(day.bottom <= h + 0.01f)
+                    }
+                    val bmp = Board.render(ctx, w, h, 570_000) { reading(ctx, face, g) }
+                    try {
+                        assertTrue(bmp.width > 0 && bmp.height > 0)
+                        assertEquals(
+                            w.toDouble() / h.toDouble(),
+                            bmp.width.toDouble() / bmp.height.toDouble(),
+                            .06,
+                        )
+                        val pixels = IntArray(bmp.width * bmp.height)
+                        bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                        val hash = java.util.Arrays.hashCode(pixels)
+                        signatures[face.kind * 2 + if (face.detail) 1 else 0] = hash
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                assertTrue(
+                    "$w×$h@$fontScale three reading faces must render",
+                    signatures.keys.containsAll(listOf(0, 2, 4)),
+                )
+                assertEquals(
+                    "$w×$h@$fontScale three reading faces must render distinctly",
+                    3,
+                    setOf(signatures.getValue(0), signatures.getValue(2), signatures.getValue(4)).size,
+                )
+                if (faces.size == 4) {
+                    assertTrue(
+                        "$w×$h@$fontScale detail face must render its added information",
+                        signatures.getValue(0) != signatures.getValue(1),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test fun musicHideSongHelperWritesPreferenceAndKeepsCacheRedraw() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val had = prefs.contains("hide-song")
+        val prior = prefs.getBoolean("hide-song", false)
+        try {
+            val before = site.litzs.pulse.widget.RecordCards.refreshCount()
+            setMusicHideSong(c, true)
+            assertTrue(prefs.getBoolean("hide-song", false))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+            setMusicHideSong(c, false)
+            assertFalse(prefs.getBoolean("hide-song", true))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+        } finally {
+            val editor = prefs.edit()
+            if (had) editor.putBoolean("hide-song", prior) else editor.remove("hide-song")
+            editor.apply()
         }
     }
 
