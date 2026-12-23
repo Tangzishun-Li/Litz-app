@@ -69,6 +69,7 @@ class QuotaStorageTest {
             val failed = SettingsRepository(context).current()
             assertEquals(cached, failed.subscriptions.single { it.id == id })
             assertTrue(quotaWidgetDescription(listOf(cached), 99, failed.quotaFailures).contains("上次剩余 0%"))
+            assertTrue((failed.quotaProviderFailureReasons[id] ?: "").isNotBlank())
             val weekly = quotaWidgetDescription(listOf(cached), 100, failed.quotaFailures)
             assertTrue(weekly.contains("每周额度（7 天） 上次剩余 65%"))
             assertTrue(weekly.contains(quotaTime(90)))
@@ -83,6 +84,7 @@ class QuotaStorageTest {
             val fresh = recovered.subscriptions.single { it.id == id }
             assertEquals(101L, fresh.measuredAt)
             assertFalse(id in recovered.quotaFailures)
+            assertFalse(id in recovered.quotaProviderFailureReasons)
             val combined = quotaWidgetDescription(listOf(fresh, balance), 105, recovered.quotaFailures)
             assertTrue(combined.contains("剩余 65%"))
             assertTrue(combined.contains("余额 2.50 CNY"))

@@ -503,7 +503,7 @@ private fun RemoteControlApp(
                                         Destination.SETTINGS -> PreferencesDesk(settings,open)
                                         Destination.MODULES -> ModulePreferences(open)
                                         Destination.SCHEDULE -> SchedulePreferences()
-                                        Destination.DETAIL -> DeviceDetail(settings, node, open)
+                                        Destination.DETAIL -> DeviceDetail(settings, node, open, status)
                                         Destination.GATEWAY ->
                                             if (behind) Heading("飞牛网关")
                                             else GatewayDesk(settings) { open(Destination.CONNECTION) }
@@ -520,7 +520,7 @@ private fun RemoteControlApp(
                                             if (behind) Heading("巡检设置")
                                             else site.litzs.pulse.ops.OpsDesk(4, open)
                                         Destination.MANAGE ->
-                                            ManageDevices(settings, {open(Destination.CONNECTION)}) {
+                                            ManageDevices(settings, {open(Destination.CONNECTION)}, status) {
                                                 scope.launch {
                                                     profile?.let { pulse.loadNodes(it) }
                                                 }
