@@ -107,7 +107,9 @@ internal fun readingContinuationGeometry(
     }
     val available = (areaBottom - areaTop).coerceAtLeast(1f)
     val gaps = gap * (specs.size - 1).coerceAtLeast(0)
-    val rawSum = specs.sumOf { it.second } * 1.25f
+    var rawSum = 0f
+    for (spec in specs) rawSum += spec.second
+    rawSum *= 1.25f
     val factor =
         if (rawSum + gaps > available)
             ((available - gaps).coerceAtLeast(1f) / rawSum).coerceIn(.45f, 1f)

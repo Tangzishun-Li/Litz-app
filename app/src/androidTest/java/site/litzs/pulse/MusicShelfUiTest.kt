@@ -881,7 +881,7 @@ class MusicShelfUiTest {
                 site.litzs.pulse.R.id.playback_sub).text.contains(next.name))
 
             site.litzs.pulse.widget.RecordCards.setRecordDetail(c, recordId, true)
-            assertTrue(site.litzs.pulse.widget.RecordCards.recordDetail(c, recordId))
+            assertTrue(site.litzs.pulse.widget.recordDetail(c, recordId))
             assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
             val album = record(site.litzs.pulse.widget.RecordStyle.ALBUM)
             val albumExtra = album.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.record_extra)

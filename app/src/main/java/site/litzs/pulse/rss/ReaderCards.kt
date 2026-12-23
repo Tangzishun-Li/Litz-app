@@ -158,11 +158,12 @@ internal object ReaderCards {
     }
 
     private fun text(c: Context): ReaderCardText {
-        if (!Part.READ_YOU.enabled(c)) return ReaderCardText("RSS 已停用", listOf("资料已保留"))
+        if (!Part.READ_YOU.enabled(c))
+            return ReaderCardText("RSS 已停用", listOf(ReaderCardLine("资料已保留")))
         val p = prefs(c)
         val who = ReaderSchedule.owner(c)
         if (who == null || who != p.getString("account", null) || !face(c, who).enabled)
-            return ReaderCardText("最新文章", listOf("在「设置 → 桌面小组件」选择展示内容"))
+            return ReaderCardText("最新文章", listOf(ReaderCardLine("在「设置 → 桌面小组件」选择展示内容")))
         val choice = face(c, who)
         val count = p.getInt("count", 0)
         val title = listOfNotNull(choice.kind?.label, if (choice.source != null) "单源" else null,

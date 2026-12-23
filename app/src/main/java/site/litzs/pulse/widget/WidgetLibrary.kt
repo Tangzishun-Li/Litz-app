@@ -609,7 +609,7 @@ internal fun WidgetLibrary(
                             Part.MUSIC,
                             style.label,
                             "${style.label} · 隐私隐藏${if (RecordCards.hidden(context, id)) "开启" else "关闭"}" +
-                                " · 增量样式${if (RecordCards.recordDetail(context, id)) "开启" else "关闭"}",
+                                " · 增量样式${if (recordDetail(context, id)) "开启" else "关闭"}",
                             id,
                         ) { openWidgetSettings(context) }
                     }
@@ -1066,7 +1066,7 @@ private fun RecordSample(style:RecordStyle,ids:List<Int>,manage:Boolean,add:()->
             if(prefs.getBoolean("hide-song",false))Small("音乐设置已统一隐藏播放资料。",Copper)
             ids.forEachIndexed { i,id ->
                 var on by remember(id) { mutableStateOf(prefs.getBoolean("hide-record-$id",false)) }
-                var detail by remember(id) { mutableStateOf(RecordCards.recordDetail(c,id)) }
+                var detail by remember(id) { mutableStateOf(recordDetail(c,id)) }
                 BookSwitch("第 ${i+1} 张 · 隐私模式",on,"隐藏歌曲、歌词与专辑图片") {
                     on=it
                     setRecordHidden(c,id,it)
