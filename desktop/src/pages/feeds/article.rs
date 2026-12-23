@@ -202,18 +202,23 @@ impl Reader {
 }
 
 // Allocate from the article column, not the whole desktop (the sidebar can collapse).
-fn preview_size(width: f32) -> Vec2 {
+fn preview_size(width: f32) -> Option<Vec2> {
+    if width <= 330. {
+        return None;
+    }
     let w = (width * 0.24).clamp(112., 248.);
-    Vec2::new(w, (w * 0.60).max(83.))
+    Some(Vec2::new(w, (w * 0.60).max(83.)))
 }
 
 #[test]
 fn article_preview_keeps_room_for_text_and_scales_on_desktop() {
-    let compact = preview_size(340.);
-    let wide = preview_size(1080.);
+    assert_eq!(preview_size(330.), None);
+    let compact = preview_size(340.).unwrap();
+    assert_eq!(preview_size(400.), Some(compact));
+    let wide = preview_size(1080.).unwrap();
     assert!(340. - compact.x - 14. >= 210.);
     assert!(wide.x > 210. && wide.y > 130.);
-    assert_eq!(wide, preview_size(2200.));
+    assert_eq!(Some(wide), preview_size(2200.));
 }
 
 fn thumb(
@@ -529,16 +534,10 @@ impl Feeds {
                     surface(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_top(|ui| {
-                            let has_thumb = pics.is_some()
-                                && !row.thumbnail.is_empty()
-                                && ui.available_width() > 400.;
-                            let size = preview_size(ui.available_width());
+                            let preview = preview_size(ui.available_width())
+                                .filter(|_| pics.is_some() && !row.thumbnail.is_empty());
                             let width = ui.available_width()
-                                - if has_thumb {
-                                    size.x + ui.spacing().item_spacing.x
-                                } else {
-                                    0.
-                                };
+                                - preview.map_or(0., |size| size.x + ui.spacing().item_spacing.x);
                             ui.allocate_ui_with_layout(
                                 Vec2::new(width, 22.),
                                 Layout::top_down(Align::Min),
@@ -666,7 +665,7 @@ impl Feeds {
                                     }
                                 },
                             );
-                            if has_thumb {
+                            if let Some(size) = preview {
                                 clicked |= thumb(
                                     ui,
                                     &mut self.pictures,
