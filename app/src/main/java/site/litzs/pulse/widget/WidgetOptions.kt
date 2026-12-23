@@ -167,6 +167,7 @@ class WidgetOptions : ComponentActivity() {
             finish()
             return
         }
+        val previewBox = widgetPreviewBox(AppWidgetManager.getInstance(this).getAppWidgetOptions(widgetId))
         lifecycleScope.launch {
             val id = GlanceAppWidgetManager(this@WidgetOptions).getGlanceIdBy(widgetId)
             if (!SettingsRepository(this@WidgetOptions).canEnter()) {
@@ -216,7 +217,7 @@ class WidgetOptions : ComponentActivity() {
                                             Device.visible(settings).filter { it.name in devices },
                                         ),
                                         Modifier.fillMaxWidth()
-                                            .height(145.dp)
+                                            .aspectRatio(previewBox.aspectRatio)
                                             .clip(RoundedCornerShape(14.dp))
                                             .testTag("widget-options-preview"),
                                         style,

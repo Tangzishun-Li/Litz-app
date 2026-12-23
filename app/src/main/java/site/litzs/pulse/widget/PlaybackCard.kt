@@ -123,7 +123,7 @@ class PlaybackCard:AppWidgetProvider() {
             }
         }
         fun redraw(c:Context,includeRecordCards:Boolean=true) {
-            if(includeRecordCards)RecordCards.refresh(c)
+            if(includeRecordCards)RecordCards.redrawCached(c)
             runCatching {
                 val manager=AppWidgetManager.getInstance(c)
                 for(id in manager.getAppWidgetIds(name(c))) {

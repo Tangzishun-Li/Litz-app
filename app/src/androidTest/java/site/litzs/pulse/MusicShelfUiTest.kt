@@ -668,6 +668,78 @@ class MusicShelfUiTest {
         }
     }
 
+    @Test fun recordCardTransportTargetsMeetMinimumAndStayClickable() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val priorMusic = c.getSharedPreferences("sections_v3", 0).getBoolean(Part.MUSIC.name, true)
+        val priorHide = prefs.getBoolean("hide-song", false)
+        val track = Track(key, "海面与远处的山", "沿岸录音室", "海岸", "本机", 150, "song", "", "", 0, "")
+        val words = LyricTimeline.parse("[00:01]一条很长很长的歌词不该挤掉播放按钮和下一首远方\n[00:05]下一句")
+        try {
+            c.getSharedPreferences("sections_v3", 0).edit().putBoolean(Part.MUSIC.name, true).apply()
+            prefs.edit().putBoolean("hide-song", false).apply()
+            ui.runOnUiThread {
+                for (style in site.litzs.pulse.widget.RecordStyle.entries) {
+                    for ((w, h, scale) in listOf(
+                        Triple(208, 102, 1.7f), Triple(248, 110, 1f), Triple(340, 150, 1f),
+                    )) {
+                        val cfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = scale }
+                        val ctx = c.createConfigurationContext(cfg)
+                        val panel = site.litzs.pulse.widget.RecordCards.content(
+                            ctx, style, 0, w, Deck(listOf(track)), words, 0, null, h,
+                        ).apply(ctx, android.widget.FrameLayout(ctx)) as android.widget.ViewGroup
+                        val density = ctx.resources.displayMetrics.density
+                        panel.measure(
+                            android.view.View.MeasureSpec.makeMeasureSpec((w * density).toInt(), android.view.View.MeasureSpec.EXACTLY),
+                            android.view.View.MeasureSpec.makeMeasureSpec((h * density).toInt(), android.view.View.MeasureSpec.EXACTLY),
+                        )
+                        panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+                        val ids = listOf(
+                            site.litzs.pulse.R.id.playback_toggle,
+                            site.litzs.pulse.R.id.playback_next,
+                            site.litzs.pulse.R.id.playback_prev,
+                        )
+                        for (id in ids) {
+                            val target = panel.findViewById<android.view.View>(id)
+                            if (target.visibility != android.view.View.VISIBLE) continue
+                            assertTrue("$style ${w}×$h font$scale $id clickable", target.hasOnClickListeners())
+                            val bounds = android.graphics.Rect()
+                            target.getDrawingRect(bounds)
+                            panel.offsetDescendantRectToMyCoords(target, bounds)
+                            assertFalse("$style ${w}×$h font$scale bounds empty", bounds.isEmpty)
+                            assertTrue("$style ${w}×$h font$scale touch ${bounds.width()}×${bounds.height()}",
+                                bounds.width() >= (48 * density).toInt() - 1 &&
+                                    bounds.height() >= (48 * density).toInt() - 1)
+                            assertTrue("$style ${w}×$h font$scale inside panel $bounds",
+                                bounds.left >= 0 && bounds.right <= panel.width &&
+                                    bounds.top >= 0 && bounds.bottom <= panel.height)
+                        }
+                    }
+                }
+            }
+        } finally {
+            prefs.edit().putBoolean("hide-song", priorHide).apply()
+            c.getSharedPreferences("sections_v3", 0).edit().putBoolean(Part.MUSIC.name, priorMusic).apply()
+        }
+    }
+
+    @Test fun widgetResizeAndTransportRedrawStayCacheOnly() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val before = site.litzs.pulse.widget.RecordCards.refreshCount()
+        val options = android.os.Bundle().apply {
+            putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 208)
+            putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 102)
+        }
+        site.litzs.pulse.widget.RecordCard().onAppWidgetOptionsChanged(
+            c, android.appwidget.AppWidgetManager.getInstance(c), 999_999, options,
+        )
+        assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+        site.litzs.pulse.widget.PlaybackCard.redraw(c)
+        assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+        site.litzs.pulse.widget.RecordCards.redrawCached(c)
+        assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+    }
+
     @Test fun musicFinderScopesNeverFallThroughOrSelectTheWrongEdition():Unit=kotlinx.coroutines.runBlocking {
         val c=InstrumentationRegistry.getInstrumentation().targetContext
         val id=java.util.UUID.randomUUID().toString().take(9)

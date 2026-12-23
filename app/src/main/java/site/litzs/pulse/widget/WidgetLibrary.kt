@@ -4,6 +4,9 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -37,6 +40,7 @@ import site.litzs.pulse.rss.ReaderCards
 import site.litzs.pulse.rss.ReaderCardProvider
 import site.litzs.pulse.ops.OpsWidget
 import site.litzs.pulse.ops.OpsWidgetSample
+import site.litzs.pulse.ops.OpsPrefsStore
 import site.litzs.pulse.ui.*
 
 internal object WidgetListChanges {
@@ -51,6 +55,57 @@ private data class DesktopCard(
     val devices: List<Device>,
     val style: PlateStyle,
 )
+
+private fun deviceCardSummary(card: DesktopCard): String =
+    listOfNotNull(
+        "样式 ${card.face.title}",
+        "${card.devices.size} 台设备" + if (card.devices.isEmpty()) "（待重选）" else "",
+        if (card.style.caption.isNotBlank()) "自定义名称" else null,
+        if (card.style.showTitle) "标题开启" else "标题关闭",
+        if (card.style.showArt) "装饰开启" else "装饰关闭",
+    ).joinToString(" · ")
+
+private fun trafficSummary(c: Context, id: Int): String {
+    val fixed = ShelfCards.selection(c, id)
+    val base = if (ShelfCards.isGroup(c, id)) "多订阅套餐" else "单节点"
+    return base + if (fixed.isNullOrBlank()) " · 跟随自动首选"
+    else " · 固定 ${fixed.split(',').count { it.isNotBlank() }} 项"
+}
+
+private fun readingSummary(face: ReadingFace): String =
+    "样式 ${BookWidgets.names[face.kind]}" +
+        (if (face.id.isNotBlank()) " · 已选书目" else "") +
+        (if (face.annotation.isNotBlank()) " · 摘录批注" else "")
+
+private fun opsSummary(c: Context): String {
+    val prefs = OpsPrefsStore.read(c)
+    return "巡检${if (prefs.enabled) "开启" else "关闭"} · 间隔 ${prefs.intervalMin} 分钟 · 通知${if (prefs.notify) "开启" else "关闭"}"
+}
+
+internal data class WidgetPreviewBox(val widthDp: Float, val heightDp: Float) {
+    val aspectRatio: Float
+        get() = if (widthDp > 0f && heightDp > 0f) (widthDp / heightDp).coerceIn(1.15f, 4.2f)
+        else 250f / 110f
+}
+
+/** Read the launcher-provided size when present; fall back to the provider XML default. */
+@Suppress("DEPRECATION")
+internal fun widgetPreviewBox(options: Bundle, fallbackWidth: Float = 250f, fallbackHeight: Float = 110f): WidgetPreviewBox {
+    val sizes =
+        if (Build.VERSION.SDK_INT >= 31)
+            options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+                ?.firstOrNull { it.width > 0f && it.height > 0f }
+        else null
+    if (sizes != null) return WidgetPreviewBox(sizes.width, sizes.height)
+    val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+    val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
+    if (minW > 0 && maxH > 0) return WidgetPreviewBox(minW.toFloat(), maxH.toFloat())
+    val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
+    val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+    if (maxW > 0 && minH > 0) return WidgetPreviewBox(maxW.toFloat(), minH.toFloat())
+    if (minW > 0 && minH > 0) return WidgetPreviewBox(minW.toFloat(), minH.toFloat())
+    return WidgetPreviewBox(fallbackWidth, fallbackHeight)
+}
 
 internal data class WidgetModuleHealth(val part: Part, val installed: Int, val enabled: Boolean)
 
@@ -73,16 +128,37 @@ private fun openWidgetSettings(context: Context) {
 }
 
 @Composable
-private fun DisabledCardRow(label: String, onSettings: () -> Unit) {
+private fun DormantCardPreview(part: Part, id: Int) {
+    val c = LocalContext.current
+    val box = remember(id) {
+        widgetPreviewBox(AppWidgetManager.getInstance(c).getAppWidgetOptions(id), 250f, 110f)
+    }
+    val bitmap = remember(part, box) {
+        val width = 250f
+        val height = (width / box.aspectRatio).coerceIn(60f, 220f)
+        Board.render(c, width, height, 480_000) { dormant(part, "已停用 · 配置保留") }
+    }
+    Image(
+        bitmap.asImageBitmap(),
+        part.title + "已停用",
+        Modifier.fillMaxWidth().aspectRatio(box.aspectRatio).clip(RoundedCornerShape(16.dp)),
+        contentScale = ContentScale.FillBounds,
+    )
+}
+
+@Composable
+private fun DisabledCardRow(part: Part, label: String, summary: String, id: Int, onSettings: () -> Unit) {
     PanelBox(pad = 12) {
+        DormantCardPreview(part, id)
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(Modifier.weight(1f)) {
                 Strong(label + " · 已停用", 15, Quiet)
-                Small("模块已停用，原配置保留；重新启用后恢复显示。移除请在系统桌面长按该卡片。", lines = 3)
+                Small(summary, lines = 2)
+                Small("原配置保留，重新启用后恢复显示；移除请在系统桌面长按该卡片。", lines = 2)
             }
             TextButton(
                 onClick = onSettings,
@@ -385,12 +461,20 @@ internal fun WidgetLibrary(
                 item { Shortcut(Mark.ADD, "还没有卡片", "浏览样式库，添加第一张") { choice = 0 } }
             if (Part.DEVICES in active)
                 items(cards.orEmpty(), key = { it.id }) { card ->
+                    val previewBox =
+                        remember(card.id) {
+                            widgetPreviewBox(
+                                AppWidgetManager.getInstance(context).getAppWidgetOptions(card.id),
+                                250f,
+                                110f,
+                            )
+                        }
                     PanelBox(pad = 12) {
                         if (card.devices.isNotEmpty())
                             PlatePreview(
                                 card.face,
                                 widgetReadings(settings, card.devices),
-                                Modifier.fillMaxWidth().height(156.dp),
+                                Modifier.fillMaxWidth().aspectRatio(previewBox.aspectRatio),
                                 card.style,
                             )
                         else Notice("这张卡的设备已隐藏，可重新选择。")
@@ -409,18 +493,27 @@ internal fun WidgetLibrary(
                         }
                     }
                 }
-            else items(cards.orEmpty(), key = { "disabled-device-" + it.id }) {
-                DisabledCardRow("设备监控") { openWidgetSettings(context) }
+            else items(cards.orEmpty(), key = { "disabled-device-" + it.id }) { card ->
+                DisabledCardRow(Part.DEVICES, "设备监控", deviceCardSummary(card), card.id) {
+                    openWidgetSettings(context)
+                }
             }
             if (Part.TRAFFIC in active) items(ownedIds, key = { "owned-" + it }) { OwnedWidgetEntry(it) }
             else items(ownedIds, key = { "disabled-owned-" + it }) {
-                DisabledCardRow("自有节点 · 双行流量") { openWidgetSettings(context) }
+                DisabledCardRow(
+                    Part.TRAFFIC,
+                    "自有节点 · 双行流量",
+                    "已保存节点选择或跟随前两台",
+                    it,
+                ) { openWidgetSettings(context) }
             }
             if (Part.DEVICES in active && opsIds.isNotEmpty())
                 item { OpsWidgetSample(opsIds.size, ::addOps) }
             else if (Part.DEVICES !in active)
                 items(opsIds, key = { "disabled-ops-" + it }) {
-                    DisabledCardRow("巡检与备份") { openWidgetSettings(context) }
+                    DisabledCardRow(Part.DEVICES, "巡检与备份", opsSummary(context), it) {
+                        openWidgetSettings(context)
+                    }
                 }
             if (Part.TRAFFIC in active)
                 items(trafficIds, key = { "traffic" + it }) { id ->
@@ -452,7 +545,12 @@ internal fun WidgetLibrary(
                     }
                 }
             else items(trafficIds, key = { "disabled-traffic-" + it }) { id ->
-                DisabledCardRow(if (ShelfCards.isGroup(context, id)) "套餐余量 · 多订阅" else "节点流量") {
+                DisabledCardRow(
+                    Part.TRAFFIC,
+                    if (ShelfCards.isGroup(context, id)) "套餐余量 · 多订阅" else "节点流量",
+                    trafficSummary(context, id),
+                    id,
+                ) {
                     openWidgetSettings(context)
                 }
             }
@@ -469,32 +567,49 @@ internal fun WidgetLibrary(
                         }
                     }
                 }
-            else items(readingIds, key = { "disabled-read-" + it }) {
-                DisabledCardRow("继续阅读") { openWidgetSettings(context) }
+            else items(readingIds, key = { "disabled-read-" + it }) { id ->
+                DisabledCardRow(Part.READER, "继续阅读", readingSummary(BookWidgets.face(context, id)), id) {
+                    openWidgetSettings(context)
+                }
             }
             if (Part.READ_YOU !in active)
                 items(articleIds, key = { "disabled-article-" + it }) {
-                    DisabledCardRow("最新文章") { openWidgetSettings(context) }
+                    DisabledCardRow(Part.READ_YOU, "最新文章", "账号筛选、标题隐私与模式配置保留", it) {
+                        openWidgetSettings(context)
+                    }
                 }
             if (Part.RSS !in active)
                 items(rssIds, key = { "disabled-rss-" + it }) {
-                    DisabledCardRow("订阅动态") { openWidgetSettings(context) }
+                    DisabledCardRow(Part.RSS, "订阅动态", "未读与服务摘要旧配置保留", it) {
+                        openWidgetSettings(context)
+                    }
                 }
             if (Part.AI !in active)
                 items(quotaIds, key = { "disabled-ai-" + it }) {
-                    DisabledCardRow("AI 订阅") { openWidgetSettings(context) }
+                    DisabledCardRow(Part.AI, "AI 订阅", "额度面板跟随当前账号订阅", it) {
+                        openWidgetSettings(context)
+                    }
                 }
             if (Part.MUSIC !in active) {
                 items(playbackIds, key = { "disabled-playback-" + it }) {
-                    DisabledCardRow("随身听") { openWidgetSettings(context) }
+                    DisabledCardRow(Part.MUSIC, "随身听", "播放隐私与单卡配置保留", it) {
+                        openWidgetSettings(context)
+                    }
                 }
                 RecordStyle.entries.forEach { style ->
-                    items(recordIds[style].orEmpty(), key = { "disabled-record-${style.name}-$it" }) {
-                        DisabledCardRow(style.label) { openWidgetSettings(context) }
+                    items(recordIds[style].orEmpty(), key = { "disabled-record-${style.name}-$it" }) { id ->
+                        DisabledCardRow(
+                            Part.MUSIC,
+                            style.label,
+                            "${style.label} · 隐私隐藏${if (RecordCards.hidden(context, id)) "开启" else "关闭"}",
+                            id,
+                        ) { openWidgetSettings(context) }
                     }
                 }
                 items(musicIds, key = { "disabled-music-" + it }) {
-                    DisabledCardRow("音乐入库") { openWidgetSettings(context) }
+                    DisabledCardRow(Part.MUSIC, "音乐入库", "队列摘要旧配置保留", it) {
+                        openWidgetSettings(context)
+                    }
                 }
             }
             items(
@@ -748,6 +863,12 @@ internal fun CardEditor(
         }
     }
     val rows = widgetReadings(settings, Device.visible(settings).filter { it.name in devices })
+    val previewBox =
+        remember(source) {
+            val options =
+                if (source > 0) AppWidgetManager.getInstance(context).getAppWidgetOptions(source) else Bundle()
+            widgetPreviewBox(options, 250f, 110f)
+        }
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 6.dp)) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
@@ -763,7 +884,8 @@ internal fun CardEditor(
             PlatePreview(
                 face,
                 rows,
-                Modifier.fillMaxWidth().height(154.dp).clip(RoundedCornerShape(18.dp)),
+                Modifier.fillMaxWidth().aspectRatio(previewBox.aspectRatio).clip(RoundedCornerShape(18.dp))
+                    .testTag("card-editor-preview"),
                 style,
             )
             Text("显示设备  ·  ${devices.size} / 6", fontWeight = FontWeight.Bold)

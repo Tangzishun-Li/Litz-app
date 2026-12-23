@@ -101,6 +101,10 @@ class WidgetChoicesTest {
         assertTrue(lyricWide.showSub)
         assertTrue(lyricWide.showPrevious)
         assertEquals(2, lyricWide.titleMaxLines)
+        val lyricMedium = recordCardPlan(RecordStyle.LYRICS, 248, 110, 1f)
+        assertTrue(lyricMedium.showSub)
+        assertFalse(lyricMedium.showBadge)
+        assertFalse(lyricMedium.showPrevious)
 
         val albumWide = recordCardPlan(RecordStyle.ALBUM, 340, 150, 1f)
         assertTrue(albumWide.showBadge)
@@ -122,6 +126,14 @@ class WidgetChoicesTest {
         assertTrue(normal.showIntro)
         assertTrue(normal.showNote)
         assertTrue(normal.showDayLabels)
+    }
+
+    @Test
+    fun previewBoxUsesActualAspectWithinUsableClamp() {
+        assertEquals(132f / 72f, WidgetPreviewBox(132f, 72f).aspectRatio, .001f)
+        assertEquals(250f / 110f, WidgetPreviewBox(0f, 0f).aspectRatio, .001f)
+        assertTrue(WidgetPreviewBox(1000f, 50f).aspectRatio <= 4.2f)
+        assertTrue(WidgetPreviewBox(50f, 1000f).aspectRatio >= 1.15f)
     }
 
     @Test

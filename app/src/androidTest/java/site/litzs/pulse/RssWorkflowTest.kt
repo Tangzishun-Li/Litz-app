@@ -1396,6 +1396,17 @@ class RssWorkflowTest {
             assertFalse(ReaderCards.content(c, 150).second.contains(source.story.title))
             ReaderCards.save(c, session, ReaderFace(enabled = true, titles = true, source = 81))
             assertEquals(source.story.title, ReaderCards.content(c, 150).second)
+            val compactCfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = 1.7f }
+            val compactCtx = c.createConfigurationContext(compactCfg)
+            val compactRoot = ReaderCards.preview(compactCtx, 132, 72)
+                .apply(compactCtx, android.widget.FrameLayout(compactCtx)) as android.view.ViewGroup
+            val compactTitle = compactRoot.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.inbox_title)
+            assertEquals(ReaderCards.content(c, 150).first, compactTitle.text.toString())
+            assertEquals(1, compactTitle.maxLines)
+            assertEquals(android.view.View.VISIBLE, compactTitle.visibility)
+            assertEquals(android.view.View.GONE, compactRoot.findViewById<android.view.View>(
+                site.litzs.pulse.R.id.inbox_lines).visibility)
             val prefs = c.getSharedPreferences("rss-reader-clock", 0)
             ReaderSchedule.save(c, source.account, ReaderPlan(minutes = 30))
             assertEquals(30, prefs.getInt("minutes." + source.account, -1))
