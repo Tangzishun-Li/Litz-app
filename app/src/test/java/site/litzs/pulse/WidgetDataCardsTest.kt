@@ -2,6 +2,7 @@ package site.litzs.pulse
 
 import org.junit.Assert.*
 import org.junit.Test
+import site.litzs.pulse.data.*
 import site.litzs.pulse.ops.*
 import site.litzs.pulse.widget.*
 
@@ -66,7 +67,15 @@ class WidgetDataCardsTest {
         val pending = WidgetRefresh.classify(now, now - 60L, pendingAt = now - 5L)
         assertEquals(RefreshPhase.REFRESHING, pending.phase)
         assertEquals("更新中", pending.short)
-        assertEquals(RefreshPhase.FAILED, WidgetRefresh.classify(now, now - 60L, pendingAt = now - 21L).phase)
+        // A newer data timestamp alone must never turn an unfinished click into success.
+        assertEquals(
+            RefreshPhase.REFRESHING,
+            WidgetRefresh.classify(now, now, pendingAt = now - 5L, dataAdvanced = false).phase,
+        )
+        assertEquals(
+            RefreshPhase.FAILED,
+            WidgetRefresh.classify(now, now - 60L, pendingAt = now - 21L).phase,
+        )
         assertEquals(
             RefreshPhase.REFRESHING,
             WidgetRefresh.classify(
@@ -78,20 +87,133 @@ class WidgetDataCardsTest {
             RefreshPhase.SUCCESS,
             WidgetRefresh.classify(now, now, pendingAt = now - 5L, doneAt = now - 2L, doneOk = true).phase,
         )
-        assertEquals(
-            RefreshPhase.FAILED,
-            WidgetRefresh.classify(now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L, doneOk = false).phase,
-        )
+        val failedRefresh =
+            WidgetRefresh.classify(
+                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L, doneOk = false,
+            )
+        assertEquals(RefreshPhase.FAILED, failedRefresh.phase)
+        assertEquals("刷新失败", failedRefresh.label)
+        assertEquals(now - 60L, failedRefresh.dataAt)
         assertEquals(
             RefreshPhase.SUCCESS,
-            WidgetRefresh.classify(now, now - 60L, pendingAt = now - 5L, changeAt = 4L, changeNow = 5L).phase,
+            WidgetRefresh.classify(
+                now, now - 60L, pendingAt = now - 5L, dataAdvanced = true,
+            ).phase,
         )
         assertEquals(
             RefreshPhase.SUCCESS,
             WidgetRefresh.classify(
-                now, now - 5L, pendingAt = now - 5L, dataCanComplete = true,
+                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L,
+                doneOk = false, dataAdvanced = true,
             ).phase,
         )
+    }
+
+    @Test
+    fun refreshFailureAndTimeoutAutoRecoverAndDuplicateClicksAreBounded() {
+        val failureAt = 1_000L
+        val doneAt = 1_010L
+        val oldData = 900L
+        assertEquals(
+            RefreshPhase.FAILED,
+            WidgetRefresh.classify(
+                doneAt + WidgetRefresh.FAILURE_SECONDS, oldData,
+                pendingAt = failureAt, doneAt = doneAt, doneOk = false, staleAfter = 10_000L,
+            ).phase,
+        )
+        assertEquals(
+            RefreshPhase.IDLE,
+            WidgetRefresh.classify(
+                doneAt + WidgetRefresh.FAILURE_SECONDS + 1L, oldData,
+                pendingAt = failureAt, doneAt = doneAt, doneOk = false, staleAfter = 10_000L,
+            ).phase,
+        )
+        val timeoutEnd = failureAt + WidgetRefresh.PENDING_SECONDS
+        assertEquals(
+            RefreshPhase.FAILED,
+            WidgetRefresh.classify(
+                timeoutEnd + WidgetRefresh.FAILURE_SECONDS, oldData,
+                pendingAt = failureAt, staleAfter = 10_000L,
+            ).phase,
+        )
+        assertEquals(
+            RefreshPhase.IDLE,
+            WidgetRefresh.classify(
+                timeoutEnd + WidgetRefresh.FAILURE_SECONDS + 1L, oldData,
+                pendingAt = failureAt, staleAfter = 10_000L,
+            ).phase,
+        )
+
+        assertFalse(
+            WidgetRefresh.beginAllowed(
+                now = 1_005L, pendingAt = 1_000L, doneAt = 0L, pendingSeconds = 20L,
+            ),
+        )
+        assertTrue(
+            WidgetRefresh.beginAllowed(
+                now = 1_021L, pendingAt = 1_000L, doneAt = 0L, pendingSeconds = 20L,
+            ),
+        )
+        assertTrue(
+            WidgetRefresh.beginAllowed(
+                now = 1_005L, pendingAt = 1_000L, doneAt = 1_002L, pendingSeconds = 20L,
+            ),
+        )
+        assertTrue(WidgetRefresh.matchesAttempt(2L, null))
+        assertTrue(WidgetRefresh.matchesAttempt(2L, 2L))
+        assertFalse(WidgetRefresh.matchesAttempt(2L, 1L))
+    }
+
+    @Test
+    fun dataTokensArePerCardAndDeviceCompletionNeedsChangedReadings() {
+        val rssBefore = widgetDataToken("{\"title\":\"RSS\",\"at\":1}")
+        val rssAfter = widgetDataToken("{\"title\":\"RSS\",\"at\":2}")
+        assertNotEquals(rssBefore, rssAfter)
+        val musicToken = widgetDataToken("{\"title\":\"Song\",\"at\":1}")
+        val unrelatedCard = widgetDataToken("{\"title\":\"RSS\",\"at\":1}")
+        assertEquals(musicToken, widgetDataToken("{\"title\":\"Song\",\"at\":1}"))
+        assertNotEquals(musicToken, unrelatedCard)
+
+        fun node(seen: Long, cpu: Double) =
+            NodeSample(seen, cpu, 4, 40.0, 8.0, 30.0, 100.0, 0.0, 0.0, 1_000L, emptyList())
+        val before = SettingsState(fleet = Fleet(100L, mapOf("pc" to node(100L, 10.0))))
+        val same = SettingsState(fleet = Fleet(100L, mapOf("pc" to node(100L, 10.0))))
+        val changed = SettingsState(fleet = Fleet(101L, mapOf("pc" to node(101L, 11.0))))
+        assertEquals(deviceDataToken(before), deviceDataToken(same))
+        assertNotEquals(deviceDataToken(before), deviceDataToken(changed))
+    }
+
+    @Test
+    fun hiddenMusicNeverRendersTheTrackTitleAndWidgetPrivacyHelpersStayPure() {
+        val g = Glimpse(
+            title = "秘密曲名",
+            note = "飞牛已连接",
+            at = 100L,
+            a = 2,
+            b = 1,
+            c = 3,
+            d = 0,
+        )
+        val hidden = redactMusicGlimpse(g, true)
+        assertEquals("", hidden.title)
+        assertEquals("飞牛已连接", hidden.note)
+        assertEquals(3, hidden.c)
+        assertEquals("已隐藏曲名", musicCardTitle(g, true))
+        assertFalse(musicCardTitle(g, true).contains("秘密曲名"))
+        assertEquals("秘密曲名", musicCardTitle(g, false))
+        assertEquals("队列已暂停", musicCardTitle(g.copy(title = "", note = "队列已暂停"), false))
+    }
+
+    @Test
+    fun compactOpsCardKeepsRefreshEntryAndRedrawActionsStayCacheOnly() {
+        assertEquals(OPS_WIDGET_COMPACT, opsWidgetLayoutKind(140f, 70f, 1f))
+        assertEquals(OPS_WIDGET_COMPACT, opsWidgetLayoutKind(140f, 70f, 1.7f))
+        assertTrue(opsWidgetRefreshVisible(true))
+        assertFalse(opsWidgetRefreshVisible(false))
+        assertEquals(OPS_ACTION_REDRAW, opsWidgetActionKind(OpsWidget.REDRAW_ACTION))
+        assertNotEquals(OPS_ACTION_REFRESH, opsWidgetActionKind(OpsWidget.REDRAW_ACTION))
+        assertEquals(OPS_ACTION_REFRESH, opsWidgetActionKind(OpsWidget.REFRESH_ACTION))
+        assertEquals(OPS_ACTION_OTHER, opsWidgetActionKind(OpsWidget.REFRESH_ACTION + "?"))
     }
 
     @Test
@@ -140,5 +262,13 @@ class WidgetDataCardsTest {
         assertEquals(OPS_WIDGET_STANDARD, opsWidgetLayoutKind(180f, 90f, 1f))
         assertEquals(OPS_WIDGET_COMPACT, opsWidgetLayoutKind(180f, 90f, 1.7f))
         assertEquals(OPS_WIDGET_LARGE, opsWidgetLayoutKind(320f, 140f, 1f))
+        assertTrue(opsWidgetRefreshVisible(true))
+        assertFalse(opsWidgetRefreshVisible(false))
+        assertEquals(OPS_ACTION_REDRAW, opsWidgetActionKind(OpsWidget.REDRAW_ACTION))
+        assertEquals(OPS_ACTION_REFRESH, opsWidgetActionKind(OpsWidget.REFRESH_ACTION))
+        assertEquals(OPS_ACTION_OTHER, opsWidgetActionKind("site.litzs.pulse.OPS_OTHER"))
+        assertTrue(kotlin.math.abs(remoteContentHeight(110f, true) - 62f) < 0.0001f)
+        assertTrue(kotlin.math.abs(remoteContentHeight(110f, false) - 110f) < 0.0001f)
+        assertTrue(remoteContentHeight(60f, true) >= 40f)
     }
 }

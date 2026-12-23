@@ -37,6 +37,17 @@ internal fun deviceDescription(rows: List<DeviceReading>) =
         "${it.device.title}，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，最近采样 ${pulseTime(it.at)}"
     }
 
+/** Per-card data fingerprint: only a real device reading change completes a pending refresh. */
+internal fun deviceDataToken(settings: SettingsState): String = buildString {
+    val pc = settings.savedPcMetrics
+    append(pc?.id).append('|').append(pc?.at).append('|').append(pc?.cpu).append('|')
+        .append(pc?.memoryPercent)
+    settings.fleet?.nodes?.toSortedMap()?.forEach { (key, node) ->
+        append('|').append(key).append(':').append(node?.seen).append(':')
+            .append(node?.cpu).append(':').append(node?.memory).append(':').append(node?.disk)
+    }
+}
+
 internal object WidgetPlate {
     fun render(
         context: Context,
@@ -139,6 +150,38 @@ internal object WidgetPlate {
                 )
             time(headerY, stamp, muted)
             val n = rows.size
+            if (h < 90f) {
+                // The Glance action bar reserves its own 48dp below this bitmap.
+                // Keep the core reading instead of squeezing every row into a short strip.
+                val lead = rows.firstOrNull { it.device.node == "pc" } ?: rows.first()
+                val extra = if (n > 1) "  +" + (n - 1) else ""
+                val seen =
+                    lead.at?.let {
+                        if (now - it > 75 || lead.device.node == "pc") "上次 " + minuteTime(it)
+                        else minuteTime(it)
+                    } ?: "待采样"
+                label(
+                    lead.device.short + extra,
+                    pad,
+                    h * .43f,
+                    min(15f, h * .22f),
+                    ink,
+                    room * .43f,
+                    true,
+                )
+                right(
+                    "CPU " + percent(lead.cpu) + "  内存 " + percent(lead.ram),
+                    w - pad,
+                    h * .43f,
+                    min(14f, h * .20f),
+                    accent,
+                    room * .54f,
+                    true,
+                )
+                if (h >= 66f)
+                    label(seen, pad, h * .73f, min(11f, h * .16f), muted, room * .55f)
+                return@render
+            }
             val cells = WidgetCards.deviceCells(n, room, h, f, textScale)
             val cellW = room / cells
             val cellH = usable / ceil(n.toFloat() / cells)

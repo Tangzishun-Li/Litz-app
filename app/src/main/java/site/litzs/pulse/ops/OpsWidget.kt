@@ -25,6 +25,11 @@ import site.litzs.pulse.widget.sizedLayouts
 internal const val OPS_WIDGET_COMPACT = 0
 internal const val OPS_WIDGET_STANDARD = 1
 internal const val OPS_WIDGET_LARGE = 2
+internal const val OPS_ACTION_OTHER = 0
+internal const val OPS_ACTION_REDRAW = 1
+internal const val OPS_ACTION_REFRESH = 2
+private const val OPS_REDRAW_VALUE = "site.litzs.pulse.OPS_REDRAW"
+private const val OPS_REFRESH_VALUE = "site.litzs.pulse.OPS_REFRESH"
 
 /** Chooses a layout from real launcher dp size and system font scale. */
 internal fun opsWidgetLayoutKind(width: Float, height: Float, fontScale: Float): Int = when {
@@ -35,6 +40,14 @@ internal fun opsWidgetLayoutKind(width: Float, height: Float, fontScale: Float):
     else -> OPS_WIDGET_STANDARD
 }
 
+internal fun opsWidgetActionKind(action: String?): Int = when (action) {
+    OPS_REDRAW_VALUE -> OPS_ACTION_REDRAW
+    OPS_REFRESH_VALUE -> OPS_ACTION_REFRESH
+    else -> OPS_ACTION_OTHER
+}
+
+internal fun opsWidgetRefreshVisible(active: Boolean): Boolean = active
+
 /**
  * Home-screen summary only. OPS_REDRAW and option changes redraw from the current
  * account's cached view; they never start a request. A standard widget update asks
@@ -42,9 +55,9 @@ internal fun opsWidgetLayoutKind(width: Float, height: Float, fontScale: Float):
  * path with feedback. OpsCenter's resulting OPS_REDRAW only redraws.
  */
 class OpsWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
         WidgetListChanges.invalidate()
-        refreshAsync(context, ids)
+        refreshAsync(context, appWidgetIds)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -54,14 +67,16 @@ class OpsWidget : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == REDRAW_ACTION) {
-            redrawAsync(context)
-            return
-        }
-        if (intent.action == REFRESH_ACTION) {
-            val current = ids(context)
-            if (current.isNotEmpty()) refreshAsync(context, current)
-            return
+        when (opsWidgetActionKind(intent.action)) {
+            OPS_ACTION_REDRAW -> {
+                redrawAsync(context)
+                return
+            }
+            OPS_ACTION_REFRESH -> {
+                val current = OpsWidget.ids(context)
+                if (current.isNotEmpty()) refreshAsync(context, current)
+                return
+            }
         }
         super.onReceive(context, intent)
     }
@@ -79,17 +94,18 @@ class OpsWidget : AppWidgetProvider() {
         WidgetListChanges.invalidate()
     }
 
-    private fun refreshAsync(context: Context, ids: IntArray) {
+    private fun refreshAsync(context: Context, widgetIds: IntArray) {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val targets = if (ids.isNotEmpty()) ids else ids(context)
+                val targets = if (widgetIds.isNotEmpty()) widgetIds else OpsWidget.ids(context)
                 if (targets.isEmpty()) return@launch
                 val manager = AppWidgetManager.getInstance(context)
                 val active = Part.DEVICES.enabled(context) && OpsPrefsStore.read(context).enabled
                 if (active) {
                     val now = System.currentTimeMillis() / 1000
                     val began = WidgetRefresh.begin(context, "OPS", now)
+                    val attempt = WidgetRefresh.currentAttempt(context, "OPS")
                     targets.forEach { runCatching { updateOne(context, manager, it) } }
                     if (began) {
                         // Broadcast receivers have a short deadline. Show the last available
@@ -101,7 +117,9 @@ class OpsWidget : AppWidgetProvider() {
                                         it.summary != null && !it.loading && !it.cached && it.message == null
                                     }
                                 }.getOrDefault(false)
-                        WidgetRefresh.complete(context, "OPS", ok, System.currentTimeMillis() / 1000)
+                        WidgetRefresh.complete(
+                            context, "OPS", ok, System.currentTimeMillis() / 1000, attempt,
+                        )
                     }
                 }
                 targets.forEach { runCatching { updateOne(context, manager, it) } }
@@ -226,13 +244,13 @@ class OpsWidget : AppWidgetProvider() {
                         setTextViewText(R.id.ops_widget_detail, detail)
                         setViewVisibility(
                             R.id.ops_widget_title,
-                            if (kind == OPS_WIDGET_COMPACT && fontScale >= 1.45f) View.GONE else View.VISIBLE,
+                            if (kind == OPS_WIDGET_COMPACT) View.GONE else View.VISIBLE,
                         )
                         setViewVisibility(
                             R.id.ops_widget_detail,
                             if (kind == OPS_WIDGET_COMPACT) View.GONE else View.VISIBLE,
                         )
-                        val showRefresh = active && kind != OPS_WIDGET_COMPACT
+                        val showRefresh = opsWidgetRefreshVisible(active)
                         setViewVisibility(
                             R.id.ops_widget_refresh,
                             if (showRefresh) View.VISIBLE else View.GONE,

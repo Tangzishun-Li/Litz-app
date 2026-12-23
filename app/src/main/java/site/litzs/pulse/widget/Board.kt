@@ -28,9 +28,10 @@ internal data class RefreshNotice(
         }
 }
 
-/** Bounded refresh feedback. A click, data timestamp, or explicit completion decides success/failure. */
+/** Bounded refresh feedback: explicit result or this card's changed data, never another card's update. */
 internal object WidgetRefresh {
     const val PENDING_SECONDS = 20L
+    const val FAILURE_SECONDS = 60L
     private const val STORE = "widget-refresh"
     private fun prefs(c: Context) = c.getSharedPreferences(STORE, 0)
 
@@ -42,22 +43,30 @@ internal object WidgetRefresh {
         doneOk: Boolean? = null,
         failed: Boolean = false,
         staleAfter: Long = 6 * 3600L,
-        changeAt: Long = -1L,
-        changeNow: Long = -1L,
-        dataCanComplete: Boolean = false,
+        dataAdvanced: Boolean = false,
         pendingSeconds: Long = PENDING_SECONDS,
     ): RefreshNotice {
         if (pendingAt > 0L) {
-            if (doneAt >= pendingAt && doneOk == true) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
-            if (doneAt >= pendingAt && doneOk == false) return RefreshNotice(RefreshPhase.FAILED, "刷新失败", dataAt)
-            if (changeAt >= 0L && changeNow > changeAt) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
-            if (dataCanComplete && dataAt > 0L && dataAt + 2L >= pendingAt) {
-                return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
+            if (doneAt >= pendingAt) {
+                if (doneOk == true) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
+                if (doneOk == false) {
+                    if (dataAdvanced) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
+                    if (now <= doneAt + FAILURE_SECONDS) {
+                        return RefreshNotice(RefreshPhase.FAILED, "刷新失败", dataAt)
+                    }
+                    // Once the short failure notice expires, show the cached value state again.
+                }
+            } else {
+                if (dataAdvanced) return RefreshNotice(RefreshPhase.SUCCESS, "", dataAt)
+                if (now >= pendingAt && now - pendingAt <= pendingSeconds.coerceAtLeast(1L)) {
+                    return RefreshNotice(RefreshPhase.REFRESHING, "更新中", dataAt)
+                }
+                val timeoutAt = pendingAt + pendingSeconds.coerceAtLeast(1L)
+                if (now <= timeoutAt + FAILURE_SECONDS) {
+                    return RefreshNotice(RefreshPhase.FAILED, "刷新失败", dataAt)
+                }
+                // A timed-out pending click also auto-recovers to the cached state.
             }
-            if (now >= pendingAt && now - pendingAt <= pendingSeconds.coerceAtLeast(1L)) {
-                return RefreshNotice(RefreshPhase.REFRESHING, "更新中", dataAt)
-            }
-            return RefreshNotice(RefreshPhase.FAILED, "刷新失败", dataAt)
         }
         if (failed) return RefreshNotice(RefreshPhase.FAILED, "上次记录", dataAt)
         if (dataAt <= 0L) return RefreshNotice(RefreshPhase.MISSING, "待更新", 0L)
@@ -65,36 +74,55 @@ internal object WidgetRefresh {
         return RefreshNotice(RefreshPhase.IDLE, "", dataAt)
     }
 
+    fun beginAllowed(now: Long, pendingAt: Long, doneAt: Long, pendingSeconds: Long): Boolean {
+        if (pendingAt <= 0L) return true
+        if (doneAt >= pendingAt) return true
+        if (now < pendingAt) return true
+        return now - pendingAt > pendingSeconds.coerceAtLeast(1L)
+    }
+
+    fun matchesAttempt(current: Long, attempt: Long?): Boolean =
+        attempt == null || current == attempt
+
     fun begin(
         c: Context,
         key: String,
         now: Long,
-        change: Long = -1L,
         pendingSeconds: Long = PENDING_SECONDS,
+        dataAt: Long = -1L,
+        dataToken: String? = null,
     ): Boolean {
         val p = prefs(c)
         val pending = p.getLong("$key.pending", 0L)
         val done = p.getLong("$key.done", 0L)
         val window = p.getLong("$key.window", PENDING_SECONDS)
-        if (pending > 0L && done < pending && now >= pending &&
-            now - pending <= window.coerceAtLeast(1L)) return false
-        p.edit()
+        if (!beginAllowed(now, pending, done, window)) return false
+        val attempt = p.getLong("$key.attempt", 0L) + 1L
+        val edit = p.edit()
+            .putLong("$key.attempt", attempt)
             .putLong("$key.pending", now)
             .putLong("$key.done", 0L)
             .putLong("$key.ok", -1L)
-            .putLong("$key.change", change)
             .putLong("$key.window", pendingSeconds.coerceAtLeast(1L))
-            .apply()
+            .putLong("$key.baseAt", dataAt)
+        if (dataToken != null) edit.putString("$key.baseToken", dataToken)
+        else edit.remove("$key.baseToken")
+        edit.apply()
         return true
     }
 
-    fun complete(c: Context, key: String, ok: Boolean, now: Long) {
-        prefs(c).edit().putLong("$key.done", now).putLong("$key.ok", if (ok) 1L else 0L).apply()
+    fun currentAttempt(c: Context, key: String): Long = prefs(c).getLong("$key.attempt", 0L)
+
+    fun complete(c: Context, key: String, ok: Boolean, now: Long, attempt: Long? = null) {
+        val p = prefs(c)
+        if (attempt != null && !matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return
+        if (p.getLong("$key.pending", 0L) <= 0L) return
+        p.edit().putLong("$key.done", now).putLong("$key.ok", if (ok) 1L else 0L).apply()
     }
 
     fun clear(c: Context, key: String) {
         prefs(c).edit().remove("$key.pending").remove("$key.done").remove("$key.ok")
-            .remove("$key.change").remove("$key.window").apply()
+            .remove("$key.window").remove("$key.baseAt").remove("$key.baseToken").apply()
     }
 
     fun notice(
@@ -104,30 +132,40 @@ internal object WidgetRefresh {
         dataAt: Long,
         failed: Boolean = false,
         staleAfter: Long = 6 * 3600L,
-        change: Long = -1L,
-        dataCanComplete: Boolean = false,
+        dataToken: String? = null,
     ): RefreshNotice {
         val p = prefs(c)
         val pending = p.getLong("$key.pending", 0L)
         val done = p.getLong("$key.done", 0L)
         val okRaw = p.getLong("$key.ok", -1L)
-        val changeAt = p.getLong("$key.change", -1L)
         val window = p.getLong("$key.window", PENDING_SECONDS)
+        val baseAt = p.getLong("$key.baseAt", -1L)
+        val baseToken = p.getString("$key.baseToken", null)
         val ok = when (okRaw) {
             1L -> true
             0L -> false
             else -> null
         }
+        val dataAdvanced =
+            (baseAt >= 0L && dataAt > baseAt) ||
+                (baseToken != null && dataToken != null && dataToken != baseToken)
         val result = classify(
-            now, dataAt, pending, done, ok, failed, staleAfter, changeAt, change, dataCanComplete,
+            now, dataAt, pending, done, ok, failed, staleAfter, dataAdvanced,
             pendingSeconds = window,
         )
-        if (result.phase == RefreshPhase.SUCCESS && pending > 0L) clear(c, key)
+        if (pending > 0L) {
+            val expiredFailure =
+                (done >= pending && ok == false && now > done + FAILURE_SECONDS) ||
+                    (done < pending && now > pending + window.coerceAtLeast(1L) + FAILURE_SECONDS)
+            if (result.phase == RefreshPhase.SUCCESS || expiredFailure) clear(c, key)
+        }
         return result
     }
 }
 
 internal data class WidgetVariant(val width: Float, val height: Float)
+
+internal fun widgetDataToken(raw: String?): String = raw.orEmpty().hashCode().toString()
 
 internal object WidgetSizing {
     const val MAX_VARIANTS = 4
@@ -227,12 +265,19 @@ internal object WidgetCards {
         width < 262f || height < 96f || fontScale > 1.25f
 }
 
+internal fun redactMusicGlimpse(g: Glimpse, hidden: Boolean): Glimpse =
+    if (hidden) g.copy(title = "") else g
+
+internal fun musicCardTitle(g: Glimpse, hidden: Boolean): String =
+    if (hidden) "已隐藏曲名" else g.title.ifEmpty { g.note.ifEmpty { "打开选曲" } }
+
 internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: Float = 1f) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     var literary: Typeface? = null
     var notice: RefreshNotice? = null
     var editVisible: Boolean = false
     var refreshEnabled: Boolean = true
+    var musicHidden: Boolean = false
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val heavy = Typeface.create("sans-serif", Typeface.BOLD)
     val pad = min(18f, max(10f, w * .05f))
@@ -461,7 +506,7 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
                 pad, h * .44f, min(h * .18f, 22f), ink, l, true,
             )
             if (big && !largeText)
-                label(g.title.ifEmpty { g.note.ifEmpty { "打开选曲" } }, pad, h * .61f, 12f, ink, l)
+                label(musicCardTitle(g, musicHidden), pad, h * .61f, 12f, ink, l)
             label(
                 if (hasData) {
                     "已入库 " + g.c + (if (g.d > 0) "  ·  失败 " + g.d else "")
@@ -604,6 +649,7 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
                 it.notice = notice
                 it.editVisible = editVisible
                 it.refreshEnabled = refreshEnabled
+                it.musicHidden = MusicRoutes.prefs(context).getBoolean("hide-song", false)
             }.draw()
             return b
         }

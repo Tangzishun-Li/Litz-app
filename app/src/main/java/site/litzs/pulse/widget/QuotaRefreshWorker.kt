@@ -46,6 +46,7 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
             QuotaAlerts.onModuleChanged(context, false)
             return Result.success()
         }
+        var quotaAttempt: Long? = null
         return try {
             if (inputData.getBoolean("redraw", false)) {
                 QuotaWidgetProvider.update(context, afterReset = true)
@@ -61,6 +62,7 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
             }
             if (!shouldRefresh) return Result.success()
             WidgetRefresh.begin(context, "AI", System.currentTimeMillis() / 1000)
+            quotaAttempt = WidgetRefresh.currentAttempt(context, "AI")
             QuotaWidgetProvider.update(context, afterReset = false, schedule = false)
             val failed = QuotaService(context).refreshVisible()
             val fileOk = try {
@@ -72,14 +74,18 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
                 false
             }
             val ok = failed.isEmpty() && fileOk
-            WidgetRefresh.complete(context, "AI", ok, System.currentTimeMillis() / 1000)
+            WidgetRefresh.complete(
+                context, "AI", ok, System.currentTimeMillis() / 1000, quotaAttempt,
+            )
             QuotaWidgetProvider.update(context)
             if (QuotaAlerts.enabled(context)) QuotaAlerts.evaluate(context)
             if (ok) Result.success() else Result.failure()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            WidgetRefresh.complete(context, "AI", false, System.currentTimeMillis() / 1000)
+            WidgetRefresh.complete(
+                context, "AI", false, System.currentTimeMillis() / 1000, quotaAttempt,
+            )
             runCatching { QuotaWidgetProvider.update(context) }
             Result.failure()
         }

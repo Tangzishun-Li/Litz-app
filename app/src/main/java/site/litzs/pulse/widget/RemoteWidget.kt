@@ -22,6 +22,12 @@ import kotlinx.coroutines.coroutineScope
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.data.*
 
+internal const val REMOTE_ACTION_BAR_DP = 48f
+
+/** The action bar gets its own row; the bitmap never renders underneath it. */
+internal fun remoteContentHeight(height: Float, hasActions: Boolean): Float =
+    if (hasActions) (height - REMOTE_ACTION_BAR_DP).coerceAtLeast(40f) else height
+
 class RemoteWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
@@ -62,19 +68,22 @@ class RemoteWidget : GlanceAppWidget() {
             val size = LocalSize.current
             val now = System.currentTimeMillis() / 1000
             val dataAt = rows.mapNotNull { it.at }.maxOrNull() ?: 0L
+            val dataToken = deviceDataToken(settings)
             val notice =
                 if (on) WidgetRefresh.notice(
-                    context, "DEVICES", now, dataAt, staleAfter = 6 * 3600L, dataCanComplete = true,
+                    context, "DEVICES", now, dataAt, staleAfter = 6 * 3600L,
+                    dataToken = dataToken,
                 ) else RefreshNotice(RefreshPhase.IDLE, "")
+            val contentHeight = remoteContentHeight(size.height.value, on)
             val bitmap =
-                remember(face, rows, style, size, pixelBudget, now / 60, on, notice) {
+                remember(face, rows, style, size, pixelBudget, now / 60, on, notice, contentHeight) {
                     if (on)
                         WidgetPlate.render(
                             context,
                             face,
                             rows,
                             size.width.value,
-                            size.height.value,
+                            contentHeight,
                             now,
                             style,
                             pixelBudget,
@@ -100,18 +109,24 @@ class RemoteWidget : GlanceAppWidget() {
                         .setData(Uri.parse("pulse-widget://options/$widgetId"))
                         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
                 )
-            Box(GlanceModifier.fillMaxSize().cornerRadius(22.dp)) {
+            Column(GlanceModifier.fillMaxSize().cornerRadius(22.dp)) {
                 Image(
                     ImageProvider(bitmap),
                     if (on && rows.isEmpty()) "设备监控，请选择显示的设备"
                     else if (on) deviceDescription(rows) +
                         (if (notice.visible) "，" + notice.short else "")
                     else "设备监控已关闭",
-                    GlanceModifier.fillMaxSize().clickable(open),
+                    if (on) GlanceModifier.fillMaxWidth().defaultWeight().clickable(open)
+                    else GlanceModifier.fillMaxSize().clickable(open),
                     contentScale = ContentScale.FillBounds,
                 )
                 if (on) {
-                    Row(GlanceModifier.fillMaxWidth().height(48.dp)) {
+                    Row(
+                        GlanceModifier.fillMaxWidth().height(48.dp)
+                            .background(ColorProvider(Color(0xFF17283E)))
+                            .cornerRadius(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
                             "编辑",
                             style = TextStyle(
@@ -120,7 +135,7 @@ class RemoteWidget : GlanceAppWidget() {
                             ),
                             modifier =
                                 GlanceModifier.width(64.dp).fillMaxHeight()
-                                    .background(ColorProvider(Color(0x9917283E)))
+                                    .background(ColorProvider(Color(0xFF24384F)))
                                     .cornerRadius(12.dp).clickable(edit),
                         )
                         Spacer(GlanceModifier.defaultWeight().fillMaxHeight().clickable(edit))
@@ -135,7 +150,7 @@ class RemoteWidget : GlanceAppWidget() {
                             modifier =
                                 GlanceModifier.width(72.dp)
                                     .fillMaxHeight()
-                                    .background(ColorProvider(Color(0x9917283E)))
+                                    .background(ColorProvider(Color(0xFF24384F)))
                                     .cornerRadius(12.dp)
                                     .clickable(callback(if (singlePc) "sample" else "fleet")),
                         )

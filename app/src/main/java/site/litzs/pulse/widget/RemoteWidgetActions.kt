@@ -52,15 +52,27 @@ class RemoteWidgetActions : ActionCallback {
         if (action == "sample") {
             val profile = settings.pairing ?: return
             val began = WidgetRefresh.begin(
-                context, "DEVICES", System.currentTimeMillis() / 1000, pendingSeconds = 120L,
+                context,
+                "DEVICES",
+                System.currentTimeMillis() / 1000,
+                pendingSeconds = 120L,
+                dataToken = deviceDataToken(settings),
             )
             if (!began) return
             runCatching { RemoteWidget().update(context, glanceId) }
             PcSampleWorker.enqueue(context, profile)
             return
         }
+        var fleetAttempt: Long? = null
         if (action == "fleet") {
-            if (!WidgetRefresh.begin(context, "DEVICES", System.currentTimeMillis() / 1000)) return
+            val began = WidgetRefresh.begin(
+                context,
+                "DEVICES",
+                System.currentTimeMillis() / 1000,
+                dataToken = deviceDataToken(settings),
+            )
+            if (!began) return
+            fleetAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
             runCatching { RemoteWidget().update(context, glanceId) }
         }
         val previous =
@@ -74,7 +86,9 @@ class RemoteWidgetActions : ActionCallback {
         if (action == "fleet" || action == "rss") {
             val profile = repository.networkPairing() ?: run {
                 if (action == "fleet") {
-                    WidgetRefresh.complete(context, "DEVICES", false, System.currentTimeMillis() / 1000)
+                    WidgetRefresh.complete(
+                        context, "DEVICES", false, System.currentTimeMillis() / 1000, fleetAttempt,
+                    )
                 }
                 return
             }
@@ -102,7 +116,11 @@ class RemoteWidgetActions : ActionCallback {
                     "请求失败 · " + if (action == "rss") site.litzs.pulse.data.rssMessage(e)
                         else "网络或服务不可用"
                 }
-            if (action == "fleet") WidgetRefresh.complete(context, "DEVICES", ok, System.currentTimeMillis() / 1000)
+            if (action == "fleet") {
+                WidgetRefresh.complete(
+                    context, "DEVICES", ok, System.currentTimeMillis() / 1000, fleetAttempt,
+                )
+            }
             if (action == "rss" && !site.litzs.pulse.data.RssRequests.active(context, ticket)) return
             repository.saveWidgetSnapshot(snapshot.copy(message = message, stationMessage = true))
             RemoteWidget().update(context, glanceId)

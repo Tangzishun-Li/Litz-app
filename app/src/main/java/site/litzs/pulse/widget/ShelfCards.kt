@@ -20,7 +20,12 @@ class TrafficGroupCard : ShelfProvider(Part.TRAFFIC)
 
 class RssCard : ShelfProvider(Part.RSS)
 
-class MusicCard : ShelfProvider(Part.MUSIC)
+class MusicCard : ShelfProvider(Part.MUSIC) {
+    companion object {
+        /** Client privacy/settings updates call this to refresh every music-library widget. */
+        fun redraw(c: Context) = ShelfCards.redraw(c, Part.MUSIC)
+    }
+}
 
 class ReadingCard : ShelfProvider(Part.READER)
 
@@ -53,8 +58,12 @@ class ShelfTouch : BroadcastReceiver() {
         if (!part.enabled(c) || !ShelfCards.installed(c, part)) return
         val now = System.currentTimeMillis() / 1000
         val key = "shelf:" + part.name
-        val changeAt = Highlights.changes.value.toLong()
-        if (!WidgetRefresh.begin(c, key, now, changeAt)) return
+        val before = Highlights.get(c, part)
+        val started = WidgetRefresh.begin(
+            c, key, now, dataAt = before.at, dataToken = ShelfCards.shelfDataToken(c, part),
+        )
+        if (!started) return
+        val attempt = WidgetRefresh.currentAttempt(c, key)
         ShelfCards.redraw(c, part)
         val request =
             OneTimeWorkRequestBuilder<ShelfWorker>()
@@ -62,7 +71,7 @@ class ShelfTouch : BroadcastReceiver() {
                 .setInputData(workDataOf("part" to part.name, "manual" to true))
                 .build()
         val manager = WorkManager.getInstance(c)
-        manager.enqueueUniqueWork("shelf-" + part.name, ExistingWorkPolicy.KEEP, request)
+        manager.enqueueUniqueWork("shelf-" + part.name, ExistingWorkPolicy.REPLACE, request)
         val live = manager.getWorkInfoByIdLiveData(request.id)
         var settled = false
         val observer =
@@ -71,10 +80,9 @@ class ShelfTouch : BroadcastReceiver() {
                     if (settled || info == null || !info.state.isFinished) return
                     settled = true
                     live.removeObserver(this)
-                    val ok = info.state == androidx.work.WorkInfo.State.SUCCEEDED &&
-                        Highlights.changes.value.toLong() > changeAt
+                    val ok = info.state == androidx.work.WorkInfo.State.SUCCEEDED
                     WidgetRefresh.complete(
-                        c.applicationContext, key, ok, System.currentTimeMillis() / 1000,
+                        c.applicationContext, key, ok, System.currentTimeMillis() / 1000, attempt,
                     )
                     ShelfCards.redraw(c.applicationContext, part)
                 }
@@ -131,6 +139,14 @@ internal object ShelfCards {
     fun hasTrafficCard(c: Context, id: Int) =
         AppWidgetManager.getInstance(c).getAppWidgetInfo(id)?.provider == provider(c, Part.TRAFFIC) || isGroup(c,id)
 
+    fun shelfDataToken(c: Context, part: Part): String =
+        widgetDataToken(c.getSharedPreferences("highlights", 0).getString(part.name, null))
+
+    private fun cardGlimpse(c: Context, p: Part, g: Glimpse): Glimpse =
+        if (p == Part.MUSIC)
+            redactMusicGlimpse(g, MusicRoutes.prefs(c).getBoolean("hide-song", false))
+        else g
+
     fun forgetAccount(c: Context, account: String) {
         val prefs = selections(c)
         prefs.all.forEach{(key,value)->
@@ -170,7 +186,11 @@ internal object ShelfCards {
                     Board.render(c, 308f, 140f, 300000) {
                         if (p == Part.READER)
                             reading(c, choice, BookWidgets.current(c, choice, Highlights.get(c, p)))
-                        else shelf(p, Highlights.get(c, p).let { if(p==Part.TRAFFIC && group)it.copy(d=1) else it })
+                        else shelf(
+                            p,
+                            cardGlimpse(c, p, Highlights.get(c, p))
+                                .let { if(p==Part.TRAFFIC && group)it.copy(d=1) else it },
+                        )
                     },
                 )
             }
@@ -290,14 +310,16 @@ internal object ShelfCards {
         val ids = ids(c,p)
         if (ids.isEmpty()) return
         val g = Highlights.get(c, p)
+        val hiddenMusic = p == Part.MUSIC && MusicRoutes.prefs(c).getBoolean("hide-song", false)
         val now = System.currentTimeMillis() / 1000
         ids.forEach { id ->
-            val content =
+            val rawContent =
                 when (p) {
                     Part.TRAFFIC -> current(c, id, g)
                     Part.READER -> BookWidgets.current(c, BookWidgets.face(c, id), g)
                     else -> g
                 }
+            val content = if (p == Part.MUSIC) redactMusicGlimpse(rawContent, hiddenMusic) else rawContent
             val failed = when (p) {
                 Part.RSS -> content.note == "订阅源不可用"
                 else -> false
@@ -306,7 +328,7 @@ internal object ShelfCards {
                 if (p == Part.READER || !p.enabled(c)) null
                 else WidgetRefresh.notice(
                     c, "shelf:" + p.name, now, content.at, failed = failed, staleAfter = 6 * 3600L,
-                    change = Highlights.changes.value.toLong(),
+                    dataToken = shelfDataToken(c, p),
                 )
             val result =
                 sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, budget ->
