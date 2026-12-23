@@ -3,20 +3,19 @@ import SwiftUI
 
 struct Logo: View {
     let size: CGFloat
-    private static let swallow = Bundle.main.url(forResource: "Swallow", withExtension: "png")
+    private static let logo = Bundle.main.url(forResource: "Litz", withExtension: "png")
         .flatMap { NSImage(contentsOf: $0) }
 
     var body: some View {
         Group {
-            if let picture = Self.swallow {
+            if let picture = Self.logo {
                 Image(nsImage: picture).resizable().interpolation(.high)
             } else {
-                Image(systemName: "bird.fill").foregroundStyle(Color.foam)
+                Image(systemName: "pawprint.fill").foregroundStyle(Color.foam)
                     .frame(width: size, height: size).background(Color.navy)
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous))
         .accessibilityHidden(true)
     }
 }

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/brand/Litz.png" alt="Litz 纸燕" width="112">
+  <img src="docs/brand/Litz.png" alt="Litz 橘猫图标" width="112">
 </p>
 
 <h1 align="center">Litz</h1>

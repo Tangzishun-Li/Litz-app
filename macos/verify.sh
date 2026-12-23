@@ -54,7 +54,7 @@ mkdir -p "$proof/MacOS" "$proof/Resources" build/previews
 cp Resources/Info.plist "$proof/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier site.litzs.capture' \
     -c 'Set :CFBundleExecutable Capture' "$proof/Info.plist"
-cp "$bundle/Resources/WenKai.ttf" "$bundle/Resources/Swallow.png" "$proof/Resources/"
+cp "$bundle/Resources/WenKai.ttf" "$bundle/Resources/Litz.png" "$proof/Resources/"
 xcrun swiftc "${flags[@]}" -D LITZ_CAPTURE Core/*.swift Computer/*.swift Shared/*.swift App/*.swift Tools/Capture.swift \
     -o "$proof/MacOS/Capture"
 "$proof/MacOS/Capture" "$PWD/build/previews"

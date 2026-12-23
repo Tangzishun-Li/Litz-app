@@ -67,8 +67,7 @@ internal fun PhoneGate(content: @Composable () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            Image(painterResource(R.drawable.ic_launcher_foreground),null,
-                Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(ColorLitz))
+            Image(painterResource(R.drawable.litz_mark),null,Modifier.size(56.dp))
             Strong("Litz",32)
         }
         Image(painterResource(R.drawable.art_coast),null,
@@ -133,8 +132,7 @@ internal fun StartingPanel() {
         }
         Column(Modifier.systemBarsPadding().offset(y=(-28).dp),
             horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-            Image(painterResource(R.drawable.ic_launcher_foreground),null,
-                Modifier.size(100.dp).clip(CircleShape).background(ColorLitz))
+            Image(painterResource(R.drawable.litz_mark),null,Modifier.size(100.dp))
             Spacer(Modifier.height(14.dp))
             Box(Modifier.graphicsLayer { alpha=.50f+.50f*sun.value; translationY=(1f-sun.value)*7.dp.toPx() }) {
                 Strong("Litz", 30, Navy)

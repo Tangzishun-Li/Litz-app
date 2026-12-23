@@ -11,7 +11,7 @@ mkdir -p "$host/Contents/MacOS" "$host/Contents/Resources" "$widget/Contents/Mac
 cp Resources/Info.plist "$host/Contents/Info.plist"
 cp Resources/Widget.plist "$widget/Contents/Info.plist"
 cp Resources/*.entitlements "$stage"
-cp Resources/Swallow.png "$host/Contents/Resources/"
+cp Resources/Litz.png "$host/Contents/Resources/"
 cp ../app/src/main/res/font/lxgw_wenkai_medium.ttf "$host/Contents/Resources/WenKai.ttf"
 cp ../app/src/main/assets/licenses/LXGWWenKai-OFL.txt ../LICENSE "$host/Contents/Resources/"
 revision=$(git rev-parse HEAD 2>/dev/null || echo source)
@@ -42,7 +42,7 @@ fi
 plutil -lint "$host/Contents/Info.plist" "$widget/Contents/Info.plist" "$stage"/*.entitlements
 xcrun swiftc "${flags[@]}" Tools/Icon.swift -o "$stage/icon"
 mkdir "$stage/Litz.iconset"
-"$stage/icon" Resources/Swallow.png "$stage/Litz.iconset"
+"$stage/icon" Resources/Litz.png "$stage/Litz.iconset"
 xcrun iconutil -c icns "$stage/Litz.iconset" -o "$host/Contents/Resources/Litz.icns"
 
 xcrun swiftc "${flags[@]}" -module-name Litz Core/*.swift Computer/*.swift Shared/*.swift App/*.swift \

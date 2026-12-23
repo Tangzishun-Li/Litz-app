@@ -64,7 +64,7 @@ class InteractionRegressionTest {
         tap(label)
     }
 
-    @Test fun launcherShapesStayInsideTheAdaptiveMaskAndThemedEyeStaysClear() {
+    @Test fun launcherShapesStayInsideTheAdaptiveMaskAndThemedCatEyesStayClear() {
         val context = c
         fun render(id: Int): android.graphics.Bitmap {
             val pixels = android.graphics.Bitmap.createBitmap(324, 324, android.graphics.Bitmap.Config.ARGB_8888)
@@ -75,6 +75,7 @@ class InteractionRegressionTest {
         }
         val art = render(R.drawable.ic_launcher_foreground)
         val mono = render(R.drawable.ic_launcher_mono)
+        val notification = render(R.drawable.ic_litz_notification)
         for (bitmap in listOf(art, mono)) {
             var visible = 0
             for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
@@ -87,9 +88,18 @@ class InteractionRegressionTest {
             }
             assertTrue(visible > 5000)
         }
-        assertTrue(android.graphics.Color.alpha(art.getPixel(203, 130)) > 200)
-        assertTrue(android.graphics.Color.alpha(mono.getPixel(203, 130)) < 16)
-        assertTrue(android.graphics.Color.alpha(mono.getPixel(196, 130)) > 200)
+        // Full-colour cat eye stays opaque; the monochrome silhouette keeps the
+        // same eye as a clear cutout while preserving opaque head/star pixels.
+        assertTrue(android.graphics.Color.alpha(art.getPixel(155, 147)) > 200)
+        assertTrue(android.graphics.Color.alpha(mono.getPixel(155, 147)) < 16)
+        assertTrue(android.graphics.Color.alpha(mono.getPixel(151, 98)) > 200)
+        assertTrue(android.graphics.Color.alpha(art.getPixel(151, 98)) > 200)
+        var notificationVisible = 0
+        for (y in 0 until notification.height) for (x in 0 until notification.width) {
+            if (android.graphics.Color.alpha(notification.getPixel(x, y)) >= 128) notificationVisible++
+        }
+        assertTrue(notificationVisible > 5000)
+        assertTrue(android.graphics.Color.alpha(notification.getPixel(0, 0)) < 16)
     }
 
     @Test fun providerListSettlesAndAbandonedKeyIsNotRetained() {

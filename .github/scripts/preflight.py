@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from xml.etree import ElementTree
@@ -32,6 +33,48 @@ def bash_program():
         return next((p for p in (git.parents[1] / "bin/bash.exe", git.parents[1] / "usr/bin/bash.exe")
                      if p.is_file()), None)
     return shutil.which("bash")
+
+
+def brand_assets():
+    """Keep the finalized orange-cat brand resources and their alpha contract."""
+    expected = {
+        "docs/brand/Litz.png": (1254, 1254, 6),
+        "docs/brand/adaptive.png": (1000, 435, None),
+        "macos/Resources/Litz.png": (1254, 1254, 6),
+        "app/src/main/res/drawable-nodpi/litz_mark.png": (768, 768, 6),
+        "app/src/main/res/drawable-nodpi/ic_launcher_foreground.png": (432, 432, 6),
+    }
+    for relative, (width, height, color_type) in expected.items():
+        path = ROOT / relative
+        if not path.is_file():
+            raise SystemExit(f"Missing brand asset {relative}")
+        data = path.read_bytes()
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            raise SystemExit(f"Invalid PNG signature in {relative}")
+        actual = struct.unpack(">II", data[16:24])
+        if actual != (width, height):
+            raise SystemExit(f"Unexpected PNG size in {relative}: {actual}")
+        if color_type is not None and data[25] != color_type:
+            raise SystemExit(f"{relative} must keep RGBA transparency")
+    if (ROOT / "docs/brand/Litz.png").read_bytes() != (ROOT / "macos/Resources/Litz.png").read_bytes():
+        raise SystemExit("macOS shared orange-cat source differs from docs/brand/Litz.png")
+    for removed in (
+        "docs/brand/Litz.svg",
+        "app/src/main/res/drawable/ic_launcher_foreground.xml",
+        "app/src/main/res/drawable/litz_mark.xml",
+        "app/src/main/res/drawable-v31/litz_flight.xml",
+        "macos/Resources/Swallow.png",
+    ):
+        if (ROOT / removed).exists():
+            raise SystemExit(f"Legacy paper-bird brand asset still present: {removed}")
+    if "alt=\"Litz 橘猫图标\"" not in (ROOT / "README.md").read_text(encoding="utf-8"):
+        raise SystemExit("README brand alt text must identify the orange cat")
+    if "#FCF5EF" not in (ROOT / "app/src/main/res/drawable/ic_launcher_background.xml").read_text(encoding="utf-8"):
+        raise SystemExit("Adaptive icon background must match the master cream plate")
+    for mono in ("app/src/main/res/drawable/ic_launcher_mono.xml", "app/src/main/res/drawable/ic_litz_notification.xml"):
+        text = (ROOT / mono).read_text(encoding="utf-8")
+        if "<vector" not in text or "android:pathData=\"M" not in text:
+            raise SystemExit(f"Missing monochrome cat vector path in {mono}")
 
 
 def check_sources(files):
@@ -67,6 +110,7 @@ def main():
     releases.check_history()
     name, code = gradle(Path("app/build.gradle.kts").read_text(encoding="utf-8"))
     print(f"Litz {name} ({code}) verified against the signed upgrade history", flush=True)
+    brand_assets()
     check_sources(paths())
     for script in ("check-docs.py", "test-plan.py", "test_release_history.py", "test_docker_ci.py"):
         subprocess.run([sys.executable, "-B", str(Path(__file__).with_name(script))], check=True)

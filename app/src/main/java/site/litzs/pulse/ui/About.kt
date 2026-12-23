@@ -43,7 +43,7 @@ internal fun visit(c: Context, url: String) {
         item {
             PanelBox(color=ColorLitz) {
                 Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                    Image(painterResource(R.drawable.ic_launcher_foreground),null,Modifier.size(80.dp))
+                    Image(painterResource(R.drawable.litz_mark),null,Modifier.size(80.dp))
                     Column{
                         Strong("Litz",32,Color.White)
                         Small("Android　"+BuildConfig.VERSION_NAME+"　/　"+BuildConfig.VERSION_CODE, Foam)

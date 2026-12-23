@@ -84,9 +84,9 @@ impl Shell {
                 let (brand, response) = button(ui, ui.available_width(), 52., "Litz · 工作台");
                 let logo =
                     Rect::from_center_size(brand.left_center() + vec2(26., 0.), vec2(40., 40.));
-                egui::Image::new((self.art.logo.id(), logo.size()))
-                    .corner_radius(12)
-                    .paint_at(ui, logo);
+                // The shared cat master carries its own transparent rounded plate;
+                // do not clip it a second time.
+                egui::Image::new((self.art.logo.id(), logo.size())).paint_at(ui, logo);
                 if !compact {
                     label(
                         ui,
