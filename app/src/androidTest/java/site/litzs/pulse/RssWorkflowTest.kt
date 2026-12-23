@@ -4471,6 +4471,12 @@ class RssWorkflowTest {
             val manual = readerCardScheduleSummary(ReaderFace(enabled = true, titles = true), shelf, ReaderPlan())
             assertTrue(manual.contains("仅手动"))
             assertFalse(manual.contains("后台最短 15 分钟"))
+            val onOpen = readerCardScheduleSummary(ReaderFace(enabled = true, titles = true), shelf, ReaderPlan(onStart = true))
+            assertTrue(onOpen.contains("打开最新文章时同步"))
+            assertFalse(onOpen.contains("仅手动"))
+            ReaderSchedule.save(c, who, ReaderPlan(onStart = true))
+            assertTrue(ReaderCards.sample(c).sync.contains("打开时同步"))
+            ReaderSchedule.save(c, who, ReaderPlan())
         } finally {
             ReaderSchedule.changed(c, priorOwner)
             restoreTestPrefs(sections, priorSections)
@@ -4530,6 +4536,117 @@ class RssWorkflowTest {
                 afterStar.map { it.token }.toSet().intersect(arrived.map { it.token }.toSet()).isEmpty())
         } finally {
             session?.stop()
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun articleWidgetFiltersByScopeKindUnreadStarAndRevocationClearsRows() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val who = readerScope("fixture", "w76-filter", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val directory = RssSnapshot(
+            listOf(FeedCategory(9, "自然笔记"), FeedCategory(10, "城市观察")),
+            listOf(
+                Feed(81, "河岸观察", "", 0, false, 9),
+                Feed(82, "湿地画报", "", 0, false, 9),
+                Feed(91, "城市周刊", "", 0, false, 10),
+            ),
+            now - 300,
+        )
+        fun story(id: String, feed: Long, title: String, source: String, folder: String, category: Long,
+                  unread: Boolean, starred: Boolean, section: Kind? = null) = Story(
+            RssEntry(id, feed, title, "https://example.invalid/$id", now - 900, "合成摘要", unread, starred, null, null),
+            source, folder, category, Kind.Article, section = section,
+        )
+        val stories = listOf(
+            story("filter-a", 81, "合成潮汐观察", "河岸观察", "自然笔记", 9, true, false),
+            story("filter-b", 82, "合成海岸清晨", "湿地画报", "自然笔记", 9, false, true),
+            story("filter-c", 91, "合成城市来信", "城市周刊", "城市观察", 10, true, true, Kind.Video),
+            story("filter-d", 91, "合成已读来信", "城市周刊", "城市观察", 10, false, false),
+        )
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear()
+                .putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            fun publish(list: List<Story> = stories, at: Long = directory.fetchedAt) {
+                ReaderCards.publish(c, who, ReaderShelf(rows = list, directory = directory.copy(fetchedAt = at)))
+            }
+            fun ids() = ReaderCards.currentLines(c).map { it.id }
+
+            publish()
+            assertEquals(listOf("filter-a", "filter-b", "filter-c", "filter-d"), ids())
+
+            glance.edit().putString("mode.$who", "Unread").apply()
+            publish()
+            assertEquals(listOf("filter-a", "filter-c"), ids())
+            assertEquals("未读 2", ReaderCards.sample(c).title)
+
+            glance.edit().putString("mode.$who", "Stars").apply()
+            publish()
+            assertEquals(listOf("filter-b", "filter-c"), ids())
+            assertEquals("星标 2", ReaderCards.sample(c).title)
+
+            glance.edit().putString("mode.$who", "All").putLong("feed.$who", 81L).apply()
+            publish()
+            assertEquals(listOf("filter-a"), ids())
+            assertEquals("河岸观察", ReaderCards.sample(c).scope)
+
+            glance.edit().putLong("feed.$who", 0L).putLong("folder.$who", 10L).apply()
+            publish()
+            assertEquals(listOf("filter-c", "filter-d"), ids())
+            assertEquals("城市观察", ReaderCards.sample(c).scope)
+
+            glance.edit().putLong("folder.$who", -1L).putString("kind.$who", Kind.Video.code).apply()
+            publish()
+            assertEquals(listOf("filter-c"), ids())
+            assertEquals(Kind.Video.label, ReaderCards.sample(c).scope)
+
+            val videoToken = ReaderCards.currentLines(c).single().token
+            assertEquals("filter-c", ReaderCards.claimTarget(c, videoToken))
+            glance.edit().remove("kind.$who").putString("mode.$who", "Unread").apply()
+            publish()
+            assertNull(ReaderCards.claimTarget(c, videoToken))
+            assertEquals(listOf("filter-a", "filter-c"), ids())
+
+            glance.edit().putString("mode.$who", "All").apply()
+            publish()
+            val syncAt = now - 300L
+            assertEquals(syncAt, ReaderCards.sample(c).syncedAt)
+            assertTrue(ReaderCards.sample(c).sync.contains("上次同步"))
+            val before = ReaderCards.currentLines(c).map { it.token }
+            val renamed = stories.map { it.copy(entry = it.entry.copy(id = "next-" + it.entry.id)) }
+            publish(renamed, 0L)
+            assertEquals(syncAt, ReaderCards.sample(c).syncedAt)
+            assertTrue(ReaderCards.sample(c).sync.contains("上次同步"))
+            assertTrue(before.toSet().intersect(ReaderCards.currentLines(c).map { it.token }.toSet()).isEmpty())
+            val newer = ReaderCards.currentLines(c).first { it.id == "next-filter-a" }
+            assertEquals("next-filter-a", ReaderCards.claimTarget(c, newer.token))
+
+            val liveToken = newer.token
+            sections.edit().putBoolean(Part.READ_YOU.name, false).apply()
+            assertEquals("RSS 已停用", ReaderCards.sample(c).title)
+            assertTrue(ReaderCards.sample(c).lines.isEmpty())
+            assertTrue(ReaderCards.sample(c).message?.contains("资料已保留") == true)
+            assertNull(ReaderCards.claimTarget(c, liveToken))
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+
+            ReaderSchedule.changed(c, null)
+            assertTrue(ReaderCards.currentLines(c).isEmpty())
+            assertNull(ReaderCards.claimTarget(c, liveToken))
+            assertFalse(ReaderCards.content(c, 150).second.contains("合成潮汐观察"))
+        } finally {
             ReaderSchedule.changed(c, priorOwner)
             restoreTestPrefs(sections, priorSections)
             restoreTestPrefs(clock, priorClock)

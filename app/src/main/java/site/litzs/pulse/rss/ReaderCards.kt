@@ -333,7 +333,12 @@ internal object ReaderCards {
         val scope = p.getString("scope", "").orEmpty()
         val syncedAt = p.getLong("syncedAt", 0L)
         val plan = ReaderSchedule.plan(c, who)
-        val syncLabel = (if (plan.automatic) "自动" else "仅手动") + " · " +
+        val syncMode = when {
+            plan.automatic -> "自动"
+            plan.onStart -> "打开时同步"
+            else -> "仅手动"
+        }
+        val syncLabel = syncMode + " · " +
             (if (syncedAt > 0L) "上次同步 " + minuteTime(syncedAt) else "尚未同步")
         val lines = linesFrom(p, choice.rowLimit, choice.titles)
         val message = when {

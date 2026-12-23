@@ -217,7 +217,13 @@ internal fun readerCardScheduleSummary(
             selected.take(5).joinToString("；") { one(it) } +
             (if (selected.size > 5) "；另有 " + (selected.size - 5) + " 源" else "")
     }
-    if (!plan.automatic) return schedule + "；仅手动，不安排后台任务"
+    if (!plan.automatic) {
+        return schedule + if (plan.onStart) {
+            "；打开最新文章时同步，不安排后台任务"
+        } else {
+            "；仅手动，不安排后台任务"
+        }
+    }
     val restrictions = buildList {
         if (plan.wifi) add("仅 Wi-Fi")
         if (plan.charging) add("仅充电")

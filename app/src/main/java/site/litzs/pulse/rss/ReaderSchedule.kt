@@ -122,6 +122,8 @@ internal object ReaderSchedule {
             .remove("report." + who).apply()
         interrupt()
         reconcile(c, true)
+        // Refresh the card header's cadence/manual label without any network work.
+        ReaderCards.redraw(c)
     }
 
     fun changed(c: Context, selected: String?) = synchronized(RssRequests) {
