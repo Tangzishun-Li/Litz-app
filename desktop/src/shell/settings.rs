@@ -201,6 +201,8 @@ impl Shell {
                 }
             });
             ui.checkbox(&mut self.prefs.compact, "始终使用窄侧栏");
+            ui.separator();
+            self.icon_picker(ui);
         });
         group(ui, "本机与连接", |ui| {
             ui.label("无需账户即可使用本机功能，连接和同步按需设置。每台设备需独立授权。");

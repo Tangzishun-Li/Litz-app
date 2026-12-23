@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LauncherIcons.recoverLegacy(this, intent?.component)
         enableEdgeToEdge(
             statusBarStyle =
                 SystemBarStyle.light(

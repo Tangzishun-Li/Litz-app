@@ -2,7 +2,7 @@ use super::pages::Page;
 use egui::{vec2, Color32 as C, FontId, Pos2, Rect, Stroke, Ui};
 use std::sync::Arc;
 
-const LOGO: &[u8] = include_bytes!("../../../docs/brand/Litz.png");
+use super::icons::Choice;
 const COAST: &[u8] = include_bytes!("../../../app/src/main/res/drawable-nodpi/art_coast.jpg");
 const WENKAI: &[u8] = include_bytes!("../../../app/src/main/res/font/lxgw_wenkai_regular.ttf");
 
@@ -13,29 +13,17 @@ pub(super) const CLOUD: C = C::from_rgb(243, 245, 248);
 pub(super) const NAVY: C = C::from_rgb(17, 41, 64);
 
 pub(crate) fn icon() -> egui::IconData {
-    let icon = image::load_from_memory(LOGO)
-        .expect("packaged Litz icon")
-        .thumbnail(128, 128)
-        .into_rgba8();
-    egui::IconData {
-        width: icon.width(),
-        height: icon.height(),
-        rgba: icon.into_raw(),
-    }
+    Choice::Paws.decoded()
 }
 
 pub(super) struct Art {
     pub logo: egui::TextureHandle,
     pub coast: egui::TextureHandle,
+    pub icon_tiles: Option<[egui::TextureHandle; 4]>,
 }
 
 impl Art {
-    pub fn load(ctx: &egui::Context) -> Self {
-        let logo = icon();
-        let logo = egui::ColorImage::from_rgba_unmultiplied(
-            [logo.width as usize, logo.height as usize],
-            &logo.rgba,
-        );
+    pub fn load(ctx: &egui::Context, selected: Choice) -> Self {
         let rgba = image::load_from_memory(COAST)
             .expect("packaged coast")
             .into_rgba8();
@@ -50,7 +38,8 @@ impl Art {
             *color = color.lerp_to_gamma(C::from_rgb(14, 49, 55), ramp);
         }
         Self {
-            logo: ctx.load_texture("Litz", logo, egui::TextureOptions::LINEAR),
+            logo: selected.texture(ctx),
+            icon_tiles: None,
             coast: ctx.load_texture("coast", coast, egui::TextureOptions::LINEAR),
         }
     }
