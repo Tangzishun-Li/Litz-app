@@ -12,6 +12,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import site.litzs.pulse.data.Feed
 import site.litzs.pulse.rss.*
 
 @Composable

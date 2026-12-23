@@ -64,6 +64,7 @@ class WidgetChoicesTest {
         assertEquals(1, compact.titleMaxLines)
         assertEquals(1, compact.bodyMaxLines)
         assertTrue(compact.showBody)
+        assertFalse(compact.showMeta)
 
         val normal = readerCardPlan(320, 140, 1f)
         assertFalse(normal.compact)
@@ -75,11 +76,12 @@ class WidgetChoicesTest {
         assertEquals(1, large.bodyMaxLines)
         assertTrue(large.showBody)
         assertEquals(10.5f, large.bodySizeSp, 0f)
+        assertFalse(large.showMeta)
 
         val tallNarrow = readerCardPlan(132, 140, 1f)
         assertTrue(tallNarrow.compact)
         assertEquals(2, tallNarrow.bodyMaxLines)
-        assertFalse(tallNarrow.showMeta)
+        assertTrue(tallNarrow.showMeta)
 
         val wideMeta = readerCardPlan(320, 140, 1f, hasMeta = true)
         assertTrue(wideMeta.showMeta)

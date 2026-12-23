@@ -4421,9 +4421,10 @@ class RssWorkflowTest {
                 )
             }
             ReaderCards.publish(c, who, ReaderShelf(rows = rows, directory = directory))
-            val scrollRows = ReaderCards.scrollRowsForTest(c, 320, 140)
-            assertNotNull("standard card must use scrollable rows", scrollRows)
-            assertEquals(15, scrollRows!!.size)
+            val scrollRows = requireNotNull(ReaderCards.scrollRowsForTest(c, 320, 140)) {
+                "standard card must use scrollable rows"
+            }
+            assertEquals(15, scrollRows.size)
             val list = android.widget.ListView(c)
             val clicked = java.util.concurrent.atomic.AtomicReference<ReaderCardLine?>(null)
             list.adapter = object : android.widget.BaseAdapter() {

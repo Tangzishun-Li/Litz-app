@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -308,9 +309,9 @@ internal object ReaderCards {
         target.optString("id").takeIf { it.isNotBlank() }
     }
 
-    private fun linesFrom(p: JSONObject, limit: Int, titles: Boolean): List<ReaderCardLine> {
+    private fun linesFrom(p: SharedPreferences, limit: Int, titles: Boolean): List<ReaderCardLine> {
         if (!titles) return emptyList()
-        val detailed = p.optString("display_v2", "").let { raw ->
+        val detailed = p.getString("display_v2", "").orEmpty().let { raw ->
             raw.takeIf { it.isNotBlank() }?.let { runCatching { JSONArray(it) }.getOrNull() }
         }
         if (detailed != null && detailed.length() > 0) {
@@ -327,7 +328,7 @@ internal object ReaderCards {
                 )
             }
         }
-        val legacy = p.optString("display", "").let { raw ->
+        val legacy = p.getString("display", "").orEmpty().let { raw ->
             raw.takeIf { it.isNotBlank() }?.let { runCatching { JSONArray(it) }.getOrNull() }
         } ?: return emptyList()
         return List(minOf(legacy.length(), limit)) { ReaderCardLine(legacy.optString(it)) }
@@ -557,7 +558,7 @@ internal object ReaderCards {
             if (ids.isEmpty()) return@synchronized
             val status = sample(c)
             val label = syncText(status)
-            val updates = ids.mapNotNull { id ->
+            val updates = ids.toList().mapNotNull { id ->
                 runCatching {
                     id to sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, _ ->
                         val width = size.width.roundToInt().coerceAtLeast(1)
