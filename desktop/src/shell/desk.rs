@@ -48,6 +48,18 @@ impl Shell {
                         {
                             self.go(Sync);
                         }
+                        #[cfg(windows)]
+                        if home
+                            && live(&self.store, Tools)
+                            && ui
+                                .button(if narrow { "本机" } else { "本机管理" })
+                                .clicked()
+                        {
+                            if let Some(tools) = self.sessions.tools.as_mut() {
+                                tools.open_host();
+                            }
+                            self.go(Tools);
+                        }
                         if home
                             && ui
                                 .button("开机自启")
@@ -62,6 +74,18 @@ impl Shell {
                 ui.add_space(6.);
                 if home {
                     self.hero(ui);
+                    if !self.store.is_preview()
+                        && self.store.secret("sync.session.v1").is_none()
+                        && live(&self.store, Sync)
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("导入连接").clicked() {
+                                self.settings.section = Section::General;
+                                self.go(Settings);
+                            }
+                            ui.weak("已有加密连接文件？一次接入监控、订阅、飞牛和同步。");
+                        });
+                    }
                     if self.prefs.focus_time {
                         self.activity.chart(ui, &self.store);
                     }

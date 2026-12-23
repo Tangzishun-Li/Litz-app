@@ -141,6 +141,9 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
             if (rule.priority != ReaderPriority.Off) PreferenceFlag("这台手机接收通知", rule.notify) {
                 rule = rule.copy(notify = it)
             }
+            if (rule.notify && rule.priority != ReaderPriority.Off) {
+                ReaderAlertTimes(rule, original.notify && (interval ?: original.minutes) > 0) { rule = it }
+            }
             if (session.hasCompanion) PreferenceFlag("同步分区与频率到阅读助手", pushing) { pushing = it }
             Small("紧急提醒可弹出横幅，普通提醒进入通知栏，轻量提醒静默显示。最终取决于系统通知渠道。", lines = 4)
             Small(when {
@@ -187,6 +190,13 @@ private fun SourceOptions(feed: Feed, shelf: ReaderShelf, actions: ReaderActions
                 if (selectedInterval != original.intervals[feed.id]) {
                     val latest = ReaderSchedule.plan(context, session.account)
                     ReaderSchedule.save(context, session.account, latest.withInterval(feed.id, selectedInterval))
+                }
+                val previous = shelf.rules[feed.id]
+                if (previous?.reminders != option.reminders || previous?.notify != option.notify ||
+                    selectedInterval != original.intervals[feed.id]) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        ReaderReminders.deliver(context.applicationContext, feed.id)
+                    }
                 }
                 close()
             }

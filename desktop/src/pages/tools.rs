@@ -1,4 +1,6 @@
 mod channel;
+#[cfg(windows)]
+pub(crate) mod host;
 mod protocol;
 mod tls;
 mod view;
@@ -68,6 +70,8 @@ impl Drop for Work {
 
 #[derive(Default)]
 pub struct Tools {
+    #[cfg(windows)]
+    host: host::LocalHost,
     input: String,
     target: Option<String>,
     loaded: bool,
@@ -86,7 +90,19 @@ impl Drop for Tools {
 }
 
 impl Tools {
+    #[cfg(windows)]
+    pub(crate) fn open_host(&mut self) {
+        self.leave();
+        self.allow_start = false;
+        self.allow_mode = false;
+        self.host = host::LocalHost::default();
+    }
     pub(crate) fn leave(&mut self) {
+        #[cfg(windows)]
+        self.host.clear();
+        self.cancel_input();
+    }
+    fn cancel_input(&mut self) {
         self.pending = None;
         self.input.zeroize();
         if self.work.take().is_some() {
@@ -98,6 +114,10 @@ impl Tools {
         self.pending.take().is_some()
     }
     pub fn deactivate(&mut self, _: &mut Context<'_>) {
+        #[cfg(windows)]
+        {
+            self.host = host::LocalHost::default();
+        }
         self.work = None;
         self.input.zeroize();
         self.allow_start = false;
@@ -180,7 +200,7 @@ impl Tools {
 
     pub fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
         if !ctx.input(|i| i.focused) || !cx.store.enabled("tools") {
-            self.leave();
+            self.cancel_input();
             return;
         }
         let Some(work) = self.work.as_ref() else {

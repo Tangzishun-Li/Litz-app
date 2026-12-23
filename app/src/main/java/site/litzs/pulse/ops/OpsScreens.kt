@@ -633,6 +633,7 @@ private fun OpsSettings(
     var enabled by remember(saved) { mutableStateOf(saved.enabled) }
     var card by remember(saved) { mutableStateOf(saved.card) }
     var notify by remember(saved) { mutableStateOf(saved.notify) }
+    var faultHigh by remember(saved) { mutableStateOf(saved.faultHigh) }
     var interval by remember(saved) { mutableStateOf(saved.intervalMin.toString()) }
     var repeat by remember(saved) { mutableStateOf(saved.repeatMin.toString()) }
     var quietStart by remember(saved) { mutableStateOf(if (saved.quietStart in 0..1439) opsMinuteText(saved.quietStart) else "") }
@@ -700,6 +701,7 @@ private fun OpsSettings(
             quietEnd = qe.getOrThrow(),
             offlineStart = os.getOrThrow(),
             offlineEnd = oe.getOrThrow(),
+            faultHigh = faultHigh,
         )
         busy = true
         scope.launch {
@@ -719,6 +721,11 @@ private fun OpsSettings(
         OpsToggle("启用巡检", "允许读取巡检摘要并按间隔检查", enabled) { enabled = it }
         OpsToggle("显示巡检摘要卡", "在工作台的设备分区显示可关闭摘要卡", card) { card = it }
         OpsToggle("巡检通知", "持续故障和恢复提醒使用通知渠道", notify) { changeNotify(it) }
+        OpsToggle(
+            "重要故障提醒",
+            "故障可弹出横幅，恢复用普通通知。遵循系统渠道和静默时段。",
+            faultHigh,
+        ) { faultHigh = it }
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
             interval, { interval = it.filter(Char::isDigit).take(4) },

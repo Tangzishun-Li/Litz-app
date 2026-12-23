@@ -21,6 +21,45 @@ use zeroize::{Zeroize, Zeroizing};
 const SETTINGS: &str = "sync.settings.v1";
 const SECRET: &str = "sync.session.v1";
 
+pub(crate) fn provision(
+    store: &mut Store,
+    raw: &str,
+    running: bool,
+) -> std::result::Result<(), String> {
+    let s: Session = serde_json::from_str(raw).map_err(|_| "同步授权格式错误")?;
+    if !s.valid() || !s.root.starts_with("https://") {
+        return Err("同步授权无效".into());
+    }
+    if store.secret(SECRET).is_some()
+        || store
+            .get::<serde_json::Value>(SETTINGS)
+            .is_some_and(|v| v.get("device").and_then(|d| d.as_str()) != Some(""))
+    {
+        return Err("同步已配对，原空间不会被替换".into());
+    }
+    let mut settings = Settings {
+        running,
+        vault: s.vault.clone(),
+        device: s.device.clone(),
+        ..Default::default()
+    };
+    if running {
+        for (kind, module, _) in schema::KINDS {
+            if let Some(scope) = engine::scope(store, module) {
+                settings.grants.insert(kind.to_owned(), scope);
+            }
+        }
+    }
+    if store
+        .get::<serde_json::Value>(&settings.journal_key())
+        .is_some()
+    {
+        return Err("这台电脑已有对应同步记录，请使用原有恢复流程".into());
+    }
+    store.set_secret(SECRET, Some(raw))?;
+    store.put(SETTINGS, &settings)
+}
+
 enum Command {
     Pair(String, String, String),
     Invite,
@@ -132,6 +171,9 @@ pub struct SyncPage {
     show_lan: bool,
 }
 impl SyncPage {
+    pub(crate) fn busy(&self) -> bool {
+        self.job.is_some() || self.show_lan
+    }
     fn load(&mut self, store: &Store) -> Result<()> {
         self.loaded = true;
         self.settings = store.get(SETTINGS).unwrap_or_default();

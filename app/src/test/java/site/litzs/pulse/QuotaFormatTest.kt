@@ -78,4 +78,179 @@ class QuotaFormatTest {
         assertEquals("无法读取文件", fileFailure.message)
         assertEquals("无法读取文件", fileFailure.messageFor(SettingsState()))
     }
+
+    @Test fun quotaAlertEvaluatesOnlyFreshValidPercentageWindows() {
+        val now = 1_000_000L
+        val atThreshold =
+            Subscription(
+                "go",
+                "OpenCode Go",
+                "",
+                windows = listOf(QuotaWindow("7d", 20.0, now + 3600)),
+                measuredAt = now - 60,
+            )
+        val atThresholdScan = scanQuotaAlerts(listOf(atThreshold), emptySet(), now, threshold = 20)
+        assertEquals(setOf(quotaAlertWindowKey("go", "7d", now + 3600)), atThresholdScan.low)
+
+        val belowBoundary =
+            scanQuotaAlerts(listOf(atThreshold), emptySet(), now, threshold = 19)
+        assertTrue(belowBoundary.low.isEmpty())
+
+        val explicitZero =
+            Subscription(
+                "zero",
+                "Zero",
+                "",
+                windows = listOf(QuotaWindow("5h", 0.0)),
+                measuredAt = now - 60,
+            )
+        assertEquals(
+            setOf(quotaAlertWindowKey("zero", "5h", null)),
+            scanQuotaAlerts(listOf(explicitZero), emptySet(), now, threshold = 1).low,
+        )
+
+        val expiredWindow =
+            Subscription(
+                "expired",
+                "Expired",
+                "",
+                windows = listOf(QuotaWindow("5h", 0.0, now - 1)),
+                measuredAt = now - 60,
+            )
+        val expired = scanQuotaAlerts(listOf(expiredWindow), emptySet(), now, threshold = 20)
+        assertTrue(expired.low.isEmpty())
+        assertTrue(quotaAlertSubscriptionHash("expired") in expired.unavailable)
+    }
+
+    @Test fun quotaAlertUnknownStaleFailedAndUnauthorizedNeverReportZero() {
+        val now = 1_000_000L
+        val zero =
+            Subscription(
+                "zero",
+                "Zero",
+                "",
+                windows = listOf(QuotaWindow("7d", 0.0)),
+                measuredAt = now - 60,
+            )
+        val missingTime = zero.copy(id = "missing", measuredAt = null)
+        val stale =
+            zero.copy(
+                id = "stale",
+                measuredAt = now - QUOTA_ALERT_MAX_AGE_SECONDS - 1,
+            )
+        val failed = zero.copy(id = "failed")
+        val beforeAuth = zero.copy(id = "old-account")
+        val balanceOnly =
+            Subscription("balance", "Balance", "", balance = "0", currency = "CNY", measuredAt = now - 60)
+
+        assertTrue(scanQuotaAlerts(listOf(missingTime), emptySet(), now, 20).low.isEmpty())
+        val staleScan = scanQuotaAlerts(listOf(stale), emptySet(), now, 20)
+        assertTrue(staleScan.low.isEmpty())
+        assertTrue(quotaAlertSubscriptionHash("stale") in staleScan.unavailable)
+
+        val failedScan = scanQuotaAlerts(listOf(failed), setOf("failed"), now, 20)
+        assertTrue(failedScan.low.isEmpty())
+        assertTrue(quotaAlertSubscriptionHash("failed") in failedScan.unavailable)
+
+        val authScan =
+            scanQuotaAlerts(
+                listOf(beforeAuth),
+                emptySet(),
+                now,
+                20,
+                minMeasuredAt = now - 30,
+            )
+        assertTrue(authScan.low.isEmpty())
+        assertTrue(quotaAlertSubscriptionHash("old-account") in authScan.unavailable)
+
+        val balanceScan = scanQuotaAlerts(listOf(balanceOnly), emptySet(), now, 20)
+        assertTrue(balanceScan.low.isEmpty())
+        assertTrue(quotaAlertSubscriptionHash("balance") in balanceScan.unavailable)
+    }
+
+    @Test fun quotaAlertDeduplicatesRecoversAndPreservesUnavailableData() {
+        val key = quotaAlertWindowKey("go", "7d", 200L)
+        val prefs = QuotaAlertPrefs(enabled = true, threshold = 20)
+        val sub = Subscription("go", "Go", "", windows = listOf(QuotaWindow("7d", 10.0, 200L)), measuredAt = 100L)
+        val lowScan = scanQuotaAlerts(listOf(sub), emptySet(), 100L, 20)
+
+        val first = planQuotaAlert(QuotaAlertState(), "acct", prefs, lowScan, canDeliver = true)
+        assertEquals(QuotaAlertAction.POST_LOW, first.action)
+        assertEquals("open", first.state.noticeState)
+
+        val repeated = planQuotaAlert(first.state, "acct", prefs, lowScan, canDeliver = true)
+        assertEquals(QuotaAlertAction.NONE, repeated.action)
+        assertEquals(setOf(key), repeated.state.low)
+        assertEquals("open", repeated.state.noticeState)
+
+        val unavailable =
+            scanQuotaAlerts(listOf(sub), setOf("go"), 100L, 20)
+        val held = planQuotaAlert(repeated.state, "acct", prefs, unavailable, canDeliver = true)
+        assertEquals(QuotaAlertAction.NONE, held.action)
+        assertEquals(setOf(key), held.state.low)
+        assertEquals("open", held.state.noticeState)
+
+        val recovered =
+            planQuotaAlert(held.state, "acct", prefs, scanQuotaAlerts(
+                listOf(sub.copy(windows = listOf(QuotaWindow("7d", 90.0, 300L)))), emptySet(), 100L, 20
+            ), canDeliver = true)
+        assertEquals(QuotaAlertAction.POST_RECOVERY, recovered.action)
+        assertEquals("recovery", recovered.state.noticeState)
+        assertTrue(recovered.state.low.isEmpty())
+
+        val afterRecovery =
+            planQuotaAlert(recovered.state, "acct", prefs, lowScan, canDeliver = true)
+        assertEquals(QuotaAlertAction.POST_LOW, afterRecovery.action)
+
+        val suppressed =
+            planQuotaAlert(QuotaAlertState(), "acct", prefs, lowScan, canDeliver = false)
+        assertEquals(QuotaAlertAction.NONE, suppressed.action)
+        assertEquals(setOf(key), suppressed.state.low)
+        assertEquals(
+            QuotaAlertAction.POST_LOW,
+            planQuotaAlert(suppressed.state, "acct", prefs, lowScan, canDeliver = true).action,
+        )
+
+        assertEquals(
+            QuotaAlertAction.CLEAR,
+            planQuotaAlert(repeated.state, "acct", prefs.copy(enabled = false), lowScan, true).action,
+        )
+        assertEquals(
+            QuotaAlertAction.CLEAR,
+            planQuotaAlert(repeated.state, "acct", prefs, lowScan, true, moduleEnabled = false).action,
+        )
+        val switched = planQuotaAlert(repeated.state, "other", prefs, lowScan, true)
+        assertEquals(QuotaAlertAction.POST_LOW, switched.action)
+        assertEquals("other", switched.state.account)
+        assertEquals(setOf(key), switched.state.low)
+    }
+
+    @Test fun quotaAlertNamesAreScopedToCredentialAndRecoveryRequiresTheAffectedWindow() {
+        val prefs = QuotaAlertPrefs(true, 20)
+        val short = QuotaWindow("5h", 10.0, 150L)
+        val week = QuotaWindow("7d", 85.0, 400L)
+        val sub = Subscription("go", "Go", "", windows = listOf(short, week), measuredAt = 100L)
+        fun scan(row: Subscription?, generation: Long = 1L, now: Long = 100L) =
+            scanQuotaAlerts(listOfNotNull(row), emptySet(), now, 20, generations = mapOf("go" to generation))
+        val first = planQuotaAlert(QuotaAlertState(), "phone", prefs, scan(sub), true)
+        fun after(state: QuotaAlertScan) = planQuotaAlert(first.state, "phone", prefs, state, true)
+        assertEquals(QuotaAlertAction.POST_LOW, first.action)
+        assertEquals(QuotaAlertAction.CLEAR, after(scan(null)).action)
+        assertEquals(QuotaAlertAction.NONE, after(scan(sub, now = 150L)).action)
+        assertEquals(first.state.low, after(scan(sub.copy(windows = listOf(week)))).state.low)
+        val full = sub.copy(windows = listOf(short.copy(remaining = 99.0, resetsAt = 350L), week))
+        assertEquals(QuotaAlertAction.POST_RECOVERY, after(scan(full)).action)
+        assertEquals(QuotaAlertAction.CLEAR, after(scan(full, generation = 2L)).action)
+        assertEquals(QuotaAlertAction.POST_LOW, after(scan(sub, generation = 2L)).action)
+        assertNotEquals(first.state.low, after(scan(sub, generation = 2L)).state.low)
+    }
+
+    @Test fun quotaAlertThresholdPrefsAreOptionalAndBounded() {
+        assertFalse(QuotaAlertPrefs().enabled)
+        assertEquals(20, QuotaAlertPrefs().threshold)
+        QuotaAlertPrefs(threshold = 1).validated()
+        QuotaAlertPrefs(threshold = 100).validated()
+        assertTrue(runCatching { QuotaAlertPrefs(threshold = 0).validated() }.isFailure)
+        assertTrue(runCatching { QuotaAlertPrefs(threshold = 101).validated() }.isFailure)
+    }
 }

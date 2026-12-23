@@ -315,9 +315,7 @@ internal class ReaderStore(
             getString(0) to getString(1)
         }.toMap()
         val rules = values.filterKeys { it.startsWith("rule.") }.entries.associate { (key, value) ->
-            val data = JSONObject(value)
-            key.substringAfter('.').toLong() to SourceRule(ReaderPriority.valueOf(data.getString("priority")),
-                data.optBoolean("notify"), data.optBoolean("full"), data.optBoolean("browser"))
+            key.substringAfter('.').toLong() to decodeRule(value)
         }
         val rows = list(rowQuery + from + " ORDER BY published DESC,id DESC") { story(false) }
         val assigned = mutableMapOf<Long, Kind>()
@@ -394,9 +392,30 @@ internal class ReaderStore(
         meta("portrait", profile.portrait)
     }
     fun clearVotes() = db.execSQL("DELETE FROM interests")
+    private fun decodeRule(value: String): SourceRule {
+        val data = JSONObject(value)
+        val times = data.optString("times").split(',').mapNotNull { it.toIntOrNull() }
+            .filter { it in 0..1439 }.take(6).toSet()
+        return SourceRule(ReaderPriority.valueOf(data.getString("priority")),
+            data.optBoolean("notify"), data.optBoolean("full"), data.optBoolean("browser"), times)
+    }
+
+    // Read just the subscribed, still unread IDs. No HTML, titles of articles or network work on wake.
+    fun waitingNotices(): List<ReaderNotice> {
+        val rules = list("SELECT key,value FROM meta WHERE key GLOB 'rule.*'") {
+            getString(0).substringAfter('.').toLong() to decodeRule(getString(1))
+        }.toMap().filterValues { it.notify && it.priority != ReaderPriority.Off && it.reminders.isNotEmpty() }
+        if (rules.isEmpty()) return emptyList()
+        return list("SELECT a.id,a.source,s.name" + from +
+            " WHERE s.subscribed=1 AND s.paused=0 AND COALESCE(a.want_read,a.seen)=0") {
+            val feed = getLong(1)
+            rules[feed]?.let { ReaderNotice(getString(0), feed, getString(2), it) }
+        }.filterNotNull()
+    }
+
     fun rule(feed: Long, rule: SourceRule) = meta("rule." + feed, JSONObject()
         .put("priority", rule.priority.name).put("notify", rule.notify).put("full", rule.fullContent)
-        .put("browser", rule.browser).toString())
+        .put("browser", rule.browser).put("times", rule.reminders.sorted().joinToString(",")).toString())
     fun forget(id: String) = run("DELETE FROM interests WHERE id=?", id)
     fun vote(event: InterestEvent) {
         require(event.accountId == account)

@@ -9,6 +9,7 @@ mod library;
 mod lyrics;
 mod nas;
 mod netease;
+mod netease_cloud;
 mod play;
 mod screens;
 mod tasks;
@@ -52,12 +53,47 @@ enum Tab {
     Match(String),
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct State {
     db: Library,
     incoming: Inbox,
     imports: BTreeMap<String, Snapshot>,
+}
+
+pub(crate) fn provision(
+    store: &mut Store,
+    address: &str,
+    user: &str,
+    password: &str,
+    gate: &str,
+) -> Result<(), String> {
+    let mut state = match store.get::<serde_json::Value>(KEY) {
+        Some(v) => serde_json::from_value::<State>(v).map_err(|_| "本地曲库无法读取")?,
+        None => State::default(),
+    };
+    if store.secret(nas::SECRET).is_some() || state.db.nas_account.is_some() {
+        return Err("已有飞牛连接，原曲库已保留".into());
+    }
+    let mut p = Profile {
+        address: address.into(),
+        user: user.into(),
+        password: password.into(),
+        gate: gate.into(),
+        relay: true,
+        lan: false,
+        account: String::new(),
+    };
+    p.prepare(None)?;
+    state.db.nas_account = Some(p.account.clone());
+    store.set_secret(
+        nas::SECRET,
+        Some(&Zeroizing::new(
+            serde_json::to_string(&p).map_err(|_| "飞牛配置格式错误")?,
+        )),
+    )?;
+    store.put(KEY, &state)?;
+    store.put("music.first.index.v1", &p.account)
 }
 
 #[derive(Default)]
@@ -102,6 +138,7 @@ pub struct Music {
     remote: Remote,
     tasks: tasks::ImportTasks,
     share: netease::Share,
+    cloud: netease_cloud::Cloud,
     art: art::Art,
     words: art::Words,
     tab: Tab,
@@ -174,6 +211,7 @@ impl Music {
     fn set_page(&mut self, dest: Tab) {
         if self.tab == Tab::Cloud && dest != Tab::Cloud {
             self.share = Default::default();
+            self.cloud.leave();
         }
         self.matched = None;
         self.creating_for = None;
@@ -437,6 +475,21 @@ impl Music {
 
     pub fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
         self.restore(cx.store);
+        if let Some(account) = cx.store.get::<String>("music.first.index.v1") {
+            cx.store.remove("music.first.index.v1");
+            if !cx.store.is_preview()
+                && self
+                    .remote
+                    .profile
+                    .as_ref()
+                    .is_some_and(|p| p.scope() == account)
+            {
+                self.browse(nas::Query {
+                    section: nas::Section::Songs,
+                    index: 0,
+                });
+            }
+        }
         if self.unreadable {
             return;
         }
@@ -450,6 +503,9 @@ impl Music {
         if let Some(e) = warning {
             self.tell(e);
         }
+        if self.cloud.tick(cx.store) {
+            self.matched = None;
+        }
         self.poll_tasks(cx.store);
         self.poll_share();
         self.pulse(cx.store);
@@ -457,6 +513,7 @@ impl Music {
         if drawing
             || self.tasks.busy()
             || self.share.busy()
+            || self.cloud.busy()
             || self.remote.load.is_some()
             || self.remote.verify.is_some()
         {

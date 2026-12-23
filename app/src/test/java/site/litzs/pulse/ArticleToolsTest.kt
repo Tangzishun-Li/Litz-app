@@ -12,6 +12,19 @@ import site.litzs.pulse.ui.ReaderUnit
 import site.litzs.pulse.ui.readerInterval
 
 class ArticleToolsTest {
+    @Test fun scheduledReaderAlertsUseTheNextLocalSlotWithNoReplayAtMidnight() {
+        val morning = java.time.LocalDateTime.of(2026, 12, 31, 8, 0)
+        val times = setOf(1200, 480, -1, 1440)
+        assertNull(nextReminder(emptySet(), morning))
+        assertEquals(morning, nextReminder(times, morning.minusSeconds(1)))
+        assertEquals(morning.plusHours(12), nextReminder(times, morning))
+        assertEquals(morning.plusDays(1), nextReminder(times, morning.plusHours(12)))
+        assertEquals(morning.plusHours(16), nextReminder(setOf(0), morning))
+        val note = ReaderNotice("opaque", 7, "source", SourceRule(notify = true, reminders = times))
+        assertNotEquals(note.key("first"), note.key("second"))
+        assertFalse(note.key("first").contains("opaque"))
+    }
+
     @Test fun customReaderIntervalsKeepExactMinutesAndValidateConvertedBounds() {
         assertEquals(15, ReaderUnit.Minutes.parse("15"))
         assertEquals(47, ReaderUnit.Minutes.parse("47"))

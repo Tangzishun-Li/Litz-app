@@ -4,6 +4,7 @@ mod navigation;
 mod pages;
 mod paint;
 mod prefs;
+mod provision;
 mod settings;
 
 use crate::shared::{Context, Store};
@@ -252,6 +253,9 @@ impl Shell {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) {
+        if self.current != Page::Settings || self.settings.section != settings::Section::General {
+            self.settings.setup = Default::default();
+        }
         if self.closing(ctx) {
             return;
         }

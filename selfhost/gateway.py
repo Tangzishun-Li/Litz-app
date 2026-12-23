@@ -23,6 +23,7 @@ from nas_delivery import Delivery
 from device_access import DeviceAccess
 from device_profile import profile
 import desktop
+import desktop_music
 import gateway_status
 import update_cache
 import library_store
@@ -235,6 +236,17 @@ class Gateway:
     def route(self,env,start):
         method=env["REQUEST_METHOD"]
         uri=env["PATH_INFO"]
+        if uri == "/pulse-edge/desktop/netease":
+            auth = env.get("HTTP_AUTHORIZATION", "")
+            check(secure_entry(env) and desktop.authorized(self.root, auth), 401)
+            check(method == "POST", 405)
+            check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING"))
+            length = env.get("CONTENT_LENGTH", "")
+            check(re.fullmatch("[1-9][0-9]{0,2}", length) and int(length) <= desktop_music.LIMIT)
+            body = env["wsgi.input"].read(int(length))
+            check(isinstance(body, bytes) and len(body) == int(length))
+            status, data = desktop_music.handle(self.root, self.db, auth, body)
+            return result(start, status, data)
         if uri == "/pulse-edge/desktop":
             return self.desktop_view(env, start)
         if uri == "/pulse-edge/desktop/pair":

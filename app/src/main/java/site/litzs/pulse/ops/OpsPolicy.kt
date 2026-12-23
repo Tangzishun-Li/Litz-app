@@ -12,12 +12,27 @@ import java.time.ZoneId
  */
 internal object OpsPolicy {
     const val STALE_SECONDS = 5400L
+    const val LEGACY_NOTIFY_CHANNEL = "ops"
+    const val FAULT_NOTIFY_CHANNEL = "ops_fault"
     const val RETENTION_SECONDS = 30L * 24L * 60L * 60L
     const val HISTORY_LIMIT = 720
     const val MAX_RESPONSE_BYTES = 512 * 1024
     const val EVENT_PAGE_LIMIT = 100
     const val EVENT_PAGE_CAP = 50
     val HOSTS = listOf("ca", "gz", "seoul", "tw", "west", "nas")
+
+    /**
+     * A disabled legacy channel always wins: the optional high channel must never
+     * revive notifications the user explicitly turned off. A disabled high channel
+     * falls back to the legacy default channel when that channel is still enabled.
+     */
+    fun notifyChannel(highPriority: Boolean, legacyAllowed: Boolean, highAllowed: Boolean): String? =
+        when {
+            !legacyAllowed -> null
+            highPriority && !highAllowed -> null
+            highPriority -> FAULT_NOTIFY_CHANNEL
+            else -> LEGACY_NOTIFY_CHANNEL
+        }
 
     fun validatePrefs(prefs: OpsPrefs): OpsPrefs {
         require(prefs.intervalMin in 15..1440) { "巡检间隔需在 15 到 1440 分钟之间" }

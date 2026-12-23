@@ -143,7 +143,8 @@ internal object BriefNotices {
     private const val TTL = 7L * 24 * 60 * 60 * 1000
     private val tokenPattern = Regex("[0-9a-f]{32}")
     private val accountPattern = Regex("[0-9a-f]{64}")
-    private fun prefs(c: Context) = c.applicationContext.getSharedPreferences(PREFS, 0)
+    private fun prefs(c: Context, priority: ReaderPriority) = c.applicationContext.getSharedPreferences(
+        if (priority == ReaderPriority.Urgent) PREFS else PREFS + "-" + priority.code, 0)
 
     fun isNotice(intent: Intent?): Boolean = intent?.action == ACTION
 
@@ -156,28 +157,32 @@ internal object BriefNotices {
         Intent(c, MainActivity::class.java).setAction(ACTION).putExtra(TOKEN_EXTRA, token)
 
     @Synchronized
-    internal fun issue(c: Context, account: String, feedId: Long, entryId: String, now: Long = System.currentTimeMillis()): String? {
+    internal fun issue(c: Context, account: String, feedId: Long, entryId: String,
+                       now: Long = System.currentTimeMillis(), priority: ReaderPriority = ReaderPriority.Urgent): String? {
         if (!Part.READ_YOU.enabled(c) || !Part.INTERESTS.enabled(c)) return null
         if (!accountPattern.matches(account) || feedId <= 0L || !entryId.validId()) return null
         if (ReaderSchedule.owner(c.applicationContext) != account) return null
         if (BriefSource.loadCached(c.applicationContext, account, entryId, feedId) == null) return null
         val token = UUID.randomUUID().toString().replace("-", "")
         val expires = if (now > Long.MAX_VALUE - TTL) Long.MAX_VALUE else now + TTL
-        prefs(c).edit().putString(KEY_TOKEN, token).putString(KEY_ACCOUNT, account)
+        prefs(c, priority).edit().putString(KEY_TOKEN, token).putString(KEY_ACCOUNT, account)
             .putLong(KEY_FEED, feedId).putString(KEY_ENTRY, entryId).putLong(KEY_EXPIRES, expires).apply()
         return token
     }
 
-    fun directIntent(c: Context, account: String, feedId: Long, entryId: String, now: Long = System.currentTimeMillis()): android.app.PendingIntent? =
-        issue(c, account, feedId, entryId, now)?.let { ReaderCards.briefOpen(c, it) }
+    fun directIntent(c: Context, account: String, feedId: Long, entryId: String,
+                     now: Long = System.currentTimeMillis(), priority: ReaderPriority = ReaderPriority.Urgent): android.app.PendingIntent? =
+        issue(c, account, feedId, entryId, now, priority)?.let { ReaderCards.briefOpen(c, it, priority) }
 
     @Synchronized
     fun claim(c: Context, token: String?, now: Long = System.currentTimeMillis()): BriefDocument? {
         if (token == null || !tokenPattern.matches(token)) return null
-        val p = prefs(c)
-        val saved = p.getString(KEY_TOKEN, null) ?: return null
-        if (saved.length != token.length ||
-            !MessageDigest.isEqual(saved.toByteArray(), token.toByteArray())) return null
+        val p = ReaderPriority.entries.firstNotNullOfOrNull { priority ->
+            val store = prefs(c, priority)
+            val saved = store.getString(KEY_TOKEN, null)
+            store.takeIf { saved != null && saved.length == token.length &&
+                MessageDigest.isEqual(saved.toByteArray(), token.toByteArray()) }
+        } ?: return null
         val account = p.getString(KEY_ACCOUNT, null).orEmpty()
         val feed = p.getLong(KEY_FEED, 0L)
         val entry = p.getString(KEY_ENTRY, null).orEmpty()
@@ -192,7 +197,9 @@ internal object BriefNotices {
     }
 
     @Synchronized
-    fun clear(c: Context) {
-        prefs(c).edit().clear().apply()
+    fun clear(c: Context, priority: ReaderPriority? = null) {
+        for (level in ReaderPriority.entries) {
+            if (priority == null || priority == level) prefs(c, level).edit().clear().apply()
+        }
     }
 }

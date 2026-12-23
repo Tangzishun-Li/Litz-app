@@ -8,6 +8,7 @@ import androidx.work.*
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import site.litzs.pulse.data.Part
+import site.litzs.pulse.data.QuotaAlerts
 import site.litzs.pulse.data.QuotaDocument
 import site.litzs.pulse.data.QuotaService
 
@@ -21,17 +22,22 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val context = applicationContext
-        if (!Part.AI.enabled(context)) return Result.success()
+        if (!Part.AI.enabled(context)) {
+            QuotaAlerts.onModuleChanged(context, false)
+            return Result.success()
+        }
         return try {
             if (inputData.getBoolean("redraw", false)) {
                 QuotaWidgetProvider.update(context, afterReset = true)
+                // A reset redraw has no fresh reading, even with alerts enabled.
                 return Result.success()
             }
             val shouldRefresh = if (inputData.getString("schedule") != null) {
                 RefreshPlan.QUOTA.accept(context, inputData)
             } else {
                 AppWidgetManager.getInstance(context)
-                    .getAppWidgetIds(QuotaWidgetProvider.component(context)).isNotEmpty()
+                    .getAppWidgetIds(QuotaWidgetProvider.component(context)).isNotEmpty() ||
+                    QuotaAlerts.enabled(context)
             }
             if (!shouldRefresh) return Result.success()
             val failed = QuotaService(context).refreshVisible()
@@ -44,6 +50,7 @@ class QuotaRefreshWorker(context: Context, parameters: WorkerParameters) :
                 false
             }
             QuotaWidgetProvider.update(context)
+            if (QuotaAlerts.enabled(context)) QuotaAlerts.evaluate(context)
             if (failed.isEmpty() && fileOk) Result.success() else Result.failure()
         } catch (e: CancellationException) {
             throw e

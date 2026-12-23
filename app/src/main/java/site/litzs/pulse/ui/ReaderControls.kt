@@ -13,7 +13,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import site.litzs.pulse.rss.*
-import site.litzs.pulse.widget.SourceSchedule
 
 @Composable
 internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
@@ -58,11 +57,11 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
             }
             if (draft.automatic) {
                 PreferenceFlag("新文章提醒", draft.notify) {
-                    if (it && !SourceSchedule.canNotify(c) && Build.VERSION.SDK_INT >= 33)
+                    if (it && !ReaderDelivery.enabled(c) && Build.VERSION.SDK_INT >= 33)
                         permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                     else draft = draft.copy(notify = it)
                 }
-                if (draft.notify && !SourceSchedule.canNotify(c)) Notice("请在系统设置中允许 Litz 的订阅通知。", true)
+                if (draft.notify && !ReaderDelivery.enabled(c)) Notice("请在系统设置中允许 Litz 的订阅通知。", true)
                 Small("仅提醒在「订阅」中单独开启通知的来源。首次同步建立基准，不通知已有未读。通知只显示数量。", lines = 4)
                 TextButton({
                     try {
@@ -72,6 +71,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                         message = "请在系统的应用设置中打开 Litz 通知。"
                     }
                 }) { Text("系统通知渠道设置") }
+                ScreenOffHelp()
             }
             Notice(when {
                 session.localOnly -> "手机直连 HTTPS 来源，后台每次轮换最多 18 个到期订阅。单独设置的间隔优先于原采集等级。"

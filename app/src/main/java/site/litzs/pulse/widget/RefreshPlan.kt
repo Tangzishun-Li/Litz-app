@@ -71,6 +71,7 @@ internal enum class RefreshPlan(val title: String, val work: String, val part: P
     fun rssOption(ctx:Context,key:String)=ctx.getSharedPreferences("refresh",0).getBoolean("rss_"+key,false)
     fun installed(ctx: Context): Boolean {
         if (this == TRAFFIC) return TrafficStore.installed(ctx) || OwnedTraffic.installed(ctx)
+        if (this == QUOTA && QuotaAlerts.enabled(ctx)) return true
         if (detached(ctx) || (this == RSS && rssOption(ctx, "grab"))) return true
         if (this == RSS || this == MUSIC) return ShelfCards.installed(ctx, part)
         if (this == DEVICES && ctx.getSharedPreferences("refresh", 0).getBoolean("history", false))

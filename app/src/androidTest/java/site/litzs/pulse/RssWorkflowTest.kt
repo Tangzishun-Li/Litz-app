@@ -1567,6 +1567,34 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun timedAlertsRecheckUnreadSourceAndLocalOptInBeforeDelivery() {
+        val source = fixture()
+        val entry = source.story.copy(unread = true)
+        val directory = runBlocking { source.directory() }
+        val file = readerDatabase(c, source.account)
+        val rule = site.litzs.pulse.rss.SourceRule(ReaderPriority.Urgent, notify = true,
+            reminders = setOf(480, 1200))
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            val store = site.litzs.pulse.rss.ReaderStore(db, source.account)
+            store.saveSources(directory)
+            store.accept(RssQuery(), RssBatch(listOf(entry), null), System.currentTimeMillis())
+            store.rule(entry.feed, rule)
+            assertEquals(rule, store.shelf(System.currentTimeMillis()).rules[entry.feed])
+            assertEquals(entry.id, store.waitingNotices().single().id)
+            store.rule(entry.feed, rule.copy(notify = false))
+            assertTrue(store.waitingNotices().isEmpty())
+            store.rule(entry.feed, rule.copy(reminders = emptySet()))
+            assertTrue(store.waitingNotices().isEmpty())
+            store.rule(entry.feed, rule)
+            store.saveSources(directory.copy(feeds = directory.feeds.map { it.copy(disabled = true) }))
+            assertTrue(store.waitingNotices().isEmpty())
+            store.saveSources(directory)
+            assertEquals(1, store.waitingNotices().size)
+            store.acknowledge(FlagBatch(Flag.Read, true, listOf(ArticleTarget(entry.id, entry.feed))))
+            assertTrue(store.waitingNotices().isEmpty())
+        }
+    }
+
     @Test fun readYouDownloadedFullTextStaysSeparateAndIsInvalidatedByAChangedLink() {
         val source = fixture()
         val entry = source.story.copy(link = "https://source.invalid/a", author = "合成编辑")
@@ -3072,6 +3100,15 @@ class RssWorkflowTest {
             val claimed = checkNotNull(BriefNotices.claim(c, token, 1_000_001L))
             assertEquals("brief-daily", claimed.entryId)
             assertNull(BriefNotices.claim(c, token, 1_000_002L))
+
+            val urgent = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 1_100_000L, ReaderPriority.Urgent))
+            val normalToken = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 1_100_000L, ReaderPriority.Normal))
+            assertNotEquals(urgent, normalToken)
+            assertNotEquals(site.litzs.pulse.rss.ReaderCards.briefOpen(c, urgent, ReaderPriority.Urgent),
+                site.litzs.pulse.rss.ReaderCards.briefOpen(c, normalToken, ReaderPriority.Normal))
+            assertNotNull(BriefNotices.claim(c, normalToken, 1_100_001L))
+            assertNotNull(BriefNotices.claim(c, urgent, 1_100_002L))
+            assertNull(BriefNotices.claim(c, normalToken, 1_100_003L))
 
             val expiring = checkNotNull(BriefNotices.issue(c, source.account, 91L, "brief-daily", 2_000_000L))
             assertNull(BriefNotices.claim(c, expiring, 2_000_000L + 8L * 24 * 60 * 60 * 1000))

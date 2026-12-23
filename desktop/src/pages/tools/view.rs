@@ -3,14 +3,28 @@ use egui::{vec2, Align2, Color32, FontId, Rect, Stroke, StrokeKind, Ui};
 
 impl Tools {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        if !self.loaded {
-            self.load(cx);
-        }
         egui::ScrollArea::vertical()
             .id_salt("pc1")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.heading("电脑工具");
+                #[cfg(windows)]
+                {
+                    let local = self.host.local;
+                    self.host.tabs(ui);
+                    if local != self.host.local {
+                        self.leave();
+                        self.allow_start = false;
+                        self.allow_mode = false;
+                    }
+                    if self.host.local {
+                        self.host.show(ui, cx.store.is_preview());
+                        return;
+                    }
+                }
+                if !self.loaded {
+                    self.load(cx);
+                }
                 ui.label("通过 Tailscale 连接自己的 Windows 电脑");
                 ui.add_space(6.);
                 let busy = self.work.is_some();

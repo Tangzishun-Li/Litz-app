@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import org.json.JSONArray
 import org.json.JSONObject
+import site.litzs.pulse.R
 import site.litzs.pulse.MainActivity
 
 /** Keep the unsigned IDs and labels only. Every open and every range seek gets
@@ -542,6 +543,11 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .build()
+                .also { it.setSmallIcon(R.drawable.ic_litz_notification) }
+        )
         val http=PlaybackTransport.use(NasMusic.playerHttp)
         val transport=DefaultDataSource.Factory(this,OkHttpDataSource.Factory(http))
         val upstream=DataSource.Factory {
@@ -657,7 +663,7 @@ internal class LitzPlaybackService : MediaSessionService(), Player.Listener {
                 android.app.NotificationManager.IMPORTANCE_LOW)
         )
         val restoring = android.app.Notification.Builder(this, channel)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.ic_litz_notification)
             .setCategory(android.app.Notification.CATEGORY_TRANSPORT)
             .setContentTitle("正在恢复播放")
             .setOnlyAlertOnce(true)

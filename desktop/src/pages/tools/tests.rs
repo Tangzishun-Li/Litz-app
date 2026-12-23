@@ -1,4 +1,19 @@
 use super::*;
+#[cfg(windows)]
+#[test]
+fn returning_to_host_preserves_pairing_and_drops_remote_intent() {
+    let mut page = Tools::default();
+    page.host.local = false;
+    page.target = Some("synthetic".into());
+    page.input = "sample".into();
+    page.pending = Some(Action::Tun);
+    page.allow_start = true;
+    page.allow_mode = true;
+    page.open_host();
+    assert!(page.host.local && page.input.is_empty() && page.pending.is_none());
+    assert!(!page.allow_start && !page.allow_mode);
+    assert_eq!(page.target.as_deref(), Some("synthetic"));
+}
 use rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig, ServerConnection, StreamOwned};
 use sha2::{Digest, Sha256};
 use std::{

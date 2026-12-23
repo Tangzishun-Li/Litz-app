@@ -8,6 +8,39 @@ mod article;
 mod controls;
 mod direct;
 
+pub(crate) fn provision(
+    store: &mut Store,
+    endpoint: &str,
+    user: &str,
+    auth: &str,
+) -> Result<(), String> {
+    if auth.trim() != auth
+        || auth.is_empty()
+        || auth.len() > 8192
+        || !auth.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err("订阅授权格式错误".into());
+    }
+    let mut accounts = match store.get::<serde_json::Value>("feeds.accounts.v1") {
+        Some(v) => serde_json::from_value::<Accounts>(v).map_err(|_| "原有订阅账号无法读取")?,
+        None => Accounts::default(),
+    };
+    let a = direct::account(Provider::Fresh, endpoint, user)?;
+    if a.endpoint != endpoint
+        || accounts.list.iter().any(Account::remote)
+        || store.secret(&a.secret()).is_some()
+    {
+        return Err("已有订阅连接或地址不符，原订阅已保留".into());
+    }
+    let secret = a.secret();
+    accounts.add(a)?;
+    let lib = Library::restore(store, &accounts.current)?;
+    store.set_secret(&secret, Some(auth))?;
+    lib.save(store, &accounts.current)?;
+    store.put("feeds.accounts.v1", &accounts)?;
+    store.put("feeds.first.refresh.v1", &accounts.current)
+}
+
 use crate::shared::{now_ms, Context, Store};
 use egui::{Color32, RichText, ScrollArea, Ui, Vec2};
 use runtime::{
@@ -114,6 +147,12 @@ impl Feeds {
         }
         if self.invalid {
             return;
+        }
+        if let Some(account) = cx.store.get::<String>("feeds.first.refresh.v1") {
+            cx.store.remove("feeds.first.refresh.v1");
+            if self.remote() && account == self.accounts.current && self.jobs.is_none() {
+                self.refresh(ctx, cx.store, false, false);
+            }
         }
         for change in cx.store.take_incoming("feeds") {
             if self.data.accept(change) {

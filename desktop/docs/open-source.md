@@ -1,5 +1,7 @@
 # Litz 桌面版组件及许可归档
 
+Windows 本机助手沿用锁文件中的 [windows-sys 0.61.2](https://github.com/microsoft/windows-rs) 访问 Windows 本地服务与监听信息。许可为 MIT 或 Apache-2.0，具体校验值和许可正文随 Windows 包提供。
+
 每个桌面发行包附上对应目标的 `THIRD-PARTY-NOTICES.txt`、应用的 [GPLv3 许可](../../LICENSE) 和[霞鹜文楷许可](../../app/src/main/assets/licenses/LXGWWenKai-OFL.txt)。Litz 源文件、构建脚本及依赖锁文件见[项目仓库](https://github.com/Tangzishun-Li/Litz-app)相应版本的源码归档。各第三方项目保留自己的许可条款。
 
 ## 查找原文与源码
