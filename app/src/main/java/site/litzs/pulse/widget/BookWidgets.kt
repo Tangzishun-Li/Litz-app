@@ -58,9 +58,10 @@ internal fun readingCardPlan(
 }
 
 internal fun readingExcerptRows(heightDp: Float, detail: Boolean): Int {
-    val lineH = min(30f, max(14f, heightDp * .18f))
-    val fits = (heightDp * .72f / (lineH * .80f)).toInt().coerceIn(1, 6)
-    val base = (heightDp * .56f / lineH).toInt().coerceIn(1, fits)
+    val height = heightDp.toDouble()
+    val lineH = min(30.0, max(14.0, height * .18))
+    val fits = (height * .72 / (lineH * .80) + 1e-6).toInt().coerceIn(1, 6)
+    val base = (height * .56 / lineH + 1e-6).toInt().coerceIn(1, fits)
     return if (detail) (base + 2).coerceAtMost(fits) else base
 }
 

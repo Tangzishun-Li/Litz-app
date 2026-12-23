@@ -209,6 +209,11 @@ class WidgetChoicesTest {
         assertTrue(detailed.showDetail)
         assertEquals(3, readingExcerptRows(140f, false))
         assertEquals(5, readingExcerptRows(140f, true))
+        val excerptAt140 = readingExcerptGeometry(140f, 1f, detailed)
+        assertEquals(4, excerptAt140.rows)
+        assertTrue(
+            excerptAt140.blockTop + excerptAt140.blockHeight <= excerptAt140.textBottom + 0.01f,
+        )
         assertEquals(2, readingExcerptRows(72f, false))
         assertEquals(4, readingExcerptRows(72f, true))
         assertEquals("2 天 · 1 时 10 分", readingDaySummary(listOf(0, 600, 3600, 0, 0, 0, 0)))
