@@ -184,8 +184,19 @@ internal fun shelfRefreshOutcome(
 internal fun fleetRefreshOk(pairingAvailable: Boolean, updated: Boolean): Boolean =
     pairingAvailable && updated
 
-internal fun compactDeviceTitle(title: String, count: Int, compact: Boolean): String =
-    if (compact && title.isNotEmpty() && count > 1) "$title · ${count}台" else title
+internal fun sampleRefreshOk(pairingAvailable: Boolean, queued: Boolean): Boolean =
+    pairingAvailable && queued
+
+internal fun compactDeviceTitle(
+    title: String,
+    count: Int,
+    compact: Boolean,
+    shown: Int = count,
+): String =
+    if (compact && title.isNotEmpty() && count > 1) {
+        val badge = if (shown in 1 until count) "$shown/$count" else count.toString()
+        "$title · ${badge}台"
+    } else title
 
 internal object WidgetSizing {
     const val MAX_VARIANTS = 4
@@ -284,26 +295,34 @@ internal object WidgetCards {
     fun ownedCompact(width: Float, height: Float, fontScale: Float): Boolean =
         width < 262f || height < 96f || fontScale > 1.25f
 
-    fun deviceCompactColumns(face: Face, count: Int): Int {
-        val n = count.coerceAtLeast(1)
-        return when {
-            face == Face.PAPER || face == Face.GRAPH || face == Face.TABLE -> if (n <= 3) 1 else 2
+    fun deviceCompactPlan(
+        face: Face,
+        count: Int,
+        textScale: Float,
+        usable: Float,
+    ): CompactDevicePlan {
+        val n = count.coerceIn(0, 6)
+        if (n == 0) return CompactDevicePlan(0, 1, 1)
+        if (face == Face.TABLE) {
+            val cols = if (n <= 3) 1 else 2
+            val rows = (n + cols - 1) / cols
+            return CompactDevicePlan(n, cols, rows)
+        }
+        val colsIfAll = when {
             n <= 3 -> n
             n == 4 -> 2
             else -> 3
         }
+        val rowsIfAll = (n + colsIfAll - 1) / colsIfAll
+        val minCell = (8f + 7f) * textScale.coerceAtLeast(1f) * 1.3f + 6f
+        val maxRows = (usable / minCell).toInt().coerceIn(1, 2)
+        if (rowsIfAll <= maxRows) return CompactDevicePlan(n, colsIfAll, rowsIfAll)
+        val shown = minOf(n, 3)
+        return CompactDevicePlan(shown, shown, 1)
     }
-
-    fun deviceCompactRows(face: Face, count: Int): Int {
-        val n = count.coerceAtLeast(1)
-        val cols = deviceCompactColumns(face, count)
-        return (n + cols - 1) / cols
-    }
-
-    fun deviceCompactShown(face: Face, count: Int): Int =
-        if (count <= 0) 0
-        else minOf(count, deviceCompactColumns(face, count) * deviceCompactRows(face, count))
 }
+
+internal data class CompactDevicePlan(val shown: Int, val columns: Int, val rows: Int)
 
 internal fun redactMusicGlimpse(g: Glimpse, hidden: Boolean): Glimpse =
     if (hidden) g.copy(title = "") else g
@@ -319,6 +338,7 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
     var refreshEnabled: Boolean = true
     var musicHidden: Boolean = false
     var endInset: Float = 0f
+    var timeMaxWidth: Float? = null
     private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val heavy = Typeface.create("sans-serif", Typeface.BOLD)
     val pad = min(18f, max(10f, w * .05f))
@@ -395,6 +415,14 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
         bold: Boolean = false,
     ) = label(s, x, y, size, color, width, bold, Paint.Align.CENTER)
 
+    fun measure(str: String, size: Float, bold: Boolean = false): Float {
+        if (str.isEmpty()) return 0f
+        paint(Color.Black)
+        p.typeface = literary ?: if (bold) heavy else medium
+        p.textSize = size.coerceAtLeast(6f) * textScale
+        return p.measureText(str)
+    }
+
     fun right(
         s: String,
         x: Float,
@@ -416,8 +444,11 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
             c.restoreToCount(checkpoint)
         }
         if (state != null) {
-            val old = if (state.phase != RefreshPhase.REFRESHING && state.phase != RefreshPhase.MISSING &&
-                at != null && at > 0 && w > 250) " · " + minuteTime(at) else ""
+            val old =
+                if (endInset <= 0f && state.phase != RefreshPhase.REFRESHING &&
+                    state.phase != RefreshPhase.MISSING && at != null && at > 0 && w > 250
+                ) " · " + minuteTime(at)
+                else ""
             val label = when (state.phase) {
                 RefreshPhase.REFRESHING -> "更新中"
                 RefreshPhase.FAILED -> "刷新失败"
@@ -431,11 +462,18 @@ internal class Board(val c: Canvas, val w: Float, val h: Float, val textScale: F
                 if (w > 202) 10.6f else 9.3f,
                 if (state.phase == RefreshPhase.FAILED) Apricot
                 else if (state.phase == RefreshPhase.STALE) Copper else tint,
-                if (w > 202) (if (endInset > 0f) 88f else 104f) else 58f,
+                timeMaxWidth ?: (if (w > 202) (if (endInset > 0f) 88f else 104f) else 58f),
                 state.phase == RefreshPhase.FAILED || state.phase == RefreshPhase.REFRESHING,
             )
         } else if (w > 202) {
-            right(if (at != null && at > 0) minuteTime(at) else "待更新", x - 12, y, 10.6f, tint, 74f)
+            right(
+                if (at != null && at > 0) minuteTime(at) else "待更新",
+                x - 12,
+                y,
+                10.6f,
+                tint,
+                timeMaxWidth ?: 74f,
+            )
         }
     }
 

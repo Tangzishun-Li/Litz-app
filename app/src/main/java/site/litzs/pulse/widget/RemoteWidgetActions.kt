@@ -50,17 +50,52 @@ class RemoteWidgetActions : ActionCallback {
                 SettingsState()
             }
         if (action == "sample") {
-            val profile = settings.pairing ?: return
+            val now = System.currentTimeMillis() / 1000
+            val profile = settings.pairing
+            if (profile == null || !site.litzs.pulse.data.Part.TOOLS.enabled(context)) {
+                if (
+                    WidgetRefresh.begin(
+                        context,
+                        "DEVICES",
+                        now,
+                        pendingSeconds = 120L,
+                        dataToken = deviceDataToken(settings),
+                    )
+                ) {
+                    val failedAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+                    WidgetRefresh.complete(
+                        context,
+                        "DEVICES",
+                        sampleRefreshOk(false, false),
+                        now,
+                        failedAttempt,
+                    )
+                }
+                runCatching { RemoteWidget().update(context, glanceId) }
+                return
+            }
             val began = WidgetRefresh.begin(
                 context,
                 "DEVICES",
-                System.currentTimeMillis() / 1000,
+                now,
                 pendingSeconds = 120L,
                 dataToken = deviceDataToken(settings),
             )
             if (!began) return
+            val sampleAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
             runCatching { RemoteWidget().update(context, glanceId) }
-            PcSampleWorker.enqueue(context, profile)
+            val queued =
+                runCatching { PcSampleWorker.enqueue(context, profile, sampleAttempt) }.isSuccess
+            if (!queued) {
+                WidgetRefresh.complete(
+                    context,
+                    "DEVICES",
+                    sampleRefreshOk(true, false),
+                    now,
+                    sampleAttempt,
+                )
+            }
+            runCatching { RemoteWidget().update(context, glanceId) }
             return
         }
         var fleetAttempt: Long? = null

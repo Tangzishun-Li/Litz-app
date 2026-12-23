@@ -52,11 +52,40 @@ internal fun opsWidgetRefreshVisible(active: Boolean): Boolean = active
 internal fun opsWidgetEssentialDetail(detail: String): String {
     val parts = detail.split("  ·  ").filter { it.isNotBlank() }
     val picked =
+        listOfNotNull(
+            parts.firstOrNull { it.startsWith("原因") },
+            parts.firstOrNull { it.startsWith("NAS 容量") },
+            parts.firstOrNull { it.startsWith("活动事件") },
+            parts.firstOrNull { it.startsWith("备份失败") },
+        )
+    val concise = if (picked.isNotEmpty()) picked else parts.filter { it.startsWith("空书库") }
+    return if (concise.isNotEmpty()) concise.joinToString(" · ") else detail
+}
+
+internal fun opsWidgetDetailText(detail: String, kind: Int): String {
+    if (kind == OPS_WIDGET_STANDARD) return opsWidgetEssentialDetail(detail)
+    if (kind != OPS_WIDGET_LARGE) return detail
+    val parts = detail.split("  ·  ").filter { it.isNotBlank() }
+    val priority =
         parts.filter {
-            it.startsWith("原因") || it.startsWith("NAS 容量") || it.startsWith("活动事件") ||
-                it.startsWith("备份失败") || it.startsWith("空书库")
+            it.startsWith("NAS 容量") || it.startsWith("备份失败") || it.startsWith("空书库")
         }
-    return if (picked.isNotEmpty()) picked.joinToString("  ·  ") else detail
+    if (priority.isEmpty()) return detail
+    val rest = parts.filterNot { it in priority }
+    return (priority + rest).joinToString("  ·  ")
+}
+
+internal fun opsWidgetCompactState(
+    active: Boolean,
+    refreshing: Boolean,
+    phase: RefreshPhase,
+    previous: String,
+): String = when {
+    !active -> "巡检已关闭"
+    refreshing -> "更新中\n" + previous
+    phase == RefreshPhase.FAILED -> "刷新失败\n" + previous
+    phase == RefreshPhase.STALE || phase == RefreshPhase.MISSING -> "待更新\n" + previous
+    else -> previous
 }
 
 /**
@@ -216,6 +245,7 @@ class OpsWidget : AppWidgetProvider() {
                     refreshing -> "正在更新巡检…"
                     else -> previous
                 }
+            val compactState = opsWidgetCompactState(active, refreshing, notice.phase, previous)
             val detail =
                 when {
                     !module -> "设备模块已停用"
@@ -251,11 +281,30 @@ class OpsWidget : AppWidgetProvider() {
                         }
                     RemoteViews(context.packageName, layout).apply {
                         setTextViewText(R.id.ops_widget_title, "巡检与备份")
-                        setTextViewText(R.id.ops_widget_state, headline)
+                        setTextViewText(
+                            R.id.ops_widget_state,
+                            if (kind == OPS_WIDGET_COMPACT) compactState else headline,
+                        )
                         setTextViewText(
                             R.id.ops_widget_detail,
-                            if (kind == OPS_WIDGET_STANDARD) opsWidgetEssentialDetail(detail) else detail,
+                            opsWidgetDetailText(detail, kind),
                         )
+                        val stateColor =
+                            when {
+                                !active -> 0xFF087865.toInt()
+                                refreshing -> 0xFF617086.toInt()
+                                notice.phase == RefreshPhase.FAILED -> 0xFFB45309.toInt()
+                                notice.phase == RefreshPhase.STALE -> 0xFF8A6A2F.toInt()
+                                else -> 0xFF087865.toInt()
+                            }
+                        setTextColor(R.id.ops_widget_state, stateColor)
+                        val detailColor =
+                            when {
+                                active && notice.phase == RefreshPhase.FAILED -> 0xFFB45309.toInt()
+                                active && notice.phase == RefreshPhase.STALE -> 0xFF8A6A2F.toInt()
+                                else -> 0xFF617086.toInt()
+                            }
+                        setTextColor(R.id.ops_widget_detail, detailColor)
                         setViewVisibility(
                             R.id.ops_widget_title,
                             if (kind == OPS_WIDGET_COMPACT) View.GONE else View.VISIBLE,

@@ -275,34 +275,49 @@ class WidgetDataCardsTest {
                 now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L, doneOk = noPairing,
             ).phase,
         )
+        assertFalse(sampleRefreshOk(false, true))
+        assertFalse(sampleRefreshOk(true, false))
+        assertTrue(sampleRefreshOk(true, true))
     }
 
     @Test
     fun compactDeviceFacesKeepMultipleDevicesAndVisibleCount() {
         assertEquals("海岸电台 · 6台", compactDeviceTitle("海岸电台", 6, true))
+        assertEquals("海岸电台 · 3/6台", compactDeviceTitle("海岸电台", 6, true, 3))
         assertEquals("海岸电台", compactDeviceTitle("海岸电台", 6, false))
         assertEquals("", compactDeviceTitle("", 6, true))
         assertEquals(6, Face.entries.size)
         for (face in Face.entries) {
-            assertEquals(0, WidgetCards.deviceCompactShown(face, 0))
-            assertEquals(1, WidgetCards.deviceCompactShown(face, 1))
-            assertEquals(6, WidgetCards.deviceCompactShown(face, 6))
-            assertTrue(
-                WidgetCards.deviceCompactColumns(face, 6) *
-                    WidgetCards.deviceCompactRows(face, 6) >= 6,
-            )
+            assertEquals(0, WidgetCards.deviceCompactPlan(face, 0, 1f, 53.2f).shown)
+            assertEquals(1, WidgetCards.deviceCompactPlan(face, 1, 1f, 53.2f).shown)
+            val regular3 = WidgetCards.deviceCompactPlan(face, 3, 1f, 53.2f)
+            assertEquals(3, regular3.shown)
+            assertEquals(3, regular3.columns * regular3.rows)
+            val regular6 = WidgetCards.deviceCompactPlan(face, 6, 1f, 53.2f)
+            assertEquals(6, regular6.shown)
+            assertEquals(6, regular6.columns * regular6.rows)
+            val large3 = WidgetCards.deviceCompactPlan(face, 3, 1.7f, 53.2f)
+            assertEquals(3, large3.shown)
+            val large6 = WidgetCards.deviceCompactPlan(face, 6, 1.7f, 53.2f)
+            if (face == Face.TABLE) {
+                assertEquals(6, large6.shown)
+                assertEquals(2, large6.columns)
+                assertEquals(3, large6.rows)
+            } else {
+                assertEquals(3, large6.shown)
+                assertEquals(3, large6.columns)
+                assertEquals(1, large6.rows)
+            }
+            assertTrue(large6.shown in 1..6)
         }
-        assertEquals(3, WidgetCards.deviceCompactColumns(Face.ORBIT, 6))
-        assertEquals(2, WidgetCards.deviceCompactRows(Face.ORBIT, 6))
-        assertEquals(3, WidgetCards.deviceCompactColumns(Face.TERMINAL, 6))
-        assertEquals(2, WidgetCards.deviceCompactRows(Face.TERMINAL, 6))
-        assertEquals(2, WidgetCards.deviceCompactColumns(Face.BLOCKS, 4))
-        assertEquals(2, WidgetCards.deviceCompactRows(Face.BLOCKS, 4))
-        assertEquals(1, WidgetCards.deviceCompactColumns(Face.PAPER, 3))
-        assertEquals(3, WidgetCards.deviceCompactRows(Face.PAPER, 3))
-        assertEquals(2, WidgetCards.deviceCompactColumns(Face.GRAPH, 6))
-        assertEquals(2, WidgetCards.deviceCompactColumns(Face.TABLE, 6))
-        assertEquals(3, WidgetCards.deviceCompactRows(Face.TABLE, 6))
+        val blocs4 = WidgetCards.deviceCompactPlan(Face.BLOCKS, 4, 1f, 53.2f)
+        assertEquals(4, blocs4.shown)
+        assertEquals(2, blocs4.columns)
+        assertEquals(2, blocs4.rows)
+        val band = 53.2f * .30f
+        val fitted = compactFont(9.5f, band, 1.7f)
+        assertTrue(fitted * 1.7f * 1.35f <= band + .01f)
+        assertTrue(compactFont(9.5f, band, 1.7f) <= compactFont(9.5f, band, 1f))
     }
 
     @Test
@@ -397,17 +412,45 @@ class WidgetDataCardsTest {
         assertTrue(deviceContentTop(DEVICE_ACTION_HEADER, true) >= DEVICE_ACTION_TOUCH)
         assertTrue(deviceContentUsable(120f, deviceHeaderHeight(true, 120f), true) >= 60f)
         assertTrue(deviceContentUsable(110f, deviceHeaderHeight(true, 110f), true) >= 50f)
-        assertTrue(deviceTitleWidth(250f, true, false, false) >= 80f)
-        assertTrue(deviceTitleWidth(250f, true, true, false) >= 16f)
-        assertTrue(deviceTitleWidth(250f, false, false, false) > 0f)
-        val essential =
-            opsWidgetEssentialDetail(
-                "巡检正常  ·  原因 磁盘空间  ·  服务器 4 / 4 正常  ·  NAS 容量 剩余 42%  ·  " +
-                    "活动事件 1  ·  备份失败 2 · 待传 1  ·  空书库 1 项无归档",
-            )
+        val safeTime = 88f
+        val titleEnd = deviceActionTitleEnd(250f, safeTime, false)
+        val timeLeft = deviceActionTimeLeft(250f, safeTime)
+        assertTrue(titleEnd <= timeLeft - 6f + .01f)
+        assertTrue(titleEnd >= DEVICE_ACTION_INSET + 16f - .01f)
+        assertTrue(timeLeft - DEVICE_ACTION_INSET >= 16f)
+        val pcTitleEnd = deviceActionTitleEnd(360f, 60f, true)
+        val pcTagStart = 360f - DEVICE_ACTION_INSET - 60f - 6f - 88f
+        assertTrue(pcTitleEnd <= pcTagStart - 4f + .01f)
+        assertTrue(deviceTitleWidth(250f, false, false) > 0f)
+        val fullDetail =
+            "巡检正常  ·  原因 磁盘空间  ·  服务器 4 / 4 正常  ·  NAS 容量 剩余 42%  ·  " +
+                "活动事件 1  ·  备份失败 2 · 待传 1  ·  空书库 1 项无归档"
+        val essential = opsWidgetEssentialDetail(fullDetail)
         assertTrue(essential.contains("NAS 容量 剩余 42%"))
         assertTrue(essential.contains("备份失败 2 · 待传 1"))
         assertFalse(essential.contains("巡检正常"))
+        assertFalse(essential.contains("空书库"))
+        assertEquals(essential, opsWidgetDetailText(fullDetail, OPS_WIDGET_STANDARD))
+        val largeText = opsWidgetDetailText(fullDetail, OPS_WIDGET_LARGE)
+        assertTrue(largeText.contains("巡检正常"))
+        assertTrue(largeText.indexOf("NAS 容量 剩余 42%") < largeText.indexOf("巡检正常"))
+        assertTrue(largeText.indexOf("备份失败 2 · 待传 1") < largeText.indexOf("巡检正常"))
         assertEquals("尚未收到巡检报告", opsWidgetEssentialDetail("尚未收到巡检报告"))
+        assertEquals(
+            "更新中\n巡检正常",
+            opsWidgetCompactState(true, true, RefreshPhase.REFRESHING, "巡检正常"),
+        )
+        assertEquals(
+            "刷新失败\n巡检正常",
+            opsWidgetCompactState(true, false, RefreshPhase.FAILED, "巡检正常"),
+        )
+        assertEquals(
+            "待更新\n巡检正常",
+            opsWidgetCompactState(true, false, RefreshPhase.STALE, "巡检正常"),
+        )
+        assertEquals(
+            "巡检已关闭",
+            opsWidgetCompactState(false, false, RefreshPhase.IDLE, "巡检正常"),
+        )
     }
 }
