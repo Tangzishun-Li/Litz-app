@@ -508,15 +508,21 @@ class QuotaStorageTest {
         fun drawn(bitmap: Bitmap) {
             assertTrue(bitmap.width > 0 && bitmap.height > 0)
             val colors = mutableSetOf<Int>()
-            for (i in 1..4) {
-                for (j in 1..4) {
-                    colors += bitmap.getPixel(
-                        bitmap.width * i / 5,
-                        bitmap.height * j / 5,
-                    )
+            val x0 = bitmap.width * 12 / 100
+            val x1 = (bitmap.width * 88 / 100).coerceAtLeast(x0 + 1)
+            val y0 = bitmap.height * 12 / 100
+            val y1 = (bitmap.height * 88 / 100).coerceAtLeast(y0 + 1)
+            val stepX = maxOf(1, (x1 - x0) / 96)
+            val stepY = maxOf(1, (y1 - y0) / 64)
+            for (y in y0 until y1 step stepY) {
+                for (x in x0 until x1 step stepX) {
+                    colors += bitmap.getPixel(x, y)
                 }
             }
-            assertTrue("rendered bitmap must contain a panel and text", colors.size >= 2)
+            assertTrue(
+                "rendered bitmap must contain a panel and text (colors=${colors.size})",
+                colors.size >= 3,
+            )
             bitmap.recycle()
         }
         val now = System.currentTimeMillis() / 1000
@@ -698,19 +704,94 @@ class QuotaStorageTest {
             assertTrue("$label text=$text height=$height band=$band", height <= band + .75f)
             return height
         }
-        fun drawn(bitmap: Bitmap) {
-            assertTrue(bitmap.width > 0 && bitmap.height > 0)
-            val colors = mutableSetOf<Int>()
-            for (i in 1..4) {
-                for (j in 1..4) {
-                    colors += bitmap.getPixel(
-                        bitmap.width * i / 5,
-                        bitmap.height * j / 5,
-                    )
+        fun regionHasInk(
+            bitmap: Bitmap,
+            widthDp: Float,
+            heightDp: Float,
+            xDp: Float,
+            yDp: Float,
+            wDp: Float,
+            hDp: Float,
+            bg: Int,
+        ): Boolean {
+            assertTrue(wDp > 0f && hDp > 0f)
+            val x0 = (xDp * bitmap.width / widthDp).toInt().coerceIn(0, bitmap.width - 1)
+            val x1 = ((xDp + wDp) * bitmap.width / widthDp).toInt()
+                .coerceIn(x0 + 1, bitmap.width)
+            val y0 = (yDp * bitmap.height / heightDp).toInt().coerceIn(0, bitmap.height - 1)
+            val y1 = ((yDp + hDp) * bitmap.height / heightDp).toInt()
+                .coerceIn(y0 + 1, bitmap.height)
+            for (y in y0 until y1) {
+                for (x in x0 until x1) {
+                    if (bitmap.getPixel(x, y) != bg) return true
                 }
             }
-            assertTrue("rendered group traffic must contain panel and text", colors.size >= 2)
-            bitmap.recycle()
+            return false
+        }
+        fun assertGroupContent(bitmap: Bitmap, plan: GroupTrafficPlan, width: Float, height: Float) {
+            assertTrue(bitmap.width > 0 && bitmap.height > 0)
+            val bg = 0xff102f32.toInt()
+            val colors = mutableSetOf<Int>()
+            val x0 = bitmap.width * 12 / 100
+            val x1 = (bitmap.width * 88 / 100).coerceAtLeast(x0 + 1)
+            val y0 = bitmap.height * 12 / 100
+            val y1 = (bitmap.height * 88 / 100).coerceAtLeast(y0 + 1)
+            val stepX = maxOf(1, (x1 - x0) / 96)
+            val stepY = maxOf(1, (y1 - y0) / 64)
+            for (y in y0 until y1 step stepY) {
+                for (x in x0 until x1 step stepX) {
+                    colors += bitmap.getPixel(x, y)
+                }
+            }
+            assertTrue(
+                "rendered group traffic must contain panel and text (colors=${colors.size})",
+                colors.size >= 3,
+            )
+            val pad = minOf(18f, maxOf(10f, width * .05f))
+            val room = width - 2f * pad
+            assertTrue(
+                "group header missing at ${width}x$height",
+                regionHasInk(
+                    bitmap, width, height,
+                    pad,
+                    plan.headerY - plan.headerBand * .5f,
+                    minOf(80f, plan.headerMax, room),
+                    plan.headerBand,
+                    bg,
+                ),
+            )
+            for (row in 0 until plan.rows) {
+                val rowTop = plan.contentTop + row * (plan.rowBand + plan.rowGap)
+                assertTrue(
+                    "group name missing row=$row at ${width}x$height",
+                    regionHasInk(
+                        bitmap, width, height,
+                        pad, rowTop, minOf(90f, room), plan.nameBand, bg,
+                    ),
+                )
+                assertTrue(
+                    "group main reading missing row=$row at ${width}x$height",
+                    regionHasInk(
+                        bitmap, width, height,
+                        pad,
+                        rowTop + plan.nameBand + plan.innerGap,
+                        minOf(90f, room),
+                        plan.mainBand,
+                        bg,
+                    ),
+                )
+                assertTrue(
+                    "group progress bar missing row=$row at ${width}x$height",
+                    regionHasInk(
+                        bitmap, width, height,
+                        pad,
+                        rowTop + plan.rowBand - plan.barH,
+                        minOf(room * .5f, 60f),
+                        plan.barH,
+                        bg,
+                    ),
+                )
+            }
         }
         val now = System.currentTimeMillis() / 1000
         val items =
@@ -750,14 +831,48 @@ class QuotaStorageTest {
             val lastBottom =
                 plan.contentTop + plan.rows * plan.rowBand + (plan.rows - 1) * plan.rowGap
             assertTrue("group rows exceed height", lastBottom <= height + .01f)
+            val rendered = mutableMapOf<RefreshPhase, Bitmap>()
             for (phase in listOf(RefreshPhase.FAILED, RefreshPhase.IDLE)) {
-                drawn(
+                val bitmap =
                     Board.render(
                         c, width, height, 620_000,
                         notice = RefreshNotice(phase, if (phase == RefreshPhase.FAILED) "刷新失败" else "", now),
-                    ) { shelf(Part.TRAFFIC, glimpse) },
-                )
+                    ) { shelf(Part.TRAFFIC, glimpse) }
+                assertGroupContent(bitmap, plan, width, height)
+                rendered[phase] = bitmap
             }
+            val failedBitmap = rendered.getValue(RefreshPhase.FAILED)
+            val idleBitmap = rendered.getValue(RefreshPhase.IDLE)
+            val diffStepX = maxOf(1, failedBitmap.width / 120)
+            val diffStepY = maxOf(1, failedBitmap.height / 80)
+            var changed = 0
+            for (y in 0 until failedBitmap.height step diffStepY) {
+                for (x in 0 until failedBitmap.width step diffStepX) {
+                    if (failedBitmap.getPixel(x, y) != idleBitmap.getPixel(x, y)) changed++
+                }
+            }
+            assertTrue(
+                "group failed notice must change rendering at ${width}x$height (changed=$changed)",
+                changed >= 5,
+            )
+            val headerX0 = failedBitmap.width * 50 / 100
+            val headerX1 = (failedBitmap.width * 95 / 100).coerceAtLeast(headerX0 + 1)
+            val headerY0 = ((plan.headerY - plan.headerBand * .5f) * failedBitmap.height / height)
+                .toInt().coerceIn(0, failedBitmap.height - 1)
+            val headerY1 = ((plan.headerY + plan.headerBand * .5f) * failedBitmap.height / height)
+                .toInt().coerceIn(headerY0 + 1, failedBitmap.height)
+            var headerChanged = 0
+            for (y in headerY0 until headerY1) {
+                for (x in headerX0 until headerX1) {
+                    if (failedBitmap.getPixel(x, y) != idleBitmap.getPixel(x, y)) headerChanged++
+                }
+            }
+            assertTrue(
+                "group failed status text missing at ${width}x$height (headerChanged=$headerChanged)",
+                headerChanged >= 5,
+            )
+            failedBitmap.recycle()
+            idleBitmap.recycle()
         }
     }
 }
