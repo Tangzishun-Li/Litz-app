@@ -591,6 +591,17 @@ class GalleryTest {
             "widget-card-owned-176x88-fs1.7-stale",
             "widget-card-ops-140x70-fs1.0-failed-old",
             "widget-card-ops-320x140-fs1.0-capacity-backup",
+            "widget-card-owned-242x110-fs1.7-failed-stale.png",
+            "widget-card-rss-250x110-fs1.7-updating.png",
+            "widget-card-rss-320x220-fs1.7.png",
+            "widget-card-music-120x72-fs1.7.png",
+            "widget-card-music-120x72-fs1.7-failed.png",
+            "widget-card-traffic-320x160-fs1.7-failed-expired.png",
+            "widget-card-traffic-250x110-fs1.7-updating.png",
+            "widget-card-quota-multi-250x110-fs1.7-failed.png",
+            "widget-card-quota-multi-250x110-fs1.7-stale.png",
+            "widget-card-quota-single-250x110-fs1.7-stale.png",
+            "widget-card-quota-single-250x110-fs1.7-expired-failed.png",
         )) {
             check(text.contains(required)) { "widget gallery missing $required" }
         }

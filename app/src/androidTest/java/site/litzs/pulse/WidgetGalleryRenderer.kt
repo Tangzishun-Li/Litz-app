@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.RemoteViews
@@ -15,6 +17,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.time.Instant
 import java.time.ZoneId
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import org.json.JSONArray
@@ -244,6 +247,12 @@ internal object WidgetGalleryRenderer {
                 windows = listOf(QuotaWindow("7d", 0.0, now - 3600)),
                 measuredAt = now - 7200,
             )
+        val singleStale =
+            Subscription(
+                "gallery-codex-stale", "Codex", "",
+                windows = listOf(QuotaWindow("7d", 32.0, now + 86400)),
+                measuredAt = now - 7200,
+            )
         val quotaMulti = listOf(codex, deepseek, qwen)
         canvas("widget-card-quota-single-180x90-fs1.0", 1f, 180f, 90f,
             "AI subscription; single Codex; 180x90 minimum") {
@@ -284,6 +293,16 @@ internal object WidgetGalleryRenderer {
             "AI subscription; multi-service stale; 250x110",
             notice = RefreshNotice(RefreshPhase.STALE, "待更新", now - 4000)) {
             quota(quotaMulti, true, now, emptySet())
+        }
+        canvas("widget-card-quota-multi-250x110-fs1.7-stale", 1.7f, 250f, 110f,
+            "AI subscription; multi-service stale; 250x110; 1.7 font",
+            notice = RefreshNotice(RefreshPhase.STALE, "待更新", now - 4000)) {
+            quota(quotaMulti, true, now, emptySet())
+        }
+        canvas("widget-card-quota-single-250x110-fs1.7-stale", 1.7f, 250f, 110f,
+            "AI subscription; single-service stale; 250x110; 1.7 font",
+            notice = RefreshNotice(RefreshPhase.STALE, "待更新", now - 4000)) {
+            quota(listOf(singleStale), true, now, emptySet())
         }
 
         // 3. Node traffic: small, common, multi-node wide, failed/expired, updating/stale.
@@ -430,6 +449,7 @@ internal object WidgetGalleryRenderer {
         musicCard("widget-card-music-320x140-fs1.0", 1f, 320f, 140f, "music queue; 320x140 common")
         musicCard("widget-card-music-320x140-fs1.7", 1.7f, 320f, 140f, "music queue; 320x140; 1.7 font")
         musicCard("widget-card-music-320x140-fs1.0-hide-song", 1f, 320f, 140f, "music queue; hide-song privacy", hidden = true)
+        musicCard("widget-card-music-120x72-fs1.7", 1.7f, 120f, 72f, "music queue; 120x72 small; 1.7 font")
         musicCard("widget-card-music-120x72-fs1.7-failed", 1.7f, 120f, 72f, "music queue; failed count",
             notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now - 30), g = music.copy(a = 1, b = 4, d = 2))
         musicCard("widget-card-music-250x140-fs1.0-updating", 1f, 250f, 140f, "music queue; updating",
@@ -815,6 +835,8 @@ internal object WidgetGalleryRenderer {
         opsShot("widget-card-ops-180x90-fs1.7-compact-failed", 1.7f, 180f, 90f,
             RefreshPhase.FAILED, false, "巡检正常 · 上次旧值", false, "1.7 font compact failed")
 
+        validateTargetFrames(output)
+
         val manifest = File(output, "widget-gallery-manifest.txt")
         manifest.writeText(
             buildString {
@@ -825,6 +847,305 @@ internal object WidgetGalleryRenderer {
             },
             Charsets.UTF_8,
         )
+    }
+
+    /**
+     * Client-side post-render checks for the target large-font gallery frames.
+     * Mirrors the merged service geometry/Paint assertions for owned/RSS/music/
+     * traffic/quota slots, then decodes the actual Canvas PNGs to require real
+     * rendered pixels and requested aspect ratios. This is intentionally stricter
+     * than checking for file names or manifest fields.
+     */
+    private fun validateTargetFrames(output: File) {
+        val scale = WidgetSizing.textScale(1.7f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        fun textHeight(text: String, baseSize: Float, bold: Boolean): Float {
+            paint.typeface =
+                Typeface.create(
+                    if (bold) "sans-serif" else "sans-serif-medium",
+                    if (bold) Typeface.BOLD else Typeface.NORMAL,
+                )
+            paint.textSize = baseSize.coerceAtLeast(6f) * scale
+            val fm = paint.fontMetrics
+            return fm.descent - fm.ascent
+        }
+
+        fun fits(scope: String, text: String, baseSize: Float, band: Float, bold: Boolean = true): Float {
+            val height = textHeight(text, baseSize, bold)
+            check(height <= band + .75f) { "$scope text='$text' height=$height band=$band" }
+            return height
+        }
+
+        fun inside(scope: String, value: Float, low: Float, high: Float) {
+            check(value >= low - .01f && value <= high + .01f) {
+                "$scope=$value outside [$low, $high]"
+            }
+        }
+
+        fun decodedCanvas(name: String, width: Float, height: Float) {
+            val file = File(output, "$name.png")
+            check(file.isFile && file.length() > 0) { "missing rendered target $name" }
+            val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: error("cannot decode $name")
+            try {
+                check(bitmap.width > 0 && bitmap.height > 0) { "empty canvas $name" }
+                val ratio = bitmap.width.toFloat() / bitmap.height.toFloat()
+                check(abs(ratio - width / height) <= .06f) {
+                    "$name canvas ratio=$ratio expected=${width / height}"
+                }
+                val pixels = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                val step = max(1, pixels.size / 4096)
+                val colors = mutableSetOf<Int>()
+                var index = 0
+                while (index < pixels.size) {
+                    colors += pixels[index]
+                    if (colors.size >= 3) break
+                    index += step
+                }
+                check(colors.size >= 2) { "$name Canvas must contain a rendered panel and text" }
+            } finally {
+                bitmap.recycle()
+            }
+        }
+
+        val targets =
+            listOf(
+                Triple("widget-card-owned-176x88-fs1.7-stale", 176f, 88f),
+                Triple("widget-card-owned-242x110-fs1.7-failed-stale", 242f, 110f),
+                Triple("widget-card-rss-250x110-fs1.7-updating", 250f, 110f),
+                Triple("widget-card-rss-320x220-fs1.7", 320f, 220f),
+                Triple("widget-card-music-120x72-fs1.7", 120f, 72f),
+                Triple("widget-card-music-120x72-fs1.7-failed", 120f, 72f),
+                Triple("widget-card-traffic-320x160-fs1.7-failed-expired", 320f, 160f),
+                Triple("widget-card-traffic-250x110-fs1.7-updating", 250f, 110f),
+                Triple("widget-card-quota-multi-250x110-fs1.7-failed", 250f, 110f),
+                Triple("widget-card-quota-multi-250x110-fs1.7-stale", 250f, 110f),
+                Triple("widget-card-quota-single-250x110-fs1.7-stale", 250f, 110f),
+                Triple("widget-card-quota-single-250x110-fs1.7-expired-failed", 250f, 110f),
+            )
+        for ((name, width, height) in targets) decodedCanvas(name, width, height)
+
+        // Owned 176x88 and 242x110: two compact rows in real slot bands.
+        for ((width, height) in listOf(176f to 88f, 242f to 110f)) {
+            check(WidgetCards.ownedCompact(width, height, scale)) {
+                "owned target must be compact at width=$width height=$height"
+            }
+            for (index in 0..1) {
+                val slot = ownedSlotGeometry(height, index, scale, compact = true)
+                val titleH = fits("owned title", "海岸一号", slot.titleSize, slot.band)
+                val totalH = fits("owned total", "19.0 GiB", slot.totalSize, slot.band)
+                val subH = fits("owned sub", "刷新失败", slot.subSize, slot.band)
+                check(slot.titleY + maxOf(titleH, totalH) / 2f <= slot.subY - subH / 2f + .1f) {
+                    "owned row $index title/total overlaps sub"
+                }
+                check(slot.titleY - slot.band / 2f >= slot.slotTop - .01f) {
+                    "owned title band escapes slot top"
+                }
+                check(slot.subY + slot.band / 2f <= slot.slotBottom + .01f) {
+                    "owned sub band escapes slot bottom"
+                }
+                inside("owned slotTop", slot.slotTop, 0f, height)
+                inside("owned slotBottom", slot.slotBottom, 0f, height)
+                inside("owned title center", slot.titleY, slot.slotTop, slot.slotBottom)
+                inside("owned sub center", slot.subY, slot.slotTop, slot.slotBottom)
+            }
+        }
+
+        // RSS 250x110 and 320x220.
+        for ((width, height) in listOf(250f to 110f, 320f to 220f)) {
+            val bands = shelfBands(height, scale, 13f, minOf(38f, height * .264f), 11.6f)
+            val headerH = fits("rss header", "FreshRSS", bands.headerSize, bands.headerBand)
+            val mainH = fits("rss main", "7", bands.mainSize, bands.mainBand)
+            val statsH =
+                fits(
+                    "rss stats",
+                    "3 组  ·  12 源  ·  1 异常",
+                    bands.statsSize,
+                    bands.statsBand,
+                    false,
+                )
+            check(bands.headerY + headerH / 2f <= bands.mainY - mainH / 2f - .5f) {
+                "rss width=$width header overlaps main"
+            }
+            check(bands.mainY + mainH / 2f <= bands.statsY - statsH / 2f - .5f) {
+                "rss width=$width main overlaps stats"
+            }
+            check(bands.headerY - bands.headerBand / 2f >= bands.padY - .01f) {
+                "rss header band escapes top"
+            }
+            check(bands.mainY - bands.mainBand / 2f >= bands.mainTop - .01f) {
+                "rss main band escapes top"
+            }
+            check(bands.mainY + bands.mainBand / 2f <= bands.mainBottom + .01f) {
+                "rss main band escapes bottom"
+            }
+            check(bands.statsY + bands.statsBand / 2f <= height - bands.padY + .01f) {
+                "rss stats band escapes bottom"
+            }
+            inside("rss header top", bands.headerY - headerH / 2f, 0f, height)
+            inside("rss main top", bands.mainY - mainH / 2f, bands.mainTop, bands.mainBottom)
+            inside("rss main bottom", bands.mainY + mainH / 2f, bands.mainTop, bands.mainBottom)
+            inside("rss stats bottom", bands.statsY + statsH / 2f, 0f, height)
+            val side = shelfSidePlan(3, bands.mainBand, scale)
+            if (height >= 200f) check(side.rows == 3) { "rss 320x220 side rows=${side.rows}" }
+            else check(side.rows in 1..2) { "rss 250x110 side rows=${side.rows}" }
+            if (side.rows > 0) {
+                val sideH = fits("rss side", "科技", side.fontSize, side.band, false)
+                check(sideH <= side.band + .75f)
+                val totalH = side.band * side.rows + side.gap * (side.rows - 1)
+                check(totalH <= bands.mainBand + .1f) {
+                    "rss side plan total=$totalH exceeds mainBand=${bands.mainBand}"
+                }
+                val firstY = bands.mainTop + (bands.mainBand - totalH) * .5f + side.band * .5f
+                val lastY = firstY + (side.rows - 1) * (side.band + side.gap)
+                check(firstY - side.band * .5f >= bands.mainTop - .01f) {
+                    "rss side first row escapes top"
+                }
+                check(lastY + side.band * .5f <= bands.mainBottom + .01f) {
+                    "rss side last row escapes bottom"
+                }
+            }
+        }
+
+        // Music library 120x72 at 1.7.
+        val musicBands = shelfBands(72f, scale, 12.5f, minOf(22f, 72f * .18f), 11.5f)
+        val musicHeaderH = fits("music header", "音乐", musicBands.headerSize, musicBands.headerBand)
+        fits("music header long", "音乐库", musicBands.headerSize, musicBands.headerBand)
+        val musicMainH = fits("music main", "5 首", musicBands.mainSize, musicBands.mainBand)
+        val musicStatsH = fits("music stats", "失败 2", musicBands.statsSize, musicBands.statsBand, false)
+        fits("music stats normal", "已入库 41", musicBands.statsSize, musicBands.statsBand, false)
+        check(musicBands.headerY + musicHeaderH / 2f <= musicBands.mainY - musicMainH / 2f - .5f) {
+            "music header overlaps main"
+        }
+        check(musicBands.mainY + musicMainH / 2f <= musicBands.statsY - musicStatsH / 2f - .5f) {
+            "music main overlaps stats"
+        }
+        check(musicBands.headerY - musicBands.headerBand / 2f >= musicBands.padY - .01f) {
+            "music header band escapes top"
+        }
+        check(musicBands.mainY - musicBands.mainBand / 2f >= musicBands.mainTop - .01f) {
+            "music main band escapes top"
+        }
+        check(musicBands.mainY + musicBands.mainBand / 2f <= musicBands.mainBottom + .01f) {
+            "music main band escapes bottom"
+        }
+        check(musicBands.statsY + musicBands.statsBand / 2f <= 72f - musicBands.padY + .01f) {
+            "music stats band escapes bottom"
+        }
+        inside("music header top", musicBands.headerY - musicHeaderH / 2f, 0f, 72f)
+        inside("music main bottom", musicBands.mainY + musicMainH / 2f, musicBands.mainTop, musicBands.mainBottom)
+        inside("music stats bottom", musicBands.statsY + musicStatsH / 2f, 0f, 72f)
+
+        // Traffic 320x160 and 250x110 at 1.7.
+        for ((width, height) in listOf(320f to 160f, 250f to 110f)) {
+            val bands = trafficBands(height, scale)
+            val headerH = fits("traffic header", "海岸节点", bands.headerSize, bands.headerBand)
+            val mainH = fits("traffic main", "12.4 GiB", bands.mainSize, bands.mainBand)
+            val dueH = fits("traffic due", "剩余 2 天", bands.dueSize, bands.dueBand)
+            val padY = minOf(10f, height * .08f)
+            check(bands.headerY - bands.headerBand / 2f >= padY - .01f) {
+                "traffic header band escapes top"
+            }
+            check(bands.dueY + bands.dueBand / 2f <= height - padY + .01f) {
+                "traffic due band escapes bottom"
+            }
+            check(bands.mainY - bands.mainBand / 2f >= bands.mainTop - .01f) {
+                "traffic main band escapes top"
+            }
+            check(bands.mainY + bands.mainBand / 2f <= bands.mainBottom + .01f) {
+                "traffic main band escapes bottom"
+            }
+            if (bands.showMeta) {
+                val metaH = fits("traffic meta", "上次记录", bands.metaSize, bands.metaBand, false)
+                fits("traffic meta long", "套餐流量  20 GiB", bands.metaSize, bands.metaBand, false)
+                check(bands.headerY + headerH / 2f <= bands.metaY - metaH / 2f - .25f) {
+                    "traffic header overlaps meta at width=$width"
+                }
+                check(bands.metaY + metaH / 2f <= bands.mainY - mainH / 2f - .5f) {
+                    "traffic meta overlaps main at width=$width"
+                }
+                check(bands.metaY - bands.metaBand / 2f >= bands.headerY + bands.headerBand / 2f - .01f) {
+                    "traffic meta band overlaps header band at width=$width"
+                }
+                inside("traffic meta top", bands.metaY - metaH / 2f, 0f, height)
+            } else {
+                check(bands.headerY + headerH / 2f <= bands.mainY - mainH / 2f - .5f) {
+                    "traffic header overlaps main at width=$width"
+                }
+            }
+            check(bands.mainY + mainH / 2f <= bands.dueY - dueH / 2f - .5f) {
+                "traffic main overlaps due at width=$width"
+            }
+            inside("traffic header top", bands.headerY - headerH / 2f, 0f, height)
+            inside("traffic main top", bands.mainY - mainH / 2f, bands.mainTop, bands.mainBottom)
+            inside("traffic main bottom", bands.mainY + mainH / 2f, bands.mainTop, bands.mainBottom)
+            inside("traffic due bottom", bands.dueY + dueH / 2f, 0f, height)
+        }
+
+        // Quota 250x110 multi-service and single-service stale targets at 1.7.
+        val top = minOf(20f, 110f * .172f)
+        val start = top * 1.75f
+        val available = 110f - start - minOf(110f * .085f, 13f)
+        val pad = minOf(18f, maxOf(10f, 250f * .05f))
+        val room = 250f - 2f * pad
+        val headerBand = 110f * .22f
+        val headerH = fits("quota header", "AI 订阅", WidgetCards.quotaHeaderSize(110f, scale), headerBand)
+        fits("quota header single", "Codex", WidgetCards.quotaHeaderSize(110f, scale), headerBand)
+        check(top - headerBand / 2f >= -.01f) { "quota header band escapes top" }
+        check(top + headerBand / 2f <= start - .5f) { "quota header band overlaps body" }
+
+        val plan = WidgetCards.quotaCompactPlan(3, available, room, scale)
+        val nameH = fits("quota name", "Codex", plan.fontSize, plan.rowBand)
+        val nameLongH = fits("quota name long", "通义千问", plan.fontSize, plan.rowBand)
+        val valueH = fits("quota value", "同步失败", plan.fontSize, plan.rowBand)
+        check(plan.totalHeight <= available + .1f) {
+            "quota multi plan total=${plan.totalHeight} exceeds available=$available"
+        }
+        check(plan.rows == 3 && plan.shown == 3) {
+            "quota multi plan rows=${plan.rows} shown=${plan.shown} at 1.7"
+        }
+        val offset = start + ((available - plan.totalHeight) * .5f).coerceAtLeast(0f)
+        for (i in 0 until plan.shown) {
+            val y =
+                offset + plan.rowBand * .5f +
+                    (i / plan.columns) * (plan.rowBand + plan.rowGap)
+            inside("quota row $i top", y - plan.rowBand * .5f, start, start + available)
+            inside("quota row $i bottom", y + plan.rowBand * .5f, start, start + available)
+            check(maxOf(nameH, nameLongH, valueH) <= plan.rowBand + .75f) {
+                "quota row $i text height exceeds band"
+            }
+        }
+
+        val info =
+            WidgetCards.quotaDetailBands(
+                available,
+                scale,
+                minOf(26f, available * .258f),
+                minOf(15f, available * .162f),
+            )
+        val singleMainH = fits("quota single main", "已用 68%", info.mainSize, info.mainBand)
+        val singleHintH = fits("quota single hint", "剩余 1 天", info.hintSize, info.hintBand)
+        check(info.mainY - info.mainBand / 2f >= -.01f) { "quota single main band escapes top" }
+        check(info.mainY + info.mainBand / 2f <= info.hintY - info.hintBand / 2f + .1f) {
+            "quota single main band overlaps hint band"
+        }
+        check(info.mainY + singleMainH / 2f <= info.hintY - singleHintH / 2f - .5f) {
+            "quota single main text overlaps hint text"
+        }
+        check(info.hintY + info.hintBand / 2f <= available + .01f) {
+            "quota single hint band escapes available height"
+        }
+        inside("quota single main text", start + info.mainY - singleMainH / 2f, 0f, 110f)
+        inside("quota single hint bottom", start + info.hintY + singleHintH / 2f, 0f, 110f)
+
+        val expiredPlan = WidgetCards.quotaCompactPlan(1, available, room, scale)
+        fits("quota expired name", "已过期服务", expiredPlan.fontSize, expiredPlan.rowBand)
+        fits("quota expired value", "同步失败", expiredPlan.fontSize, expiredPlan.rowBand)
+        check(expiredPlan.totalHeight <= available + .1f) {
+            "quota expired plan escapes available height"
+        }
+        check(expiredPlan.rows == 1 && expiredPlan.shown == 1)
     }
 
     private data class PlateShot(val count: Int, val scale: Float, val notice: RefreshNotice?, val suffix: String)
