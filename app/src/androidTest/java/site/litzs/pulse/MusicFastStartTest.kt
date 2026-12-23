@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -740,7 +741,7 @@ class MusicFastStartTest {
     @Test fun onlineArtworkUsesSafeDecodedCacheAndRejectsBadResponses() {
         val driver=InstrumentationRegistry.getInstrumentation()
         val c=driver.targetContext
-        check(driver.arguments.getString("sandbox")=="1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
         val oldFixture=PlaybackTransport.fixture
         val sections=c.getSharedPreferences("sections_v3",0)
         val oldMusic=sections.getBoolean(Part.MUSIC.name,true)
@@ -777,12 +778,12 @@ class MusicFastStartTest {
             assertTrue(song.routeOnlineAudio)
             assertNull(runBlocking { PhoneAudio.artwork(c,song) })
             assertTrue(requests.isEmpty())
-            val bytes=runBlocking { PhoneAudio.notificationArt(c,song) }
+            val bytes=checkNotNull(runBlocking { PhoneAudio.notificationArt(c,song) })
             assertNotNull(bytes)
             assertTrue(bytes!!.size<=131072)
             assertEquals(0xff.toByte(),bytes[0])
             assertEquals(0xd8.toByte(),bytes[1])
-            assertFalse(bytes.decodeToString().contains("music.126.net"))
+            assertFalse(String(bytes, Charsets.UTF_8).contains("music.126.net"))
             val bitmap=checkNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size))
             try {
                 val pixel=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
@@ -846,7 +847,7 @@ class MusicFastStartTest {
     @Test fun onlineTrackPublishesPlatformSessionArtworkAndIgnoresLateCover() {
         val driver=InstrumentationRegistry.getInstrumentation()
         val c=driver.targetContext
-        check(driver.arguments.getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
         val oldFixture=PlaybackTransport.fixture
         val oldCloud=CloudAudioRoute.enabled(c)
         val controls=MusicRoutes.prefs(c)
@@ -958,7 +959,6 @@ class MusicFastStartTest {
             runCatching {
                 ui.runOnIdle {
                     controller?.unregisterCallback(callback)
-                    controller?.release()
                     LitzPlayer.stop(c,true)
                 }
             }
