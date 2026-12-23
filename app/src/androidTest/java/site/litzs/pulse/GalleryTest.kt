@@ -598,6 +598,8 @@ class GalleryTest {
             "widget-card-music-120x72-fs1.7-failed.png",
             "widget-card-traffic-320x160-fs1.7-failed-expired.png",
             "widget-card-traffic-250x110-fs1.7-updating.png",
+            "widget-card-traffic-group-320x180-fs1.7-failed.png",
+            "widget-card-traffic-group-160x105-fs1.7.png",
             "widget-card-quota-multi-250x110-fs1.7-failed.png",
             "widget-card-quota-multi-250x110-fs1.7-stale.png",
             "widget-card-quota-single-250x110-fs1.7-stale.png",

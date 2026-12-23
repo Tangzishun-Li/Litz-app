@@ -871,6 +871,16 @@ internal object WidgetGalleryRenderer {
             return fm.descent - fm.ascent
         }
 
+        fun textWidth(text: String, baseSize: Float, bold: Boolean): Float {
+            paint.typeface =
+                Typeface.create(
+                    if (bold) "sans-serif" else "sans-serif-medium",
+                    if (bold) Typeface.BOLD else Typeface.NORMAL,
+                )
+            paint.textSize = baseSize.coerceAtLeast(6f) * scale
+            return paint.measureText(text)
+        }
+
         fun fits(scope: String, text: String, baseSize: Float, band: Float, bold: Boolean = true): Float {
             val height = textHeight(text, baseSize, bold)
             check(height <= band + .75f) { "$scope text='$text' height=$height band=$band" }
@@ -919,6 +929,8 @@ internal object WidgetGalleryRenderer {
                 Triple("widget-card-music-120x72-fs1.7-failed", 120f, 72f),
                 Triple("widget-card-traffic-320x160-fs1.7-failed-expired", 320f, 160f),
                 Triple("widget-card-traffic-250x110-fs1.7-updating", 250f, 110f),
+                Triple("widget-card-traffic-group-320x180-fs1.7-failed", 320f, 180f),
+                Triple("widget-card-traffic-group-160x105-fs1.7", 160f, 105f),
                 Triple("widget-card-quota-multi-250x110-fs1.7-failed", 250f, 110f),
                 Triple("widget-card-quota-multi-250x110-fs1.7-stale", 250f, 110f),
                 Triple("widget-card-quota-single-250x110-fs1.7-stale", 250f, 110f),
@@ -1083,6 +1095,93 @@ internal object WidgetGalleryRenderer {
             inside("traffic due bottom", bands.dueY + dueH / 2f, 0f, height)
         }
 
+        // Package group traffic 320x180 failed and 160x105 at 1.7: dynamic row bands,
+        // name/main/date/percentage text bands, and the progress bar band.
+        for (group in listOf(
+            GroupTarget(320f, 180f, "套餐余量  +3", true, 3),
+            GroupTarget(160f, 105f, "套餐  +4", false, 2),
+        )) {
+            val plan =
+                groupTrafficPlan(
+                    group.width, group.height, scale, 6,
+                    noticeActive = group.noticeActive, editVisible = false,
+                )
+            check(plan.columns == 1) {
+                "group ${group.width}x${group.height} columns=${plan.columns} expected 1 at 1.7"
+            }
+            check(plan.rows == group.rows && plan.shown == group.rows) {
+                "group ${group.width}x${group.height} rows=${plan.rows} shown=${plan.shown} expected=${group.rows}"
+            }
+            val headerH = fits("group header", group.title, plan.headerSize, plan.headerBand)
+            check(textWidth(group.title, plan.headerSize, true) <= plan.headerMax + .75f) {
+                "group ${group.width}x${group.height} header exceeds headerMax=${plan.headerMax}"
+            }
+            val nameH = fits("group name", "套餐二 · 山城", plan.nameSize, plan.nameBand)
+            val metaH = fits("group meta", "上次记录", plan.metaSize, plan.nameBand, false)
+            fits("group meta date", "剩余 2 天", plan.metaSize, plan.nameBand, false)
+            val mainH = fits("group main", "16.4 GiB", plan.mainSize, plan.mainBand)
+            val auxH = fits("group aux", "44%", plan.auxSize, plan.mainBand)
+            check(plan.headerY + headerH / 2f <= plan.contentTop + .01f) {
+                "group ${group.width}x${group.height} header overlaps content top"
+            }
+            check(plan.headerY - headerH / 2f >= -.01f) {
+                "group ${group.width}x${group.height} header escapes top"
+            }
+            check(plan.barH >= 2f) {
+                "group ${group.width}x${group.height} bar height=${plan.barH} below 2"
+            }
+            check(
+                plan.nameBand + plan.innerGap + plan.mainBand + plan.innerGap + plan.barH <=
+                    plan.rowBand + .05f,
+            ) {
+                "group ${group.width}x${group.height} text/bar bands exceed rowBand=${plan.rowBand}"
+            }
+            for (row in 0 until plan.rows) {
+                val rowTop = plan.contentTop + row * (plan.rowBand + plan.rowGap)
+                val nameCenter = rowTop + plan.nameBand * .5f
+                val mainCenter =
+                    rowTop + plan.nameBand + plan.innerGap + plan.mainBand * .5f
+                val barTop = rowTop + plan.rowBand - plan.barH
+                check(nameCenter + maxOf(nameH, metaH) / 2f <= mainCenter - mainH / 2f - .1f) {
+                    "group ${group.width}x${group.height} row $row name/date overlaps main"
+                }
+                check(mainCenter + maxOf(mainH, auxH) / 2f <= barTop + .05f) {
+                    "group ${group.width}x${group.height} row $row main/aux overlaps progress bar"
+                }
+                check(nameCenter - plan.nameBand * .5f >= rowTop - .01f) {
+                    "group ${group.width}x${group.height} row $row name band escapes row top"
+                }
+                check(nameCenter + plan.nameBand * .5f <= rowTop + plan.nameBand + .01f) {
+                    "group ${group.width}x${group.height} row $row name band exceeds name band"
+                }
+                check(
+                    mainCenter - plan.mainBand * .5f >=
+                        rowTop + plan.nameBand + plan.innerGap - .01f,
+                ) {
+                    "group ${group.width}x${group.height} row $row main band escapes top"
+                }
+                check(
+                    mainCenter + plan.mainBand * .5f <=
+                        rowTop + plan.rowBand - plan.barH - plan.innerGap + .01f,
+                ) {
+                    "group ${group.width}x${group.height} row $row main band overlaps bar gap"
+                }
+                check(barTop >= rowTop - .01f && barTop + plan.barH <= rowTop + plan.rowBand + .01f) {
+                    "group ${group.width}x${group.height} row $row progress bar escapes row"
+                }
+                inside("group row $row name", nameCenter, 0f, group.height)
+                inside("group row $row main", mainCenter, 0f, group.height)
+                inside("group row $row bar top", barTop, 0f, group.height)
+                inside("group row $row bar bottom", barTop + plan.barH, 0f, group.height)
+            }
+            val lastBottom =
+                plan.contentTop + plan.rows * plan.rowBand + (plan.rows - 1) * plan.rowGap
+            check(lastBottom <= group.height + .01f) {
+                "group ${group.width}x${group.height} rows exceed height: bottom=$lastBottom"
+            }
+            inside("group last bottom", lastBottom, 0f, group.height)
+        }
+
         // Quota 250x110 multi-service and single-service stale targets at 1.7.
         val top = minOf(20f, 110f * .172f)
         val start = top * 1.75f
@@ -1151,4 +1250,11 @@ internal object WidgetGalleryRenderer {
     private data class PlateShot(val count: Int, val scale: Float, val notice: RefreshNotice?, val suffix: String)
     private data class ReadingShot(val w: Float, val h: Float, val scale: Float, val detail: Boolean)
     private data class ArticleShot(val w: Float, val h: Float, val scale: Float, val titles: Boolean, val suffix: String)
+    private data class GroupTarget(
+        val width: Float,
+        val height: Float,
+        val title: String,
+        val noticeActive: Boolean,
+        val rows: Int,
+    )
 }
