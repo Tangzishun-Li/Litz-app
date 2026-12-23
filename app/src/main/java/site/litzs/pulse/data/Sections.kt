@@ -111,7 +111,8 @@ enum class Part(val title: String, val explanation: String) {
         when (this) {
             READ_YOU -> {
                 site.litzs.pulse.rss.ReaderSchedule.reconcile(app)
-                site.litzs.pulse.rss.ReaderCards.redraw(app)
+                if (enabled) site.litzs.pulse.rss.ReaderCards.redraw(app)
+                else site.litzs.pulse.rss.ReaderCards.clear(app)
             }
             AI -> QuotaWidgetProvider.update(app)
             DEVICES,

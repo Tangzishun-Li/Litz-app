@@ -4654,6 +4654,172 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun articleWidgetFreshnessOnlyKeepsTargetsAndDoesNotInvalidateWholeCard() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val who = readerScope("fixture", "w76-fresh", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val directory = RssSnapshot(
+            listOf(FeedCategory(9, "自然笔记")),
+            listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9)),
+            now - 120,
+        )
+        val rows = (0 until 15).map { i ->
+            Story(
+                RssEntry("w76-fresh-$i", 81L, "合成新鲜度标题 $i", "https://example.invalid/$i",
+                    now - 3600L - i * 60L, "合成摘要", true, false, null, null),
+                if (i % 2 == 0) "河岸观察" else "湿地画报", "自然笔记", 9L, Kind.entries.first(),
+            )
+        }
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear()
+                .putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            fun publish(at: Long) {
+                ReaderCards.publish(c, who, ReaderShelf(rows = rows, directory = directory.copy(fetchedAt = at)))
+            }
+
+            publish(directory.fetchedAt)
+            val initialTokens = ReaderCards.currentLines(c).map { it.token }
+            assertEquals(15, initialTokens.size)
+            val revisionBefore = WidgetListChanges.revision.value
+
+            val nextSync = directory.fetchedAt + 1L
+            publish(nextSync)
+            assertEquals("timestamp-only successful sync must keep row targets",
+                initialTokens, ReaderCards.currentLines(c).map { it.token })
+            val refreshed = ReaderCards.sample(c)
+            assertEquals(nextSync, refreshed.syncedAt)
+            assertTrue(refreshed.sync.contains("上次同步"))
+            assertEquals("timestamp-only sync must not invalidate the whole card",
+                revisionBefore, WidgetListChanges.revision.value)
+            assertEquals(rows.first().entry.id, ReaderCards.claimTarget(c, initialTokens.first()))
+
+            // A failed cache re-publish cannot fake a newer successful sync time.
+            publish(0L)
+            assertEquals(nextSync, ReaderCards.sample(c).syncedAt)
+            assertEquals(initialTokens, ReaderCards.currentLines(c).map { it.token })
+            assertEquals(revisionBefore, WidgetListChanges.revision.value)
+        } finally {
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun articleWidgetDisableClearsCacheAndReenableNeverRestoresOldRowsOrTargets() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w76-disable", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val directory = RssSnapshot(
+            listOf(FeedCategory(9, "自然笔记")),
+            listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9)),
+            now - 120,
+        )
+        val rows = (0 until 5).map { i ->
+            Story(
+                RssEntry("w76-disable-$i", 81L, "合成停用标题 $i", "https://example.invalid/$i",
+                    now - 3600L - i * 60L, "合成摘要", true, false, null, null),
+                if (i % 2 == 0) "河岸观察" else "湿地画报", "自然笔记", 9L, Kind.entries.first(),
+            )
+        }
+        val readerData = readerDatabase(c, who)
+        try {
+            readerData.parentFile?.mkdirs()
+            readerData.writeText("synthetic-reader-data")
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear()
+                .putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            ReaderCards.publish(c, who, ReaderShelf(rows = rows, directory = directory))
+            val oldTitle = rows.first().entry.title
+            val oldToken = ReaderCards.currentLines(c).first().token
+            assertTrue(ReaderCards.content(c, 150).second.contains(oldTitle))
+            assertEquals(rows.first().entry.id, ReaderCards.claimTarget(c, oldToken))
+
+            Part.READ_YOU.change(c, false)
+            assertEquals("RSS 已停用", ReaderCards.sample(c).title)
+            assertTrue(ReaderCards.currentLines(c).isEmpty())
+            assertNull(ReaderCards.claimTarget(c, oldToken))
+            assertFalse(glance.contains("display_v2"))
+            assertFalse(glance.contains("targets"))
+            assertFalse(glance.contains("account"))
+            assertFalse(glance.contains("title"))
+            // The card preference stays local/editable, and reader account data is untouched.
+            assertTrue(glance.getBoolean("enabled.$who", false))
+            assertEquals("All", glance.getString("mode.$who", null))
+            assertEquals(15, glance.getInt("limit.$who", 5))
+            assertEquals("synthetic-reader-data", readerData.readText())
+
+            Part.READ_YOU.change(c, true)
+            assertTrue("re-enable without a new sync must not restore old rows",
+                ReaderCards.currentLines(c).isEmpty())
+            assertNull(ReaderCards.claimTarget(c, oldToken))
+            assertFalse(ReaderCards.content(c, 150).second.contains(oldTitle))
+            assertEquals("最新文章", ReaderCards.sample(c).title)
+            assertTrue(glance.getBoolean("enabled.$who", false))
+
+            ReaderCards.publish(c, who, ReaderShelf(rows = rows, directory = directory))
+            val published = ReaderCards.currentLines(c)
+            assertTrue(published.isNotEmpty())
+            assertFalse(oldToken in published.map { it.token })
+            assertNull(ReaderCards.claimTarget(c, oldToken))
+
+            // A late publish arriving after the module was switched off cannot refill old cache.
+            sections.edit().putBoolean(Part.READ_YOU.name, false).apply()
+            ReaderCards.publish(c, who, ReaderShelf(rows = rows, directory = directory))
+            assertFalse(glance.contains("display_v2"))
+            assertFalse(glance.contains("targets"))
+            assertFalse(glance.contains("account"))
+            assertFalse(glance.contains("title"))
+            assertNull(ReaderCards.claimTarget(c, published.first().token))
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            assertEquals("最新文章", ReaderCards.sample(c).title)
+            assertTrue(ReaderCards.currentLines(c).isEmpty())
+            assertNull(ReaderCards.claimTarget(c, published.first().token))
+            ReaderCards.publish(c, who, ReaderShelf(rows = rows, directory = directory))
+            val refreshed = ReaderCards.currentLines(c).first().token
+
+            // Simulate a process restart with the module still off and stale card keys present.
+            sections.edit().putBoolean(Part.READ_YOU.name, false).apply()
+            ReaderCards.redraw(c)
+            assertEquals("RSS 已停用", ReaderCards.sample(c).title)
+            assertFalse(glance.contains("display_v2"))
+            assertFalse(glance.contains("targets"))
+            assertFalse(glance.contains("account"))
+            assertNull(ReaderCards.claimTarget(c, refreshed))
+            assertEquals("synthetic-reader-data", readerData.readText())
+            Part.READ_YOU.change(c, true)
+            assertTrue(ReaderCards.currentLines(c).isEmpty())
+            assertNull(ReaderCards.claimTarget(c, refreshed))
+        } finally {
+            readerData.delete()
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
     private fun restoreTestPrefs(prefs: android.content.SharedPreferences, values: Map<String, *>) {
         val e = prefs.edit().clear()
         for ((key, value) in values) when (value) {

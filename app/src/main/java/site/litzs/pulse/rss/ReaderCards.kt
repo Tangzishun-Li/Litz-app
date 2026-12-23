@@ -197,11 +197,17 @@ internal object ReaderCards {
         if (face.enabled) publish(c, who, session.shelf.value) else clear(c)
     }
 
-    fun clear(c: Context) {
+    private fun clearStored(c: Context) {
         prefs(c).edit().remove("account").remove("count").remove("display").remove("display_v2")
-            .remove("targets").remove("signature").remove("syncedAt").remove("scope").apply()
-        redraw(c)
-        WidgetListChanges.invalidate()
+            .remove("targets").remove("signature").remove("syncedAt").remove("scope").remove("title").apply()
+    }
+
+    fun clear(c: Context) {
+        synchronized(RssRequests) {
+            clearStored(c)
+            redraw(c)
+            WidgetListChanges.invalidate()
+        }
     }
 
     private fun digest(value: String): String =
@@ -209,83 +215,97 @@ internal object ReaderCards {
             .joinToString("") { "%02x".format(it) }
 
     fun publish(c: Context, who: String, shelf: ReaderShelf) {
-        val p = prefs(c)
-        if (!p.getBoolean("enabled." + who, false) || !Part.READ_YOU.enabled(c) || who != ReaderSchedule.owner(c)) {
-            if (p.getString("account", null) == who) {
-                p.edit().remove("targets").remove("display").remove("display_v2").apply()
+        synchronized(RssRequests) {
+            val p = prefs(c)
+            if (!p.getBoolean("enabled." + who, false) || !Part.READ_YOU.enabled(c) ||
+                who != ReaderSchedule.owner(c)) {
+                if (!Part.READ_YOU.enabled(c) || p.getString("account", null) == who) {
+                    clearStored(c)
+                }
+                return@synchronized
             }
-            return
-        }
-        val choice = face(c, who)
-        val items = choice.visible(shelf)
-        val shown = if (choice.titles) items.take(choice.rowLimit) else emptyList()
-        val scope = when {
-            choice.source != null -> shelf.directory.feeds.find { it.id == choice.source }?.title?.take(28) ?: "单源"
-            choice.folder != null -> shelf.directory.categories.find { it.id == choice.folder }?.title?.take(28) ?: "分类"
-            choice.kind != null -> choice.kind.label
-            else -> "所有订阅"
-        }
-        val modeTitle = when (choice.mode) {
-            ViewMode.Unread -> "未读"; ViewMode.All -> "全部"; ViewMode.Stars -> "星标"; ViewMode.Marked -> "标记"
-        }
-        val title = modeTitle + " " + items.size
-        val syncedAt = shelf.directory.fetchedAt.takeIf { it > 0L } ?: p.getLong("syncedAt", 0L)
-        val sigRows = shown.joinToString("\u001f") {
-            listOf(
-                it.entry.id, it.entry.title, it.source, it.entry.published,
-                it.entry.unread, it.entry.starred, it.section?.code, it.marker?.name,
-            ).joinToString("\u001e")
-        }
-        val signature = digest(
-            listOf(who, title, scope, syncedAt, choice.enabled, choice.titles, choice.mode,
-                choice.source, choice.folder, choice.kind, choice.rowLimit, sigRows).joinToString("\u001d"),
-        )
-        if (who == p.getString("account", null) && signature == p.getString("signature", null)) return
-        val display = JSONArray()
-        val details = JSONArray()
-        val targets = JSONObject()
-        for (row in shown) {
-            val name = row.entry.title.replace(Regex("\\s+"), " ").take(80)
-            val token = UUID.randomUUID().toString().replace("-", "").take(24)
-            display.put(name)
-            details.put(
-                JSONObject().put("title", name)
-                    .put("source", row.source.replace(Regex("\\s+"), " ").trim().take(32))
-                    .put("published", row.entry.published)
-                    .put("unread", row.entry.unread)
-                    .put("id", row.entry.id)
-                    .put("token", token),
+            val choice = face(c, who)
+            val items = choice.visible(shelf)
+            val shown = if (choice.titles) items.take(choice.rowLimit) else emptyList()
+            val scope = when {
+                choice.source != null -> shelf.directory.feeds.find { it.id == choice.source }?.title?.take(28) ?: "单源"
+                choice.folder != null -> shelf.directory.categories.find { it.id == choice.folder }?.title?.take(28) ?: "分类"
+                choice.kind != null -> choice.kind.label
+                else -> "所有订阅"
+            }
+            val modeTitle = when (choice.mode) {
+                ViewMode.Unread -> "未读"; ViewMode.All -> "全部"; ViewMode.Stars -> "星标"; ViewMode.Marked -> "标记"
+            }
+            val title = modeTitle + " " + items.size
+            val syncedAt = shelf.directory.fetchedAt.takeIf { it > 0L } ?: p.getLong("syncedAt", 0L)
+            val sigRows = shown.joinToString("\u001f") {
+                listOf(
+                    it.entry.id, it.entry.title, it.source, it.entry.published,
+                    it.entry.unread, it.entry.starred, it.section?.code, it.marker?.name,
+                ).joinToString("\u001e")
+            }
+            // Freshness time is intentionally outside the content signature. A successful
+            // sync with identical rows must keep its targets and list scroll position.
+            val signature = digest(
+                listOf(who, title, scope, choice.enabled, choice.titles, choice.mode,
+                    choice.source, choice.folder, choice.kind, choice.rowLimit, sigRows).joinToString("\u001d"),
             )
-            targets.put(token, JSONObject().put("account", who).put("id", row.entry.id))
+            if (who == p.getString("account", null) && signature == p.getString("signature", null) &&
+                p.contains("display_v2") && p.contains("targets")) {
+                if (syncedAt != p.getLong("syncedAt", 0L)) {
+                    p.edit().putLong("syncedAt", syncedAt).apply()
+                    updateSync(c)
+                }
+                return@synchronized
+            }
+            val display = JSONArray()
+            val details = JSONArray()
+            val targets = JSONObject()
+            for (row in shown) {
+                val name = row.entry.title.replace(Regex("\\s+"), " ").take(80)
+                val token = UUID.randomUUID().toString().replace("-", "").take(24)
+                display.put(name)
+                details.put(
+                    JSONObject().put("title", name)
+                        .put("source", row.source.replace(Regex("\\s+"), " ").trim().take(32))
+                        .put("published", row.entry.published)
+                        .put("unread", row.entry.unread)
+                        .put("id", row.entry.id)
+                        .put("token", token),
+                )
+                targets.put(token, JSONObject().put("account", who).put("id", row.entry.id))
+            }
+            p.edit().putString("account", who).putInt("count", items.size)
+                .putString("display", display.toString())
+                .putString("display_v2", details.toString())
+                .putString("targets", targets.toString())
+                .putString("title", title).putString("scope", scope)
+                .putLong("syncedAt", syncedAt).putString("signature", signature).apply()
+            redraw(c)
+            WidgetListChanges.invalidate()
         }
-        p.edit().putString("account", who).putInt("count", items.size)
-            .putString("display", display.toString())
-            .putString("display_v2", details.toString())
-            .putString("targets", targets.toString())
-            .putString("title", title).putString("scope", scope)
-            .putLong("syncedAt", syncedAt).putString("signature", signature).apply()
-        redraw(c)
-        WidgetListChanges.invalidate()
     }
 
     /** Resolve a row's opaque local token against the current account, card and snapshot. */
-    fun claimTarget(c: Context, token: String): String? {
-        if (!tokenPattern.matches(token) || !Part.READ_YOU.enabled(c)) return null
-        val who = ReaderSchedule.owner(c) ?: return null
+    fun claimTarget(c: Context, token: String): String? = synchronized(RssRequests) {
+        if (!tokenPattern.matches(token) || !Part.READ_YOU.enabled(c)) return@synchronized null
+        val who = ReaderSchedule.owner(c) ?: return@synchronized null
         val p = prefs(c)
-        if (p.getString("account", null) != who) return null
+        if (p.getString("account", null) != who) return@synchronized null
         val choice = face(c, who)
-        if (!choice.enabled || !choice.titles) return null
-        val details = runCatching { JSONArray(p.getString("display_v2", "[]")) }.getOrNull() ?: return null
+        if (!choice.enabled || !choice.titles) return@synchronized null
+        val details = runCatching { JSONArray(p.getString("display_v2", "[]")) }.getOrNull()
+            ?: return@synchronized null
         var present = false
         for (i in 0 until details.length()) {
             if (details.optJSONObject(i)?.optString("token") == token) { present = true; break }
         }
-        if (!present) return null
-        val targets = runCatching { JSONObject(p.getString("targets", "{}")) }.getOrNull() ?: return null
-        val target = targets.optJSONObject(token) ?: return null
-        if (target.optString("account") != who) return null
-        return target.optString("id").takeIf { it.isNotBlank() }
+        if (!present) return@synchronized null
+        val targets = runCatching { JSONObject(p.getString("targets", "{}")) }.getOrNull()
+            ?: return@synchronized null
+        val target = targets.optJSONObject(token) ?: return@synchronized null
+        if (target.optString("account") != who) return@synchronized null
+        target.optString("id").takeIf { it.isNotBlank() }
     }
 
     private fun linesFrom(p: JSONObject, limit: Int, titles: Boolean): List<ReaderCardLine> {
@@ -396,6 +416,11 @@ internal object ReaderCards {
             )
         }
 
+    private fun syncText(status: ReaderSample): String {
+        val scope = if (status.titles && status.scope.isNotBlank()) status.scope + " · " else ""
+        return scope + status.sync
+    }
+
     /** Kept in a separate API-31 class so older runtimes never verify the collection API. */
     @RequiresApi(Build.VERSION_CODES.S)
     private object ScrollApi {
@@ -444,9 +469,8 @@ internal object ReaderCards {
                     listOfNotNull(status.title, body.takeIf { it.isNotEmpty() }).joinToString("，") + "，点按打开")
                 return@apply
             }
-            val scope = if (status.titles && status.scope.isNotBlank()) status.scope + " · " else ""
             setTextViewTextSize(R.id.inbox_sync, TypedValue.COMPLEX_UNIT_SP, plan.syncSizeSp)
-            setTextViewText(R.id.inbox_sync, scope + status.sync)
+            setTextViewText(R.id.inbox_sync, syncText(status))
             setOnClickPendingIntent(R.id.inbox_sync, open(c))
             if (status.enabled && status.configured) {
                 setViewVisibility(R.id.inbox_refresh, View.VISIBLE)
@@ -506,15 +530,49 @@ internal object ReaderCards {
     }
 
     fun redraw(c: Context) {
-        val manager = AppWidgetManager.getInstance(c)
-        for (id in manager.getAppWidgetIds(component(c))) {
-            val view =
+        synchronized(RssRequests) {
+            if (!Part.READ_YOU.enabled(c)) clearStored(c)
+            val manager = AppWidgetManager.getInstance(c)
+            for (id in manager.getAppWidgetIds(component(c))) {
+                val view =
+                    runCatching {
+                        sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, _ ->
+                            views(c, size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+                        }
+                    }.getOrNull() ?: views(c, 132, 72)
+                runCatching { manager.updateAppWidget(id, view) }
+            }
+        }
+    }
+
+    /**
+     * Refresh only the visible sync/cadence header through a partial RemoteViews update.
+     * The row collection, targets and scroll position are left untouched.
+     */
+    internal fun updateSync(c: Context) {
+        synchronized(RssRequests) {
+            if (!Part.READ_YOU.enabled(c)) return@synchronized
+            val manager = AppWidgetManager.getInstance(c)
+            val ids = manager.getAppWidgetIds(component(c))
+            if (ids.isEmpty()) return@synchronized
+            val status = sample(c)
+            val label = syncText(status)
+            val updates = ids.mapNotNull { id ->
                 runCatching {
-                    sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, _ ->
-                        views(c, size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+                    id to sizedLayouts(c, manager.getAppWidgetOptions(id)) { size, _ ->
+                        val width = size.width.roundToInt().coerceAtLeast(1)
+                        val height = size.height.roundToInt().coerceAtLeast(1)
+                        val plan = readerCardPlan(width, height, c.resources.configuration.fontScale,
+                            status.lines.any { it.unread != null })
+                        val layout = if (plan.compact) R.layout.widget_rss_articles_compact
+                        else R.layout.widget_rss_articles
+                        RemoteViews(c.packageName, layout).apply {
+                            if (!plan.compact) setTextViewText(R.id.inbox_sync, label)
+                        }
                     }
-                }.getOrNull() ?: views(c, 132, 72)
-            runCatching { manager.updateAppWidget(id, view) }
+                }.getOrNull()
+            }
+            for ((id, view) in updates) runCatching { manager.partiallyUpdateAppWidget(id, view) }
         }
     }
 
