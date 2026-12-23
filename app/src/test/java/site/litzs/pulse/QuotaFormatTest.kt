@@ -72,7 +72,9 @@ class QuotaFormatTest {
         assertEquals(Freshness.Valid, failedFresh.freshness)
         assertTrue(failedFresh.failed)
         assertEquals(listOf(0.0), failedFresh.windows.map { it.remaining })
-        val failedStale = stale.quotaReading(now, failed = true)
+        val failedStale =
+            zero.copy(measuredAt = now - QUOTA_DISPLAY_MAX_AGE_SECONDS - 1)
+                .quotaReading(now, failed = true)
         assertTrue(failedStale.failed)
         assertEquals(Freshness.Stale, failedStale.freshness)
         assertTrue(failedStale.windows.isEmpty())
