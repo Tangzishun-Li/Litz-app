@@ -336,9 +336,11 @@ internal object WidgetCards {
         }
     }
 
-    fun quotaCompact(cellH: Float, cellWidth: Float, fontScale: Float): Boolean =
-        cellH < (if (fontScale > 1.25f) 84f else 62f) ||
-            cellWidth < (if (fontScale > 1.25f) 62f else 46f)
+    fun quotaCompact(cellH: Float, cellWidth: Float, fontScale: Float): Boolean {
+        val limitH = if (fontScale > 1.25f) 84f else 62f
+        val limitW = if (fontScale > 1.25f) 62f else 46f
+        return cellH < limitH || cellWidth < limitW
+    }
 
     fun quotaSingleDetails(available: Float, fontScale: Float): Boolean =
         available >= 130f && fontScale <= 1.25f
