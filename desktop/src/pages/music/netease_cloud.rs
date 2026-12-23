@@ -555,9 +555,7 @@ impl Music {
                 ui.set_max_width(card_width);
                 ui.set_min_width(card_width);
                 ui.add_space(9.);
-                ui.add(
-                    Label::new(RichText::new(&open.snapshot.title).strong().size(19.)).wrap(),
-                );
+                ui.add(Label::new(RichText::new(&open.snapshot.title).strong().size(19.)).wrap());
                 ui.add_space(4.);
                 card(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -603,7 +601,8 @@ impl Music {
                                 let by = format!("{} · {}", song.artist, song.album);
                                 ui.push_id(i, |ui| {
                                     ui.horizontal(|ui| {
-                                        if let Some(slot) = matched.slots.get(i).copied().flatten() {
+                                        if let Some(slot) = matched.slots.get(i).copied().flatten()
+                                        {
                                             if link(ui, "播放").clicked() {
                                                 play = Some(slot);
                                             }

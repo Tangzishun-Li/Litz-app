@@ -840,7 +840,7 @@ impl Music {
                     for (row, chunk) in cards.chunks(cols).enumerate() {
                         ui.push_id(("cloud.wall.row", row), |ui| {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
+                                ui.spacing_mut().item_spacing.x = CLOUD_WALL_GAP;
                                 for card in chunk {
                                     if let Some(next) = self.cloud_wall_card(
                                         ui,

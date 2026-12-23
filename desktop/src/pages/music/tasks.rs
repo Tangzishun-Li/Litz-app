@@ -218,8 +218,7 @@ impl Music {
         store
             .set_secret(nas::SECRET, raw.as_ref().map(|s| s.as_str()))
             .map_err(|_| "无法保存飞牛连接，原连接已保留")?;
-        let account_changed =
-            self.db.nas_account.as_deref() != next.as_ref().map(Profile::scope);
+        let account_changed = self.db.nas_account.as_deref() != next.as_ref().map(Profile::scope);
         if let Some(old) = self.db.nas_account.clone() {
             if next.as_ref().map(Profile::scope) != Some(&old) {
                 if self

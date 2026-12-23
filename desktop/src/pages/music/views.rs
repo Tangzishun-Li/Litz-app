@@ -10,6 +10,7 @@ use egui::{
 
 pub(super) const CONTENT_MAX_WIDTH: f32 = 960.;
 pub(super) const DETAIL_MAX_WIDTH: f32 = 760.;
+pub(super) const CLOUD_WALL_GAP: f32 = 14.;
 
 pub(super) fn content_width(width: f32) -> f32 {
     width.max(1.).min(CONTENT_MAX_WIDTH)
@@ -20,12 +21,11 @@ pub(super) fn detail_width(width: f32) -> f32 {
 }
 
 pub(super) fn cloud_wall_grid(width: f32) -> (usize, f32) {
-    const GAP: f32 = 14.;
     let grid_width = (width - 16.).max(200.);
-    let (max_cols, _) = packed_grid(grid_width, 140., 220., 5, GAP);
+    let (max_cols, _) = packed_grid(grid_width, 140., 220., 5, CLOUD_WALL_GAP);
     let cols = max_cols.max(1);
-    let cell =
-        ((grid_width - GAP * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(1., 220.);
+    let cell = ((grid_width - CLOUD_WALL_GAP * (cols.saturating_sub(1)) as f32) / cols as f32)
+        .clamp(1., 220.);
     (cols, cell)
 }
 

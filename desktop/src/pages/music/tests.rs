@@ -921,6 +921,13 @@ fn wide_music_content_caps_cards_and_sparse_items_leave_whitespace() {
     let (cols, cell) = views::cloud_wall_grid(views::content_width(1400.));
     assert!((2..=5).contains(&cols));
     assert!(cell <= 220.);
+    let (cols, cell) = views::cloud_wall_grid(960.);
+    assert!(
+        (cols as f32 * cell + (cols.saturating_sub(1)) as f32 * views::CLOUD_WALL_GAP
+            - (960. - 16.))
+            .abs()
+            < 0.01
+    );
     let (cols, cell) = views::cloud_wall_grid(1400.);
     assert_eq!(cols, 5);
     assert!(cell <= 220.);

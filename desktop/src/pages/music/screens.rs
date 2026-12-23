@@ -389,7 +389,12 @@ impl Music {
         let row_height = cell + 66.;
         let rows = (groups.len() + cols - 1) / cols;
         ScrollArea::vertical()
-            .id_salt(("music.nas", self.view.value(), query.section.label(), query.index))
+            .id_salt((
+                "music.nas",
+                self.view.value(),
+                query.section.label(),
+                query.index,
+            ))
             .auto_shrink([false, false])
             .show_rows(ui, row_height, rows, |ui, range| {
                 for row in range {
