@@ -74,6 +74,53 @@ internal fun Fleet.sampleFreshness(
 ): Freshness = node?.freshness(clockAt(elapsedSeconds).reference) ?: Freshness.Missing
 
 /**
+ * Save decisions keep a monotonic server-time high-water mark. Older reports
+ * are rejected; equal/unknown times may merge data but never refresh the UI
+ * receipt or claim a fresh reading.
+ */
+internal enum class FleetSaveResult {
+    Rejected,
+    Accepted,
+    Advanced,
+}
+
+internal fun fleetSaveResult(incomingNow: Long, previousHighWater: Long): FleetSaveResult {
+    val incoming = incomingNow.coerceAtLeast(0L)
+    val previous = previousHighWater.coerceAtLeast(0L)
+    return when {
+        incoming > 0L && incoming < previous -> FleetSaveResult.Rejected
+        incoming > 0L && incoming > previous -> FleetSaveResult.Advanced
+        else -> FleetSaveResult.Accepted
+    }
+}
+
+internal enum class FleetReceiptEffect {
+    Keep,
+    ClearFresh,
+    RefreshFresh,
+}
+
+internal fun FleetSaveResult.receiptEffect(incomingNow: Long): FleetReceiptEffect =
+    when {
+        this == FleetSaveResult.Advanced && incomingNow > 0L -> FleetReceiptEffect.RefreshFresh
+        this == FleetSaveResult.Accepted && incomingNow <= 0L -> FleetReceiptEffect.ClearFresh
+        else -> FleetReceiptEffect.Keep
+    }
+
+internal fun serverTimeFromHttpDate(value: String?): Long? {
+    val header = value?.trim().orEmpty()
+    if (header.isEmpty()) return null
+    return runCatching {
+            java.time.ZonedDateTime.parse(
+                header,
+                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+            ).toEpochSecond()
+        }
+        .getOrNull()
+        ?.takeIf { it > 0L }
+}
+
+/**
  * Device-detail resource rows. Missing legacy fields stay explicit instead of
  * being rendered as zero cores, zero capacity or zero uptime; a value that was
  * actually sampled as zero remains a real zero.

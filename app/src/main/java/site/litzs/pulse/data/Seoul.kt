@@ -4,6 +4,8 @@ import java.util.concurrent.TimeUnit
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 
+internal data class NodeRead(val raw: String, val serverNow: Long?)
+
 internal object Seoul {
 
     fun supports(p: Pairing?) = p != null && p.url.trimEnd('/') == PhoneIdentity.HUB && ServiceProfile.routes.ready
@@ -86,7 +88,27 @@ internal object Seoul {
         return answer(path, client.newCall(request).execute())
     }
 
-    private fun answer(path: String, response: okhttp3.Response): String {
+    /**
+     * The local node response is served by the same server clock as its
+     * `seen` sample. Use the HTTP Date header as the partial snapshot's
+     * server time; leave it unknown if the header is absent or malformed.
+     */
+    internal fun readNode(p: Pairing?): NodeRead {
+        require(p != null && supports(p)) { "请先验证手机" }
+        val request = PhoneIdentity.request(PhoneIdentity.EDGE, "/node")
+        var serverNow: Long? = null
+        val raw =
+            answer("/node", fast.newCall(request).execute()) { response ->
+                serverNow = serverTimeFromHttpDate(response.header("Date"))
+            }
+        return NodeRead(raw, serverNow?.takeIf { it > 0L })
+    }
+
+    private fun answer(
+        path: String,
+        response: okhttp3.Response,
+        onResponse: ((okhttp3.Response) -> Unit)? = null,
+    ): String {
         return response.use {
             if (!it.isSuccessful) {
                 val code =
@@ -141,6 +163,7 @@ internal object Seoul {
                         }
                 )
             }
+            onResponse?.invoke(it)
             val source = it.body?.source() ?: error("服务器未返回数据")
             require(!source.request(524289)) { "服务器响应过大" }
             source.readUtf8()

@@ -285,6 +285,98 @@ class MobileShelfTest {
         assertEquals(Freshness.Valid, partial.nodes["linux"]!!.freshness(now))
         assertEquals(Freshness.Offline, partial.nodes["node"]!!.freshness(now))
 
+        fun localNode(seen: Long) = JSONObject()
+            .put("seen", seen)
+            .put("cpu", 10)
+            .put("memory", 20)
+            .put("cores", 4)
+            .put("memory_gb", 8.0)
+            .put("disk", 25)
+            .put("disk_gb", 100.0)
+            .put("uptime", 3600)
+
+        val wall = System.currentTimeMillis() / 1000
+        for (offset in listOf(-300L, 300L)) {
+            val serverNow = wall + offset
+            val local = localNode(serverNow - 5)
+            val raw = runBlocking {
+                PulseService.nodesFrom(
+                    allowPartial = true,
+                    fetchLocal = { NodeRead(local.toString(), serverNow) },
+                    fetchNodes = { throw java.io.IOException("synthetic /nodes unavailable") },
+                )
+            }
+            val partialRaw = Fleet.parse(raw)
+            assertTrue(partialRaw.partial)
+            assertEquals(serverNow, partialRaw.now)
+            assertNotEquals(wall, partialRaw.now)
+            val sample = requireNotNull(partialRaw.nodes["seoul"])
+            assertEquals(Freshness.Valid, partialRaw.sampleFreshness(sample, 0L))
+            assertEquals(Freshness.Stale, partialRaw.sampleFreshness(sample, 31L))
+
+            val previous = JSONObject()
+                .put("now", serverNow - 10)
+                .put(
+                    "nodes",
+                    JSONObject().put(
+                        "linux",
+                        JSONObject().put("seen", serverNow - 15).put("cpu", 12).put("memory", 22),
+                    ),
+                )
+            val merged = mergeFleet(previous.toString(), JSONObject(raw))
+            assertEquals(FleetSaveResult.Advanced, merged.result)
+            val stored = Fleet.parse(requireNotNull(merged.json).toString())
+            assertEquals(serverNow, stored.now)
+            assertTrue(stored.hubMissing)
+            assertNotNull(stored.nodes["seoul"])
+            assertNotNull(stored.nodes["linux"])
+            if (offset > 0L) {
+                assertEquals(FleetSaveResult.Rejected, fleetSaveResult(wall, serverNow - 10))
+            } else {
+                val byPhone = Fleet(wall, mapOf("seoul" to sample))
+                assertEquals(Freshness.Stale, byPhone.sampleFreshness(sample, 0L))
+            }
+        }
+
+        val local = localNode(wall - 5)
+        val unknownRaw = runBlocking {
+            PulseService.nodesFrom(
+                allowPartial = true,
+                fetchLocal = { NodeRead(local.toString(), null) },
+                fetchNodes = { throw java.io.IOException("synthetic /nodes unavailable") },
+            )
+        }
+        val unknownPartial = Fleet.parse(unknownRaw)
+        assertTrue(unknownPartial.partial)
+        assertEquals(0L, unknownPartial.now)
+        val unknownSample = requireNotNull(unknownPartial.nodes["seoul"])
+        assertEquals(Freshness.Missing, unknownPartial.sampleFreshness(unknownSample, 0L))
+        assertNotEquals(Freshness.Stale, unknownPartial.sampleFreshness(unknownSample, 0L))
+        val previous = JSONObject()
+            .put("now", wall)
+            .put(
+                "nodes",
+                JSONObject().put(
+                    "linux",
+                    JSONObject().put("seen", wall - 5).put("cpu", 12).put("memory", 22),
+                ),
+            )
+        val mergedUnknown = mergeFleet(previous.toString(), JSONObject(unknownRaw))
+        assertEquals(FleetSaveResult.Accepted, mergedUnknown.result)
+        val storedUnknown = Fleet.parse(requireNotNull(mergedUnknown.json).toString())
+        assertEquals(0L, storedUnknown.now)
+        assertNotNull(storedUnknown.nodes["seoul"])
+        assertNotNull(storedUnknown.nodes["linux"])
+        val older = JSONObject().put("now", wall - 30).put("nodes", JSONObject()).toString()
+        assertEquals(
+            FleetSaveResult.Rejected,
+            mergeFleet(mergedUnknown.json.toString(), JSONObject(older)).result,
+        )
+        val newer = JSONObject().put("now", wall + 10).put("nodes", JSONObject()).toString()
+        val mergedNewer = mergeFleet(mergedUnknown.json.toString(), JSONObject(newer))
+        assertEquals(FleetSaveResult.Advanced, mergedNewer.result)
+        assertEquals(wall + 10, Fleet.parse(requireNotNull(mergedNewer.json).toString()).now)
+
         val route = DesktopRoute("123456789", "example.org", "", false, 995, 900)
         assertEquals(RouteFreshness.Offline, route.freshness(now))
         assertEquals(RouteFreshness.Stale, route.copy(online = true, checked = 964).freshness(now))

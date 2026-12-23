@@ -453,14 +453,33 @@ object PulseService {
     suspend fun sampleStatus(profile: Pairing, job: String): String =
         JSONObject(call(profile, "/pc/requests/$job")).getString("status")
 
-    suspend fun nodes(profile: Pairing, allowPartial: Boolean = true): String = coroutineScope {
-        if (!Seoul.supports(profile)) return@coroutineScope call(profile, "/nodes")
+    suspend fun nodes(profile: Pairing, allowPartial: Boolean = true): String {
+        if (!Seoul.supports(profile)) return call(profile, "/nodes")
+        return nodesFrom(
+            allowPartial = allowPartial,
+            fetchLocal = { Seoul.readNode(profile) },
+            fetchNodes = { call(profile, "/nodes") },
+        )
+    }
+
+    /**
+     * Partial snapshots must never invent a server clock from the phone wall
+     * clock. The local node response's HTTP Date is the only server-time
+     * anchor; without it `now` is explicitly unknown (0). The sample's own
+     * `seen` value is never copied into `now`.
+     */
+    internal suspend fun nodesFrom(
+        allowPartial: Boolean,
+        fetchLocal: suspend () -> NodeRead?,
+        fetchNodes: suspend () -> String,
+    ): String = coroutineScope {
         val local =
             async(Dispatchers.IO) {
                 try {
-                    JSONObject(Seoul.read(profile, "/node")).also {
-                        require(NodeSample.parse(it).hasObservation)
-                    }
+                    val read = fetchLocal() ?: return@async null
+                    val sample = JSONObject(read.raw)
+                    require(NodeSample.parse(sample).hasObservation)
+                    read.serverNow?.takeIf { it > 0L } to sample
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -469,15 +488,16 @@ object PulseService {
             }
         val result =
             try {
-                JSONObject(call(profile, "/nodes"))
+                JSONObject(fetchNodes())
             } catch (e: IOException) {
-                if (!allowPartial || (e is PulseServiceError && !e.transient) || local.await() == null) throw e
+                val localRead = local.await()
+                if (!allowPartial || (e is PulseServiceError && !e.transient) || localRead == null) throw e
                 JSONObject()
-                    .put("now", System.currentTimeMillis() / 1000)
+                    .put("now", localRead?.first ?: 0L)
                     .put("nodes", JSONObject())
                     .put("hub_missing", true)
             }
-        val localSample = local.await()
+        val localSample = local.await()?.second
         if (localSample == null) result.put("local_missing", true)
         localSample?.let { seoul ->
             val nodes = result.getJSONObject("nodes")

@@ -16,10 +16,11 @@
 | 设备端桌面通道 | `desktop.checked=100, online=true` | 35 秒内 `Online`；36 秒 `Stale`（状态已过期）；`online=false` 为 `Offline`（已离线）；缺 `online/checked` 为 `Missing`（待确认） | `Host::live` 要求 `online`、采样时间在 35 秒内且有读数 | 未知、离线、过期四态独立 |
 | 旧接口缺资源明细字段 | `{"seen":995,"cpu":10,"memory":20}`（缺 `cores`、`memory_gb`、`disk`、`disk_gb`、`uptime`） | 资源明细显示 `未提供` 或 `20.0% · 总量未提供`；不显示 `0 核`、`0.00 / 0.00 GB`、`0.0 / 0.0 GB`、`0 天 0 小时 0 分钟` | 缺字段保持未知，不伪造零值 | 缺省解析零值不得直接展示 |
 | 真实零资源明细 | `{"seen":995,"cpu":0,"memory":0,"cores":0,"memory_gb":0,"disk":0,"disk_gb":0,"uptime":0}` | 明确采样为零时显示 `0 核`、`0.00 / 0.00 GB`、`0.0 / 0.0 GB`、`0 天 0 小时 0 分钟` | 已知零值保留，不与未知混淆 | 零值不能被“未提供”吞掉 |
+| 旧接口/部分回退缺服务器时间 | `/nodes` 暂时中断、仅本地 `/node` 可用，响应缺 `Date` 或服务端 `now` 缺失 | `now` 标为 `0`/未知，本地样本显示为待确认/上次记录而非新鲜或过期；不写入手机墙钟，也不拿样本 `seen` 当 `now` | 来源可保留，时间未知不得当作有效采样 | 写缓存高水位仍保留，后续落后旧报告拒收 |
 
 手机端总览/工作台主机卡状态对应：在线 `Valid`、待确认/已过期 `Stale/Missing`、已离线 `Offline`；`hub_missing/local_missing` 是来源状态，不改变单个主机是否有效。
 
-**时钟偏差与缓存年龄口径**：样本新鲜度只使用服务端时钟。`fleet.now` 与 `seen`、`desktop.checked`、`linked.expires` 比较；页面把当前时间表示为 `fleet.now + 本地单调流逝`，本机 `System.currentTimeMillis()` 不参与服务器样本判定，因此手机与服务器相差数分钟也不会把有效样本误判为过期或反向续命。`PulseViewModel.loadNodes` 成功接收快照时记录 `PulseUi.fleetReceivedElapsed`（`elapsedRealtime`）；离开再返回页面仍按该接收时刻继续计时，快照或页面缓存超过 60 秒一律降为“上次记录/待刷新”，不会永久显示在线。缓存加载阶段 `fresh=false` 直接使用上次记录，不重新计为新鲜。
+**时钟偏差与缓存年龄口径**：样本新鲜度只使用服务端时钟。`fleet.now` 与 `seen`、`desktop.checked`、`linked.expires` 比较；页面把当前时间表示为 `fleet.now + 本地单调流逝`，本机 `System.currentTimeMillis()` 不参与服务器样本判定，因此手机与服务器相差数分钟也不会把有效样本误判为过期或反向续命。`/nodes` 失败回退到本地 `/node` 时，部分快照只用该响应的服务器 HTTP `Date` 头作为 `now`；缺少/非法时写 `now=0` 表示未知，绝不使用手机墙钟或样本自身 `seen` 自证新鲜。快照保存保留服务器时间高水位（`_server_now`）并对落后旧报告拒收；`PulseViewModel.loadNodes` 仅在保存结果真正推进了服务器时间（`Advanced`）时记录新的 `PulseUi.fleetReceivedElapsed`（`elapsedRealtime`）并置 `fresh=true`，落后/拒收快照不刷新旧 receipt，未知时间部分快照清除 `fresh`（保留旧 receipt）。离开再返回页面仍按原接收时刻继续计时，快照或页面缓存超过 60 秒一律降为“上次记录/待刷新”，不会永久显示在线。缓存加载阶段 `fresh=false` 直接使用上次记录，不重新计为新鲜。
 
 ## 额度显示与提醒
 
@@ -37,6 +38,6 @@
 ## 合成验证入口
 
 - JVM 规则：`FleetTest`（[FleetTest.kt](../app/src/test/java/site/litzs/pulse/FleetTest.kt)）与 `QuotaFormatTest`（[QuotaFormatTest.kt](../app/src/test/java/site/litzs/pulse/QuotaFormatTest.kt)）覆盖设备/桌面路由四态、真实零值、缺失时间、部分来源失败、额度 2/24 小时边界、失败缓存及不过期误报恢复。
-- 设备资源与时钟回归：`FleetTest` 新覆盖旧接口资源字段缺失/部分已知/真实零/满字段格式化，以及 `fleet.now + 本地流逝`、35 秒样本边界和 60 秒缓存过期；`GatewayStatusTest`（[GatewayStatusTest.kt](../app/src/androidTest/java/site/litzs/pulse/GatewayStatusTest.kt)）通过 Compose 实际渲染设备详情与设备总览/工作台，验证缺字段显示“未提供”、真实零显示为零，以及本机时间与服务器 `fleet.now` 大幅偏差时仍按服务器基准判定在线。
+- 设备资源与时钟回归：`FleetTest` 新覆盖旧接口资源字段缺失/部分已知/真实零/满字段格式化，以及 `fleet.now + 本地流逝`、35 秒样本边界、60 秒缓存过期、HTTP `Date` 解析、高水位拒收与 receipt 刷新边界；`GatewayStatusTest`（[GatewayStatusTest.kt](../app/src/androidTest/java/site/litzs/pulse/GatewayStatusTest.kt)）通过 Compose 实际渲染设备详情与设备总览/工作台，验证缺字段显示“未提供”、真实零显示为零，以及本机时间与服务器 `fleet.now` 大幅偏差时仍按服务器基准判定在线。`MobileShelfTest.syntheticStatusSamples` 另外锁定 `/nodes` 中断 + 本地 `/node` 在手机时钟 ±300 秒偏差下的部分快照时间、保存合并与旧报告拒收。
 - 已登记仪器测试：`MobileShelfTest.syntheticStatusSamples`（[MobileShelfTest.kt](../app/src/androidTest/java/site/litzs/pulse/MobileShelfTest.kt)）用 Android `org.json` 锁定旧字段/新可选字段、`hub_missing/local_missing`、桌面路由四态与缺少 `measuredAt` 的 Codex 样本。
 - 全部样本为合成字符串；未使用真实账号、服务地址、令牌、订阅、设备或生产数据。

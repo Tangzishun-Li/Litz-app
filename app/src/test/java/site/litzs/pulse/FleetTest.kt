@@ -3,12 +3,17 @@ package site.litzs.pulse
 import site.litzs.pulse.data.DesktopRoute
 import site.litzs.pulse.data.Freshness
 import site.litzs.pulse.data.Fleet
+import site.litzs.pulse.data.FleetReceiptEffect
+import site.litzs.pulse.data.FleetSaveResult
 import site.litzs.pulse.data.NodeSample
 import site.litzs.pulse.data.RouteFreshness
 import site.litzs.pulse.data.clockAt
+import site.litzs.pulse.data.fleetSaveResult
 import site.litzs.pulse.data.freshness
+import site.litzs.pulse.data.receiptEffect
 import site.litzs.pulse.data.resourceDetails
 import site.litzs.pulse.data.sampleFreshness
+import site.litzs.pulse.data.serverTimeFromHttpDate
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -187,5 +192,38 @@ class FleetTest {
         assertTrue(unknownClock.clockAt(0).expired)
         assertEquals(Freshness.Missing, unknownClock.sampleFreshness(sample, 0))
         assertFalse(unknownClock.live(sample, 0))
+    }
+
+    @Test
+    fun partialServerDateAndRejectedReportsNeverSelfCertifyFreshnessOrReceipt() {
+        assertEquals(
+            java.time.Instant.parse("2026-12-23T20:45:00Z").epochSecond,
+            serverTimeFromHttpDate("Wed, 23 Dec 2026 20:45:00 GMT"),
+        )
+        assertNull(serverTimeFromHttpDate(null))
+        assertNull(serverTimeFromHttpDate(""))
+        assertNull(serverTimeFromHttpDate("not-an-http-date"))
+
+        assertEquals(FleetSaveResult.Advanced, fleetSaveResult(1000, 990))
+        assertEquals(FleetSaveResult.Accepted, fleetSaveResult(1000, 1000))
+        assertEquals(FleetSaveResult.Rejected, fleetSaveResult(990, 1000))
+        assertEquals(FleetSaveResult.Accepted, fleetSaveResult(0, 1000))
+        assertEquals(FleetSaveResult.Advanced, fleetSaveResult(1000, 0))
+
+        assertEquals(FleetReceiptEffect.RefreshFresh, FleetSaveResult.Advanced.receiptEffect(1000))
+        assertEquals(FleetReceiptEffect.Keep, FleetSaveResult.Accepted.receiptEffect(1000))
+        assertEquals(FleetReceiptEffect.ClearFresh, FleetSaveResult.Accepted.receiptEffect(0))
+        assertEquals(FleetReceiptEffect.Keep, FleetSaveResult.Rejected.receiptEffect(1000))
+        assertEquals(FleetReceiptEffect.Keep, FleetSaveResult.Rejected.receiptEffect(0))
+
+        val sample = NodeSample(995, 10.0, 2, 20.0, 2.0, 30.0, 40.0, 0.0, 0.0, 80, emptyList())
+        val dated = Fleet(1000, mapOf("seoul" to sample))
+        assertEquals(Freshness.Valid, dated.sampleFreshness(sample, 30))
+        assertEquals(Freshness.Stale, dated.sampleFreshness(sample, 31))
+        val unknown = Fleet(0, mapOf("seoul" to sample))
+        assertEquals(Freshness.Missing, unknown.sampleFreshness(sample, 0))
+        assertNotEquals(Freshness.Stale, unknown.sampleFreshness(sample, 0))
+        assertTrue(unknown.clockAt(0).expired)
+        assertFalse(unknown.live(sample, 0))
     }
 }

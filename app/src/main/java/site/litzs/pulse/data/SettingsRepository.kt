@@ -75,6 +75,72 @@ val SettingsState.desktopRoute: DesktopRoute?
         return DesktopRoute(id, server, key, null, 0, 0)
     }
 
+private const val FLEET_SERVER_NOW = "_server_now"
+
+internal data class FleetMerge(
+    val result: FleetSaveResult,
+    val json: JSONObject?,
+)
+
+private fun fleetHighWater(raw: String?): Long {
+    val previous = raw?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return 0L
+    return maxOf(
+        previous.optLong(FLEET_SERVER_NOW, 0L).coerceAtLeast(0L),
+        previous.optLong("now", 0L).coerceAtLeast(0L),
+    )
+}
+
+/**
+ * Merge one fleet response into the stored snapshot. A report older than the
+ * monotonic server-time high-water mark is rejected. A report without a
+ * server time (partial local fallback) may still merge its local/linked data,
+ * but stores `now = 0` and never advances the high-water mark or fresh state.
+ */
+internal fun mergeFleet(previousRaw: String?, incoming: JSONObject): FleetMerge {
+    val previous = previousRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val incomingNow = incoming.optLong("now", 0L).coerceAtLeast(0L)
+    val previousHigh = fleetHighWater(previousRaw)
+    val result = fleetSaveResult(incomingNow, previousHigh)
+    if (result == FleetSaveResult.Rejected) return FleetMerge(result, null)
+    val nodes = incoming.optJSONObject("nodes") ?: JSONObject().also { incoming.put("nodes", it) }
+    val prior = previous?.optJSONObject("nodes")
+    fun nodeTime(value: JSONObject?): Long =
+        value?.let { node ->
+            listOf("seen", "measured_at", "measuredAt", "collected_at", "collectedAt")
+                .firstNotNullOfOrNull { key ->
+                    if (node.has(key) && !node.isNull(key)) {
+                        node.optLong(key, 0L).takeIf { it > 0L }
+                    } else null
+                } ?: 0L
+        } ?: 0L
+    if (!incoming.has("linked"))
+        previous?.optJSONObject("linked")?.let { v -> incoming.put("linked", v) }
+    val linkedKeys =
+        runCatching { parseLinks(incoming.optJSONObject("linked")).keys }
+            .getOrDefault(emptySet())
+    for (key in
+        listOf("linux", "windows", "seoul") +
+            linkedKeys) {
+        val old = prior?.optJSONObject(key) ?: continue
+        if (nodeTime(old) > nodeTime(nodes.optJSONObject(key)))
+            nodes.put(key, old)
+    }
+    if (incoming.optBoolean("hub_missing"))
+        previous?.optJSONObject("desktop")?.let { incoming.put("desktop", it) }
+    val last = previous?.optJSONObject("pc_metrics")
+    if (
+        last != null &&
+            last.optString("id") == incoming.optJSONObject("desktop")?.optString("id") &&
+            last.optLong("measured_at") >
+                (incoming.optJSONObject("pc_metrics")?.optLong("measured_at") ?: 0L)
+    ) {
+        incoming.put("pc_metrics", last)
+    }
+    incoming.put("now", incomingNow)
+    incoming.put(FLEET_SERVER_NOW, maxOf(previousHigh, incomingNow))
+    return FleetMerge(result, incoming)
+}
+
 class SettingsRepository(context: Context) {
 
     private val app = context.applicationContext
@@ -379,56 +445,28 @@ class SettingsRepository(context: Context) {
         return current().pairing?.takeIf { it == pair }
     }
 
-    suspend fun saveFleet(profile: Pairing, raw: String) {
+    suspend fun saveFleet(profile: Pairing, raw: String): FleetSaveResult {
+        var result = FleetSaveResult.Rejected
         store.edit {
             if (it[keyPairing]?.let(Pairing::parse) != profile) return@edit
             val incoming = JSONObject(raw)
-            val previous = it[keyFleet]?.let(::JSONObject)
-            val incomingNow = incoming.optLong("now", 0L)
-            val previousNow = previous?.optLong("now", 0L) ?: 0L
-            if (incomingNow > 0L && incomingNow < previousNow) return@edit
+            val labels =
+                if (profile.url == PhoneIdentity.HUB)
+                    incoming.remove("labels") as? JSONObject
+                else null
+            val merge = mergeFleet(it[keyFleet], incoming)
+            if (merge.result == FleetSaveResult.Rejected) return@edit
+            val stored = merge.json ?: return@edit
             if (profile.url == PhoneIdentity.HUB)
-                ServiceProfile.updateLabels(RecoveredProfile.labels(incoming.remove("labels") as? JSONObject))
-            val nodes = incoming.optJSONObject("nodes") ?: JSONObject().also { incoming.put("nodes", it) }
-            val prior = previous?.optJSONObject("nodes")
-            fun nodeTime(value: JSONObject?): Long =
-                value?.let { node ->
-                    listOf("seen", "measured_at", "measuredAt", "collected_at", "collectedAt")
-                        .firstNotNullOfOrNull { key ->
-                            if (node.has(key) && !node.isNull(key)) {
-                                node.optLong(key, 0L).takeIf { it > 0L }
-                            } else null
-                        } ?: 0L
-                } ?: 0L
-            if (!incoming.has("linked"))
-                previous?.optJSONObject("linked")?.let { v -> incoming.put("linked", v) }
-            val linkedKeys =
-                runCatching { parseLinks(incoming.optJSONObject("linked")).keys }
-                    .getOrDefault(emptySet())
-            for (key in
-                listOf("linux", "windows", "seoul") +
-                    linkedKeys) {
-                val old = prior?.optJSONObject(key) ?: continue
-                if (nodeTime(old) > nodeTime(nodes.optJSONObject(key)))
-                    nodes.put(key, old)
-            }
-            if (incoming.optBoolean("hub_missing"))
-                previous?.optJSONObject("desktop")?.let { incoming.put("desktop", it) }
-            val last = previous?.optJSONObject("pc_metrics")
-            if (
-                last != null &&
-                    last.optString("id") == incoming.optJSONObject("desktop")?.optString("id") &&
-                    last.optLong("measured_at") >
-                        (incoming.optJSONObject("pc_metrics")?.optLong("measured_at") ?: 0L)
-            ) {
-                incoming.put("pc_metrics", last)
-            }
-            it[keyFleet] = incoming.toString()
+                ServiceProfile.updateLabels(RecoveredProfile.labels(labels))
+            it[keyFleet] = stored.toString()
+            result = merge.result
         }
         if (Part.DEVICES.enabled(app)) {
             val state = current()
             if (state.pairing == profile) state.fleet?.let { logSamples(app, state, it) }
         }
+        return result
     }
 
     suspend fun sampleNote(profile: Pairing, message: String) {

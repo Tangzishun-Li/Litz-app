@@ -110,16 +110,23 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
                 if (!Part.DEVICES.enabled(getApplication())) return@withLock
                 val raw = PulseService.nodes(profile)
                 if (!Part.DEVICES.enabled(getApplication())) return@withLock
-                Fleet.parse(raw)
-                repo.saveFleet(profile, raw)
-                state.update {
-                    it.copy(
-                        fleetError = null,
-                        fresh = true,
-                        fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime(),
-                    )
+                val fleet = Fleet.parse(raw)
+                val saved = repo.saveFleet(profile, raw)
+                when (saved.receiptEffect(fleet.now)) {
+                    FleetReceiptEffect.RefreshFresh ->
+                        state.update {
+                            it.copy(
+                                fleetError = null,
+                                fresh = true,
+                                fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime(),
+                            )
+                        }
+                    FleetReceiptEffect.ClearFresh ->
+                        state.update { it.copy(fleetError = null, fresh = false) }
+                    FleetReceiptEffect.Keep -> Unit
                 }
-                RemoteWidget().updateAll(getApplication<Application>())
+                if (saved != FleetSaveResult.Rejected)
+                    RemoteWidget().updateAll(getApplication<Application>())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
