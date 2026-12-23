@@ -87,8 +87,13 @@ class RemoteWidgetActions : ActionCallback {
             val profile = repository.networkPairing() ?: run {
                 if (action == "fleet") {
                     WidgetRefresh.complete(
-                        context, "DEVICES", false, System.currentTimeMillis() / 1000, fleetAttempt,
+                        context,
+                        "DEVICES",
+                        fleetRefreshOk(false, false),
+                        System.currentTimeMillis() / 1000,
+                        fleetAttempt,
                     )
+                    runCatching { RemoteWidget().update(context, glanceId) }
                 }
                 return
             }
@@ -118,7 +123,11 @@ class RemoteWidgetActions : ActionCallback {
                 }
             if (action == "fleet") {
                 WidgetRefresh.complete(
-                    context, "DEVICES", ok, System.currentTimeMillis() / 1000, fleetAttempt,
+                    context,
+                    "DEVICES",
+                    fleetRefreshOk(true, ok),
+                    System.currentTimeMillis() / 1000,
+                    fleetAttempt,
                 )
             }
             if (action == "rss" && !site.litzs.pulse.data.RssRequests.active(context, ticket)) return

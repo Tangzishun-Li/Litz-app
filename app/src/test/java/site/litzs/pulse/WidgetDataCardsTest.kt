@@ -184,6 +184,59 @@ class WidgetDataCardsTest {
     }
 
     @Test
+    fun shelfAndFleetRefreshNeverReportSuccessWithoutActualUpdate() {
+        val before = widgetDataToken("{\"title\":\"FreshRSS\",\"at\":1}")
+        val after = widgetDataToken("{\"title\":\"FreshRSS\",\"at\":2}")
+        // No pairing / no data / no-op ShelfWorker returns SUCCEEDED while the cached token stays equal.
+        assertFalse(shelfRefreshSucceeded(true, before, before))
+        assertFalse(shelfRefreshSucceeded(true, "", ""))
+        assertTrue(shelfRefreshSucceeded(true, before, after))
+        assertFalse(shelfRefreshSucceeded(true, before, after, failedState = true))
+        assertFalse(shelfRefreshSucceeded(false, before, after))
+        val now = 10_000L
+        val noUpdate = shelfRefreshSucceeded(true, before, before)
+        assertEquals(
+            RefreshPhase.FAILED,
+            WidgetRefresh.classify(
+                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L, doneOk = noUpdate,
+            ).phase,
+        )
+        // Fleet refresh must be a failure when networkPairing() is missing, even with a claimed update.
+        assertFalse(fleetRefreshOk(false, true))
+        assertFalse(fleetRefreshOk(false, false))
+        assertFalse(fleetRefreshOk(true, false))
+        assertTrue(fleetRefreshOk(true, true))
+        val noPairing = fleetRefreshOk(false, true)
+        assertEquals(
+            RefreshPhase.FAILED,
+            WidgetRefresh.classify(
+                now, now - 60L, pendingAt = now - 5L, doneAt = now - 2L, doneOk = noPairing,
+            ).phase,
+        )
+    }
+
+    @Test
+    fun compactDeviceFacesKeepMultipleDevicesAndVisibleCount() {
+        assertEquals("海岸电台 · 6台", compactDeviceTitle("海岸电台", 6, true))
+        assertEquals("海岸电台", compactDeviceTitle("海岸电台", 6, false))
+        assertEquals("", compactDeviceTitle("", 6, true))
+        val expected = mapOf(
+            Face.ORBIT to 4,
+            Face.TERMINAL to 4,
+            Face.BLOCKS to 4,
+            Face.PAPER to 3,
+            Face.GRAPH to 3,
+            Face.TABLE to 3,
+        )
+        assertEquals(6, Face.entries.size)
+        for (face in Face.entries) {
+            assertEquals(1, WidgetCards.deviceCompactShown(face, 1))
+            assertEquals(expected.getValue(face), WidgetCards.deviceCompactShown(face, 6))
+            assertTrue(WidgetCards.deviceCompactShown(face, 6) >= 3)
+        }
+    }
+
+    @Test
     fun hiddenMusicNeverRendersTheTrackTitleAndWidgetPrivacyHelpersStayPure() {
         val g = Glimpse(
             title = "秘密曲名",

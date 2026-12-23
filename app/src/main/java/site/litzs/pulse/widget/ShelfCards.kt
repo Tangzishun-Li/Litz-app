@@ -59,8 +59,9 @@ class ShelfTouch : BroadcastReceiver() {
         val now = System.currentTimeMillis() / 1000
         val key = "shelf:" + part.name
         val before = Highlights.get(c, part)
+        val beforeToken = ShelfCards.shelfDataToken(c, part)
         val started = WidgetRefresh.begin(
-            c, key, now, dataAt = before.at, dataToken = ShelfCards.shelfDataToken(c, part),
+            c, key, now, dataAt = before.at, dataToken = beforeToken,
         )
         if (!started) return
         val attempt = WidgetRefresh.currentAttempt(c, key)
@@ -80,7 +81,15 @@ class ShelfTouch : BroadcastReceiver() {
                     if (settled || info == null || !info.state.isFinished) return
                     settled = true
                     live.removeObserver(this)
-                    val ok = info.state == androidx.work.WorkInfo.State.SUCCEEDED
+                    val after = Highlights.get(c.applicationContext, part)
+                    val afterToken = ShelfCards.shelfDataToken(c.applicationContext, part)
+                    val failedState = part == Part.RSS && after.note == "订阅源不可用"
+                    val ok = shelfRefreshSucceeded(
+                        info.state == androidx.work.WorkInfo.State.SUCCEEDED,
+                        beforeToken,
+                        afterToken,
+                        failedState,
+                    )
                     WidgetRefresh.complete(
                         c.applicationContext, key, ok, System.currentTimeMillis() / 1000, attempt,
                     )

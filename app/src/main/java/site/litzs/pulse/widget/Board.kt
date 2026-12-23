@@ -167,6 +167,19 @@ internal data class WidgetVariant(val width: Float, val height: Float)
 
 internal fun widgetDataToken(raw: String?): String = raw.orEmpty().hashCode().toString()
 
+internal fun shelfRefreshSucceeded(
+    workSucceeded: Boolean,
+    beforeToken: String,
+    afterToken: String,
+    failedState: Boolean = false,
+): Boolean = workSucceeded && afterToken != beforeToken && !failedState
+
+internal fun fleetRefreshOk(pairingAvailable: Boolean, updated: Boolean): Boolean =
+    pairingAvailable && updated
+
+internal fun compactDeviceTitle(title: String, count: Int, compact: Boolean): String =
+    if (compact && title.isNotEmpty() && count > 1) "$title · ${count}台" else title
+
 internal object WidgetSizing {
     const val MAX_VARIANTS = 4
 
@@ -263,6 +276,14 @@ internal object WidgetCards {
 
     fun ownedCompact(width: Float, height: Float, fontScale: Float): Boolean =
         width < 262f || height < 96f || fontScale > 1.25f
+
+    fun deviceCompactShown(face: Face, count: Int): Int = minOf(
+        count.coerceAtLeast(0),
+        when (face) {
+            Face.ORBIT, Face.TERMINAL, Face.BLOCKS -> 4
+            Face.PAPER, Face.GRAPH, Face.TABLE -> 3
+        },
+    )
 }
 
 internal fun redactMusicGlimpse(g: Glimpse, hidden: Boolean): Glimpse =
