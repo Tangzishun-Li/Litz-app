@@ -2,6 +2,7 @@ package site.litzs.pulse.data
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -9,7 +10,9 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
 import android.util.AtomicFile
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
@@ -20,7 +23,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import site.litzs.pulse.reader.BookFiles
 import site.litzs.pulse.reader.digest
 
@@ -30,9 +38,23 @@ internal data class FolderScan(val label:String,val added:Int,val skipped:Int,va
 
 internal object PhoneAudio {
     private const val MAX_COPY=2_147_483_648L
+    private const val MAX_ONLINE_ART=2*1024*1024
+    private const val MAX_ONLINE_EDGE=4096
+    private const val MAX_ONLINE_PIXELS=16_000_000L
+    private const val MAX_ONLINE_CACHED=512*1024
+    private const val ONLINE_ART_EDGE=560
+    private val onlineCoverHosts=listOf(
+        "music.126.net","qpic.cn","gtimg.cn","kugou.com","kuwo.cn",
+        "mzstatic.com","migu.cn","hdslb.com","scdn.co","qq.com",
+    )
+    private val onlineCoverPath=Regex("[A-Za-z0-9._~!\\$&'()*+,;=:@/-]+")
+    private val hostLabel=Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
     private val formats=setOf("mp3","flac","ogg","opus","m4a","wav","aac","amr","aiff","mid","mka","mp4","alac","oga","weba")
     private val client=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(10,TimeUnit.SECONDS).readTimeout(35,TimeUnit.SECONDS).build()
+    private val coverClient=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false).connectTimeout(8,TimeUnit.SECONDS)
+        .readTimeout(15,TimeUnit.SECONDS).callTimeout(20,TimeUnit.SECONDS).build()
     private fun art(c:Context)=File(c.cacheDir,"song-art")
     private fun audio(c:Context)=File(c.noBackupFilesDir,"personal-audio")
     // 5.3.1 used the song key alone for both embedded and network images. A
@@ -45,6 +67,129 @@ internal object PhoneAudio {
         return remoteFile(c,owner(t),t.nasCover,560)
     }
     fun offline(c:Context,t:Track)=File(audio(c),digest(t.key))
+
+    /** Only public cover hosts are fetchable. Never keep credentials, query tokens,
+     * fragments, redirects or user-controlled paths on the way to MediaSession. */
+    internal fun safeOnlineCover(raw:String):String? {
+        val text=raw.trim()
+        if(text.length !in 12..350 || !text.startsWith("https://",ignoreCase=true))return null
+        if(text.any { it.code !in 0x21..0x7e || it=='\\' })return null
+        if('?' in text || '#' in text)return null
+        val slash=text.indexOf('/',8)
+        if(slash<=8)return null
+        val authority=text.substring(8,slash)
+        if(authority.isEmpty() || '@' in authority || ':' in authority)return null
+        val path=text.substring(slash)
+        if(path.length !in 2..301 || "//" in path)return null
+        val body=path.substring(1)
+        if(!onlineCoverPath.matches(body))return null
+        val segments=body.split('/')
+        if(segments.any { it.isEmpty() || it=="." || it==".." })return null
+        val parsed=text.toHttpUrlOrNull() ?: return null
+        if(!parsed.isHttps || parsed.port!=443 || parsed.username.isNotEmpty() || parsed.password.isNotEmpty() ||
+            parsed.query!=null || parsed.fragment!=null || parsed.encodedPath!=path)return null
+        val host=parsed.host.lowercase()
+        if(host.length>253 || '.' !in host)return null
+        val labels=host.split('.')
+        if(labels.any { !hostLabel.matches(it) })return null
+        if(onlineCoverHosts.none { host.endsWith("."+it) })return null
+        return parsed.toString()
+    }
+
+    private fun onlineFile(c:Context,url:String)=File(art(c),"online-"+digest(url))
+    private fun encodeOnlineCover(raw:ByteArray):ByteArray? {
+        if(raw.isEmpty() || raw.size>MAX_ONLINE_ART)return null
+        val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+        BitmapFactory.decodeByteArray(raw,0,raw.size,bounds)
+        val w=bounds.outWidth
+        val h=bounds.outHeight
+        if(w !in 1..MAX_ONLINE_EDGE || h !in 1..MAX_ONLINE_EDGE || w.toLong()*h>MAX_ONLINE_PIXELS)return null
+        var sample=1
+        while(maxOf(w,h)/sample>ONLINE_ART_EDGE)sample*=2
+        val decoded=BitmapFactory.decodeByteArray(raw,0,raw.size,BitmapFactory.Options().apply {
+            inSampleSize=sample
+            inPreferredConfig=Bitmap.Config.ARGB_8888
+        }) ?: return null
+        try {
+            val edge=maxOf(decoded.width,decoded.height)
+            val scaled=if(edge>ONLINE_ART_EDGE)
+                Bitmap.createScaledBitmap(decoded,
+                    (decoded.width.toLong()*ONLINE_ART_EDGE/edge).toInt().coerceAtLeast(1),
+                    (decoded.height.toLong()*ONLINE_ART_EDGE/edge).toInt().coerceAtLeast(1),true)
+            else decoded
+            try {
+                val out=ByteArrayOutputStream()
+                if(!scaled.compress(Bitmap.CompressFormat.JPEG,86,out))return null
+                return out.toByteArray().takeIf { it.size in 1..MAX_ONLINE_CACHED }
+            } finally { if(scaled!==decoded)scaled.recycle() }
+        } finally { decoded.recycle() }
+    }
+    private suspend fun fetchOnlineCover(url:String):ByteArray?=withContext(Dispatchers.IO) {
+        val request=Request.Builder().url(url)
+            .header("Accept","image/jpeg,image/png,image/webp,image/gif")
+            .header("Accept-Encoding","identity").build()
+        val call=PlaybackTransport.use(coverClient).newCall(request)
+        val response=suspendCancellableCoroutine<Response?> { wait ->
+            wait.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object:Callback {
+                override fun onFailure(call:Call,e:IOException) {
+                    if(wait.isActive)wait.resumeWith(Result.success(null))
+                }
+                override fun onResponse(call:Call,response:Response) {
+                    if(!wait.isActive){response.close();return}
+                    wait.resumeWith(Result.success(response))
+                }
+            })
+        } ?: return@withContext null
+        try {
+            if(response.code!=200)return@withContext null
+            val body=response.body ?: return@withContext null
+            if(body.contentLength()>MAX_ONLINE_ART)return@withContext null
+            val source=body.source()
+            val out=ByteArrayOutputStream()
+            val buffer=ByteArray(16*1024)
+            while(true) {
+                currentCoroutineContext().ensureActive()
+                val count=source.read(buffer,0,buffer.size)
+                if(count<0)break
+                if(out.size()+count>MAX_ONLINE_ART)return@withContext null
+                out.write(buffer,0,count)
+            }
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        } catch(e:CancellationException) {
+            throw e
+        } catch(_:Exception) {
+            null
+        } finally {
+            response.close()
+        }
+    }
+    private suspend fun onlineCover(c:Context,t:Track,network:Boolean):File? {
+        if(!t.routeOnlineAudio)return null
+        val url=safeOnlineCover(t.cover) ?: return null
+        val file=onlineFile(c,url)
+        if(usable(file))return file
+        if(!network || offline(c,t).isFile)return null
+        val version=cleared.value
+        return requests[file.name.hashCode() and 31].withLock {
+            if(!Part.MUSIC.enabled(c) || version!=cleared.value)return@withLock null
+            if(usable(file))return@withLock file
+            currentCoroutineContext().ensureActive()
+            MusicRoutes.ensureNetwork(c)
+            val raw=fetchOnlineCover(url) ?: return@withLock null
+            currentCoroutineContext().ensureActive()
+            if(!Part.MUSIC.enabled(c) || version!=cleared.value)return@withLock null
+            val encoded=encodeOnlineCover(raw) ?: return@withLock null
+            writes.withLock write@{
+                if(!Part.MUSIC.enabled(c) || version!=cleared.value)return@write null
+                file.parentFile?.mkdirs()
+                BookFiles.atomic(file,encoded)
+                validFiles.put(file.name,file.length() to file.lastModified())
+                trimArtCache(c)
+                file
+            }
+        }
+    }
     private val artwork=MutableArtwork()
     private class MutableArtwork {
         private val files=object:android.util.LruCache<String,File>(512){}
@@ -180,6 +325,7 @@ internal object PhoneAudio {
         try {
             if(!Part.MUSIC.enabled(c))return@withContext null
             localArt(c,t)?.let {return@withContext it}
+            if(t.routeOnlineAudio)return@withContext onlineCover(c,t,network)
             if(!t.onNas || t.key!="nas-"+digest(t.document))return@withContext null
             val candidates=ids(t)
             if(candidates.isEmpty())return@withContext null
@@ -264,7 +410,9 @@ internal object PhoneAudio {
     private var imageWrites=0
     private fun trimArtCache(c:Context) {
         if(++imageWrites%128!=0)return
-        val files=art(c).listFiles().orEmpty().filter { it.name.startsWith("nas2-") && '.' !in it.name }
+        val files=art(c).listFiles().orEmpty().filter {
+            (it.name.startsWith("nas2-") && '.' !in it.name) || it.name.startsWith("online-")
+        }
         var size=files.sumOf {it.length()}
         if(size<=64L*1024*1024)return
         for(f in files.sortedBy {it.lastModified()}) {
