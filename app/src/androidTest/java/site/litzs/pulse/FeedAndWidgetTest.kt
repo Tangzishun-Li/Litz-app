@@ -2,7 +2,6 @@ package site.litzs.pulse
 
 import androidx.test.platform.app.InstrumentationRegistry
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -152,25 +151,11 @@ class FeedAndWidgetTest {
         assertTrue(zeroDescription.contains("CPU 0%"))
         assertTrue(zeroDescription.contains("磁盘 0%"))
 
-        fun signature(b: Bitmap): Long {
-            var hash = 1125899906842597L
-            val stepX = (b.width / 17).coerceAtLeast(1)
-            val stepY = (b.height / 11).coerceAtLeast(1)
-            var y = 0
-            while (y < b.height) {
-                var x = 0
-                while (x < b.width) {
-                    hash = 31 * hash + b.getPixel(x, y)
-                    x += stepX
-                }
-                y += stepY
-            }
-            return hash
-        }
         val layouts = listOf(
             Triple(250f, 110f, true),
             Triple(360f, 150f, true),
             Triple(320f, 140f, false),
+            Triple(250f, 88f, false),
         )
         for (scale in listOf(1f, 1.7f)) {
             val cfg = Configuration(base.resources.configuration).apply { fontScale = scale }
@@ -188,10 +173,14 @@ class FeedAndWidgetTest {
                         actionHeader = actionHeader,
                     )
                     assertTrue("unknown face=$face ${width}x$height@$scale", unknown.width > 0)
-                    assertNotEquals(
+                    assertEquals("face=$face ${width}x$height@$scale width", unknown.width, zero.width)
+                    assertEquals("face=$face ${width}x$height@$scale height", unknown.height, zero.height)
+                    // The old 17x11 sparse sample could miss small centered "—" / "0%" glyphs
+                    // in compact ORBIT (e.g. 250x110@1.0). Compare every pixel instead: a
+                    // false result means the two rendered cards are truly indistinguishable.
+                    assertFalse(
                         "omitted CPU/disk must not render like real 0% face=$face ${width}x$height@$scale",
-                        signature(unknown),
-                        signature(zero),
+                        unknown.sameAs(zero),
                     )
                     unknown.recycle()
                     zero.recycle()

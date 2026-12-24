@@ -34,6 +34,11 @@ internal class ReaderSyncWriteTracker : AbstractCoroutineContextElement(Key) {
     @Synchronized fun snapshot(): Triple<String, Long, Long> = Triple(owner, generation, preserved)
 }
 
+/** Defers meta(synced) commits until an entire multi-page/multi-feed download succeeds. */
+internal class ReaderSyncDefer : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ReaderSyncDefer>
+}
+
 /** A foreground session owns one directory and one outbox. Closing the UI cancels
  * that session's network operations without cancelling the maintenance screen.
  */
@@ -100,6 +105,7 @@ internal class ReaderSession(
         block: ReaderStore.() -> T,
     ): T = perform {
         val tracker = currentCoroutineContext()[ReaderSyncWriteTracker]
+        val deferSynced = currentCoroutineContext()[ReaderSyncDefer] != null
         disk.withLock {
             checkSession(account)
             val job = currentCoroutineContext().job
@@ -108,6 +114,7 @@ internal class ReaderSession(
                 try {
                     val store = ReaderStore(db, account, gateway)
                     store.syncOwner = tracker?.owner ?: sessionSyncOwner
+                    store.deferSynced = deferSynced
                     val result = store.block()
                     val next = if (publish) store.shelf(System.currentTimeMillis()) else null
                     synchronized(RssRequests) {
@@ -493,35 +500,44 @@ internal class ReaderSession(
         }
     }
 
-    suspend fun download(query: RssQuery, pages: Int = 1, automatic: ReaderSyncScope? = null): RssBatch = perform {
-        require(query.limit <= 12 && query.category == null && query.search.isBlank())
-        require(!(query.unreadOnly && query.starredOnly) && pages in 1..10)
-        require(query.cursor == null || remote.validCursor(query.cursor))
-        network.withLock {
-            warning = null
-            val directory = remote.directory()
-            require(query.feed == null || directory.feeds.any { it.id == query.feed })
-            val feeds = directory.feeds.filter { feed ->
-                (query.feed == null || query.feed == feed.id) && automatic?.includes(feed) != false
-            }
-            if (localOnly) return@withLock downloadDevice(query, directory, feeds, automatic)
-            val budget = pages * query.limit
-            if (automatic == null || feeds.size == directory.feeds.size)
-                return@withLock stream(query, directory, budget)
+    suspend fun download(query: RssQuery, pages: Int = 1, automatic: ReaderSyncScope? = null): RssBatch =
+        withContext(ReaderSyncDefer()) {
+            perform {
+                require(query.limit <= 12 && query.category == null && query.search.isBlank())
+                require(!(query.unreadOnly && query.starredOnly) && pages in 1..10)
+                require(query.cursor == null || remote.validCursor(query.cursor))
+                val batch = network.withLock {
+                    warning = null
+                    val directory = remote.directory()
+                    require(query.feed == null || directory.feeds.any { it.id == query.feed })
+                    val feeds = directory.feeds.filter { feed ->
+                        (query.feed == null || query.feed == feed.id) && automatic?.includes(feed) != false
+                    }
+                    if (localOnly) return@withLock downloadDevice(query, directory, feeds, automatic)
+                    val budget = pages * query.limit
+                    if (automatic == null || feeds.size == directory.feeds.size)
+                        return@withLock stream(query, directory, budget)
 
-            // A partial refresh must not replace the cursor for the whole inbox or
-            // overwrite a source's manual pagination. Always save the full directory.
-            local { saveSources(directory) }
-            val result = when {
-                feeds.isEmpty() -> RssBatch(emptyList(), null)
-                // Fever only exposes a shared item stream. Filter before persistence.
-                remote is FeverReader -> stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id })
-                else -> selectedStreams(query, directory, feeds, budget)
+                    // A partial refresh must not replace the cursor for the whole inbox or
+                    // overwrite a source's manual pagination. Always save the full directory.
+                    local { saveSources(directory) }
+                    val selected = when {
+                        feeds.isEmpty() -> RssBatch(emptyList(), null)
+                        // Fever only exposes a shared item stream. Filter before persistence.
+                        remote is FeverReader -> stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id })
+                        else -> selectedStreams(query, directory, feeds, budget)
+                    }
+                    open()
+                    selected
+                }
+                if (warning == null) {
+                    local(publish = true, authoritativeSync = true) {
+                        commitSyncedAt(clockMs() / 1000)
+                    }
+                }
+                batch
             }
-            open()
-            result
         }
-    }
 
     /** Use the same authenticated, single-source path as a manual refresh. Limit
      * the total item budget and rotate older sources first, including failed attempts. */

@@ -47,6 +47,7 @@ internal class ReaderStore(
     internal var syncedBeforeWrite: Long = 0L
         private set
     internal var syncOwner: String = ""
+    internal var deferSynced: Boolean = false
     internal var lastSyncedGeneration: Long = 0L
         private set
     internal var lastSyncedOwner: String = ""
@@ -179,18 +180,20 @@ internal class ReaderStore(
                     observed(Flag.Star, item.id, item.starred, observedAt), item.id)
             }
         }
-        val written = now / 1000
-        val before = syncedAt()
-        val beforeOwner = syncedOwner()
-        val generation = syncedGeneration() + 1L
-        meta("synced", written.toString())
-        meta("syncedGen", generation.toString())
-        meta("syncedOwner", syncOwner)
-        lastSyncedWrite = written
-        syncedBeforeWrite = before
-        lastSyncedGeneration = generation
-        lastSyncedOwner = syncOwner
-        syncedBeforeOwner = beforeOwner
+        if (!deferSynced) {
+            val written = now / 1000
+            val before = syncedAt()
+            val beforeOwner = syncedOwner()
+            val generation = syncedGeneration() + 1L
+            meta("synced", written.toString())
+            meta("syncedGen", generation.toString())
+            meta("syncedOwner", syncOwner)
+            lastSyncedWrite = written
+            syncedBeforeWrite = before
+            lastSyncedGeneration = generation
+            lastSyncedOwner = syncOwner
+            syncedBeforeOwner = beforeOwner
+        }
         if (rememberPage) meta(query.pageKey, batch.next.orEmpty())
         run("DELETE FROM interests WHERE expires<=?", now)
         val days = list("SELECT value FROM meta WHERE key='archive'") { getInt(0) }.firstOrNull() ?: 0
@@ -204,6 +207,22 @@ internal class ReaderStore(
     internal fun syncedAt(): Long = metaValue("synced")?.toLongOrNull() ?: 0L
     internal fun syncedGeneration(): Long = metaValue("syncedGen")?.toLongOrNull() ?: 0L
     internal fun syncedOwner(): String = metaValue("syncedOwner").orEmpty()
+
+    internal fun commitSyncedAt(seconds: Long): Long {
+        val current = syncedAt()
+        if (current > seconds) return current
+        val beforeOwner = syncedOwner()
+        val generation = syncedGeneration() + 1L
+        meta("synced", seconds.toString())
+        meta("syncedGen", generation.toString())
+        meta("syncedOwner", syncOwner)
+        lastSyncedWrite = seconds
+        syncedBeforeWrite = current
+        lastSyncedGeneration = generation
+        lastSyncedOwner = syncOwner
+        syncedBeforeOwner = beforeOwner
+        return seconds
+    }
 
     /**
      * Roll back only when the persisted sync token still belongs to this refresh.
