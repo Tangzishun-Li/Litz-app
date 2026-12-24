@@ -318,21 +318,21 @@ internal object ReaderSchedule {
                 previousPersisted = session.persistedSyncTime()
                 session.open()
                 captured = true
-                val page = withTimeoutOrNull(timeoutMs) {
+                val downloaded = withTimeoutOrNull(timeoutMs) {
                     withContext(tracker) {
-                        session.download(RssQuery(limit = 12), settings.pages, null)
+                        session.downloadResult(RssQuery(limit = 12), settings.pages, null)
                     }
                 }
                 when {
-                    page == null -> {
+                    downloaded == null -> {
                         restorePersistedSync(session, previousPersisted, tracker)
                         "手动刷新超时"
                     }
-                    session.warning != null -> {
+                    downloaded.warning != null -> {
                         restorePersistedSync(session, previousPersisted, tracker)
                         "部分来源读取失败"
                     }
-                    else -> "手动刷新完成 · " + page.items.size + " 篇"
+                    else -> "手动刷新完成 · " + downloaded.batch.items.size + " 篇"
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -357,21 +357,21 @@ internal object ReaderSchedule {
             previousPersisted = reader.persistedSyncTime()
             reader.open()
             captured = true
-            val page = withTimeoutOrNull(timeoutMs) {
+            val downloaded = withTimeoutOrNull(timeoutMs) {
                 withContext(tracker) {
-                    reader.download(RssQuery(limit = 12), settings.pages, null)
+                    reader.downloadResult(RssQuery(limit = 12), settings.pages, null)
                 }
             }
             when {
-                page == null -> {
+                downloaded == null -> {
                     restorePersistedSync(reader, previousPersisted, tracker)
                     "手动刷新超时"
                 }
-                reader.warning != null -> {
+                downloaded.warning != null -> {
                     restorePersistedSync(reader, previousPersisted, tracker)
                     "部分来源读取失败"
                 }
-                else -> "手动刷新完成 · " + page.items.size + " 篇"
+                else -> "手动刷新完成 · " + downloaded.batch.items.size + " 篇"
             }
         } catch (e: CancellationException) {
             throw e
@@ -423,17 +423,17 @@ internal object ReaderSchedule {
             }
             reader.open()
             val previous = reader.shelf.value
-            val page = withTimeoutOrNull(420_000L) {
-                reader.download(RssQuery(limit = 12), settings.pages, ReaderSyncScope(settings, minutes))
+            val downloaded = withTimeoutOrNull(420_000L) {
+                reader.downloadResult(RssQuery(limit = 12), settings.pages, ReaderSyncScope(settings, minutes))
             }
             synchronized(RssRequests) {
                 if (!current() || running !== reader) return
                 val after = reader.shelf.value
                 if (settings.notify) ReaderReminders.accept(c, who, newRows(previous, after))
                 result = when {
-                    page == null -> "本次超时，已完成的来源保留"
-                    reader.warning != null -> "部分来源读取失败，请在最新文章重试"
-                    else -> "同步完成 · " + page.items.size + " 篇"
+                    downloaded == null -> "本次超时，已完成的来源保留"
+                    downloaded.warning != null -> "部分来源读取失败，请在最新文章重试"
+                    else -> "同步完成 · " + downloaded.batch.items.size + " 篇"
                 }
             }
         } catch (e: CancellationException) {
