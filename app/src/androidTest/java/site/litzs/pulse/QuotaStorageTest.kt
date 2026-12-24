@@ -216,6 +216,7 @@ class QuotaStorageTest {
             assertTrue(reauthorized.servicesReady)
             assertTrue(reauthorized.quotaProviderFailures.isEmpty())
             val currentScope = repo.quotaScope()
+            assertTrue(currentScope.authEpoch > staleScope.authEpoch)
             assertFalse(staleScope.sameAccount(currentScope.pairing, currentScope.binding, currentScope.authEpoch))
 
             val late = cached.copy(measuredAt = cached.measuredAt!! + 10)
@@ -236,13 +237,25 @@ class QuotaStorageTest {
             assertFalse(id in afterOlder.quotaProviderFailures)
             assertEquals(cached, afterOlder.subscriptions.single { it.id == id })
 
+            val liveScope = repo.quotaScope()
+            assertTrue(
+                currentScope.sameAccount(liveScope.pairing, liveScope.binding, liveScope.authEpoch)
+            )
+            var callbackRan = false
             val lateService = QuotaService(context) { _, path, _ ->
                 assertEquals("/codex", path)
+                callbackRan = true
                 runBlocking { repo.authorizePhone(fingerprint) }
                 """{"id":"codex-local","name":"Codex","measuredAt":${cached.measuredAt!! + 999},"windows":[
                     {"label":"7d","remaining":88,"resetsAt":${System.currentTimeMillis() / 1000 + 7200}}]}"""
             }
-            assertTrue(runCatching { lateService.codex() }.isFailure)
+            val lateResult = runCatching { lateService.codex() }
+            assertTrue(lateResult.isFailure)
+            assertTrue(callbackRan)
+            assertTrue(lateResult.exceptionOrNull() is IllegalStateException)
+            assertTrue(
+                lateResult.exceptionOrNull()?.message?.contains("配对或授权已更改") == true
+            )
             val afterService = SettingsRepository(context).current()
             assertEquals(cached, afterService.subscriptions.single { it.id == id })
             assertTrue(afterService.quotaProviderFailures.isEmpty())
@@ -284,7 +297,7 @@ class QuotaStorageTest {
 
     @Test fun fleetCommitRejectsDisabledDevicesWithoutTouchingCacheOrWidget() = runBlocking {
         val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
@@ -319,7 +332,7 @@ class QuotaStorageTest {
         block: suspend (Context, SettingsRepository, SettingsState, Pairing) -> Unit,
     ) {
         val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
@@ -553,7 +566,7 @@ class QuotaStorageTest {
 
     @Test fun fleetCommitRejectsOldRevisionAndAttemptAfterDisableReenable() = runBlocking {
         val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
@@ -619,7 +632,7 @@ class QuotaStorageTest {
 
     @Test fun fleetStaleAuthorizationScopeRejectedWithoutWrites() = runBlocking {
         val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
