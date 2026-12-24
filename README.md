@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/brand/Litz.png" alt="Litz 纸燕" width="112">
+  <img src="docs/brand/Litz.png" alt="Litz 橘猫图标" width="112">
 </p>
 
 <h1 align="center">Litz</h1>
@@ -18,7 +18,13 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**安卓升级到 [5.3.11](docs/releases/5.3.11.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.11.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本。升级前请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
+**安卓升级到 [5.3.12](docs/releases/5.3.12.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.12.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本。升级前请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
+
+**四款橘猫图标**　默认「搓手手」，另有「捧花」「听音乐」「伸懒腰」。手机在 **设置 → 外观与说明 → 应用图标** 切换；Windows 和 Mac 桌面预览版在 **设置 → 常规 → 外观 → 应用图标** 切换；独立 Mac 菜单栏版在 **设置菜单栏 → 应用图标** 切换。选择仅对当前设备生效，不需要网络或账号；启动底图、通知剪影、快捷方式与程序坞的生效边界见 [5.3.12 发布说明](docs/releases/5.3.12.md)。
+
+**Mac 启动修复**　同批合入独立 Swift 菜单栏版（`macos/`）的原 Mac 启动修复：隔离菜单栏状态更新，并将响应式工作区放到独立窗口宿主。该修复属于独立 Swift 菜单栏应用，与 `desktop/` 的 Rust 桌面预览是两个独立应用，不混同两者的启动或验证结果。
+
+**开发验证工具**　#81 已单独合入 `tools/devcheck/` 的离线预检、任务回执判定与按需回归入口；它是开发协作工具，不推送代码、不自动派发消息，也不改变普通安装的使用路径。详见[开发验证说明](tools/devcheck/README.md)。
 
 **设备与额度状态**　设备总览和工作台区分在线、过期、待确认与已离线；部分服务不可达或断网时保留上次记录并标注，缺失的指标不再显示成 0。额度采样过期或同步失败时不写零，低余量恢复只认同一账号、同一窗口的新鲜有效读数。
 
@@ -47,7 +53,7 @@
 
 </details>
 
-[上一版的改动](docs/releases/5.3.5.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
+[上一版的改动](docs/releases/5.3.11.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
 
 **切换预览**　在 **设置 → 应用更新 → 模块预览 → 查看预览版** 手动查询。每次只能安装一个版本，同批的四个预览可以互切。装上 5.3.0 或更新的正式版后仍可查看这些预览，不能再用旧预览覆盖。详见[预览说明与验证记录](docs/preview-updates.md)。
 

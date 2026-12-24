@@ -9,6 +9,7 @@ on:
       - 'macos/Tools/Icon.swift'
       - 'app/src/main/res/font/lxgw_wenkai_regular.ttf'
       - 'app/src/main/res/drawable-nodpi/art_coast.jpg'
+      - 'app/src/main/res/drawable-nodpi/litz_*.png'
       - 'app/src/main/assets/licenses/LXGWWenKai-OFL.txt'
       - 'LICENSE'
   workflow_dispatch:

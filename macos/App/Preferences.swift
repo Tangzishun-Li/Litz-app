@@ -4,6 +4,7 @@ import SwiftUI
 struct MenuOptions: View {
     @ObservedObject var store: DeskStore
     @AppStorage("LitzMac.showBar") private var showBar = true
+    @AppStorage(CatIcon.preference) private var icon = CatIcon.paws
 
     var body: some View {
         Block {
@@ -26,6 +27,34 @@ struct MenuOptions: View {
             }
             Toggle("菜单栏与桌面卡隐藏服务器名、订阅服务名和歌名", isOn: $store.settings.concealNames)
             FinePrint("按顺序轮换选中的指标。关闭轮换时固定显示最前面的几项，点开菜单仍可查看全部已选指标。")
+        }
+        Block {
+            Heading("应用图标", "app")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 146), spacing: 12)], alignment: .leading) {
+                ForEach(CatIcon.allCases, id: \.self) { choice in
+                    Button {
+                        icon = choice
+                    } label: {
+                        VStack(spacing: 6) {
+                            if let image = choice.image {
+                                Image(nsImage: image).resizable().interpolation(.high)
+                                    .frame(width: 64, height: 64)
+                            }
+                            Text(choice.title)
+                            Text(choice == icon ? "使用中" : (choice == .paws ? "默认" : " "))
+                                .font(.caption).foregroundStyle(Color.tide)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                        .overlay(RoundedRectangle(cornerRadius: 14)
+                            .stroke(Color.tide.opacity(choice == icon ? 1 : 0.15), lineWidth: choice == icon ? 2 : 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(choice.title))
+                    .accessibilityAddTraits(choice == icon ? .isSelected : [])
+                }
+            }
+            FinePrint("仅在此 Mac 生效。程序坞在应用运行期间使用所选图标，访达保留默认图标。")
         }
         Block(spacing: 8) {
             HStack {

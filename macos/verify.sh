@@ -39,22 +39,16 @@ if find "$app" -type f | grep -E -i '(\.swift|\.p12|\.key|\.pem|\.mobileprovisio
     echo 'Unexpected file in app bundle' >&2
     exit 1
 fi
-# The packaged app must survive startup. Credentials are absent on the hosted runner.
-"$bundle/MacOS/Litz" &
-probe=$!
-trap 'kill "$probe" 2>/dev/null || true' EXIT
-sleep 5
-kill -0 "$probe"
-kill "$probe"
-wait "$probe" || [[ $? -eq 143 ]]
-trap - EXIT
-echo "Verified the archived arm64 app starts and stays alive."
+# An unresponsive process can still pass kill -0. Verify the live window and
+# main queue twice, independent of the fixture-only screenshot executable.
+python3 Tools/launch_check.py "$bundle/MacOS/Litz"
 proof="$stage/Capture.app/Contents"
 mkdir -p "$proof/MacOS" "$proof/Resources" build/previews
 cp Resources/Info.plist "$proof/Info.plist"
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier site.litzs.capture' \
     -c 'Set :CFBundleExecutable Capture' "$proof/Info.plist"
-cp "$bundle/Resources/WenKai.ttf" "$bundle/Resources/Swallow.png" "$proof/Resources/"
+cp "$bundle/Resources/WenKai.ttf" "$bundle/Resources/Litz.png" "$proof/Resources/"
+cp "$bundle/Resources/"litz_{flowers,music,stretch}.png "$proof/Resources/"
 xcrun swiftc "${flags[@]}" -D LITZ_CAPTURE Core/*.swift Computer/*.swift Shared/*.swift App/*.swift Tools/Capture.swift \
     -o "$proof/MacOS/Capture"
 "$proof/MacOS/Capture" "$PWD/build/previews"

@@ -271,6 +271,68 @@ fn shelf_hides_only_known_empty_counts_and_preserves_content() {
 }
 
 #[test]
+fn icon_choices_change_the_sidebar_and_survive_restart_without_changing_layout() {
+    use icons::Choice;
+    let (ctx, mut app) = fixture();
+    let old = serde_json::json!({"compact":true,"zoom":115});
+    app.store.put(DESK, &old).unwrap();
+    let legacy = Prefs::load(&app.store);
+    assert!(legacy.compact);
+    assert_eq!(legacy.icon, Choice::Paws);
+    app.store
+        .put(DESK, &serde_json::json!({"icon":"future","zoom":105}))
+        .unwrap();
+    let future = Prefs::load(&app.store);
+    assert_eq!((future.icon, future.zoom), (Choice::Paws, 105));
+    assert_eq!(app.prefs.icon, Choice::Paws);
+    app.go(Settings);
+    let size = [1260., 1500.];
+    let _ = frame(&ctx, &mut app, size, vec![]);
+    let default = app.prefs.clone();
+    for (title, icon) in [
+        ("捧花", Choice::Flowers),
+        ("听音乐", Choice::Music),
+        ("伸懒腰", Choice::Stretch),
+        ("搓手手", Choice::Paws),
+    ] {
+        let pos = frame(&ctx, &mut app, size, vec![])
+            .shapes
+            .into_iter()
+            .find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == title => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("visible icon in Settings");
+        let old = app.art.logo.id();
+        for pressed in [true, false] {
+            frame(
+                &ctx,
+                &mut app,
+                size,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_ne!(app.art.logo.id(), old);
+        assert_eq!(app.prefs.icon, icon);
+        let restored = Prefs::load(&app.store);
+        assert_eq!(restored.icon, icon);
+        assert_eq!(restored.dock, default.dock);
+        assert_eq!(restored.zoom, default.zoom);
+        assert_eq!(restored.cards, default.cards);
+    }
+}
+
+#[test]
 fn home_prioritizes_real_content_and_shows_continue_entries() {
     let (ctx, mut app) = fixture();
     let size = [900., 760.];

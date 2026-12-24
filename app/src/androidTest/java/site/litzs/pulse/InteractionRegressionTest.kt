@@ -18,6 +18,8 @@ import org.junit.Rule
 import org.junit.Test
 import site.litzs.pulse.data.*
 import site.litzs.pulse.widget.*
+import site.litzs.pulse.ui.AppIcon
+import site.litzs.pulse.ui.LauncherIcons
 
 /** Exercise the actual screens which previously lost state, bounced or had no way in. */
 class InteractionRegressionTest {
@@ -64,7 +66,7 @@ class InteractionRegressionTest {
         tap(label)
     }
 
-    @Test fun launcherShapesStayInsideTheAdaptiveMaskAndThemedEyeStaysClear() {
+    @Test fun launcherShapesStayInsideTheAdaptiveMaskAndThemedCatEyesStayClear() {
         val context = c
         fun render(id: Int): android.graphics.Bitmap {
             val pixels = android.graphics.Bitmap.createBitmap(324, 324, android.graphics.Bitmap.Config.ARGB_8888)
@@ -75,7 +77,13 @@ class InteractionRegressionTest {
         }
         val art = render(R.drawable.ic_launcher_foreground)
         val mono = render(R.drawable.ic_launcher_mono)
-        for (bitmap in listOf(art, mono)) {
+        val notification = render(R.drawable.ic_litz_notification)
+        for (bitmap in listOf(
+            art, mono,
+            render(R.drawable.litz_flowers_foreground), render(R.drawable.litz_flowers_mono),
+            render(R.drawable.litz_music_foreground), render(R.drawable.litz_music_mono),
+            render(R.drawable.litz_stretch_foreground), render(R.drawable.litz_stretch_mono),
+        )) {
             var visible = 0
             for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
                 if (android.graphics.Color.alpha(bitmap.getPixel(x, y)) < 128) continue
@@ -87,9 +95,47 @@ class InteractionRegressionTest {
             }
             assertTrue(visible > 5000)
         }
-        assertTrue(android.graphics.Color.alpha(art.getPixel(203, 130)) > 200)
-        assertTrue(android.graphics.Color.alpha(mono.getPixel(203, 130)) < 16)
-        assertTrue(android.graphics.Color.alpha(mono.getPixel(196, 130)) > 200)
+        // Full-colour cat eye stays opaque; the monochrome silhouette keeps the
+        // same eye as a clear cutout while preserving opaque head/star pixels.
+        assertTrue(android.graphics.Color.alpha(art.getPixel(155, 147)) > 200)
+        assertTrue(android.graphics.Color.alpha(mono.getPixel(155, 147)) < 16)
+        assertTrue(android.graphics.Color.alpha(mono.getPixel(151, 98)) > 200)
+        assertTrue(android.graphics.Color.alpha(art.getPixel(151, 98)) > 200)
+        var notificationVisible = 0
+        for (y in 0 until notification.height) for (x in 0 until notification.width) {
+            if (android.graphics.Color.alpha(notification.getPixel(x, y)) >= 128) notificationVisible++
+        }
+        assertTrue(notificationVisible > 5000)
+        assertTrue(android.graphics.Color.alpha(notification.getPixel(0, 0)) < 16)
+    }
+
+    @Test fun iconSettingsKeepOneLauncherAndRestoreTheOriginalEntry() {
+        val original = LauncherIcons.current(c)
+        val launcher = android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(c.packageName)
+        fun verify(icon: AppIcon) {
+            val entries = c.packageManager.queryIntentActivities(launcher, android.content.pm.PackageManager.GET_META_DATA)
+            assertEquals(1, entries.size)
+            val info = entries.single().activityInfo
+            assertEquals(icon.component(c).className, info.name)
+            assertEquals(MainActivity::class.java.name, info.targetActivity)
+            assertEquals(R.xml.shortcuts, info.metaData.getInt("android.app.shortcuts"))
+            assertEquals(icon, LauncherIcons.current(c))
+        }
+        try {
+            verify(original)
+            setting("应用图标")
+            for (icon in listOf(AppIcon.FLOWERS, AppIcon.MUSIC, AppIcon.STRETCH, AppIcon.PAWS)) {
+                val option = hasText(icon.title) and isSelectable()
+                ui.onNode(option).performScrollTo().performClick()
+                ui.waitForIdle()
+                ui.onNode(option).assertIsSelected()
+                verify(icon)
+            }
+        } finally {
+            LauncherIcons.select(c, original)
+            verify(original)
+        }
     }
 
     @Test fun providerListSettlesAndAbandonedKeyIsNotRetained() {

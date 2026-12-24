@@ -1,5 +1,6 @@
 mod activity;
 mod desk;
+mod icons;
 mod navigation;
 mod pages;
 mod paint;
@@ -36,6 +37,8 @@ pub struct Shell {
     search: Option<Search>,
     prefs: Prefs,
     settings: Settings,
+    #[cfg(windows)]
+    icon_links: icons::Links,
     activity: Activity,
     notice: Option<(String, Instant)>,
     save_error: Option<String>,
@@ -53,16 +56,22 @@ impl Shell {
             Page::Home
         };
         let activity = Activity::load(&store);
+        let art = Art::load(ctx, prefs.icon);
+        if prefs.icon != icons::Choice::Paws && !store.is_preview() {
+            prefs.icon.apply_runtime(ctx);
+        }
         Self {
             store,
             sessions: Sessions::default(),
-            art: Art::load(ctx),
+            art,
             current,
             history: vec![],
             query: String::new(),
             search: None,
             prefs,
             settings: Settings::default(),
+            #[cfg(windows)]
+            icon_links: Default::default(),
             activity,
             notice: None,
             save_error: None,
@@ -253,6 +262,10 @@ impl Shell {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if self.icon_links.failed() {
+            self.notify("窗口图标已更新，部分本机快捷方式未能更新。");
+        }
         if self.current != Page::Settings || self.settings.section != settings::Section::General {
             self.settings.setup = Default::default();
         }
@@ -321,7 +334,10 @@ impl Shell {
                 self.prefs.apply(ctx);
             }
             if let Err(e) = self.store.put(DESK, &self.prefs) {
+                self.prefs.icon = before.icon;
                 self.save_error = Some(e);
+            } else if self.prefs.icon != before.icon {
+                self.apply_icon(ctx);
             }
             ctx.request_repaint();
         }

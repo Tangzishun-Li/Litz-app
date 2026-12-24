@@ -155,6 +155,7 @@ internal fun PreferencesDesk(settings:SettingsState=SettingsState(), open:(Desti
         }
         item { Section("外观与说明") }
         item { FontOption() }
+        item { AppIconOption() }
         item { Shortcut(Mark.NOTE,"关于 Litz","开发者、服务与隐私、证书和开源组件",Tide,SoftSea) {open(Destination.ABOUT)} }
     }
 }

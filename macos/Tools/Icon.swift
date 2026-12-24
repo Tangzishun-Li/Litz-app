@@ -1,6 +1,7 @@
 import AppKit
 
-/// macOS iconset rendered from the same 1024-point swallow master as the Android app.
+/// macOS iconset rendered from the same shared orange-cat brand master as Android and Windows.
+/// The transparent master already owns the rounded plate, so no inset or second mask is applied.
 @main
 struct ExportIcons {
     static func main() throws {
@@ -23,12 +24,7 @@ struct ExportIcons {
                 NSGraphicsContext.current = context
                 context.imageInterpolation = .high
                 context.cgContext.clear(box)
-                let inset = size < 64 ? CGFloat(1) : CGFloat(size) * 0.092
-                let frame = box.insetBy(dx: inset, dy: inset)
-                let r = frame.width * 0.225
-                let clip = NSBezierPath(roundedRect: frame, xRadius: r, yRadius: r)
-                clip.addClip()
-                master.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1)
+                master.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1)
                 NSGraphicsContext.restoreGraphicsState()
                 guard let png = bitmap.representation(using: .png, properties: [:]) else {
                     throw CocoaError(.fileWriteUnknown)

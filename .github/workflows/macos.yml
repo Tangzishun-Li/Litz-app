@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'macos/**'
+      - 'app/src/main/res/drawable-nodpi/litz_*.png'
       - '.github/workflows/macos.yml'
       - 'app/src/main/res/font/lxgw_wenkai_medium.ttf'
       - 'app/src/main/assets/licenses/LXGWWenKai-OFL.txt'
