@@ -43,3 +43,5 @@
 - 设备资源与时钟回归：`FleetTest` 新覆盖旧接口资源字段缺失/部分已知/真实零/满字段格式化，以及 `fleet.now + 本地流逝`、35 秒样本边界、60 秒缓存过期、HTTP `Date` 解析、高水位拒收与 receipt 刷新边界；`GatewayStatusTest`（[GatewayStatusTest.kt](../app/src/androidTest/java/site/litzs/pulse/GatewayStatusTest.kt)）通过 Compose 实际渲染设备详情与设备总览/工作台，验证缺字段显示“未提供”、真实零显示为零，以及本机时间与服务器 `fleet.now` 大幅偏差时仍按服务器基准判定在线。`MobileShelfTest.syntheticStatusSamples` 另外锁定 `/nodes` 中断 + 本地 `/node` 在手机时钟 ±300 秒偏差下的部分快照时间、保存合并与旧报告拒收；`MobileShelfTest.fleetMergeRespectsSourceOwnershipAndExplicitUnbind` 覆盖主服务缺失保留 pc 等旧样本、本地显式空 linked 解绑并剔除旧节点、local_missing/缺字段保留 linked、完整响应不回填省略节点及同节点防旧数据倒灌。
 - 已登记仪器测试：`MobileShelfTest.syntheticStatusSamples`（[MobileShelfTest.kt](../app/src/androidTest/java/site/litzs/pulse/MobileShelfTest.kt)）用 Android `org.json` 锁定旧字段/新可选字段、`hub_missing/local_missing`、桌面路由四态与缺少 `measuredAt` 的 Codex 样本。
 - 全部样本为合成字符串；未使用真实账号、服务地址、令牌、订阅、设备或生产数据。
+
+- 设备小组件沿用同一 `Known` 语义：省略 CPU、内存或磁盘时保持未知并在卡面/无障碍描述显示“—”，显式上报的真实零值仍显示“0%”；卡片指纹包含 Known 状态，缺失与真实零值不会混为同一显示。合成 JVM/仪器回归见 `WidgetDataCardsTest` 与 `FeedAndWidgetTest`（各主题、250×110/360×150/320×140 与 1.7 字号布局）。

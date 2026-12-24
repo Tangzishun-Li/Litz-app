@@ -1,6 +1,8 @@
 package site.litzs.pulse
 
 import androidx.test.platform.app.InstrumentationRegistry
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -117,6 +119,84 @@ class FeedAndWidgetTest {
             val expected = minOf(dm.density, kotlin.math.sqrt(budget / (350f * 190f)))
             assertEquals(350 * expected, b.width.toFloat(), 1f)
             b.recycle()
+        }
+    }
+
+    @Test
+    fun deviceCardsShowUnknownMetricsAsUnavailableAcrossAllFaces() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val device = Device("LINUX", "Linux 主机", "Linux", "linux")
+        val missing = NodeSample.parse(
+            JSONObject("""{"seen":995,"cores":2,"memory":40,"memory_gb":8}"""),
+        )
+        val zeros = NodeSample.parse(
+            JSONObject("""{"seen":995,"cores":2,"cpu":0,"memory":40,"memory_gb":8,"disk":0}"""),
+        )
+        val missingRows = widgetReadings(
+            SettingsState(fleet = Fleet(1_000L, mapOf("linux" to missing))),
+            listOf(device),
+        )
+        val zeroRows = widgetReadings(
+            SettingsState(fleet = Fleet(1_000L, mapOf("linux" to zeros))),
+            listOf(device),
+        )
+        assertNull(missingRows.single().cpu)
+        assertNull(missingRows.single().disk)
+        assertEquals(0.0, zeroRows.single().cpu!!, 0.0)
+        assertEquals(0.0, zeroRows.single().disk!!, 0.0)
+        val missingDescription = deviceDescription(missingRows)
+        assertTrue(missingDescription.contains("CPU —"))
+        assertTrue(missingDescription.contains("磁盘 —"))
+        assertFalse(missingDescription.contains("CPU 0%"))
+        val zeroDescription = deviceDescription(zeroRows)
+        assertTrue(zeroDescription.contains("CPU 0%"))
+        assertTrue(zeroDescription.contains("磁盘 0%"))
+
+        fun signature(b: Bitmap): Long {
+            var hash = 1125899906842597L
+            val stepX = (b.width / 17).coerceAtLeast(1)
+            val stepY = (b.height / 11).coerceAtLeast(1)
+            var y = 0
+            while (y < b.height) {
+                var x = 0
+                while (x < b.width) {
+                    hash = 31 * hash + b.getPixel(x, y)
+                    x += stepX
+                }
+                y += stepY
+            }
+            return hash
+        }
+        val layouts = listOf(
+            Triple(250f, 110f, true),
+            Triple(360f, 150f, true),
+            Triple(320f, 140f, false),
+        )
+        for (scale in listOf(1f, 1.7f)) {
+            val cfg = Configuration(base.resources.configuration).apply { fontScale = scale }
+            val context = base.createConfigurationContext(cfg)
+            for ((width, height, actionHeader) in layouts) {
+                for (face in Face.entries) {
+                    val unknown = WidgetPlate.render(
+                        context, face, missingRows, width, height, now = 1_000L,
+                        style = PlateStyle(showArt = false), budget = 4_000_000,
+                        actionHeader = actionHeader,
+                    )
+                    val zero = WidgetPlate.render(
+                        context, face, zeroRows, width, height, now = 1_000L,
+                        style = PlateStyle(showArt = false), budget = 4_000_000,
+                        actionHeader = actionHeader,
+                    )
+                    assertTrue("unknown face=$face ${width}x$height@$scale", unknown.width > 0)
+                    assertNotEquals(
+                        "omitted CPU/disk must not render like real 0% face=$face ${width}x$height@$scale",
+                        signature(unknown),
+                        signature(zero),
+                    )
+                    unknown.recycle()
+                    zero.recycle()
+                }
+            }
         }
     }
 }

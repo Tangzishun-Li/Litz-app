@@ -193,6 +193,62 @@ class WidgetDataCardsTest {
     }
 
     @Test
+    fun deviceCardsKeepUnknownMetricsDistinctFromRealZero() {
+        val device = Device("LINUX", "Linux 主机", "Linux", "linux")
+        val missing = NodeSample(
+            seen = 995L,
+            cpu = 0.0,
+            cores = 2,
+            memory = 40.0,
+            memoryGb = 8.0,
+            disk = 0.0,
+            diskGb = 0.0,
+            rx = 0.0,
+            tx = 0.0,
+            uptime = 0L,
+            history = emptyList(),
+            cpuKnown = false,
+            memoryKnown = true,
+            diskKnown = false,
+        )
+        val zeros = missing.copy(cpuKnown = true, diskKnown = true)
+        val unknownRows = widgetReadings(
+            SettingsState(fleet = Fleet(1_000L, mapOf("linux" to missing))),
+            listOf(device),
+        )
+        val zeroRows = widgetReadings(
+            SettingsState(fleet = Fleet(1_000L, mapOf("linux" to zeros))),
+            listOf(device),
+        )
+        assertNull("omitted CPU must stay unknown, not 0%", unknownRows.single().cpu)
+        assertNull("omitted disk must stay unknown, not 0%", unknownRows.single().disk)
+        assertEquals(40.0, unknownRows.single().ram!!, 0.0)
+        assertEquals("explicit zero CPU stays 0", 0.0, zeroRows.single().cpu!!, 0.0)
+        assertEquals("explicit zero disk stays 0", 0.0, zeroRows.single().disk!!, 0.0)
+
+        val unknownDescription = deviceDescription(unknownRows)
+        assertTrue(unknownDescription.contains("CPU —"))
+        assertTrue(unknownDescription.contains("磁盘 —"))
+        assertFalse(unknownDescription.contains("CPU 0%"))
+        assertFalse(unknownDescription.contains("磁盘 0%"))
+        val zeroDescription = deviceDescription(zeroRows)
+        assertTrue(zeroDescription.contains("CPU 0%"))
+        assertTrue(zeroDescription.contains("磁盘 0%"))
+
+        val unknownSettings = SettingsState(fleet = Fleet(1_000L, mapOf("linux" to missing)))
+        val zeroSettings = SettingsState(fleet = Fleet(1_000L, mapOf("linux" to zeros)))
+        assertNotEquals(
+            "known flags must change the device widget fingerprint",
+            deviceDataToken(unknownSettings),
+            deviceDataToken(zeroSettings),
+        )
+        assertEquals(
+            deviceDataToken(zeroSettings),
+            deviceDataToken(SettingsState(fleet = Fleet(1_000L, mapOf("linux" to zeros.copy())))),
+        )
+    }
+
+    @Test
     fun shelfRefreshDistinguishesFailureNoChangeAndPendingFailedState() {
         val now = 10_000L
         // A failed source writing a new token must stay pending, not auto-succeed.
