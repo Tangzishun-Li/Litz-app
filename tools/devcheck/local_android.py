@@ -142,19 +142,47 @@ def slot(state, wait, available=room):
                 raise TimeoutError("Build slot, CPU or memory busy. No result, try later.")
             time.sleep(min(3, max(0, until-time.monotonic())))
         try:
+            if (state / "android.running").exists():
+                raise RuntimeError("Interrupted build. Verify that its Gradle work has ended "
+                                   "before clearing the android.running marker. See README.md.")
             yield
         finally:
             token.seek(0)
             msvcrt.locking(token.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+def run_build(state, head, args, env):
+    # A parent process can be killed independently of its Gradle client. Leave
+    # a durable interlock on interruption, not a lease that expires mid-build.
+    marker = state / "android.running"
+    with marker.open("x", encoding="ascii") as stream:
+        json.dump(dict(launcher=os.getpid(), head=head, started=int(time.time())), stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    rc = subprocess.run([str(ROOT / args[0]), *args[1:]], cwd=ROOT, env=env,
+                        stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.STDOUT,
+                        creationflags=subprocess.CREATE_NO_WINDOW |
+                        subprocess.BELOW_NORMAL_PRIORITY_CLASS).returncode
+    if rc in (0, 1):  # normal Gradle success or reported failure
+        marker.unlink()
+    return rc
+
+
 def inputs():
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=ROOT)
     head = git("rev-parse", "HEAD").decode().strip()
+    # Ignored Android inputs can participate in Gradle even though Git omits
+    # them. Fail closed without reading private/ignored files or listing them.
+    paths = ("app/src", "gradle", "app/build.gradle.kts", "build.gradle.kts",
+             "settings.gradle.kts", "gradle.properties", "gradlew.bat")
+    if (git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *paths)
+            or any((ROOT / p).exists() for p in
+                   ("local.properties", "app/local.properties", "buildSrc", "build-logic"))):
+        raise RuntimeError("Untracked ignored inputs or local build overrides. Use an isolated checkout.")
     h = hashlib.sha256()
     names = git("ls-files", "--cached", "--others", "--exclude-standard", "-z",
-                "--", "app", "gradle", "*.gradle.kts", "gradle.properties", "gradlew.bat")
+                "--", *paths)
     for name in sorted(set(names.split(b"\0")) - {b""}):
         f = ROOT / name.decode("utf8")
         if f.is_symlink() or not f.resolve().is_relative_to(ROOT.resolve()):
@@ -189,9 +217,7 @@ def main():
         if requested != inputs():
             raise RuntimeError("Checkout changed while queued. Run again.")
         start = time.monotonic()
-        rc = subprocess.run([str(ROOT / args[0]), *args[1:]], cwd=ROOT, env=env,
-                            creationflags=subprocess.CREATE_NO_WINDOW |
-                            subprocess.BELOW_NORMAL_PRIORITY_CLASS).returncode
+        rc = run_build(state, requested[0], args, env)
         end = time.monotonic()
         changed = requested != inputs()
         record = dict(head=requested[0], source=requested[1], tasks=TASKS[opt.mode],

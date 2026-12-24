@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,106 @@ import local_android as android
 
 
 class LocalAndroidTest(unittest.TestCase):
+    def test_ignored_sources_are_rejected_until_removed(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "0",
+        }):
+            root = Path(tmp)
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, stdout=subprocess.DEVNULL)
+            git("init", "-q")
+            (root / ".gitignore").write_text("local/\n*.log\n**/build/\n", encoding="utf8")
+            git("add", ".gitignore")
+            git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-m", "Synthetic baseline")
+            with patch.object(android, "ROOT", root):
+                original = android.inputs()
+                for path in ("app/src/main/java/example/local/Probe.kt", "app/src/main/assets/p.log"):
+                    ignored = root / path
+                    ignored.parent.mkdir(parents=True)
+                    for contents in ("class Probe", "changed"):
+                        ignored.write_text(contents, encoding="utf8")
+                        with self.assertRaisesRegex(RuntimeError, "ignored inputs"):
+                            android.inputs()
+                    ignored.unlink()
+                    self.assertEqual(original, android.inputs())
+                (root / "app/build").mkdir()
+                (root / "app/build/generated.log").write_text("output", encoding="utf8")
+                self.assertEqual(original, android.inputs())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows subprocess flags")
+    def test_queued_input_change_never_starts_gradle(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LOCALAPPDATA": tmp}), \
+                patch.object(sys, "argv", ["local_android.py", "fast"]), \
+                patch.object(android, "wrapper_cached", return_value=True), \
+                patch.object(android, "slot", return_value=nullcontext()), \
+                patch.object(android, "environment", return_value={}), \
+                patch.object(android, "inputs", side_effect=[("a"*40, "x"), ("a"*40, "y")]), \
+                patch.object(android, "run_build") as runner:
+            with self.assertRaisesRegex(RuntimeError, "while queued"):
+                android.main()
+            runner.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process interlock")
+    def test_interrupted_launcher_does_not_release_child_build(self):
+        # Only a disposable Python worker is started. Exit its synthetic parent
+        # while it still owns the byte lock, then keep the child alive briefly.
+        child = """
+import time
+from pathlib import Path
+Path('alive').touch()
+for _ in range(400):
+    if Path('finish').exists():
+        break
+    time.sleep(.025)
+Path('finished').touch()
+"""
+        parent = """
+from pathlib import Path
+import os, subprocess, sys, time
+import local_android as a
+root = a.ROOT = Path(sys.argv[1])
+def interrupted(cmd, **kw):
+    subprocess.Popen(cmd, **kw)
+    os._exit(31)
+with a.slot(root, 0, lambda: True):
+    (root / 'locked').touch()
+    for _ in range(400):
+        if (root / 'go').exists():
+            break
+        time.sleep(.025)
+    a.subprocess.run = interrupted
+    a.run_build(root, 'a'*40, [sys.executable, '-B', '-c', sys.argv[2]], dict(os.environ))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            def wait_file(name):
+                for _ in range(300):
+                    if (state / name).is_file():
+                        return
+                    time.sleep(.025)
+                self.fail(name)
+            def reserve():
+                return android.slot(state, 0, lambda: True)
+            with subprocess.Popen([sys.executable, "-B", "-c", parent, tmp, child],
+                                  cwd=Path(android.__file__).parent,
+                                  creationflags=subprocess.CREATE_NO_WINDOW,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                wait_file("locked")
+                with self.assertRaises(TimeoutError), reserve():
+                    self.fail("second process entered")
+                (state / "go").touch()
+                self.assertEqual(proc.wait(timeout=15), 31)
+                wait_file("alive")
+                with self.assertRaisesRegex(RuntimeError, "Interrupted"), reserve():
+                    self.fail("orphan child admitted another build")
+                (state / "finish").touch()
+                wait_file("finished")
+                time.sleep(.15)
+                (state / "android.running").unlink()
+                with reserve():
+                    pass
+
     def test_task_limits_and_offline_default(self):
         for mode in android.TASKS:
             cmd = android.commands(mode)
