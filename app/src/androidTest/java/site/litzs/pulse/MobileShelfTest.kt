@@ -278,12 +278,12 @@ class MobileShelfTest {
         assertEquals(Freshness.Offline, noTime.nodes["linux"]!!.freshness(now))
 
         val partial = Fleet.parse(
-            """{"now":1000,"hub_missing":true,"local_missing":true,"nodes":{"seoul":{"status":"missing"},"linux":{"seen":995,"online":true,"cpu":10,"memory":20},"node":{"seen":990,"online":false}}}"""
+            """{"now":1000,"hub_missing":true,"local_missing":true,"nodes":{"seoul":{"status":"missing"},"linux":{"seen":995,"online":true,"cpu":10,"memory":20},"windows":{"seen":990,"online":false}}}"""
         )
         assertTrue(partial.partial)
         assertEquals(Freshness.Missing, partial.nodes["seoul"]!!.freshness(now))
         assertEquals(Freshness.Valid, partial.nodes["linux"]!!.freshness(now))
-        assertEquals(Freshness.Offline, partial.nodes["node"]!!.freshness(now))
+        assertEquals(Freshness.Offline, partial.nodes["windows"]!!.freshness(now))
 
         fun localNode(seen: Long) = JSONObject()
             .put("seen", seen)

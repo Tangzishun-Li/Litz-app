@@ -375,7 +375,7 @@ internal fun Monitors(
                                 Strong(
                                     if (stale && i in 1..2) "—" else v.second.toString(),
                                     29,
-                                    listOf(Color.White, Foam, Apricot, Lilac)[i],
+                                    listOf(Color.White, Foam, Apricot, Lilac, SoftOrange)[i],
                                 )
                             }
                         }
