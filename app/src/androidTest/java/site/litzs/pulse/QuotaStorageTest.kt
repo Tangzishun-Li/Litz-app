@@ -216,6 +216,7 @@ class QuotaStorageTest {
             assertTrue(reauthorized.servicesReady)
             assertTrue(reauthorized.quotaProviderFailures.isEmpty())
             val currentScope = repo.quotaScope()
+            assertTrue(currentScope.authEpoch > staleScope.authEpoch)
             assertFalse(staleScope.sameAccount(currentScope.pairing, currentScope.binding, currentScope.authEpoch))
 
             val late = cached.copy(measuredAt = cached.measuredAt!! + 10)
@@ -236,13 +237,25 @@ class QuotaStorageTest {
             assertFalse(id in afterOlder.quotaProviderFailures)
             assertEquals(cached, afterOlder.subscriptions.single { it.id == id })
 
+            val liveScope = repo.quotaScope()
+            assertTrue(
+                currentScope.sameAccount(liveScope.pairing, liveScope.binding, liveScope.authEpoch)
+            )
+            var callbackRan = false
             val lateService = QuotaService(context) { _, path, _ ->
                 assertEquals("/codex", path)
+                callbackRan = true
                 runBlocking { repo.authorizePhone(fingerprint) }
                 """{"id":"codex-local","name":"Codex","measuredAt":${cached.measuredAt!! + 999},"windows":[
                     {"label":"7d","remaining":88,"resetsAt":${System.currentTimeMillis() / 1000 + 7200}}]}"""
             }
-            assertTrue(runCatching { lateService.codex() }.isFailure)
+            val lateResult = runCatching { lateService.codex() }
+            assertTrue(lateResult.isFailure)
+            assertTrue(callbackRan)
+            assertTrue(lateResult.exceptionOrNull() is IllegalStateException)
+            assertTrue(
+                lateResult.exceptionOrNull()?.message?.contains("配对或授权已更改") == true
+            )
             val afterService = SettingsRepository(context).current()
             assertEquals(cached, afterService.subscriptions.single { it.id == id })
             assertTrue(afterService.quotaProviderFailures.isEmpty())
@@ -284,7 +297,7 @@ class QuotaStorageTest {
 
     @Test fun fleetCommitRejectsDisabledDevicesWithoutTouchingCacheOrWidget() = runBlocking {
         val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
@@ -319,7 +332,7 @@ class QuotaStorageTest {
         block: suspend (Context, SettingsRepository, SettingsState, Pairing) -> Unit,
     ) {
         val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
@@ -502,6 +515,219 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun fleetWidgetActionRejectedAcceptedRestorePriorSuccessDisplay() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val priorNow = System.currentTimeMillis() / 1000
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    priorNow,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val priorAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, priorNow + 1L, priorAttempt)
+            val priorSuccess = WidgetRefresh.snapshot(context, "DEVICES")
+            assertEquals(1L, priorSuccess["DEVICES.ok"])
+            val rejected =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target - 1L, target - 2L) },
+                )
+            assertEquals(FleetWidgetOutcome.REJECTED, rejected)
+            assertEquals(priorSuccess, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > priorAttempt)
+            val accepted =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target) },
+                )
+            assertEquals(FleetWidgetOutcome.UNCHANGED, accepted)
+            assertEquals(priorSuccess, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > priorAttempt + 1L)
+        }
+    }
+
+    @Test fun deviceSampleOtherNodeUpdateKeepsExplicitPendingUntilComplete() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val now = System.currentTimeMillis() / 1000
+            val target = maxOf(before.fleet?.now ?: 0L, now) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val token = deviceDataToken(baseline, listOf(Device.PC))
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    now,
+                    pendingSeconds = 120L,
+                    dataAt = 0L,
+                    dataToken = token,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            // The worker's initial list update changes another node while the
+            // real PC sample is still in flight.
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(
+                    profile,
+                    fleetRaw(target + 1, target),
+                    repo.quotaScope(),
+                    Part.revision.value,
+                ),
+            )
+            val updated = repo.current()
+            assertEquals(token, deviceDataToken(updated, listOf(Device.PC)))
+            assertEquals(
+                RefreshPhase.REFRESHING,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 1,
+                    0L,
+                    dataToken = deviceDataToken(updated, listOf(Device.PC)),
+                ).phase,
+            )
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt))
+            assertTrue(
+                pcSampleCommitAllowed(
+                    context,
+                    repo,
+                    profile,
+                    repo.quotaScope(),
+                    Part.revision.value,
+                    attempt,
+                )
+            )
+            // Even an unrelated token change cannot complete an explicit action.
+            assertEquals(
+                RefreshPhase.REFRESHING,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 2,
+                    0L,
+                    dataToken = "unrelated-fleet-token",
+                ).phase,
+            )
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt))
+            WidgetRefresh.complete(context, "DEVICES", true, now + 3, attempt)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 4,
+                    0L,
+                    dataToken = token,
+                ).phase,
+            )
+        }
+    }
+
+    @Test fun expiredExplicitRefreshRejectsLateOrWrongAttemptsAndNeverBecomesSuccess() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val started = 1_000L
+        try {
+            WidgetRefresh.clear(context, "DEVICES")
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    started,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, started + 5L, null)
+            WidgetRefresh.complete(context, "DEVICES", true, started + 5L, attempt + 1L)
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.done"])
+            assertEquals(-1L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+            assertFalse(WidgetRefresh.active(context, "DEVICES", null, started + 6L))
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attempt + 1L, started + 6L))
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt, started + 6L))
+
+            val expiredAt = started + 20L + WidgetRefresh.FAILURE_SECONDS + 1L
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attempt, expiredAt))
+            assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", expiredAt, 0L).phase,
+            )
+
+            val second = started + 1_000L
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    second,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val secondAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(
+                context,
+                "DEVICES",
+                true,
+                expiredAt + 1_000L,
+                secondAttempt,
+            )
+            assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", expiredAt + 1_001L, 0L).phase,
+            )
+
+            val third = second + 1_000L
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    third,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val thirdAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, third + 1L, null)
+            WidgetRefresh.complete(context, "DEVICES", true, third + 1L, thirdAttempt + 1L)
+            assertTrue(WidgetRefresh.active(context, "DEVICES", thirdAttempt, third + 2L))
+            WidgetRefresh.complete(context, "DEVICES", true, third + 3L, thirdAttempt)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", third + 4L, 0L).phase,
+            )
+        } finally {
+            WidgetRefresh.clear(context, "DEVICES")
+        }
+    }
+
     @Test fun fleetRefreshWorkerRevisionScopeSwitchCannotWrite() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val baseline = before
@@ -553,7 +779,7 @@ class QuotaStorageTest {
 
     @Test fun fleetCommitRejectsOldRevisionAndAttemptAfterDisableReenable() = runBlocking {
         val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
@@ -619,7 +845,7 @@ class QuotaStorageTest {
 
     @Test fun fleetStaleAuthorizationScopeRejectedWithoutWrites() = runBlocking {
         val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)

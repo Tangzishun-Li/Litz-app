@@ -56,12 +56,13 @@ class RemoteWidget : GlanceAppWidget() {
             val options =
                 currentState<Preferences>().takeIf { it[faceKey] != null } ?: initialOptions
             val face = faceOf(options)
-            val rows = widgetReadings(settings, devicesOf(options, settings))
+            val devices = devicesOf(options, settings)
+            val rows = widgetReadings(settings, devices)
             val style = PlateStyle.read(options)
             val size = LocalSize.current
             val now = System.currentTimeMillis() / 1000
             val dataAt = rows.mapNotNull { it.at }.maxOrNull() ?: 0L
-            val dataToken = deviceDataToken(settings)
+            val dataToken = deviceDataToken(settings, devices)
             val notice =
                 if (on) WidgetRefresh.notice(
                     context, "DEVICES", now, dataAt, staleAfter = 6 * 3600L,

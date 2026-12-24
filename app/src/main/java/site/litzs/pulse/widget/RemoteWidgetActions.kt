@@ -70,7 +70,8 @@ class RemoteWidgetActions : ActionCallback {
                         "DEVICES",
                         now,
                         pendingSeconds = 120L,
-                        dataToken = deviceDataToken(settings),
+                        dataToken = deviceDataToken(settings, listOf(Device.PC)),
+                        explicitCompletion = true,
                     )
                 ) {
                     val failedAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
@@ -90,7 +91,8 @@ class RemoteWidgetActions : ActionCallback {
                 "DEVICES",
                 now,
                 pendingSeconds = 120L,
-                dataToken = deviceDataToken(settings),
+                dataToken = deviceDataToken(settings, listOf(Device.PC)),
+                explicitCompletion = true,
             )
             if (!began) return
             val sampleAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
@@ -297,6 +299,7 @@ internal suspend fun runFleetWidgetRefresh(
             "DEVICES",
             System.currentTimeMillis() / 1000,
             dataToken = deviceDataToken(settings),
+            explicitCompletion = true,
         )
     if (!began) return FleetWidgetOutcome.CANCELED
     val fleetAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")

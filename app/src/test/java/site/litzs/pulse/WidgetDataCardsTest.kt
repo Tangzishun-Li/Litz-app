@@ -184,6 +184,72 @@ class WidgetDataCardsTest {
     }
 
     @Test
+    fun pcSampleTokenIgnoresOtherNodesAndExplicitCompletionWaitsForWorker() {
+        val pairing = Pairing("https://test.invalid/pulse", "", "123456", "", "")
+        val pc = PcMetrics("123456", 100L, 12.0, 40L, 100L)
+        val seoul =
+            NodeSample(100L, 20.0, 4, 40.0, 8.0, 30.0, 100.0, 0.0, 0.0, 1_000L, emptyList())
+        val baseFleet = Fleet(100L, mapOf("seoul" to seoul), pcMetrics = pc)
+        val base = SettingsState(pairing = pairing, fleet = baseFleet)
+        val otherChanged =
+            SettingsState(
+                pairing = pairing,
+                fleet =
+                    baseFleet.copy(
+                        now = 200L,
+                        nodes = mapOf("seoul" to seoul.copy(seen = 200L, cpu = 55.0)),
+                    ),
+            )
+        assertEquals(
+            deviceDataToken(base, listOf(Device.PC)),
+            deviceDataToken(otherChanged, listOf(Device.PC)),
+        )
+        assertEquals(deviceDataToken(base), deviceDataToken(otherChanged))
+        assertNotEquals(
+            deviceDataToken(base, listOf(Device.PC, Device.SEOUL)),
+            deviceDataToken(otherChanged, listOf(Device.PC, Device.SEOUL)),
+        )
+        val pcChanged =
+            SettingsState(
+                pairing = pairing,
+                fleet = baseFleet.copy(pcMetrics = pc.copy(at = 101L, cpu = 33.0)),
+            )
+        assertNotEquals(
+            deviceDataToken(base, listOf(Device.PC)),
+            deviceDataToken(pcChanged, listOf(Device.PC)),
+        )
+        assertFalse(refreshDataAdvanced(100L, 101L, "old", "new", explicitCompletion = true))
+        assertTrue(refreshDataAdvanced(100L, 101L, "old", "new", explicitCompletion = false))
+        assertFalse(refreshDataAdvanced(-1L, 101L, "old", "new", explicitCompletion = true))
+        assertTrue(refreshDataAdvanced(-1L, 101L, "old", "new", explicitCompletion = false))
+    }
+
+    @Test
+    fun expiredPendingAndMissingOrWrongAttemptCannotCompleteRefresh() {
+        assertFalse(refreshPendingExpired(1_000L, 20L, 1_020L))
+        assertTrue(refreshPendingExpired(1_000L, 20L, 1_021L))
+        assertTrue(refreshCompletionAttempt(1L, 1L))
+        assertFalse(refreshCompletionAttempt(1L, null))
+        assertFalse(refreshCompletionAttempt(1L, 2L))
+        assertTrue(refreshActiveAttempt(1L, null, explicitCompletion = false))
+        assertFalse(refreshActiveAttempt(1L, null, explicitCompletion = true))
+        assertFalse(refreshActiveAttempt(1L, 2L, explicitCompletion = true))
+        assertTrue(refreshActiveAttempt(1L, 1L, explicitCompletion = true))
+
+        assertTrue(refreshCanComplete(1_000L, 20L, 1_010L, 1L, 1L))
+        assertFalse(refreshCanComplete(1_000L, 20L, 1_010L, 1L, null))
+        assertFalse(refreshCanComplete(1_000L, 20L, 1_010L, 1L, 2L))
+        assertFalse(refreshCanComplete(1_000L, 20L, 2_000L, 1L, 1L))
+        assertTrue(refreshCanBeActive(1_000L, 20L, 1_010L, 1L, 1L, true))
+        assertFalse(refreshCanBeActive(1_000L, 20L, 1_010L, 1L, null, true))
+        assertFalse(refreshCanBeActive(1_000L, 20L, 2_000L, 1L, 1L, true))
+        assertNotEquals(
+            RefreshPhase.SUCCESS,
+            WidgetRefresh.classify(2_000L, 0L, pendingAt = 1_000L, pendingSeconds = 20L).phase,
+        )
+    }
+
+    @Test
     fun fleetRefreshCommitNeedsEnabledModuleIdentityRevisionAndLiveAttempt() {
         assertTrue(fleetRefreshCommitAllowed(true, true, true, true))
         assertFalse(fleetRefreshCommitAllowed(false, true, true, true))
@@ -237,14 +303,17 @@ class WidgetDataCardsTest {
 
         val unknownSettings = SettingsState(fleet = Fleet(1_000L, mapOf("linux" to missing)))
         val zeroSettings = SettingsState(fleet = Fleet(1_000L, mapOf("linux" to zeros)))
+        val linuxCard = listOf(device)
+        assertEquals("a Linux-only change must not complete PC sampling",
+            deviceDataToken(unknownSettings), deviceDataToken(zeroSettings))
         assertNotEquals(
             "known flags must change the device widget fingerprint",
-            deviceDataToken(unknownSettings),
-            deviceDataToken(zeroSettings),
+            deviceDataToken(unknownSettings, linuxCard),
+            deviceDataToken(zeroSettings, linuxCard),
         )
         assertEquals(
-            deviceDataToken(zeroSettings),
-            deviceDataToken(SettingsState(fleet = Fleet(1_000L, mapOf("linux" to zeros.copy())))),
+            deviceDataToken(zeroSettings, linuxCard),
+            deviceDataToken(SettingsState(fleet = Fleet(1_000L, mapOf("linux" to zeros.copy()))), linuxCard),
         )
     }
 

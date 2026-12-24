@@ -91,6 +91,7 @@ internal object WidgetRefresh {
         pendingSeconds: Long = PENDING_SECONDS,
         dataAt: Long = -1L,
         dataToken: String? = null,
+        explicitCompletion: Boolean = false,
     ): Boolean {
         val p = prefs(c)
         val pending = p.getLong("$key.pending", 0L)
@@ -107,16 +108,34 @@ internal object WidgetRefresh {
             .putLong("$key.baseAt", dataAt)
         if (dataToken != null) edit.putString("$key.baseToken", dataToken)
         else edit.remove("$key.baseToken")
+        if (explicitCompletion) edit.putBoolean("$key.explicit", true)
+        else edit.remove("$key.explicit")
         edit.apply()
         return true
     }
 
     fun currentAttempt(c: Context, key: String): Long = prefs(c).getLong("$key.attempt", 0L)
 
-    fun active(c: Context, key: String, attempt: Long?): Boolean {
+    fun active(
+        c: Context,
+        key: String,
+        attempt: Long?,
+        now: Long = System.currentTimeMillis() / 1000,
+    ): Boolean {
         val p = prefs(c)
-        return p.getLong("$key.pending", 0L) > 0L &&
-            matchesAttempt(p.getLong("$key.attempt", 0L), attempt)
+        val pending = p.getLong("$key.pending", 0L)
+        if (pending <= 0L) return false
+        val current = p.getLong("$key.attempt", 0L)
+        val done = p.getLong("$key.done", 0L)
+        // Completed display state stays readable until notice clears it.
+        if (done >= pending) return matchesAttempt(current, attempt)
+        val window = p.getLong("$key.window", PENDING_SECONDS)
+        val explicit = p.getBoolean("$key.explicit", false)
+        if (refreshPendingExpired(pending, window, now)) {
+            clear(c, key)
+            return false
+        }
+        return refreshActiveAttempt(current, attempt, explicit)
     }
 
     fun snapshot(c: Context, key: String): Map<String, Any?> {
@@ -159,14 +178,23 @@ internal object WidgetRefresh {
 
     fun complete(c: Context, key: String, ok: Boolean, now: Long, attempt: Long? = null) {
         val p = prefs(c)
-        if (attempt != null && !matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return
-        if (p.getLong("$key.pending", 0L) <= 0L) return
+        val pending = p.getLong("$key.pending", 0L)
+        if (pending <= 0L) return
+        val done = p.getLong("$key.done", 0L)
+        if (done >= pending) return
+        val window = p.getLong("$key.window", PENDING_SECONDS)
+        if (refreshPendingExpired(pending, window, now)) {
+            clear(c, key)
+            return
+        }
+        if (!refreshCompletionAttempt(p.getLong("$key.attempt", 0L), attempt)) return
         p.edit().putLong("$key.done", now).putLong("$key.ok", if (ok) 1L else 0L).apply()
     }
 
     fun clear(c: Context, key: String) {
         prefs(c).edit().remove("$key.pending").remove("$key.done").remove("$key.ok")
-            .remove("$key.window").remove("$key.baseAt").remove("$key.baseToken").apply()
+            .remove("$key.window").remove("$key.baseAt").remove("$key.baseToken")
+            .remove("$key.explicit").apply()
     }
 
     fun notice(
@@ -185,14 +213,14 @@ internal object WidgetRefresh {
         val window = p.getLong("$key.window", PENDING_SECONDS)
         val baseAt = p.getLong("$key.baseAt", -1L)
         val baseToken = p.getString("$key.baseToken", null)
+        val explicitCompletion = p.getBoolean("$key.explicit", false)
         val ok = when (okRaw) {
             1L -> true
             0L -> false
             else -> null
         }
         val dataAdvanced =
-            (baseAt >= 0L && dataAt > baseAt) ||
-                (baseToken != null && dataToken != null && dataToken != baseToken)
+            refreshDataAdvanced(baseAt, dataAt, baseToken, dataToken, explicitCompletion)
         val result = classify(
             now, dataAt, pending, done, ok, failed, staleAfter, dataAdvanced,
             pendingSeconds = window,
@@ -208,6 +236,62 @@ internal object WidgetRefresh {
 }
 
 internal data class WidgetVariant(val width: Float, val height: Float)
+
+/**
+ * Intermediate provider redraws may advance unrelated data, but an action that
+ * commits its own result (device sample/fleet) only completes through its
+ * attempt-guarded complete/abandon call.
+ */
+internal fun refreshDataAdvanced(
+    baseAt: Long,
+    dataAt: Long,
+    baseToken: String?,
+    dataToken: String?,
+    explicitCompletion: Boolean,
+): Boolean =
+    !explicitCompletion &&
+        ((baseAt >= 0L && dataAt > baseAt) ||
+            (baseToken != null && dataToken != null && dataToken != baseToken))
+
+/** Timeout boundary: a pending request may complete through pending + window. */
+internal fun refreshPendingExpired(pendingAt: Long, pendingSeconds: Long, now: Long): Boolean =
+    pendingAt > 0L && now > pendingAt + pendingSeconds.coerceAtLeast(1L)
+
+/** A completion must carry the live non-null attempt; null is never a wildcard. */
+internal fun refreshCompletionAttempt(current: Long, attempt: Long?): Boolean =
+    attempt != null && current == attempt
+
+/** Explicit actions require a matching non-null attempt even for active checks. */
+internal fun refreshActiveAttempt(
+    current: Long,
+    attempt: Long?,
+    explicitCompletion: Boolean,
+): Boolean =
+    if (explicitCompletion) attempt != null && current == attempt
+    else attempt == null || current == attempt
+
+internal fun refreshCanComplete(
+    pendingAt: Long,
+    pendingSeconds: Long,
+    now: Long,
+    currentAttempt: Long,
+    attempt: Long?,
+): Boolean =
+    pendingAt > 0L &&
+        !refreshPendingExpired(pendingAt, pendingSeconds, now) &&
+        refreshCompletionAttempt(currentAttempt, attempt)
+
+internal fun refreshCanBeActive(
+    pendingAt: Long,
+    pendingSeconds: Long,
+    now: Long,
+    currentAttempt: Long,
+    attempt: Long?,
+    explicitCompletion: Boolean,
+): Boolean =
+    pendingAt > 0L &&
+        !refreshPendingExpired(pendingAt, pendingSeconds, now) &&
+        refreshActiveAttempt(currentAttempt, attempt, explicitCompletion)
 
 internal fun widgetDataToken(raw: String?): String = raw.orEmpty().hashCode().toString()
 

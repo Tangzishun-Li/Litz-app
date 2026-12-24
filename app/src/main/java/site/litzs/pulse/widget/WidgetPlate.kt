@@ -46,16 +46,29 @@ internal fun deviceDescription(rows: List<DeviceReading>) =
         "${it.device.title}，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，磁盘 ${percent(it.disk)}，最近采样 ${pulseTime(it.at)}"
     }
 
-/** Per-card data fingerprint: only a real device reading change completes a pending refresh. */
-internal fun deviceDataToken(settings: SettingsState): String = buildString {
-    val pc = settings.savedPcMetrics
-    append(pc?.id).append('|').append(pc?.at).append('|').append(pc?.cpu).append('|')
-        .append(pc?.memoryPercent)
-    settings.fleet?.nodes?.toSortedMap()?.forEach { (key, node) ->
-        append('|').append(key).append(':').append(node?.seen).append(':')
-            .append(node?.cpuKnown).append(':').append(node?.cpu).append(':')
-            .append(node?.memoryKnown).append(':').append(node?.memory).append(':')
-            .append(node?.diskKnown).append(':').append(node?.disk)
+/**
+ * Per-card device fingerprint. A single-PC sample only tracks the PC reading
+ * (and its legacy node slot); multi-device cards pass their own device list so
+ * an unrelated fleet node update can never invalidate a pending refresh.
+ */
+internal fun deviceDataToken(
+    settings: SettingsState,
+    devices: List<Device> = listOf(Device.PC),
+): String = buildString {
+    val nodes = devices.map { it.node }.distinct().sorted()
+    for (node in nodes) {
+        append(node).append('|')
+        if (node == "pc") {
+            val pc = settings.savedPcMetrics
+            append(pc?.id).append('|').append(pc?.at).append('|').append(pc?.cpu).append('|')
+                .append(pc?.memoryPercent).append('|')
+        }
+        // Include the legacy PC slot, and distinguish omitted metrics from measured zeros.
+        val sample = settings.fleet?.nodes?.get(node)
+        append(sample?.seen).append('|')
+            .append(sample?.cpuKnown).append('|').append(sample?.cpu).append('|')
+            .append(sample?.memoryKnown).append('|').append(sample?.memory).append('|')
+            .append(sample?.diskKnown).append('|').append(sample?.disk).append(';')
     }
 }
 
