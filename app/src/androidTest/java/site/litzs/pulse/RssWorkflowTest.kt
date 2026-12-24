@@ -203,6 +203,14 @@ class RssWorkflowTest {
         val parallel: Boolean = false,
     )
 
+    private data class NoSourceCase(
+        val label: String,
+        val seeded: Boolean,
+        val localOnly: Boolean,
+        val feedCount: Int,
+        val mode: String,
+    )
+
     private val briefHtml = """
         <html><head><title>合成 GitHub 日报</title></head><body>
         <h2>🔥 最近在升温</h2>
@@ -6623,6 +6631,280 @@ class RssWorkflowTest {
             holdRelease.complete(Unit)
             reopened?.stop()
             RssIntegration.stop()
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun readerActionsFetchShowsPartialWarningAndCancelsWithoutFailureMessage() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w5311-reader-actions", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val feeds = listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9))
+        val remote = ControlledReader(who, feeds, localOnly = true)
+        remote.items = listOf(
+            RssEntry("w5311-ui-partial-001", 81L, "界面部分失败甲", "https://example.invalid/ui-p1",
+                now - 600, "合成摘要", true, false, null, null),
+        )
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        var holdRelease: CompletableDeferred<Unit>? = null
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            val reader = ReaderSession(c, remote)
+            libraries.add(who)
+            RssIntegration.install(c, reader)
+            reader.open()
+            val actions = ReaderActions(reader, scope)
+
+            remote.failFeed = 82L
+            actions.fetch(RssQuery(limit = 12), 1, null)
+            val partialJob = requireNotNull(actions.updating)
+            withTimeout(10_000L) { partialJob.join() }
+            assertNull("fetch must clear updating after partial failure", actions.updating)
+            assertTrue("partial source warning must mark the UI failed", actions.failed)
+            assertEquals("已读取 1 个源，1 个失败（湿地画报）。可选择单源重试。", actions.message)
+            assertEquals("partial warning must not commit a success time", 0L, reader.persistedSyncTime())
+            assertEquals(0L, ReaderCards.sample(c).syncedAt)
+
+            remote.failFeed = null
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            holdRelease = release
+            remote.holdFeed = 82L
+            remote.holdStarted = started
+            remote.holdRelease = release
+            actions.fetch(RssQuery(limit = 12), 1, null)
+            val cancelJob = requireNotNull(actions.updating)
+            withTimeout(10_000L) { started.await() }
+            cancelJob.cancelAndJoin()
+            assertNull("canceled fetch must clear updating", actions.updating)
+            assertEquals("cancellation must not show a failure message", "", actions.message)
+            assertFalse("cancellation must not mark the UI failed", actions.failed)
+            assertEquals("cancellation must not commit a success time", 0L, reader.persistedSyncTime())
+
+            release.complete(Unit)
+            remote.holdFeed = null
+            remote.holdStarted = null
+            remote.holdRelease = null
+            remote.items = listOf(
+                RssEntry("w5311-ui-success-001", 81L, "界面成功标题", "https://example.invalid/ui-s1",
+                    now - 120, "合成摘要", true, false, null, null),
+            )
+            actions.fetch(RssQuery(limit = 12), 1, null)
+            val successJob = requireNotNull(actions.updating)
+            withTimeout(10_000L) { successJob.join() }
+            assertFalse("successful fetch must clear failed", actions.failed)
+            assertEquals("已同步 1 篇", actions.message)
+            assertTrue(ReaderCards.sample(c).syncedAt > 0L)
+        } finally {
+            holdRelease?.complete(Unit)
+            scope.cancel()
+            RssIntegration.stop()
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun readYouZeroArticleRequestsAdvanceTimeAcrossEntries() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val now = System.currentTimeMillis() / 1000
+        val t1 = now - 5L
+        val cases = listOf(
+            Triple("local-manual", true, false),
+            Triple("remote-manual", false, false),
+            Triple("local-scheduled", true, true),
+            Triple("remote-scheduled", false, true),
+        )
+        try {
+            for ((label, localOnly, scheduled) in cases) {
+                var reopened: ReaderSession? = null
+                try {
+                    val who = readerScope("fixture", "w5311-zero-req-$label",
+                        java.util.UUID.randomUUID().toString())
+                    sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+                    ReaderSchedule.changed(c, who)
+                    glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                        .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                        .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+                    val remote = ControlledReader(
+                        who,
+                        listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9)),
+                        localOnly = localOnly,
+                    )
+                    val reader = ReaderSession(c, remote, clockMs = { t1 * 1000L + 500L })
+                    libraries.add(who)
+                    RssIntegration.install(c, reader)
+                    reader.open()
+                    assertEquals(0L, ReaderCards.sample(c).syncedAt)
+                    remote.fetches.clear()
+
+                    val automatic = if (scheduled) ReaderSyncScope(ReaderPlan(minutes = 17), 17) else null
+                    val batch = reader.download(RssQuery(limit = 12), 1, automatic)
+                    assertTrue("$label must succeed with zero articles", batch.items.isEmpty())
+                    assertEquals("$label must have made real source requests",
+                        if (localOnly) 2 else 1, remote.fetches.size)
+                    assertEquals("$label zero-article success must persist sync time",
+                        t1, reader.persistedSyncTime())
+                    assertEquals(t1, ReaderCards.sample(c).syncedAt)
+
+                    RssIntegration.stop()
+                    ReaderCards.clear(c)
+                    assertEquals(0L, ReaderCards.sample(c).syncedAt)
+                    reopened = ReaderSession(c, remote)
+                    reopened!!.open()
+                    assertEquals("$label reopened card must keep sync time",
+                        t1, ReaderCards.sample(c).syncedAt)
+                    assertEquals("$label reopened DB must keep sync time",
+                        t1, reopened!!.persistedSyncTime())
+                } finally {
+                    reopened?.stop()
+                    RssIntegration.stop()
+                }
+            }
+        } finally {
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun readYouNoEligibleSourcesKeepSuccessTimeAcrossEntries() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val now = System.currentTimeMillis() / 1000
+        val t0 = now - 10L
+        val t1 = t0 + 1L
+        val cases = listOf(
+            NoSourceCase("local-scheduled-zero", seeded = false, localOnly = true, feedCount = 2, mode = "filtered"),
+            NoSourceCase("local-scheduled-nonzero", seeded = true, localOnly = true, feedCount = 2, mode = "filtered"),
+            NoSourceCase("remote-scheduled-zero", seeded = false, localOnly = false, feedCount = 2, mode = "filtered"),
+            NoSourceCase("remote-scheduled-nonzero", seeded = true, localOnly = false, feedCount = 2, mode = "filtered"),
+            NoSourceCase("local-chosen-empty", seeded = true, localOnly = true, feedCount = 1, mode = "chosen"),
+            NoSourceCase("local-manual-empty", seeded = false, localOnly = true, feedCount = 0, mode = "manual"),
+            NoSourceCase("remote-manual-empty", seeded = false, localOnly = false, feedCount = 0, mode = "manual"),
+        )
+        try {
+            for (case in cases) {
+                var reopened: ReaderSession? = null
+                try {
+                    val who = readerScope("fixture", "w5311-no-source-${case.label}",
+                        java.util.UUID.randomUUID().toString())
+                    sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+                    ReaderSchedule.changed(c, who)
+                    glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                        .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                        .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+                    val feeds = when (case.feedCount) {
+                        0 -> emptyList()
+                        1 -> listOf(Feed(81, "河岸观察", "", 0, false, 9))
+                        else -> listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9))
+                    }
+                    val remote = ControlledReader(who, feeds, localOnly = case.localOnly)
+                    var readerClockMs = t0 * 1000L + 500L
+                    val reader = ReaderSession(c, remote, clockMs = { readerClockMs })
+                    libraries.add(who)
+                    RssIntegration.install(c, reader)
+                    reader.open()
+                    var expected = 0L
+                    if (case.seeded) {
+                        if (case.mode == "chosen") {
+                            val plan = ReaderPlan(minutes = 17)
+                            val seeded = reader.download(RssQuery(limit = 12), 1, ReaderSyncScope(plan, 17))
+                            assertTrue(seeded.items.isEmpty())
+                            assertEquals(1, remote.fetches.size)
+                            reader.saveRule(81L, Kind.Video, SourceRule(ReaderPriority.Quiet))
+                            assertEquals(ReaderPriority.Quiet, reader.shelf.value.rules[81L]?.priority)
+                        } else {
+                            val seeded = reader.download(RssQuery(limit = 12), 1, null)
+                            assertTrue(seeded.items.isEmpty())
+                        }
+                        expected = t0
+                        assertEquals("${case.label} seed must persist t0", t0, reader.persistedSyncTime())
+                        assertEquals(t0, ReaderCards.sample(c).syncedAt)
+                    } else {
+                        assertEquals("${case.label} must start unsynced", 0L, ReaderCards.sample(c).syncedAt)
+                        assertEquals(0L, reader.persistedSyncTime())
+                    }
+
+                    readerClockMs = t1 * 1000L + 500L
+                    remote.fetches.clear()
+                    when (case.mode) {
+                        "filtered" -> {
+                            val plan = ReaderPlan(minutes = 47, intervals = mapOf(81L to 19, 82L to 0))
+                            val batch = reader.download(RssQuery(limit = 12), 1, ReaderSyncScope(plan, 47))
+                            assertTrue("${case.label} must find no eligible source", batch.items.isEmpty())
+                            assertEquals("${case.label} must not fetch without an eligible source", 0, remote.fetches.size)
+                        }
+                        "chosen" -> {
+                            val plan = ReaderPlan(minutes = 17)
+                            val batch = reader.download(RssQuery(limit = 12), 1, ReaderSyncScope(plan, 17))
+                            assertTrue("${case.label} must skip sources not yet due", batch.items.isEmpty())
+                            assertEquals("${case.label} chosen-empty must not fetch", 0, remote.fetches.size)
+                        }
+                        "manual" -> {
+                            val result = runCatching { reader.download(RssQuery(limit = 12), 1, null) }
+                            if (case.localOnly) {
+                                assertTrue("${case.label} pagingless local manual must fail", result.isFailure)
+                                assertEquals("${case.label} failed manual must not fetch", 0, remote.fetches.size)
+                            } else {
+                                assertTrue("${case.label} empty remote stream still returns empty",
+                                    result.isSuccess && result.getOrThrow().items.isEmpty())
+                                assertEquals("${case.label} remote empty directory uses one shared request",
+                                    1, remote.fetches.size)
+                            }
+                        }
+                    }
+                    assertEquals("${case.label} no-source must not advance DB time",
+                        expected, reader.persistedSyncTime())
+                    assertEquals("${case.label} no-source must not advance card time",
+                        expected, ReaderCards.sample(c).syncedAt)
+
+                    RssIntegration.stop()
+                    ReaderCards.clear(c)
+                    assertEquals(0L, ReaderCards.sample(c).syncedAt)
+                    reopened = ReaderSession(c, remote)
+                    reopened!!.open()
+                    assertEquals("${case.label} reopened DB/card must keep time",
+                        expected, ReaderCards.sample(c).syncedAt)
+                    assertEquals(expected, reopened!!.persistedSyncTime())
+                } finally {
+                    reopened?.stop()
+                    RssIntegration.stop()
+                }
+            }
+        } finally {
             if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
             ReaderSchedule.changed(c, priorOwner)
             restoreTestPrefs(sections, priorSections)

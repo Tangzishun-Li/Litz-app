@@ -39,7 +39,12 @@ internal class ReaderSyncDefer : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ReaderSyncDefer>
 }
 
-internal data class ReaderDownloadResult(val batch: RssBatch, val warning: String? = null)
+internal data class ReaderDownloadResult(
+    val batch: RssBatch,
+    val warning: String? = null,
+    /** Successful source fetch responses completed by this download; 0 means nothing was fetched. */
+    val requests: Int = 0,
+)
 
 /** A foreground session owns one directory and one outbox. Closing the UI cancels
  * that session's network operations without cancelling the maintenance screen.
@@ -423,6 +428,7 @@ internal class ReaderSession(
         } else candidates
         val items = mutableListOf<RssEntry>()
         val failed = mutableListOf<String>()
+        var requests = 0
         local { saveSources(directory) }
         for (feed in chosen) {
             checkSession(account)
@@ -436,6 +442,7 @@ internal class ReaderSession(
                 failed.add(feed.title)
                 continue
             }
+            requests++
             check(page.items.all { it.id.validId() && it.feed == feed.id })
             local { accept(query, page, clockMs(), keepFlags = true) }
             items.addAll(page.items.take((1200 - items.size).coerceAtLeast(0)).map { it.copy(content = null) })
@@ -445,7 +452,7 @@ internal class ReaderSession(
             if (failed.isNotEmpty()) "已读取 " + (chosen.size - failed.size) + " 个源，" +
                 failed.size + " 个失败（" + failed.take(2).joinToString("、") + "）。可选择单源重试。"
             else null
-        return ReaderDownloadResult(RssBatch(items, null), warning)
+        return ReaderDownloadResult(RssBatch(items, null), warning, requests)
     }
 
     /** Flush only the user's selected items. Ack each successful batch immediately,
@@ -512,16 +519,18 @@ internal class ReaderSession(
                 require(query.limit <= 12 && query.category == null && query.search.isBlank())
                 require(!(query.unreadOnly && query.starredOnly) && pages in 1..10)
                 require(query.cursor == null || remote.validCursor(query.cursor))
+                var eligible = false
                 val result = network.withLock {
                     val directory = remote.directory()
                     require(query.feed == null || directory.feeds.any { it.id == query.feed })
                     val feeds = directory.feeds.filter { feed ->
                         (query.feed == null || query.feed == feed.id) && automatic?.includes(feed) != false
                     }
+                    eligible = feeds.isNotEmpty()
                     if (localOnly) return@withLock downloadDevice(query, directory, feeds, automatic)
                     val budget = pages * query.limit
                     if (automatic == null || feeds.size == directory.feeds.size)
-                        return@withLock ReaderDownloadResult(stream(query, directory, budget))
+                        return@withLock stream(query, directory, budget)
 
                     // A partial refresh must not replace the cursor for the whole inbox or
                     // overwrite a source's manual pagination. Always save the full directory.
@@ -530,13 +539,13 @@ internal class ReaderSession(
                         feeds.isEmpty() -> ReaderDownloadResult(RssBatch(emptyList(), null))
                         // Fever only exposes a shared item stream. Filter before persistence.
                         remote is FeverReader ->
-                            ReaderDownloadResult(stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id }))
+                            stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id })
                         else -> selectedStreams(query, directory, feeds, budget)
                     }
                     open()
                     selected
                 }
-                if (result.warning == null) {
+                if (result.warning == null && result.requests > 0 && eligible) {
                     local(publish = true, authoritativeSync = true) {
                         commitSyncedAt(clockMs() / 1000)
                     }
@@ -556,11 +565,14 @@ internal class ReaderSession(
         val chosen = feeds.sortedBy { last[it.id] ?: 0L }.take(minOf(budget, 18))
         val items = mutableListOf<RssEntry>()
         var failures = 0
+        var requests = 0
         for ((i, feed) in chosen.withIndex()) {
             local { polled(feed.id, System.currentTimeMillis() / 1000) }
             val quota = budget / chosen.size + if (i < budget % chosen.size) 1 else 0
             try {
-                items += stream(query.copy(feed = feed.id), directory, quota, setOf(feed.id)).items
+                val streamed = stream(query.copy(feed = feed.id), directory, quota, setOf(feed.id))
+                requests += streamed.requests
+                items += streamed.batch.items
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -569,23 +581,25 @@ internal class ReaderSession(
             }
         }
         val warning = if (failures > 0) "有 " + failures + " 个来源读取失败，可选择单源重试。" else null
-        return ReaderDownloadResult(RssBatch(items, null), warning)
+        return ReaderDownloadResult(RssBatch(items, null), warning, requests)
     }
 
     private suspend fun stream(query: RssQuery, directory: RssSnapshot, budget: Int,
-                               subset: Set<Long>? = null): RssBatch {
+                               subset: Set<Long>? = null): ReaderDownloadResult {
         val allowed = directory.feeds.mapTo(hashSetOf()) { it.id }
         val cursors = if (subset == null) visited.getOrPut(query.pageKey) { hashSetOf() } else hashSetOf<String>()
         if (query.cursor == null) cursors.clear()
         var cursor = query.cursor
         val items = linkedMapOf<String, RssEntry>()
         var remaining = budget
+        var requests = 0
         while (remaining > 0) {
             currentCoroutineContext().ensureActive()
             checkSession(account)
             val q = query.copy(cursor = cursor, limit = minOf(remaining, query.limit))
             val requestedAt = System.currentTimeMillis()
             val result = remote.fetch(q, directory)
+            requests++
             check(result.items.size <= q.limit && result.items.all {
                 it.id.validId() && it.feed in allowed && (q.feed == null || q.feed == it.feed) &&
                     (!q.unreadOnly || it.unread) && (!q.starredOnly || it.starred)
@@ -606,7 +620,7 @@ internal class ReaderSession(
             cursor = next
             if (cursor == null) break
         }
-        return RssBatch(items.values.toList(), cursor)
+        return ReaderDownloadResult(RssBatch(items.values.toList(), cursor), requests = requests)
     }
 
     override fun stop() {
