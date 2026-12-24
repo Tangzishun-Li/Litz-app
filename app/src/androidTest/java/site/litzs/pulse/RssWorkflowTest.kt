@@ -6631,6 +6631,89 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun readerActionsFetchShowsPartialWarningAndCancelsWithoutFailureMessage() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w5311-reader-actions", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val feeds = listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9))
+        val remote = ControlledReader(who, feeds, localOnly = true)
+        remote.items = listOf(
+            RssEntry("w5311-ui-partial-001", 81L, "界面部分失败甲", "https://example.invalid/ui-p1",
+                now - 600, "合成摘要", true, false, null, null),
+        )
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        var holdRelease: CompletableDeferred<Unit>? = null
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            val reader = ReaderSession(c, remote)
+            libraries.add(who)
+            RssIntegration.install(c, reader)
+            reader.open()
+            val actions = ReaderActions(reader, scope)
+
+            remote.failFeed = 82L
+            actions.fetch(RssQuery(limit = 12), 1, null)
+            val partialJob = requireNotNull(actions.updating)
+            withTimeout(10_000L) { partialJob.join() }
+            assertNull("fetch must clear updating after partial failure", actions.updating)
+            assertTrue("partial source warning must mark the UI failed", actions.failed)
+            assertEquals("已读取 1 个源，1 个失败（湿地画报）。可选择单源重试。", actions.message)
+            assertEquals("partial warning must not commit a success time", 0L, reader.persistedSyncTime())
+            assertEquals(0L, ReaderCards.sample(c).syncedAt)
+
+            remote.failFeed = null
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            holdRelease = release
+            remote.holdFeed = 82L
+            remote.holdStarted = started
+            remote.holdRelease = release
+            actions.fetch(RssQuery(limit = 12), 1, null)
+            val cancelJob = requireNotNull(actions.updating)
+            withTimeout(10_000L) { started.await() }
+            cancelJob.cancelAndJoin()
+            assertNull("canceled fetch must clear updating", actions.updating)
+            assertEquals("cancellation must not show a failure message", "", actions.message)
+            assertFalse("cancellation must not mark the UI failed", actions.failed)
+            assertEquals("cancellation must not commit a success time", 0L, reader.persistedSyncTime())
+
+            release.complete(Unit)
+            remote.holdFeed = null
+            remote.holdStarted = null
+            remote.holdRelease = null
+            remote.items = listOf(
+                RssEntry("w5311-ui-success-001", 81L, "界面成功标题", "https://example.invalid/ui-s1",
+                    now - 120, "合成摘要", true, false, null, null),
+            )
+            actions.fetch(RssQuery(limit = 12), 1, null)
+            val successJob = requireNotNull(actions.updating)
+            withTimeout(10_000L) { successJob.join() }
+            assertFalse("successful fetch must clear failed", actions.failed)
+            assertEquals("已同步 1 篇", actions.message)
+            assertTrue(ReaderCards.sample(c).syncedAt > 0L)
+        } finally {
+            holdRelease?.complete(Unit)
+            scope.cancel()
+            RssIntegration.stop()
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
     @Test fun widgetRefreshSwitchAccountIsolatesOldWorkerAndAllowsNewFirstRefresh() = runBlocking {
         val sections = c.getSharedPreferences("sections_v3", 0)
         val clock = c.getSharedPreferences("rss-reader-clock", 0)

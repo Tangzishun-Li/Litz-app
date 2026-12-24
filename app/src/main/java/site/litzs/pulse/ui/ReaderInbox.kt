@@ -58,8 +58,10 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
         message = ""
         updating = work {
             try {
-                val result = download(query, pages, automatic)
-                message = warning ?: if (result.items.isEmpty()) "此范围暂时没有更多文章" else "已同步 " + result.items.size + " 篇"
+                val result = downloadResult(query, pages, automatic)
+                val warning = result.warning
+                val batch = result.batch
+                message = warning ?: if (batch.items.isEmpty()) "此范围暂时没有更多文章" else "已同步 " + batch.items.size + " 篇"
                 failed = warning != null
             } finally {
                 updating = null
