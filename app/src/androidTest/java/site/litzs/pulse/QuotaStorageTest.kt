@@ -515,6 +515,89 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun deviceSampleOtherNodeUpdateKeepsExplicitPendingUntilComplete() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val now = System.currentTimeMillis() / 1000
+            val target = maxOf(before.fleet?.now ?: 0L, now) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val token = deviceDataToken(baseline, listOf(Device.PC))
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    now,
+                    pendingSeconds = 120L,
+                    dataAt = 0L,
+                    dataToken = token,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            // The worker's initial list update changes another node while the
+            // real PC sample is still in flight.
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(
+                    profile,
+                    fleetRaw(target + 1, target),
+                    repo.quotaScope(),
+                    Part.revision.value,
+                ),
+            )
+            val updated = repo.current()
+            assertEquals(token, deviceDataToken(updated, listOf(Device.PC)))
+            assertEquals(
+                RefreshPhase.REFRESHING,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 1,
+                    0L,
+                    dataToken = deviceDataToken(updated, listOf(Device.PC)),
+                ).phase,
+            )
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt))
+            assertTrue(
+                pcSampleCommitAllowed(
+                    context,
+                    repo,
+                    profile,
+                    repo.quotaScope(),
+                    Part.revision.value,
+                    attempt,
+                )
+            )
+            // Even an unrelated token change cannot complete an explicit action.
+            assertEquals(
+                RefreshPhase.REFRESHING,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 2,
+                    0L,
+                    dataToken = "unrelated-fleet-token",
+                ).phase,
+            )
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt))
+            WidgetRefresh.complete(context, "DEVICES", true, now + 3, attempt)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 4,
+                    0L,
+                    dataToken = token,
+                ).phase,
+            )
+        }
+    }
+
     @Test fun fleetRefreshWorkerRevisionScopeSwitchCannotWrite() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val baseline = before

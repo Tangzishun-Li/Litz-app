@@ -2,6 +2,7 @@ package site.litzs.pulse
 
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.SubscriptionTask
+import site.litzs.pulse.widget.quotaRedrawSchedule
 import site.litzs.pulse.widget.quotaWidgetDescription
 import org.junit.Assert.*
 import org.junit.Test
@@ -470,5 +471,75 @@ class QuotaFormatTest {
         QuotaAlertPrefs(threshold = 100).validated()
         assertTrue(runCatching { QuotaAlertPrefs(threshold = 0).validated() }.isFailure)
         assertTrue(runCatching { QuotaAlertPrefs(threshold = 101).validated() }.isFailure)
+    }
+
+    @Test fun quotaWidgetRedrawsAtCodexStaleBoundaryAndExpiredSampleOnlyOnce() {
+        val now = 2_000_000L
+        val reset = now + 10_000L
+        val codex =
+            Subscription(
+                AiProvider.CODEX.id,
+                "Codex",
+                "",
+                windows = listOf(QuotaWindow("7d", 50.0, reset)),
+                measuredAt = now,
+            )
+        val fresh = quotaRedrawSchedule(listOf(codex), now)
+        assertEquals(now + CODEX_QUOTA_MAX_AGE_SECONDS + 1L, fresh.at)
+        assertFalse(fresh.immediate)
+        val boundary =
+            quotaRedrawSchedule(
+                listOf(codex.copy(measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS)),
+                now,
+            )
+        assertEquals(now + 1L, boundary.at)
+        assertFalse(boundary.immediate)
+        val resetSoon =
+            quotaRedrawSchedule(
+                listOf(codex.copy(windows = listOf(QuotaWindow("7d", 50.0, now + 1_000L)))),
+                now,
+            )
+        assertEquals(now + 1_000L, resetSoon.at)
+        assertFalse(resetSoon.immediate)
+        val other =
+            Subscription(
+                "deepseek",
+                "DeepSeek",
+                "",
+                balance = "2.50",
+                currency = "CNY",
+                windows = listOf(QuotaWindow("7d", 50.0, reset)),
+                measuredAt = now,
+            )
+        val otherPlan = quotaRedrawSchedule(listOf(other), now)
+        assertEquals(reset, otherPlan.at)
+        assertFalse(otherPlan.immediate)
+        val expired = codex.copy(measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS - 1L)
+        val due = quotaRedrawSchedule(listOf(expired), now)
+        assertEquals(now, due.at)
+        assertTrue(due.immediate)
+        val noSpin = quotaRedrawSchedule(listOf(expired), now, afterReset = true)
+        assertEquals(reset, noSpin.at)
+        assertFalse(noSpin.immediate)
+        val expiredNoReset =
+            Subscription(
+                AiProvider.CODEX.id,
+                "Codex",
+                "",
+                balance = "2.50",
+                currency = "CNY",
+                measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS - 1L,
+            )
+        val dueNoReset = quotaRedrawSchedule(listOf(expiredNoReset), now)
+        assertEquals(now, dueNoReset.at)
+        assertTrue(dueNoReset.immediate)
+        val afterNoReset = quotaRedrawSchedule(listOf(expiredNoReset), now, afterReset = true)
+        assertNull(afterNoReset.at)
+        assertFalse(afterNoReset.immediate)
+        val future = quotaRedrawSchedule(listOf(codex.copy(measuredAt = now + 10L)), now)
+        // A future timestamp is already not fresh; it still preserves the
+        // normal reset boundary and never creates an immediate expiry redraw.
+        assertEquals(reset, future.at)
+        assertFalse(future.immediate)
     }
 }

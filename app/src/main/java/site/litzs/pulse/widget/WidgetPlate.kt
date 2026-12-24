@@ -37,14 +37,31 @@ internal fun deviceDescription(rows: List<DeviceReading>) =
         "${it.device.title}，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，最近采样 ${pulseTime(it.at)}"
     }
 
-/** Per-card data fingerprint: only a real device reading change completes a pending refresh. */
-internal fun deviceDataToken(settings: SettingsState): String = buildString {
-    val pc = settings.savedPcMetrics
-    append(pc?.id).append('|').append(pc?.at).append('|').append(pc?.cpu).append('|')
-        .append(pc?.memoryPercent)
-    settings.fleet?.nodes?.toSortedMap()?.forEach { (key, node) ->
-        append('|').append(key).append(':').append(node?.seen).append(':')
-            .append(node?.cpu).append(':').append(node?.memory).append(':').append(node?.disk)
+/**
+ * Per-card device fingerprint. A single-PC sample only tracks the PC reading
+ * (and its legacy node slot); multi-device cards pass their own device list so
+ * an unrelated fleet node update can never invalidate a pending refresh.
+ */
+internal fun deviceDataToken(
+    settings: SettingsState,
+    devices: List<Device> = listOf(Device.PC),
+): String = buildString {
+    val nodes = devices.map { it.node }.distinct().sorted()
+    for (node in nodes) {
+        append(node).append('|')
+        if (node == "pc") {
+            val pc = settings.savedPcMetrics
+            val legacy = settings.fleet?.nodes?.get("pc")
+            append(pc?.id).append('|').append(pc?.at).append('|').append(pc?.cpu).append('|')
+                .append(pc?.memoryPercent).append('|')
+                .append(legacy?.seen).append('|').append(legacy?.cpu).append('|')
+                .append(legacy?.memory).append('|').append(legacy?.disk)
+        } else {
+            val nodeSample = settings.fleet?.nodes?.get(node)
+            append(nodeSample?.seen).append('|').append(nodeSample?.cpu).append('|')
+                .append(nodeSample?.memory).append('|').append(nodeSample?.disk)
+        }
+        append(';')
     }
 }
 

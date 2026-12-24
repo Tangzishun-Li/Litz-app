@@ -91,6 +91,7 @@ internal object WidgetRefresh {
         pendingSeconds: Long = PENDING_SECONDS,
         dataAt: Long = -1L,
         dataToken: String? = null,
+        explicitCompletion: Boolean = false,
     ): Boolean {
         val p = prefs(c)
         val pending = p.getLong("$key.pending", 0L)
@@ -107,6 +108,8 @@ internal object WidgetRefresh {
             .putLong("$key.baseAt", dataAt)
         if (dataToken != null) edit.putString("$key.baseToken", dataToken)
         else edit.remove("$key.baseToken")
+        if (explicitCompletion) edit.putBoolean("$key.explicit", true)
+        else edit.remove("$key.explicit")
         edit.apply()
         return true
     }
@@ -166,7 +169,8 @@ internal object WidgetRefresh {
 
     fun clear(c: Context, key: String) {
         prefs(c).edit().remove("$key.pending").remove("$key.done").remove("$key.ok")
-            .remove("$key.window").remove("$key.baseAt").remove("$key.baseToken").apply()
+            .remove("$key.window").remove("$key.baseAt").remove("$key.baseToken")
+            .remove("$key.explicit").apply()
     }
 
     fun notice(
@@ -185,14 +189,14 @@ internal object WidgetRefresh {
         val window = p.getLong("$key.window", PENDING_SECONDS)
         val baseAt = p.getLong("$key.baseAt", -1L)
         val baseToken = p.getString("$key.baseToken", null)
+        val explicitCompletion = p.getBoolean("$key.explicit", false)
         val ok = when (okRaw) {
             1L -> true
             0L -> false
             else -> null
         }
         val dataAdvanced =
-            (baseAt >= 0L && dataAt > baseAt) ||
-                (baseToken != null && dataToken != null && dataToken != baseToken)
+            refreshDataAdvanced(baseAt, dataAt, baseToken, dataToken, explicitCompletion)
         val result = classify(
             now, dataAt, pending, done, ok, failed, staleAfter, dataAdvanced,
             pendingSeconds = window,
@@ -208,6 +212,22 @@ internal object WidgetRefresh {
 }
 
 internal data class WidgetVariant(val width: Float, val height: Float)
+
+/**
+ * Intermediate provider redraws may advance unrelated data, but an action that
+ * commits its own result (device sample/fleet) only completes through its
+ * attempt-guarded complete/abandon call.
+ */
+internal fun refreshDataAdvanced(
+    baseAt: Long,
+    dataAt: Long,
+    baseToken: String?,
+    dataToken: String?,
+    explicitCompletion: Boolean,
+): Boolean =
+    !explicitCompletion &&
+        ((baseAt >= 0L && dataAt > baseAt) ||
+            (baseToken != null && dataToken != null && dataToken != baseToken))
 
 internal fun widgetDataToken(raw: String?): String = raw.orEmpty().hashCode().toString()
 
