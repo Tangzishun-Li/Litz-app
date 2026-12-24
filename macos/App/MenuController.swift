@@ -12,11 +12,13 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
     private var panel: NSPopover?
     private var pending = false
     private var workspace: MainWindow?
+    private var appliedIcon: CatIcon?
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         startupSignal("launch")
+        applyIcon()
         workspace = MainWindow(self)
         startupSignal("layout")
         workspace?.present()
@@ -60,6 +62,19 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
         return defaults.object(forKey: Self.barKey) == nil || defaults.bool(forKey: Self.barKey)
     }
 
+    private var selectedIcon: CatIcon {
+        guard let raw = UserDefaults.standard.string(forKey: CatIcon.preference),
+              let icon = CatIcon(rawValue: raw) else { return .paws }
+        return icon
+    }
+
+    private func applyIcon() {
+        let icon = selectedIcon
+        guard appliedIcon != icon else { return }
+        appliedIcon = icon
+        NSApplication.shared.applicationIconImage = icon.image ?? CatIcon.paws.image
+    }
+
     private func scheduleUpdate() {
         guard !pending else { return }
         pending = true
@@ -70,6 +85,7 @@ final class DesktopLifecycle: NSObject, NSApplicationDelegate {
 
     private func applySnapshot() {
         pending = false
+        applyIcon()
         let enabled = barEnabled
         workspace?.update(enabled: enabled, cards: store.settings.showCards, canRefresh: store.canRefresh)
         guard enabled else {
