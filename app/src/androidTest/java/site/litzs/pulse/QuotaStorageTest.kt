@@ -515,6 +515,54 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun fleetWidgetActionRejectedAcceptedRestorePriorSuccessDisplay() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val priorNow = System.currentTimeMillis() / 1000
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    priorNow,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val priorAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, priorNow + 1L, priorAttempt)
+            val priorSuccess = WidgetRefresh.snapshot(context, "DEVICES")
+            assertEquals(1L, priorSuccess["DEVICES.ok"])
+            val rejected =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target - 1L, target - 2L) },
+                )
+            assertEquals(FleetWidgetOutcome.REJECTED, rejected)
+            assertEquals(priorSuccess, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > priorAttempt)
+            val accepted =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target) },
+                )
+            assertEquals(FleetWidgetOutcome.UNCHANGED, accepted)
+            assertEquals(priorSuccess, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > priorAttempt + 1L)
+        }
+    }
+
     @Test fun deviceSampleOtherNodeUpdateKeepsExplicitPendingUntilComplete() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val now = System.currentTimeMillis() / 1000
@@ -595,6 +643,88 @@ class QuotaStorageTest {
                     dataToken = token,
                 ).phase,
             )
+        }
+    }
+
+    @Test fun expiredExplicitRefreshRejectsLateOrWrongAttemptsAndNeverBecomesSuccess() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val started = 1_000L
+        try {
+            WidgetRefresh.clear(context, "DEVICES")
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    started,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, started + 5L, null)
+            WidgetRefresh.complete(context, "DEVICES", true, started + 5L, attempt + 1L)
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.done"])
+            assertEquals(-1L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+            assertFalse(WidgetRefresh.active(context, "DEVICES", null, started + 6L))
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attempt + 1L, started + 6L))
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt, started + 6L))
+
+            val expiredAt = started + 20L + WidgetRefresh.FAILURE_SECONDS + 1L
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attempt, expiredAt))
+            assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", expiredAt, 0L).phase,
+            )
+
+            val second = started + 1_000L
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    second,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val secondAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(
+                context,
+                "DEVICES",
+                true,
+                expiredAt + 1_000L,
+                secondAttempt,
+            )
+            assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", expiredAt + 1_001L, 0L).phase,
+            )
+
+            val third = second + 1_000L
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    third,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val thirdAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, third + 1L, null)
+            WidgetRefresh.complete(context, "DEVICES", true, third + 1L, thirdAttempt + 1L)
+            assertTrue(WidgetRefresh.active(context, "DEVICES", thirdAttempt, third + 2L))
+            WidgetRefresh.complete(context, "DEVICES", true, third + 3L, thirdAttempt)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", third + 4L, 0L).phase,
+            )
+        } finally {
+            WidgetRefresh.clear(context, "DEVICES")
         }
     }
 

@@ -116,10 +116,26 @@ internal object WidgetRefresh {
 
     fun currentAttempt(c: Context, key: String): Long = prefs(c).getLong("$key.attempt", 0L)
 
-    fun active(c: Context, key: String, attempt: Long?): Boolean {
+    fun active(
+        c: Context,
+        key: String,
+        attempt: Long?,
+        now: Long = System.currentTimeMillis() / 1000,
+    ): Boolean {
         val p = prefs(c)
-        return p.getLong("$key.pending", 0L) > 0L &&
-            matchesAttempt(p.getLong("$key.attempt", 0L), attempt)
+        val pending = p.getLong("$key.pending", 0L)
+        if (pending <= 0L) return false
+        val current = p.getLong("$key.attempt", 0L)
+        val done = p.getLong("$key.done", 0L)
+        // Completed display state stays readable until notice clears it.
+        if (done >= pending) return matchesAttempt(current, attempt)
+        val window = p.getLong("$key.window", PENDING_SECONDS)
+        val explicit = p.getBoolean("$key.explicit", false)
+        if (refreshPendingExpired(pending, window, now)) {
+            clear(c, key)
+            return false
+        }
+        return refreshActiveAttempt(current, attempt, explicit)
     }
 
     fun snapshot(c: Context, key: String): Map<String, Any?> {
@@ -162,8 +178,16 @@ internal object WidgetRefresh {
 
     fun complete(c: Context, key: String, ok: Boolean, now: Long, attempt: Long? = null) {
         val p = prefs(c)
-        if (attempt != null && !matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return
-        if (p.getLong("$key.pending", 0L) <= 0L) return
+        val pending = p.getLong("$key.pending", 0L)
+        if (pending <= 0L) return
+        val done = p.getLong("$key.done", 0L)
+        if (done >= pending) return
+        val window = p.getLong("$key.window", PENDING_SECONDS)
+        if (refreshPendingExpired(pending, window, now)) {
+            clear(c, key)
+            return
+        }
+        if (!refreshCompletionAttempt(p.getLong("$key.attempt", 0L), attempt)) return
         p.edit().putLong("$key.done", now).putLong("$key.ok", if (ok) 1L else 0L).apply()
     }
 
@@ -228,6 +252,46 @@ internal fun refreshDataAdvanced(
     !explicitCompletion &&
         ((baseAt >= 0L && dataAt > baseAt) ||
             (baseToken != null && dataToken != null && dataToken != baseToken))
+
+/** Timeout boundary: a pending request may complete through pending + window. */
+internal fun refreshPendingExpired(pendingAt: Long, pendingSeconds: Long, now: Long): Boolean =
+    pendingAt > 0L && now > pendingAt + pendingSeconds.coerceAtLeast(1L)
+
+/** A completion must carry the live non-null attempt; null is never a wildcard. */
+internal fun refreshCompletionAttempt(current: Long, attempt: Long?): Boolean =
+    attempt != null && current == attempt
+
+/** Explicit actions require a matching non-null attempt even for active checks. */
+internal fun refreshActiveAttempt(
+    current: Long,
+    attempt: Long?,
+    explicitCompletion: Boolean,
+): Boolean =
+    if (explicitCompletion) attempt != null && current == attempt
+    else attempt == null || current == attempt
+
+internal fun refreshCanComplete(
+    pendingAt: Long,
+    pendingSeconds: Long,
+    now: Long,
+    currentAttempt: Long,
+    attempt: Long?,
+): Boolean =
+    pendingAt > 0L &&
+        !refreshPendingExpired(pendingAt, pendingSeconds, now) &&
+        refreshCompletionAttempt(currentAttempt, attempt)
+
+internal fun refreshCanBeActive(
+    pendingAt: Long,
+    pendingSeconds: Long,
+    now: Long,
+    currentAttempt: Long,
+    attempt: Long?,
+    explicitCompletion: Boolean,
+): Boolean =
+    pendingAt > 0L &&
+        !refreshPendingExpired(pendingAt, pendingSeconds, now) &&
+        refreshActiveAttempt(currentAttempt, attempt, explicitCompletion)
 
 internal fun widgetDataToken(raw: String?): String = raw.orEmpty().hashCode().toString()
 

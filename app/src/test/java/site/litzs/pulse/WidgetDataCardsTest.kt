@@ -225,6 +225,31 @@ class WidgetDataCardsTest {
     }
 
     @Test
+    fun expiredPendingAndMissingOrWrongAttemptCannotCompleteRefresh() {
+        assertFalse(refreshPendingExpired(1_000L, 20L, 1_020L))
+        assertTrue(refreshPendingExpired(1_000L, 20L, 1_021L))
+        assertTrue(refreshCompletionAttempt(1L, 1L))
+        assertFalse(refreshCompletionAttempt(1L, null))
+        assertFalse(refreshCompletionAttempt(1L, 2L))
+        assertTrue(refreshActiveAttempt(1L, null, explicitCompletion = false))
+        assertFalse(refreshActiveAttempt(1L, null, explicitCompletion = true))
+        assertFalse(refreshActiveAttempt(1L, 2L, explicitCompletion = true))
+        assertTrue(refreshActiveAttempt(1L, 1L, explicitCompletion = true))
+
+        assertTrue(refreshCanComplete(1_000L, 20L, 1_010L, 1L, 1L))
+        assertFalse(refreshCanComplete(1_000L, 20L, 1_010L, 1L, null))
+        assertFalse(refreshCanComplete(1_000L, 20L, 1_010L, 1L, 2L))
+        assertFalse(refreshCanComplete(1_000L, 20L, 2_000L, 1L, 1L))
+        assertTrue(refreshCanBeActive(1_000L, 20L, 1_010L, 1L, 1L, true))
+        assertFalse(refreshCanBeActive(1_000L, 20L, 1_010L, 1L, null, true))
+        assertFalse(refreshCanBeActive(1_000L, 20L, 2_000L, 1L, 1L, true))
+        assertNotEquals(
+            RefreshPhase.SUCCESS,
+            WidgetRefresh.classify(2_000L, 0L, pendingAt = 1_000L, pendingSeconds = 20L).phase,
+        )
+    }
+
+    @Test
     fun fleetRefreshCommitNeedsEnabledModuleIdentityRevisionAndLiveAttempt() {
         assertTrue(fleetRefreshCommitAllowed(true, true, true, true))
         assertFalse(fleetRefreshCommitAllowed(false, true, true, true))

@@ -521,6 +521,9 @@ class QuotaFormatTest {
         val noSpin = quotaRedrawSchedule(listOf(expired), now, afterReset = true)
         assertEquals(reset, noSpin.at)
         assertFalse(noSpin.immediate)
+        val noSpinAgain = quotaRedrawSchedule(listOf(expired), now + 1L, afterReset = true)
+        assertEquals(reset, noSpinAgain.at)
+        assertFalse(noSpinAgain.immediate)
         val expiredNoReset =
             Subscription(
                 AiProvider.CODEX.id,
