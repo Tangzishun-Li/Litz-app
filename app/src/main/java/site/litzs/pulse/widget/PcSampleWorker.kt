@@ -86,7 +86,7 @@ internal suspend fun finishTrackedPcSample(
 class PcSampleWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
     companion object {
-        private fun workName(key: String) = "pc-sample-$key"
+        internal fun workName(key: String) = "pc-sample-$key"
 
         internal fun profileKey(profile: Pairing): String =
             PcSampleCoordinator.profileKey(profile)
@@ -103,15 +103,15 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 )
                 .build()
 
-        private fun enqueueSync(app: Context, key: String, run: PcSampleRun): Boolean {
+        private fun enqueueSync(app: Context, name: String, run: PcSampleRun): Boolean {
             WorkManager.getInstance(app)
-                .enqueueUniqueWork(workName(key), ExistingWorkPolicy.REPLACE, workRequest(run))
+                .enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, workRequest(run))
             return true
         }
 
         private suspend fun enqueueVerified(
             context: Context,
-            key: String,
+            name: String,
             run: PcSampleRun,
         ): Boolean =
             withContext(Dispatchers.IO) {
@@ -121,13 +121,13 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     val request = workRequest(run)
                     val operation =
                         wm.enqueueUniqueWork(
-                            workName(key),
+                            name,
                             ExistingWorkPolicy.REPLACE,
                             request,
                         )
                     operation.result.get(2, TimeUnit.SECONDS)
                     val infos =
-                        wm.getWorkInfosForUniqueWork(workName(key))
+                        wm.getWorkInfosForUniqueWork(name)
                             .get(2, TimeUnit.SECONDS)
                     infos.any { it.id == request.id }
                 }.getOrDefault(false)
@@ -163,7 +163,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
          * to a live request instead of relying on KEEP.
          */
         @Deprecated("Use enqueueOrAttach so enqueue acceptance and waiters are verified")
-        fun enqueue(
+        internal fun enqueue(
             context: Context,
             profile: Pairing,
             attempt: Long? = null,
@@ -188,7 +188,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     it.sessionId == decision.sessionId &&
                         it.status == PcSampleRunStatus.RUNNING
                 } ?: return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
-            val ok = runCatching { enqueueSync(app, key, run) }.getOrDefault(false)
+            val ok = runCatching { enqueueSync(app, workName(key), run) }.getOrDefault(false)
             if (!ok) {
                 PcSampleCoordinator.abortStart(app, key, decision.sessionId)
                 return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
@@ -407,6 +407,28 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
             if (written) runCatching { widget.updateAll(app) }
             return written
         }
+        suspend fun requestSampleGuarded(device: String): String? {
+            if (!commitAllowed()) {
+                cancelWidget()
+                return null
+            }
+            return try {
+                PulseService.requestSample(profile, device)
+            } catch (e: PulseServiceError) {
+                throw e
+            } catch (_: IOException) {
+                if (!commitAllowed()) {
+                    cancelWidget()
+                    return null
+                }
+                delay(650)
+                if (!commitAllowed()) {
+                    cancelWidget()
+                    return null
+                }
+                PulseService.requestSample(profile, device)
+            }
+        }
         try {
             if (System.currentTimeMillis() >= deadline) {
                 note("上次请求已超时")
@@ -441,7 +463,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
             }
             val device =
                 Fleet.parse(fleet).desktop?.id.orEmpty().ifEmpty { profile.rustdesk }
-            val job = retryRead { PulseService.requestSample(profile, device) }
+            val job = requestSampleGuarded(device) ?: return Result.success()
             if (!note(PC_SAMPLE_PENDING)) {
                 cancelWidget()
                 return Result.success()
