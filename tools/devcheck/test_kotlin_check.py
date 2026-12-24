@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import os
+import importlib.util
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -106,6 +110,17 @@ def actual_commit_exists(commit: str) -> bool:
         check=False,
     )
     return proc.returncode == 0
+
+
+def load_checker_module():
+    spec = importlib.util.spec_from_file_location("kotlin_check_under_test", SCRIPT)
+    if spec is None or spec.loader is None:
+        raise AssertionError("cannot load kotlin_check module")
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses resolves annotations through sys.modules[cls.__module__].
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 class KotlinCheckTests(unittest.TestCase):
@@ -406,6 +421,149 @@ class KotlinCheckTests(unittest.TestCase):
         code, out, err = run_check(repo.root, base)
         self.assertEqual(2, code, out + err)
         self.assertIn("未找到当前可检查的 Kotlin", out)
+
+    def test_symlink_parent_junction_and_traversal_are_rejected_before_read(self) -> None:
+        """Unsafe paths must not be read or echoed, including mocked Windows reparse points."""
+        checker = load_checker_module()
+        tmp = tempfile.TemporaryDirectory(prefix="kotlin-check-path-")
+        self.addCleanup(tmp.cleanup)
+        base_dir = Path(tmp.name)
+        root = base_dir / "repo"
+        outside = base_dir / "outside"
+        root.mkdir()
+        (root / "Safe.kt").write_text("package p\nclass Safe\n", encoding="utf-8")
+        (root / "linkdir").mkdir()
+        outside.mkdir()
+        secret_marker = "SYNTHETIC_EXTERNAL_SECRET_MARKER_41c7"
+        (outside / "Leak.kt").write_text(
+            f"package p\nclass Leak\n// {secret_marker}\n", encoding="utf-8"
+        )
+        (root / "linkdir" / "Inside.kt").write_text(
+            f"package p\n// {secret_marker}\n", encoding="utf-8"
+        )
+
+        real_lstat = os.lstat
+        reparse_bit = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+        def fake_lstat(path):
+            text = os.fspath(path).replace("\\", "/")
+            if text.endswith("/Leak.kt"):
+                return SimpleNamespace(st_mode=stat.S_IFLNK, st_file_attributes=0)
+            if text.endswith("/linkdir"):
+                # Windows junction/reparse-point shape (directory + reparse attribute).
+                return SimpleNamespace(
+                    st_mode=stat.S_IFDIR,
+                    st_file_attributes=reparse_bit,
+                )
+            return real_lstat(path)
+
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("must not read")):
+            with mock.patch.object(checker.os, "lstat", side_effect=fake_lstat):
+                texts, errors, deleted = checker.read_current_files(
+                    root,
+                    [
+                        "Leak.kt",
+                        "linkdir/Inside.kt",
+                        "../outside/Leak.kt",
+                    ],
+                )
+                self.assertEqual({}, texts)
+                self.assertEqual([], deleted)
+                self.assertEqual(3, len(errors))
+                joined = "\n".join(errors)
+                self.assertIn("Leak.kt", joined)
+                self.assertIn("符号链接/重解析点", joined)
+                self.assertIn("Windows junction", joined)
+                self.assertIn("linkdir/Inside.kt", joined)
+                self.assertIn("..", joined)
+                self.assertNotIn(secret_marker, joined)
+
+                # Path enumeration uses the same pre-read validation (lines 210-217).
+                fake_git = b"Leak.kt\0linkdir/Inside.kt\0Safe.kt\0../outside/Leak.kt\0"
+                with mock.patch.object(checker, "run_git", return_value=fake_git):
+                    enum_errors: list[str] = []
+                    paths = checker.current_kotlin_paths(root, enum_errors)
+                self.assertEqual(["Safe.kt"], paths)
+                self.assertEqual(3, len(enum_errors))
+                self.assertTrue(all("拒绝读取不安全的 Kotlin 路径" in e for e in enum_errors))
+                self.assertNotIn(secret_marker, "\n".join(enum_errors))
+
+        # If the OS permits real symlinks, also verify the CLI path end-to-end.
+        link_created = False
+        try:
+            if os.name == "nt":
+                proc = subprocess.run(
+                    [
+                        "cmd",
+                        "/c",
+                        "mklink",
+                        "/J",
+                        str(root / "realjunction"),
+                        str(outside),
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                link_created = proc.returncode == 0 and (root / "realjunction").exists()
+            else:
+                os.symlink(outside, root / "realjunction")
+                link_created = True
+        except (OSError, NotImplementedError, AttributeError):
+            link_created = False
+        if link_created:
+            texts, errors, _deleted = checker.read_current_files(
+                root, ["realjunction/Leak.kt"]
+            )
+            self.assertEqual({}, texts)
+            self.assertEqual(1, len(errors))
+            self.assertIn("符号链接/重解析点", errors[0])
+            self.assertNotIn(secret_marker, errors[0])
+
+        try:
+            os.symlink(outside / "Leak.kt", root / "ActualLeak.kt")
+        except (OSError, NotImplementedError, AttributeError):
+            return
+        repo = self.make_repo()
+        repo.write("Safe.kt", "package p\nclass Safe\n")
+        repo.write("README.md", "base\n")
+        base = repo.commit()
+        repo.write("ActualLeak.kt", f"package p\n// {secret_marker}\n")
+        # Replace the regular file above with a real symlink to the external fixture.
+        (repo.root / "ActualLeak.kt").unlink()
+        os.symlink(outside / "Leak.kt", repo.root / "ActualLeak.kt")
+        code, out, err = run_check(repo.root, base)
+        self.assertEqual(2, code, out + err)
+        self.assertIn("拒绝读取不安全的 Kotlin 路径", out)
+        self.assertIn("ActualLeak.kt", out)
+        self.assertNotIn(secret_marker, out + err)
+
+    def test_baseline_symlink_entry_is_rejected_without_target_echo(self) -> None:
+        repo = self.make_repo()
+        repo.write("Safe.kt", "package p\nclass Safe\n")
+        repo.commit("base")
+        target_marker = "/synthetic/outside/SECRET_TARGET_MARKER_8b2d"
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"],
+            cwd=str(repo.root),
+            env=isolated_env(),
+            input=target_marker.encode("utf-8"),
+            stdout=subprocess.PIPE,
+            check=True,
+        ).stdout.decode().strip()
+        repo.git(
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"120000,{blob},Link.kt",
+        )
+        repo.git("commit", "-q", "-m", "add symlink entry")
+        base = repo.git("rev-parse", "HEAD").stdout.decode().strip()
+        code, out, err = run_check(repo.root, base)
+        self.assertEqual(2, code, out + err)
+        self.assertIn("基线 Kotlin 条目", out)
+        self.assertIn("符号链接/子模块", out)
+        self.assertNotIn(target_marker, out + err)
 
 
 if __name__ == "__main__":

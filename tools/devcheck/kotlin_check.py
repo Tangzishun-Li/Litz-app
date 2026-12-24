@@ -17,6 +17,7 @@ import argparse
 import difflib
 import os
 import re
+import stat
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -31,6 +32,107 @@ class InputError(Exception):
 
 class ScanError(Exception):
     """A Kotlin source file could not be read/decoded during scanning."""
+
+
+class UnsafeKotlinPath(Exception):
+    """A candidate path would escape the repository or traverse a link/junction."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _validate_relative_path(rel: str) -> list[str]:
+    if not isinstance(rel, str) or not rel:
+        raise UnsafeKotlinPath("路径为空")
+    if "\x00" in rel:
+        raise UnsafeKotlinPath("路径包含 NUL 字符")
+    if "\\" in rel:
+        raise UnsafeKotlinPath("拒绝含反斜杠的仓库相对路径")
+    if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+        raise UnsafeKotlinPath("拒绝绝对路径或盘符路径")
+    parts = rel.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise UnsafeKotlinPath("拒绝 . / .. / 空路径段")
+    if any(":" in part for part in parts):
+        raise UnsafeKotlinPath("拒绝含冒号的路径段")
+    return parts
+
+
+def _is_link_or_reparse(st: os.stat_result, path: Path) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT:
+        return True
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _same_or_child(root_real: Path, target_real: Path) -> bool:
+    try:
+        common = os.path.commonpath(
+            [os.path.normcase(str(root_real)), os.path.normcase(str(target_real))]
+        )
+    except ValueError:
+        return False
+    return os.path.normcase(common) == os.path.normcase(str(root_real))
+
+
+def safe_workspace_kt_path(root: Path, rel: str) -> tuple[str, Optional[Path]]:
+    """Validate a repository-relative Kotlin path without following links.
+
+    Returns ("ok", resolved_path) for a regular file fully inside root, or
+    ("missing", None) when a parent/file does not exist. Raises
+    UnsafeKotlinPath for traversal, symlinks/reparse points (including Windows
+    junctions), non-regular files, or any path resolving outside root. Only
+    lstat/realpath metadata is inspected here; file content is never read.
+    """
+    parts = _validate_relative_path(rel)
+    root_real = Path(os.path.realpath(str(root)))
+    if not root_real.is_dir():
+        raise UnsafeKotlinPath("仓库根目录不可用")
+    current = root_real
+    for idx, part in enumerate(parts):
+        candidate = current / part
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            return "missing", None
+        except OSError:
+            raise UnsafeKotlinPath("无法安全检查路径组件")
+        if _is_link_or_reparse(st, candidate):
+            where = "父目录" if idx < len(parts) - 1 else "文件"
+            raise UnsafeKotlinPath(f"{where}为符号链接/重解析点（含 Windows junction）")
+        if idx < len(parts) - 1:
+            if not stat.S_ISDIR(st.st_mode):
+                return "missing", None
+            current = candidate
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafeKotlinPath("不是普通文件")
+        try:
+            real = Path(os.path.realpath(str(candidate)))
+        except OSError:
+            raise UnsafeKotlinPath("无法确认真实路径")
+        if not _same_or_child(root_real, real):
+            raise UnsafeKotlinPath("解析后位于仓库外")
+        return "ok", candidate
+    return "missing", None
 
 
 @dataclass(frozen=True)
@@ -207,19 +309,55 @@ def changed_paths(root: Path, base_sha: str) -> list[str]:
     return paths
 
 
-def current_kotlin_paths(root: Path) -> list[str]:
+def current_kotlin_paths(root: Path, errors: Optional[list[str]] = None) -> list[str]:
     data = run_git(
         root,
         ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.kt"],
         binary=True,
     )
     paths = sorted({p for p in split_z(data) if p.endswith(".kt")})
-    return [p for p in paths if (root / p).is_file()]
+    safe: list[str] = []
+    for rel in paths:
+        try:
+            status, _path = safe_workspace_kt_path(root, rel)
+        except UnsafeKotlinPath as exc:
+            if errors is not None:
+                errors.append(f"拒绝读取不安全的 Kotlin 路径: {rel}（{exc.reason}）")
+            continue
+        if status == "ok":
+            safe.append(rel)
+    return safe
 
 
-def baseline_kotlin_paths(root: Path, base_sha: str) -> list[str]:
-    data = run_git(root, ["ls-tree", "-r", "-z", "--name-only", base_sha], binary=True)
-    return sorted(p for p in split_z(data) if p.endswith(".kt"))
+def baseline_kotlin_paths(root: Path, base_sha: str, errors: Optional[list[str]] = None) -> list[str]:
+    data = run_git(root, ["ls-tree", "-r", "-z", base_sha], binary=True)
+    paths: list[str] = []
+    for record in data.split(b"\0"):
+        if not record:
+            continue
+        if b"\t" not in record:
+            if errors is not None:
+                errors.append("基线树条目格式无法解析，已拒绝读取该条目")
+            continue
+        meta, raw_path = record.split(b"\t", 1)
+        rel = raw_path.decode("utf-8", "surrogateescape")
+        if not rel.endswith(".kt"):
+            continue
+        try:
+            _validate_relative_path(rel)
+        except UnsafeKotlinPath as exc:
+            if errors is not None:
+                errors.append(f"拒绝读取不安全的基线 Kotlin 路径: {rel}（{exc.reason}）")
+            continue
+        parts = meta.decode("utf-8", "replace").split()
+        mode = parts[0] if parts else ""
+        obj_type = parts[1] if len(parts) > 1 else ""
+        if mode == "120000" or obj_type != "blob":
+            if errors is not None:
+                errors.append(f"拒绝读取不安全的基线 Kotlin 条目: {rel}（符号链接/子模块，不跟随）")
+            continue
+        paths.append(rel)
+    return sorted(set(paths))
 
 
 def read_baseline_files(root: Path, base_sha: str, paths: list[str]) -> tuple[dict[str, str], list[str]]:
@@ -1056,16 +1194,21 @@ def read_current_files(root: Path, paths: list[str]) -> tuple[dict[str, str], li
     errors: list[str] = []
     deleted: list[str] = []
     for rel in paths:
-        fp = root / rel
-        if not fp.is_file():
+        try:
+            status, fp = safe_workspace_kt_path(root, rel)
+        except UnsafeKotlinPath as exc:
+            errors.append(f"拒绝读取不安全的 Kotlin 路径: {rel}（{exc.reason}）")
+            continue
+        if status == "missing" or fp is None:
             deleted.append(rel)
             continue
         try:
-            texts[rel] = fp.read_bytes().decode("utf-8-sig")
+            data = fp.read_bytes()
+            texts[rel] = data.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             errors.append(f"当前文件不是有效 UTF-8: {rel}: {exc}")
         except OSError as exc:
-            errors.append(f"当前文件不可读: {rel}: {exc}")
+            errors.append(f"当前文件不可读: {rel}: {type(exc).__name__}")
     return texts, errors, deleted
 
 
@@ -1084,8 +1227,8 @@ def check_repository(root_arg: str, base_arg: str) -> CheckResult:
     )
     result.untracked_files = sorted(p for p in untracked_raw if p.endswith(".kt"))
 
-    cur_paths = current_kotlin_paths(root)
-    base_paths = baseline_kotlin_paths(root, base_sha)
+    cur_paths = current_kotlin_paths(root, result.errors)
+    base_paths = baseline_kotlin_paths(root, base_sha, result.errors)
     if not cur_paths:
         result.errors.append("未找到当前可检查的 Kotlin (.kt) 文件")
         return result
