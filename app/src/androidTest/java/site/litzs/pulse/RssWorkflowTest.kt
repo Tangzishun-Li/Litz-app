@@ -48,8 +48,10 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.Data
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkRequest
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -4902,6 +4904,7 @@ class RssWorkflowTest {
         val priorOwner = ReaderSchedule.owner(c)
         val who = readerScope("fixture", "w5311-refresh", java.util.UUID.randomUUID().toString())
         val wm = WorkManager.getInstance(c)
+        val delivered = CopyOnWriteArrayList<Pair<WorkRequest, Data>>()
         fun manualWork(exclude: Set<java.util.UUID> = emptySet()): WorkInfo? {
             val deadline = SystemClock.uptimeMillis() + 5_000L
             while (SystemClock.uptimeMillis() < deadline) {
@@ -4913,6 +4916,7 @@ class RssWorkflowTest {
             return null
         }
         try {
+            ReaderSchedule.widgetRefreshObserver = { request, input -> delivered.add(request to input) }
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
             sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
             ReaderSchedule.changed(c, who)
@@ -4946,11 +4950,19 @@ class RssWorkflowTest {
             assertTrue("refresh broadcast must return without waiting for sync: ${elapsed}ms",
                 elapsed < 3_000L)
             val work = requireNotNull(manualWork(beforeWork)) { "refresh broadcast did not enqueue background work" }
+            val deliveredRequest = requireNotNull(delivered.firstOrNull()) {
+                "refresh broadcast did not deliver a WorkRequest"
+            }
+            val request = deliveredRequest.first
+            assertEquals("observed WorkRequest must be the delivered WorkInfo", work.id, request.id)
+            assertEquals("manual refresh must use only the module tag",
+                setOf("part-" + Part.READ_YOU.name), work.tags)
             assertTrue("manual refresh must keep the module cancellation tag",
                 work.tags.contains("part-" + Part.READ_YOU.name))
+            val requestInput = deliveredRequest.second
             assertEquals("manual refresh work must carry only a random revision",
-                setOf("revision"), work.inputData.keySet())
-            val revision = requireNotNull(work.inputData.getString("revision"))
+                setOf("revision"), requestInput.getKeyValueMap().keys)
+            val revision = requireNotNull(requestInput.getString("revision"))
             assertTrue(revision.matches(Regex("[0-9a-f-]{36}")))
             assertEquals("manual refresh must not change the chosen plan", beforePlan, ReaderSchedule.plan(c, who))
             assertEquals("manual refresh must not disturb periodic work",
@@ -4961,7 +4973,8 @@ class RssWorkflowTest {
             ReaderCardProvider().onReceive(c, broadcast)
             val duplicate = requireNotNull(manualWork(beforeWork))
             assertEquals("three-second debounce must keep one background request", workId, duplicate.id)
-            assertEquals(revision, duplicate.inputData.getString("revision"))
+            assertEquals("debounced click must not deliver another WorkRequest", 1, delivered.size)
+            assertEquals(revision, requestInput.getString("revision"))
             assertEquals(
                 "three-second debounce must not create a second WorkInfo",
                 1L,
@@ -4982,6 +4995,7 @@ class RssWorkflowTest {
                     ReaderSchedule.manualRefreshSucceeded(failed))
             }
         } finally {
+            ReaderSchedule.widgetRefreshObserver = null
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
             ReaderSchedule.changed(c, priorOwner)
             restoreTestPrefs(sections, priorSections)
@@ -5002,6 +5016,7 @@ class RssWorkflowTest {
         val who = readerScope("fixture", "w5311-refresh-a", java.util.UUID.randomUUID().toString())
         val other = readerScope("fixture", "w5311-refresh-b", java.util.UUID.randomUUID().toString())
         val wm = WorkManager.getInstance(c)
+        val delivered = CopyOnWriteArrayList<Pair<WorkRequest, Data>>()
         fun manualWork(exclude: Set<java.util.UUID> = emptySet()): WorkInfo? {
             val deadline = SystemClock.uptimeMillis() + 5_000L
             while (SystemClock.uptimeMillis() < deadline) {
@@ -5014,6 +5029,7 @@ class RssWorkflowTest {
         }
         val broadcast = Intent(c, ReaderCardProvider::class.java).setAction(ReaderCards.REFRESH_ACTION)
         try {
+            ReaderSchedule.widgetRefreshObserver = { request, input -> delivered.add(request to input) }
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
             sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
             ReaderSchedule.changed(c, who)
@@ -5022,7 +5038,14 @@ class RssWorkflowTest {
                 .get(5, TimeUnit.SECONDS).map { it.id }.toSet()
             ReaderCardProvider().onReceive(c, broadcast)
             val first = requireNotNull(manualWork(beforeFirst))
-            val firstRevision = requireNotNull(first.inputData.getString("revision"))
+            val firstRequest = requireNotNull(delivered.getOrNull(0)?.first)
+            assertEquals("first observed WorkRequest must match delivered WorkInfo", first.id, firstRequest.id)
+            assertEquals("manual refresh must use only the module tag",
+                setOf("part-" + Part.READ_YOU.name), first.tags)
+            val firstInput = requireNotNull(delivered.getOrNull(0)?.second)
+            assertEquals("manual refresh work must carry only a revision",
+                setOf("revision"), firstInput.getKeyValueMap().keys)
+            val firstRevision = requireNotNull(firstInput.getString("revision"))
             ReaderSchedule.changed(c, other)
             assertEquals("account switch must reset old account throttle",
                 0L, glance.getLong("refreshAt", 0L))
@@ -5034,8 +5057,15 @@ class RssWorkflowTest {
             ReaderCardProvider().onReceive(c, broadcast)
             val second = requireNotNull(manualWork(beforeSecond))
             assertNotEquals("new account first refresh must enqueue a new task", first.id, second.id)
-            val secondRevision = requireNotNull(second.inputData.getString("revision"))
+            val secondRequest = requireNotNull(delivered.getOrNull(1)?.first)
+            assertEquals("second observed WorkRequest must match delivered WorkInfo", second.id, secondRequest.id)
+            val secondInput = requireNotNull(delivered.getOrNull(1)?.second)
+            assertEquals("new account refresh work must carry only a revision",
+                setOf("revision"), secondInput.getKeyValueMap().keys)
+            val secondRevision = requireNotNull(secondInput.getString("revision"))
             assertNotEquals("new account request must use a fresh revision", firstRevision, secondRevision)
+            assertEquals("account requests must stay inside one module tag",
+                setOf("part-" + Part.READ_YOU.name), second.tags)
             Part.READ_YOU.change(c, false)
             assertEquals("disabled RSS must not run queued manual refresh",
                 "", withTimeout(5_000L) { ReaderSchedule.runWidgetRefresh(c, secondRevision) })
@@ -5048,6 +5078,7 @@ class RssWorkflowTest {
             assertTrue("disabled/manual refresh must never be recorded as success",
                 infos.none { it.state == WorkInfo.State.SUCCEEDED })
         } finally {
+            ReaderSchedule.widgetRefreshObserver = null
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
             if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
             ReaderSchedule.changed(c, priorOwner)
@@ -5499,8 +5530,10 @@ class RssWorkflowTest {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val wm = WorkManager.getInstance(c)
+        val delivered = CopyOnWriteArrayList<Pair<WorkRequest, Data>>()
         val broadcast = Intent(c, ReaderCardProvider::class.java).setAction(ReaderCards.REFRESH_ACTION)
         try {
+            ReaderSchedule.widgetRefreshObserver = { request, input -> delivered.add(request to input) }
             sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
             ReaderSchedule.changed(c, who)
             glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
@@ -5534,7 +5567,13 @@ class RssWorkflowTest {
             assertTrue("slow refresh broadcast returned too late: ${firstElapsed}ms", firstElapsed < 3_000L)
             withTimeout(10_000L) { started.await() }
             val work = requireNotNull(newWidgetWork(before))
-            val revision = requireNotNull(work.inputData.getString("revision"))
+            val request = requireNotNull(delivered.firstOrNull()?.first)
+            assertEquals("observed slow WorkRequest must match delivered WorkInfo", work.id, request.id)
+            assertEquals(setOf("part-" + Part.READ_YOU.name), work.tags)
+            val requestInput = requireNotNull(delivered.firstOrNull()?.second)
+            assertEquals("slow refresh work must carry only a revision",
+                setOf("revision"), requestInput.getKeyValueMap().keys)
+            val revision = requireNotNull(requestInput.getString("revision"))
             assertEquals(1, remote.fetches.size)
 
             // A click after the throttle window must merge into the active request, not cancel it.
@@ -5547,7 +5586,9 @@ class RssWorkflowTest {
             val during = widgetWorkInfos().filter { it.id !in before }
             assertEquals("active duplicate clicks must share one WorkInfo", 1, during.size)
             assertEquals(work.id, during.single().id)
-            assertEquals(revision, during.single().inputData.getString("revision"))
+            assertEquals("duplicate active click must reuse the same revision",
+                listOf(revision, revision),
+                delivered.map { it.second.getString("revision") })
             assertEquals("duplicate click must not start a second download", 1, remote.fetches.size)
             assertEquals("unfinished slow refresh must not publish a new sync time",
                 initialSync, ReaderCards.sample(c).syncedAt)
@@ -5559,6 +5600,7 @@ class RssWorkflowTest {
             assertEquals(nextSync, ReaderCards.sample(c).syncedAt)
             assertTrue(ReaderCards.currentLines(c).any { it.title == "合成慢响应成功后标题" })
         } finally {
+            ReaderSchedule.widgetRefreshObserver = null
             release.complete(Unit)
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
             RssIntegration.stop()
@@ -5851,8 +5893,10 @@ class RssWorkflowTest {
         val startedA = CompletableDeferred<Unit>()
         val releaseA = CompletableDeferred<Unit>()
         val wm = WorkManager.getInstance(c)
+        val delivered = CopyOnWriteArrayList<Pair<WorkRequest, Data>>()
         val broadcast = Intent(c, ReaderCardProvider::class.java).setAction(ReaderCards.REFRESH_ACTION)
         try {
+            ReaderSchedule.widgetRefreshObserver = { request, input -> delivered.add(request to input) }
             sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
             ReaderSchedule.changed(c, whoA)
             glance.edit().clear().putBoolean("enabled.$whoA", true).putString("mode.$whoA", "All")
@@ -5883,15 +5927,21 @@ class RssWorkflowTest {
             ReaderCardProvider().onReceive(c, broadcast)
             withTimeout(10_000L) { startedA.await() }
             val workA = requireNotNull(newWidgetWork(beforeA))
-            val revisionA = requireNotNull(workA.inputData.getString("revision"))
+            val requestA = requireNotNull(delivered.getOrNull(0)?.first)
+            val inputA = requireNotNull(delivered.getOrNull(0)?.second)
+            assertEquals("old account WorkRequest must match its WorkInfo", workA.id, requestA.id)
+            assertEquals(setOf("part-" + Part.READ_YOU.name), workA.tags)
+            assertEquals("old account request must carry only a revision",
+                setOf("revision"), inputA.getKeyValueMap().keys)
+            val revisionA = requireNotNull(inputA.getString("revision"))
             assertEquals(1, remoteA.fetches.size)
 
             // Switch account while the old task is still blocked on its slow response.
-            val readerB = ReaderSession(c, remoteB)
             ReaderSchedule.changed(c, whoB)
             glance.edit().putBoolean("enabled.$whoB", true).putString("mode.$whoB", "All")
                 .putLong("feed.$whoB", 0L).putLong("folder.$whoB", -1L)
                 .putBoolean("titles.$whoB", true).putInt("limit.$whoB", 15).apply()
+            val readerB = ReaderSession(c, remoteB)
             RssIntegration.install(c, readerB)
             readerB.open()
             val beforeB = widgetWorkInfos().map { it.id }.toSet()
@@ -5903,8 +5953,15 @@ class RssWorkflowTest {
                 "new account first refresh was blocked by old task"
             }
             assertNotEquals("new account first refresh must create a new task", workA.id, workB.id)
+            val requestB = requireNotNull(delivered.getOrNull(1)?.first)
+            val inputB = requireNotNull(delivered.getOrNull(1)?.second)
+            assertEquals("new account WorkRequest must match its WorkInfo", workB.id, requestB.id)
+            assertEquals(setOf("part-" + Part.READ_YOU.name), workB.tags)
+            assertEquals("new account request must carry only a revision",
+                setOf("revision"), inputB.getKeyValueMap().keys)
+            val revisionB = requireNotNull(inputB.getString("revision"))
             assertNotEquals("new account must use a fresh revision",
-                revisionA, requireNotNull(workB.inputData.getString("revision")))
+                revisionA, revisionB)
 
             releaseA.complete(Unit)
             val finishedB = requireNotNull(awaitWidgetWork(workB.id, 15_000L) { it.state.isFinished })
@@ -5919,6 +5976,7 @@ class RssWorkflowTest {
             assertTrue("old account task must not succeed",
                 oldFinished == null || oldFinished.state != WorkInfo.State.SUCCEEDED)
         } finally {
+            ReaderSchedule.widgetRefreshObserver = null
             releaseA.complete(Unit)
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
             RssIntegration.stop()

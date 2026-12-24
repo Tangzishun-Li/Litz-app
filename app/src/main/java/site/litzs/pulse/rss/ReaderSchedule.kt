@@ -72,6 +72,8 @@ internal object ReaderSchedule {
     private const val MANUAL_OWNER = "manualOwner"
     private const val MANUAL_ACTIVE = "manualActive"
     internal const val WIDGET_REFRESH_TIMEOUT_MS = 420_000L
+    /** Test seam: receives the exact WorkRequest delivered to WorkManager and its input Data. */
+    @Volatile internal var widgetRefreshObserver: ((WorkRequest, Data) -> Unit)? = null
     private val workers = Mutex()
     private fun prefs(c: Context) = c.getSharedPreferences("rss-reader-clock", 0)
     private var running: ReaderSession? = null
@@ -263,6 +265,7 @@ internal object ReaderSchedule {
             policy,
             request,
         )
+        widgetRefreshObserver?.invoke(request, input)
         true
     }
 
