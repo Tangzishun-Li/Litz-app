@@ -176,6 +176,41 @@ class QuotaFormatTest {
         assertTrue(scanQuotaAlerts(listOf(otherExpired), emptySet(), now, 20).unavailable.isNotEmpty())
     }
 
+    @Test fun staleOrFutureBalanceNeverLooksLikeCurrentBalance() {
+        val now = 2_000_000L
+        val fresh =
+            Subscription(
+                "deepseek",
+                "DeepSeek",
+                "",
+                balance = "2.50",
+                currency = "CNY",
+                measuredAt = now - 60,
+            )
+        val stale = fresh.copy(measuredAt = now - QUOTA_DISPLAY_MAX_AGE_SECONDS - 1)
+        val future = fresh.copy(measuredAt = now + 1)
+        assertEquals("余额", quotaBalancePrefix(failed = false, fresh = true))
+        assertEquals("上次余额", quotaBalancePrefix(failed = true, fresh = true))
+        assertEquals("上次余额", quotaBalancePrefix(failed = false, fresh = false))
+        assertTrue(stale.quotaCardWindows(now).isEmpty())
+        assertTrue(future.quotaCardWindows(now).isEmpty())
+        val freshText = quotaWidgetDescription(listOf(fresh), now, emptySet())
+        assertTrue(freshText.contains("余额 2.50 CNY"))
+        assertFalse(freshText.contains("上次余额"))
+        assertTrue(
+            quotaWidgetDescription(listOf(stale), now, emptySet())
+                .contains("上次余额 2.50 CNY")
+        )
+        assertTrue(
+            quotaWidgetDescription(listOf(future), now, emptySet())
+                .contains("上次余额 2.50 CNY")
+        )
+        assertTrue(
+            quotaWidgetDescription(listOf(fresh), now, setOf("deepseek"))
+                .contains("上次余额 2.50 CNY")
+        )
+    }
+
     @Test fun staleOrMissingQuotaNeverReportsRecovery() {
         val now = 1_000_000L
         val prefs = QuotaAlertPrefs(enabled = true, threshold = 20)

@@ -261,6 +261,47 @@ class FleetTest {
         assertFalse(
             fleetSaveCommitAllowed(true, profile, profile, scope, profile, "fixture-phone", 5L)
         )
+        assertFalse(
+            fleetSaveCommitAllowed(
+                true,
+                profile,
+                profile,
+                scope,
+                profile,
+                "fixture-phone",
+                4L,
+                expectedRevision = 1,
+                currentRevision = 2,
+            )
+        )
+        assertFalse(
+            fleetSaveCommitAllowed(
+                true,
+                profile,
+                profile,
+                scope,
+                profile,
+                "fixture-phone",
+                4L,
+                expectedRevision = 1,
+                currentRevision = 1,
+                attemptActive = false,
+            )
+        )
+        assertTrue(
+            fleetSaveCommitAllowed(
+                true,
+                profile,
+                profile,
+                scope,
+                profile,
+                "fixture-phone",
+                4L,
+                expectedRevision = 1,
+                currentRevision = 1,
+                attemptActive = true,
+            )
+        )
         assertTrue(
             fleetSaveCommitAllowed(true, profile, profile, null, profile, "ignored", 99L)
         )

@@ -311,6 +311,186 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun fleetWidgetActionRejectedKeepsSnapshotUpdatedAtAndRefresh() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(fixture.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val before = repo.current()
+        val profile = requireNotNull(before.pairing)
+        val scope = repo.quotaScope()
+        val revision = Part.revision.value
+        if (before.fleet == null) {
+            val seed =
+                """{"now":1000,"nodes":{"seoul":{"seen":999,"cpu":10,"memory":20}}}"""
+            assertNotEquals(
+                FleetSaveResult.Rejected,
+                repo.saveFleet(profile, seed, scope, revision),
+            )
+        }
+        val stored = requireNotNull(repo.current().fleet)
+        check(stored.now > 1L)
+        val baseline = repo.current()
+        WidgetRefresh.clear(context, "DEVICES")
+        val snapshotBefore = repo.widgetSnapshot.first()
+        val refreshBefore = WidgetRefresh.snapshot(context, "DEVICES")
+        val late =
+            """{"now":${stored.now - 1},"nodes":{"seoul":{"seen":${stored.now - 2},"cpu":10,"memory":20}}}"""
+        val outcome =
+            runFleetWidgetRefresh(
+                context = context,
+                repository = repo,
+                settings = baseline,
+                startedRevision = revision,
+                fetch = { late },
+            )
+        assertEquals(FleetWidgetOutcome.REJECTED, outcome)
+        assertEquals(baseline, repo.current())
+        assertEquals(baseline.fleet, repo.current().fleet)
+        assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+        assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+        assertEquals(refreshBefore, WidgetRefresh.snapshot(context, "DEVICES"))
+    }
+
+    @Test fun fleetWidgetActionDisableReenableInFlightCannotCommit() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(fixture.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val baseline = repo.current()
+        val revision = Part.revision.value
+        WidgetRefresh.clear(context, "DEVICES")
+        val snapshotBefore = repo.widgetSnapshot.first()
+        try {
+            val outcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = revision,
+                    fetch = {
+                        // A disable followed by a re-enable changes the module revision
+                        // while this old request is still waiting on the network.
+                        Part.revision.value = revision + 1
+                        Part.revision.value = revision + 2
+                        WidgetRefresh.clear(context, "DEVICES")
+                        val now =
+                            maxOf(baseline.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) +
+                                86_400L
+                        """{"now":$now,"nodes":{"seoul":{"seen":${now - 1},"cpu":10,"memory":20}}}"""
+                    },
+                )
+            assertEquals(FleetWidgetOutcome.CANCELED, outcome)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", null))
+        } finally {
+            WidgetRefresh.clear(context, "DEVICES")
+            Part.revision.value = revision
+        }
+    }
+
+    @Test fun fleetCommitRejectsOldRevisionAndAttemptAfterDisableReenable() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(fixture.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val before = repo.current()
+        val profile = requireNotNull(before.pairing)
+        val scope = repo.quotaScope()
+        val widgetBefore = repo.widgetSnapshot.first()
+        val revisionBefore = Part.revision.value
+        WidgetRefresh.clear(context, "DEVICES")
+        val now = System.currentTimeMillis() / 1000
+        assertTrue(WidgetRefresh.begin(context, "DEVICES", now, dataToken = "synthetic"))
+        val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+        try {
+            // Same invalidation Part.change applies when disabling and then re-enabling
+            // the device module, and the guards PcSampleWorker/RemoteWidgetActions pass to
+            // the repository: revision advances and the pending refresh is cleared.
+            Part.revision.value = revisionBefore + 1
+            Part.revision.value = revisionBefore + 2
+            WidgetRefresh.clear(context, "DEVICES")
+            val future = maxOf(before.fleet?.now ?: 0L, now) + 86_400L
+            val raw =
+                """{"now":$future,"nodes":{"seoul":{"seen":${future - 1},"cpu":10,"memory":20}}}"""
+            assertEquals(
+                FleetSaveResult.Rejected,
+                repo.saveFleet(profile, raw, scope, revisionBefore, attemptBefore),
+            )
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, raw, scope))
+            assertFalse(
+                repo.fleetCommitAllowed(profile, scope, revisionBefore, attemptBefore)
+            )
+            assertFalse(repo.fleetCommitAllowed(profile, scope))
+            assertFalse(
+                pcSampleCommitAllowed(context, repo, profile, scope, revisionBefore, attemptBefore)
+            )
+            assertFalse(
+                repo.saveFleetWidgetSnapshot(
+                    profile,
+                    scope,
+                    widgetBefore.copy(message = "旧请求"),
+                    revisionBefore,
+                    attemptBefore,
+                )
+            )
+            assertFalse(
+                repo.sampleNote(profile, "旧请求", scope, revisionBefore, attemptBefore)
+            )
+            assertFalse(
+                repo.saveFleetWidgetSnapshot(
+                    profile,
+                    scope,
+                    widgetBefore.copy(message = "旧 scope"),
+                )
+            )
+            assertFalse(repo.sampleNote(profile, "旧 scope", scope))
+            assertEquals(before.fleet, repo.current().fleet)
+            assertEquals(widgetBefore, repo.widgetSnapshot.first())
+            assertEquals(before.sampleNote, repo.current().sampleNote)
+        } finally {
+            WidgetRefresh.clear(context, "DEVICES")
+            Part.revision.value = revisionBefore
+        }
+    }
+
+    @Test fun fleetStaleAuthorizationScopeRejectedWithoutWrites() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(fixture.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val before = repo.current()
+        val profile = requireNotNull(before.pairing)
+        val scope = repo.quotaScope()
+        val staleScope = scope.copy(authEpoch = scope.authEpoch + 1L)
+        val revision = Part.revision.value
+        val widgetBefore = repo.widgetSnapshot.first()
+        val now = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+        val raw = """{"now":$now,"nodes":{"seoul":{"seen":${now - 1},"cpu":10,"memory":20}}}"""
+        assertFalse(repo.bindingCommitAllowed(profile, staleScope))
+        assertFalse(repo.fleetCommitAllowed(profile, staleScope, revision, null))
+        assertFalse(pcSampleCommitAllowed(context, repo, profile, staleScope, revision, null))
+        assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, raw, staleScope, revision))
+        assertFalse(
+            repo.saveFleetWidgetSnapshot(
+                profile,
+                staleScope,
+                widgetBefore.copy(message = "旧授权"),
+                revision,
+            )
+        )
+        assertFalse(repo.sampleNote(profile, "旧授权", staleScope, revision))
+        assertEquals(before.fleet, repo.current().fleet)
+        assertEquals(widgetBefore, repo.widgetSnapshot.first())
+        assertEquals(before.sampleNote, repo.current().sampleNote)
+    }
+
     @Test fun deviceFacesRenderActionHeaderCompactAt250x110WithoutOverlap() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val now = System.currentTimeMillis() / 1000

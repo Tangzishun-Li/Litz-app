@@ -167,7 +167,9 @@ internal fun quotaWidgetDescription(rows: List<Subscription>, now: Long, failure
     if (rows.isEmpty()) "添加 AI 订阅"
     else rows.joinToString("。") { row ->
         val failed = row.id in failures
-        val windows = row.quotaCardWindows(now, failed)
+        val reading = row.quotaReading(now, failed)
+        val windows = reading.windows
+        val fresh = reading.freshness == Freshness.Valid
         listOfNotNull(
             row.name,
             "最近同步失败".takeIf { failed },
@@ -175,7 +177,7 @@ internal fun quotaWidgetDescription(rows: List<Subscription>, now: Long, failure
                 quotaPeriod(window.label) + (if (failed) " 上次剩余 " else " 剩余 ") + quotaPercent(window.remaining)
             },
             row.balance.takeIf { it.isNotBlank() }?.let {
-                (if (failed) "上次余额 " else "余额 ") + it + " " + row.currency
+                quotaBalancePrefix(failed, fresh) + " " + it + " " + row.currency
             },
             row.expireDate,
             "暂无有效读数".takeIf { windows.isEmpty() && row.balance.isBlank() && row.id != AiProvider.QWEN.id },

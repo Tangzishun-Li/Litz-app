@@ -168,8 +168,8 @@ class FleetRefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
             if (!Part.DEVICES.enabled(ctx) || Part.revision.value != revision)
                 return Result.success()
             Fleet.parse(raw)
-            val saved = repo.saveFleet(p, raw, scope)
-            if (!saved.applied) return Result.failure()
+            val saved = repo.saveFleet(p, raw, scope, revision)
+            if (saved != FleetSaveResult.Advanced) return Result.failure()
             RemoteWidget().updateAll(ctx)
             Result.success()
         } catch (e: CancellationException) {

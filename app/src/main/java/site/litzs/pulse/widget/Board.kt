@@ -119,6 +119,31 @@ internal object WidgetRefresh {
             matchesAttempt(p.getLong("$key.attempt", 0L), attempt)
     }
 
+    fun snapshot(c: Context, key: String): Map<String, Any?> {
+        val result = LinkedHashMap<String, Any?>()
+        for ((name, value) in prefs(c).all) {
+            if (name.startsWith("$key.")) result[name] = value
+        }
+        return result
+    }
+
+    fun restore(c: Context, key: String, snapshot: Map<String, Any?>) {
+        val p = prefs(c)
+        val edit = p.edit()
+        for (name in p.all.keys.filter { it.startsWith("$key.") }) edit.remove(name)
+        for ((name, value) in snapshot) {
+            when (value) {
+                is String -> edit.putString(name, value)
+                is Long -> edit.putLong(name, value)
+                is Int -> edit.putInt(name, value)
+                is Boolean -> edit.putBoolean(name, value)
+                is Float -> edit.putFloat(name, value)
+                is Set<*> -> edit.putStringSet(name, value.filterIsInstance<String>().toSet())
+            }
+        }
+        edit.apply()
+    }
+
     fun abandon(c: Context, key: String, attempt: Long?) {
         val p = prefs(c)
         if (!matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return

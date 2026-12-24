@@ -101,8 +101,13 @@ internal fun fleetSaveCommitAllowed(
     currentPairing: Pairing?,
     currentBinding: String?,
     currentAuthEpoch: Long,
+    expectedRevision: Int? = null,
+    currentRevision: Int = 0,
+    attemptActive: Boolean = true,
 ): Boolean =
     moduleEnabled &&
+        attemptActive &&
+        (expectedRevision == null || expectedRevision == currentRevision) &&
         currentProfile == expectedProfile &&
         (expectedScope == null ||
             expectedScope.sameAccount(currentPairing, currentBinding, currentAuthEpoch))
@@ -241,3 +246,6 @@ internal fun Subscription.quotaCardWindows(
     now: Long,
     failed: Boolean = false,
 ): List<QuotaWindow> = quotaReading(now, failed).windows
+
+internal fun quotaBalancePrefix(failed: Boolean, fresh: Boolean): String =
+    if (failed || !fresh) "上次余额" else "余额"

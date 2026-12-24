@@ -206,13 +206,17 @@ internal fun Board.quota(
                     (i / plan.columns) * (plan.rowBand + plan.rowGap)
             val reading = sub.quotaReading(now, failed = sub.id in failures)
             val failed = reading.failed
-            val low = sub.quotaCardWindows(now, failed).minByOrNull { it.remaining }
+            val fresh = reading.freshness == Freshness.Valid
+            val low = reading.windows.minByOrNull { it.remaining }
             val text = when {
                 failed -> "同步失败"
                 !split && low != null && (low.label == "5h" || low.label == "7d") ->
                     quotaPercent(low.remaining) + " · " + low.label
                 low != null -> quotaPercent(low.remaining)
-                else -> sub.balance.ifBlank { "—" }
+                sub.balance.isNotEmpty() ->
+                    if (quotaBalancePrefix(failed, fresh) == "余额") sub.balance
+                    else "上次 " + sub.balance
+                else -> "—"
             }
             val sz = plan.fontSize
             label(sub.name, x, y, sz, Grey, plan.cellWidth * .51f, true)
@@ -235,7 +239,10 @@ internal fun Board.quota(
         val x = pad + cw * (i % cols + .5f)
         val y = start + (cellH + gap) * row
         val failed = sub.id in failures
-        val windows = sub.quotaCardWindows(now, failed).sortedBy { it.remaining }
+        val reading = sub.quotaReading(now, failed)
+        val windows = reading.windows.sortedBy { it.remaining }
+        val fresh = reading.freshness == Freshness.Valid
+        val balancePrefix = quotaBalancePrefix(failed, fresh)
         val win = windows.firstOrNull()
         val extra = windows.getOrNull(1)
         val tint =
@@ -251,7 +258,7 @@ internal fun Board.quota(
         val key =
             when {
                 failed && win != null -> "上次剩余"
-                failed && sub.balance.isNotEmpty() -> "上次余额"
+                sub.balance.isNotEmpty() && balancePrefix == "上次余额" -> "上次余额"
                 win != null && !split ->
                     when (win.label) {
                         "7d" -> "周剩余"
@@ -285,7 +292,12 @@ internal fun Board.quota(
                     duration + if (cw > 105f) "后重置" else "重置"
                 }
                 win != null -> quotaPeriod(win.label)
-                sub.balance.isNotEmpty() -> "账户余额"
+                sub.balance.isNotEmpty() ->
+                    when {
+                        fresh -> "账户余额"
+                        reading.freshness == Freshness.Stale -> "采样已过期"
+                        else -> "缺少采样时间"
+                    }
                 sub.windows.isNotEmpty() -> "暂无有效读数"
                 sub.expireDate.isNotEmpty() -> sub.expireDate
                 sub.id == "qwen" -> "官方控制台"

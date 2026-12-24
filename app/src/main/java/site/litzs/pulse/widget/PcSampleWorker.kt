@@ -11,6 +11,17 @@ import site.litzs.pulse.data.*
 
 internal const val PC_SAMPLE_PENDING = "已请求 · 等待电脑采样"
 
+internal suspend fun pcSampleCommitAllowed(
+    context: Context,
+    repository: SettingsRepository,
+    profile: Pairing,
+    scope: QuotaScope,
+    requestRevision: Int,
+    attempt: Long?,
+): Boolean =
+    repository.fleetCommitAllowed(profile, scope, requestRevision, attempt) &&
+        site.litzs.pulse.data.Part.TOOLS.enabled(context)
+
 class PcSampleWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
     companion object {
@@ -59,6 +70,8 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result {
         val attempt = inputData.getLong("attempt", -1L)
         val app = applicationContext
+        val requestRevision = site.litzs.pulse.data.Part.revision.value
+        val requestAttempt = attempt.takeIf { it >= 0L }
         val repo = SettingsRepository(app)
         val widget = RemoteWidget()
         suspend fun cancelWidget() {
@@ -67,11 +80,13 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 runCatching { widget.updateAll(app) }
             }
         }
-        suspend fun finishWidget(ok: Boolean) {
+        suspend fun finishWidget(ok: Boolean, identityAllowed: Boolean = true) {
             if (attempt >= 0L) {
                 if (
                     !site.litzs.pulse.data.Part.DEVICES.enabled(app) ||
                         !site.litzs.pulse.data.Part.TOOLS.enabled(app) ||
+                        site.litzs.pulse.data.Part.revision.value != requestRevision ||
+                        !identityAllowed ||
                         !WidgetRefresh.active(app, "DEVICES", attempt)
                 ) {
                     WidgetRefresh.abandon(app, "DEVICES", attempt)
@@ -104,24 +119,21 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     return Result.success()
                 }
         if (identity(profile) != inputData.getString("profile")) {
-            finishWidget(false)
+            finishWidget(false, identityAllowed = false)
             return Result.success()
         }
         val deadline = inputData.getLong("created", 0L) + 112_000
         suspend fun commitAllowed(): Boolean =
-            repo.fleetCommitAllowed(profile, scope) &&
-                site.litzs.pulse.data.Part.DEVICES.enabled(app) &&
-                site.litzs.pulse.data.Part.TOOLS.enabled(app) &&
-                (attempt < 0L || WidgetRefresh.active(app, "DEVICES", attempt))
+            pcSampleCommitAllowed(app, repo, profile, scope, requestRevision, requestAttempt)
         suspend fun note(message: String): Boolean {
-            val written = repo.sampleNote(profile, message, scope)
+            val written = repo.sampleNote(profile, message, scope, requestRevision, requestAttempt)
             if (written) runCatching { widget.updateAll(app) }
             return written
         }
         try {
             if (System.currentTimeMillis() >= deadline) {
                 note("上次请求已超时")
-                finishWidget(false)
+                finishWidget(false, commitAllowed())
                 return Result.success()
             }
             if (!commitAllowed()) {
@@ -133,13 +145,13 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 cancelWidget()
                 return Result.success()
             }
-            val savedFleet = repo.saveFleet(profile, fleet, scope)
+            val savedFleet = repo.saveFleet(profile, fleet, scope, requestRevision, requestAttempt)
             if (!savedFleet.applied) {
                 if (!commitAllowed()) {
                     cancelWidget()
                 } else {
                     note("监控数据未更新")
-                    finishWidget(false)
+                    finishWidget(false, commitAllowed())
                 }
                 return Result.success()
             }
@@ -173,13 +185,13 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                             cancelWidget()
                             return Result.success()
                         }
-                        val saved = repo.saveFleet(profile, raw, scope)
-                        if (!saved.applied) {
+                        val saved = repo.saveFleet(profile, raw, scope, requestRevision, requestAttempt)
+                        if (saved != FleetSaveResult.Advanced) {
                             if (!commitAllowed()) {
                                 cancelWidget()
                             } else {
                                 note("监控数据未更新")
-                                finishWidget(false)
+                                finishWidget(false, commitAllowed())
                             }
                             return Result.success()
                         }
@@ -191,7 +203,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                             cancelWidget()
                             return Result.success()
                         }
-                        finishWidget(true)
+                        finishWidget(true, commitAllowed())
                         return Result.success()
                     }
                     "queued",
@@ -199,13 +211,13 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                     "expired" -> break
                     else -> {
                         note("电脑采样失败")
-                        finishWidget(false)
+                        finishWidget(false, commitAllowed())
                         return Result.success()
                     }
                 }
             }
             note(if (reachable) "电脑未响应 · 保留上次读数" else "网络未连通 · 保留上次读数")
-            finishWidget(false)
+            finishWidget(false, commitAllowed())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -219,7 +231,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                         else -> "监控服务暂未连通"
                     }
                 )
-                finishWidget(false)
+                finishWidget(false, commitAllowed())
             }
         }
         return Result.success()

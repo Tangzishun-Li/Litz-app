@@ -115,7 +115,7 @@ class PulseViewModel(app: Application) : AndroidViewModel(app) {
                     Part.revision.value != revision
                 ) return@withLock
                 val fleet = Fleet.parse(raw)
-                val saved = repo.saveFleet(profile, raw, scope)
+                val saved = repo.saveFleet(profile, raw, scope, revision)
                 when (saved.receiptEffect(fleet.now)) {
                     FleetReceiptEffect.RefreshFresh ->
                         state.update {
