@@ -138,6 +138,9 @@ class RssWorkflowTest {
         var multiPage: Boolean = false
         var secondPageStarted: CompletableDeferred<Unit>? = null
         var secondPageRelease: CompletableDeferred<Unit>? = null
+        var holdFeed: Long? = null
+        var holdStarted: CompletableDeferred<Unit>? = null
+        var holdRelease: CompletableDeferred<Unit>? = null
         var items: List<RssEntry> = emptyList()
         var gateStarted: CompletableDeferred<Unit>? = null
         var gateRelease: CompletableDeferred<Unit>? = null
@@ -171,6 +174,10 @@ class RssWorkflowTest {
                 failStarted?.complete(Unit)
                 failRelease?.await()
                 throw java.io.IOException("synthetic partial source failure")
+            }
+            if (holdFeed != null && query.feed == holdFeed) {
+                holdStarted?.complete(Unit)
+                holdRelease?.await()
             }
             val page = items.filter { query.feed == null || it.feed == query.feed }.take(query.limit)
             if (failSecondPage) {
@@ -6440,6 +6447,182 @@ class RssWorkflowTest {
                 }
             }
         } finally {
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun sameSessionConcurrentDownloadFailureKeepsWarningAndNewerCompleteCommit() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w5311-same-session-fail-first",
+            java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val t1 = now - 5L
+        val feeds = listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9))
+        val remote = ControlledReader(who, feeds, localOnly = true)
+        remote.items = listOf(
+            RssEntry("w5311-ss-fail-a", 81L, "同会话失败甲", "https://example.invalid/ssf-a",
+                now - 600, "合成摘要", true, false, null, null),
+            RssEntry("w5311-ss-fail-b", 82L, "同会话失败乙", "https://example.invalid/ssf-b",
+                now - 500, "合成摘要", true, false, null, null),
+        )
+        val failStarted = CompletableDeferred<Unit>()
+        val failRelease = CompletableDeferred<Unit>()
+        var reopened: ReaderSession? = null
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            val reader = ReaderSession(c, remote, clockMs = { t1 * 1000L + 500L })
+            libraries.add(who)
+            RssIntegration.install(c, reader)
+            reader.open()
+            assertEquals(0L, ReaderCards.sample(c).syncedAt)
+
+            remote.failFeed = 82L
+            remote.failStarted = failStarted
+            remote.failRelease = failRelease
+            val failedCall = async(Dispatchers.IO) {
+                reader.downloadResult(RssQuery(limit = 12), 1, null)
+            }
+            withTimeout(10_000L) { failStarted.await() }
+            remote.failFeed = null
+            val completeCall = async(Dispatchers.IO) {
+                reader.downloadResult(RssQuery(limit = 12), 1, null)
+            }
+            SystemClock.sleep(100L)
+            failRelease.complete(Unit)
+            val failedResult = withTimeout(10_000L) { failedCall.await() }
+            val completeResult = withTimeout(10_000L) { completeCall.await() }
+            assertNotNull("partial call must keep its own warning", failedResult.warning)
+            assertTrue(failedResult.warning!!.contains("1 个失败"))
+            assertNull("complete concurrent call must not inherit the partial warning", completeResult.warning)
+            assertEquals(1, failedResult.batch.items.size)
+            assertEquals(2, completeResult.batch.items.size)
+            assertEquals(t1, ReaderCards.sample(c).syncedAt)
+            assertEquals(t1, reader.persistedSyncTime())
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "同会话失败甲" })
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "同会话失败乙" })
+
+            RssIntegration.stop()
+            ReaderCards.clear(c)
+            assertEquals(0L, ReaderCards.sample(c).syncedAt)
+            reopened = ReaderSession(c, remote)
+            reopened!!.open()
+            assertEquals("reopened session must keep the complete call's success time",
+                t1, ReaderCards.sample(c).syncedAt)
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "同会话失败甲" })
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "同会话失败乙" })
+        } finally {
+            failRelease.complete(Unit)
+            reopened?.stop()
+            RssIntegration.stop()
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun sameSessionConcurrentCompleteKeepsWarningAndCommitDespiteLaterFailure() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w5311-same-session-complete-first",
+            java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val t0 = now - 10L
+        val t1 = t0 + 1L
+        val feeds = listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9))
+        val remote = ControlledReader(who, feeds, localOnly = true)
+        remote.items = listOf(
+            RssEntry("w5311-ssc-seed-a", 81L, "同会话种子甲", "https://example.invalid/ssc-sa",
+                now - 600, "合成摘要", true, false, null, null),
+            RssEntry("w5311-ssc-seed-b", 82L, "同会话种子乙", "https://example.invalid/ssc-sb",
+                now - 500, "合成摘要", true, false, null, null),
+        )
+        val holdStarted = CompletableDeferred<Unit>()
+        val holdRelease = CompletableDeferred<Unit>()
+        var readerClockMs = t0 * 1000L + 500L
+        var reopened: ReaderSession? = null
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            val reader = ReaderSession(c, remote, clockMs = { readerClockMs })
+            libraries.add(who)
+            RssIntegration.install(c, reader)
+            reader.open()
+            reader.download(RssQuery(limit = 12), 1, null)
+            assertEquals(t0, ReaderCards.sample(c).syncedAt)
+
+            readerClockMs = t1 * 1000L + 500L
+            remote.items = listOf(
+                RssEntry("w5311-ssc-new-a", 81L, "同会话完整甲", "https://example.invalid/ssc-na",
+                    now - 300, "合成摘要", true, false, null, null),
+                RssEntry("w5311-ssc-new-b", 82L, "同会话完整乙", "https://example.invalid/ssc-nb",
+                    now - 200, "合成摘要", true, false, null, null),
+            )
+            remote.failFeed = null
+            remote.holdFeed = 82L
+            remote.holdStarted = holdStarted
+            remote.holdRelease = holdRelease
+            val completeCall = async(Dispatchers.IO) {
+                reader.downloadResult(RssQuery(limit = 12), 1, null)
+            }
+            withTimeout(10_000L) { holdStarted.await() }
+            remote.failFeed = 82L
+            remote.holdFeed = null
+            val failedCall = async(Dispatchers.IO) {
+                reader.downloadResult(RssQuery(limit = 12), 1, null)
+            }
+            SystemClock.sleep(100L)
+            holdRelease.complete(Unit)
+            val completeResult = withTimeout(10_000L) { completeCall.await() }
+            val failedResult = withTimeout(10_000L) { failedCall.await() }
+            assertNull("complete call must keep null warning despite the later failure", completeResult.warning)
+            assertNotNull("failed concurrent call must keep its own warning", failedResult.warning)
+            assertTrue(failedResult.warning!!.contains("1 个失败"))
+            assertEquals(2, completeResult.batch.items.size)
+            assertEquals(1, failedResult.batch.items.size)
+            assertEquals(t1, ReaderCards.sample(c).syncedAt)
+            assertEquals(t1, reader.persistedSyncTime())
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "同会话完整甲" })
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "同会话完整乙" })
+
+            RssIntegration.stop()
+            ReaderCards.clear(c)
+            assertEquals(0L, ReaderCards.sample(c).syncedAt)
+            reopened = ReaderSession(c, remote)
+            reopened!!.open()
+            assertEquals("reopened session must keep the complete call's committed time",
+                t1, ReaderCards.sample(c).syncedAt)
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "同会话完整甲" })
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "同会话完整乙" })
+        } finally {
+            holdRelease.complete(Unit)
+            reopened?.stop()
+            RssIntegration.stop()
             if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
             ReaderSchedule.changed(c, priorOwner)
             restoreTestPrefs(sections, priorSections)

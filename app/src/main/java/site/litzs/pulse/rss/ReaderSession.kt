@@ -39,6 +39,8 @@ internal class ReaderSyncDefer : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ReaderSyncDefer>
 }
 
+internal data class ReaderDownloadResult(val batch: RssBatch, val warning: String? = null)
+
 /** A foreground session owns one directory and one outbox. Closing the UI cancels
  * that session's network operations without cancelling the maintenance screen.
  */
@@ -58,8 +60,6 @@ internal class ReaderSession(
         val api = checkNotNull((remote as? DirectReader)?.companionApi)
         network.withLock { checkSession(account); api.action() }
     }
-    var warning: String? = null
-        private set
     private val c = context.applicationContext
     private val ticket = RssRequests.reading.generation.value
     private val epoch = ReaderSchedule.epoch
@@ -406,7 +406,7 @@ internal class ReaderSession(
     }
 
     private suspend fun downloadDevice(query: RssQuery, directory: RssSnapshot, candidates: List<Feed>,
-                                       automatic: ReaderSyncScope?): RssBatch {
+                                       automatic: ReaderSyncScope?): ReaderDownloadResult {
         val background = automatic?.period != null
         if (candidates.isEmpty() && automatic == null) throw PulseServiceError("请先添加或导入订阅")
         val chosen = if (background) {
@@ -441,9 +441,11 @@ internal class ReaderSession(
             items.addAll(page.items.take((1200 - items.size).coerceAtLeast(0)).map { it.copy(content = null) })
         }
         open()
-        if (failed.isNotEmpty()) warning = "已读取 " + (chosen.size - failed.size) + " 个源，" +
-            failed.size + " 个失败（" + failed.take(2).joinToString("、") + "）。可选择单源重试。"
-        return RssBatch(items, null)
+        val warning =
+            if (failed.isNotEmpty()) "已读取 " + (chosen.size - failed.size) + " 个源，" +
+                failed.size + " 个失败（" + failed.take(2).joinToString("、") + "）。可选择单源重试。"
+            else null
+        return ReaderDownloadResult(RssBatch(items, null), warning)
     }
 
     /** Flush only the user's selected items. Ack each successful batch immediately,
@@ -500,14 +502,17 @@ internal class ReaderSession(
         }
     }
 
-    suspend fun download(query: RssQuery, pages: Int = 1, automatic: ReaderSyncScope? = null): RssBatch =
+    internal suspend fun downloadResult(
+        query: RssQuery,
+        pages: Int = 1,
+        automatic: ReaderSyncScope? = null,
+    ): ReaderDownloadResult =
         withContext(ReaderSyncDefer()) {
             perform {
                 require(query.limit <= 12 && query.category == null && query.search.isBlank())
                 require(!(query.unreadOnly && query.starredOnly) && pages in 1..10)
                 require(query.cursor == null || remote.validCursor(query.cursor))
-                val batch = network.withLock {
-                    warning = null
+                val result = network.withLock {
                     val directory = remote.directory()
                     require(query.feed == null || directory.feeds.any { it.id == query.feed })
                     val feeds = directory.feeds.filter { feed ->
@@ -516,33 +521,37 @@ internal class ReaderSession(
                     if (localOnly) return@withLock downloadDevice(query, directory, feeds, automatic)
                     val budget = pages * query.limit
                     if (automatic == null || feeds.size == directory.feeds.size)
-                        return@withLock stream(query, directory, budget)
+                        return@withLock ReaderDownloadResult(stream(query, directory, budget))
 
                     // A partial refresh must not replace the cursor for the whole inbox or
                     // overwrite a source's manual pagination. Always save the full directory.
                     local { saveSources(directory) }
                     val selected = when {
-                        feeds.isEmpty() -> RssBatch(emptyList(), null)
+                        feeds.isEmpty() -> ReaderDownloadResult(RssBatch(emptyList(), null))
                         // Fever only exposes a shared item stream. Filter before persistence.
-                        remote is FeverReader -> stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id })
+                        remote is FeverReader ->
+                            ReaderDownloadResult(stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id }))
                         else -> selectedStreams(query, directory, feeds, budget)
                     }
                     open()
                     selected
                 }
-                if (warning == null) {
+                if (result.warning == null) {
                     local(publish = true, authoritativeSync = true) {
                         commitSyncedAt(clockMs() / 1000)
                     }
                 }
-                batch
+                result
             }
         }
+
+    suspend fun download(query: RssQuery, pages: Int = 1, automatic: ReaderSyncScope? = null): RssBatch =
+        downloadResult(query, pages, automatic).batch
 
     /** Use the same authenticated, single-source path as a manual refresh. Limit
      * the total item budget and rotate older sources first, including failed attempts. */
     private suspend fun selectedStreams(query: RssQuery, directory: RssSnapshot, feeds: List<Feed>,
-                                        budget: Int): RssBatch {
+                                        budget: Int): ReaderDownloadResult {
         val last = local { polls() }
         val chosen = feeds.sortedBy { last[it.id] ?: 0L }.take(minOf(budget, 18))
         val items = mutableListOf<RssEntry>()
@@ -559,8 +568,8 @@ internal class ReaderSession(
                 failures++
             }
         }
-        if (failures > 0) warning = "有 " + failures + " 个来源读取失败，可选择单源重试。"
-        return RssBatch(items, null)
+        val warning = if (failures > 0) "有 " + failures + " 个来源读取失败，可选择单源重试。" else null
+        return ReaderDownloadResult(RssBatch(items, null), warning)
     }
 
     private suspend fun stream(query: RssQuery, directory: RssSnapshot, budget: Int,
