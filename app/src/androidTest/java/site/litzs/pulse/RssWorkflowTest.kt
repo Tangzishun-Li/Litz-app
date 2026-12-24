@@ -1,5 +1,12 @@
 package site.litzs.pulse
 
+import android.app.Activity
+import android.app.Application
+import android.app.PendingIntent
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -9,8 +16,14 @@ import android.graphics.Shader
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ListView
+import android.widget.TextView
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedDispatcher
@@ -35,6 +48,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
@@ -4830,6 +4844,401 @@ class RssWorkflowTest {
             assertNull(ReaderCards.claimTarget(c, refreshed))
         } finally {
             readerData.delete()
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun widgetRefreshBroadcastUsesBackgroundWorkKeepsCadenceAndDebounces() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val who = readerScope("fixture", "w5311-refresh", java.util.UUID.randomUUID().toString())
+        val wm = WorkManager.getInstance(c)
+        fun manualWork(exclude: Set<java.util.UUID> = emptySet()): WorkInfo? {
+            val deadline = SystemClock.uptimeMillis() + 5_000L
+            while (SystemClock.uptimeMillis() < deadline) {
+                val infos = wm.getWorkInfosForUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+                    .get(5, TimeUnit.SECONDS)
+                infos.firstOrNull { it.id !in exclude }?.let { return it }
+                SystemClock.sleep(50)
+            }
+            return null
+        }
+        try {
+            wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            clock.edit().remove("refreshAt").apply()
+            val plan = ReaderPlan(
+                minutes = 30, wifi = true, charging = false, notify = false, onStart = true,
+                intervals = mapOf(82L to 0),
+            )
+            ReaderSchedule.save(c, who, plan)
+            val beforePlan = ReaderSchedule.plan(c, who)
+            fun periodicIds(): List<java.util.UUID> {
+                val deadline = SystemClock.uptimeMillis() + 5_000L
+                while (SystemClock.uptimeMillis() < deadline) {
+                    val ids = wm.getWorkInfosForUniqueWork("rss-reader-periodic")
+                        .get(5, TimeUnit.SECONDS).filter { !it.state.isFinished }.map { it.id }
+                    if (ids.isNotEmpty()) return ids
+                    SystemClock.sleep(50)
+                }
+                return emptyList()
+            }
+            val beforePeriodic = periodicIds()
+            assertTrue("automatic cadence must have periodic work before manual refresh",
+                beforePeriodic.isNotEmpty())
+            val beforeWork = wm.getWorkInfosForUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+                .get(5, TimeUnit.SECONDS).map { it.id }.toSet()
+            val broadcast = Intent(c, ReaderCardProvider::class.java)
+                .setAction(ReaderCards.REFRESH_ACTION)
+            val started = SystemClock.elapsedRealtime()
+            ReaderCardProvider().onReceive(c, broadcast)
+            val elapsed = SystemClock.elapsedRealtime() - started
+            assertTrue("refresh broadcast must return without waiting for sync: ${elapsed}ms",
+                elapsed < 3_000L)
+            val work = requireNotNull(manualWork(beforeWork)) { "refresh broadcast did not enqueue background work" }
+            assertTrue("manual refresh must keep the module cancellation tag",
+                work.tags.contains("part-" + Part.READ_YOU.name))
+            assertEquals("manual refresh work must carry only a random revision",
+                setOf("revision"), work.inputData.keySet())
+            val revision = requireNotNull(work.inputData.getString("revision"))
+            assertTrue(revision.matches(Regex("[0-9a-f-]{36}")))
+            assertEquals("manual refresh must not change the chosen plan", beforePlan, ReaderSchedule.plan(c, who))
+            assertEquals("manual refresh must not disturb periodic work",
+                beforePeriodic,
+                periodicIds())
+
+            val workId = work.id
+            ReaderCardProvider().onReceive(c, broadcast)
+            val duplicate = requireNotNull(manualWork(beforeWork))
+            assertEquals("three-second debounce must keep one background request", workId, duplicate.id)
+            assertEquals(revision, duplicate.inputData.getString("revision"))
+            assertEquals(
+                "three-second debounce must not create a second WorkInfo",
+                1L,
+                wm.getWorkInfosForUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+                    .get(5, TimeUnit.SECONDS).count { it.id !in beforeWork }.toLong(),
+            )
+
+            assertTrue(ReaderSchedule.manualRefreshSucceeded("手动刷新完成 · 12 篇"))
+            for (failed in listOf(
+                "",
+                "手动刷新失败",
+                "手动刷新超时",
+                "部分来源读取失败",
+                "手动刷新完成",
+                "手动刷新完成 · 失败",
+            )) {
+                assertFalse("failure must never report success: '$failed'",
+                    ReaderSchedule.manualRefreshSucceeded(failed))
+            }
+        } finally {
+            wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun widgetRefreshBackgroundWorkRejectsOldAccountAndDisabledModule() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w5311-refresh-a", java.util.UUID.randomUUID().toString())
+        val other = readerScope("fixture", "w5311-refresh-b", java.util.UUID.randomUUID().toString())
+        val wm = WorkManager.getInstance(c)
+        fun manualWork(exclude: Set<java.util.UUID> = emptySet()): WorkInfo? {
+            val deadline = SystemClock.uptimeMillis() + 5_000L
+            while (SystemClock.uptimeMillis() < deadline) {
+                val infos = wm.getWorkInfosForUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+                    .get(5, TimeUnit.SECONDS)
+                infos.firstOrNull { it.id !in exclude }?.let { return it }
+                SystemClock.sleep(50)
+            }
+            return null
+        }
+        val broadcast = Intent(c, ReaderCardProvider::class.java).setAction(ReaderCards.REFRESH_ACTION)
+        try {
+            wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            clock.edit().remove("refreshAt").apply()
+            val beforeFirst = wm.getWorkInfosForUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+                .get(5, TimeUnit.SECONDS).map { it.id }.toSet()
+            ReaderCardProvider().onReceive(c, broadcast)
+            val first = requireNotNull(manualWork(beforeFirst))
+            val firstRevision = requireNotNull(first.inputData.getString("revision"))
+            ReaderSchedule.changed(c, other)
+            assertEquals("account switch must invalidate queued manual refresh",
+                "", withTimeout(5_000L) { ReaderSchedule.runWidgetRefresh(c, firstRevision) })
+
+            clock.edit().remove("refreshAt").apply()
+            val beforeSecond = wm.getWorkInfosForUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+                .get(5, TimeUnit.SECONDS).map { it.id }.toSet()
+            ReaderCardProvider().onReceive(c, broadcast)
+            val second = requireNotNull(manualWork(beforeSecond))
+            val secondRevision = requireNotNull(second.inputData.getString("revision"))
+            assertNotEquals("new account request must use a fresh revision", firstRevision, secondRevision)
+            Part.READ_YOU.change(c, false)
+            assertEquals("disabled RSS must not run queued manual refresh",
+                "", withTimeout(5_000L) { ReaderSchedule.runWidgetRefresh(c, secondRevision) })
+            assertTrue("disabled module revision must be invalidated",
+                clock.getString("manualRevision", null) == null)
+            val infos = wm.getWorkInfosForUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+                .get(5, TimeUnit.SECONDS).filter { it.id !in beforeFirst }
+            assertTrue("disabled/manual refresh must never be recorded as success",
+                infos.none { it.state == WorkInfo.State.SUCCEEDED })
+        } finally {
+            wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+        }
+    }
+
+    @Test fun articleWidgetRealHostCollectionClicksRowsReordersSwitchesAndStops() = runBlocking {
+        Assume.assumeTrue(Build.VERSION.SDK_INT >= 31)
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w5311-host-a", java.util.UUID.randomUUID().toString())
+        val other = readerScope("fixture", "w5311-host-b", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val directory = RssSnapshot(
+            listOf(FeedCategory(9, "自然笔记")),
+            listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9)),
+            now - 120,
+        )
+        fun stories(prefix: String, titlePrefix: String) = (0 until 15).map { i ->
+            Story(
+                RssEntry("$prefix-$i", 81L, "$titlePrefix $i", "https://example.invalid/$i",
+                    now - 3600L - i * 60L, "合成摘要", true, false, null, null),
+                if (i % 2 == 0) "河岸观察" else "湿地画报", "自然笔记", 9L, Kind.entries.first(),
+            )
+        }
+        val firstRows = stories("host-a", "宿主首屏标题")
+        val otherRows = stories("host-b", "切号标题")
+        val manager = AppWidgetManager.getInstance(c)
+        val host = AppWidgetHost(c, 4095)
+        val hostId = host.allocateAppWidgetId()
+        val captured = CopyOnWriteArrayList<Intent>()
+        val finished = java.util.concurrent.atomic.AtomicInteger(0)
+        val app = c.applicationContext as Application
+        val lifecycle = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity is MainActivity) captured.add(Intent(activity.intent))
+            }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity is MainActivity) activity.finish()
+            }
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) {
+                if (activity is MainActivity) finished.incrementAndGet()
+            }
+        }
+        app.registerActivityLifecycleCallbacks(lifecycle)
+        var hostView: AppWidgetHostView? = null
+        fun allViews(root: View): List<View> = buildList {
+            add(root)
+            if (root is ViewGroup) for (i in 0 until root.childCount) addAll(allViews(root.getChildAt(i)))
+        }
+        fun viewById(root: View, id: Int): View? = allViews(root).firstOrNull { it.id == id }
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear()
+                .putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            val component = ComponentName(c, ReaderCardProvider::class.java)
+            assertTrue("real host bind must succeed", manager.bindAppWidgetIdIfAllowed(hostId, component))
+            manager.updateAppWidgetOptions(hostId, Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 320)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 320)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 140)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 140)
+            })
+            ReaderCards.publish(c, who, ReaderShelf(rows = firstRows, directory = directory))
+            val info = requireNotNull(manager.getAppWidgetInfo(hostId))
+            var created: AppWidgetHostView? = null
+            ui.runOnUiThread {
+                host.startListening()
+                created = host.createView(ui.activity, hostId, info)
+            }
+            val hv = requireNotNull(created)
+            hostView = hv
+            val density = c.resources.displayMetrics.density
+            val widthPx = (320f * density).toInt()
+            val heightPx = (140f * density).toInt()
+            ui.runOnUiThread {
+                ui.activity.addContentView(hv, FrameLayout.LayoutParams(widthPx, heightPx))
+                hv.measure(
+                    View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY),
+                )
+                hv.layout(0, 0, widthPx, heightPx)
+            }
+            fun waitHost(what: String, timeoutMs: Long = 8_000L, condition: () -> Boolean) {
+                val deadline = SystemClock.uptimeMillis() + timeoutMs
+                while (SystemClock.uptimeMillis() < deadline) {
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    if (condition()) return
+                    SystemClock.sleep(50)
+                }
+                assertTrue("timed out waiting for $what", condition())
+            }
+            fun currentList(): ListView? = viewById(hv, R.id.inbox_list) as? ListView
+            waitHost("real host collection") {
+                currentList()?.adapter?.count == 15
+            }
+            val initialList = requireNotNull(currentList())
+            val template = requireNotNull(initialList.tag as? PendingIntent) {
+                "real host collection has no PendingIntent template"
+            }
+            assertTrue("collection template must launch the foreground activity", template.isActivity)
+            assertEquals(c.packageName, template.creatorPackage)
+            val templateIntent = ReaderCards.collectionOpenIntent(c)
+            assertEquals(Destination.READ_YOU.action, templateIntent.action)
+            assertEquals(MainActivity::class.java.name, templateIntent.component?.className)
+            assertNull(templateIntent.data)
+            assertFalse(templateIntent.hasExtra(ReaderCards.ARTICLE_TOKEN))
+
+            fun rowTitle(rows: ListView, position: Int): String? {
+                val first = rows.firstVisiblePosition
+                val child = rows.getChildAt(position - first) ?: return null
+                return (viewById(child, R.id.inbox_row_title) as? TextView)?.text?.toString()
+            }
+            fun awaitFirstTitle(expected: String) {
+                waitHost("host row order update to '$expected'") {
+                    ui.runOnUiThread { currentList()?.setSelection(0) }
+                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                    var current: String? = null
+                    ui.runOnUiThread { current = currentList()?.let { rowTitle(it, 0) } }
+                    current == expected
+                }
+            }
+            fun clickHostRow(position: Int, expected: ReaderCardLine) {
+                captured.clear()
+                val expectedFinished = finished.get() + 1
+                val fill = ReaderCards.articleFillInIntent(expected.token)
+                assertEquals("litz://rss-widget/${expected.token}", fill.dataString)
+                assertEquals(expected.token, fill.getStringExtra(ReaderCards.ARTICLE_TOKEN))
+                assertNull(fill.action)
+                assertNull(fill.component)
+                ui.runOnUiThread { currentList()?.setSelection(position) }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                ui.runOnUiThread {
+                    val rows = checkNotNull(currentList()) { "real host collection missing" }
+                    val first = rows.firstVisiblePosition
+                    check(position in first..rows.lastVisiblePosition) {
+                        "row $position not visible in $first..${rows.lastVisiblePosition}"
+                    }
+                    val child = checkNotNull(rows.getChildAt(position - first))
+                    rows.performItemClick(child, position, rows.adapter.getItemId(position))
+                }
+                waitHost("real host click row $position") {
+                    captured.isNotEmpty() && finished.get() >= expectedFinished
+                }
+                val launched = captured.first()
+                assertEquals(Destination.READ_YOU.action, launched.action)
+                assertEquals(MainActivity::class.java.name, launched.component?.className)
+                val uri = requireNotNull(launched.data)
+                assertEquals("litz", uri.scheme)
+                assertEquals("rss-widget", uri.host)
+                val token = requireNotNull(uri.lastPathSegment)
+                assertEquals(expected.token, token)
+                assertEquals(expected.token, launched.getStringExtra(ReaderCards.ARTICLE_TOKEN))
+                assertEquals(expected.id, ReaderCards.claimTarget(c, token))
+                val rendered = launched.toUri(Intent.URI_INTENT_SCHEME)
+                assertFalse(rendered.contains(expected.title))
+                assertFalse(rendered.contains(expected.id))
+                assertFalse(rendered.contains(who))
+                val replay = Intent(launched)
+                assertEquals(expected.token, ReaderCards.consumeArticle(replay))
+                assertNull(ReaderCards.consumeArticle(replay))
+            }
+
+            val invalidFill = ReaderCards.articleFillInIntent("not-a-token")
+            assertNull(invalidFill.data)
+            assertNull(invalidFill.action)
+            assertNull(invalidFill.getStringExtra(ReaderCards.ARTICLE_TOKEN))
+            val initial = ReaderCards.currentLines(c)
+            assertEquals(15, initial.size)
+            clickHostRow(5, initial[5])
+            clickHostRow(14, initial[14])
+            val oldTokens = initial.map { it.token }
+
+            val reversedRows = firstRows.reversed()
+            ReaderCards.publish(c, who, ReaderShelf(rows = reversedRows, directory = directory))
+            val reordered = ReaderCards.currentLines(c)
+            assertEquals(15, reordered.size)
+            assertTrue("reordered rows must rotate tokens", oldTokens.toSet().intersect(reordered.map { it.token }.toSet()).isEmpty())
+            assertNull(ReaderCards.claimTarget(c, oldTokens[5]))
+            assertNull(ReaderCards.claimTarget(c, oldTokens[14]))
+            awaitFirstTitle(reversedRows.first().entry.title)
+            clickHostRow(5, reordered[5])
+            clickHostRow(14, reordered[14])
+
+            ReaderSchedule.changed(c, other)
+            glance.edit().clear()
+                .putBoolean("enabled.$other", true).putString("mode.$other", "All")
+                .putLong("feed.$other", 0L).putLong("folder.$other", -1L)
+                .putBoolean("titles.$other", true).putInt("limit.$other", 15).apply()
+            ReaderCards.publish(c, other, ReaderShelf(rows = otherRows, directory = directory))
+            val switched = ReaderCards.currentLines(c)
+            assertEquals(15, switched.size)
+            assertTrue("account switch must invalidate old targets",
+                reordered.map { it.token }.toSet().intersect(switched.map { it.token }.toSet()).isEmpty())
+            assertNull(ReaderCards.claimTarget(c, reordered[5].token))
+            assertNull(ReaderCards.claimTarget(c, reordered[14].token))
+            awaitFirstTitle(otherRows.first().entry.title)
+            clickHostRow(5, switched[5])
+            clickHostRow(14, switched[14])
+
+            val liveTokens = ReaderCards.currentLines(c).map { it.token }
+            Part.READ_YOU.change(c, false)
+            assertTrue(ReaderCards.currentLines(c).isEmpty())
+            liveTokens.forEach { assertNull(ReaderCards.claimTarget(c, it)) }
+            assertEquals("RSS 已停用", ReaderCards.sample(c).title)
+            assertEquals(Destination.SETTINGS.action, ReaderCards.collectionOpenIntent(c).action)
+            waitHost("disabled host card") {
+                var title: String? = null
+                ui.runOnUiThread {
+                    title = (viewById(hv, R.id.inbox_title) as? TextView)?.text?.toString()
+                }
+                title == "RSS 已停用"
+            }
+        } finally {
+            app.unregisterActivityLifecycleCallbacks(lifecycle)
+            hostView?.let { hv ->
+                ui.runOnUiThread { (hv.parent as? ViewGroup)?.removeView(hv) }
+            }
+            runCatching { host.stopListening() }
+            runCatching { host.deleteAppWidgetId(hostId) }
+            runCatching { host.deleteHost() }
             if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
             ReaderSchedule.changed(c, priorOwner)
             restoreTestPrefs(sections, priorSections)

@@ -2,7 +2,6 @@
     android:id="@+id/inbox_row"
     android:layout_width="match_parent" android:layout_height="wrap_content"
     android:orientation="horizontal" android:gravity="center_vertical"
-    android:clickable="true" android:focusable="true"
     android:paddingTop="1dp" android:paddingBottom="1dp"
     android:background="@android:color/transparent">
     <TextView

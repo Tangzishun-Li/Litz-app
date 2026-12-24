@@ -17,9 +17,6 @@ import androidx.annotation.RequiresApi
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import site.litzs.pulse.MainActivity
@@ -169,6 +166,30 @@ internal object ReaderCards {
             .putExtra(ARTICLE_TOKEN, token),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+
+    /**
+     * Collection rows cannot carry individual direct PendingIntents safely. The
+     * ListView owns one mutable template, while each row fills only its local
+     * opaque token/data; the activity still validates ownership and current state.
+     */
+    internal fun collectionOpenIntent(c: Context): Intent = Intent(c, MainActivity::class.java).setAction(
+        if (Part.READ_YOU.enabled(c)) Destination.READ_YOU.action else Destination.SETTINGS.action,
+    )
+
+    private fun collectionOpen(c: Context): PendingIntent {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+        return PendingIntent.getActivity(c, 7803, collectionOpenIntent(c), flags)
+    }
+
+    internal fun articleFillInIntent(token: String): Intent =
+        if (tokenPattern.matches(token)) {
+            Intent()
+                .setData(Uri.parse("litz://rss-widget/" + token))
+                .putExtra(ARTICLE_TOKEN, token)
+        } else {
+            Intent()
+        }
 
     private fun refreshIntent(c: Context): PendingIntent = PendingIntent.getBroadcast(
         c, 7810,
@@ -410,11 +431,17 @@ internal object ReaderCards {
             status.lines.any { it.unread != null })
         return status.lines.mapIndexed { i, line ->
             val id = ((line.id.ifBlank { line.title }).hashCode().toLong() * 31L + i) and 0x7fffffffL
-            ReaderScrollRow(id, line, rowView(c, line, i == 0, plan))
+            ReaderScrollRow(id, line, rowView(c, line, i == 0, plan, collection = true))
         }
     }
 
-    private fun rowView(c: Context, line: ReaderCardLine, first: Boolean, plan: ReaderCardPlan): RemoteViews =
+    private fun rowView(
+        c: Context,
+        line: ReaderCardLine,
+        first: Boolean,
+        plan: ReaderCardPlan,
+        collection: Boolean,
+    ): RemoteViews =
         RemoteViews(c.packageName, R.layout.widget_rss_articles_row).apply {
             setTextViewText(R.id.inbox_row_title, line.title)
             setTextViewTextSize(R.id.inbox_row_title, TypedValue.COMPLEX_UNIT_SP,
@@ -424,10 +451,14 @@ internal object ReaderCards {
             setTextViewText(R.id.inbox_row_meta, meta)
             setTextViewTextSize(R.id.inbox_row_meta, TypedValue.COMPLEX_UNIT_SP, plan.rowMetaSizeSp)
             setViewVisibility(R.id.inbox_row_meta, if (plan.showMeta && meta.isNotBlank()) View.VISIBLE else View.GONE)
-            setOnClickPendingIntent(
-                R.id.inbox_row,
-                if (tokenPattern.matches(line.token)) articleOpen(c, line.token) else open(c),
-            )
+            if (collection) {
+                setOnClickFillInIntent(R.id.inbox_row, articleFillInIntent(line.token))
+            } else {
+                setOnClickPendingIntent(
+                    R.id.inbox_row,
+                    if (tokenPattern.matches(line.token)) articleOpen(c, line.token) else open(c),
+                )
+            }
             setContentDescription(
                 R.id.inbox_row,
                 line.title + (if (meta.isNotBlank()) "，" + meta else "") + "，打开文章",
@@ -442,7 +473,8 @@ internal object ReaderCards {
     /** Kept in a separate API-31 class so older runtimes never verify the collection API. */
     @RequiresApi(Build.VERSION_CODES.S)
     private object ScrollApi {
-        fun attach(view: RemoteViews, rows: List<Pair<Long, RemoteViews>>) {
+        fun attach(view: RemoteViews, rows: List<Pair<Long, RemoteViews>>, template: PendingIntent) {
+            view.setPendingIntentTemplate(R.id.inbox_list, template)
             val builder = RemoteViews.RemoteCollectionItems.Builder()
                 .setHasStableIds(true)
                 .setViewTypeCount(1)
@@ -510,15 +542,15 @@ internal object ReaderCards {
                 return@apply
             }
             setViewVisibility(R.id.inbox_message, View.GONE)
+            val liveCollection = !preview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
             val rows = status.lines.mapIndexed { i, line ->
                 val id = ((line.id.ifBlank { line.title }).hashCode().toLong() * 31L + i) and 0x7fffffffL
-                id to rowView(c, line, i == 0, plan)
+                id to rowView(c, line, i == 0, plan, collection = liveCollection)
             }
-            val liveCollection = !preview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
             if (liveCollection) {
                 setViewVisibility(R.id.inbox_rows, View.GONE)
                 setViewVisibility(R.id.inbox_list, View.VISIBLE)
-                ScrollApi.attach(this, rows)
+                ScrollApi.attach(this, rows, collectionOpen(c))
             } else {
                 setViewVisibility(R.id.inbox_list, View.GONE)
                 setViewVisibility(R.id.inbox_rows, View.VISIBLE)
@@ -615,13 +647,7 @@ class ReaderCardProvider : AppWidgetProvider() {
         if (intent.action == ReaderCards.REFRESH_ACTION) {
             val app = c.applicationContext
             if (!Part.READ_YOU.enabled(app) || !ReaderCards.allowWidgetRefresh(app)) return
-            val pending = goAsync()
-            CoroutineScope(Dispatchers.IO).launch {
-                try { ReaderSchedule.refreshNow(app) } finally {
-                    pending.finish()
-                    ReaderCards.redraw(app)
-                }
-            }
+            ReaderSchedule.requestWidgetRefresh(app)
             return
         }
         super.onReceive(c, intent)
