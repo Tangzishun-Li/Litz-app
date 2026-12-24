@@ -2,6 +2,7 @@ package site.litzs.pulse
 
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.graphics.toArgb
+import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -311,59 +312,67 @@ class QuotaStorageTest {
         }
     }
 
-    @Test fun fleetWidgetActionRejectedKeepsSnapshotUpdatedAtAndRefresh() = runBlocking {
+    private fun fleetRaw(now: Long, seen: Long = now - 1) =
+        """{"now":$now,"nodes":{"seoul":{"seen":$seen,"cpu":10,"memory":20}}}"""
+
+    private suspend fun withFleetState(
+        block: suspend (Context, SettingsRepository, SettingsState, Pairing) -> Unit,
+    ) {
         val fixture = InstrumentationRegistry.getInstrumentation()
         check(fixture.getArguments().getString("sandbox") == "1")
         check(PhoneIdentity.HUB == "https://test.invalid/pulse")
         val context = fixture.targetContext
         val repo = SettingsRepository(context)
-        val before = repo.current()
-        val profile = requireNotNull(before.pairing)
-        val scope = repo.quotaScope()
-        val revision = Part.revision.value
-        if (before.fleet == null) {
-            val seed =
-                """{"now":1000,"nodes":{"seoul":{"seen":999,"cpu":10,"memory":20}}}"""
-            assertNotEquals(
-                FleetSaveResult.Rejected,
-                repo.saveFleet(profile, seed, scope, revision),
-            )
+        val rawBefore = repo.fleetStateRawForTest()
+        val revisionBefore = Part.revision.value
+        val displayBefore = WidgetRefresh.snapshot(context, "DEVICES")
+        try {
+            val state = repo.current()
+            block(context, repo, state, requireNotNull(state.pairing))
+        } finally {
+            Part.revision.value = revisionBefore
+            repo.restoreFleetStateRawForTest(rawBefore)
+            WidgetRefresh.restore(context, "DEVICES", displayBefore)
         }
-        val stored = requireNotNull(repo.current().fleet)
-        check(stored.now > 1L)
-        val baseline = repo.current()
-        WidgetRefresh.clear(context, "DEVICES")
-        val snapshotBefore = repo.widgetSnapshot.first()
-        val refreshBefore = WidgetRefresh.snapshot(context, "DEVICES")
-        val late =
-            """{"now":${stored.now - 1},"nodes":{"seoul":{"seen":${stored.now - 2},"cpu":10,"memory":20}}}"""
-        val outcome =
-            runFleetWidgetRefresh(
-                context = context,
-                repository = repo,
-                settings = baseline,
-                startedRevision = revision,
-                fetch = { late },
+    }
+
+    @Test fun fleetWidgetActionRejectedKeepsSnapshotUpdatedAtAndRefresh() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
             )
-        assertEquals(FleetWidgetOutcome.REJECTED, outcome)
-        assertEquals(baseline, repo.current())
-        assertEquals(baseline.fleet, repo.current().fleet)
-        assertEquals(snapshotBefore, repo.widgetSnapshot.first())
-        assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
-        assertEquals(refreshBefore, WidgetRefresh.snapshot(context, "DEVICES"))
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val refreshBefore = WidgetRefresh.snapshot(context, "DEVICES")
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val outcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target - 1, target - 2) },
+                )
+            assertEquals(FleetWidgetOutcome.REJECTED, outcome)
+            assertEquals(baseline, repo.current())
+            assertEquals(baseline.fleet, repo.current().fleet)
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertEquals(refreshBefore, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > attemptBefore)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attemptBefore))
+        }
     }
 
     @Test fun fleetWidgetActionDisableReenableInFlightCannotCommit() = runBlocking {
-        val fixture = InstrumentationRegistry.getInstrumentation()
-        check(fixture.getArguments().getString("sandbox") == "1")
-        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
-        val context = fixture.targetContext
-        val repo = SettingsRepository(context)
-        val baseline = repo.current()
-        val revision = Part.revision.value
-        WidgetRefresh.clear(context, "DEVICES")
-        val snapshotBefore = repo.widgetSnapshot.first()
-        try {
+        withFleetState { context, repo, baseline, _ ->
+            val revision = Part.revision.value
+            WidgetRefresh.clear(context, "DEVICES")
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
             val outcome =
                 runFleetWidgetRefresh(
                     context = context,
@@ -386,10 +395,159 @@ class QuotaStorageTest {
             assertEquals(baseline, repo.current())
             assertEquals(snapshotBefore, repo.widgetSnapshot.first())
             assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > attemptBefore)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attemptBefore))
             assertFalse(WidgetRefresh.active(context, "DEVICES", null))
-        } finally {
+        }
+    }
+
+    @Test fun fleetWidgetActionAcceptedLeavesSnapshotUpdatedAtAndRefresh() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
             WidgetRefresh.clear(context, "DEVICES")
-            Part.revision.value = revision
+            val refreshBefore = WidgetRefresh.snapshot(context, "DEVICES")
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val outcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target) },
+                )
+            assertEquals(FleetWidgetOutcome.UNCHANGED, outcome)
+            assertEquals(target, repo.current().fleet?.now)
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertEquals(refreshBefore, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > attemptBefore)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attemptBefore))
+        }
+    }
+
+    @Test fun fleetWidgetActionAdvancedWritesSnapshotAndSuccessRefresh() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            repo.saveWidgetSnapshot(
+                repo.widgetSnapshot.first().copy(updatedAt = 1L, message = "旧读数", stationMessage = false)
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val outcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target + 1) },
+                )
+            assertEquals(FleetWidgetOutcome.SUCCEEDED, outcome)
+            val after = repo.current()
+            assertEquals(target + 1, after.fleet?.now)
+            val snapshotAfter = repo.widgetSnapshot.first()
+            assertTrue(snapshotAfter.updatedAt > 1L)
+            assertTrue(snapshotAfter.stationMessage)
+            assertTrue(snapshotAfter.message.contains("VPS 已刷新"))
+            val refreshAfter = WidgetRefresh.snapshot(context, "DEVICES")
+            assertEquals(1L, refreshAfter["DEVICES.ok"])
+            assertTrue(WidgetRefresh.active(context, "DEVICES", null))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > attemptBefore)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attemptBefore))
+        }
+    }
+
+    @Test fun fleetWidgetActionFailuresKeepSnapshotAndOnlyMarkRefreshFailure() = runBlocking {
+        withFleetState { context, repo, baseline, _ ->
+            WidgetRefresh.clear(context, "DEVICES")
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val networkOutcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { throw java.io.IOException("synthetic network failure") },
+                )
+            assertEquals(FleetWidgetOutcome.FAILED, networkOutcome)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+
+            WidgetRefresh.clear(context, "DEVICES")
+            val parseOutcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { "not-json" },
+                )
+            assertEquals(FleetWidgetOutcome.FAILED, parseOutcome)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+        }
+    }
+
+    @Test fun fleetRefreshWorkerRevisionScopeSwitchCannotWrite() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val baseline = before
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val revision = Part.revision.value
+            val target = maxOf(baseline.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            var updated = false
+            val outcome =
+                runFleetRefreshWorker(
+                    context = context,
+                    repo = repo,
+                    hookBetweenRevisionAndScope = {
+                        // Disable and re-enable between the worker's revision and
+                        // scope captures, as in the residual race window.
+                        Part.revision.value = revision + 1
+                        Part.revision.value = revision + 2
+                    },
+                    fetch = { fleetRaw(target) },
+                    updateWidget = { updated = true },
+                )
+            assertEquals(FleetWorkerOutcome.SKIPPED, outcome)
+            assertFalse(updated)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+
+            // Even if current revision equals the explicit revision passed to
+            // saveFleet, it must never override an older scope.moduleRevision.
+            val currentRevision = Part.revision.value
+            val oldScope = repo.quotaScope().copy(moduleRevision = revision)
+            assertEquals(
+                FleetSaveResult.Rejected,
+                repo.saveFleet(profile, fleetRaw(target), oldScope, currentRevision),
+            )
+            assertEquals(
+                FleetSaveResult.Rejected,
+                repo.saveFleetWithWidgetSnapshot(
+                    profile,
+                    fleetRaw(target),
+                    oldScope,
+                    "不应写入",
+                    currentRevision,
+                ),
+            )
+            assertFalse(repo.fleetCommitAllowed(profile, oldScope, currentRevision, null))
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
         }
     }
 

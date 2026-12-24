@@ -492,6 +492,43 @@ class SettingsRepository(context: Context) {
         scope: QuotaScope? = null,
         revision: Int? = null,
         attempt: Long? = null,
+    ): FleetSaveResult =
+        saveFleetInternal(profile, raw, scope, null, revision, attempt)
+
+    /**
+     * Commits the fleet snapshot and, only when the merge advanced the server
+     * clock, the widget success snapshot in one DataStore transaction. A
+     * disable/re-enable or identity change between the two writes is thus
+     * impossible.
+     */
+    internal suspend fun saveFleetWithWidgetSnapshot(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope?,
+        widgetMessage: String,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): FleetSaveResult =
+        saveFleetInternal(profile, raw, scope, widgetMessage, revision, attempt)
+
+    internal suspend fun fleetStateRawForTest(): Pair<String?, String?> =
+        safeData.first().let { it[keyFleet] to it[keyWidgetState] }
+
+    internal suspend fun restoreFleetStateRawForTest(state: Pair<String?, String?>) {
+        store.edit { prefs ->
+            val (fleet, widget) = state
+            if (fleet == null) prefs.remove(keyFleet) else prefs[keyFleet] = fleet
+            if (widget == null) prefs.remove(keyWidgetState) else prefs[keyWidgetState] = widget
+        }
+    }
+
+    private suspend fun saveFleetInternal(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope?,
+        widgetMessage: String?,
+        revision: Int?,
+        attempt: Long?,
     ): FleetSaveResult {
         var result = FleetSaveResult.Rejected
         store.edit {
@@ -524,6 +561,18 @@ class SettingsRepository(context: Context) {
             if (profile.url == PhoneIdentity.HUB)
                 ServiceProfile.updateLabels(RecoveredProfile.labels(labels))
             it[keyFleet] = stored.toString()
+            if (merge.result == FleetSaveResult.Advanced && widgetMessage != null) {
+                val base =
+                    WidgetState.fromJsonString(
+                        if (it[keyPhone] == null) null else it[keyWidgetState]
+                    )
+                it[keyWidgetState] =
+                    base.copy(
+                        updatedAt = System.currentTimeMillis(),
+                        stationMessage = true,
+                        message = widgetMessage,
+                    ).toJsonString()
+            }
             result = merge.result
         }
         if (result.applied && Part.DEVICES.enabled(app)) {

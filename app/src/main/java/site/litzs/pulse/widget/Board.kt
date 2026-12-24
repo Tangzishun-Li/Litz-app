@@ -122,16 +122,20 @@ internal object WidgetRefresh {
     fun snapshot(c: Context, key: String): Map<String, Any?> {
         val result = LinkedHashMap<String, Any?>()
         for ((name, value) in prefs(c).all) {
-            if (name.startsWith("$key.")) result[name] = value
+            if (name.startsWith("$key.") && name != "$key.attempt") result[name] = value
         }
         return result
     }
 
     fun restore(c: Context, key: String, snapshot: Map<String, Any?>) {
         val p = prefs(c)
+        val currentAttempt = p.getLong("$key.attempt", 0L)
         val edit = p.edit()
-        for (name in p.all.keys.filter { it.startsWith("$key.") }) edit.remove(name)
+        for (name in p.all.keys.filter { it.startsWith("$key.") && it != "$key.attempt" }) {
+            edit.remove(name)
+        }
         for ((name, value) in snapshot) {
+            if (name == "$key.attempt") continue
             when (value) {
                 is String -> edit.putString(name, value)
                 is Long -> edit.putLong(name, value)
@@ -141,6 +145,9 @@ internal object WidgetRefresh {
                 is Set<*> -> edit.putStringSet(name, value.filterIsInstance<String>().toSet())
             }
         }
+        // The attempt counter is monotonic: restoring display state must never
+        // make an older request's attempt match again.
+        edit.putLong("$key.attempt", currentAttempt)
         edit.apply()
     }
 

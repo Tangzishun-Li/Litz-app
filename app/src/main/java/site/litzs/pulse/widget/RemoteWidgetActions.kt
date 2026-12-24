@@ -304,12 +304,6 @@ internal suspend fun runFleetWidgetRefresh(
         glanceId?.let { id -> runCatching { RemoteWidget().update(context, id) } }
     }
     refreshWidget()
-    val previousSnapshot =
-        try {
-            repository.widgetSnapshot.first()
-        } catch (e: Exception) {
-            WidgetState()
-        }
     val fleetScope = repository.quotaScope()
     val profile = repository.networkPairing()
     if (profile == null) {
@@ -366,7 +360,16 @@ internal suspend fun runFleetWidgetRefresh(
         return failed()
     }
     if (!stillCurrent()) return canceled()
-    return when (repository.saveFleet(profile, raw, fleetScope, startedRevision, fleetAttempt)) {
+    return when (
+        repository.saveFleetWithWidgetSnapshot(
+            profile,
+            raw,
+            fleetScope,
+            "VPS 已刷新  " + widgetClock(),
+            startedRevision,
+            fleetAttempt,
+        )
+    ) {
         FleetSaveResult.Rejected -> {
             if (!stillCurrent()) return canceled()
             WidgetRefresh.restore(context, "DEVICES", refreshBefore)
@@ -381,21 +384,6 @@ internal suspend fun runFleetWidgetRefresh(
         }
         FleetSaveResult.Advanced -> {
             if (!stillCurrent()) return canceled()
-            val next =
-                previousSnapshot.copy(
-                    updatedAt = System.currentTimeMillis(),
-                    stationMessage = true,
-                    message = "VPS 已刷新  " + widgetClock(),
-                )
-            val stored =
-                repository.saveFleetWidgetSnapshot(
-                    profile,
-                    fleetScope,
-                    next,
-                    startedRevision,
-                    fleetAttempt,
-                )
-            if (!stored) return canceled()
             WidgetRefresh.complete(
                 context,
                 "DEVICES",

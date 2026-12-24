@@ -160,23 +160,44 @@ class FleetRefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
         val ctx = applicationContext
         if (!RefreshPlan.DEVICES.accept(ctx, inputData)) return Result.success()
         val repo = SettingsRepository(ctx)
-        val scope = repo.quotaScope()
-        val p = repo.networkPairing() ?: return Result.success()
-        val revision = Part.revision.value
-        return try {
-            val raw = PulseService.nodes(p)
-            if (!Part.DEVICES.enabled(ctx) || Part.revision.value != revision)
-                return Result.success()
-            Fleet.parse(raw)
-            val saved = repo.saveFleet(p, raw, scope, revision)
-            if (saved != FleetSaveResult.Advanced) return Result.failure()
-            RemoteWidget().updateAll(ctx)
-            Result.success()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            Result.failure()
+        return when (runFleetRefreshWorker(ctx, repo)) {
+            FleetWorkerOutcome.SUCCESS,
+            FleetWorkerOutcome.SKIPPED -> Result.success()
+            FleetWorkerOutcome.FAILURE -> Result.failure()
         }
+    }
+}
+
+internal enum class FleetWorkerOutcome {
+    SUCCESS,
+    FAILURE,
+    SKIPPED,
+}
+
+internal suspend fun runFleetRefreshWorker(
+    context: Context,
+    repo: SettingsRepository,
+    hookBetweenRevisionAndScope: suspend () -> Unit = {},
+    fetch: suspend (Pairing) -> String = { PulseService.nodes(it) },
+    updateWidget: suspend () -> Unit = { RemoteWidget().updateAll(context) },
+): FleetWorkerOutcome {
+    return try {
+        val revision = Part.revision.value
+        hookBetweenRevisionAndScope()
+        val scope = repo.quotaScope()
+        val p = repo.networkPairing() ?: return FleetWorkerOutcome.SKIPPED
+        val raw = fetch(p)
+        if (!Part.DEVICES.enabled(context) || Part.revision.value != revision)
+            return FleetWorkerOutcome.SKIPPED
+        Fleet.parse(raw)
+        val saved = repo.saveFleet(p, raw, scope, revision)
+        if (saved != FleetSaveResult.Advanced) return FleetWorkerOutcome.FAILURE
+        updateWidget()
+        FleetWorkerOutcome.SUCCESS
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        FleetWorkerOutcome.FAILURE
     }
 }
 

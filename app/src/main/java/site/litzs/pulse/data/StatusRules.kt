@@ -108,6 +108,9 @@ internal fun fleetSaveCommitAllowed(
     moduleEnabled &&
         attemptActive &&
         (expectedRevision == null || expectedRevision == currentRevision) &&
+        (expectedRevision == null ||
+            expectedScope?.moduleRevision == null ||
+            expectedRevision == expectedScope.moduleRevision) &&
         currentProfile == expectedProfile &&
         (expectedScope == null ||
             expectedScope.sameAccount(currentPairing, currentBinding, currentAuthEpoch))
