@@ -184,6 +184,15 @@ class WidgetDataCardsTest {
     }
 
     @Test
+    fun fleetRefreshCommitNeedsEnabledModuleIdentityRevisionAndLiveAttempt() {
+        assertTrue(fleetRefreshCommitAllowed(true, true, true, true))
+        assertFalse(fleetRefreshCommitAllowed(false, true, true, true))
+        assertFalse(fleetRefreshCommitAllowed(true, false, true, true))
+        assertFalse(fleetRefreshCommitAllowed(true, true, false, true))
+        assertFalse(fleetRefreshCommitAllowed(true, true, true, false))
+    }
+
+    @Test
     fun shelfRefreshDistinguishesFailureNoChangeAndPendingFailedState() {
         val now = 10_000L
         // A failed source writing a new token must stay pending, not auto-succeed.

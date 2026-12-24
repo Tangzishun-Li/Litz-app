@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import site.litzs.pulse.widget.WidgetRefresh
 
 private val Context.settingsDataStore: DataStore<Preferences> by
     preferencesDataStore(name = "remote_settings")
@@ -354,6 +355,7 @@ class SettingsRepository(context: Context) {
             pairing = prefs[keyPairing]?.let { runCatching { Pairing.parse(it) }.getOrNull() },
             binding = prefs[keyPhone].orEmpty(),
             authEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+            moduleRevision = Part.revision.value,
         )
 
     internal suspend fun quotaScope(): QuotaScope = quotaScopeOf(safeData.first())
@@ -484,10 +486,70 @@ class SettingsRepository(context: Context) {
         return current().pairing?.takeIf { it == pair }
     }
 
-    internal suspend fun saveFleet(profile: Pairing, raw: String): FleetSaveResult {
+    internal suspend fun saveFleet(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope? = null,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): FleetSaveResult =
+        saveFleetInternal(profile, raw, scope, null, revision, attempt)
+
+    /**
+     * Commits the fleet snapshot and, only when the merge advanced the server
+     * clock, the widget success snapshot in one DataStore transaction. A
+     * disable/re-enable or identity change between the two writes is thus
+     * impossible.
+     */
+    internal suspend fun saveFleetWithWidgetSnapshot(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope?,
+        widgetMessage: String,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): FleetSaveResult =
+        saveFleetInternal(profile, raw, scope, widgetMessage, revision, attempt)
+
+    internal suspend fun fleetStateRawForTest(): Pair<String?, String?> =
+        safeData.first().let { it[keyFleet] to it[keyWidgetState] }
+
+    internal suspend fun restoreFleetStateRawForTest(state: Pair<String?, String?>) {
+        store.edit { prefs ->
+            val (fleet, widget) = state
+            if (fleet == null) prefs.remove(keyFleet) else prefs[keyFleet] = fleet
+            if (widget == null) prefs.remove(keyWidgetState) else prefs[keyWidgetState] = widget
+        }
+    }
+
+    private suspend fun saveFleetInternal(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope?,
+        widgetMessage: String?,
+        revision: Int?,
+        attempt: Long?,
+    ): FleetSaveResult {
         var result = FleetSaveResult.Rejected
         store.edit {
-            if (it[keyPairing]?.let(Pairing::parse) != profile) return@edit
+            val currentProfile =
+                it[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            val expectedRevision = revision ?: scope?.moduleRevision
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = it[keyPhone],
+                    currentAuthEpoch = it[keyQuotaAuthEpoch] ?: 0L,
+                    expectedRevision = expectedRevision,
+                    currentRevision = Part.revision.value,
+                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+                )
+            ) return@edit
+            if (scope == null && it[keyPhone] != PhoneIdentity.fingerprint()) return@edit
             val incoming = JSONObject(raw)
             val labels =
                 if (profile.url == PhoneIdentity.HUB)
@@ -499,19 +561,145 @@ class SettingsRepository(context: Context) {
             if (profile.url == PhoneIdentity.HUB)
                 ServiceProfile.updateLabels(RecoveredProfile.labels(labels))
             it[keyFleet] = stored.toString()
+            if (merge.result == FleetSaveResult.Advanced && widgetMessage != null) {
+                val base =
+                    WidgetState.fromJsonString(
+                        if (it[keyPhone] == null) null else it[keyWidgetState]
+                    )
+                it[keyWidgetState] =
+                    base.copy(
+                        updatedAt = System.currentTimeMillis(),
+                        stationMessage = true,
+                        message = widgetMessage,
+                    ).toJsonString()
+            }
             result = merge.result
         }
-        if (Part.DEVICES.enabled(app)) {
+        if (result.applied && Part.DEVICES.enabled(app)) {
             val state = current()
-            if (state.pairing == profile) state.fleet?.let { logSamples(app, state, it) }
+            val latest = quotaScope()
+            val expectedRevision = revision ?: scope?.moduleRevision
+            if (
+                fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = state.pairing,
+                    expectedScope = scope,
+                    currentPairing = latest.pairing,
+                    currentBinding = latest.binding,
+                    currentAuthEpoch = latest.authEpoch,
+                    expectedRevision = expectedRevision,
+                    currentRevision = Part.revision.value,
+                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+                )
+            ) state.fleet?.let { logSamples(app, state, it) }
         }
         return result
     }
 
-    suspend fun sampleNote(profile: Pairing, message: String) {
-        store.edit {
-            if (it[keyPairing]?.let(Pairing::parse) == profile) it[keySampleNote] = message
+    internal suspend fun bindingCommitAllowed(profile: Pairing, scope: QuotaScope?): Boolean {
+        val prefs = safeData.first()
+        val currentProfile =
+            prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+        if (scope == null && prefs[keyPhone] != PhoneIdentity.fingerprint()) return false
+        return currentProfile == profile &&
+            (scope == null ||
+                scope.sameAccount(currentProfile, prefs[keyPhone], prefs[keyQuotaAuthEpoch] ?: 0L))
+    }
+
+    internal suspend fun fleetCommitAllowed(
+        profile: Pairing,
+        scope: QuotaScope?,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): Boolean {
+        if (!Part.DEVICES.enabled(app)) return false
+        val prefs = safeData.first()
+        val currentProfile =
+            prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+        val expectedRevision = revision ?: scope?.moduleRevision
+        return fleetSaveCommitAllowed(
+            moduleEnabled = Part.DEVICES.enabled(app),
+            expectedProfile = profile,
+            currentProfile = currentProfile,
+            expectedScope = scope,
+            currentPairing = currentProfile,
+            currentBinding = prefs[keyPhone],
+            currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+            expectedRevision = expectedRevision,
+            currentRevision = Part.revision.value,
+            attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+        ) && (scope != null || prefs[keyPhone] == PhoneIdentity.fingerprint())
+    }
+
+    internal suspend fun saveFleetWidgetSnapshot(
+        profile: Pairing,
+        scope: QuotaScope?,
+        state: WidgetState,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): Boolean {
+        var stored = false
+        store.edit { prefs ->
+            val currentProfile =
+                prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            val expectedRevision = revision ?: scope?.moduleRevision
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = prefs[keyPhone],
+                    currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+                    expectedRevision = expectedRevision,
+                    currentRevision = Part.revision.value,
+                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+                )
+            ) return@edit
+            if (scope == null && prefs[keyPhone] != PhoneIdentity.fingerprint()) return@edit
+            prefs[keyWidgetState] = state.toJsonString()
+            stored = true
         }
+        return stored
+    }
+
+    suspend fun sampleNote(profile: Pairing, message: String) {
+        sampleNote(profile, message, null)
+    }
+
+    internal suspend fun sampleNote(
+        profile: Pairing,
+        message: String,
+        scope: QuotaScope?,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): Boolean {
+        var stored = false
+        store.edit { prefs ->
+            val currentProfile =
+                prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            val expectedRevision = revision ?: scope?.moduleRevision
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = prefs[keyPhone],
+                    currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+                    expectedRevision = expectedRevision,
+                    currentRevision = Part.revision.value,
+                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+                )
+            ) return@edit
+            if (scope == null && prefs[keyPhone] != PhoneIdentity.fingerprint()) return@edit
+            prefs[keySampleNote] = message
+            stored = true
+        }
+        return stored
     }
 
     suspend fun setLegacyEnabled(enabled: Boolean) {

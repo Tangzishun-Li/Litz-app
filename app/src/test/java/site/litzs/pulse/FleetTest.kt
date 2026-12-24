@@ -6,8 +6,12 @@ import site.litzs.pulse.data.Fleet
 import site.litzs.pulse.data.FleetReceiptEffect
 import site.litzs.pulse.data.FleetSaveResult
 import site.litzs.pulse.data.NodeSample
+import site.litzs.pulse.data.Pairing
 import site.litzs.pulse.data.RouteFreshness
+import site.litzs.pulse.data.QuotaScope
+import site.litzs.pulse.data.applied
 import site.litzs.pulse.data.clockAt
+import site.litzs.pulse.data.fleetSaveCommitAllowed
 import site.litzs.pulse.data.fleetSaveResult
 import site.litzs.pulse.data.freshness
 import site.litzs.pulse.data.receiptEffect
@@ -225,5 +229,84 @@ class FleetTest {
         assertNotEquals(Freshness.Stale, unknown.sampleFreshness(sample, 0))
         assertTrue(unknown.clockAt(0).expired)
         assertFalse(unknown.live(sample, 0))
+    }
+
+    @Test
+    fun fleetCommitRequiresModuleProfileBindingAndAuthEpoch() {
+        val profile = Pairing("https://test.invalid/pulse", "fixture-token", "123456")
+        val scope = QuotaScope(profile, "fixture-phone", 4L)
+        assertTrue(
+            fleetSaveCommitAllowed(true, profile, profile, scope, profile, "fixture-phone", 4L)
+        )
+        assertFalse(
+            fleetSaveCommitAllowed(false, profile, profile, scope, profile, "fixture-phone", 4L)
+        )
+        assertFalse(
+            fleetSaveCommitAllowed(
+                true,
+                profile,
+                profile.copy(token = "other-token"),
+                scope,
+                profile.copy(token = "other-token"),
+                "fixture-phone",
+                4L,
+            )
+        )
+        assertFalse(
+            fleetSaveCommitAllowed(true, profile, null, scope, null, "fixture-phone", 4L)
+        )
+        assertFalse(
+            fleetSaveCommitAllowed(true, profile, profile, scope, profile, "other-phone", 4L)
+        )
+        assertFalse(
+            fleetSaveCommitAllowed(true, profile, profile, scope, profile, "fixture-phone", 5L)
+        )
+        assertFalse(
+            fleetSaveCommitAllowed(
+                true,
+                profile,
+                profile,
+                scope,
+                profile,
+                "fixture-phone",
+                4L,
+                expectedRevision = 1,
+                currentRevision = 2,
+            )
+        )
+        assertFalse(
+            fleetSaveCommitAllowed(
+                true,
+                profile,
+                profile,
+                scope,
+                profile,
+                "fixture-phone",
+                4L,
+                expectedRevision = 1,
+                currentRevision = 1,
+                attemptActive = false,
+            )
+        )
+        assertTrue(
+            fleetSaveCommitAllowed(
+                true,
+                profile,
+                profile,
+                scope,
+                profile,
+                "fixture-phone",
+                4L,
+                expectedRevision = 1,
+                currentRevision = 1,
+                attemptActive = true,
+            )
+        )
+        assertTrue(
+            fleetSaveCommitAllowed(true, profile, profile, null, profile, "ignored", 99L)
+        )
+        assertTrue(FleetSaveResult.Advanced.applied)
+        assertTrue(FleetSaveResult.Accepted.applied)
+        assertFalse(FleetSaveResult.Rejected.applied)
     }
 }

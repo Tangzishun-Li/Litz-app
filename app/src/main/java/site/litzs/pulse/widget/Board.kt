@@ -113,6 +113,50 @@ internal object WidgetRefresh {
 
     fun currentAttempt(c: Context, key: String): Long = prefs(c).getLong("$key.attempt", 0L)
 
+    fun active(c: Context, key: String, attempt: Long?): Boolean {
+        val p = prefs(c)
+        return p.getLong("$key.pending", 0L) > 0L &&
+            matchesAttempt(p.getLong("$key.attempt", 0L), attempt)
+    }
+
+    fun snapshot(c: Context, key: String): Map<String, Any?> {
+        val result = LinkedHashMap<String, Any?>()
+        for ((name, value) in prefs(c).all) {
+            if (name.startsWith("$key.") && name != "$key.attempt") result[name] = value
+        }
+        return result
+    }
+
+    fun restore(c: Context, key: String, snapshot: Map<String, Any?>) {
+        val p = prefs(c)
+        val currentAttempt = p.getLong("$key.attempt", 0L)
+        val edit = p.edit()
+        for (name in p.all.keys.filter { it.startsWith("$key.") && it != "$key.attempt" }) {
+            edit.remove(name)
+        }
+        for ((name, value) in snapshot) {
+            if (name == "$key.attempt") continue
+            when (value) {
+                is String -> edit.putString(name, value)
+                is Long -> edit.putLong(name, value)
+                is Int -> edit.putInt(name, value)
+                is Boolean -> edit.putBoolean(name, value)
+                is Float -> edit.putFloat(name, value)
+                is Set<*> -> edit.putStringSet(name, value.filterIsInstance<String>().toSet())
+            }
+        }
+        // The attempt counter is monotonic: restoring display state must never
+        // make an older request's attempt match again.
+        edit.putLong("$key.attempt", currentAttempt)
+        edit.apply()
+    }
+
+    fun abandon(c: Context, key: String, attempt: Long?) {
+        val p = prefs(c)
+        if (!matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return
+        clear(c, key)
+    }
+
     fun complete(c: Context, key: String, ok: Boolean, now: Long, attempt: Long? = null) {
         val p = prefs(c)
         if (attempt != null && !matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return
@@ -183,6 +227,14 @@ internal fun shelfRefreshOutcome(
 
 internal fun fleetRefreshOk(pairingAvailable: Boolean, updated: Boolean): Boolean =
     pairingAvailable && updated
+
+internal fun fleetRefreshCommitAllowed(
+    moduleEnabled: Boolean,
+    identityMatches: Boolean,
+    revisionMatches: Boolean,
+    attemptActive: Boolean,
+): Boolean =
+    moduleEnabled && identityMatches && revisionMatches && attemptActive
 
 internal fun sampleRefreshOk(pairingAvailable: Boolean, queued: Boolean): Boolean =
     pairingAvailable && queued

@@ -636,5 +636,21 @@ class MobileShelfTest {
         assertEquals(setOf(n1), storedOlder.linked.keys)
         assertNull(storedOlder.nodes["windows"])
         assertEquals(1040L, storedOlder.nodes["linux"]!!.seen)
+
+        val persisted =
+            JSONObject()
+                .put("now", 1000)
+                .put("_server_now", 1000)
+                .put("nodes", JSONObject().put("linux", node(999, 17)))
+        val late = mergeFleet(persisted.toString(), JSONObject().put("now", 999).put("nodes", JSONObject()))
+        assertEquals(FleetSaveResult.Rejected, late.result)
+        assertNull(late.json)
+        assertEquals(
+            FleetSaveResult.Advanced,
+            mergeFleet(
+                persisted.toString(),
+                JSONObject().put("now", 1001).put("nodes", JSONObject()),
+            ).result,
+        )
     }
 }
