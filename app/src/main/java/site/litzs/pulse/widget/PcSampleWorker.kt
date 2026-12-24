@@ -4,9 +4,11 @@ import android.content.Context
 import androidx.glance.appwidget.updateAll
 import androidx.work.*
 import java.io.IOException
-import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.*
 
 internal const val PC_SAMPLE_PENDING = "已请求 · 等待电脑采样"
@@ -22,37 +24,180 @@ internal suspend fun pcSampleCommitAllowed(
     repository.fleetCommitAllowed(profile, scope, requestRevision, attempt) &&
         site.litzs.pulse.data.Part.TOOLS.enabled(context)
 
+/**
+ * Stored pending text expires with its coordinator run; an old screenshot of
+ * the waiting note must not outlive the request deadline.
+ */
+internal fun pcSampleNote(
+    context: Context,
+    settings: SettingsState,
+    nowMs: Long = System.currentTimeMillis(),
+): String {
+    val note = settings.sampleNote
+    if (note != PC_SAMPLE_PENDING) return note
+    val profile = settings.pairing ?: return ""
+    val key = PcSampleCoordinator.profileKey(profile)
+    return if (PcSampleCoordinator.isLiveRun(context, key, nowMs)) note else ""
+}
+
 class PcSampleWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
     companion object {
-        private fun identity(profile: Pairing): String =
-            MessageDigest.getInstance("SHA-256")
-                .digest(profile.encoded().toByteArray())
-                .joinToString("") { "%02x".format(it) }
+        private fun workName(key: String) = "pc-sample-$key"
 
-        fun stop(context: Context, profile: Pairing) {
-            WorkManager.getInstance(context).cancelUniqueWork("pc-sample-" + identity(profile))
+        internal fun profileKey(profile: Pairing): String =
+            PcSampleCoordinator.profileKey(profile)
+
+        private fun workRequest(run: PcSampleRun): OneTimeWorkRequest =
+            OneTimeWorkRequestBuilder<PcSampleWorker>()
+                .setInputData(
+                    workDataOf(
+                        "profile" to run.profileKey,
+                        "created" to run.createdAt,
+                        "attempt" to (run.inputAttempt ?: -1L),
+                        "session" to run.sessionId,
+                    )
+                )
+                .build()
+
+        private fun enqueueSync(app: Context, key: String, run: PcSampleRun): Boolean {
+            WorkManager.getInstance(app)
+                .enqueueUniqueWork(workName(key), ExistingWorkPolicy.REPLACE, workRequest(run))
+            return true
         }
 
-        fun enqueue(context: Context, profile: Pairing, attempt: Long? = null) {
-            if (
-                !site.litzs.pulse.data.Part.TOOLS.enabled(context) ||
-                    !site.litzs.pulse.data.Part.DEVICES.enabled(context)
-            )
-                return
-            val key = identity(profile)
-            val request =
-                OneTimeWorkRequestBuilder<PcSampleWorker>()
-                    .setInputData(
-                        workDataOf(
-                            "profile" to key,
-                            "created" to System.currentTimeMillis(),
-                            "attempt" to (attempt ?: -1L),
+        private suspend fun enqueueVerified(
+            context: Context,
+            key: String,
+            run: PcSampleRun,
+        ): Boolean =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = context.applicationContext
+                    val wm = WorkManager.getInstance(app)
+                    val request = workRequest(run)
+                    val operation =
+                        wm.enqueueUniqueWork(
+                            workName(key),
+                            ExistingWorkPolicy.REPLACE,
+                            request,
                         )
-                    )
-                    .build()
-            WorkManager.getInstance(context)
-                .enqueueUniqueWork("pc-sample-" + key, ExistingWorkPolicy.KEEP, request)
+                    operation.result.get(2, TimeUnit.SECONDS)
+                    val infos =
+                        wm.getWorkInfosForUniqueWork(workName(key))
+                            .get(2, TimeUnit.SECONDS)
+                    infos.any { it.id == request.id }
+                }.getOrDefault(false)
+            }
+
+        fun stop(context: Context, profile: Pairing) {
+            val key = profileKey(profile)
+            runCatching {
+                WorkManager.getInstance(context.applicationContext)
+                    .cancelUniqueWork(workName(key))
+            }
+            PcSampleCoordinator.cancel(context.applicationContext, key)
+        }
+
+        fun cancelAll(context: Context) {
+            val app = context.applicationContext
+            val keys = PcSampleCoordinator.cancelAll(app)
+            if (keys.isNotEmpty()) {
+                val wm = runCatching { WorkManager.getInstance(app) }.getOrNull()
+                keys.forEach { key ->
+                    runCatching { wm?.cancelUniqueWork(workName(key)) }
+                }
+            }
+        }
+
+        fun onAuthorizationChanged(context: Context) {
+            cancelAll(context)
+        }
+
+        /**
+         * Synchronous compatibility entry used by older callers. New UI calls
+         * [enqueueOrAttach] so enqueue acceptance is verified and waiters attach
+         * to a live request instead of relying on KEEP.
+         */
+        fun enqueue(
+            context: Context,
+            profile: Pairing,
+            attempt: Long? = null,
+        ): PcSampleEnqueueResult {
+            val app = context.applicationContext
+            if (!Part.TOOLS.enabled(app) || !Part.DEVICES.enabled(app))
+                return PcSampleEnqueueResult(PcSampleEnqueueOutcome.REJECTED)
+            val key = profileKey(profile)
+            val now = System.currentTimeMillis()
+            val decision =
+                PcSampleCoordinator.request(
+                    app,
+                    key,
+                    inputAttempt = attempt,
+                    waiterAttempt = attempt,
+                    requestedAtMs = now,
+                    nowMs = now,
+                )
+            if (decision.outcome != PcSampleEnqueueOutcome.STARTED) return decision
+            val run =
+                PcSampleCoordinator.current(app, key)?.takeIf {
+                    it.sessionId == decision.sessionId &&
+                        it.status == PcSampleRunStatus.RUNNING
+                } ?: return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
+            val ok = runCatching { enqueueSync(app, key, run) }.getOrDefault(false)
+            if (!ok) {
+                PcSampleCoordinator.abortStart(app, key, decision.sessionId)
+                return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
+            }
+            return PcSampleEnqueueResult(PcSampleEnqueueOutcome.STARTED, decision.sessionId)
+        }
+
+        internal suspend fun enqueueOrAttach(
+            context: Context,
+            profile: Pairing,
+            waiterAttempt: Long? = null,
+            requestedAtMs: Long = System.currentTimeMillis(),
+            nowMs: Long = System.currentTimeMillis(),
+            enqueue: suspend (String, PcSampleRun) -> Boolean = { name, run ->
+                enqueueVerified(context, name, run)
+            },
+        ): PcSampleEnqueueResult {
+            val app = context.applicationContext
+            if (!Part.TOOLS.enabled(app) || !Part.DEVICES.enabled(app))
+                return PcSampleEnqueueResult(PcSampleEnqueueOutcome.REJECTED)
+            val key = profileKey(profile)
+            val decision =
+                PcSampleCoordinator.request(
+                    app,
+                    key,
+                    inputAttempt = waiterAttempt,
+                    waiterAttempt = waiterAttempt,
+                    requestedAtMs = requestedAtMs,
+                    nowMs = nowMs,
+                )
+            if (decision.outcome != PcSampleEnqueueOutcome.STARTED) return decision
+            val run =
+                PcSampleCoordinator.current(app, key)?.takeIf {
+                    it.sessionId == decision.sessionId &&
+                        it.status == PcSampleRunStatus.RUNNING
+                } ?: return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
+            val ok = runCatching { enqueue(workName(key), run) }.getOrDefault(false)
+            if (!ok) {
+                PcSampleCoordinator.abortStart(app, key, decision.sessionId)
+                return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
+            }
+            val after =
+                PcSampleCoordinator.current(app, key)?.takeIf {
+                    it.sessionId == decision.sessionId
+                }
+            if (after != null && after.status != PcSampleRunStatus.RUNNING) {
+                return PcSampleEnqueueResult(
+                    PcSampleEnqueueOutcome.COMPLETED,
+                    decision.sessionId,
+                    after.resultOk,
+                )
+            }
+            return PcSampleEnqueueResult(PcSampleEnqueueOutcome.STARTED, decision.sessionId)
         }
     }
 
@@ -68,46 +213,71 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
     }
 
     override suspend fun doWork(): Result {
-        val attempt = inputData.getLong("attempt", -1L)
+        val submittedAttempt = inputData.getLong("attempt", -1L)
+        val sessionId = inputData.getLong("session", -1L)
+        val inputProfileKey = inputData.getString("profile").orEmpty()
+        val tracked = sessionId > 0L
         val app = applicationContext
-        val requestRevision = site.litzs.pulse.data.Part.revision.value
-        val requestAttempt = attempt.takeIf { it >= 0L }
+        val requestRevision = Part.revision.value
+        val requestAttempt = submittedAttempt.takeIf { it >= 0L }
         val repo = SettingsRepository(app)
         val widget = RemoteWidget()
-        suspend fun cancelWidget() {
-            if (attempt >= 0L) {
-                WidgetRefresh.abandon(app, "DEVICES", attempt)
-                runCatching { widget.updateAll(app) }
-            }
-        }
-        suspend fun finishWidget(ok: Boolean, identityAllowed: Boolean = true) {
-            if (attempt >= 0L) {
-                if (
-                    !site.litzs.pulse.data.Part.DEVICES.enabled(app) ||
-                        !site.litzs.pulse.data.Part.TOOLS.enabled(app) ||
-                        site.litzs.pulse.data.Part.revision.value != requestRevision ||
-                        !identityAllowed ||
-                        !WidgetRefresh.active(app, "DEVICES", attempt)
-                ) {
-                    WidgetRefresh.abandon(app, "DEVICES", attempt)
-                    runCatching { widget.updateAll(app) }
-                    return
-                }
-                WidgetRefresh.complete(
+
+        fun sessionLive(): Boolean =
+            !tracked ||
+                PcSampleCoordinator.isLiveSession(
                     app,
-                    "DEVICES",
-                    ok,
-                    System.currentTimeMillis() / 1000,
-                    attempt,
+                    inputProfileKey,
+                    sessionId,
+                    System.currentTimeMillis(),
                 )
+
+        fun sessionOwned(): Boolean =
+            !tracked || PcSampleCoordinator.owns(app, inputProfileKey, sessionId)
+
+        suspend fun cancelWidget() {
+            if (tracked) {
+                PcSampleCoordinator.cancel(app, inputProfileKey, sessionId)
+            } else if (submittedAttempt >= 0L) {
+                WidgetRefresh.abandon(app, "DEVICES", submittedAttempt)
+            }
+            runCatching { widget.updateAll(app) }
+        }
+
+        suspend fun finishEarlyFailure(identityAllowed: Boolean = true) {
+            if (tracked) {
+                PcSampleCoordinator.finish(
+                    app,
+                    inputProfileKey,
+                    sessionId,
+                    false,
+                    System.currentTimeMillis(),
+                ) { false }
+                runCatching { widget.updateAll(app) }
+            } else if (submittedAttempt >= 0L) {
+                if (
+                    !identityAllowed ||
+                        !Part.DEVICES.enabled(app) ||
+                        !Part.TOOLS.enabled(app) ||
+                        Part.revision.value != requestRevision ||
+                        !WidgetRefresh.active(app, "DEVICES", submittedAttempt)
+                ) {
+                    WidgetRefresh.abandon(app, "DEVICES", submittedAttempt)
+                } else {
+                    WidgetRefresh.complete(
+                        app,
+                        "DEVICES",
+                        false,
+                        System.currentTimeMillis() / 1000,
+                        submittedAttempt,
+                    )
+                }
                 runCatching { widget.updateAll(app) }
             }
         }
-        if (
-            !site.litzs.pulse.data.Part.TOOLS.enabled(app) ||
-                !site.litzs.pulse.data.Part.DEVICES.enabled(app)
-        ) {
-            finishWidget(false)
+
+        if (!Part.TOOLS.enabled(app) || !Part.DEVICES.enabled(app)) {
+            finishEarlyFailure()
             return Result.success()
         }
         val scope = repo.quotaScope()
@@ -115,18 +285,99 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
         val profile =
             settings.pairing
                 ?: run {
-                    finishWidget(false)
+                    finishEarlyFailure()
                     return Result.success()
                 }
-        if (identity(profile) != inputData.getString("profile")) {
+        val expectedProfileKey = profileKey(profile)
+
+        suspend fun finishWidget(ok: Boolean, identityAllowed: Boolean = true) {
+            if (tracked) {
+                val nowMs = System.currentTimeMillis()
+                val waiter =
+                    PcSampleCoordinator.waiter(app, inputProfileKey, sessionId)
+                val baseAllowed =
+                    identityAllowed &&
+                        Part.DEVICES.enabled(app) &&
+                        Part.TOOLS.enabled(app) &&
+                        Part.revision.value == requestRevision &&
+                        pcSampleCommitAllowed(
+                            app,
+                            repo,
+                            profile,
+                            scope,
+                            requestRevision,
+                            requestAttempt,
+                        )
+                val waiterAllowed =
+                    waiter != null &&
+                        baseAllowed &&
+                        pcSampleCommitAllowed(
+                            app,
+                            repo,
+                            profile,
+                            scope,
+                            requestRevision,
+                            waiter,
+                        )
+                val finished =
+                    PcSampleCoordinator.finish(
+                        app,
+                        inputProfileKey,
+                        sessionId,
+                        ok && baseAllowed,
+                        nowMs,
+                    ) { candidate -> candidate == waiter && waiterAllowed }
+                if (finished != null) runCatching { widget.updateAll(app) }
+                return
+            }
+            if (submittedAttempt < 0L) return
+            if (
+                !Part.DEVICES.enabled(app) ||
+                    !Part.TOOLS.enabled(app) ||
+                    Part.revision.value != requestRevision ||
+                    !identityAllowed ||
+                    !WidgetRefresh.active(app, "DEVICES", submittedAttempt)
+            ) {
+                WidgetRefresh.abandon(app, "DEVICES", submittedAttempt)
+                runCatching { widget.updateAll(app) }
+                return
+            }
+            WidgetRefresh.complete(
+                app,
+                "DEVICES",
+                ok,
+                System.currentTimeMillis() / 1000,
+                submittedAttempt,
+            )
+            runCatching { widget.updateAll(app) }
+        }
+
+        if (expectedProfileKey != inputProfileKey) {
             finishWidget(false, identityAllowed = false)
             return Result.success()
         }
-        val deadline = inputData.getLong("created", 0L) + 112_000
+
+        val deadline = inputData.getLong("created", 0L) + PcSampleCoordinator.DEADLINE_MS
         suspend fun commitAllowed(): Boolean =
-            pcSampleCommitAllowed(app, repo, profile, scope, requestRevision, requestAttempt)
+            sessionLive() &&
+                pcSampleCommitAllowed(
+                    app,
+                    repo,
+                    profile,
+                    scope,
+                    requestRevision,
+                    requestAttempt,
+                )
         suspend fun note(message: String): Boolean {
-            val written = repo.sampleNote(profile, message, scope, requestRevision, requestAttempt)
+            if (!sessionOwned()) return false
+            val written =
+                repo.sampleNote(
+                    profile,
+                    message,
+                    scope,
+                    requestRevision,
+                    requestAttempt,
+                )
             if (written) runCatching { widget.updateAll(app) }
             return written
         }
@@ -145,7 +396,14 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 cancelWidget()
                 return Result.success()
             }
-            val savedFleet = repo.saveFleet(profile, fleet, scope, requestRevision, requestAttempt)
+            val savedFleet =
+                repo.saveFleet(
+                    profile,
+                    fleet,
+                    scope,
+                    requestRevision,
+                    requestAttempt,
+                )
             if (!savedFleet.applied) {
                 if (!commitAllowed()) {
                     cancelWidget()
@@ -155,7 +413,8 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 }
                 return Result.success()
             }
-            val device = Fleet.parse(fleet).desktop?.id.orEmpty().ifEmpty { profile.rustdesk }
+            val device =
+                Fleet.parse(fleet).desktop?.id.orEmpty().ifEmpty { profile.rustdesk }
             val job = retryRead { PulseService.requestSample(profile, device) }
             if (!note(PC_SAMPLE_PENDING)) {
                 cancelWidget()
@@ -180,12 +439,21 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 when (status) {
                     "complete" -> {
                         val raw = retryRead { PulseService.nodes(profile) }
-                        require(Fleet.parse(raw).pcMetrics?.id == device) { "未收到电脑读数" }
+                        require(Fleet.parse(raw).pcMetrics?.id == device) {
+                            "未收到电脑读数"
+                        }
                         if (!commitAllowed()) {
                             cancelWidget()
                             return Result.success()
                         }
-                        val saved = repo.saveFleet(profile, raw, scope, requestRevision, requestAttempt)
+                        val saved =
+                            repo.saveFleet(
+                                profile,
+                                raw,
+                                scope,
+                                requestRevision,
+                                requestAttempt,
+                            )
                         if (saved != FleetSaveResult.Advanced) {
                             if (!commitAllowed()) {
                                 cancelWidget()
@@ -227,7 +495,8 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 note(
                     when (e) {
                         is PulseServiceError,
-                        is IllegalArgumentException -> e.localizedMessage ?: "采样请求未完成"
+                        is IllegalArgumentException ->
+                            e.localizedMessage ?: "采样请求未完成"
                         else -> "监控服务暂未连通"
                     }
                 )

@@ -54,7 +54,8 @@ class RemoteWidgetActions : ActionCallback {
                 SettingsState()
             }
         if (action == "sample") {
-            val now = System.currentTimeMillis() / 1000
+            val requestedAtMs = System.currentTimeMillis()
+            val now = requestedAtMs / 1000
             if (
                 !site.litzs.pulse.data.Part.DEVICES.enabled(context) ||
                     site.litzs.pulse.data.Part.revision.value != startedRevision
@@ -97,16 +98,42 @@ class RemoteWidgetActions : ActionCallback {
             if (!began) return
             val sampleAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
             runCatching { RemoteWidget().update(context, glanceId) }
-            val queued =
-                runCatching { PcSampleWorker.enqueue(context, profile, sampleAttempt) }.isSuccess
-            if (!queued) {
-                WidgetRefresh.complete(
-                    context,
-                    "DEVICES",
-                    sampleRefreshOk(true, false),
-                    now,
-                    sampleAttempt,
-                )
+            val result =
+                try {
+                    PcSampleWorker.enqueueOrAttach(
+                        context = context,
+                        profile = profile,
+                        waiterAttempt = sampleAttempt,
+                        requestedAtMs = requestedAtMs,
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
+                }
+            when (result.outcome) {
+                PcSampleEnqueueOutcome.STARTED,
+                PcSampleEnqueueOutcome.ATTACHED -> Unit
+                PcSampleEnqueueOutcome.COMPLETED -> {
+                    WidgetRefresh.complete(
+                        context,
+                        "DEVICES",
+                        sampleRefreshOk(true, result.resultOk == true),
+                        System.currentTimeMillis() / 1000,
+                        sampleAttempt,
+                    )
+                }
+                PcSampleEnqueueOutcome.FAILED,
+                PcSampleEnqueueOutcome.REJECTED,
+                PcSampleEnqueueOutcome.ALREADY_RUNNING -> {
+                    WidgetRefresh.complete(
+                        context,
+                        "DEVICES",
+                        sampleRefreshOk(true, false),
+                        System.currentTimeMillis() / 1000,
+                        sampleAttempt,
+                    )
+                }
             }
             runCatching { RemoteWidget().update(context, glanceId) }
             return

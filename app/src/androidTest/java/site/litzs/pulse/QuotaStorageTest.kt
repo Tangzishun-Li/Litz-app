@@ -349,6 +349,24 @@ class QuotaStorageTest {
         }
     }
 
+    private suspend fun withPcSampleState(
+        block: suspend (Context, Pairing) -> Unit,
+    ) {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val profile = Pairing(PhoneIdentity.HUB, "device-signature", "123456", "", "")
+        PcSampleWorker.cancelAll(context)
+        WidgetRefresh.clear(context, "DEVICES")
+        try {
+            block(context, profile)
+        } finally {
+            PcSampleWorker.cancelAll(context)
+            WidgetRefresh.clear(context, "DEVICES")
+        }
+    }
+
     @Test fun fleetWidgetActionRejectedKeepsSnapshotUpdatedAtAndRefresh() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
@@ -725,6 +743,369 @@ class QuotaStorageTest {
             )
         } finally {
             WidgetRefresh.clear(context, "DEVICES")
+        }
+    }
+
+    @Test fun pcSampleAppFirstAttachesWidgetWaiterAndCompletesOnce() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            val started =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+            assertEquals(1, launches)
+            val key = PcSampleWorker.profileKey(profile)
+            assertNull(PcSampleCoordinator.current(context, key)?.waiterAttempt)
+
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val attached =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = 1_000_500L,
+                    nowMs = 1_001_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.ATTACHED, attached.outcome)
+            assertEquals(1, launches)
+            assertEquals(attempt, PcSampleCoordinator.current(context, key)?.waiterAttempt)
+
+            val finished =
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    started.sessionId,
+                    true,
+                    1_002_000L,
+                ) { it == attempt }
+            assertNotNull(finished)
+            assertTrue(finished!!.resultOk)
+            assertTrue(finished.waiterCompleted)
+            assertEquals(1, launches)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", 1_003L, 0L).phase,
+            )
+            assertFalse(WidgetRefresh.active(context, "DEVICES", null, 1_004L))
+        }
+    }
+
+    @Test fun pcSampleWidgetFirstReusesRunForAppAndCompletesWaiter() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val started =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+            assertEquals(1, launches)
+            val key = PcSampleWorker.profileKey(profile)
+            assertEquals(attempt, PcSampleCoordinator.current(context, key)?.waiterAttempt)
+
+            val app =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = 1_000_100L,
+                    nowMs = 1_000_200L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.ALREADY_RUNNING, app.outcome)
+            assertEquals(1, launches)
+
+            val finished =
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    started.sessionId,
+                    true,
+                    1_002_000L,
+                ) { it == attempt }
+            assertNotNull(finished)
+            assertTrue(finished!!.resultOk)
+            assertTrue(finished.waiterCompleted)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", 1_003L, 0L).phase,
+            )
+            assertEquals(1, launches)
+        }
+    }
+
+    @Test fun pcSampleTimeoutOldTaskRetryReplacesAndIgnoresOldCompletion() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            val old =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, old.outcome)
+            assertEquals(1, launches)
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val expiredNow = 1_000_000L + PcSampleCoordinator.DEADLINE_MS + 1L
+            val retry =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = expiredNow - 1L,
+                    nowMs = expiredNow,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, retry.outcome)
+            assertNotEquals(old.sessionId, retry.sessionId)
+            assertEquals(2, launches)
+            val key = PcSampleWorker.profileKey(profile)
+            assertNull(
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    old.sessionId,
+                    true,
+                    expiredNow + 500L,
+                ) { true }
+            )
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.done"])
+            assertTrue(
+                WidgetRefresh.active(
+                    context,
+                    "DEVICES",
+                    attempt,
+                    expiredNow / 1000L + 1L,
+                )
+            )
+            val finished =
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    retry.sessionId,
+                    true,
+                    expiredNow + 1_000L,
+                ) { it == attempt }
+            assertNotNull(finished)
+            assertTrue(finished!!.resultOk)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", expiredNow / 1000L + 2L, 0L).phase,
+            )
+            assertEquals(2, launches)
+        }
+    }
+
+    @Test fun pcSampleWaiterCancelledOnDisableOrAuthorizationChange() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val started =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+            val key = PcSampleWorker.profileKey(profile)
+            PcSampleWorker.cancelAll(context)
+            assertNull(PcSampleCoordinator.current(context, key))
+            assertFalse(WidgetRefresh.snapshot(context, "DEVICES").containsKey("DEVICES.pending"))
+            assertNull(
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    started.sessionId,
+                    true,
+                    1_002_000L,
+                ) { true }
+            )
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", 1_003L, 0L).phase,
+            )
+
+            val other = Pairing(PhoneIdentity.HUB, "device-signature", "654321", "", "")
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    2_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val otherAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val otherStarted =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = other,
+                    waiterAttempt = otherAttempt,
+                    requestedAtMs = 2_000_000L,
+                    nowMs = 2_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, otherStarted.outcome)
+            PcSampleWorker.onAuthorizationChanged(context)
+            assertNull(
+                PcSampleCoordinator.current(
+                    context,
+                    PcSampleWorker.profileKey(other),
+                )
+            )
+            assertNull(
+                PcSampleCoordinator.finish(
+                    context,
+                    PcSampleWorker.profileKey(other),
+                    otherStarted.sessionId,
+                    true,
+                    2_001_000L,
+                ) { true }
+            )
+            assertFalse(WidgetRefresh.snapshot(context, "DEVICES").containsKey("DEVICES.pending"))
+            assertEquals(2, launches)
+        }
+    }
+
+    @Test fun pcSampleEnqueueFailureAndStalePendingNoteNeverLookSuccessful() = runBlocking {
+        withPcSampleState { context, profile ->
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val failed =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ -> false },
+                )
+            assertEquals(PcSampleEnqueueOutcome.FAILED, failed.outcome)
+            assertNull(
+                PcSampleCoordinator.current(
+                    context,
+                    PcSampleWorker.profileKey(profile),
+                )
+            )
+            WidgetRefresh.complete(
+                context,
+                "DEVICES",
+                sampleRefreshOk(true, false),
+                1_001L,
+                attempt,
+            )
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", 1_002L, 0L).phase,
+            )
+
+            val withPending = SettingsState(pairing = profile, sampleNote = PC_SAMPLE_PENDING)
+            assertEquals("", pcSampleNote(context, withPending, 1_000_000L))
+            val started =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ -> true },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+            assertEquals(PC_SAMPLE_PENDING, pcSampleNote(context, withPending, 1_000_001L))
+            assertEquals(
+                "",
+                pcSampleNote(
+                    context,
+                    withPending,
+                    1_000_000L + PcSampleCoordinator.DEADLINE_MS + 1L,
+                ),
+            )
         }
     }
 

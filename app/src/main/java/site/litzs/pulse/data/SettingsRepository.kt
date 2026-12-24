@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import site.litzs.pulse.widget.PcSampleWorker
 import site.litzs.pulse.widget.WidgetRefresh
 
 private val Context.settingsDataStore: DataStore<Preferences> by
@@ -335,6 +336,8 @@ class SettingsRepository(context: Context) {
             bumpQuotaAuth(it)
         }
         withContext(NonCancellable) {
+            PcSampleWorker.cancelAll(app)
+            setSampleNoteForStop()
             try {
                 site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
             } finally {
@@ -388,6 +391,8 @@ class SettingsRepository(context: Context) {
         }
         // A binding change can dismiss the screen and cancel its coroutine.
         withContext(NonCancellable) {
+            PcSampleWorker.cancelAll(app)
+            setSampleNoteForStop()
             try {
                 try {
                     CloudCache.unpair(app)
@@ -419,6 +424,8 @@ class SettingsRepository(context: Context) {
             bumpQuotaAuth(prefs)
         }
         withContext(NonCancellable) {
+            PcSampleWorker.cancelAll(app)
+            setSampleNoteForStop()
             try {
                 try {
                     OwnedTraffic.stop(app, forget = true)

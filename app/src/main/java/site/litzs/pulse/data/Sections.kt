@@ -89,6 +89,7 @@ enum class Part(val title: String, val explanation: String) {
             if (this == AI) wm.cancelUniqueWork("quota_document_refresh")
             if (this == DEVICES || this == TOOLS) {
                 repo.current().pairing?.let { PcSampleWorker.stop(app, it) }
+                PcSampleWorker.cancelAll(app)
                 repo.setSampleNoteForStop()
                 if (this == TOOLS) repo.setLegacyEnabled(false)
             }

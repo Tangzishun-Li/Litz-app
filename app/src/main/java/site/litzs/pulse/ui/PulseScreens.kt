@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 import site.litzs.pulse.data.*
 
 private val clockFormat =
@@ -88,6 +89,7 @@ fun DesktopTools(settings: SettingsState, ui: PulseUi, onPair: () -> Unit) {
     val device = Part.DEVICES in LocalParts.current
     val reading = settings.savedPcMetrics
     val context = LocalContext.current
+    val sampleScope = rememberCoroutineScope()
     Heading("电脑工具", if(settings.rustEnabled) "主电脑  ·  RustDesk" else "主电脑")
     ComputerActionsEntry(settings.rustEnabled)
     val monitor = settings.pairing!=null && (ServiceProfile.migrated || settings.fleet?.desktop!=null)
@@ -142,11 +144,26 @@ fun DesktopTools(settings: SettingsState, ui: PulseUi, onPair: () -> Unit) {
             }
             Spacer(Modifier.height(13.dp))
             Small(reading?.let { "上次采样  " + pulseTime(it.at) } ?: "还没有采样记录")
-            if (settings.sampleNote.isNotBlank()) Small(settings.sampleNote, Lime, lines = 4)
+            val sampleNote = site.litzs.pulse.widget.pcSampleNote(context, settings)
+            if (sampleNote.isNotBlank()) Small(sampleNote, Lime, lines = 4)
             FilledTonalButton(
                 onClick = {
-                    settings.pairing?.let {
-                        site.litzs.pulse.widget.PcSampleWorker.enqueue(context, it)
+                    settings.pairing?.let { profile ->
+                        sampleScope.launch {
+                            val result =
+                                site.litzs.pulse.widget.PcSampleWorker.enqueueOrAttach(
+                                    context,
+                                    profile,
+                                )
+                            if (
+                                result.outcome ==
+                                    site.litzs.pulse.widget.PcSampleEnqueueOutcome.FAILED ||
+                                    result.outcome ==
+                                        site.litzs.pulse.widget.PcSampleEnqueueOutcome.REJECTED
+                            ) {
+                                Toast.makeText(context, "未能开始电脑采样", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 }
             ) {
