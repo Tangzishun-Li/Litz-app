@@ -84,6 +84,29 @@ internal enum class FleetSaveResult {
     Advanced,
 }
 
+internal val FleetSaveResult.applied: Boolean
+    get() = this != FleetSaveResult.Rejected
+
+/**
+ * A network action may only commit while its module is still enabled and the
+ * exact profile, installation binding, and authorization epoch captured before
+ * the request are unchanged. A disable/re-enable cycle changes the epoch or the
+ * action attempt and therefore cannot resurrect the old request.
+ */
+internal fun fleetSaveCommitAllowed(
+    moduleEnabled: Boolean,
+    expectedProfile: Pairing,
+    currentProfile: Pairing?,
+    expectedScope: QuotaScope?,
+    currentPairing: Pairing?,
+    currentBinding: String?,
+    currentAuthEpoch: Long,
+): Boolean =
+    moduleEnabled &&
+        currentProfile == expectedProfile &&
+        (expectedScope == null ||
+            expectedScope.sameAccount(currentPairing, currentBinding, currentAuthEpoch))
+
 internal fun fleetSaveResult(incomingNow: Long, previousHighWater: Long): FleetSaveResult {
     val incoming = incomingNow.coerceAtLeast(0L)
     val previous = previousHighWater.coerceAtLeast(0L)
@@ -212,3 +235,9 @@ internal fun Subscription.quotaReading(now: Long, failed: Boolean = false): Quot
 }
 
 internal fun Subscription.quotaFreshness(now: Long): Freshness = quotaReading(now).freshness
+
+/** Windows that may be shown on pages and widget card faces for this reading. */
+internal fun Subscription.quotaCardWindows(
+    now: Long,
+    failed: Boolean = false,
+): List<QuotaWindow> = quotaReading(now, failed).windows

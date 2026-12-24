@@ -10,12 +10,13 @@ import java.util.Locale
 import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import site.litzs.pulse.data.AppDefaults
+import site.litzs.pulse.data.applied
+import site.litzs.pulse.data.nearestSubscription
 import site.litzs.pulse.data.RemoteClient
 import site.litzs.pulse.data.SettingsRepository
 import site.litzs.pulse.data.SettingsState
 import site.litzs.pulse.data.SystemStatus
 import site.litzs.pulse.data.WidgetState
-import site.litzs.pulse.data.nearestSubscription
 
 /** 小组件按钮动作： 读 DataStore 配置 -> 短连接（8s 内）request -> 写回快照 -> 触发 Widget update。 */
 class RemoteWidgetActions : ActionCallback {
@@ -42,6 +43,7 @@ class RemoteWidgetActions : ActionCallback {
                 else -> site.litzs.pulse.data.Part.TOOLS
             }
         if (!part.enabled(context)) return
+        val startedRevision = site.litzs.pulse.data.Part.revision.value
         val repository = SettingsRepository(context)
         val settings =
             try {
@@ -51,6 +53,13 @@ class RemoteWidgetActions : ActionCallback {
             }
         if (action == "sample") {
             val now = System.currentTimeMillis() / 1000
+            if (
+                !site.litzs.pulse.data.Part.DEVICES.enabled(context) ||
+                    site.litzs.pulse.data.Part.revision.value != startedRevision
+            ) {
+                runCatching { RemoteWidget().update(context, glanceId) }
+                return
+            }
             val profile = settings.pairing
             if (profile == null || !site.litzs.pulse.data.Part.TOOLS.enabled(context)) {
                 if (
@@ -119,6 +128,8 @@ class RemoteWidgetActions : ActionCallback {
 
         var snapshot = previous.copy(updatedAt = System.currentTimeMillis(), stationMessage = false)
         if (action == "fleet" || action == "rss") {
+            val fleetScope =
+                if (action == "fleet") repository.quotaScope() else null
             val profile = repository.networkPairing() ?: run {
                 if (action == "fleet") {
                     WidgetRefresh.complete(
@@ -133,15 +144,50 @@ class RemoteWidgetActions : ActionCallback {
                 return
             }
             val ticket = site.litzs.pulse.data.RssRequests.generation.value
+            suspend fun fleetStillCurrent(): Boolean =
+                fleetRefreshCommitAllowed(
+                    moduleEnabled = site.litzs.pulse.data.Part.DEVICES.enabled(context),
+                    identityMatches = repository.fleetCommitAllowed(profile, fleetScope),
+                    revisionMatches =
+                        site.litzs.pulse.data.Part.revision.value == startedRevision,
+                    attemptActive =
+                        fleetAttempt != null &&
+                            WidgetRefresh.active(context, "DEVICES", fleetAttempt),
+                )
             var ok = false
+            var canceled = false
             val message =
                 try {
                     if (action == "fleet") {
                         val raw = site.litzs.pulse.data.PulseService.nodes(profile)
                         site.litzs.pulse.data.Fleet.parse(raw)
-                        repository.saveFleet(profile, raw)
-                        ok = true
-                        "VPS 已刷新  " + clock()
+                        if (!fleetStillCurrent()) {
+                            WidgetRefresh.abandon(context, "DEVICES", fleetAttempt)
+                            canceled = true
+                            ""
+                        } else {
+                            val saved = repository.saveFleet(profile, raw, fleetScope)
+                            when {
+                                !saved.applied -> {
+                                    if (!fleetStillCurrent()) {
+                                        WidgetRefresh.abandon(context, "DEVICES", fleetAttempt)
+                                        canceled = true
+                                        ""
+                                    } else {
+                                        "请求失败 · 数据较旧"
+                                    }
+                                }
+                                !fleetStillCurrent() -> {
+                                    WidgetRefresh.abandon(context, "DEVICES", fleetAttempt)
+                                    canceled = true
+                                    ""
+                                }
+                                else -> {
+                                    ok = true
+                                    "VPS 已刷新  " + clock()
+                                }
+                            }
+                        }
                     } else {
                         val service = site.litzs.pulse.data.PulseService
                         val index = service.feeds(profile, context, ticket)
@@ -157,6 +203,22 @@ class RemoteWidgetActions : ActionCallback {
                         else "网络或服务不可用"
                 }
             if (action == "fleet") {
+                if (canceled || !fleetStillCurrent()) {
+                    WidgetRefresh.abandon(context, "DEVICES", fleetAttempt)
+                    runCatching { RemoteWidget().update(context, glanceId) }
+                    return
+                }
+                val stored =
+                    repository.saveFleetWidgetSnapshot(
+                        profile,
+                        fleetScope,
+                        snapshot.copy(message = message, stationMessage = true),
+                    )
+                if (!stored) {
+                    WidgetRefresh.abandon(context, "DEVICES", fleetAttempt)
+                    runCatching { RemoteWidget().update(context, glanceId) }
+                    return
+                }
                 WidgetRefresh.complete(
                     context,
                     "DEVICES",
@@ -164,6 +226,8 @@ class RemoteWidgetActions : ActionCallback {
                     System.currentTimeMillis() / 1000,
                     fleetAttempt,
                 )
+                runCatching { RemoteWidget().update(context, glanceId) }
+                return
             }
             if (action == "rss" && !site.litzs.pulse.data.RssRequests.active(context, ticket)) return
             repository.saveWidgetSnapshot(snapshot.copy(message = message, stationMessage = true))

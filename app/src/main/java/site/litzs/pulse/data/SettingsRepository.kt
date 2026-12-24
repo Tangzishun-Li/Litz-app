@@ -484,10 +484,27 @@ class SettingsRepository(context: Context) {
         return current().pairing?.takeIf { it == pair }
     }
 
-    internal suspend fun saveFleet(profile: Pairing, raw: String): FleetSaveResult {
+    internal suspend fun saveFleet(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope? = null,
+    ): FleetSaveResult {
         var result = FleetSaveResult.Rejected
         store.edit {
-            if (it[keyPairing]?.let(Pairing::parse) != profile) return@edit
+            val currentProfile =
+                it[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            if (scope == null && it[keyPhone] != PhoneIdentity.fingerprint()) return@edit
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = it[keyPhone],
+                    currentAuthEpoch = it[keyQuotaAuthEpoch] ?: 0L,
+                )
+            ) return@edit
             val incoming = JSONObject(raw)
             val labels =
                 if (profile.url == PhoneIdentity.HUB)
@@ -501,17 +518,94 @@ class SettingsRepository(context: Context) {
             it[keyFleet] = stored.toString()
             result = merge.result
         }
-        if (Part.DEVICES.enabled(app)) {
+        if (result.applied && Part.DEVICES.enabled(app)) {
             val state = current()
-            if (state.pairing == profile) state.fleet?.let { logSamples(app, state, it) }
+            val latest = quotaScope()
+            if (
+                fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = state.pairing,
+                    expectedScope = scope,
+                    currentPairing = latest.pairing,
+                    currentBinding = latest.binding,
+                    currentAuthEpoch = latest.authEpoch,
+                )
+            ) state.fleet?.let { logSamples(app, state, it) }
         }
         return result
     }
 
-    suspend fun sampleNote(profile: Pairing, message: String) {
-        store.edit {
-            if (it[keyPairing]?.let(Pairing::parse) == profile) it[keySampleNote] = message
+    internal suspend fun fleetCommitAllowed(profile: Pairing, scope: QuotaScope?): Boolean {
+        if (!Part.DEVICES.enabled(app)) return false
+        val prefs = safeData.first()
+        val currentProfile =
+            prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+        return fleetSaveCommitAllowed(
+            moduleEnabled = Part.DEVICES.enabled(app),
+            expectedProfile = profile,
+            currentProfile = currentProfile,
+            expectedScope = scope,
+            currentPairing = currentProfile,
+            currentBinding = prefs[keyPhone],
+            currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+        )
+    }
+
+    internal suspend fun saveFleetWidgetSnapshot(
+        profile: Pairing,
+        scope: QuotaScope?,
+        state: WidgetState,
+    ): Boolean {
+        var stored = false
+        store.edit { prefs ->
+            val currentProfile =
+                prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = prefs[keyPhone],
+                    currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+                )
+            ) return@edit
+            prefs[keyWidgetState] = state.toJsonString()
+            stored = true
         }
+        return stored
+    }
+
+    suspend fun sampleNote(profile: Pairing, message: String) {
+        sampleNote(profile, message, null)
+    }
+
+    internal suspend fun sampleNote(
+        profile: Pairing,
+        message: String,
+        scope: QuotaScope?,
+    ): Boolean {
+        var stored = false
+        store.edit { prefs ->
+            val currentProfile =
+                prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = prefs[keyPhone],
+                    currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+                )
+            ) return@edit
+            prefs[keySampleNote] = message
+            stored = true
+        }
+        return stored
     }
 
     suspend fun setLegacyEnabled(enabled: Boolean) {

@@ -113,6 +113,18 @@ internal object WidgetRefresh {
 
     fun currentAttempt(c: Context, key: String): Long = prefs(c).getLong("$key.attempt", 0L)
 
+    fun active(c: Context, key: String, attempt: Long?): Boolean {
+        val p = prefs(c)
+        return p.getLong("$key.pending", 0L) > 0L &&
+            matchesAttempt(p.getLong("$key.attempt", 0L), attempt)
+    }
+
+    fun abandon(c: Context, key: String, attempt: Long?) {
+        val p = prefs(c)
+        if (!matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return
+        clear(c, key)
+    }
+
     fun complete(c: Context, key: String, ok: Boolean, now: Long, attempt: Long? = null) {
         val p = prefs(c)
         if (attempt != null && !matchesAttempt(p.getLong("$key.attempt", 0L), attempt)) return
@@ -183,6 +195,14 @@ internal fun shelfRefreshOutcome(
 
 internal fun fleetRefreshOk(pairingAvailable: Boolean, updated: Boolean): Boolean =
     pairingAvailable && updated
+
+internal fun fleetRefreshCommitAllowed(
+    moduleEnabled: Boolean,
+    identityMatches: Boolean,
+    revisionMatches: Boolean,
+    attemptActive: Boolean,
+): Boolean =
+    moduleEnabled && identityMatches && revisionMatches && attemptActive
 
 internal fun sampleRefreshOk(pairingAvailable: Boolean, queued: Boolean): Boolean =
     pairingAvailable && queued

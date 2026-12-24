@@ -12,6 +12,7 @@ import android.widget.RemoteViews
 import android.widget.TextView
 import java.io.IOException
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import site.litzs.pulse.data.*
 import site.litzs.pulse.desktop.PcRelay
@@ -277,6 +278,36 @@ class QuotaStorageTest {
                 assertTrue(multi.width > 0 && multi.height > 0)
                 multi.recycle()
             }
+        }
+    }
+
+    @Test fun fleetCommitRejectsDisabledDevicesWithoutTouchingCacheOrWidget() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(fixture.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val before = repo.current()
+        val profile = requireNotNull(before.pairing)
+        val prefs = context.getSharedPreferences("sections_v3", 0)
+        val wasEnabled = Part.DEVICES.enabled(context)
+        val scope = repo.quotaScope()
+        val now = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+        val raw = """{"now":$now,"nodes":{"seoul":{"seen":${now - 1},"cpu":10,"memory":20}}}"""
+        val widget = repo.widgetSnapshot.first()
+        try {
+            prefs.edit().putBoolean(Part.DEVICES.name, false).commit()
+            assertFalse(Part.DEVICES.enabled(context))
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, raw, scope))
+            assertEquals(before.fleet, repo.current().fleet)
+            assertFalse(
+                repo.saveFleetWidgetSnapshot(profile, scope, widget.copy(message = "不应写入"))
+            )
+            assertEquals(widget, repo.widgetSnapshot.first())
+            assertFalse(repo.sampleNote(profile, "不应写入", scope))
+            assertEquals(before.sampleNote, repo.current().sampleNote)
+        } finally {
+            prefs.edit().putBoolean(Part.DEVICES.name, wasEnabled).commit()
         }
     }
 

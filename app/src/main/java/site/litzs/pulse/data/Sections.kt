@@ -82,7 +82,10 @@ enum class Part(val title: String, val explanation: String) {
                     (app as site.litzs.pulse.LitzApplication).ruleEngine.stop()
                 }
             }
-            if (this == DEVICES) dismissChannel(app, "load")
+            if (this == DEVICES) {
+                dismissChannel(app, "load")
+                WidgetRefresh.clear(app, "DEVICES")
+            }
             if (this == AI) wm.cancelUniqueWork("quota_document_refresh")
             if (this == DEVICES || this == TOOLS) {
                 repo.current().pairing?.let { PcSampleWorker.stop(app, it) }

@@ -99,7 +99,8 @@ internal fun Board.quota(
         label("额度与余额", x, y + available * .2f, min(12f, available * .20f), Grey, w - pad - x)
         return
     }
-    val ordered = single?.currentQuotaWindows(now).orEmpty()
+    val ordered =
+        single?.let { it.quotaCardWindows(now, failed = it.id in failures) }.orEmpty()
     if (single != null && ordered.size == 1 && w >= 184 && h >= 85) {
         val win = ordered.first()
         val failed = single.id in failures
@@ -203,8 +204,9 @@ internal fun Board.quota(
             val y =
                 offset + plan.rowBand * .5f +
                     (i / plan.columns) * (plan.rowBand + plan.rowGap)
-            val failed = sub.id in failures
-            val low = sub.currentQuotaWindows(now).minByOrNull { it.remaining }
+            val reading = sub.quotaReading(now, failed = sub.id in failures)
+            val failed = reading.failed
+            val low = sub.quotaCardWindows(now, failed).minByOrNull { it.remaining }
             val text = when {
                 failed -> "同步失败"
                 !split && low != null && (low.label == "5h" || low.label == "7d") ->
@@ -232,9 +234,9 @@ internal fun Board.quota(
         val cw = room / columns
         val x = pad + cw * (i % cols + .5f)
         val y = start + (cellH + gap) * row
-        val windows = sub.currentQuotaWindows(now).sortedBy { it.remaining }
-        val win = windows.firstOrNull()
         val failed = sub.id in failures
+        val windows = sub.quotaCardWindows(now, failed).sortedBy { it.remaining }
+        val win = windows.firstOrNull()
         val extra = windows.getOrNull(1)
         val tint =
             if (failed) Grey

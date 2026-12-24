@@ -87,12 +87,15 @@ internal fun scanQuotaAlerts(
         tracked += subHash
         val measured = subscription.measuredAt
         val age = measured?.let { now - it }
+        val maxAge = minOf(maxAgeSeconds, subscription.quotaMaxAgeSeconds())
         if (
             subscription.id in failures ||
                 measured == null ||
+                measured <= 0L ||
                 measured < minMeasuredAt ||
+                now <= 0L ||
                 age == null ||
-                age !in 0..maxAgeSeconds
+                age !in 0L..maxAge
         ) {
             unavailable += subHash
             continue

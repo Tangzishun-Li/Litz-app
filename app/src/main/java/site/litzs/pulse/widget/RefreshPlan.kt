@@ -160,12 +160,16 @@ class FleetRefreshWorker(ctx: Context, params: WorkerParameters) : CoroutineWork
         val ctx = applicationContext
         if (!RefreshPlan.DEVICES.accept(ctx, inputData)) return Result.success()
         val repo = SettingsRepository(ctx)
+        val scope = repo.quotaScope()
         val p = repo.networkPairing() ?: return Result.success()
+        val revision = Part.revision.value
         return try {
             val raw = PulseService.nodes(p)
-            if (!Part.DEVICES.enabled(ctx)) return Result.success()
+            if (!Part.DEVICES.enabled(ctx) || Part.revision.value != revision)
+                return Result.success()
             Fleet.parse(raw)
-            repo.saveFleet(p, raw)
+            val saved = repo.saveFleet(p, raw, scope)
+            if (!saved.applied) return Result.failure()
             RemoteWidget().updateAll(ctx)
             Result.success()
         } catch (e: CancellationException) {

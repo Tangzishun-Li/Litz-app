@@ -167,7 +167,7 @@ internal fun quotaWidgetDescription(rows: List<Subscription>, now: Long, failure
     if (rows.isEmpty()) "添加 AI 订阅"
     else rows.joinToString("。") { row ->
         val failed = row.id in failures
-        val windows = row.currentQuotaWindows(now)
+        val windows = row.quotaCardWindows(now, failed)
         listOfNotNull(
             row.name,
             "最近同步失败".takeIf { failed },
