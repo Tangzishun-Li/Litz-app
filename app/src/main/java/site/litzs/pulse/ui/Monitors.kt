@@ -831,6 +831,7 @@ internal fun DeviceDetail(
 ) {
     val c = LocalContext.current
     val activeParts = LocalParts.current
+    val sampleScope = rememberCoroutineScope()
     val target = Device.visible(s).find { it.node == id }
     if (target == null) {
         Box(Modifier.padding(20.dp)) { Notice("设备已隐藏或已解除配对") }
@@ -966,11 +967,25 @@ internal fun DeviceDetail(
                 PanelBox {
                     Strong("主电脑按需采样")
                     Small("电脑上的采样开关需要手动开启。未运行时会保留历史读数。", lines = 3)
-                    if (s.sampleNote.isNotEmpty()) Small(s.sampleNote, Lime)
+                    val sampleNote = pcSampleNote(c, s)
+                    if (sampleNote.isNotEmpty()) Small(sampleNote, Lime)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             enabled = s.pairing != null && s.deviceToMeasure.isNotEmpty(),
-                            onClick = { s.pairing?.let { PcSampleWorker.enqueue(c, it) } },
+                            onClick = {
+                                s.pairing?.let { profile ->
+                                    sampleScope.launch {
+                                        val result = PcSampleWorker.enqueueOrAttach(c, profile)
+                                        if (
+                                            result.outcome == PcSampleEnqueueOutcome.FAILED ||
+                                                result.outcome == PcSampleEnqueueOutcome.REJECTED
+                                        ) {
+                                            Toast.makeText(c, "未能开始电脑采样", Toast.LENGTH_SHORT)
+                                                .show()
+                                        }
+                                    }
+                                }
+                            },
                         ) {
                             Text("采样一次")
                         }
