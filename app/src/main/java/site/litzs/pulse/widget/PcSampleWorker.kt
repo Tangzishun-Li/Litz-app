@@ -163,7 +163,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
          * to a live request instead of relying on KEEP.
          */
         @Deprecated("Use enqueueOrAttach so enqueue acceptance and waiters are verified")
-        fun enqueue(
+        internal fun enqueue(
             context: Context,
             profile: Pairing,
             attempt: Long? = null,
