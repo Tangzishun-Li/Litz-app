@@ -26,7 +26,16 @@ internal fun widgetReadings(settings: SettingsState, devices: List<Device>) =
             DeviceReading(device, pc?.cpu, pc?.memoryPercent?.toDouble(), pc?.at, emptyList())
         } else {
             val n = settings.fleet?.nodes?.get(device.node)
-            DeviceReading(device, n?.cpu, n?.memory, n?.seen, n?.history.orEmpty(), n?.disk)
+            // Omitted metrics stay unknown so cards render "—", never a fake 0%.
+            // Explicit zero values keep cpuKnown/memoryKnown/diskKnown and remain 0%.
+            DeviceReading(
+                device = device,
+                cpu = n?.takeIf { it.cpuKnown }?.cpu,
+                ram = n?.takeIf { it.memoryKnown }?.memory,
+                at = n?.seen?.takeIf { it > 0L },
+                history = n?.history.orEmpty(),
+                disk = n?.takeIf { it.diskKnown }?.disk,
+            )
         }
     }
 
@@ -34,7 +43,7 @@ private fun percent(v: Double?) = v?.roundToInt()?.toString()?.plus("%") ?: "—
 
 internal fun deviceDescription(rows: List<DeviceReading>) =
     rows.joinToString("。") {
-        "${it.device.title}，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，最近采样 ${pulseTime(it.at)}"
+        "${it.device.title}，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，磁盘 ${percent(it.disk)}，最近采样 ${pulseTime(it.at)}"
     }
 
 /** Per-card data fingerprint: only a real device reading change completes a pending refresh. */
@@ -44,7 +53,9 @@ internal fun deviceDataToken(settings: SettingsState): String = buildString {
         .append(pc?.memoryPercent)
     settings.fleet?.nodes?.toSortedMap()?.forEach { (key, node) ->
         append('|').append(key).append(':').append(node?.seen).append(':')
-            .append(node?.cpu).append(':').append(node?.memory).append(':').append(node?.disk)
+            .append(node?.cpuKnown).append(':').append(node?.cpu).append(':')
+            .append(node?.memoryKnown).append(':').append(node?.memory).append(':')
+            .append(node?.diskKnown).append(':').append(node?.disk)
     }
 }
 
