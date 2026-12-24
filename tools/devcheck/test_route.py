@@ -137,6 +137,51 @@ class PureClassificationTests(unittest.TestCase):
         self.assertFalse(mixed["full"])
         self.assertEqual({"docs", "macos"}, set(mixed["suites"]))
 
+    def test_malformed_or_ambiguous_paths_are_full(self):
+        bad_paths = [
+            " macos/evil.swift",
+            " docs/foo.md",
+            "docs/foo.md ",
+            "macos/evil.swift\t",
+            "C:/repo/docs/foo.md",
+            "c:\\repo\\docs\\foo.md",
+            "\\\\server\\share\\docs\\foo.md",
+            "macos\\App\\Litz.swift",
+            "/docs/foo.md",
+            "docs/foo.md/",
+            "docs//foo.md",
+            "./docs/foo.md",
+            "docs/./foo.md",
+            "docs/../macos/evil.swift",
+            "docs/\tfoo.md",
+            "docs/foo.md\n",
+            "docs/\x00foo.md",
+            "",
+        ]
+        for path in bad_paths:
+            with self.subTest(path=path):
+                result = self.classify(path)
+                self.assertTrue(result["full"], path)
+                self.assertEqual(list(route.ALL_SUITES), result["suites"])
+                self.assertIn("uncertain", result["areas"])
+                self.assertTrue(any("uncertain" in r for r in result["reasons"]))
+
+    def test_normal_chinese_filenames_are_supported(self):
+        docs = self.classify("docs/中文说明.md", "docs/中文 说明.md")
+        self.assertFalse(docs["full"])
+        self.assertEqual(["docs"], docs["suites"])
+        self.assertTrue(any("中文说明.md" in r for r in docs["reasons"]))
+
+        desktop = self.classify("desktop/src/中文模块.txt")
+        self.assertFalse(desktop["full"])
+        self.assertEqual(["desktop"], desktop["suites"])
+
+        widget = self.classify(
+            "app/src/main/java/site/litzs/pulse/widget/中文小组件.kt"
+        )
+        self.assertFalse(widget["full"])
+        self.assertEqual({"build", "workspace"}, set(widget["suites"]))
+
     def test_swift_mac_widgets_and_auth(self):
         mac = self.classify("macos/App/Litz.swift")
         self.assertFalse(mac["full"])
@@ -293,6 +338,16 @@ class PureClassificationTests(unittest.TestCase):
 
 
 class GitCliTests(unittest.TestCase):
+    def test_chinese_untracked_filename_supported(self):
+        with GitSandbox() as repo:
+            base = repo.commit_base({"docs/a.md": "base docs\n"})
+            repo.write("docs/中文说明.md", "合成中文文档\n")
+            _, result = repo.run_route(base)
+            self.assertFalse(result["full"])
+            self.assertEqual(["docs"], result["suites"])
+            reasons = "\n".join(result["reasons"])
+            self.assertIn("docs/中文说明.md", reasons)
+
     def test_uncommitted_staged_untracked_and_ignored(self):
         with GitSandbox() as repo:
             base = repo.commit_base(

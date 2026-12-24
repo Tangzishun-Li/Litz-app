@@ -218,11 +218,34 @@ _READER_TOKENS = (
 )
 
 
+def _path_validation_error(path: object) -> str | None:
+    """Reject ambiguous/malformed changed paths without normalizing them."""
+
+    if not isinstance(path, str):
+        return "invalid path type"
+    if not path:
+        return "empty path"
+    if path != path.strip():
+        return "leading or trailing whitespace"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        return "control character in path"
+    if "\\" in path:
+        return "backslash path separator"
+    if re.match(r"^[A-Za-z]:", path):
+        return "drive-qualified path"
+    if path.startswith("/") or path.endswith("/"):
+        return "leading or trailing slash"
+    segments = path.split("/")
+    if any(segment == "" for segment in segments):
+        return "empty path segment"
+    if any(segment in {".", ".."} for segment in segments):
+        return "dot path segment"
+    return None
+
+
 def _norm(path: str) -> str:
-    value = path.replace("\\", "/").strip()
-    while value.startswith("./"):
-        value = value[2:]
-    return value.lower()
+    # Validation happens before this function; never strip or rewrite segments.
+    return path.lower()
 
 
 def _has_token(low: str, tokens: Sequence[str]) -> bool:
@@ -541,13 +564,12 @@ def _classify_test_path(low: str) -> _Rule | None:
 
 
 def _classify_path(raw_path: str) -> _Rule:
+    path_error = _path_validation_error(raw_path)
+    if path_error is not None:
+        display = raw_path if isinstance(raw_path, str) else repr(raw_path)
+        return _full("uncertain", f"{path_error}: {display!r}")
     low = _norm(raw_path)
-    if (
-        not low
-        or low.startswith("/")
-        or "\x00" in low
-        or any(part in {"..", ""} for part in low.split("/"))
-    ):
+    if not low:
         return _full("uncertain", "invalid or unresolved path")
 
     # Workflows and automation are always full.
