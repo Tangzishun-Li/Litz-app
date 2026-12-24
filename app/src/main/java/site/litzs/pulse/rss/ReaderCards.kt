@@ -647,7 +647,8 @@ internal object ReaderCards {
         if (!Part.READ_YOU.enabled(c) || ReaderSchedule.owner(c) != who) return@synchronized
         val p = prefs(c)
         if (p.getString("account", null) != who) return@synchronized
-        if (p.getLong("syncedAt", 0L) != value) {
+        // Never lower a newer successful sync that landed while this refresh was running.
+        if (p.getLong("syncedAt", 0L) < value) {
             p.edit().putLong("syncedAt", value).apply()
             updateSync(c)
         }

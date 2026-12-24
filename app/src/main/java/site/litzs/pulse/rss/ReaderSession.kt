@@ -2,6 +2,8 @@ package site.litzs.pulse.rss
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +13,21 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jsoup.Jsoup
 import site.litzs.pulse.data.*
+
+/** Tracks only sync-time writes made by the current widget refresh coroutine. */
+internal class ReaderSyncWriteTracker : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ReaderSyncWriteTracker>
+    private var written = 0L
+    private var preserved = 0L
+
+    @Synchronized fun record(writtenAt: Long, before: Long) {
+        if (writtenAt <= 0L) return
+        if (before > preserved && before != written) preserved = before
+        if (writtenAt > written) written = writtenAt
+    }
+
+    @Synchronized fun snapshot(): Pair<Long, Long> = written to preserved
+}
 
 /** A foreground session owns one directory and one outbox. Closing the UI cancels
  * that session's network operations without cancelling the maintenance screen.
@@ -71,6 +88,7 @@ internal class ReaderSession(
     }
 
     private suspend fun <T> local(publish: Boolean = false, block: ReaderStore.() -> T): T = perform {
+        val tracker = currentCoroutineContext()[ReaderSyncWriteTracker]
         disk.withLock {
             checkSession(account)
             val job = currentCoroutineContext().job
@@ -85,6 +103,9 @@ internal class ReaderSession(
                         checkSession(account)
                         db.setTransactionSuccessful()
                         db.endTransaction()
+                        if (tracker != null && store.lastSyncedWrite > 0L) {
+                            tracker.record(store.lastSyncedWrite, store.syncedBeforeWrite)
+                        }
                         if (next != null) {
                             state.value = next
                             ReaderCards.publish(c, account, next)
@@ -169,9 +190,13 @@ internal class ReaderSession(
     suspend fun open() = local(true) { Unit }
 
     /** Failed/partial manual refresh restores persisted success time for later reopen. */
-    internal suspend fun restorePersistedSyncTime(seconds: Long) = local(publish = true) {
-        restoreSyncedAt(seconds)
+    internal suspend fun restorePersistedSyncTime(previous: Long, written: Long = 0L, preserved: Long = 0L) {
+        local(publish = true) {
+            restoreSyncedAt(previous, written, preserved)
+        }
     }
+
+    internal suspend fun persistedSyncTime(): Long = local { syncedAt() }
 
     // Reuse the foreground session's account fence, disk mutex and publication
     // path, including widget privacy. No network or provider outbox is involved.

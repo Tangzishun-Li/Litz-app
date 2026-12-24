@@ -42,6 +42,11 @@ internal class LocalFlag(val id: String, val value: Boolean, val touched: Long, 
 internal class ReaderStore(
     private val db: SQLiteDatabase, private val account: String, private val gateway: Boolean = false,
 ) {
+    internal var lastSyncedWrite: Long = 0L
+        private set
+    internal var syncedBeforeWrite: Long = 0L
+        private set
+
     init {
         if (db.version == 0) {
             db.execSQL("""CREATE TABLE sources(
@@ -167,7 +172,11 @@ internal class ReaderStore(
                     observed(Flag.Star, item.id, item.starred, observedAt), item.id)
             }
         }
-        meta("synced", (now / 1000).toString())
+        val written = now / 1000
+        val before = syncedAt()
+        meta("synced", written.toString())
+        lastSyncedWrite = written
+        syncedBeforeWrite = before
         if (rememberPage) meta(query.pageKey, batch.next.orEmpty())
         run("DELETE FROM interests WHERE expires<=?", now)
         val days = list("SELECT value FROM meta WHERE key='archive'") { getInt(0) }.firstOrNull() ?: 0
@@ -175,8 +184,18 @@ internal class ReaderStore(
         prune(keepFlags, null)
     }
 
-    internal fun restoreSyncedAt(seconds: Long) {
-        if (seconds > 0L) meta("synced", seconds.toString())
+    internal fun syncedAt(): Long =
+        list("SELECT value FROM meta WHERE key='synced'") { getString(0) }.firstOrNull()?.toLongOrNull() ?: 0L
+
+    /**
+     * Roll back only this refresh's write (or an older/none persisted value).
+     * A concurrent newer successful sync stays authoritative.
+     */
+    internal fun restoreSyncedAt(previous: Long, written: Long = 0L, preserved: Long = 0L) {
+        val current = syncedAt()
+        if (!(written > 0L && current == written) && current > previous) return
+        val target = maxOf(previous, preserved)
+        if (target > 0L) meta("synced", target.toString())
         else run("DELETE FROM meta WHERE key='synced'")
     }
 

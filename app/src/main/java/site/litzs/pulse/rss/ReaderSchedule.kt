@@ -317,20 +317,23 @@ internal object ReaderSchedule {
             if (session.account != who) return ""
             var previousPersisted = 0L
             var captured = false
+            val tracker = ReaderSyncWriteTracker()
             return try {
+                previousPersisted = session.persistedSyncTime()
                 session.open()
-                previousPersisted = session.shelf.value.directory.fetchedAt
                 captured = true
                 val page = withTimeoutOrNull(timeoutMs) {
-                    session.download(RssQuery(limit = 12), settings.pages, null)
+                    withContext(tracker) {
+                        session.download(RssQuery(limit = 12), settings.pages, null)
+                    }
                 }
                 when {
                     page == null -> {
-                        restorePersistedSync(session, previousPersisted)
+                        restorePersistedSync(session, previousPersisted, tracker)
                         "手动刷新超时"
                     }
                     session.warning != null -> {
-                        restorePersistedSync(session, previousPersisted)
+                        restorePersistedSync(session, previousPersisted, tracker)
                         "部分来源读取失败"
                     }
                     else -> "手动刷新完成 · " + page.items.size + " 篇"
@@ -338,13 +341,14 @@ internal object ReaderSchedule {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (captured) restorePersistedSync(session, previousPersisted)
+                if (captured) restorePersistedSync(session, previousPersisted, tracker)
                 "手动刷新失败"
             }
         }
         var session: ReaderSession? = null
         var previousPersisted = 0L
         var captured = false
+        val tracker = ReaderSyncWriteTracker()
         return try {
             val login = ReaderAccounts.load(app).login
             val remote = if (login != null) DirectReader.open(app, login, ticket) else {
@@ -354,19 +358,21 @@ internal object ReaderSchedule {
             }
             if (remote.account != who) return ""
             val reader = ReaderSession(app, remote).also { session = it }
+            previousPersisted = reader.persistedSyncTime()
             reader.open()
-            previousPersisted = reader.shelf.value.directory.fetchedAt
             captured = true
             val page = withTimeoutOrNull(timeoutMs) {
-                reader.download(RssQuery(limit = 12), settings.pages, null)
+                withContext(tracker) {
+                    reader.download(RssQuery(limit = 12), settings.pages, null)
+                }
             }
             when {
                 page == null -> {
-                    restorePersistedSync(reader, previousPersisted)
+                    restorePersistedSync(reader, previousPersisted, tracker)
                     "手动刷新超时"
                 }
                 reader.warning != null -> {
-                    restorePersistedSync(reader, previousPersisted)
+                    restorePersistedSync(reader, previousPersisted, tracker)
                     "部分来源读取失败"
                 }
                 else -> "手动刷新完成 · " + page.items.size + " 篇"
@@ -374,16 +380,21 @@ internal object ReaderSchedule {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            if (captured) session?.let { restorePersistedSync(it, previousPersisted) }
+            if (captured) session?.let { restorePersistedSync(it, previousPersisted, tracker) }
             "手动刷新失败"
         } finally {
             session?.stop()
         }
     }
 
-    private suspend fun restorePersistedSync(session: ReaderSession, seconds: Long) {
+    private suspend fun restorePersistedSync(
+        session: ReaderSession,
+        previous: Long,
+        tracker: ReaderSyncWriteTracker,
+    ) {
+        val (written, preserved) = tracker.snapshot()
         try {
-            session.restorePersistedSyncTime(seconds)
+            session.restorePersistedSyncTime(previous, written, preserved)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

@@ -139,6 +139,8 @@ class RssWorkflowTest {
         var gateRelease: CompletableDeferred<Unit>? = null
         var gateReturned: CompletableDeferred<Unit>? = null
         var gateNonCancellable: Boolean = false
+        var failStarted: CompletableDeferred<Unit>? = null
+        var failRelease: CompletableDeferred<Unit>? = null
         val fetches = CopyOnWriteArrayList<RssQuery>()
 
         override suspend fun directory(): RssSnapshot =
@@ -162,6 +164,8 @@ class RssWorkflowTest {
                 }
             }
             if (localOnly && failFeed != null && query.feed == failFeed) {
+                failStarted?.complete(Unit)
+                failRelease?.await()
                 throw java.io.IOException("synthetic partial source failure")
             }
             return RssBatch(
@@ -5871,6 +5875,188 @@ class RssWorkflowTest {
             assertEquals("reopened ReaderStore must keep the prior success time",
                 initialSync, ReaderCards.sample(c).syncedAt)
         } finally {
+            wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+            RssIntegration.stop()
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun widgetRefreshTimeoutKeepsParallelNewerSuccessTime() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w5311-worker-timeout-race", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val feeds = listOf(Feed(81, "河岸观察", "", 0, false, 9))
+        val remote = ControlledReader(who, feeds)
+        remote.items = listOf(
+            RssEntry("w5311-race-timeout-001", 81L, "超时竞态初始标题", "https://example.invalid/rt-1",
+                now - 600, "合成摘要", true, false, null, null),
+        )
+        val parallel = ControlledReader(who, feeds)
+        parallel.items = listOf(
+            RssEntry("w5311-race-timeout-002", 81L, "超时并行较新成功标题", "https://example.invalid/rt-2",
+                now - 300, "合成摘要", true, false, null, null),
+        )
+        val gateStarted = CompletableDeferred<Unit>()
+        val gateRelease = CompletableDeferred<Unit>()
+        val wm = WorkManager.getInstance(c)
+        val broadcast = Intent(c, ReaderCardProvider::class.java).setAction(ReaderCards.REFRESH_ACTION)
+        var other: ReaderSession? = null
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            val reader = ReaderSession(c, remote)
+            libraries.add(who)
+            RssIntegration.install(c, reader)
+            reader.open()
+            reader.download(RssQuery(limit = 12), 1, null)
+            val initialSync = ReaderCards.sample(c).syncedAt
+            assertTrue("seed must persist a local success time", initialSync > 0L)
+            remote.fetches.clear()
+            wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+            awaitLaterPersistedSecond(initialSync)
+            val second = ReaderSession(c, parallel).also { other = it }
+            second.open()
+
+            remote.mode = "gate"
+            remote.items = listOf(
+                RssEntry("w5311-race-timeout-003", 81L, "超时应被并行结果覆盖的标题", "https://example.invalid/rt-3",
+                    now - 200, "合成摘要", true, false, null, null),
+            )
+            remote.gateStarted = gateStarted
+            remote.gateRelease = gateRelease
+            val before = widgetWorkInfos().map { it.id }.toSet()
+            assertTrue(ReaderSchedule.requestWidgetRefresh(c, timeoutMs = 3_000L))
+            val work = requireNotNull(newWidgetWork(before))
+            withTimeout(10_000L) { gateStarted.await() }
+
+            second.download(RssQuery(limit = 12), 1, null)
+            val newer = ReaderCards.sample(c).syncedAt
+            assertTrue("parallel newer success must persist a later time", newer > initialSync)
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "超时并行较新成功标题" })
+
+            val finished = requireNotNull(awaitWidgetWork(work.id, 10_000L) { it.state.isFinished })
+            assertEquals("timed out refresh must fail", WorkInfo.State.FAILED, finished.state)
+            assertEquals("timeout must not roll back a newer parallel success time",
+                newer, ReaderCards.sample(c).syncedAt)
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "超时并行较新成功标题" })
+            assertFalse(ReaderCards.currentLines(c).any { it.title == "超时应被并行结果覆盖的标题" })
+            ReaderCards.clear(c)
+            assertEquals(0L, ReaderCards.sample(c).syncedAt)
+            second.open()
+            assertEquals("reopened ReaderStore must keep the newer parallel success time",
+                newer, ReaderCards.sample(c).syncedAt)
+        } finally {
+            gateRelease.complete(Unit)
+            other?.stop()
+            wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+            RssIntegration.stop()
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+        }
+    }
+
+    @Test fun widgetRefreshPartialFailureKeepsParallelNewerSuccessTime() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val who = readerScope("fixture", "w5311-worker-partial-race", java.util.UUID.randomUUID().toString())
+        val now = System.currentTimeMillis() / 1000
+        val feeds = listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9))
+        val remote = ControlledReader(who, feeds, localOnly = true)
+        remote.items = listOf(
+            RssEntry("w5311-race-partial-001", 81L, "部分竞态初始甲", "https://example.invalid/rp-1",
+                now - 600, "合成摘要", true, false, null, null),
+            RssEntry("w5311-race-partial-002", 82L, "部分竞态初始乙", "https://example.invalid/rp-2",
+                now - 500, "合成摘要", true, false, null, null),
+        )
+        val parallel = ControlledReader(who, feeds, localOnly = true)
+        parallel.items = listOf(
+            RssEntry("w5311-race-partial-003", 81L, "部分并行较新成功甲", "https://example.invalid/rp-3",
+                now - 300, "合成摘要", true, false, null, null),
+            RssEntry("w5311-race-partial-004", 82L, "部分并行较新成功乙", "https://example.invalid/rp-4",
+                now - 200, "合成摘要", true, false, null, null),
+        )
+        val failStarted = CompletableDeferred<Unit>()
+        val failRelease = CompletableDeferred<Unit>()
+        val wm = WorkManager.getInstance(c)
+        val broadcast = Intent(c, ReaderCardProvider::class.java).setAction(ReaderCards.REFRESH_ACTION)
+        var other: ReaderSession? = null
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, who)
+            glance.edit().clear().putBoolean("enabled.$who", true).putString("mode.$who", "All")
+                .putLong("feed.$who", 0L).putLong("folder.$who", -1L)
+                .putBoolean("titles.$who", true).putInt("limit.$who", 15).apply()
+            val reader = ReaderSession(c, remote)
+            libraries.add(who)
+            RssIntegration.install(c, reader)
+            reader.open()
+            reader.download(RssQuery(limit = 12), 1, null)
+            val initialSync = ReaderCards.sample(c).syncedAt
+            assertTrue("seed must persist a local success time", initialSync > 0L)
+            assertEquals(2, ReaderCards.currentLines(c).size)
+            remote.fetches.clear()
+            wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
+
+            remote.failFeed = 82L
+            remote.failStarted = failStarted
+            remote.failRelease = failRelease
+            remote.items = listOf(
+                RssEntry("w5311-race-partial-005", 81L, "部分失败已写标题", "https://example.invalid/rp-5",
+                    now - 180, "合成摘要", true, false, null, null),
+                RssEntry("w5311-race-partial-006", 82L, "部分失败未写标题", "https://example.invalid/rp-6",
+                    now - 160, "合成摘要", true, false, null, null),
+            )
+            glance.edit().remove("refreshAt").apply()
+            val before = widgetWorkInfos().map { it.id }.toSet()
+            ReaderCardProvider().onReceive(c, broadcast)
+            val work = requireNotNull(newWidgetWork(before))
+            withTimeout(10_000L) { failStarted.await() }
+
+            awaitLaterPersistedSecond(System.currentTimeMillis() / 1000)
+            val second = ReaderSession(c, parallel).also { other = it }
+            second.open()
+            second.download(RssQuery(limit = 12), 1, null)
+            val newer = ReaderCards.sample(c).syncedAt
+            assertTrue("parallel newer success must persist a later time", newer > initialSync)
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "部分并行较新成功乙" })
+
+            failRelease.complete(Unit)
+            val finished = requireNotNull(awaitWidgetWork(work.id, 10_000L) { it.state.isFinished })
+            assertEquals("partial source failure must fail the Worker", WorkInfo.State.FAILED, finished.state)
+            assertEquals("partial failure must not roll back a newer parallel success time",
+                newer, ReaderCards.sample(c).syncedAt)
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "部分并行较新成功乙" })
+            ReaderCards.clear(c)
+            assertEquals(0L, ReaderCards.sample(c).syncedAt)
+            second.open()
+            assertEquals("reopened ReaderStore must keep the newer parallel success time",
+                newer, ReaderCards.sample(c).syncedAt)
+        } finally {
+            failRelease.complete(Unit)
+            other?.stop()
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
             RssIntegration.stop()
             if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
