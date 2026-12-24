@@ -1109,6 +1109,148 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun pcSampleFinishSeesWaiterAttachedAfterBaseCheck() = runBlocking {
+        withFleetState { context, repo, _, profile ->
+            PcSampleWorker.cancelAll(context)
+            WidgetRefresh.clear(context, "DEVICES")
+            try {
+                val scope = repo.quotaScope()
+                val revision = Part.revision.value
+                var launches = 0
+                val nowMs = System.currentTimeMillis()
+                val started =
+                    PcSampleWorker.enqueueOrAttach(
+                        context = context,
+                        profile = profile,
+                        waiterAttempt = null,
+                        requestedAtMs = nowMs,
+                        nowMs = nowMs,
+                        enqueue = { _, _ ->
+                            launches++
+                            true
+                        },
+                    )
+                assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+                var attachAttempt = 0L
+                val finished =
+                    finishTrackedPcSample(
+                        context = context,
+                        repository = repo,
+                        profile = profile,
+                        scope = scope,
+                        inputProfileKey = PcSampleWorker.profileKey(profile),
+                        sessionId = started.sessionId,
+                        requestRevision = revision,
+                        requestAttempt = null,
+                        ok = true,
+                        beforeFinish = {
+                            val attachNow = System.currentTimeMillis()
+                            assertTrue(
+                                WidgetRefresh.begin(
+                                    context,
+                                    "DEVICES",
+                                    attachNow / 1000L,
+                                    pendingSeconds = 120L,
+                                    explicitCompletion = true,
+                                )
+                            )
+                            attachAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+                            val attached =
+                                PcSampleWorker.enqueueOrAttach(
+                                    context = context,
+                                    profile = profile,
+                                    waiterAttempt = attachAttempt,
+                                    requestedAtMs = attachNow,
+                                    nowMs = attachNow,
+                                    enqueue = { _, _ ->
+                                        throw AssertionError("attached waiter must not enqueue")
+                                    },
+                                )
+                            assertEquals(PcSampleEnqueueOutcome.ATTACHED, attached.outcome)
+                        },
+                    )
+                assertNotNull(finished)
+                assertTrue(finished!!.resultOk)
+                assertTrue(finished.waiterCompleted)
+                assertEquals(1, launches)
+                assertEquals(
+                    RefreshPhase.SUCCESS,
+                    WidgetRefresh.notice(
+                        context,
+                        "DEVICES",
+                        System.currentTimeMillis() / 1000L + 1L,
+                        0L,
+                    ).phase,
+                )
+            } finally {
+                PcSampleWorker.cancelAll(context)
+                WidgetRefresh.clear(context, "DEVICES")
+            }
+        }
+    }
+
+    @Test fun pcSampleAbortAfterConcurrentAttachClearsWaiter() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            var attachedAttempt = 0L
+            val nowMs = System.currentTimeMillis()
+            val result =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = nowMs,
+                    nowMs = nowMs,
+                    enqueue = { _, _ ->
+                        launches++
+                        val attachNow = System.currentTimeMillis()
+                        assertTrue(
+                            WidgetRefresh.begin(
+                                context,
+                                "DEVICES",
+                                attachNow / 1000L,
+                                pendingSeconds = 120L,
+                                explicitCompletion = true,
+                            )
+                        )
+                        attachedAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+                        val attached =
+                            PcSampleWorker.enqueueOrAttach(
+                                context = context,
+                                profile = profile,
+                                waiterAttempt = attachedAttempt,
+                                requestedAtMs = attachNow,
+                                nowMs = attachNow,
+                                enqueue = { _, _ ->
+                                    throw AssertionError("attached waiter must not enqueue")
+                                },
+                            )
+                        assertEquals(PcSampleEnqueueOutcome.ATTACHED, attached.outcome)
+                        false
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.FAILED, result.outcome)
+            assertEquals(1, launches)
+            assertNull(
+                PcSampleCoordinator.current(
+                    context,
+                    PcSampleWorker.profileKey(profile),
+                )
+            )
+            assertFalse(WidgetRefresh.snapshot(context, "DEVICES").containsKey("DEVICES.pending"))
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attachedAttempt))
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    System.currentTimeMillis() / 1000L + 1L,
+                    0L,
+                ).phase,
+            )
+        }
+    }
+
     @Test fun fleetRefreshWorkerRevisionScopeSwitchCannotWrite() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val baseline = before

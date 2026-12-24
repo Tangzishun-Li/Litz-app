@@ -232,6 +232,7 @@ internal object PcSampleCoordinator {
             val run = read(context, key)
             if (run != null && run.sessionId == sessionId && run.status == PcSampleRunStatus.RUNNING) {
                 write(context, key, null)
+                abandonWaiter(context, run.waiterAttempt)
                 run.waiterAttempt
             } else null
         }

@@ -7,6 +7,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import site.litzs.pulse.data.*
@@ -38,6 +39,48 @@ internal fun pcSampleNote(
     val profile = settings.pairing ?: return ""
     val key = PcSampleCoordinator.profileKey(profile)
     return if (PcSampleCoordinator.isLiveRun(context, key, nowMs)) note else ""
+}
+
+/**
+ * Finalizes a tracked worker run. Validation is supplied as a live condition
+ * and the coordinator reads the current waiter under its lock; a widget click
+ * attaching between worker checks must not be rejected by a stale snapshot.
+ */
+internal suspend fun finishTrackedPcSample(
+    context: Context,
+    repository: SettingsRepository,
+    profile: Pairing,
+    scope: QuotaScope,
+    inputProfileKey: String,
+    sessionId: Long,
+    requestRevision: Int,
+    requestAttempt: Long?,
+    ok: Boolean,
+    identityAllowed: Boolean = true,
+    beforeFinish: suspend () -> Unit = {},
+): PcSampleRunFinish? {
+    val baseAllowed =
+        identityAllowed &&
+            Part.DEVICES.enabled(context) &&
+            Part.TOOLS.enabled(context) &&
+            Part.revision.value == requestRevision &&
+            pcSampleCommitAllowed(
+                context,
+                repository,
+                profile,
+                scope,
+                requestRevision,
+                requestAttempt,
+            )
+    beforeFinish()
+    val nowMs = System.currentTimeMillis()
+    return PcSampleCoordinator.finish(
+        context,
+        inputProfileKey,
+        sessionId,
+        ok && baseAllowed,
+        nowMs,
+    ) { _ -> baseAllowed }
 }
 
 class PcSampleWorker(context: Context, params: WorkerParameters) :
@@ -119,6 +162,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
          * [enqueueOrAttach] so enqueue acceptance is verified and waiters attach
          * to a live request instead of relying on KEEP.
          */
+        @Deprecated("Use enqueueOrAttach so enqueue acceptance and waiters are verified")
         fun enqueue(
             context: Context,
             profile: Pairing,
@@ -183,7 +227,11 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
                 } ?: return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
             val ok = runCatching { enqueue(workName(key), run) }.getOrDefault(false)
             if (!ok) {
-                PcSampleCoordinator.abortStart(app, key, decision.sessionId)
+                val removedWaiter =
+                    PcSampleCoordinator.abortStart(app, key, decision.sessionId)
+                if (removedWaiter != null) {
+                    runCatching { RemoteWidget().updateAll(app) }
+                }
                 return PcSampleEnqueueResult(PcSampleEnqueueOutcome.FAILED)
             }
             val after =
@@ -292,41 +340,19 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
 
         suspend fun finishWidget(ok: Boolean, identityAllowed: Boolean = true) {
             if (tracked) {
-                val nowMs = System.currentTimeMillis()
-                val waiter =
-                    PcSampleCoordinator.waiter(app, inputProfileKey, sessionId)
-                val baseAllowed =
-                    identityAllowed &&
-                        Part.DEVICES.enabled(app) &&
-                        Part.TOOLS.enabled(app) &&
-                        Part.revision.value == requestRevision &&
-                        pcSampleCommitAllowed(
-                            app,
-                            repo,
-                            profile,
-                            scope,
-                            requestRevision,
-                            requestAttempt,
-                        )
-                val waiterAllowed =
-                    waiter != null &&
-                        baseAllowed &&
-                        pcSampleCommitAllowed(
-                            app,
-                            repo,
-                            profile,
-                            scope,
-                            requestRevision,
-                            waiter,
-                        )
                 val finished =
-                    PcSampleCoordinator.finish(
-                        app,
-                        inputProfileKey,
-                        sessionId,
-                        ok && baseAllowed,
-                        nowMs,
-                    ) { candidate -> candidate == waiter && waiterAllowed }
+                    finishTrackedPcSample(
+                        context = app,
+                        repository = repo,
+                        profile = profile,
+                        scope = scope,
+                        inputProfileKey = inputProfileKey,
+                        sessionId = sessionId,
+                        requestRevision = requestRevision,
+                        requestAttempt = requestAttempt,
+                        ok = ok,
+                        identityAllowed = identityAllowed,
+                    )
                 if (finished != null) runCatching { widget.updateAll(app) }
                 return
             }
@@ -487,6 +513,7 @@ class PcSampleWorker(context: Context, params: WorkerParameters) :
             note(if (reachable) "电脑未响应 · 保留上次读数" else "网络未连通 · 保留上次读数")
             finishWidget(false, commitAllowed())
         } catch (e: CancellationException) {
+            withContext(NonCancellable) { cancelWidget() }
             throw e
         } catch (e: Exception) {
             if (!commitAllowed()) {
