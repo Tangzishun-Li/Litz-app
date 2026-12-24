@@ -633,6 +633,25 @@ internal object ReaderCards {
             p.edit().putLong("refreshAt", nowMs).apply()
             true
         }
+
+    internal fun resetRefreshThrottle(c: Context) = synchronized(RssRequests) {
+        prefs(c).edit().remove("refreshAt").apply()
+    }
+
+    internal fun syncedAt(c: Context): Long = synchronized(RssRequests) {
+        prefs(c).getLong("syncedAt", 0L)
+    }
+
+    /** A failed/partial manual refresh must not rewrite the last successful sync time. */
+    internal fun restoreSyncTime(c: Context, who: String, value: Long) = synchronized(RssRequests) {
+        if (!Part.READ_YOU.enabled(c) || ReaderSchedule.owner(c) != who) return@synchronized
+        val p = prefs(c)
+        if (p.getString("account", null) != who) return@synchronized
+        if (p.getLong("syncedAt", 0L) != value) {
+            p.edit().putLong("syncedAt", value).apply()
+            updateSync(c)
+        }
+    }
 }
 
 class ReaderCardProvider : AppWidgetProvider() {
