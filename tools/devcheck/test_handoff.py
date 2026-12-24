@@ -111,6 +111,13 @@ def check(name, status, at="2026-12-25T09:59:20+08:00", candidate=CAND):
     return {"name": name, "status": status, "candidate_sha": candidate, "at": at}
 
 
+def check_with(name, status, conclusion=None, at="2026-12-25T09:59:20+08:00", candidate=CAND):
+    item = check(name, status, at=at, candidate=candidate)
+    if conclusion is not None:
+        item["conclusion"] = conclusion
+    return item
+
+
 class HandoffRules(unittest.TestCase):
     def test_accepted_transport_is_not_an_actual_reply_or_fresh_activity(self):
         task = make_task()
@@ -239,6 +246,196 @@ class HandoffRules(unittest.TestCase):
         self.assertEqual(handoff.STAGE_TAKEOVER, result["stage"])
         self.assertFalse(result["green"])
         self.assertIn("skipped", "；".join(result["reasons"]))
+
+    def test_completed_status_requires_consistent_conclusion(self):
+        complete = make_task(
+            replies=[reply("done", at="2026-12-25T09:59:10+08:00", text="合成完成")],
+            build=build("completed", conclusion="success"),
+            checks=[check_with("unit", "completed", "success")],
+        )
+        result = judge(complete)
+        self.assertEqual(handoff.STAGE_DONE, result["stage"])
+        self.assertTrue(result["green"])
+
+        cases = [
+            ("failure", {"build": build("completed", conclusion="failure")}, "失败优先"),
+            ("cancelled", {"build": build("completed", conclusion="cancelled")}, "失败优先"),
+            ("skipped", {"build": build("completed", conclusion="skipped")}, "skipped"),
+            ("missing", {"build": build("completed")}, "缺少 conclusion"),
+            (
+                "contradiction-pass-fail",
+                {"build": build("passed", conclusion="failure")},
+                "失败优先",
+            ),
+            (
+                "contradiction-fail-pass",
+                {"build": build("failed", conclusion="success")},
+                "失败优先",
+            ),
+            (
+                "contradiction-running",
+                {"build": build("completed", conclusion="in_progress")},
+                "矛盾",
+            ),
+            (
+                "check-failure",
+                {
+                    "build": build("completed", conclusion="success"),
+                    "checks": [check_with("unit", "completed", "failure")],
+                },
+                "失败优先",
+            ),
+            (
+                "check-skipped",
+                {
+                    "build": build("completed", conclusion="success"),
+                    "checks": [check_with("unit", "completed", "skipped")],
+                },
+                "skipped",
+            ),
+            (
+                "check-missing",
+                {
+                    "build": build("completed", conclusion="success"),
+                    "checks": [check_with("unit", "completed")],
+                },
+                "缺少 conclusion",
+            ),
+        ]
+        for name, fields, expected in cases:
+            with self.subTest(name=name):
+                task = make_task(
+                    replies=[reply("done", at="2026-12-25T09:59:10+08:00", text="合成完成")],
+                    **fields,
+                )
+                result = judge(task)
+                self.assertFalse(result["green"])
+                self.assertEqual(handoff.STAGE_TAKEOVER, result["stage"])
+                self.assertIn(expected, "；".join(result["reasons"]))
+
+    def test_delivery_failed_is_not_delivered_and_not_overridden_by_success(self):
+        failed_transport = make_task(accepted={"delivery": "failed"})
+        result = judge(failed_transport)
+        self.assertEqual(handoff.STAGE_TAKEOVER, result["stage"])
+        self.assertFalse(result["green"])
+        self.assertFalse(result["accepted_only"])
+        self.assertIn("失败优先", "；".join(result["reasons"]))
+        self.assertIn("投递失败", "；".join(result["reasons"]))
+
+        later_success = make_task(
+            accepted={"delivery": "failed"},
+            replies=[reply("done", at="2026-12-25T09:59:10+08:00", text="合成完成")],
+            build=build("completed", conclusion="success"),
+            checks=[check_with("unit", "completed", "success")],
+        )
+        result = judge(later_success)
+        self.assertEqual(handoff.STAGE_TAKEOVER, result["stage"])
+        self.assertFalse(result["green"])
+        self.assertIn("失败优先", "；".join(result["reasons"]))
+        self.assertIn("投递失败", "；".join(result["reasons"]))
+
+        transport_entry = make_task(
+            accepted={"delivery": "admitted_submitted"},
+            replies=[
+                {
+                    "kind": "accepted",
+                    "at": "2026-12-25T09:58:30+08:00",
+                    "candidate_sha": CAND,
+                    "delivery": "failed",
+                    "text": "合成回执未送达",
+                },
+                reply("done", at="2026-12-25T09:59:10+08:00", text="合成完成"),
+            ],
+            build=build("completed", conclusion="success"),
+        )
+        result = judge(transport_entry)
+        self.assertEqual(handoff.STAGE_TAKEOVER, result["stage"])
+        self.assertFalse(result["green"])
+        self.assertIn("投递失败", "；".join(result["reasons"]))
+
+        top_level_failed = make_task(
+            delivery="failed",
+            replies=[reply("done", at="2026-12-25T09:59:10+08:00", text="合成完成")],
+            build=build("completed", conclusion="success"),
+        )
+        result = judge(top_level_failed)
+        self.assertEqual(handoff.STAGE_TAKEOVER, result["stage"])
+        self.assertFalse(result["green"])
+        self.assertFalse(result["accepted_only"])
+        self.assertIn("投递失败", "；".join(result["reasons"]))
+
+        delivered = make_task(accepted={"delivery": "admitted_submitted"})
+        result = judge(delivered)
+        self.assertEqual(handoff.STAGE_DISPATCHED, result["stage"])
+        self.assertTrue(result["accepted_only"])
+
+        # 旧候选的投递失败不能污染当前候选。
+        old_transport = make_task(
+            replies=[
+                {
+                    "kind": "accepted",
+                    "at": "2026-12-25T09:58:30+08:00",
+                    "candidate_sha": OLD_CAND,
+                    "delivery": "failed",
+                },
+                reply("ack", at="2026-12-25T09:59:00+08:00", text="当前候选接手"),
+            ]
+        )
+        result = judge(old_transport)
+        self.assertEqual(handoff.STAGE_TAKEN, result["stage"])
+        self.assertFalse(result["green"])
+        self.assertIn("旧候选", "；".join(result["reasons"]))
+
+    def test_explicit_invalid_candidate_no_fallback_and_latest_blank_does_not_mask_top_level(self):
+        for invalid in ("bad", "", None):
+            with self.subTest(explicit_candidate=invalid):
+                task = make_task(
+                    candidate_sha=invalid,
+                    replies=[reply("done", at="2026-12-25T09:59:10+08:00", text="合成完成")],
+                    build=build("completed", conclusion="success"),
+                )
+                result = judge(task, candidate_sha=CAND)
+                self.assertEqual(handoff.STAGE_TAKEOVER, result["stage"])
+                self.assertFalse(result["green"])
+                self.assertIsNone(result["candidate_sha"])
+                self.assertIn("不回退顶层", "；".join(result["reasons"]))
+
+        # 任务完全省略 candidate_sha 时才允许使用顶层候选。
+        fallback_task = make_task(
+            replies=[reply("done", at="2026-12-25T09:59:10+08:00", text="合成完成")],
+            build=build("completed", conclusion="success"),
+        )
+        del fallback_task["candidate_sha"]
+        result = handoff.evaluate_document(
+            {"now": NOW, "candidate_sha": CAND, "tasks": [fallback_task]}
+        )["tasks"][0]
+        self.assertEqual(handoff.STAGE_DONE, result["stage"])
+        self.assertTrue(result["green"])
+
+        # 任务 latest_candidate_sha 为空/空白/空值时不能遮盖顶层最新候选。
+        for blank in ("", "   ", None):
+            with self.subTest(blank_latest=blank):
+                task = make_task(
+                    latest_candidate_sha=blank,
+                    replies=[reply("done", at="2026-12-25T09:59:10+08:00", text="旧候选完成")],
+                    build=build("completed", conclusion="success"),
+                    checks=[check_with("unit", "completed", "success")],
+                )
+                result = judge(task, latest_candidate_sha=LATEST)
+                self.assertEqual(handoff.STAGE_EXPIRED, result["stage"])
+                self.assertFalse(result["green"])
+                self.assertIn("候选已过期", "；".join(result["reasons"]))
+
+        # 非空但非法的最新候选不是“空值”，不能被顶层有效值自动洗白。
+        invalid_latest = make_task(
+            latest_candidate_sha="not-a-sha",
+            replies=[reply("done", at="2026-12-25T09:59:10+08:00", text="合成完成")],
+            build=build("completed", conclusion="success"),
+        )
+        result = judge(invalid_latest, latest_candidate_sha=LATEST)
+        self.assertEqual(handoff.STAGE_TAKEOVER, result["stage"])
+        self.assertFalse(result["green"])
+        self.assertIn("latest_candidate_sha", "；".join(result["reasons"]))
 
     def test_failure_priority_beats_done_and_pass_on_current_candidate(self):
         failed_build = make_task(

@@ -21,7 +21,7 @@
       "latest_candidate_sha": "<40位十六进制>",   # 可选；若与 candidate_sha 不同，任务过期
       "dispatched_at": "2026-12-25T09:55:00+08:00",  # 必填；派发时间
       "expires_at": "2026-12-25T10:30:00+08:00", # 可选；任务截止时间
-      "accepted": {"at": "...", "delivery": "admitted_submitted", "request_id": "req-1"},
+      "accepted": {"at": "...", "delivery": "admitted_submitted|failed", "request_id": "req-1"},
       "replies": [                               # 实际回复；accepted 字段/仅传输回执不算实际回复
         {
           "at": "2026-12-25T09:57:00+08:00",
@@ -31,12 +31,13 @@
         }
       ],
       "build": {                                 # 也可用 builds 数组
-        "status": "running|passed|failed|queued|cancelled",
+        "status": "running|passed|failed|queued|completed|cancelled",
+        "conclusion": "success|failure|cancelled|skipped|...",  # status=completed 时必须配套
         "candidate_sha": "<40位十六进制>",
         "started_at": "...", "updated_at": "...", "run_id": "...", "url": "..."
       },
       "checks": [                                # 也可用 results 数组
-        {"name": "unit", "status": "passed|failed|running", "candidate_sha": "<40位十六进制>", "at": "..."}
+        {"name": "unit", "status": "passed|failed|running|completed", "conclusion": "success|failure|skipped|...", "candidate_sha": "<40位十六进制>", "at": "..."}
       ]
     }
   ]
@@ -44,9 +45,13 @@
 
 判定规则摘要：
 * ``accepted`` / transport delivery 只表示传输层收件，不是实际回复，不推进“已接手”，也不刷新活动时间。
+* ``delivery=failed``（含任务 accepted/delivery 或 transport 回执）不算送达，且作为失败证据优先，不能被成功回复盖过。
 * 回执、回执候选、构建/检查证据都必须绑定完整 40 位候选 SHA；旧候选或未绑定证据忽略，不能让旧结果冒充最新。
+* 任务显式提供但非法的 ``candidate_sha`` 不得回退到顶层值；``latest_candidate_sha`` 为空时才读取顶层值，且任一最新候选与任务候选不同都判“过期”。
 * 失败优先：当前候选任一失败/阻塞证据优先于通过或完成结论；旧候选的失败不污染新候选。
 * 信息不全不报绿：缺少责任岗位、有效候选/派发时间，或“完成”声明缺少实际回复文本与同候选通过证据，不得判为“完成/待验收”。
+* 构建/检查 ``status=completed`` 必须结合 ``conclusion``：success 才算通过；failure/cancelled 计失败证据；
+  skipped/neutral/缺 conclusion/status 与 conclusion 矛盾均不通过，不得报绿。
 * 显式截止 ``expires_at``：截止前完成的有效回执可保留“完成/待验收”，截止后完成或未完成则“过期”；
   未填 ``expires_at`` 时，未完成任务超过 ``expire_minutes`` 无活动自动“过期”。
 * 阶段：已派发、已接手、活跃构建、超5分钟待确认、需接手、完成/待验收、过期。时间戳必须是带时区的 ISO-8601。
@@ -155,11 +160,14 @@ SUCCESS_STATUSES = {
     "passed",
     "pass",
     "ok",
+    "green",
+}
+
+TERMINAL_STATUSES = {
     "completed",
     "complete",
     "done",
     "finished",
-    "green",
 }
 
 RUNNING_STATUSES = {
@@ -186,6 +194,26 @@ FAILURE_STATUSES = {
     "canceled",
     "timed_out",
     "timeout",
+    "startup_failure",
+    "action_required",
+}
+
+NON_SUCCESS_STATUSES = {
+    "skipped",
+    "skip",
+    "neutral",
+    "unknown",
+    "unavailable",
+}
+
+DELIVERY_FAILED_VALUES = FAILURE_STATUSES | {
+    "rejected",
+    "not_delivered",
+    "undelivered",
+    "dropped",
+    "bounced",
+    "delivery_failed",
+    "failed_delivery",
 }
 
 
@@ -306,10 +334,62 @@ def _extract_tasks(document: Any) -> List[Any]:
     return [document]
 
 
-def _accepted_present(task: Dict[str, Any]) -> bool:
-    if task.get("accepted") is not None:
+def _classify_status_token(value: Any) -> str:
+    token = _normalize_status(value)
+    if not token:
+        return "missing"
+    if token in TERMINAL_STATUSES:
+        return "terminal"
+    if token in FAILURE_STATUSES:
+        return "failure"
+    if token in SUCCESS_STATUSES:
+        return "success"
+    if token in RUNNING_STATUSES:
+        return "running"
+    return "other"
+
+
+def _delivery_failed(value: Any) -> bool:
+    """识别 delivery=failed 等投递失败；布尔 accepted=true 不算失败。"""
+    if isinstance(value, dict):
+        if value.get("delivery_failed") is True or value.get("failed") is True:
+            return True
+        if value.get("ok") is False:
+            return True
+        for key in ("delivery", "delivery_status", "status", "state", "conclusion"):
+            if key in value:
+                token = _normalize_status(value.get(key))
+                if token in DELIVERY_FAILED_VALUES:
+                    return True
+        return False
+    if isinstance(value, str):
+        return _normalize_status(value) in DELIVERY_FAILED_VALUES
+    return False
+
+
+def _delivery_label(value: Any) -> str:
+    if isinstance(value, dict):
+        for key in ("delivery", "delivery_status", "status", "state"):
+            if value.get(key) is not None:
+                label = _normalize_status(value.get(key))
+                if label:
+                    return label
+        if (
+            value.get("delivery_failed") is True
+            or value.get("failed") is True
+            or value.get("ok") is False
+        ):
+            return "failed"
+    elif isinstance(value, str):
+        return _normalize_status(value)
+    return "failed"
+
+
+def _entry_delivery_failed(entry: Dict[str, Any]) -> bool:
+    if _delivery_failed(entry):
         return True
-    if task.get("accepted_at") is not None:
+    nested = entry.get("accepted")
+    if nested is not None and not isinstance(nested, bool) and _delivery_failed(nested):
         return True
     return False
 
@@ -335,9 +415,74 @@ def _collect_verification(
         if candidate is None or record_candidate != candidate:
             ignored.append(f"{kind_name} 绑定旧候选 {_short_sha(record_candidate)}，已忽略")
             continue
-        status = _normalize_status(raw.get("status", raw.get("state", raw.get("conclusion", ""))))
-        if not status:
+        raw_status = _normalize_status(raw.get("status", raw.get("state", "")))
+        raw_conclusion = _normalize_status(raw.get("conclusion", raw.get("result", "")))
+        status_category = _classify_status_token(raw_status)
+        conclusion_category = _classify_status_token(raw_conclusion)
+        outcome = "other"
+        label = ""
+        if status_category == "missing" and conclusion_category == "missing":
             issues.append(f"{kind_name} 缺少有效状态")
+            label = "missing-status"
+        elif status_category == "terminal":
+            if not raw_conclusion:
+                issues.append(
+                    f"{kind_name} 状态 {raw_status} 缺少 conclusion（不视为通过）"
+                )
+                label = f"{raw_status}/missing-conclusion"
+                outcome = "other"
+            elif conclusion_category == "success":
+                outcome = "success"
+                label = f"{raw_status}/{raw_conclusion}"
+            elif conclusion_category == "failure":
+                outcome = "failure"
+                label = f"{raw_status}/{raw_conclusion}"
+            elif conclusion_category in ("running", "terminal"):
+                issues.append(
+                    f"{kind_name} 状态与 conclusion 矛盾（{raw_status}/{raw_conclusion}）"
+                )
+                label = f"{raw_status}/{raw_conclusion}（矛盾）"
+                outcome = "other"
+            else:
+                outcome = "other"
+                label = f"{raw_status}/{raw_conclusion}"
+        elif status_category == "missing":
+            if conclusion_category == "success":
+                outcome = "success"
+                label = raw_conclusion
+            elif conclusion_category == "failure":
+                outcome = "failure"
+                label = raw_conclusion
+            elif conclusion_category == "running":
+                outcome = "running"
+                label = raw_conclusion
+            else:
+                outcome = "other"
+                label = f"{raw_conclusion}（非通过）"
+        else:
+            status_outcome = {
+                "success": "success",
+                "failure": "failure",
+                "running": "running",
+                "other": "other",
+            }[status_category]
+            if not raw_conclusion or conclusion_category == "missing":
+                outcome = status_outcome
+                label = raw_status
+            elif status_outcome == conclusion_category:
+                outcome = status_outcome
+                label = f"{raw_status}/{raw_conclusion}"
+            elif "failure" in (status_outcome, conclusion_category):
+                outcome = "failure"
+                label = f"{raw_status}/{raw_conclusion}（矛盾）"
+            else:
+                issues.append(
+                    f"{kind_name} 状态与 conclusion 矛盾（{raw_status}/{raw_conclusion}）"
+                )
+                outcome = "other"
+                label = f"{raw_status}/{raw_conclusion}（矛盾）"
+        if not label:
+            label = raw_status or raw_conclusion or "unknown"
         stamp = None
         for key in ("updated_at", "finished_at", "completed_at", "at", "started_at"):
             if raw.get(key) is None:
@@ -352,7 +497,10 @@ def _collect_verification(
             {
                 "kind": kind_name,
                 "name": name,
-                "status": status,
+                "status": label,
+                "outcome": outcome,
+                "raw_status": raw_status,
+                "raw_conclusion": raw_conclusion,
                 "candidate_sha": record_candidate,
                 "at": stamp,
             }
@@ -386,30 +534,57 @@ def _evaluate_task(
     task_id = _clean_text(task.get("id")) or "未命名"
     title = _clean_text(task.get("title"))
     role = _clean_text(task.get("role") or task.get("responsible_role") or task.get("owner_role"))
-    candidate = _normalize_sha(
-        task.get("candidate_sha", task.get("candidate", task.get("head_sha")))
-    )
-    if candidate is None:
+    candidate_keys = ("candidate_sha", "candidate", "head_sha")
+    explicit_candidate_key = next((key for key in candidate_keys if key in task), None)
+    if explicit_candidate_key is not None:
+        # 任务显式给出 candidate_sha（即使为空/非法）时不得回退顶层值。
+        candidate = _normalize_sha(task.get(explicit_candidate_key))
+    else:
         candidate = _normalize_sha(
             document.get("candidate_sha", document.get("candidate", document.get("head_sha")))
         )
 
-    latest_raw = task.get("latest_candidate_sha", document.get("latest_candidate_sha"))
-    latest_candidate = None
-    latest_error = None
-    if latest_raw is not None and str(latest_raw).strip():
-        latest_candidate = _normalize_sha(latest_raw)
-        if latest_candidate is None:
-            latest_error = "信息不全：最新候选 SHA 不是完整 40 位十六进制"
+    latest_values: List[str] = []
+    latest_issues: List[str] = []
+    for label, source in (
+        ("任务 latest_candidate_sha", task),
+        ("顶层 latest_candidate_sha", document),
+    ):
+        if "latest_candidate_sha" not in source:
+            continue
+        latest_raw = source.get("latest_candidate_sha")
+        if latest_raw is None or (isinstance(latest_raw, str) and not latest_raw.strip()):
+            # 空值不遮挡另一层（尤其任务空值不得遮盖顶层最新候选）。
+            continue
+        normalized_latest = _normalize_sha(latest_raw)
+        if normalized_latest is None:
+            latest_issues.append(
+                f"信息不全：{label} 不是完整 40 位十六进制"
+            )
+        elif normalized_latest not in latest_values:
+            latest_values.append(normalized_latest)
+    mismatched_latest = next(
+        (
+            sha
+            for sha in latest_values
+            if candidate is not None and sha != candidate
+        ),
+        None,
+    )
+    latest_candidate = mismatched_latest or (latest_values[0] if latest_values else None)
 
     issues: List[str] = []
     ignored: List[str] = []
     if not role:
         issues.append("缺少责任岗位 role")
     if candidate is None:
-        issues.append("缺少有效候选 SHA（需完整 40 位十六进制）")
-    if latest_error:
-        issues.append(latest_error)
+        if explicit_candidate_key is not None:
+            issues.append(
+                "任务显式 candidate_sha 非法（需完整 40 位十六进制），不回退顶层"
+            )
+        else:
+            issues.append("缺少有效候选 SHA（需完整 40 位十六进制）")
+    issues.extend(latest_issues)
 
     dispatched_at = None
     if task.get("dispatched_at") is None:
@@ -440,17 +615,57 @@ def _evaluate_task(
         elif replies_value is not None:
             issues.append("replies 必须是数组")
 
-    accepted_seen = _accepted_present(task)
+    accepted_seen = False
+    delivery_failures: List[str] = []
+    accepted_value = task.get("accepted")
+    if accepted_value is not None:
+        if isinstance(accepted_value, bool):
+            if accepted_value:
+                accepted_seen = True
+        elif _delivery_failed(accepted_value):
+            delivery_failures.append(
+                f"任务 accepted 投递失败（delivery={_delivery_label(accepted_value)}）"
+            )
+        else:
+            accepted_seen = True
+    if "delivery" in task and task.get("delivery") is not None:
+        if _delivery_failed(task.get("delivery")):
+            delivery_failures.append(
+                f"任务 delivery 投递失败（delivery={_delivery_label(task.get('delivery'))}）"
+            )
+        elif accepted_value is None and "accepted" not in task:
+            accepted_seen = True
+    if task.get("delivery_failed") is True:
+        delivery_failures.append("任务 delivery_failed=true 投递失败")
+    if task.get("accepted_at") is not None and not delivery_failures:
+        accepted_seen = True
+
     bound_replies: List[Dict[str, Any]] = []
     transport_reply_count = 0
     for index, raw in enumerate(raw_replies):
         if not isinstance(raw, dict):
             issues.append("实际回复记录格式无效")
             continue
+        entry_candidate = _normalize_sha(
+            raw.get("candidate_sha", raw.get("candidate", raw.get("head_sha")))
+        )
+        if (
+            entry_candidate is not None
+            and candidate is not None
+            and entry_candidate != candidate
+        ):
+            ignored.append(f"回执绑定旧候选 {_short_sha(entry_candidate)}，已忽略")
+            continue
+        if _entry_delivery_failed(raw):
+            nested = raw.get("accepted")
+            source = nested if isinstance(nested, dict) and _delivery_failed(nested) else raw
+            delivery_failures.append(
+                f"回执投递失败（delivery={_delivery_label(source)}）"
+            )
+            continue
         if not _is_actual_reply(raw):
             accepted_seen = True
-            if isinstance(raw, dict):
-                transport_reply_count += 1
+            transport_reply_count += 1
             continue
         reply_kind = _kind(raw) or "progress"
         if raw.get("failed") is True or raw.get("ok") is False:
@@ -526,16 +741,10 @@ def _evaluate_task(
     ignored.extend(check_ignored)
 
     verification = builds + checks
-    verification_failures = [v for v in verification if v["status"] in FAILURE_STATUSES]
-    verification_running = [v for v in verification if v["status"] in RUNNING_STATUSES]
-    verification_success = [v for v in verification if v["status"] in SUCCESS_STATUSES]
-    verification_other = [
-        v
-        for v in verification
-        if v["status"] not in SUCCESS_STATUSES
-        and v["status"] not in RUNNING_STATUSES
-        and v["status"] not in FAILURE_STATUSES
-    ]
+    verification_failures = [v for v in verification if v["outcome"] == "failure"]
+    verification_running = [v for v in verification if v["outcome"] == "running"]
+    verification_success = [v for v in verification if v["outcome"] == "success"]
+    verification_other = [v for v in verification if v["outcome"] == "other"]
 
     # 活动时间包含派发、实际回复和当前候选验证的时间戳；accepted 不刷新活动时间。
     activity_times: List[datetime] = []
@@ -569,7 +778,9 @@ def _evaluate_task(
     ]
     blocked_replies = [r for r in bound_replies if r["blocked"]]
     expired_replies = [r for r in bound_replies if r["expired"]]
-    any_failure = bool(failure_replies or verification_failures)
+    any_failure = bool(
+        failure_replies or verification_failures or delivery_failures
+    )
     any_blocked = bool(blocked_replies)
     hard_expired = (
         task.get("expired") is True
@@ -628,7 +839,7 @@ def _evaluate_task(
             "evaluated_at": _iso(now),
             "last_activity_at": _iso(last_activity),
             "ignored_evidence": ignored,
-            "accepted_only": accepted_seen and not bound_replies,
+            "accepted_only": accepted_seen and not bound_replies and not delivery_failures,
             "transport_reply_count": transport_reply_count,
             "latest_reply_kind": latest_reply["kind"] if latest_reply else None,
         }
@@ -664,6 +875,8 @@ def _evaluate_task(
     if any_failure or any_blocked:
         details: List[str] = []
         if any_failure:
+            for item in delivery_failures:
+                details.append(item)
             for item in failure_replies:
                 details.append(
                     f"失败回执（{item['kind']}"
@@ -682,11 +895,18 @@ def _evaluate_task(
                     + "）"
                 )
         prefix = "失败优先：" if any_failure else "阻塞待接手："
-        next_step = (
-            f"交{role}在候选 {_short_sha(candidate)} 上排查并补充同候选回归，不重跑旧头"
-            if any_failure
-            else f"协调{role}解除阻塞；无法继续时明确安排接手并回执"
-        )
+        if any_failure and delivery_failures and not (
+            failure_replies or verification_failures
+        ):
+            next_step = (
+                f"确认投递失败并重新交{role}处理，补充可验证实际回执；不能用成功回复覆盖"
+            )
+        elif any_failure:
+            next_step = (
+                f"交{role}在候选 {_short_sha(candidate)} 上排查并补充同候选回归，不重跑旧头"
+            )
+        else:
+            next_step = f"协调{role}解除阻塞；无法继续时明确安排接手并回执"
         return finish(STAGE_TAKEOVER, prefix + "；".join(details[:3]), next_step)
 
     # 4) 显式截止时间：完成时间在截止前才可作为完成；否则过期。
@@ -716,7 +936,7 @@ def _evaluate_task(
             missing.append("缺少同候选构建/检查验证证据")
         elif verification_other:
             names = "、".join(f"{v['kind']} {v['name']}({v['status']})" for v in verification_other[:2])
-            missing.append(f"同候选验证存在未通过/跳过/未知状态：{names}")
+            missing.append(f"同候选验证存在未通过/跳过/缺结论/矛盾状态：{names}")
         elif not completion_text_ok:
             missing.append("完成回执缺少文字摘要")
         if not verification_ok and not missing:
@@ -782,10 +1002,15 @@ def _evaluate_task(
             tail = "；尚无同候选构建/检查结果"
         elif verification_ok:
             tail = "；同候选验证已通过，等待负责人完成回执"
+        elif verification_other:
+            tail = "；同候选验证存在未通过/跳过/缺结论/矛盾状态，不能作为通过"
+        next_step = f"继续跟进{role}的同候选验证与完成回执，不把 accepted 当作完成"
+        if verification_other:
+            next_step = f"继续跟进{role}补齐同候选通过证据，不把跳过/缺结论/矛盾当通过"
         return finish(
             STAGE_TAKEN,
             f"已收到实际回复 {latest_reply['kind']}{since}{tail}",
-            f"继续跟进{role}的同候选验证与完成回执，不把 accepted 当作完成",
+            next_step,
         )
 
     # 无实际回复：accepted 仅作传输说明；已有构建结果也不能替代完成回执。
@@ -794,7 +1019,10 @@ def _evaluate_task(
     else:
         reason = "已派发：等待负责人实际回复"
     if verification:
-        reason += "；已有构建/检查证据但无完成实际回复"
+        if verification_ok:
+            reason += "；已有构建/检查证据但无完成实际回复"
+        else:
+            reason += "；已有构建/检查证据但未全部通过或缺少结论，且无完成实际回复"
     return finish(
         STAGE_DISPATCHED,
         reason,
