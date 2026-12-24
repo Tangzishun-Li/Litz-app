@@ -46,6 +46,13 @@ internal class ReaderStore(
         private set
     internal var syncedBeforeWrite: Long = 0L
         private set
+    internal var syncOwner: String = ""
+    internal var lastSyncedGeneration: Long = 0L
+        private set
+    internal var lastSyncedOwner: String = ""
+        private set
+    internal var syncedBeforeOwner: String = ""
+        private set
 
     init {
         if (db.version == 0) {
@@ -174,9 +181,16 @@ internal class ReaderStore(
         }
         val written = now / 1000
         val before = syncedAt()
+        val beforeOwner = syncedOwner()
+        val generation = syncedGeneration() + 1L
         meta("synced", written.toString())
+        meta("syncedGen", generation.toString())
+        meta("syncedOwner", syncOwner)
         lastSyncedWrite = written
         syncedBeforeWrite = before
+        lastSyncedGeneration = generation
+        lastSyncedOwner = syncOwner
+        syncedBeforeOwner = beforeOwner
         if (rememberPage) meta(query.pageKey, batch.next.orEmpty())
         run("DELETE FROM interests WHERE expires<=?", now)
         val days = list("SELECT value FROM meta WHERE key='archive'") { getInt(0) }.firstOrNull() ?: 0
@@ -184,19 +198,32 @@ internal class ReaderStore(
         prune(keepFlags, null)
     }
 
-    internal fun syncedAt(): Long =
-        list("SELECT value FROM meta WHERE key='synced'") { getString(0) }.firstOrNull()?.toLongOrNull() ?: 0L
+    private fun metaValue(key: String): String? =
+        list("SELECT value FROM meta WHERE key=?", key) { getString(0) }.firstOrNull()
+
+    internal fun syncedAt(): Long = metaValue("synced")?.toLongOrNull() ?: 0L
+    internal fun syncedGeneration(): Long = metaValue("syncedGen")?.toLongOrNull() ?: 0L
+    internal fun syncedOwner(): String = metaValue("syncedOwner").orEmpty()
 
     /**
-     * Roll back only this refresh's write (or an older/none persisted value).
-     * A concurrent newer successful sync stays authoritative.
+     * Roll back only when the persisted sync token still belongs to this refresh.
+     * A concurrent successful sync (even in the same second) stays authoritative.
      */
-    internal fun restoreSyncedAt(previous: Long, written: Long = 0L, preserved: Long = 0L) {
+    internal fun restoreSyncedAt(
+        previous: Long,
+        owner: String = "",
+        generation: Long = 0L,
+        preserved: Long = 0L,
+    ): Long {
         val current = syncedAt()
-        if (!(written > 0L && current == written) && current > previous) return
+        if (owner.isEmpty() || generation <= 0L ||
+            syncedGeneration() != generation || syncedOwner() != owner) return current
         val target = maxOf(previous, preserved)
         if (target > 0L) meta("synced", target.toString())
         else run("DELETE FROM meta WHERE key='synced'")
+        meta("syncedGen", (generation + 1L).toString())
+        meta("syncedOwner", "")
+        return target
     }
 
     // A local feed has no server to restore old read state. Keep only the opaque

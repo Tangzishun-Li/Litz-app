@@ -288,13 +288,9 @@ internal object ReaderSchedule {
     ): String = workers.withLock {
         val app = c.applicationContext
         if (!widgetRefreshCurrent(app, revision)) return@withLock ""
-        val who = owner(app) ?: return@withLock ""
-        val previousSyncedAt = ReaderCards.syncedAt(app)
+        owner(app) ?: return@withLock ""
         val result = refreshLocked(app, timeoutMs)
         if (result.isNotEmpty() && !widgetRefreshCurrent(app, revision)) return@withLock ""
-        if (result.isNotEmpty() && !manualRefreshSucceeded(result)) {
-            ReaderCards.restoreSyncTime(app, who, previousSyncedAt)
-        }
         result
     }
 
@@ -392,9 +388,9 @@ internal object ReaderSchedule {
         previous: Long,
         tracker: ReaderSyncWriteTracker,
     ) {
-        val (written, preserved) = tracker.snapshot()
+        val (owner, generation, preserved) = tracker.snapshot()
         try {
-            session.restorePersistedSyncTime(previous, written, preserved)
+            session.restorePersistedSyncTime(previous, owner, generation, preserved)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

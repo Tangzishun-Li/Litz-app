@@ -253,7 +253,7 @@ internal object ReaderCards {
         MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
             .joinToString("") { "%02x".format(it) }
 
-    fun publish(c: Context, who: String, shelf: ReaderShelf) {
+    fun publish(c: Context, who: String, shelf: ReaderShelf, authoritativeSync: Boolean = false) {
         synchronized(RssRequests) {
             val p = prefs(c)
             if (!p.getBoolean("enabled." + who, false) || !Part.READ_YOU.enabled(c) ||
@@ -276,7 +276,8 @@ internal object ReaderCards {
                 ViewMode.Unread -> "未读"; ViewMode.All -> "全部"; ViewMode.Stars -> "星标"; ViewMode.Marked -> "标记"
             }
             val title = modeTitle + " " + items.size
-            val syncedAt = shelf.directory.fetchedAt.takeIf { it > 0L } ?: p.getLong("syncedAt", 0L)
+            val syncedAt = if (authoritativeSync) shelf.directory.fetchedAt.coerceAtLeast(0L)
+                else shelf.directory.fetchedAt.takeIf { it > 0L } ?: p.getLong("syncedAt", 0L)
             val sigRows = shown.joinToString("\u001f") {
                 listOf(
                     it.entry.id, it.entry.title, it.source, it.entry.published,
@@ -642,17 +643,6 @@ internal object ReaderCards {
         prefs(c).getLong("syncedAt", 0L)
     }
 
-    /** A failed/partial manual refresh must not rewrite the last successful sync time. */
-    internal fun restoreSyncTime(c: Context, who: String, value: Long) = synchronized(RssRequests) {
-        if (!Part.READ_YOU.enabled(c) || ReaderSchedule.owner(c) != who) return@synchronized
-        val p = prefs(c)
-        if (p.getString("account", null) != who) return@synchronized
-        // Never lower a newer successful sync that landed while this refresh was running.
-        if (p.getLong("syncedAt", 0L) < value) {
-            p.edit().putLong("syncedAt", value).apply()
-            updateSync(c)
-        }
-    }
 }
 
 class ReaderCardProvider : AppWidgetProvider() {
