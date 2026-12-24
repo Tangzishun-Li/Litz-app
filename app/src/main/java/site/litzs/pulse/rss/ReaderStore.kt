@@ -175,6 +175,11 @@ internal class ReaderStore(
         prune(keepFlags, null)
     }
 
+    internal fun restoreSyncedAt(seconds: Long) {
+        if (seconds > 0L) meta("synced", seconds.toString())
+        else run("DELETE FROM meta WHERE key='synced'")
+    }
+
     // A local feed has no server to restore old read state. Keep only the opaque
     // identifiers of read articles that fall out of the transient cache.
     private fun prune(local: Boolean, before: Long?) {

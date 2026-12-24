@@ -137,6 +137,7 @@ class RssWorkflowTest {
         var items: List<RssEntry> = emptyList()
         var gateStarted: CompletableDeferred<Unit>? = null
         var gateRelease: CompletableDeferred<Unit>? = null
+        var gateReturned: CompletableDeferred<Unit>? = null
         var gateNonCancellable: Boolean = false
         val fetches = CopyOnWriteArrayList<RssQuery>()
 
@@ -157,6 +158,7 @@ class RssWorkflowTest {
                     } else {
                         release.await()
                     }
+                    gateReturned?.complete(Unit)
                 }
             }
             if (localOnly && failFeed != null && query.feed == failFeed) {
@@ -5522,7 +5524,6 @@ class RssWorkflowTest {
         val who = readerScope("fixture", "w5311-worker-slow", java.util.UUID.randomUUID().toString())
         val now = System.currentTimeMillis() / 1000
         val remote = ControlledReader(who, listOf(Feed(81, "河岸观察", "", 0, false, 9)))
-        remote.directoryAt = now
         remote.items = listOf(
             RssEntry("w5311-slow-001", 81L, "合成慢网初始标题", "https://example.invalid/slow-1",
                 now - 600, "合成摘要", true, false, null, null),
@@ -5546,12 +5547,10 @@ class RssWorkflowTest {
             reader.download(RssQuery(limit = 12), 1, null)
             remote.fetches.clear()
             val initialSync = ReaderCards.sample(c).syncedAt
-            assertEquals(now, initialSync)
+            assertTrue("seed must persist a local success time", initialSync > 0L)
             assertEquals("合成慢网初始标题", ReaderCards.currentLines(c).single().title)
 
-            val nextSync = now + 120L
             remote.mode = "gate"
-            remote.directoryAt = nextSync
             remote.items = listOf(
                 RssEntry("w5311-slow-002", 81L, "合成慢响应成功后标题", "https://example.invalid/slow-2",
                     now - 300, "合成摘要", true, false, null, null),
@@ -5593,11 +5592,16 @@ class RssWorkflowTest {
             assertEquals("unfinished slow refresh must not publish a new sync time",
                 initialSync, ReaderCards.sample(c).syncedAt)
 
+            awaitLaterPersistedSecond(initialSync)
             release.complete(Unit)
             val finished = requireNotNull(awaitWidgetWork(work.id, 15_000L) { it.state.isFinished })
             assertEquals("slow worker must succeed once", WorkInfo.State.SUCCEEDED, finished.state)
             assertEquals(1, remote.fetches.size)
-            assertEquals(nextSync, ReaderCards.sample(c).syncedAt)
+            val updatedSync = ReaderCards.sample(c).syncedAt
+            assertTrue("success must persist a newer real local sync time",
+                updatedSync > initialSync)
+            assertTrue("sync time must not be a future directory timestamp",
+                updatedSync <= System.currentTimeMillis() / 1000 + 1L)
             assertTrue(ReaderCards.currentLines(c).any { it.title == "合成慢响应成功后标题" })
         } finally {
             ReaderSchedule.widgetRefreshObserver = null
@@ -5624,7 +5628,6 @@ class RssWorkflowTest {
         val who = readerScope("fixture", "w5311-worker-lock", java.util.UUID.randomUUID().toString())
         val now = System.currentTimeMillis() / 1000
         val remote = ControlledReader(who, listOf(Feed(81, "河岸观察", "", 0, false, 9)))
-        remote.directoryAt = now
         remote.items = listOf(
             RssEntry("w5311-lock-001", 81L, "合成锁初始标题", "https://example.invalid/lock-1",
                 now - 600, "合成摘要", true, false, null, null),
@@ -5646,9 +5649,9 @@ class RssWorkflowTest {
             reader.open()
             reader.download(RssQuery(limit = 12), 1, null)
             remote.fetches.clear()
-            val nextSync = now + 180L
+            val initialSync = ReaderCards.sample(c).syncedAt
+            assertTrue("seed must persist a local success time", initialSync > 0L)
             remote.mode = "gate"
-            remote.directoryAt = nextSync
             remote.items = listOf(
                 RssEntry("w5311-lock-002", 81L, "合成锁释放后标题", "https://example.invalid/lock-2",
                     now - 240, "合成摘要", true, false, null, null),
@@ -5676,13 +5679,18 @@ class RssWorkflowTest {
             assertEquals("duplicate click while waiting for lock must not add a download",
                 1, remote.fetches.size)
 
+            awaitLaterPersistedSecond(initialSync)
             release.complete(Unit)
             assertTrue("held direct refresh must complete",
                 ReaderSchedule.manualRefreshSucceeded(withTimeout(10_000L) { directJob.await() }))
             val finished = requireNotNull(awaitWidgetWork(work.id, 15_000L) { it.state.isFinished })
             assertEquals(WorkInfo.State.SUCCEEDED, finished.state)
             assertEquals("direct refresh plus one merged widget refresh", 2, remote.fetches.size)
-            assertEquals(nextSync, ReaderCards.sample(c).syncedAt)
+            val updatedSync = ReaderCards.sample(c).syncedAt
+            assertTrue("successful lock-merged refresh must persist a newer local sync time",
+                updatedSync > initialSync)
+            assertTrue("sync time must stay on the real local clock",
+                updatedSync <= System.currentTimeMillis() / 1000 + 1L)
             assertTrue(ReaderCards.currentLines(c).any { it.title == "合成锁释放后标题" })
         } finally {
             release.complete(Unit)
@@ -5709,7 +5717,6 @@ class RssWorkflowTest {
         val who = readerScope("fixture", "w5311-worker-timeout", java.util.UUID.randomUUID().toString())
         val now = System.currentTimeMillis() / 1000
         val remote = ControlledReader(who, listOf(Feed(81, "河岸观察", "", 0, false, 9)))
-        remote.directoryAt = now
         remote.items = listOf(
             RssEntry("w5311-timeout-001", 81L, "成功同步时间初始标题", "https://example.invalid/t-1",
                 now - 600, "合成摘要", true, false, null, null),
@@ -5729,13 +5736,12 @@ class RssWorkflowTest {
             reader.open()
             reader.download(RssQuery(limit = 12), 1, null)
             val initialSync = ReaderCards.sample(c).syncedAt
-            assertEquals(now, initialSync)
+            assertTrue("seed must persist a local success time", initialSync > 0L)
             remote.fetches.clear()
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
 
             // Timeout: a slow response must fail the Worker without rewriting the last success time.
             remote.mode = "gate"
-            remote.directoryAt = now + 60L
             remote.items = listOf(
                 RssEntry("w5311-timeout-002", 81L, "超时后不应显示的标题", "https://example.invalid/t-2",
                     now - 300, "合成摘要", true, false, null, null),
@@ -5754,7 +5760,6 @@ class RssWorkflowTest {
 
             // Failure: an exception fails the Worker and keeps the same success time.
             remote.mode = "fail"
-            remote.directoryAt = now + 120L
             remote.items = listOf(
                 RssEntry("w5311-timeout-003", 81L, "失败后不应显示的标题", "https://example.invalid/t-3",
                     now - 180, "合成摘要", true, false, null, null),
@@ -5770,19 +5775,23 @@ class RssWorkflowTest {
 
             // Retry after failure: a new click must enqueue a fresh request and succeed.
             remote.mode = "ok"
-            remote.directoryAt = now + 180L
             remote.items = listOf(
                 RssEntry("w5311-timeout-004", 81L, "失败重试成功标题", "https://example.invalid/t-4",
                     now - 60, "合成摘要", true, false, null, null),
             )
             glance.edit().remove("refreshAt").apply()
+            awaitLaterPersistedSecond(initialSync)
             val beforeRetry = widgetWorkInfos().map { it.id }.toSet()
             ReaderCardProvider().onReceive(c, broadcast)
             val retryWork = requireNotNull(newWidgetWork(beforeRetry))
             assertNotEquals("retry after failure must enqueue a new task", failureWork.id, retryWork.id)
             val retried = requireNotNull(awaitWidgetWork(retryWork.id, 10_000L) { it.state.isFinished })
             assertEquals(WorkInfo.State.SUCCEEDED, retried.state)
-            assertEquals(now + 180L, ReaderCards.sample(c).syncedAt)
+            val retriedSync = ReaderCards.sample(c).syncedAt
+            assertTrue("retry success must persist a newer real local sync time",
+                retriedSync > initialSync)
+            assertTrue("retry sync time must stay on the real local clock",
+                retriedSync <= System.currentTimeMillis() / 1000 + 1L)
             assertTrue(ReaderCards.currentLines(c).any { it.title == "失败重试成功标题" })
         } finally {
             timeoutGate.complete(Unit)
@@ -5812,7 +5821,6 @@ class RssWorkflowTest {
             listOf(Feed(81, "河岸观察", "", 0, false, 9), Feed(82, "湿地画报", "", 0, false, 9)),
             localOnly = true,
         )
-        remote.directoryAt = now
         remote.items = listOf(
             RssEntry("w5311-partial-001", 81L, "部分来源初始甲", "https://example.invalid/p-1",
                 now - 600, "合成摘要", true, false, null, null),
@@ -5833,13 +5841,12 @@ class RssWorkflowTest {
             reader.open()
             reader.download(RssQuery(limit = 12), 1, null)
             val initialSync = ReaderCards.sample(c).syncedAt
-            assertEquals(now, initialSync)
+            assertTrue("seed must persist a local success time", initialSync > 0L)
             assertEquals(2, ReaderCards.currentLines(c).size)
             remote.fetches.clear()
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
 
             remote.failFeed = 82L
-            remote.directoryAt = now + 120L
             remote.items = listOf(
                 RssEntry("w5311-partial-003", 81L, "部分来源更新甲", "https://example.invalid/p-3",
                     now - 300, "合成摘要", true, false, null, null),
@@ -5847,6 +5854,9 @@ class RssWorkflowTest {
                     now - 200, "合成摘要", true, false, null, null),
             )
             glance.edit().remove("refreshAt").apply()
+            // Force the partial accept onto a strictly later local second so the
+            // persistence rollback is observable rather than accidentally equal.
+            awaitLaterPersistedSecond(initialSync)
             val before = widgetWorkInfos().map { it.id }.toSet()
             ReaderCardProvider().onReceive(c, broadcast)
             val work = requireNotNull(newWidgetWork(before))
@@ -5855,6 +5865,11 @@ class RssWorkflowTest {
             assertEquals("partial failure must not rewrite last successful sync time",
                 initialSync, ReaderCards.sample(c).syncedAt)
             assertTrue(ReaderCards.sample(c).sync.contains("上次同步"))
+            ReaderCards.clear(c)
+            assertEquals(0L, ReaderCards.sample(c).syncedAt)
+            reader.open()
+            assertEquals("reopened ReaderStore must keep the prior success time",
+                initialSync, ReaderCards.sample(c).syncedAt)
         } finally {
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
             RssIntegration.stop()
@@ -5879,19 +5894,18 @@ class RssWorkflowTest {
         val whoB = readerScope("fixture", "w5311-worker-b", java.util.UUID.randomUUID().toString())
         val now = System.currentTimeMillis() / 1000
         val remoteA = ControlledReader(whoA, listOf(Feed(81, "河岸观察", "", 0, false, 9)))
-        remoteA.directoryAt = now
         remoteA.items = listOf(
             RssEntry("w5311-a-001", 81L, "旧账号初始标题", "https://example.invalid/old-a",
                 now - 600, "合成摘要", true, false, null, null),
         )
         val remoteB = ControlledReader(whoB, listOf(Feed(82, "湿地画报", "", 0, false, 9)))
-        remoteB.directoryAt = now + 180L
         remoteB.items = listOf(
             RssEntry("w5311-b-001", 82L, "切号后首刷成功标题", "https://example.invalid/new-b",
                 now - 300, "合成摘要", true, false, null, null),
         )
         val startedA = CompletableDeferred<Unit>()
         val releaseA = CompletableDeferred<Unit>()
+        val returnedA = CompletableDeferred<Unit>()
         val wm = WorkManager.getInstance(c)
         val delivered = CopyOnWriteArrayList<Pair<WorkRequest, Data>>()
         val broadcast = Intent(c, ReaderCardProvider::class.java).setAction(ReaderCards.REFRESH_ACTION)
@@ -5910,17 +5924,18 @@ class RssWorkflowTest {
             readerA.download(RssQuery(limit = 12), 1, null)
             val tokenA = ReaderCards.currentLines(c).single().token
             val syncA = ReaderCards.sample(c).syncedAt
+            assertTrue("old account seed must persist a local success time", syncA > 0L)
             remoteA.fetches.clear()
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
 
             remoteA.mode = "gate"
-            remoteA.directoryAt = now + 60L
             remoteA.items = listOf(
                 RssEntry("w5311-a-002", 81L, "旧账号不应写入的新标题", "https://example.invalid/old-a2",
                     now - 200, "合成摘要", true, false, null, null),
             )
             remoteA.gateStarted = startedA
             remoteA.gateRelease = releaseA
+            remoteA.gateReturned = returnedA
             remoteA.gateNonCancellable = true
             glance.edit().remove("refreshAt").apply()
             val beforeA = widgetWorkInfos().map { it.id }.toSet()
@@ -5944,6 +5959,7 @@ class RssWorkflowTest {
             val readerB = ReaderSession(c, remoteB)
             RssIntegration.install(c, readerB)
             readerB.open()
+            awaitLaterPersistedSecond(syncA)
             val beforeB = widgetWorkInfos().map { it.id }.toSet()
             val startedB = SystemClock.elapsedRealtime()
             ReaderCardProvider().onReceive(c, broadcast)
@@ -5964,17 +5980,25 @@ class RssWorkflowTest {
                 revisionA, revisionB)
 
             releaseA.complete(Unit)
+            withTimeout(10_000L) { returnedA.await() }
             val finishedB = requireNotNull(awaitWidgetWork(workB.id, 15_000L) { it.state.isFinished })
             assertEquals("new account first refresh must succeed", WorkInfo.State.SUCCEEDED, finishedB.state)
-            assertEquals(remoteB.directoryAt, ReaderCards.sample(c).syncedAt)
+            val syncB = ReaderCards.sample(c).syncedAt
+            assertTrue("new account first refresh must persist a later real local sync time",
+                syncB > syncA)
+            assertTrue("new account sync time must stay on the real local clock",
+                syncB <= System.currentTimeMillis() / 1000 + 1L)
             assertTrue(ReaderCards.currentLines(c).any { it.title == "切号后首刷成功标题" })
             assertFalse("old account must not publish into new account card",
                 ReaderCards.currentLines(c).any { it.title == "旧账号不应写入的新标题" })
             assertNull("old account token must be invalid after switch", ReaderCards.claimTarget(c, tokenA))
-            assertNotEquals("new account must record its own success time", syncA, ReaderCards.sample(c).syncedAt)
             val oldFinished = awaitWidgetWork(workA.id, 5_000L) { it.state.isFinished }
             assertTrue("old account task must not succeed",
                 oldFinished == null || oldFinished.state != WorkInfo.State.SUCCEEDED)
+            assertEquals("old account task must not overwrite new account sync time",
+                syncB, ReaderCards.sample(c).syncedAt)
+            assertTrue(ReaderCards.currentLines(c).any { it.title == "切号后首刷成功标题" })
+            assertFalse(ReaderCards.currentLines(c).any { it.title == "旧账号不应写入的新标题" })
         } finally {
             ReaderSchedule.widgetRefreshObserver = null
             releaseA.complete(Unit)
@@ -6000,7 +6024,6 @@ class RssWorkflowTest {
         val who = readerScope("fixture", "w5311-worker-stop", java.util.UUID.randomUUID().toString())
         val now = System.currentTimeMillis() / 1000
         val remote = ControlledReader(who, listOf(Feed(81, "河岸观察", "", 0, false, 9)))
-        remote.directoryAt = now
         remote.items = listOf(
             RssEntry("w5311-stop-001", 81L, "停用前初始标题", "https://example.invalid/stop-1",
                 now - 600, "合成摘要", true, false, null, null),
@@ -6025,7 +6048,6 @@ class RssWorkflowTest {
             wm.cancelUniqueWork(ReaderSchedule.WIDGET_REFRESH_WORK)
 
             remote.mode = "gate"
-            remote.directoryAt = now + 120L
             remote.items = listOf(
                 RssEntry("w5311-stop-002", 81L, "停用后不应出现的标题", "https://example.invalid/stop-2",
                     now - 300, "合成摘要", true, false, null, null),
@@ -6086,6 +6108,19 @@ class RssWorkflowTest {
             SystemClock.sleep(50)
         }
         return widgetWorkInfos().firstOrNull { it.id == id && done(it) }
+    }
+
+    /** Real persistence uses the device wall clock in whole seconds, never remote directory time. */
+    private fun awaitLaterPersistedSecond(previous: Long, timeoutMs: Long = 3_000L): Long {
+        val deadline = SystemClock.uptimeMillis() + timeoutMs
+        while (SystemClock.uptimeMillis() < deadline) {
+            val now = System.currentTimeMillis() / 1000
+            if (now > previous) return now
+            SystemClock.sleep(50)
+        }
+        val now = System.currentTimeMillis() / 1000
+        assertTrue("device wall clock did not advance past persisted second $previous", now > previous)
+        return now
     }
 
     private fun restoreTestPrefs(prefs: android.content.SharedPreferences, values: Map<String, *>) {

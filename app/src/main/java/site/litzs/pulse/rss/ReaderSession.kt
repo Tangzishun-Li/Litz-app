@@ -168,6 +168,11 @@ internal class ReaderSession(
 
     suspend fun open() = local(true) { Unit }
 
+    /** Failed/partial manual refresh restores persisted success time for later reopen. */
+    internal suspend fun restorePersistedSyncTime(seconds: Long) = local(publish = true) {
+        restoreSyncedAt(seconds)
+    }
+
     // Reuse the foreground session's account fence, disk mutex and publication
     // path, including widget privacy. No network or provider outbox is involved.
     internal suspend fun <T> relayTransaction(publish: Boolean, block: ReaderStore.() -> T) = local(publish, block)
