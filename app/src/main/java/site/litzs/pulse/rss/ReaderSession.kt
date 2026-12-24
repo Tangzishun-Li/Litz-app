@@ -2,6 +2,9 @@ package site.litzs.pulse.rss
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,11 +15,31 @@ import kotlinx.coroutines.sync.withLock
 import org.jsoup.Jsoup
 import site.litzs.pulse.data.*
 
+/** Tracks only sync-time writes made by the current widget refresh coroutine. */
+internal class ReaderSyncWriteTracker : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ReaderSyncWriteTracker>
+    val owner: String = UUID.randomUUID().toString()
+    private var generation = 0L
+    private var preserved = 0L
+
+    @Synchronized fun record(
+        writtenAt: Long, generation: Long, owner: String,
+        before: Long, beforeOwner: String,
+    ) {
+        if (writtenAt <= 0L || generation <= 0L || owner != this.owner) return
+        if (beforeOwner != owner && before > preserved) preserved = before
+        if (generation > this.generation) this.generation = generation
+    }
+
+    @Synchronized fun snapshot(): Triple<String, Long, Long> = Triple(owner, generation, preserved)
+}
+
 /** A foreground session owns one directory and one outbox. Closing the UI cancels
  * that session's network operations without cancelling the maintenance screen.
  */
 internal class ReaderSession(
     context: Context, private val remote: ReaderRemote, private val resources: okhttp3.Call.Factory? = null,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : RssReaderPort {
     val account = remote.account
     val writable get() = remote.writable
@@ -40,6 +63,7 @@ internal class ReaderSession(
     private val lifetime = Job()
     private val disk = ReaderIntents.lock(account)
     private val network = Mutex()
+    private val sessionSyncOwner = UUID.randomUUID().toString()
     private val state = MutableStateFlow(ReaderShelf())
     val shelf = state.asStateFlow()
     private val visited = mutableMapOf<String, MutableSet<String>>()
@@ -70,7 +94,12 @@ internal class ReaderSession(
         }
     }
 
-    private suspend fun <T> local(publish: Boolean = false, block: ReaderStore.() -> T): T = perform {
+    private suspend fun <T> local(
+        publish: Boolean = false,
+        authoritativeSync: Boolean = false,
+        block: ReaderStore.() -> T,
+    ): T = perform {
+        val tracker = currentCoroutineContext()[ReaderSyncWriteTracker]
         disk.withLock {
             checkSession(account)
             val job = currentCoroutineContext().job
@@ -78,6 +107,7 @@ internal class ReaderSession(
                 db.beginTransaction()
                 try {
                     val store = ReaderStore(db, account, gateway)
+                    store.syncOwner = tracker?.owner ?: sessionSyncOwner
                     val result = store.block()
                     val next = if (publish) store.shelf(System.currentTimeMillis()) else null
                     synchronized(RssRequests) {
@@ -85,9 +115,18 @@ internal class ReaderSession(
                         checkSession(account)
                         db.setTransactionSuccessful()
                         db.endTransaction()
+                        if (tracker != null && store.lastSyncedGeneration > 0L) {
+                            tracker.record(
+                                store.lastSyncedWrite,
+                                store.lastSyncedGeneration,
+                                store.lastSyncedOwner,
+                                store.syncedBeforeWrite,
+                                store.syncedBeforeOwner,
+                            )
+                        }
                         if (next != null) {
                             state.value = next
-                            ReaderCards.publish(c, account, next)
+                            ReaderCards.publish(c, account, next, authoritativeSync)
                         }
                     }
                     result
@@ -148,6 +187,7 @@ internal class ReaderSession(
         try {
             if (durableValid(epoch, ticket)) {
                 val store = ReaderStore(db, account, gateway)
+                store.syncOwner = sessionSyncOwner
                 store.block()
                 val next = store.shelf(System.currentTimeMillis())
                 synchronized(RssRequests) {
@@ -168,9 +208,24 @@ internal class ReaderSession(
 
     suspend fun open() = local(true) { Unit }
 
+    /** Failed/partial manual refresh restores persisted success time for later reopen. */
+    internal suspend fun restorePersistedSyncTime(
+        previous: Long,
+        owner: String = "",
+        generation: Long = 0L,
+        preserved: Long = 0L,
+    ) {
+        local(publish = true, authoritativeSync = true) {
+            restoreSyncedAt(previous, owner, generation, preserved)
+        }
+    }
+
+    internal suspend fun persistedSyncTime(): Long = local { syncedAt() }
+
     // Reuse the foreground session's account fence, disk mutex and publication
     // path, including widget privacy. No network or provider outbox is involved.
-    internal suspend fun <T> relayTransaction(publish: Boolean, block: ReaderStore.() -> T) = local(publish, block)
+    internal suspend fun <T> relayTransaction(publish: Boolean, block: ReaderStore.() -> T) =
+        local(publish = publish, block = block)
     suspend fun article(id: String) = local { this.article(id) }
     suspend fun openArticle(id: String) = local { this.openArticle(id) }
     /** Record the article as opened and publish the shelf, matching normal article navigation. */
@@ -375,7 +430,7 @@ internal class ReaderSession(
                 continue
             }
             check(page.items.all { it.id.validId() && it.feed == feed.id })
-            local { accept(query, page, System.currentTimeMillis(), keepFlags = true) }
+            local { accept(query, page, clockMs(), keepFlags = true) }
             items.addAll(page.items.take((1200 - items.size).coerceAtLeast(0)).map { it.copy(content = null) })
         }
         open()
@@ -517,7 +572,7 @@ internal class ReaderSession(
             }
             local(publish = subset == null) {
                 if (remaining == budget && subset == null) saveSources(directory)
-                accept(q, RssBatch(page, next), System.currentTimeMillis(), rememberPage = subset == null,
+                accept(q, RssBatch(page, next), clockMs(), rememberPage = subset == null,
                     observedAt = requestedAt)
             }
             cursor?.let { cursors.add(it) }

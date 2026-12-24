@@ -72,6 +72,8 @@ internal object ReaderSchedule {
     private const val MANUAL_OWNER = "manualOwner"
     private const val MANUAL_ACTIVE = "manualActive"
     internal const val WIDGET_REFRESH_TIMEOUT_MS = 420_000L
+    /** Test seam: receives the exact WorkRequest delivered to WorkManager and its input Data. */
+    @Volatile internal var widgetRefreshObserver: ((WorkRequest, Data) -> Unit)? = null
     private val workers = Mutex()
     private fun prefs(c: Context) = c.getSharedPreferences("rss-reader-clock", 0)
     private var running: ReaderSession? = null
@@ -263,6 +265,7 @@ internal object ReaderSchedule {
             policy,
             request,
         )
+        widgetRefreshObserver?.invoke(request, input)
         true
     }
 
@@ -285,13 +288,9 @@ internal object ReaderSchedule {
     ): String = workers.withLock {
         val app = c.applicationContext
         if (!widgetRefreshCurrent(app, revision)) return@withLock ""
-        val who = owner(app) ?: return@withLock ""
-        val previousSyncedAt = ReaderCards.syncedAt(app)
+        owner(app) ?: return@withLock ""
         val result = refreshLocked(app, timeoutMs)
         if (result.isNotEmpty() && !widgetRefreshCurrent(app, revision)) return@withLock ""
-        if (result.isNotEmpty() && !manualRefreshSucceeded(result)) {
-            ReaderCards.restoreSyncTime(app, who, previousSyncedAt)
-        }
         result
     }
 
@@ -312,23 +311,40 @@ internal object ReaderSchedule {
         if (live != null) {
             val session = live as? ReaderSession ?: return ""
             if (session.account != who) return ""
+            var previousPersisted = 0L
+            var captured = false
+            val tracker = ReaderSyncWriteTracker()
             return try {
+                previousPersisted = session.persistedSyncTime()
                 session.open()
+                captured = true
                 val page = withTimeoutOrNull(timeoutMs) {
-                    session.download(RssQuery(limit = 12), settings.pages, null)
+                    withContext(tracker) {
+                        session.download(RssQuery(limit = 12), settings.pages, null)
+                    }
                 }
                 when {
-                    page == null -> "手动刷新超时"
-                    session.warning != null -> "部分来源读取失败"
+                    page == null -> {
+                        restorePersistedSync(session, previousPersisted, tracker)
+                        "手动刷新超时"
+                    }
+                    session.warning != null -> {
+                        restorePersistedSync(session, previousPersisted, tracker)
+                        "部分来源读取失败"
+                    }
                     else -> "手动刷新完成 · " + page.items.size + " 篇"
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                if (captured) restorePersistedSync(session, previousPersisted, tracker)
                 "手动刷新失败"
             }
         }
         var session: ReaderSession? = null
+        var previousPersisted = 0L
+        var captured = false
+        val tracker = ReaderSyncWriteTracker()
         return try {
             val login = ReaderAccounts.load(app).login
             val remote = if (login != null) DirectReader.open(app, login, ticket) else {
@@ -338,21 +354,47 @@ internal object ReaderSchedule {
             }
             if (remote.account != who) return ""
             val reader = ReaderSession(app, remote).also { session = it }
+            previousPersisted = reader.persistedSyncTime()
             reader.open()
+            captured = true
             val page = withTimeoutOrNull(timeoutMs) {
-                reader.download(RssQuery(limit = 12), settings.pages, null)
+                withContext(tracker) {
+                    reader.download(RssQuery(limit = 12), settings.pages, null)
+                }
             }
             when {
-                page == null -> "手动刷新超时"
-                reader.warning != null -> "部分来源读取失败"
+                page == null -> {
+                    restorePersistedSync(reader, previousPersisted, tracker)
+                    "手动刷新超时"
+                }
+                reader.warning != null -> {
+                    restorePersistedSync(reader, previousPersisted, tracker)
+                    "部分来源读取失败"
+                }
                 else -> "手动刷新完成 · " + page.items.size + " 篇"
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            if (captured) session?.let { restorePersistedSync(it, previousPersisted, tracker) }
             "手动刷新失败"
         } finally {
             session?.stop()
+        }
+    }
+
+    private suspend fun restorePersistedSync(
+        session: ReaderSession,
+        previous: Long,
+        tracker: ReaderSyncWriteTracker,
+    ) {
+        val (owner, generation, preserved) = tracker.snapshot()
+        try {
+            session.restorePersistedSyncTime(previous, owner, generation, preserved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best effort: keep the failed refresh result even if rollback fails.
         }
     }
 
