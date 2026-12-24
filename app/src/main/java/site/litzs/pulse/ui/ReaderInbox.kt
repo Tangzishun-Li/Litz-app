@@ -58,8 +58,10 @@ internal class ReaderActions(val session: ReaderSession, private val scope: Coro
         message = ""
         updating = work {
             try {
-                val result = download(query, pages, automatic)
-                message = warning ?: if (result.items.isEmpty()) "此范围暂时没有更多文章" else "已同步 " + result.items.size + " 篇"
+                val result = downloadResult(query, pages, automatic)
+                val warning = result.warning
+                val batch = result.batch
+                message = warning ?: if (batch.items.isEmpty()) "此范围暂时没有更多文章" else "已同步 " + batch.items.size + " 篇"
                 failed = warning != null
             } finally {
                 updating = null
@@ -179,6 +181,7 @@ internal fun ReaderInbox(
     session: ReaderSession, accountName: String, back: () -> Unit,
     embedded: Boolean, resume: Boolean, syncFirst: Boolean, consumed: () -> Unit, accounts: () -> Unit,
     initialBrief: BriefDocument? = null, onBriefOpen: () -> Unit = {},
+    initialArticle: String? = null, onArticleOpen: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val jobs = rememberCoroutineScope()
@@ -367,6 +370,18 @@ internal fun ReaderInbox(
             selected = null
         }
         onBriefOpen()
+    }
+    LaunchedEffect(session, initialArticle, actions.ready, accountRevision) {
+        val id = initialArticle ?: return@LaunchedEffect
+        if (!actions.ready) return@LaunchedEffect
+        val row = session.shelf.value.rows.firstOrNull { it.entry.id == id }
+        if (row != null && accountStillCurrent(session.account)) {
+            cancelBriefLoad()
+            brief = false
+            selected = id
+            markOpened(row, id)
+        }
+        onArticleOpen()
     }
     fun refresh() = actions.fetch(if (brief) RssQuery(limit = 12) else query, 3)
     LaunchedEffect(session) {

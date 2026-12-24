@@ -232,4 +232,425 @@ class MobileShelfTest {
         assertTrue(Trends.get(c).history("seoul", 3600, now).size >= 10)
         assertTrue(repo.current().fleet!!.linked.size == 2)
     }
+
+    @Test
+    fun syntheticStatusSamples() {
+        val now = 1000L
+        val old = NodeSample.parse(
+            JSONObject("""{"seen":995,"cpu":0,"memory":40,"disk":29}""")
+        )
+        assertEquals(Freshness.Valid, old.freshness(now))
+        assertEquals(0.0, old.cpu, 0.0)
+        assertFalse(old.coresKnown)
+        assertFalse(old.memoryGbKnown)
+        assertFalse(old.diskGbKnown)
+        assertFalse(old.uptimeKnown)
+        val oldDetail = old.resourceDetails().toMap()
+        assertEquals("未提供", oldDetail["处理器"])
+        assertEquals("40.0% · 总量未提供", oldDetail["内存占用"])
+        assertEquals("29.0% · 总量未提供", oldDetail["磁盘占用"])
+        assertEquals("未提供", oldDetail["持续运行"])
+
+        val knownZero = NodeSample.parse(
+            JSONObject(
+                """{"seen":995,"cpu":0,"memory":0,"cores":0,"memory_gb":0,"disk":0,"disk_gb":0,"uptime":0}"""
+            )
+        )
+        assertTrue(knownZero.coresKnown && knownZero.memoryGbKnown && knownZero.diskGbKnown && knownZero.uptimeKnown)
+        val zeroDetail = knownZero.resourceDetails().toMap()
+        assertEquals("0 核", zeroDetail["处理器"])
+        assertEquals("0.00 / 0.00 GB", zeroDetail["内存占用"])
+        assertEquals("0.0 / 0.0 GB", zeroDetail["磁盘占用"])
+        assertEquals("0 天 0 小时 0 分钟", zeroDetail["持续运行"])
+
+        val legacy = Fleet.parse(
+            """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":0,"memory":40},"linux":{"seen":964,"cpu":10,"memory":20}}}"""
+        )
+        assertEquals(Freshness.Valid, legacy.nodes["seoul"]!!.freshness(now))
+        assertEquals(Freshness.Stale, legacy.nodes["linux"]!!.freshness(now))
+        assertFalse(legacy.partial)
+
+        val noTime = Fleet.parse(
+            """{"nodes":{"seoul":{"cpu":0,"memory":0},"linux":{"online":false}}}"""
+        )
+        assertEquals(0L, noTime.now)
+        assertEquals(Freshness.Missing, noTime.nodes["seoul"]!!.freshness(now))
+        assertEquals(Freshness.Offline, noTime.nodes["linux"]!!.freshness(now))
+
+        val partial = Fleet.parse(
+            """{"now":1000,"hub_missing":true,"local_missing":true,"nodes":{"seoul":{"status":"missing"},"linux":{"seen":995,"online":true,"cpu":10,"memory":20},"windows":{"seen":990,"online":false}}}"""
+        )
+        assertTrue(partial.partial)
+        assertEquals(Freshness.Missing, partial.nodes["seoul"]!!.freshness(now))
+        assertEquals(Freshness.Valid, partial.nodes["linux"]!!.freshness(now))
+        assertEquals(Freshness.Offline, partial.nodes["windows"]!!.freshness(now))
+
+        fun localNode(seen: Long) = JSONObject()
+            .put("seen", seen)
+            .put("cpu", 10)
+            .put("memory", 20)
+            .put("cores", 4)
+            .put("memory_gb", 8.0)
+            .put("disk", 25)
+            .put("disk_gb", 100.0)
+            .put("uptime", 3600)
+
+        val wall = System.currentTimeMillis() / 1000
+        for (offset in listOf(-300L, 300L)) {
+            val serverNow = wall + offset
+            val local = localNode(serverNow - 5)
+            val raw = runBlocking {
+                PulseService.nodesFrom(
+                    allowPartial = true,
+                    fetchLocal = { NodeRead(local.toString(), serverNow) },
+                    fetchNodes = { throw java.io.IOException("synthetic /nodes unavailable") },
+                )
+            }
+            val partialRaw = Fleet.parse(raw)
+            assertTrue(partialRaw.partial)
+            assertEquals(serverNow, partialRaw.now)
+            assertNotEquals(wall, partialRaw.now)
+            val sample = requireNotNull(partialRaw.nodes["seoul"])
+            assertEquals(Freshness.Valid, partialRaw.sampleFreshness(sample, 0L))
+            assertEquals(Freshness.Stale, partialRaw.sampleFreshness(sample, 31L))
+
+            val previous = JSONObject()
+                .put("now", serverNow - 10)
+                .put(
+                    "nodes",
+                    JSONObject().put(
+                        "linux",
+                        JSONObject().put("seen", serverNow - 15).put("cpu", 12).put("memory", 22),
+                    ),
+                )
+            val merged = mergeFleet(previous.toString(), JSONObject(raw))
+            assertEquals(FleetSaveResult.Advanced, merged.result)
+            val stored = Fleet.parse(requireNotNull(merged.json).toString())
+            assertEquals(serverNow, stored.now)
+            assertTrue(stored.hubMissing)
+            assertNotNull(stored.nodes["seoul"])
+            assertNotNull(stored.nodes["linux"])
+            if (offset > 0L) {
+                assertEquals(FleetSaveResult.Rejected, fleetSaveResult(wall, serverNow - 10))
+            } else {
+                val byPhone = Fleet(wall, mapOf("seoul" to sample))
+                assertEquals(Freshness.Stale, byPhone.sampleFreshness(sample, 0L))
+            }
+        }
+
+        val local = localNode(wall - 5)
+        val unknownRaw = runBlocking {
+            PulseService.nodesFrom(
+                allowPartial = true,
+                fetchLocal = { NodeRead(local.toString(), null) },
+                fetchNodes = { throw java.io.IOException("synthetic /nodes unavailable") },
+            )
+        }
+        val unknownPartial = Fleet.parse(unknownRaw)
+        assertTrue(unknownPartial.partial)
+        assertEquals(0L, unknownPartial.now)
+        val unknownSample = requireNotNull(unknownPartial.nodes["seoul"])
+        assertEquals(Freshness.Missing, unknownPartial.sampleFreshness(unknownSample, 0L))
+        assertNotEquals(Freshness.Stale, unknownPartial.sampleFreshness(unknownSample, 0L))
+        val previous = JSONObject()
+            .put("now", wall)
+            .put(
+                "nodes",
+                JSONObject().put(
+                    "linux",
+                    JSONObject().put("seen", wall - 5).put("cpu", 12).put("memory", 22),
+                ),
+            )
+        val mergedUnknown = mergeFleet(previous.toString(), JSONObject(unknownRaw))
+        assertEquals(FleetSaveResult.Accepted, mergedUnknown.result)
+        val storedUnknown = Fleet.parse(requireNotNull(mergedUnknown.json).toString())
+        assertEquals(0L, storedUnknown.now)
+        assertNotNull(storedUnknown.nodes["seoul"])
+        assertNotNull(storedUnknown.nodes["linux"])
+        val older = JSONObject().put("now", wall - 30).put("nodes", JSONObject()).toString()
+        assertEquals(
+            FleetSaveResult.Rejected,
+            mergeFleet(mergedUnknown.json.toString(), JSONObject(older)).result,
+        )
+        val newer = JSONObject().put("now", wall + 10).put("nodes", JSONObject()).toString()
+        val mergedNewer = mergeFleet(mergedUnknown.json.toString(), JSONObject(newer))
+        assertEquals(FleetSaveResult.Advanced, mergedNewer.result)
+        assertEquals(wall + 10, Fleet.parse(requireNotNull(mergedNewer.json).toString()).now)
+
+        val route = DesktopRoute("123456789", "example.org", "", false, 995, 900)
+        assertEquals(RouteFreshness.Offline, route.freshness(now))
+        assertEquals(RouteFreshness.Stale, route.copy(online = true, checked = 964).freshness(now))
+        assertEquals(RouteFreshness.Missing, route.copy(online = null).freshness(now))
+
+        val legacyCodex = providerReading(
+            AiProvider.CODEX,
+            JSONObject("""{"id":"codex-local","name":"Codex","windows":[{"label":"7d","remaining":0}]}"""),
+            now,
+        )
+        assertNull(legacyCodex.measuredAt)
+        assertEquals(0.0, legacyCodex.windows.single().remaining, 0.0)
+        val unknown = legacyCodex.quotaReading(now, failed = false)
+        assertEquals(Freshness.Missing, unknown.freshness)
+        assertTrue(unknown.windows.isEmpty())
+        assertTrue(unknown.reason().contains("缺少采样时间"))
+    }
+
+    @Test
+    fun fleetMergeRespectsSourceOwnershipAndExplicitUnbind() {
+        val n1 = "n" + "1".repeat(16)
+        val n2 = "n" + "2".repeat(16)
+        fun node(seen: Long, cpu: Int) =
+            JSONObject()
+                .put("seen", seen)
+                .put("cpu", cpu)
+                .put("memory", 20)
+                .put("cores", 2)
+                .put("memory_gb", 2.0)
+                .put("disk", 30)
+                .put("disk_gb", 40.0)
+                .put("uptime", 100)
+        fun link(name: String) =
+            JSONObject().put("name", name).put("pending", false).put("expires", 0)
+        fun localReading(seen: Long) = node(seen, 10)
+        val desktop =
+            JSONObject()
+                .put("id", "99999999")
+                .put("server", "example.invalid")
+                .put(
+                    "key",
+                    android.util.Base64.encodeToString(ByteArray(32), android.util.Base64.NO_WRAP),
+                )
+                .put("online", true)
+                .put("checked", 999)
+                .put("last_online", 990)
+        val pcMetrics =
+            JSONObject()
+                .put("id", "99999999")
+                .put("cpu", 12)
+                .put("total_bytes", 16_000_000)
+                .put("used_bytes", 12_345_678)
+                .put("measured_at", 998)
+        val previous =
+            JSONObject()
+                .put("now", 1000)
+                .put(
+                    "nodes",
+                    JSONObject()
+                        .put("pc", node(995, 11))
+                        .put("linux", node(996, 12))
+                        .put("windows", node(997, 13))
+                        .put("seoul", node(998, 14))
+                        .put(n1, node(994, 15))
+                        .put(n2, node(993, 16)),
+                )
+                .put("linked", JSONObject().put(n1, link("旧机A")).put(n2, link("旧机B")))
+                .put("desktop", desktop)
+                .put("pc_metrics", pcMetrics)
+
+        // hub_missing: keep main-owned classic samples/desktop old state, but
+        // an explicit empty linked map from a successful local /node unbinds.
+        val localEmpty = localReading(1005).put("linked", JSONObject())
+        val partialEmpty =
+            runBlocking {
+                PulseService.nodesFrom(
+                    allowPartial = true,
+                    fetchLocal = { NodeRead(localEmpty.toString(), 1005) },
+                    fetchNodes = { throw java.io.IOException("synthetic /nodes unavailable") },
+                )
+            }
+        val mergedEmpty = mergeFleet(previous.toString(), JSONObject(partialEmpty))
+        assertEquals(FleetSaveResult.Advanced, mergedEmpty.result)
+        val storedEmpty = Fleet.parse(requireNotNull(mergedEmpty.json).toString())
+        assertTrue(storedEmpty.hubMissing)
+        assertEquals(1005L, storedEmpty.now)
+        assertEquals(995L, storedEmpty.nodes["pc"]!!.seen)
+        assertEquals(996L, storedEmpty.nodes["linux"]!!.seen)
+        assertEquals(997L, storedEmpty.nodes["windows"]!!.seen)
+        assertEquals(1005L, storedEmpty.nodes["seoul"]!!.seen)
+        assertTrue(storedEmpty.linked.isEmpty())
+        assertNull(storedEmpty.nodes[n1])
+        assertNull(storedEmpty.nodes[n2])
+        assertFalse(requireNotNull(mergedEmpty.json).getJSONObject("nodes").has(n1))
+        assertFalse(requireNotNull(mergedEmpty.json).getJSONObject("nodes").has(n2))
+        assertNotNull(storedEmpty.desktop)
+        assertNotNull(storedEmpty.pcMetrics)
+
+        // hub_missing with a missing linked field (or local source unavailable)
+        // is unknown, not an unbind: previous linked mapping and samples remain.
+        val localPlain = localReading(1015)
+        val partialPlain =
+            runBlocking {
+                PulseService.nodesFrom(
+                    allowPartial = true,
+                    fetchLocal = { NodeRead(localPlain.toString(), 1015) },
+                    fetchNodes = { throw java.io.IOException("synthetic /nodes unavailable") },
+                )
+            }
+        val mergedPlain = mergeFleet(previous.toString(), JSONObject(partialPlain))
+        val storedPlain = Fleet.parse(requireNotNull(mergedPlain.json).toString())
+        assertTrue(storedPlain.hubMissing)
+        assertEquals(setOf(n1, n2), storedPlain.linked.keys)
+        assertEquals(994L, storedPlain.nodes[n1]!!.seen)
+        assertEquals(993L, storedPlain.nodes[n2]!!.seen)
+        assertEquals(995L, storedPlain.nodes["pc"]!!.seen)
+
+        val localSubset = localReading(1018).put("linked", JSONObject().put(n2, link("旧机B")))
+        val partialSubset =
+            runBlocking {
+                PulseService.nodesFrom(
+                    allowPartial = true,
+                    fetchLocal = { NodeRead(localSubset.toString(), 1018) },
+                    fetchNodes = { throw java.io.IOException("synthetic /nodes unavailable") },
+                )
+            }
+        val storedSubset =
+            Fleet.parse(
+                requireNotNull(mergeFleet(previous.toString(), JSONObject(partialSubset)).json)
+                    .toString()
+            )
+        assertEquals(setOf(n2), storedSubset.linked.keys)
+        assertNull(storedSubset.nodes[n1])
+        assertEquals(993L, storedSubset.nodes[n2]!!.seen)
+        assertEquals(995L, storedSubset.nodes["pc"]!!.seen)
+
+        // local_missing: main /nodes updates its own nodes and omissions drop
+        // old main nodes, while Seoul-owned seoul/linked keep their old state
+        // even if /nodes carries an explicit empty linked map.
+        val hubOnly =
+            JSONObject()
+                .put("now", 1020)
+                .put(
+                    "nodes",
+                    JSONObject()
+                        .put("pc", node(1020, 31))
+                        .put("linux", node(1020, 32))
+                        .put(n1, node(1020, 33)),
+                )
+                .put("linked", JSONObject().put(n1, link("旧机A")))
+        val partialLocalMissing =
+            runBlocking {
+                PulseService.nodesFrom(
+                    allowPartial = true,
+                    fetchLocal = { throw java.io.IOException("synthetic /node unavailable") },
+                    fetchNodes = { hubOnly.toString() },
+                )
+            }
+        val localMissingJson = JSONObject(partialLocalMissing)
+        assertTrue(localMissingJson.optBoolean("local_missing"))
+        assertFalse(localMissingJson.has("linked"))
+        assertFalse(localMissingJson.getJSONObject("nodes").has(n1))
+        val storedLocalMissing =
+            Fleet.parse(
+                requireNotNull(mergeFleet(previous.toString(), localMissingJson).json).toString()
+            )
+        assertTrue(storedLocalMissing.localMissing)
+        assertEquals(1020L, storedLocalMissing.nodes["pc"]!!.seen)
+        assertEquals(1020L, storedLocalMissing.nodes["linux"]!!.seen)
+        assertNull(storedLocalMissing.nodes["windows"])
+        assertEquals(998L, storedLocalMissing.nodes["seoul"]!!.seen)
+        assertEquals(setOf(n1, n2), storedLocalMissing.linked.keys)
+        assertEquals(994L, storedLocalMissing.nodes[n1]!!.seen)
+        assertEquals(993L, storedLocalMissing.nodes[n2]!!.seen)
+        val directLocalMissing =
+            hubOnly.put("local_missing", true)
+        assertEquals(
+            setOf(n1, n2),
+            Fleet.parse(
+                    requireNotNull(
+                        mergeFleet(previous.toString(), directLocalMissing).json
+                    ).toString()
+                )
+                .linked.keys,
+        )
+
+        // Complete successful response: omitted main nodes are not revived and
+        // an explicit local empty linked map clears old linked metadata/nodes.
+        val hubComplete =
+            JSONObject()
+                .put("now", 1030)
+                .put(
+                    "nodes",
+                    JSONObject()
+                        .put("pc", node(1030, 41))
+                        .put("linux", node(1030, 42))
+                        .put(n1, node(1029, 43)),
+                )
+                .put("linked", JSONObject().put(n1, link("旧机A")))
+        val localEmptyComplete = localReading(1030).put("linked", JSONObject())
+        val rawComplete =
+            runBlocking {
+                PulseService.nodesFrom(
+                    allowPartial = true,
+                    fetchLocal = { NodeRead(localEmptyComplete.toString(), 1030) },
+                    fetchNodes = { hubComplete.toString() },
+                )
+            }
+        val mergedComplete = mergeFleet(previous.toString(), JSONObject(rawComplete))
+        val storedComplete = Fleet.parse(requireNotNull(mergedComplete.json).toString())
+        assertFalse(storedComplete.partial)
+        assertEquals(1030L, storedComplete.nodes["pc"]!!.seen)
+        assertNull(storedComplete.nodes["windows"])
+        assertEquals(1030L, storedComplete.nodes["seoul"]!!.seen)
+        assertTrue(storedComplete.linked.isEmpty())
+        assertNull(storedComplete.nodes[n1])
+        assertNull(storedComplete.nodes[n2])
+        assertFalse(requireNotNull(mergedComplete.json).getJSONObject("nodes").has(n1))
+
+        // Same node present on both sides keeps the newer cached sample rather
+        // than letting an older response write backwards.
+        val newerPrevious =
+            JSONObject()
+                .put("now", 1040)
+                .put(
+                    "nodes",
+                    JSONObject()
+                        .put("pc", node(1050, 51))
+                        .put("windows", node(1050, 52))
+                        .put("seoul", node(1050, 53))
+                        .put(n1, node(1050, 54)),
+                )
+                .put("linked", JSONObject().put(n1, link("旧机A")))
+        val localOlder =
+            localReading(1040)
+                .put(
+                    "linked",
+                    JSONObject().put(n1, link("旧机A").put("sample", node(1040, 61))),
+                )
+        val hubOlder =
+            JSONObject()
+                .put("now", 1060)
+                .put("nodes", JSONObject().put("pc", node(1040, 61)).put("linux", node(1040, 62)))
+        val rawOlder =
+            runBlocking {
+                PulseService.nodesFrom(
+                    allowPartial = true,
+                    fetchLocal = { NodeRead(localOlder.toString(), 1060) },
+                    fetchNodes = { hubOlder.toString() },
+                )
+            }
+        val mergedOlder = mergeFleet(newerPrevious.toString(), JSONObject(rawOlder))
+        val storedOlder = Fleet.parse(requireNotNull(mergedOlder.json).toString())
+        assertEquals(1050L, storedOlder.nodes["pc"]!!.seen)
+        assertEquals(1050L, storedOlder.nodes["seoul"]!!.seen)
+        assertEquals(1050L, storedOlder.nodes[n1]!!.seen)
+        assertEquals(setOf(n1), storedOlder.linked.keys)
+        assertNull(storedOlder.nodes["windows"])
+        assertEquals(1040L, storedOlder.nodes["linux"]!!.seen)
+
+        val persisted =
+            JSONObject()
+                .put("now", 1000)
+                .put("_server_now", 1000)
+                .put("nodes", JSONObject().put("linux", node(999, 17)))
+        val late = mergeFleet(persisted.toString(), JSONObject().put("now", 999).put("nodes", JSONObject()))
+        assertEquals(FleetSaveResult.Rejected, late.result)
+        assertNull(late.json)
+        assertEquals(
+            FleetSaveResult.Advanced,
+            mergeFleet(
+                persisted.toString(),
+                JSONObject().put("now", 1001).put("nodes", JSONObject()),
+            ).result,
+        )
+    }
 }

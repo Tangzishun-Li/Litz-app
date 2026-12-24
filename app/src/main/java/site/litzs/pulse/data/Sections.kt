@@ -82,10 +82,14 @@ enum class Part(val title: String, val explanation: String) {
                     (app as site.litzs.pulse.LitzApplication).ruleEngine.stop()
                 }
             }
-            if (this == DEVICES) dismissChannel(app, "load")
+            if (this == DEVICES) {
+                dismissChannel(app, "load")
+                WidgetRefresh.clear(app, "DEVICES")
+            }
             if (this == AI) wm.cancelUniqueWork("quota_document_refresh")
             if (this == DEVICES || this == TOOLS) {
                 repo.current().pairing?.let { PcSampleWorker.stop(app, it) }
+                PcSampleWorker.cancelAll(app)
                 repo.setSampleNoteForStop()
                 if (this == TOOLS) repo.setLegacyEnabled(false)
             }
@@ -111,7 +115,8 @@ enum class Part(val title: String, val explanation: String) {
         when (this) {
             READ_YOU -> {
                 site.litzs.pulse.rss.ReaderSchedule.reconcile(app)
-                site.litzs.pulse.rss.ReaderCards.redraw(app)
+                if (enabled) site.litzs.pulse.rss.ReaderCards.redraw(app)
+                else site.litzs.pulse.rss.ReaderCards.clear(app)
             }
             AI -> QuotaWidgetProvider.update(app)
             DEVICES,

@@ -1,0 +1,6 @@
+<resources>
+    <string name="widget_playback_description">随身听控制：查看当前歌曲并切换播放</string>
+    <string name="widget_reading_description">继续阅读：续读、摘录或近七天的本地阅读足迹</string>
+    <string name="widget_album_description">唱片封面：当前歌曲封面与控制键</string>
+    <string name="widget_lyric_description">同步歌词：当前行、下一行与播放控制</string>
+</resources>

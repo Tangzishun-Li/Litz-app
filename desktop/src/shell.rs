@@ -276,7 +276,7 @@ impl Shell {
             egui::TopBottomPanel::bottom("player")
                 .min_height(0.)
                 .show_separator_line(false)
-                .frame(egui::Frame::NONE)
+                .frame(egui::Frame::NONE.fill(ctx.style().visuals.window_fill))
                 .show(ctx, |ui| player.mini(ui, &mut cx));
         }
         let (route, notice) = (cx.navigate, cx.notice);

@@ -218,6 +218,129 @@ class GatewayStatusTest {
         ui.runOnIdle { assertEquals(Destination.CONNECTION, target.value) }
     }
 
+    @Test fun deviceDetailSeparatesLegacyMissingResourcesFromKnownZeros() {
+        val legacy =
+            Fleet.parse(
+                """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":10,"memory":20}}}"""
+            )
+        val zeros =
+            Fleet.parse(
+                """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":0,"memory":0,"cores":0,"memory_gb":0,"disk":0,"disk_gb":0,"uptime":0}}}"""
+            )
+        val current = mutableStateOf(legacy)
+        ui.setContent {
+            ChajianTheme {
+                DeviceDetail(
+                    SettingsState(fleet = current.value, loaded = true),
+                    "seoul",
+                    {},
+                    ui = PulseUi(fresh = true),
+                )
+            }
+        }
+        ui.waitUntil(5_000) {
+            ui.onAllNodes(hasTestTag("device-detail")).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.waitForIdle()
+        assertTrue(ui.onAllNodesWithText("在线", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(ui.onAllNodesWithText("采样已过期", substring = true).fetchSemanticsNodes().isEmpty())
+        ui.onNodeWithTag("device-detail").performScrollToNode(hasText("资源明细"))
+        ui.onNodeWithText("处理器").assertExists()
+        ui.onNodeWithText("持续运行").performScrollTo().assertIsDisplayed()
+        assertTrue(ui.onAllNodesWithText("未提供").fetchSemanticsNodes().size == 3)
+        assertTrue(
+            ui.onAllNodesWithText("20.0% · 总量未提供").fetchSemanticsNodes().size == 1
+        )
+        for (fake in listOf("0 核", "0.00 / 0.00 GB", "0.0 / 0.0 GB", "0 天 0 小时 0 分钟")) {
+            ui.onNodeWithText(fake).assertDoesNotExist()
+        }
+
+        ui.runOnIdle { current.value = zeros }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("0 核").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("0 核").assertExists()
+        ui.onNodeWithText("0.00 / 0.00 GB").assertExists()
+        ui.onNodeWithText("0.0 / 0.0 GB").assertExists()
+        ui.onNodeWithText("0 天 0 小时 0 分钟").assertExists()
+        assertTrue(
+            ui.onAllNodesWithText("未提供").fetchSemanticsNodes().isEmpty()
+        )
+        assertTrue(
+            ui.onAllNodesWithText("总量未提供", substring = true).fetchSemanticsNodes().isEmpty()
+        )
+    }
+
+    @Test fun monitorsAndWorkspaceUseServerClockInsteadOfDeviceWallClock() {
+        val fleet =
+            Fleet.parse(
+                """{"now":1000,"nodes":{"seoul":{"seen":995,"cpu":10,"memory":20}}}"""
+            )
+        val page = mutableStateOf(0)
+        val status = mutableStateOf(PulseUi(fresh = true))
+        ui.setContent {
+            ChajianTheme {
+                if (page.value == 0) {
+                    Monitors(
+                        SettingsState(fleet = fleet, loaded = true),
+                        status.value,
+                        {},
+                        {},
+                        {},
+                    )
+                } else {
+                    CompositionLocalProvider(LocalParts provides setOf(Part.DEVICES)) {
+                        Workspace(
+                            SettingsState(fleet = fleet, loaded = true),
+                            status.value,
+                            {},
+                        )
+                    }
+                }
+            }
+        }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("设备总览").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.waitForIdle()
+        assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().size >= 2)
+        assertTrue(ui.onAllNodesWithText("采样已过期").fetchSemanticsNodes().isEmpty())
+        assertTrue(ui.onAllNodesWithText("上次记录").fetchSemanticsNodes().isEmpty())
+
+        ui.runOnIdle { page.value = 1 }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("工作台").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.waitForIdle()
+        assertTrue(ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(ui.onAllNodesWithText("10%").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(ui.onAllNodesWithText("上次 10%", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(ui.onAllNodesWithText("台在线", substring = true).fetchSemanticsNodes().isNotEmpty())
+
+        ui.runOnIdle {
+            status.value =
+                PulseUi(
+                    fresh = true,
+                    fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime() - 61_000L,
+                )
+        }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isEmpty()
+        }
+        assertTrue(ui.onAllNodesWithText("上次记录").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(ui.onAllNodesWithText("主机负载").fetchSemanticsNodes().isEmpty())
+        assertTrue(ui.onAllNodesWithText("10%").fetchSemanticsNodes().isEmpty())
+        assertTrue(ui.onAllNodesWithText("台在线", substring = true).fetchSemanticsNodes().isEmpty())
+
+        ui.runOnIdle { page.value = 0 }
+        ui.waitUntil(5_000) {
+            ui.onAllNodesWithText("设备总览").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.waitForIdle()
+        assertTrue(ui.onAllNodesWithText("上次记录").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().size == 1)
+    }
+
     @Test fun gatewayOverviewFiltersDetailsSearchAndManualRefresh() {
         val reads = AtomicInteger()
         val source = GatewaySource {

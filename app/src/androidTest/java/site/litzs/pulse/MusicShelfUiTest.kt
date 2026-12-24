@@ -4,7 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.material3.*
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.MediaType.Companion.toMediaType
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,6 +20,14 @@ import org.junit.runner.Description
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
+import site.litzs.pulse.widget.Board
+import site.litzs.pulse.widget.ReadingFace
+import site.litzs.pulse.widget.WidgetSizing
+import site.litzs.pulse.widget.reading
+import site.litzs.pulse.widget.readingCardPlan
+import site.litzs.pulse.widget.readingContinuationGeometry
+import site.litzs.pulse.widget.readingExcerptGeometry
+import site.litzs.pulse.widget.readingFootprintGeometry
 
 class MusicShelfUiTest {
     @get:Rule(order = 1) val failureFrame = FailureFrame()
@@ -32,6 +40,9 @@ class MusicShelfUiTest {
             release()
         }
     }
+    // NAS loading resumes after Dispatchers.IO. Use the v2 scheduled test
+    // dispatcher so recomposition stays on the main-looper thread instead of
+    // resuming inline on the IO worker.
     @get:Rule val ui = createComposeRule()
     private val key = "a".repeat(24)
     private val list = "b".repeat(24)
@@ -525,7 +536,10 @@ class MusicShelfUiTest {
             on.edit().putBoolean(Part.MUSIC.name,true).apply()
             ui.runOnUiThread {
                 for(style in site.litzs.pulse.widget.RecordStyle.entries) {
-                    for((w,h,scale) in listOf(Triple(208,102,1.7f),Triple(248,110,1f),Triple(340,150,1f))) {
+                    for((w,h,scale) in listOf(
+                        Triple(208,102,1.7f), Triple(248,110,1f),
+                        Triple(250,110,1f), Triple(340,150,1f),
+                    )) {
                         val cfg=android.content.res.Configuration(c.resources.configuration).apply {fontScale=scale}
                         val context=c.createConfigurationContext(cfg)
                         val v=site.litzs.pulse.widget.RecordCards.content(context,style,82190,w,Deck(listOf(track)),
@@ -537,18 +551,37 @@ class MusicShelfUiTest {
                         val panel=v as android.view.ViewGroup
                         val title=panel.findViewById<android.widget.TextView>(R.id.playback_title)
                         val row=panel.findViewById<android.view.View>(R.id.playback_sub)
-                        assertEquals(scale==1f,row.visibility==android.view.View.VISIBLE)
+                        val badge=panel.findViewById<android.view.View>(R.id.music_badge)
+                        assertEquals("$style $w×$h font$scale sub", android.view.View.VISIBLE, row.visibility)
+                        assertEquals("$style $w×$h font$scale badge", android.view.View.VISIBLE, badge.visibility)
+                        assertTrue(title.text.isNotBlank())
+                        assertTrue(panel.findViewById<android.widget.TextView>(R.id.playback_sub).text.isNotBlank())
                         if(style==site.litzs.pulse.widget.RecordStyle.LYRICS)
                             assertEquals(if(h>=140)2 else 1,title.maxLines)
-                        for(id in listOf(R.id.playback_title,R.id.playback_toggle,R.id.playback_next)) {
+                        val checkedIds=mutableListOf<Int>().apply {
+                            add(R.id.playback_title); add(R.id.playback_sub); add(R.id.music_badge)
+                            add(R.id.playback_toggle); add(R.id.playback_next); add(R.id.playback_prev)
+                        }
+                        for(id in checkedIds) {
                             val target=panel.findViewById<android.view.View>(id)
                             val bounds=android.graphics.Rect()
                             target.getDrawingRect(bounds)
                             panel.offsetDescendantRectToMyCoords(target,bounds)
-                            assertEquals(android.view.View.VISIBLE,target.visibility)
+                            assertEquals("$style $w×$h font$scale $id", android.view.View.VISIBLE,target.visibility)
                             assertTrue("layout $style $w × $h font $scale $bounds",
                                 !bounds.isEmpty && bounds.left>=0 && bounds.right<=panel.width &&
                                 bounds.top>=0 && bounds.bottom<=panel.height)
+                        }
+                        if (style == site.litzs.pulse.widget.RecordStyle.ALBUM) {
+                            val cover = panel.findViewById<android.view.View>(R.id.album_window)
+                            assertEquals("$w×$h font$scale cover", android.view.View.VISIBLE, cover.visibility)
+                            val bounds = android.graphics.Rect()
+                            cover.getDrawingRect(bounds)
+                            panel.offsetDescendantRectToMyCoords(cover, bounds)
+                            assertFalse("$w×$h font$scale cover empty $bounds", bounds.isEmpty)
+                            assertTrue("$w×$h font$scale cover inside $bounds",
+                                bounds.left >= 0 && bounds.right <= panel.width &&
+                                    bounds.top >= 0 && bounds.bottom <= panel.height)
                         }
                     }
                 }
@@ -599,6 +632,419 @@ class MusicShelfUiTest {
         } finally {
             prefs.edit().putBoolean("hide-song",prior).apply()
             on.edit().putBoolean(Part.MUSIC.name,state).apply()
+        }
+    }
+
+    @Test fun playbackCardKeepsTransportAtMinimumSizeAndLargeFont() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val priorHide = prefs.getBoolean("hide-song", false)
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val priorMusic = sections.getBoolean(Part.MUSIC.name, true)
+        val track = Track(key, "海面与远处的山", "沿岸录音室", "海岸", "本机", 150, "song", "", "", 0, "")
+        try {
+            sections.edit().putBoolean(Part.MUSIC.name, true).apply()
+            prefs.edit().putBoolean("hide-song", false).apply()
+            ui.runOnUiThread {
+                for ((w, h, scale) in listOf(
+                    Triple(185, 48, 1f), Triple(185, 48, 1.7f),
+                    Triple(250, 52, 1f), Triple(250, 52, 1.7f),
+                    Triple(320, 64, 1.7f), Triple(340, 60, 1f),
+                )) {
+                    val cfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = scale }
+                    val ctx = c.createConfigurationContext(cfg)
+                    val panel = site.litzs.pulse.widget.PlaybackCard.view(ctx, Deck(listOf(track)), w, h)
+                        .apply(ctx, android.widget.FrameLayout(ctx)) as android.view.ViewGroup
+                    val density = ctx.resources.displayMetrics.density
+                    val widthSpec = android.view.View.MeasureSpec.makeMeasureSpec(
+                        (w * density).toInt(), android.view.View.MeasureSpec.EXACTLY,
+                    )
+                    val heightSpec = android.view.View.MeasureSpec.makeMeasureSpec(
+                        (h * density).toInt(), android.view.View.MeasureSpec.EXACTLY,
+                    )
+                    panel.measure(widthSpec, heightSpec)
+                    panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+                    val title = panel.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title)
+                    val toggle = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_toggle)
+                    val next = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_next)
+                    val prev = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_prev)
+                    val sub = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_sub)
+                    val disk = panel.findViewById<android.view.View>(site.litzs.pulse.R.id.playback_disk)
+                    assertEquals("$w×$h font$scale", track.name, title.text.toString())
+                    assertEquals("$w×$h font$scale", if (w == 185) 2 else 1, title.maxLines)
+                    if (w == 185) {
+                        assertTrue(
+                            "$w×$h font$scale compact title width ${title.width}",
+                            title.width >= (40 * density).toInt() - 1,
+                        )
+                    }
+                    assertEquals("$w×$h font$scale title visible", android.view.View.VISIBLE, title.visibility)
+                    val titleBounds = android.graphics.Rect()
+                    title.getDrawingRect(titleBounds)
+                    panel.offsetDescendantRectToMyCoords(title, titleBounds)
+                    assertFalse("$w×$h font$scale title bounds $titleBounds", titleBounds.isEmpty)
+                    assertTrue("$w×$h font$scale title bounds $titleBounds",
+                        titleBounds.left >= 0 && titleBounds.right <= panel.width &&
+                            titleBounds.top >= 0 && titleBounds.bottom <= panel.height)
+                    for (target in listOf(prev, toggle, next)) {
+                        assertEquals("$w×$h font$scale", android.view.View.VISIBLE, target.visibility)
+                        assertTrue("$w×$h font$scale click target", target.hasOnClickListeners())
+                        val bounds = android.graphics.Rect()
+                        target.getDrawingRect(bounds)
+                        panel.offsetDescendantRectToMyCoords(target, bounds)
+                        assertFalse("$w×$h font$scale $bounds", bounds.isEmpty)
+                        assertTrue("$w×$h font$scale $bounds", bounds.left >= 0 && bounds.right <= panel.width &&
+                            bounds.top >= 0 && bounds.bottom <= panel.height)
+                        if (w == 185 && target === prev) {
+                            assertTrue("$w×$h font$scale title overlaps prev: $titleBounds / $bounds",
+                                titleBounds.right <= bounds.left + 1)
+                        }
+                        assertTrue("touch target $w×$h font$scale ${bounds.width()}×${bounds.height()}",
+                            bounds.width() >= (48 * density).toInt() - 1 &&
+                                bounds.height() >= (48 * density).toInt() - 1)
+                    }
+                    if (w == 185) {
+                        assertEquals(android.view.View.GONE, sub.visibility)
+                        assertEquals(android.view.View.GONE, disk.visibility)
+                    } else {
+                        assertEquals(android.view.View.VISIBLE, sub.visibility)
+                        val subBounds = android.graphics.Rect()
+                        sub.getDrawingRect(subBounds)
+                        panel.offsetDescendantRectToMyCoords(sub, subBounds)
+                        assertFalse("$w×$h font$scale sub bounds", subBounds.isEmpty)
+                        assertTrue("$w×$h font$scale sub inside $subBounds",
+                            subBounds.left >= 0 && subBounds.right <= panel.width &&
+                                subBounds.top >= 0 && subBounds.bottom <= panel.height)
+                        assertEquals(
+                            "$w×$h font$scale disk",
+                            if (w >= 272) android.view.View.VISIBLE else android.view.View.GONE,
+                            disk.visibility,
+                        )
+                        assertTrue("$w×$h font$scale sub text", panel.findViewById<android.widget.TextView>(
+                            site.litzs.pulse.R.id.playback_sub).text.contains(track.artist))
+                    }
+                }
+            }
+        } finally {
+            prefs.edit().putBoolean("hide-song", priorHide).apply()
+            sections.edit().putBoolean(Part.MUSIC.name, priorMusic).apply()
+        }
+    }
+
+    @Test fun recordCardTransportTargetsMeetMinimumAndStayClickable() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val priorMusic = c.getSharedPreferences("sections_v3", 0).getBoolean(Part.MUSIC.name, true)
+        val priorHide = prefs.getBoolean("hide-song", false)
+        val track = Track(key, "海面与远处的山", "沿岸录音室", "海岸", "本机", 150, "song", "", "", 0, "")
+        val words = LyricTimeline.parse("[00:01]一条很长很长的歌词不该挤掉播放按钮和下一首远方\n[00:05]下一句")
+        try {
+            c.getSharedPreferences("sections_v3", 0).edit().putBoolean(Part.MUSIC.name, true).apply()
+            prefs.edit().putBoolean("hide-song", false).apply()
+            ui.runOnUiThread {
+                for (style in site.litzs.pulse.widget.RecordStyle.entries) {
+                    for ((w, h, scale) in listOf(
+                        Triple(208, 102, 1.7f), Triple(248, 110, 1f),
+                        Triple(250, 110, 1f), Triple(340, 150, 1f),
+                    )) {
+                        val cfg = android.content.res.Configuration(c.resources.configuration).apply { fontScale = scale }
+                        val ctx = c.createConfigurationContext(cfg)
+                        val panel = site.litzs.pulse.widget.RecordCards.content(
+                            ctx, style, 0, w, Deck(listOf(track)), words, 0, null, h,
+                        ).apply(ctx, android.widget.FrameLayout(ctx)) as android.view.ViewGroup
+                        val density = ctx.resources.displayMetrics.density
+                        panel.measure(
+                            android.view.View.MeasureSpec.makeMeasureSpec((w * density).toInt(), android.view.View.MeasureSpec.EXACTLY),
+                            android.view.View.MeasureSpec.makeMeasureSpec((h * density).toInt(), android.view.View.MeasureSpec.EXACTLY),
+                        )
+                        panel.layout(0, 0, panel.measuredWidth, panel.measuredHeight)
+                        val ids = listOf(
+                            site.litzs.pulse.R.id.playback_toggle,
+                            site.litzs.pulse.R.id.playback_next,
+                            site.litzs.pulse.R.id.playback_prev,
+                        )
+                        for (id in ids) {
+                            val target = panel.findViewById<android.view.View>(id)
+                            assertEquals("$style ${w}×$h font$scale $id visibility",
+                                android.view.View.VISIBLE, target.visibility)
+                            assertTrue("$style ${w}×$h font$scale $id clickable", target.hasOnClickListeners())
+                            val bounds = android.graphics.Rect()
+                            target.getDrawingRect(bounds)
+                            panel.offsetDescendantRectToMyCoords(target, bounds)
+                            assertFalse("$style ${w}×$h font$scale bounds empty", bounds.isEmpty)
+                            assertTrue("$style ${w}×$h font$scale touch ${bounds.width()}×${bounds.height()}",
+                                bounds.width() >= (48 * density).toInt() - 1 &&
+                                    bounds.height() >= (48 * density).toInt() - 1)
+                            assertTrue("$style ${w}×$h font$scale inside panel $bounds",
+                                bounds.left >= 0 && bounds.right <= panel.width &&
+                                    bounds.top >= 0 && bounds.bottom <= panel.height)
+                        }
+                    }
+                }
+            }
+        } finally {
+            prefs.edit().putBoolean("hide-song", priorHide).apply()
+            c.getSharedPreferences("sections_v3", 0).edit().putBoolean(Part.MUSIC.name, priorMusic).apply()
+        }
+    }
+
+    @Test fun widgetResizeAndTransportRedrawStayCacheOnly() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val before = site.litzs.pulse.widget.RecordCards.refreshCount()
+        val options = android.os.Bundle().apply {
+            putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 208)
+            putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 102)
+        }
+        site.litzs.pulse.widget.RecordCard().onAppWidgetOptionsChanged(
+            c, android.appwidget.AppWidgetManager.getInstance(c), 999_999, options,
+        )
+        assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+        site.litzs.pulse.widget.PlaybackCard.redraw(c)
+        assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+        site.litzs.pulse.widget.RecordCards.redrawCached(c)
+        assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+    }
+
+    @Test fun recordPrivacyToggleRedrawsMaskedStateFromCacheOnly() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val id = 990001
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val priorMusic = sections.getBoolean(Part.MUSIC.name, true)
+        val priorHideSong = prefs.getBoolean("hide-song", false)
+        val priorHide = prefs.getBoolean("hide-record-$id", false)
+        val track = Track(key, "隐藏测试曲名", "隐藏测试歌手", "隐藏测试专辑", "本机", 150, "song", "", "", 0, "")
+        val words = LyricTimeline.parse("[00:01]不应泄露的歌词行")
+        val lyricTitle = words.first().text.substringBefore('\n')
+        fun title(context: android.content.Context): String {
+            val panel = site.litzs.pulse.widget.RecordCards.content(
+                context,
+                site.litzs.pulse.widget.RecordStyle.LYRICS,
+                id,
+                300,
+                Deck(listOf(track)),
+                words,
+                0,
+                null,
+                150,
+            ).apply(context, android.widget.FrameLayout(context)) as android.view.ViewGroup
+            return panel.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_title).text.toString()
+        }
+        try {
+            sections.edit().putBoolean(Part.MUSIC.name, true).apply()
+            prefs.edit().putBoolean("hide-song", false).remove("hide-record-$id").apply()
+            val before = site.litzs.pulse.widget.RecordCards.refreshCount()
+            assertEquals(lyricTitle, title(c))
+            site.litzs.pulse.widget.setRecordHidden(c, id, true)
+            assertTrue(site.litzs.pulse.widget.RecordCards.hidden(c, id))
+            assertEquals(site.litzs.pulse.widget.RecordStyle.LYRICS.label, title(c))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+            site.litzs.pulse.widget.setRecordHidden(c, id, false)
+            assertFalse(site.litzs.pulse.widget.RecordCards.hidden(c, id))
+            assertEquals(lyricTitle, title(c))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+        } finally {
+            prefs.edit().putBoolean("hide-song", priorHideSong)
+                .let { if (priorHide) it.putBoolean("hide-record-$id", true) else it.remove("hide-record-$id") }
+                .apply()
+            sections.edit().putBoolean(Part.MUSIC.name, priorMusic).apply()
+        }
+    }
+
+    @Test fun optionalIncrementalStylesAddRealInfoWithoutRefreshOrReplacingDefault() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val recordId = 990101
+        val playbackId = 990102
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val priorMusic = sections.getBoolean(Part.MUSIC.name, true)
+        val keys = listOf("hide-song", "hide-record-$recordId", "detail-record-$recordId", "detail-playback-$playbackId")
+        val prior = keys.associateWith { prefs.contains(it) to prefs.getBoolean(it, false) }
+        val track = Track(key, "合成曲名", "合成歌手", "合成专辑", "本机", 150, "song", "", "", 0, "")
+        val next = track.copy(key = "synthetic-next", name = "下一首合成歌曲")
+        val deck = Deck(listOf(track, next))
+        val words = LyricTimeline.parse("[00:01]当前合成歌词\n[00:05]下一句合成歌词")
+        fun record(style: site.litzs.pulse.widget.RecordStyle): android.view.ViewGroup =
+            site.litzs.pulse.widget.RecordCards.content(
+                c, style, recordId, 340, deck, words, 0, null, 150,
+            ).apply(c, android.widget.FrameLayout(c)) as android.view.ViewGroup
+        fun playback(): android.view.ViewGroup =
+            site.litzs.pulse.widget.PlaybackCard.view(c, deck, 340, 60, playbackId)
+                .apply(c, android.widget.FrameLayout(c)) as android.view.ViewGroup
+        try {
+            sections.edit().putBoolean(Part.MUSIC.name, true).apply()
+            prefs.edit().putBoolean("hide-song", false).apply()
+            keys.forEach { prefs.edit().remove(it).apply() }
+            val before = site.litzs.pulse.widget.RecordCards.refreshCount()
+
+            val baseAlbum = record(site.litzs.pulse.widget.RecordStyle.ALBUM)
+            assertEquals(android.view.View.GONE,
+                baseAlbum.findViewById<android.view.View>(site.litzs.pulse.R.id.record_extra).visibility)
+            assertFalse(baseAlbum.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.playback_sub).text.contains(next.name))
+
+            site.litzs.pulse.widget.RecordCards.setRecordDetail(c, recordId, true)
+            assertTrue(site.litzs.pulse.widget.recordDetail(c, recordId))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+            val album = record(site.litzs.pulse.widget.RecordStyle.ALBUM)
+            val albumExtra = album.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.record_extra)
+            assertEquals(android.view.View.VISIBLE, albumExtra.visibility)
+            assertTrue(albumExtra.text.contains("下一首") && albumExtra.text.contains(next.name))
+            assertTrue(album.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.playback_title).text == track.name)
+            val lyric = record(site.litzs.pulse.widget.RecordStyle.LYRICS)
+            val lyricExtra = lyric.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.record_extra)
+            assertEquals(android.view.View.VISIBLE, lyricExtra.visibility)
+            assertTrue(lyricExtra.text.contains(track.artist) && lyricExtra.text.contains(track.album))
+
+            prefs.edit().putBoolean("hide-record-$recordId", true).apply()
+            val hidden = record(site.litzs.pulse.widget.RecordStyle.ALBUM)
+            assertEquals(android.view.View.GONE,
+                hidden.findViewById<android.view.View>(site.litzs.pulse.R.id.record_extra).visibility)
+            assertEquals(site.litzs.pulse.widget.RecordStyle.ALBUM.label, hidden.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.playback_title).text.toString())
+            assertFalse(hidden.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.playback_sub).text.contains(track.album))
+            prefs.edit().putBoolean("hide-record-$recordId", false).apply()
+
+            val basePlayback = playback()
+            assertFalse(basePlayback.findViewById<android.widget.TextView>(
+                site.litzs.pulse.R.id.playback_sub).text.contains(track.album))
+            site.litzs.pulse.widget.PlaybackCard.setPlaybackDetail(c, playbackId, true)
+            assertTrue(site.litzs.pulse.widget.PlaybackCard.playbackDetail(c, playbackId))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+            val detailedPlayback = playback()
+            val sub = detailedPlayback.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_sub)
+            assertTrue(sub.text.contains(track.album) && sub.text.contains(track.artist))
+
+            prefs.edit().putBoolean("hide-song", true).apply()
+            val hiddenPlayback = playback()
+            val hiddenSub = hiddenPlayback.findViewById<android.widget.TextView>(site.litzs.pulse.R.id.playback_sub)
+            assertFalse(hiddenSub.text.contains(track.album) || hiddenSub.text.contains(track.name))
+        } finally {
+            keys.forEach { key ->
+                val (had, value) = prior.getValue(key)
+                val editor = prefs.edit()
+                if (had) editor.putBoolean(key, value) else editor.remove(key)
+                editor.apply()
+            }
+            sections.edit().putBoolean(Part.MUSIC.name, priorMusic).apply()
+        }
+    }
+
+    @Test fun readingBoardPathUsesFinalTextScaleAndRendersAllFacesWithoutOverlap() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val now = System.currentTimeMillis() / 1000
+        val g = Glimpse(
+            title = "合成书名",
+            note = "第二章 海岸与灯塔",
+            at = now,
+            a = 62,
+            values = listOf(0, 120, 3600, 240, 0, 480, 60),
+            labels = listOf("一", "二", "三", "四", "五", "六", "七"),
+        )
+        for ((w, h) in listOf(152f to 92f, 320f to 138f, 350f to 216f)) {
+            for (fontScale in listOf(1.7f, 2.0f)) {
+                val cfg = android.content.res.Configuration(base.resources.configuration).apply {
+                    this.fontScale = fontScale
+                }
+                val ctx = base.createConfigurationContext(cfg)
+                val finalScale = WidgetSizing.textScale(fontScale)
+                val baseFaces = listOf(
+                    ReadingFace(0, "synthetic-reading"),
+                    ReadingFace(1, "synthetic-reading", "合成摘录正文保留原文"),
+                    ReadingFace(2, "synthetic-reading"),
+                )
+                val faces =
+                    baseFaces + if (w >= 150f && h >= 124f)
+                        listOf(ReadingFace(0, "synthetic-reading", detail = true)) else emptyList()
+                val signatures = mutableMapOf<Int, Int>()
+                for (face in faces) {
+                    val plan = readingCardPlan(w, h, finalScale, face.detail)
+                    val continuation = readingContinuationGeometry(h, finalScale, plan)
+                    for (slot in continuation.slots) {
+                        assertTrue("$w×$h@$fontScale slot inside $slot",
+                            slot.top >= -0.01f && slot.bottom <= h + 0.01f)
+                    }
+                    for ((a, b) in continuation.slots.zipWithNext()) {
+                        assertTrue("$w×$h@$fontScale continuation overlap $a -> $b",
+                            b.centerY - a.centerY >= (a.size + b.size) / 2f - 0.01f)
+                    }
+                    val excerpt = readingExcerptGeometry(h, finalScale, plan)
+                    assertTrue(excerpt.rows >= 1)
+                    assertTrue(excerpt.blockTop >= excerpt.textTop - 0.01f)
+                    assertTrue(excerpt.blockTop + excerpt.blockHeight <= excerpt.textBottom + 0.01f)
+                    assertTrue(excerpt.blockTop + excerpt.blockHeight <= excerpt.label.top + 0.01f)
+                    assertTrue(excerpt.label.top >= 0f && excerpt.label.bottom <= h + 0.01f)
+                    assertTrue(excerpt.barTop >= 0f && excerpt.barBottom > excerpt.barTop)
+                    assertTrue(excerpt.barBottom <= h + 0.01f)
+                    val footprint = readingFootprintGeometry(w, h, finalScale, plan)
+                    assertTrue(footprint.label.top >= 0f && footprint.label.bottom <= h + 0.01f)
+                    assertTrue(footprint.title.bottom <= h + 0.01f)
+                    assertTrue(
+                        "$w×$h@$fontScale footprint header overlap",
+                        footprint.title.centerY - footprint.label.centerY >=
+                            (footprint.title.size + footprint.label.size) / 2f - 0.01f,
+                    )
+                    assertTrue(footprint.barTopMin >= footprint.title.bottom - 0.01f)
+                    assertTrue(footprint.barBottom >= footprint.barTopMin)
+                    assertTrue(footprint.barMaxHeight <= footprint.barBottom - footprint.barTopMin + 0.01f)
+                    footprint.day?.let { day ->
+                        assertTrue(day.top >= footprint.barBottom)
+                        assertTrue(day.bottom <= h + 0.01f)
+                    }
+                    val bmp = Board.render(ctx, w, h, 570_000) { reading(ctx, face, g) }
+                    try {
+                        assertTrue(bmp.width > 0 && bmp.height > 0)
+                        assertEquals(
+                            w.toDouble() / h.toDouble(),
+                            bmp.width.toDouble() / bmp.height.toDouble(),
+                            .06,
+                        )
+                        val pixels = IntArray(bmp.width * bmp.height)
+                        bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                        val hash = java.util.Arrays.hashCode(pixels)
+                        signatures[face.kind * 2 + if (face.detail) 1 else 0] = hash
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                assertTrue(
+                    "$w×$h@$fontScale three reading faces must render",
+                    signatures.keys.containsAll(listOf(0, 2, 4)),
+                )
+                assertEquals(
+                    "$w×$h@$fontScale three reading faces must render distinctly",
+                    3,
+                    setOf(signatures.getValue(0), signatures.getValue(2), signatures.getValue(4)).size,
+                )
+                if (faces.size == 4) {
+                    assertTrue(
+                        "$w×$h@$fontScale detail face must render its added information",
+                        signatures.getValue(0) != signatures.getValue(1),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test fun musicHideSongHelperWritesPreferenceAndKeepsCacheRedraw() {
+        val c = InstrumentationRegistry.getInstrumentation().targetContext
+        val prefs = MusicRoutes.prefs(c)
+        val had = prefs.contains("hide-song")
+        val prior = prefs.getBoolean("hide-song", false)
+        try {
+            val before = site.litzs.pulse.widget.RecordCards.refreshCount()
+            setMusicHideSong(c, true)
+            assertTrue(prefs.getBoolean("hide-song", false))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+            setMusicHideSong(c, false)
+            assertFalse(prefs.getBoolean("hide-song", true))
+            assertEquals(before, site.litzs.pulse.widget.RecordCards.refreshCount())
+        } finally {
+            val editor = prefs.edit()
+            if (had) editor.putBoolean("hide-song", prior) else editor.remove("hide-song")
+            editor.apply()
         }
     }
 

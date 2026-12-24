@@ -67,6 +67,13 @@ internal class ReaderSyncScope(val plan: ReaderPlan, val period: Int? = null) {
 internal object ReaderSchedule {
     private const val NAME = "rss-reader-periodic"
     private const val EXTRA = "rss-reader-cadence"
+    internal const val WIDGET_REFRESH_WORK = "rss-reader-widget-refresh"
+    private const val MANUAL_REVISION = "manualRevision"
+    private const val MANUAL_OWNER = "manualOwner"
+    private const val MANUAL_ACTIVE = "manualActive"
+    internal const val WIDGET_REFRESH_TIMEOUT_MS = 420_000L
+    /** Test seam: receives the exact WorkRequest delivered to WorkManager and its input Data. */
+    @Volatile internal var widgetRefreshObserver: ((WorkRequest, Data) -> Unit)? = null
     private val workers = Mutex()
     private fun prefs(c: Context) = c.getSharedPreferences("rss-reader-clock", 0)
     private var running: ReaderSession? = null
@@ -122,13 +129,18 @@ internal object ReaderSchedule {
             .remove("report." + who).apply()
         interrupt()
         reconcile(c, true)
+        // Refresh only the card header's cadence/manual label without rebuilding its collection.
+        ReaderCards.updateSync(c)
     }
 
     fun changed(c: Context, selected: String?) = synchronized(RssRequests) {
         epoch++
         interrupt()
         ReaderReminders.clear(c)
-        prefs(c).edit().putString("selected", selected).putString("revision", UUID.randomUUID().toString()).apply()
+        prefs(c).edit().putString("selected", selected).putString("revision", UUID.randomUUID().toString())
+            .remove(MANUAL_REVISION).remove(MANUAL_OWNER).remove(MANUAL_ACTIVE).apply()
+        ReaderCards.resetRefreshThrottle(c)
+        WorkManager.getInstance(c).cancelUniqueWork(WIDGET_REFRESH_WORK)
         accounts.value = accounts.value + 1
         ReaderCards.clear(c)
         reconcile(c, true)
@@ -152,6 +164,11 @@ internal object ReaderSchedule {
         val settings = if (Part.READ_YOU.enabled(c)) owner(c)?.let { plan(c, it) } else null
         val previous = store.getString("revision", null)
         if (settings == null || !settings.automatic || previous == null) {
+            if (settings == null) {
+                store.edit().remove(MANUAL_REVISION).remove(MANUAL_OWNER).remove(MANUAL_ACTIVE).apply()
+                ReaderCards.resetRefreshThrottle(c)
+                manager.cancelUniqueWork(WIDGET_REFRESH_WORK)
+            }
             if (previous != null && settings == null)
                 store.edit().putString("revision", UUID.randomUUID().toString()).apply()
             manager.cancelUniqueWork(NAME)
@@ -203,6 +220,184 @@ internal object ReaderSchedule {
         workers.withLock { runPeriod(c, revision, period) }
     }
 
+    /** Explicit widget refresh reuses the same verified session/download path and lock.
+     * It never schedules work or changes the user's periodic/manual plan. */
+    suspend fun refreshNow(c: Context): String = workers.withLock { refreshLocked(c.applicationContext) }
+
+    /**
+     * Queue one controlled background refresh instead of keeping the widget broadcast open.
+     * Only a random revision is placed in WorkManager; the account binding stays local,
+     * and account changes or disabling the module invalidate it before any sync begins.
+     */
+    internal fun requestWidgetRefresh(c: Context, timeoutMs: Long? = null): Boolean = synchronized(RssRequests) {
+        val app = c.applicationContext
+        if (!Part.READ_YOU.enabled(app)) return@synchronized false
+        val who = owner(app) ?: return@synchronized false
+        val store = prefs(app)
+        val activeRevision = store.getString(MANUAL_REVISION, null)
+        val active = store.getBoolean(MANUAL_ACTIVE, false) &&
+            !activeRevision.isNullOrBlank() && store.getString(MANUAL_OWNER, null) == who
+        val revision: String
+        val policy: ExistingWorkPolicy
+        if (active) {
+            revision = activeRevision!!
+            policy = ExistingWorkPolicy.KEEP
+        } else {
+            revision = UUID.randomUUID().toString()
+            store.edit()
+                .putString(MANUAL_REVISION, revision)
+                .putString(MANUAL_OWNER, who)
+                .putBoolean(MANUAL_ACTIVE, true)
+                .apply()
+            policy = ExistingWorkPolicy.APPEND_OR_REPLACE
+        }
+        val input = if (timeoutMs != null && timeoutMs > 0L) {
+            workDataOf("revision" to revision, "timeoutMs" to timeoutMs)
+        } else {
+            workDataOf("revision" to revision)
+        }
+        val request = OneTimeWorkRequestBuilder<ReaderWidgetRefreshWorker>()
+            .setInputData(input)
+            .addTag("part-" + Part.READ_YOU.name)
+            .build()
+        WorkManager.getInstance(app).enqueueUniqueWork(
+            WIDGET_REFRESH_WORK,
+            policy,
+            request,
+        )
+        widgetRefreshObserver?.invoke(request, input)
+        true
+    }
+
+    internal fun manualRefreshSucceeded(result: String): Boolean =
+        Regex("手动刷新完成 · \\d+ 篇").matches(result)
+
+    private fun widgetRefreshCurrent(c: Context, revision: String): Boolean {
+        if (!Part.READ_YOU.enabled(c)) return false
+        val store = prefs(c)
+        if (!store.getBoolean(MANUAL_ACTIVE, false)) return false
+        val who = owner(c) ?: return false
+        return store.getString(MANUAL_REVISION, null) == revision &&
+            store.getString(MANUAL_OWNER, null) == who
+    }
+
+    internal suspend fun runWidgetRefresh(
+        c: Context,
+        revision: String,
+        timeoutMs: Long = WIDGET_REFRESH_TIMEOUT_MS,
+    ): String = workers.withLock {
+        val app = c.applicationContext
+        if (!widgetRefreshCurrent(app, revision)) return@withLock ""
+        owner(app) ?: return@withLock ""
+        val result = refreshLocked(app, timeoutMs)
+        if (result.isNotEmpty() && !widgetRefreshCurrent(app, revision)) return@withLock ""
+        result
+    }
+
+    internal fun finishWidgetRefresh(c: Context, revision: String) = synchronized(RssRequests) {
+        val store = prefs(c)
+        if (store.getString(MANUAL_REVISION, null) == revision) {
+            store.edit().remove(MANUAL_REVISION).remove(MANUAL_OWNER).remove(MANUAL_ACTIVE).apply()
+        }
+    }
+
+    private suspend fun refreshLocked(app: Context, timeoutMs: Long = WIDGET_REFRESH_TIMEOUT_MS): String {
+        val who = owner(app) ?: return ""
+        if (!Part.READ_YOU.enabled(app)) return ""
+        val ticket = RssRequests.reading.generation.value
+        if (!RssRequests.reading.active(app, ticket)) return ""
+        val settings = plan(app, who)
+        val live = RssIntegration.installed(app)
+        if (live != null) {
+            val session = live as? ReaderSession ?: return ""
+            if (session.account != who) return ""
+            var previousPersisted = 0L
+            var captured = false
+            val tracker = ReaderSyncWriteTracker()
+            return try {
+                previousPersisted = session.persistedSyncTime()
+                session.open()
+                captured = true
+                val downloaded = withTimeoutOrNull(timeoutMs) {
+                    withContext(tracker) {
+                        session.downloadResult(RssQuery(limit = 12), settings.pages, null)
+                    }
+                }
+                when {
+                    downloaded == null -> {
+                        restorePersistedSync(session, previousPersisted, tracker)
+                        "手动刷新超时"
+                    }
+                    downloaded.warning != null -> {
+                        restorePersistedSync(session, previousPersisted, tracker)
+                        "部分来源读取失败"
+                    }
+                    else -> "手动刷新完成 · " + downloaded.batch.items.size + " 篇"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (captured) restorePersistedSync(session, previousPersisted, tracker)
+                "手动刷新失败"
+            }
+        }
+        var session: ReaderSession? = null
+        var previousPersisted = 0L
+        var captured = false
+        val tracker = ReaderSyncWriteTracker()
+        return try {
+            val login = ReaderAccounts.load(app).login
+            val remote = if (login != null) DirectReader.open(app, login, ticket) else {
+                val pair = SettingsRepository(app).networkPairing() ?: return ""
+                val index = PulseService.readerIndex(app) ?: return ""
+                GatewayReader(app, pair, index)
+            }
+            if (remote.account != who) return ""
+            val reader = ReaderSession(app, remote).also { session = it }
+            previousPersisted = reader.persistedSyncTime()
+            reader.open()
+            captured = true
+            val downloaded = withTimeoutOrNull(timeoutMs) {
+                withContext(tracker) {
+                    reader.downloadResult(RssQuery(limit = 12), settings.pages, null)
+                }
+            }
+            when {
+                downloaded == null -> {
+                    restorePersistedSync(reader, previousPersisted, tracker)
+                    "手动刷新超时"
+                }
+                downloaded.warning != null -> {
+                    restorePersistedSync(reader, previousPersisted, tracker)
+                    "部分来源读取失败"
+                }
+                else -> "手动刷新完成 · " + downloaded.batch.items.size + " 篇"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (captured) session?.let { restorePersistedSync(it, previousPersisted, tracker) }
+            "手动刷新失败"
+        } finally {
+            session?.stop()
+        }
+    }
+
+    private suspend fun restorePersistedSync(
+        session: ReaderSession,
+        previous: Long,
+        tracker: ReaderSyncWriteTracker,
+    ) {
+        val (owner, generation, preserved) = tracker.snapshot()
+        try {
+            session.restorePersistedSyncTime(previous, owner, generation, preserved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best effort: keep the failed refresh result even if rollback fails.
+        }
+    }
+
     private suspend fun runPeriod(c: Context, revision: String, period: Int?) {
         val who = owner(c) ?: return
         val ticket = RssRequests.reading.generation.value
@@ -228,17 +423,17 @@ internal object ReaderSchedule {
             }
             reader.open()
             val previous = reader.shelf.value
-            val page = withTimeoutOrNull(420_000L) {
-                reader.download(RssQuery(limit = 12), settings.pages, ReaderSyncScope(settings, minutes))
+            val downloaded = withTimeoutOrNull(420_000L) {
+                reader.downloadResult(RssQuery(limit = 12), settings.pages, ReaderSyncScope(settings, minutes))
             }
             synchronized(RssRequests) {
                 if (!current() || running !== reader) return
                 val after = reader.shelf.value
                 if (settings.notify) ReaderReminders.accept(c, who, newRows(previous, after))
                 result = when {
-                    page == null -> "本次超时，已完成的来源保留"
-                    reader.warning != null -> "部分来源读取失败，请在最新文章重试"
-                    else -> "同步完成 · " + page.items.size + " 篇"
+                    downloaded == null -> "本次超时，已完成的来源保留"
+                    downloaded.warning != null -> "部分来源读取失败，请在最新文章重试"
+                    else -> "同步完成 · " + downloaded.batch.items.size + " 篇"
                 }
             }
         } catch (e: CancellationException) {
@@ -270,5 +465,24 @@ class ReaderWorker(c: Context, params: WorkerParameters) : CoroutineWorker(c, pa
         val minutes = inputData.getInt("minutes", 0).takeIf { it > 0 }
         withContext(Dispatchers.IO) { ReaderSchedule.run(applicationContext, revision, minutes) }
         return Result.success()
+    }
+}
+
+/** Runs one queued widget refresh with WorkManager cancellation/backoff semantics. */
+class ReaderWidgetRefreshWorker(c: Context, params: WorkerParameters) : CoroutineWorker(c, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext
+        val revision = inputData.getString("revision") ?: return Result.failure()
+        return try {
+            val timeoutMs = inputData.getLong("timeoutMs", ReaderSchedule.WIDGET_REFRESH_TIMEOUT_MS)
+                .takeIf { it > 0L } ?: ReaderSchedule.WIDGET_REFRESH_TIMEOUT_MS
+            val result = withContext(Dispatchers.IO) {
+                ReaderSchedule.runWidgetRefresh(app, revision, timeoutMs)
+            }
+            if (ReaderSchedule.manualRefreshSucceeded(result)) Result.success() else Result.failure()
+        } finally {
+            ReaderSchedule.finishWidgetRefresh(app, revision)
+            runCatching { ReaderCards.redraw(app) }
+        }
     }
 }

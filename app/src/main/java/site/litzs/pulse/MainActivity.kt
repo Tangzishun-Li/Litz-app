@@ -60,6 +60,7 @@ private data class Launch(
     val ruleLink: String? = null,
     val sharedText: SharedText? = null,
     val briefToken: String? = null,
+    val articleToken: String? = null,
 )
 
 /** One delivery to the unlocked UI. Never replay a private link after re-entering the phone gate. */
@@ -133,9 +134,11 @@ class MainActivity : ComponentActivity() {
         } else null
         val briefNotice = site.litzs.pulse.rss.BriefNotices.isNotice(intent)
         val briefToken = site.litzs.pulse.rss.BriefNotices.tokenFrom(intent)
+        val articleToken = site.litzs.pulse.rss.ReaderCards.consumeArticle(intent)
         val target = when {
             source != null || ruleLink != null -> Destination.BOOKS
             shared != null -> Destination.INTERESTS
+            articleToken != null -> if (Part.READ_YOU.enabled(this)) Destination.READ_YOU else Destination.SETTINGS
             briefNotice -> if (Part.READ_YOU.enabled(this)) Destination.READ_YOU else Destination.SETTINGS
             site.litzs.pulse.rss.ReaderCards.consume(intent) -> Destination.READ_YOU
             else -> Destination.fromAction(intent.action)
@@ -151,6 +154,7 @@ class MainActivity : ComponentActivity() {
                     ruleLink,
                     shared?.takeIf { Part.INTERESTS.enabled(this) }?.let(::SharedText),
                     briefToken = briefToken,
+                    articleToken = articleToken,
                 )
     }
 }
@@ -177,6 +181,7 @@ private fun RemoteControlApp(
     var incomingRule by remember { mutableStateOf<String?>(null) }
     var sharedText by remember { mutableStateOf<String?>(null) }
     var pendingBrief by remember { mutableStateOf<BriefDocument?>(null) }
+    var pendingArticle by remember { mutableStateOf<String?>(null) }
     var incomingMime by rememberSaveable { mutableStateOf<String?>(null) }
     var bookWidget by rememberSaveable { mutableIntStateOf(0) }
     var bookEntry by rememberSaveable { mutableLongStateOf(0L) }
@@ -263,12 +268,26 @@ private fun RemoteControlApp(
         if (document != null) withFrameNanos { }
         pendingBrief = document?.takeIf { briefDestination == Destination.READ_YOU }
     }
+    LaunchedEffect(launchTarget?.serial) {
+        val token = launchTarget?.articleToken
+        if (token == null) {
+            pendingArticle = null
+            return@LaunchedEffect
+        }
+        pendingArticle = withContext(Dispatchers.IO) {
+            site.litzs.pulse.rss.ReaderCards.claimTarget(context, token)
+        }?.takeIf { launchTarget?.target == Destination.READ_YOU && Part.READ_YOU in activeParts }
+    }
     LaunchedEffect(tab, activeParts) {
-        if (tab != Destination.READ_YOU || Part.READ_YOU !in activeParts) pendingBrief = null
+        if (tab != Destination.READ_YOU || Part.READ_YOU !in activeParts) {
+            pendingBrief = null
+            pendingArticle = null
+        }
     }
     val readerAccountsRevision by site.litzs.pulse.rss.ReaderSchedule.accountsChanged.collectAsStateWithLifecycle()
     LaunchedEffect(readerAccountsRevision) {
         pendingBrief = pendingBrief?.takeIf { BriefSource.isCurrentAccount(context, it.account) }
+        pendingArticle = null
     }
     incomingRule?.takeIf { Part.READER in activeParts && tab == Destination.BOOKS }?.let { link ->
         key(launchTarget?.serial) { RuleSubscriptions(link,openBook={ book ->
@@ -503,7 +522,7 @@ private fun RemoteControlApp(
                                         Destination.SETTINGS -> PreferencesDesk(settings,open)
                                         Destination.MODULES -> ModulePreferences(open)
                                         Destination.SCHEDULE -> SchedulePreferences()
-                                        Destination.DETAIL -> DeviceDetail(settings, node, open)
+                                        Destination.DETAIL -> DeviceDetail(settings, node, open, status)
                                         Destination.GATEWAY ->
                                             if (behind) Heading("飞牛网关")
                                             else GatewayDesk(settings) { open(Destination.CONNECTION) }
@@ -520,7 +539,7 @@ private fun RemoteControlApp(
                                             if (behind) Heading("巡检设置")
                                             else site.litzs.pulse.ops.OpsDesk(4, open)
                                         Destination.MANAGE ->
-                                            ManageDevices(settings, {open(Destination.CONNECTION)}) {
+                                            ManageDevices(settings, {open(Destination.CONNECTION)}, status) {
                                                 scope.launch {
                                                     profile?.let { pulse.loadNodes(it) }
                                                 }
@@ -570,7 +589,9 @@ private fun RemoteControlApp(
                                             else RssReaderHost(profile, status.index, embedded = true,
                                                 start = if (tab == Destination.RSS_RESUME) ReaderStart.Resume
                                                     else ReaderStart.Inbox, initialBrief = pendingBrief,
-                                                onBriefOpen = { pendingBrief = null }, close = back)
+                                                onBriefOpen = { pendingBrief = null },
+                                                initialArticle = pendingArticle,
+                                                onArticleOpen = { pendingArticle = null }, close = back)
                                         Destination.RSS,
                                         Destination.HEALTH,
                                         Destination.VIDEOS ->
