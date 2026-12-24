@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use crate::pages::devices;
-use egui::{RichText, ScrollArea, Ui};
+use egui::{Label, RichText, ScrollArea, Ui};
 use reqwest::{
     header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE},
     redirect::Policy,
@@ -102,6 +102,9 @@ pub(super) struct Cloud {
     pub(super) entries: Vec<CloudEntry>,
     pub(super) open: Option<CloudOpen>,
     pub(super) message: Option<&'static str>,
+    pub(super) filter: CloudFilter,
+    pub(super) query: String,
+    pub(super) view: ViewSalt,
     identity: Option<String>,
     scope: Option<String>,
     entered: bool,
@@ -110,21 +113,55 @@ pub(super) struct Cloud {
     job: Option<Job<Reply>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum CloudFilter {
+    #[default]
+    All,
+    Bound,
+    Local,
+}
+
+impl CloudFilter {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Bound => "已绑定",
+            Self::Local => "本机与导入",
+        }
+    }
+}
+
 impl Cloud {
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
-    fn has_identity(&self) -> bool {
+    pub(super) fn has_identity(&self) -> bool {
         self.identity.is_some()
     }
-    fn loading_lists(&self) -> bool {
+    pub(super) fn loading_lists(&self) -> bool {
         matches!(self.loading.as_ref(), Some(Loading::Lists))
     }
-    fn loading_open(&self, key: &str) -> bool {
+    pub(super) fn loading_open(&self, key: &str) -> bool {
         matches!(self.loading.as_ref(), Some(Loading::Open(open)) if open.as_str() == key)
     }
+    pub(super) fn cancel_open(&mut self) -> bool {
+        if matches!(self.loading.as_ref(), Some(Loading::Open(_))) {
+            self.job = None;
+            self.loading = None;
+            self.open = None;
+            true
+        } else {
+            false
+        }
+    }
     pub(super) fn leave(&mut self) {
-        *self = Self::default();
+        let resume =
+            matches!(self.loading.as_ref(), Some(Loading::Lists)) && self.identity.is_some();
+        self.job = None;
+        self.loading = None;
+        if resume {
+            self.pending_auto = true;
+        }
     }
 
     pub(super) fn enter(&mut self, store: &Store) {
@@ -145,6 +182,7 @@ impl Cloud {
                 Some(auth) => self.start_lists(auth),
                 None => {
                     self.identity = None;
+                    self.clear_account_state();
                     self.message = Some(NO_AUTH);
                 }
             }
@@ -204,7 +242,7 @@ impl Cloud {
 
     /// Detect an unlinked or replaced monitoring credential before polling a
     /// job, so a late response for the previous account can never be applied.
-    fn sync_auth(&mut self, store: &Store) -> bool {
+    pub(super) fn sync_auth(&mut self, store: &Store) -> bool {
         if !self.entered {
             return false;
         }
@@ -212,11 +250,7 @@ impl Cloud {
         if current == self.identity {
             return false;
         }
-        self.job = None;
-        self.loading = None;
-        self.entries.clear();
-        self.open = None;
-        self.scope = None;
+        self.clear_account_state();
         self.identity = current;
         self.pending_auto = self.identity.is_some();
         self.message = Some(if self.pending_auto {
@@ -225,6 +259,28 @@ impl Cloud {
             AUTH_REMOVED
         });
         true
+    }
+
+    fn clear_account_state(&mut self) {
+        self.job = None;
+        self.loading = None;
+        self.entries.clear();
+        self.open = None;
+        self.scope = None;
+        self.query.zeroize();
+        self.query.clear();
+        self.filter = CloudFilter::All;
+        self.pending_auto = false;
+        self.view.advance();
+    }
+
+    /// Forget page state on an explicit music-account switch while keeping
+    /// the monitoring identity ready to refetch when Cloud is opened again.
+    pub(super) fn forget_page_state(&mut self) {
+        let identity = self.identity.is_some();
+        self.clear_account_state();
+        self.pending_auto = identity;
+        self.message = if identity { None } else { Some(NO_AUTH) };
     }
 
     /// Returns true when visible data changed and cached matching must be
@@ -249,11 +305,13 @@ impl Cloud {
             .as_deref()
             .is_some_and(|old| old != data.scope.as_str());
         if changed {
-            self.open = None;
+            self.clear_account_state();
+            self.scope = Some(data.scope);
+            self.entries = data.entries;
             self.message = Some(ACCOUNT_UPDATED);
-        } else {
-            self.message = None;
+            return;
         }
+        self.message = None;
         // A manual refresh can remove a playlist even when the account is unchanged.
         self.open = None;
         self.scope = Some(data.scope);
@@ -262,9 +320,7 @@ impl Cloud {
 
     fn apply_open(&mut self, data: OpenData) {
         if self.scope.as_deref() != Some(data.scope.as_str()) {
-            self.entries.clear();
-            self.open = None;
-            self.scope = None;
+            self.clear_account_state();
             self.message = Some(ACCOUNT_CHANGED);
             return;
         }
@@ -278,9 +334,7 @@ impl Cloud {
     fn apply_error(&mut self, loading: Option<Loading>, error: &'static str) {
         let clear = error == AUTH_FAILED || error == ACCOUNT_CHANGED || error == PHONE_CHECK;
         if clear {
-            self.entries.clear();
-            self.open = None;
-            self.scope = None;
+            self.clear_account_state();
         } else if matches!(loading, Some(Loading::Open(_))) {
             self.open = None;
         }
@@ -473,77 +527,7 @@ fn fetch_open(
 }
 
 impl Music {
-    pub(super) fn bound_netease(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        self.cloud.enter(cx.store);
-        let busy = self.cloud.busy();
-        let mut refresh = false;
-        let mut pending_open: Option<String> = None;
-        section(ui, "网易云");
-        card(ui).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("已绑定账号歌单").strong().size(16.));
-                ui.add_enabled_ui(!busy, |ui| {
-                    if link(ui, "刷新").clicked() {
-                        refresh = true;
-                    }
-                });
-            });
-            ui.label("沿用服务器上的网易云账号。可播放电脑或飞牛里匹配到的歌曲。");
-            if self.cloud.loading_lists() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    muted(ui, "正在读取网易云歌单…");
-                });
-            }
-            if let Some(message) = self.cloud.message {
-                ui.colored_label(ui.visuals().error_fg_color, message);
-            }
-            if self.cloud.entries.is_empty() {
-                if !self.cloud.loading_lists()
-                    && self.cloud.has_identity()
-                    && self.cloud.message.is_none()
-                {
-                    ui.label("未读到歌单，请在手机上检查网易云是否仍处于登录状态。");
-                }
-            } else {
-                ScrollArea::vertical()
-                    .id_salt("netease.bound.lists")
-                    .auto_shrink([false, true])
-                    .max_height(200.)
-                    .show(ui, |ui| {
-                        for entry in &self.cloud.entries {
-                            ui.push_id(&entry.key, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    if self.cloud.loading_open(&entry.key) {
-                                        ui.spinner();
-                                    }
-                                    if ui
-                                        .add_enabled_ui(!busy, |ui| link(ui, &entry.name))
-                                        .inner
-                                        .clicked()
-                                    {
-                                        pending_open = Some(entry.key.clone());
-                                    }
-                                    if entry.count > 0 {
-                                        muted(ui, format!("约 {} 首", entry.count));
-                                    }
-                                });
-                            });
-                        }
-                    });
-            }
-        });
-        if refresh {
-            self.cloud.refresh(cx.store);
-        } else if let Some(key) = pending_open {
-            self.matched = None;
-            self.cloud.open(cx.store, &key);
-        }
-        self.cloud_open_ui(ui);
-    }
-
-    fn cloud_open_ui(&mut self, ui: &mut Ui) {
+    pub(super) fn cloud_open_ui(&mut self, ui: &mut Ui) {
         if self.cloud.open.is_none() {
             return;
         }
@@ -558,6 +542,8 @@ impl Music {
         let mut play: Option<usize> = None;
         let mut save = false;
         let mut close = false;
+        let view = self.cloud.view.value();
+        let card_width = detail_width(ui.available_width());
         {
             let Some(open) = self.cloud.open.as_ref() else {
                 return;
@@ -565,72 +551,91 @@ impl Music {
             let Some(matched) = self.matched.as_ref() else {
                 return;
             };
-            section(ui, &open.snapshot.title);
-            card(ui).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                if open.snapshot.songs.is_empty() {
-                    ui.label("这个歌单为空，没有曲目。");
-                    if link(ui, "关闭").clicked() {
-                        close = true;
-                    }
-                    return;
-                }
-                muted(
-                    ui,
-                    format!(
-                        "共 {} 首 · 可播放 {} 首 · 缺少音频或版本不唯一 {} 首",
-                        open.snapshot.songs.len(),
-                        matched.playable.len(),
-                        matched.missing()
-                    ),
-                );
-                if matched.playable.is_empty() {
-                    ui.label("没有在本机或飞牛曲库找到可播放的匹配录音。");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if !matched.playable.is_empty() {
-                        if primary(ui, "播放已匹配曲目").clicked() {
-                            play = Some(0);
+            ui.scope(|ui| {
+                ui.set_max_width(card_width);
+                ui.set_min_width(card_width);
+                ui.add_space(9.);
+                ui.add(Label::new(RichText::new(&open.snapshot.title).strong().size(19.)).wrap());
+                ui.add_space(4.);
+                card(ui).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    if open.snapshot.songs.is_empty() {
+                        ui.label("这个歌单为空，没有曲目。");
+                        if link(ui, "关闭").clicked() {
+                            close = true;
                         }
-                        if link(ui, "已匹配曲目另存为歌单").clicked() {
-                            save = true;
+                        return;
+                    }
+                    muted(
+                        ui,
+                        format!(
+                            "共 {} 首 · 可播放 {} 首 · 缺少音频或版本不唯一 {} 首",
+                            open.snapshot.songs.len(),
+                            matched.playable.len(),
+                            matched.missing()
+                        ),
+                    );
+                    if matched.playable.is_empty() {
+                        ui.label("没有在本机或飞牛曲库找到可播放的匹配录音。");
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if !matched.playable.is_empty() {
+                            if primary(ui, "播放已匹配曲目").clicked() {
+                                play = Some(0);
+                            }
+                            if link(ui, "已匹配曲目另存为歌单").clicked() {
+                                save = true;
+                            }
                         }
-                    }
-                    if link(ui, "关闭").clicked() {
-                        close = true;
-                    }
-                });
-                ScrollArea::vertical()
-                    .id_salt(("music.cloud.open", &open.key))
-                    .max_height(360.)
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 49., open.snapshot.songs.len(), |ui, range| {
-                        for i in range {
-                            let song = &open.snapshot.songs[i];
-                            let by = format!("{} · {}", song.artist, song.album);
-                            ui.push_id(i, |ui| {
-                                ui.horizontal(|ui| {
-                                    if let Some(slot) = matched.slots.get(i).copied().flatten() {
-                                        if link(ui, "播放").clicked() {
-                                            play = Some(slot);
-                                        }
-                                    } else {
-                                        muted(ui, "待匹配");
-                                    }
-                                    ui.vertical(|ui| {
-                                        if link(ui, &song.title).clicked() {
-                                            if let Some(slot) =
-                                                matched.slots.get(i).copied().flatten()
-                                            {
-                                                play = Some(slot);
-                                            }
-                                        }
-                                        muted(ui, &by);
-                                    });
-                                });
-                            });
+                        if link(ui, "关闭").clicked() {
+                            close = true;
                         }
                     });
+                    ScrollArea::vertical()
+                        .id_salt(("music.cloud.open", &open.key, view))
+                        .max_height(360.)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 49., open.snapshot.songs.len(), |ui, range| {
+                            for i in range {
+                                let song = &open.snapshot.songs[i];
+                                let by = format!("{} · {}", song.artist, song.album);
+                                ui.push_id(i, |ui| {
+                                    ui.horizontal(|ui| {
+                                        if let Some(slot) = matched.slots.get(i).copied().flatten()
+                                        {
+                                            if link(ui, "播放").clicked() {
+                                                play = Some(slot);
+                                            }
+                                        } else {
+                                            muted(ui, "待匹配");
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.set_max_width((ui.available_width() - 4.).max(60.));
+                                            let title = ui
+                                                .add(
+                                                    Label::new(
+                                                        RichText::new(&song.title)
+                                                            .strong()
+                                                            .color(accent(ui)),
+                                                    )
+                                                    .truncate()
+                                                    .sense(egui::Sense::click()),
+                                                )
+                                                .on_hover_text(&song.title);
+                                            if title.clicked() {
+                                                if let Some(slot) =
+                                                    matched.slots.get(i).copied().flatten()
+                                                {
+                                                    play = Some(slot);
+                                                }
+                                            }
+                                            muted(ui, &by);
+                                        });
+                                    });
+                                });
+                            }
+                        });
+                });
             });
         }
         if let Some(index) = play {
@@ -994,5 +999,138 @@ mod tests {
         assert!(fresh.entries.is_empty());
         assert!(!fresh.busy());
         assert!(store.pending().is_empty());
+    }
+
+    #[test]
+    fn leaving_cloud_keeps_wall_state_and_auth_or_error_recovery_clears_it() {
+        let scope = "a".repeat(32);
+        let key = "b".repeat(24);
+        let mut store = Store::memory();
+        let token = "c".repeat(43);
+        crate::pages::devices::set_read_for_test(
+            &mut store,
+            "https://example.invalid",
+            Some(&token),
+        );
+        let mut cloud = Cloud::default();
+        cloud.entered = true;
+        cloud.identity = Some("old".into());
+        cloud.scope = Some(scope.clone());
+        cloud.entries = vec![CloudEntry {
+            key: key.clone(),
+            name: "合成长歌单".into(),
+            count: 2,
+        }];
+        cloud.open = Some(CloudOpen {
+            key: key.clone(),
+            snapshot: Snapshot::netease_cloud("合成长歌单", &[], 1).unwrap(),
+        });
+        cloud.query = "筛选查询".into();
+        cloud.filter = CloudFilter::Local;
+        let view = cloud.view.value();
+        let job = Job::<Reply>::run(|stop| {
+            while stop.check().is_ok() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err("已取消")
+        });
+        let stop = job.stop.clone();
+        cloud.job = Some(job);
+        cloud.loading = Some(Loading::Lists);
+
+        cloud.leave();
+        assert!(stop.check().is_err());
+        assert!(cloud.job.is_none());
+        assert!(cloud.loading.is_none());
+        assert!(cloud.pending_auto);
+        assert_eq!(cloud.query, "筛选查询");
+        assert_eq!(cloud.filter, CloudFilter::Local);
+        assert_eq!(cloud.entries.len(), 1);
+        assert!(cloud.open.is_some());
+        assert_eq!(cloud.scope, Some(scope.clone()));
+        assert_eq!(cloud.view.value(), view);
+
+        cloud.pending_auto = false;
+        cloud.open = None;
+        cloud.loading = Some(Loading::Open(key.clone()));
+        assert!(cloud.cancel_open());
+        assert!(cloud.loading.is_none());
+        assert!(cloud.open.is_none());
+        assert_eq!(cloud.query, "筛选查询");
+        assert_eq!(cloud.filter, CloudFilter::Local);
+        assert_eq!(cloud.view.value(), view);
+
+        // A new monitoring credential must discard the old account's wall state.
+        assert!(cloud.sync_auth(&store));
+        assert!(cloud.query.is_empty());
+        assert_eq!(cloud.filter, CloudFilter::All);
+        assert!(cloud.entries.is_empty());
+        assert!(cloud.open.is_none());
+        assert!(cloud.scope.is_none());
+        assert!(cloud.pending_auto);
+        assert_eq!(cloud.message, Some(AUTH_CHANGED));
+        assert_ne!(cloud.view.value(), view);
+
+        cloud.entries = vec![CloudEntry {
+            key: key.clone(),
+            name: "新账号歌单".into(),
+            count: 1,
+        }];
+        cloud.scope = Some(scope.clone());
+        cloud.open = Some(CloudOpen {
+            key: key.clone(),
+            snapshot: Snapshot::netease_cloud("新账号歌单", &[], 2).unwrap(),
+        });
+        cloud.query = "旧查询".into();
+        cloud.filter = CloudFilter::Bound;
+        let before_scope = cloud.view.value();
+        cloud.apply_lists(ListData {
+            scope: "d".repeat(32),
+            entries: vec![CloudEntry {
+                key: "e".repeat(24),
+                name: "换号后的歌单".into(),
+                count: 0,
+            }],
+        });
+        assert!(cloud.query.is_empty());
+        assert_eq!(cloud.filter, CloudFilter::All);
+        assert!(cloud.open.is_none());
+        assert_eq!(cloud.entries.len(), 1);
+        assert_eq!(cloud.scope, Some("d".repeat(32)));
+        assert_eq!(cloud.message, Some(ACCOUNT_UPDATED));
+        assert_ne!(cloud.view.value(), before_scope);
+
+        cloud.query = "保留查询".into();
+        cloud.filter = CloudFilter::Bound;
+        let before_error = cloud.view.value();
+        cloud.apply_error(Some(Loading::Open("e".repeat(24))), UNAVAILABLE);
+        assert_eq!(cloud.query, "保留查询");
+        assert_eq!(cloud.filter, CloudFilter::Bound);
+        assert_eq!(cloud.entries.len(), 1);
+        assert_eq!(cloud.view.value(), before_error);
+        assert_eq!(cloud.message, Some(UNAVAILABLE));
+        cloud.apply_error(Some(Loading::Lists), AUTH_FAILED);
+        assert!(cloud.query.is_empty());
+        assert_eq!(cloud.filter, CloudFilter::All);
+        assert!(cloud.entries.is_empty());
+        assert_eq!(cloud.message, Some(AUTH_FAILED));
+        assert_ne!(cloud.view.value(), before_error);
+
+        cloud.entries = vec![CloudEntry {
+            key: key.clone(),
+            name: "切号前歌单".into(),
+            count: 1,
+        }];
+        cloud.query = "切号前查询".into();
+        cloud.filter = CloudFilter::Local;
+        let before_forget = cloud.view.value();
+        cloud.forget_page_state();
+        assert!(cloud.query.is_empty());
+        assert_eq!(cloud.filter, CloudFilter::All);
+        assert!(cloud.entries.is_empty());
+        assert!(cloud.identity.is_some());
+        assert!(cloud.pending_auto);
+        assert_eq!(cloud.message, None);
+        assert_ne!(cloud.view.value(), before_forget);
     }
 }

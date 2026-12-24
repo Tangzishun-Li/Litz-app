@@ -1,10 +1,23 @@
 package site.litzs.pulse
 
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.ui.graphics.toArgb
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.RemoteViews
+import android.widget.TextView
 import java.io.IOException
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import site.litzs.pulse.data.*
 import site.litzs.pulse.desktop.PcRelay
+import site.litzs.pulse.ops.*
 import site.litzs.pulse.widget.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -69,6 +82,7 @@ class QuotaStorageTest {
             val failed = SettingsRepository(context).current()
             assertEquals(cached, failed.subscriptions.single { it.id == id })
             assertTrue(quotaWidgetDescription(listOf(cached), 99, failed.quotaFailures).contains("上次剩余 0%"))
+            assertTrue((failed.quotaProviderFailureReasons[id] ?: "").isNotBlank())
             val weekly = quotaWidgetDescription(listOf(cached), 100, failed.quotaFailures)
             assertTrue(weekly.contains("每周额度（7 天） 上次剩余 65%"))
             assertTrue(weekly.contains(quotaTime(90)))
@@ -83,6 +97,7 @@ class QuotaStorageTest {
             val fresh = recovered.subscriptions.single { it.id == id }
             assertEquals(101L, fresh.measuredAt)
             assertFalse(id in recovered.quotaFailures)
+            assertFalse(id in recovered.quotaProviderFailureReasons)
             val combined = quotaWidgetDescription(listOf(fresh, balance), 105, recovered.quotaFailures)
             assertTrue(combined.contains("剩余 65%"))
             assertTrue(combined.contains("余额 2.50 CNY"))
@@ -201,6 +216,7 @@ class QuotaStorageTest {
             assertTrue(reauthorized.servicesReady)
             assertTrue(reauthorized.quotaProviderFailures.isEmpty())
             val currentScope = repo.quotaScope()
+            assertTrue(currentScope.authEpoch > staleScope.authEpoch)
             assertFalse(staleScope.sameAccount(currentScope.pairing, currentScope.binding, currentScope.authEpoch))
 
             val late = cached.copy(measuredAt = cached.measuredAt!! + 10)
@@ -221,13 +237,25 @@ class QuotaStorageTest {
             assertFalse(id in afterOlder.quotaProviderFailures)
             assertEquals(cached, afterOlder.subscriptions.single { it.id == id })
 
+            val liveScope = repo.quotaScope()
+            assertTrue(
+                currentScope.sameAccount(liveScope.pairing, liveScope.binding, liveScope.authEpoch)
+            )
+            var callbackRan = false
             val lateService = QuotaService(context) { _, path, _ ->
                 assertEquals("/codex", path)
+                callbackRan = true
                 runBlocking { repo.authorizePhone(fingerprint) }
                 """{"id":"codex-local","name":"Codex","measuredAt":${cached.measuredAt!! + 999},"windows":[
                     {"label":"7d","remaining":88,"resetsAt":${System.currentTimeMillis() / 1000 + 7200}}]}"""
             }
-            assertTrue(runCatching { lateService.codex() }.isFailure)
+            val lateResult = runCatching { lateService.codex() }
+            assertTrue(lateResult.isFailure)
+            assertTrue(callbackRan)
+            assertTrue(lateResult.exceptionOrNull() is IllegalStateException)
+            assertTrue(
+                lateResult.exceptionOrNull()?.message?.contains("配对或授权已更改") == true
+            )
             val afterService = SettingsRepository(context).current()
             assertEquals(cached, afterService.subscriptions.single { it.id == id })
             assertTrue(afterService.quotaProviderFailures.isEmpty())
@@ -264,6 +292,1807 @@ class QuotaStorageTest {
                 assertTrue(multi.width > 0 && multi.height > 0)
                 multi.recycle()
             }
+        }
+    }
+
+    @Test fun fleetCommitRejectsDisabledDevicesWithoutTouchingCacheOrWidget() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val before = repo.current()
+        val profile = requireNotNull(before.pairing)
+        val prefs = context.getSharedPreferences("sections_v3", 0)
+        val wasEnabled = Part.DEVICES.enabled(context)
+        val scope = repo.quotaScope()
+        val now = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+        val raw = """{"now":$now,"nodes":{"seoul":{"seen":${now - 1},"cpu":10,"memory":20}}}"""
+        val widget = repo.widgetSnapshot.first()
+        try {
+            prefs.edit().putBoolean(Part.DEVICES.name, false).commit()
+            assertFalse(Part.DEVICES.enabled(context))
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, raw, scope))
+            assertEquals(before.fleet, repo.current().fleet)
+            assertFalse(
+                repo.saveFleetWidgetSnapshot(profile, scope, widget.copy(message = "不应写入"))
+            )
+            assertEquals(widget, repo.widgetSnapshot.first())
+            assertFalse(repo.sampleNote(profile, "不应写入", scope))
+            assertEquals(before.sampleNote, repo.current().sampleNote)
+        } finally {
+            prefs.edit().putBoolean(Part.DEVICES.name, wasEnabled).commit()
+        }
+    }
+
+    private fun fleetRaw(now: Long, seen: Long = now - 1) =
+        """{"now":$now,"nodes":{"seoul":{"seen":$seen,"cpu":10,"memory":20}}}"""
+
+    private suspend fun withFleetState(
+        block: suspend (Context, SettingsRepository, SettingsState, Pairing) -> Unit,
+    ) {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val rawBefore = repo.fleetStateRawForTest()
+        val revisionBefore = Part.revision.value
+        val displayBefore = WidgetRefresh.snapshot(context, "DEVICES")
+        try {
+            val state = repo.current()
+            block(context, repo, state, requireNotNull(state.pairing))
+        } finally {
+            Part.revision.value = revisionBefore
+            repo.restoreFleetStateRawForTest(rawBefore)
+            WidgetRefresh.restore(context, "DEVICES", displayBefore)
+        }
+    }
+
+    private suspend fun withPcSampleState(
+        block: suspend (Context, Pairing) -> Unit,
+    ) {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val profile = Pairing(PhoneIdentity.HUB, "device-signature", "123456", "", "")
+        PcSampleWorker.cancelAll(context)
+        WidgetRefresh.clear(context, "DEVICES")
+        try {
+            block(context, profile)
+        } finally {
+            PcSampleWorker.cancelAll(context)
+            WidgetRefresh.clear(context, "DEVICES")
+        }
+    }
+
+    @Test fun fleetWidgetActionRejectedKeepsSnapshotUpdatedAtAndRefresh() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val refreshBefore = WidgetRefresh.snapshot(context, "DEVICES")
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val outcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target - 1, target - 2) },
+                )
+            assertEquals(FleetWidgetOutcome.REJECTED, outcome)
+            assertEquals(baseline, repo.current())
+            assertEquals(baseline.fleet, repo.current().fleet)
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertEquals(refreshBefore, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > attemptBefore)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attemptBefore))
+        }
+    }
+
+    @Test fun fleetWidgetActionDisableReenableInFlightCannotCommit() = runBlocking {
+        withFleetState { context, repo, baseline, _ ->
+            val revision = Part.revision.value
+            WidgetRefresh.clear(context, "DEVICES")
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val outcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = revision,
+                    fetch = {
+                        // A disable followed by a re-enable changes the module revision
+                        // while this old request is still waiting on the network.
+                        Part.revision.value = revision + 1
+                        Part.revision.value = revision + 2
+                        WidgetRefresh.clear(context, "DEVICES")
+                        val now =
+                            maxOf(baseline.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) +
+                                86_400L
+                        """{"now":$now,"nodes":{"seoul":{"seen":${now - 1},"cpu":10,"memory":20}}}"""
+                    },
+                )
+            assertEquals(FleetWidgetOutcome.CANCELED, outcome)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > attemptBefore)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attemptBefore))
+            assertFalse(WidgetRefresh.active(context, "DEVICES", null))
+        }
+    }
+
+    @Test fun fleetWidgetActionAcceptedLeavesSnapshotUpdatedAtAndRefresh() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val refreshBefore = WidgetRefresh.snapshot(context, "DEVICES")
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val outcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target) },
+                )
+            assertEquals(FleetWidgetOutcome.UNCHANGED, outcome)
+            assertEquals(target, repo.current().fleet?.now)
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertEquals(refreshBefore, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > attemptBefore)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attemptBefore))
+        }
+    }
+
+    @Test fun fleetWidgetActionAdvancedWritesSnapshotAndSuccessRefresh() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            repo.saveWidgetSnapshot(
+                repo.widgetSnapshot.first().copy(updatedAt = 1L, message = "旧读数", stationMessage = false)
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val outcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target + 1) },
+                )
+            assertEquals(FleetWidgetOutcome.SUCCEEDED, outcome)
+            val after = repo.current()
+            assertEquals(target + 1, after.fleet?.now)
+            val snapshotAfter = repo.widgetSnapshot.first()
+            assertTrue(snapshotAfter.updatedAt > 1L)
+            assertTrue(snapshotAfter.stationMessage)
+            assertTrue(snapshotAfter.message.contains("VPS 已刷新"))
+            val refreshAfter = WidgetRefresh.snapshot(context, "DEVICES")
+            assertEquals(1L, refreshAfter["DEVICES.ok"])
+            assertTrue(WidgetRefresh.active(context, "DEVICES", null))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > attemptBefore)
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attemptBefore))
+        }
+    }
+
+    @Test fun fleetWidgetActionFailuresKeepSnapshotAndOnlyMarkRefreshFailure() = runBlocking {
+        withFleetState { context, repo, baseline, _ ->
+            WidgetRefresh.clear(context, "DEVICES")
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val networkOutcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { throw java.io.IOException("synthetic network failure") },
+                )
+            assertEquals(FleetWidgetOutcome.FAILED, networkOutcome)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+
+            WidgetRefresh.clear(context, "DEVICES")
+            val parseOutcome =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { "not-json" },
+                )
+            assertEquals(FleetWidgetOutcome.FAILED, parseOutcome)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+            assertEquals(snapshotBefore.updatedAt, repo.widgetSnapshot.first().updatedAt)
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+        }
+    }
+
+    @Test fun fleetWidgetActionRejectedAcceptedRestorePriorSuccessDisplay() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val target = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val priorNow = System.currentTimeMillis() / 1000
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    priorNow,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val priorAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, priorNow + 1L, priorAttempt)
+            val priorSuccess = WidgetRefresh.snapshot(context, "DEVICES")
+            assertEquals(1L, priorSuccess["DEVICES.ok"])
+            val rejected =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target - 1L, target - 2L) },
+                )
+            assertEquals(FleetWidgetOutcome.REJECTED, rejected)
+            assertEquals(priorSuccess, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > priorAttempt)
+            val accepted =
+                runFleetWidgetRefresh(
+                    context = context,
+                    repository = repo,
+                    settings = baseline,
+                    startedRevision = Part.revision.value,
+                    fetch = { fleetRaw(target) },
+                )
+            assertEquals(FleetWidgetOutcome.UNCHANGED, accepted)
+            assertEquals(priorSuccess, WidgetRefresh.snapshot(context, "DEVICES"))
+            assertTrue(WidgetRefresh.currentAttempt(context, "DEVICES") > priorAttempt + 1L)
+        }
+    }
+
+    @Test fun deviceSampleOtherNodeUpdateKeepsExplicitPendingUntilComplete() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val now = System.currentTimeMillis() / 1000
+            val target = maxOf(before.fleet?.now ?: 0L, now) + 86_400L
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(profile, fleetRaw(target), repo.quotaScope(), Part.revision.value),
+            )
+            val baseline = repo.current()
+            WidgetRefresh.clear(context, "DEVICES")
+            val token = deviceDataToken(baseline, listOf(Device.PC))
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    now,
+                    pendingSeconds = 120L,
+                    dataAt = 0L,
+                    dataToken = token,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            // The worker's initial list update changes another node while the
+            // real PC sample is still in flight.
+            assertEquals(
+                FleetSaveResult.Advanced,
+                repo.saveFleet(
+                    profile,
+                    fleetRaw(target + 1, target),
+                    repo.quotaScope(),
+                    Part.revision.value,
+                ),
+            )
+            val updated = repo.current()
+            assertEquals(token, deviceDataToken(updated, listOf(Device.PC)))
+            assertEquals(
+                RefreshPhase.REFRESHING,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 1,
+                    0L,
+                    dataToken = deviceDataToken(updated, listOf(Device.PC)),
+                ).phase,
+            )
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt))
+            assertTrue(
+                pcSampleCommitAllowed(
+                    context,
+                    repo,
+                    profile,
+                    repo.quotaScope(),
+                    Part.revision.value,
+                    attempt,
+                )
+            )
+            // Even an unrelated token change cannot complete an explicit action.
+            assertEquals(
+                RefreshPhase.REFRESHING,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 2,
+                    0L,
+                    dataToken = "unrelated-fleet-token",
+                ).phase,
+            )
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt))
+            WidgetRefresh.complete(context, "DEVICES", true, now + 3, attempt)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    now + 4,
+                    0L,
+                    dataToken = token,
+                ).phase,
+            )
+        }
+    }
+
+    @Test fun expiredExplicitRefreshRejectsLateOrWrongAttemptsAndNeverBecomesSuccess() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val started = 1_000L
+        try {
+            WidgetRefresh.clear(context, "DEVICES")
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    started,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, started + 5L, null)
+            WidgetRefresh.complete(context, "DEVICES", true, started + 5L, attempt + 1L)
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.done"])
+            assertEquals(-1L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.ok"])
+            assertFalse(WidgetRefresh.active(context, "DEVICES", null, started + 6L))
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attempt + 1L, started + 6L))
+            assertTrue(WidgetRefresh.active(context, "DEVICES", attempt, started + 6L))
+
+            val expiredAt = started + 20L + WidgetRefresh.FAILURE_SECONDS + 1L
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attempt, expiredAt))
+            assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", expiredAt, 0L).phase,
+            )
+
+            val second = started + 1_000L
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    second,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val secondAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(
+                context,
+                "DEVICES",
+                true,
+                expiredAt + 1_000L,
+                secondAttempt,
+            )
+            assertTrue(WidgetRefresh.snapshot(context, "DEVICES").isEmpty())
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", expiredAt + 1_001L, 0L).phase,
+            )
+
+            val third = second + 1_000L
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    third,
+                    pendingSeconds = 20L,
+                    explicitCompletion = true,
+                )
+            )
+            val thirdAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            WidgetRefresh.complete(context, "DEVICES", true, third + 1L, null)
+            WidgetRefresh.complete(context, "DEVICES", true, third + 1L, thirdAttempt + 1L)
+            assertTrue(WidgetRefresh.active(context, "DEVICES", thirdAttempt, third + 2L))
+            WidgetRefresh.complete(context, "DEVICES", true, third + 3L, thirdAttempt)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", third + 4L, 0L).phase,
+            )
+        } finally {
+            WidgetRefresh.clear(context, "DEVICES")
+        }
+    }
+
+    @Test fun pcSampleAppFirstAttachesWidgetWaiterAndCompletesOnce() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            val started =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+            assertEquals(1, launches)
+            val key = PcSampleWorker.profileKey(profile)
+            assertNull(PcSampleCoordinator.current(context, key)?.waiterAttempt)
+
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val attached =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = 1_000_500L,
+                    nowMs = 1_001_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.ATTACHED, attached.outcome)
+            assertEquals(1, launches)
+            assertEquals(attempt, PcSampleCoordinator.current(context, key)?.waiterAttempt)
+
+            val finished =
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    started.sessionId,
+                    true,
+                    1_002_000L,
+                ) { it == attempt }
+            assertNotNull(finished)
+            assertTrue(finished!!.resultOk)
+            assertTrue(finished.waiterCompleted)
+            assertEquals(1, launches)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", 1_003L, 0L).phase,
+            )
+            assertFalse(WidgetRefresh.active(context, "DEVICES", null, 1_004L))
+        }
+    }
+
+    @Test fun pcSampleWidgetFirstReusesRunForAppAndCompletesWaiter() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val started =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+            assertEquals(1, launches)
+            val key = PcSampleWorker.profileKey(profile)
+            assertEquals(attempt, PcSampleCoordinator.current(context, key)?.waiterAttempt)
+
+            val app =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = 1_000_100L,
+                    nowMs = 1_000_200L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.ALREADY_RUNNING, app.outcome)
+            assertEquals(1, launches)
+
+            val finished =
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    started.sessionId,
+                    true,
+                    1_002_000L,
+                ) { it == attempt }
+            assertNotNull(finished)
+            assertTrue(finished!!.resultOk)
+            assertTrue(finished.waiterCompleted)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", 1_003L, 0L).phase,
+            )
+            assertEquals(1, launches)
+        }
+    }
+
+    @Test fun pcSampleTimeoutOldTaskRetryReplacesAndIgnoresOldCompletion() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            val old =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, old.outcome)
+            assertEquals(1, launches)
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val expiredNow = 1_000_000L + PcSampleCoordinator.DEADLINE_MS + 1L
+            val retry =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = expiredNow - 1L,
+                    nowMs = expiredNow,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, retry.outcome)
+            assertNotEquals(old.sessionId, retry.sessionId)
+            assertEquals(2, launches)
+            val key = PcSampleWorker.profileKey(profile)
+            assertNull(
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    old.sessionId,
+                    true,
+                    expiredNow + 500L,
+                ) { true }
+            )
+            assertEquals(0L, WidgetRefresh.snapshot(context, "DEVICES")["DEVICES.done"])
+            assertTrue(
+                WidgetRefresh.active(
+                    context,
+                    "DEVICES",
+                    attempt,
+                    expiredNow / 1000L + 1L,
+                )
+            )
+            val finished =
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    retry.sessionId,
+                    true,
+                    expiredNow + 1_000L,
+                ) { it == attempt }
+            assertNotNull(finished)
+            assertTrue(finished!!.resultOk)
+            assertEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", expiredNow / 1000L + 2L, 0L).phase,
+            )
+            assertEquals(2, launches)
+        }
+    }
+
+    @Test fun pcSampleWaiterCancelledOnDisableOrAuthorizationChange() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val started =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+            val key = PcSampleWorker.profileKey(profile)
+            PcSampleWorker.cancelAll(context)
+            assertNull(PcSampleCoordinator.current(context, key))
+            assertFalse(WidgetRefresh.snapshot(context, "DEVICES").containsKey("DEVICES.pending"))
+            assertNull(
+                PcSampleCoordinator.finish(
+                    context,
+                    key,
+                    started.sessionId,
+                    true,
+                    1_002_000L,
+                ) { true }
+            )
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", 1_003L, 0L).phase,
+            )
+
+            val other = Pairing(PhoneIdentity.HUB, "device-signature", "654321", "", "")
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    2_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val otherAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val otherStarted =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = other,
+                    waiterAttempt = otherAttempt,
+                    requestedAtMs = 2_000_000L,
+                    nowMs = 2_000_000L,
+                    enqueue = { _, _ ->
+                        launches++
+                        true
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, otherStarted.outcome)
+            PcSampleWorker.onAuthorizationChanged(context)
+            assertNull(
+                PcSampleCoordinator.current(
+                    context,
+                    PcSampleWorker.profileKey(other),
+                )
+            )
+            assertNull(
+                PcSampleCoordinator.finish(
+                    context,
+                    PcSampleWorker.profileKey(other),
+                    otherStarted.sessionId,
+                    true,
+                    2_001_000L,
+                ) { true }
+            )
+            assertFalse(WidgetRefresh.snapshot(context, "DEVICES").containsKey("DEVICES.pending"))
+            assertEquals(2, launches)
+        }
+    }
+
+    @Test fun pcSampleEnqueueFailureAndStalePendingNoteNeverLookSuccessful() = runBlocking {
+        withPcSampleState { context, profile ->
+            assertTrue(
+                WidgetRefresh.begin(
+                    context,
+                    "DEVICES",
+                    1_000L,
+                    pendingSeconds = 120L,
+                    explicitCompletion = true,
+                )
+            )
+            val attempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+            val failed =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = attempt,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ -> false },
+                )
+            assertEquals(PcSampleEnqueueOutcome.FAILED, failed.outcome)
+            assertNull(
+                PcSampleCoordinator.current(
+                    context,
+                    PcSampleWorker.profileKey(profile),
+                )
+            )
+            WidgetRefresh.complete(
+                context,
+                "DEVICES",
+                sampleRefreshOk(true, false),
+                1_001L,
+                attempt,
+            )
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(context, "DEVICES", 1_002L, 0L).phase,
+            )
+
+            val withPending = SettingsState(pairing = profile, sampleNote = PC_SAMPLE_PENDING)
+            assertEquals("", pcSampleNote(context, withPending, 1_000_000L))
+            val started =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = 1_000_000L,
+                    nowMs = 1_000_000L,
+                    enqueue = { _, _ -> true },
+                )
+            assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+            assertEquals(PC_SAMPLE_PENDING, pcSampleNote(context, withPending, 1_000_001L))
+            assertEquals(
+                "",
+                pcSampleNote(
+                    context,
+                    withPending,
+                    1_000_000L + PcSampleCoordinator.DEADLINE_MS + 1L,
+                ),
+            )
+        }
+    }
+
+    @Test fun pcSampleFinishSeesWaiterAttachedAfterBaseCheck() = runBlocking {
+        withFleetState { context, repo, _, profile ->
+            PcSampleWorker.cancelAll(context)
+            WidgetRefresh.clear(context, "DEVICES")
+            try {
+                val scope = repo.quotaScope()
+                val revision = Part.revision.value
+                var launches = 0
+                val nowMs = System.currentTimeMillis()
+                val started =
+                    PcSampleWorker.enqueueOrAttach(
+                        context = context,
+                        profile = profile,
+                        waiterAttempt = null,
+                        requestedAtMs = nowMs,
+                        nowMs = nowMs,
+                        enqueue = { _, _ ->
+                            launches++
+                            true
+                        },
+                    )
+                assertEquals(PcSampleEnqueueOutcome.STARTED, started.outcome)
+                var attachAttempt = 0L
+                val finished =
+                    finishTrackedPcSample(
+                        context = context,
+                        repository = repo,
+                        profile = profile,
+                        scope = scope,
+                        inputProfileKey = PcSampleWorker.profileKey(profile),
+                        sessionId = started.sessionId,
+                        requestRevision = revision,
+                        requestAttempt = null,
+                        ok = true,
+                        beforeFinish = {
+                            val attachNow = System.currentTimeMillis()
+                            assertTrue(
+                                WidgetRefresh.begin(
+                                    context,
+                                    "DEVICES",
+                                    attachNow / 1000L,
+                                    pendingSeconds = 120L,
+                                    explicitCompletion = true,
+                                )
+                            )
+                            attachAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+                            val attached =
+                                PcSampleWorker.enqueueOrAttach(
+                                    context = context,
+                                    profile = profile,
+                                    waiterAttempt = attachAttempt,
+                                    requestedAtMs = attachNow,
+                                    nowMs = attachNow,
+                                    enqueue = { _, _ ->
+                                        throw AssertionError("attached waiter must not enqueue")
+                                    },
+                                )
+                            assertEquals(PcSampleEnqueueOutcome.ATTACHED, attached.outcome)
+                        },
+                    )
+                assertNotNull(finished)
+                assertTrue(finished!!.resultOk)
+                assertTrue(finished.waiterCompleted)
+                assertEquals(1, launches)
+                assertEquals(
+                    RefreshPhase.SUCCESS,
+                    WidgetRefresh.notice(
+                        context,
+                        "DEVICES",
+                        System.currentTimeMillis() / 1000L + 1L,
+                        0L,
+                    ).phase,
+                )
+            } finally {
+                PcSampleWorker.cancelAll(context)
+                WidgetRefresh.clear(context, "DEVICES")
+            }
+        }
+    }
+
+    @Test fun pcSampleAbortAfterConcurrentAttachClearsWaiter() = runBlocking {
+        withPcSampleState { context, profile ->
+            var launches = 0
+            var attachedAttempt = 0L
+            val nowMs = System.currentTimeMillis()
+            val result =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = nowMs,
+                    nowMs = nowMs,
+                    enqueue = { _, _ ->
+                        launches++
+                        val attachNow = System.currentTimeMillis()
+                        assertTrue(
+                            WidgetRefresh.begin(
+                                context,
+                                "DEVICES",
+                                attachNow / 1000L,
+                                pendingSeconds = 120L,
+                                explicitCompletion = true,
+                            )
+                        )
+                        attachedAttempt = WidgetRefresh.currentAttempt(context, "DEVICES")
+                        val attached =
+                            PcSampleWorker.enqueueOrAttach(
+                                context = context,
+                                profile = profile,
+                                waiterAttempt = attachedAttempt,
+                                requestedAtMs = attachNow,
+                                nowMs = attachNow,
+                                enqueue = { _, _ ->
+                                    throw AssertionError("attached waiter must not enqueue")
+                                },
+                            )
+                        assertEquals(PcSampleEnqueueOutcome.ATTACHED, attached.outcome)
+                        false
+                    },
+                )
+            assertEquals(PcSampleEnqueueOutcome.FAILED, result.outcome)
+            assertEquals(1, launches)
+            assertNull(
+                PcSampleCoordinator.current(
+                    context,
+                    PcSampleWorker.profileKey(profile),
+                )
+            )
+            assertFalse(WidgetRefresh.snapshot(context, "DEVICES").containsKey("DEVICES.pending"))
+            assertFalse(WidgetRefresh.active(context, "DEVICES", attachedAttempt))
+            assertNotEquals(
+                RefreshPhase.SUCCESS,
+                WidgetRefresh.notice(
+                    context,
+                    "DEVICES",
+                    System.currentTimeMillis() / 1000L + 1L,
+                    0L,
+                ).phase,
+            )
+        }
+    }
+
+    @Test fun pcSampleWorkNameIsSinglePrefixedAcrossSubmitQueryAndCancel() = runBlocking {
+        withPcSampleState { context, _ ->
+            val app = context.applicationContext
+            val wm = androidx.work.WorkManager.getInstance(app)
+            val currentKey =
+                SettingsRepository(app).current().pairing?.let {
+                    PcSampleWorker.profileKey(it)
+                }
+            fun choose(suffixes: List<String>): Pairing =
+                suffixes
+                    .asSequence()
+                    .map { Pairing(PhoneIdentity.HUB, "device-signature", it, "", "") }
+                    .first { PcSampleWorker.profileKey(it) != currentKey }
+            fun active(infos: List<androidx.work.WorkInfo>): Boolean =
+                infos.any {
+                    it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                        it.state == androidx.work.WorkInfo.State.RUNNING ||
+                        it.state == androidx.work.WorkInfo.State.BLOCKED
+                }
+
+            val profile = choose(listOf("111111", "222222"))
+            val key = PcSampleWorker.profileKey(profile)
+            val name = PcSampleWorker.workName(key)
+            assertEquals("pc-sample-$key", name)
+            assertFalse(name.startsWith("pc-sample-pc-sample-"))
+            val before =
+                wm.getWorkInfosForUniqueWork(name)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .map { it.id }
+                    .toSet()
+            val now = System.currentTimeMillis()
+            val submitted =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = now,
+                    nowMs = now,
+                )
+            assertTrue(
+                submitted.outcome == PcSampleEnqueueOutcome.STARTED ||
+                    submitted.outcome == PcSampleEnqueueOutcome.COMPLETED,
+            )
+            val after =
+                wm.getWorkInfosForUniqueWork(name)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val submittedIds = after.map { it.id }.toSet() - before
+            assertTrue("default enqueue must submit under $name", submittedIds.isNotEmpty())
+            PcSampleWorker.stop(context, profile)
+            assertNull(PcSampleCoordinator.current(context, key))
+            var running = true
+            for (i in 0 until 60) {
+                val infos =
+                    wm.getWorkInfosForUniqueWork(name)
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                running = active(infos.filter { it.id in submittedIds })
+                if (!running) break
+                kotlinx.coroutines.delay(50)
+            }
+            assertFalse("stop must cancel same work name $name", running)
+
+            val compatProfile = choose(listOf("333333", "444444"))
+            val compatKey = PcSampleWorker.profileKey(compatProfile)
+            val compatName = PcSampleWorker.workName(compatKey)
+            assertEquals("pc-sample-$compatKey", compatName)
+            assertFalse(compatName.startsWith("pc-sample-pc-sample-"))
+            val compatBefore =
+                wm.getWorkInfosForUniqueWork(compatName)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .map { it.id }
+                    .toSet()
+            val compat = PcSampleWorker.enqueue(context, compatProfile)
+            assertEquals(PcSampleEnqueueOutcome.STARTED, compat.outcome)
+            var compatSubmitted = false
+            for (i in 0 until 60) {
+                val infos =
+                    wm.getWorkInfosForUniqueWork(compatName)
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (infos.any { it.id !in compatBefore }) {
+                    compatSubmitted = true
+                    break
+                }
+                kotlinx.coroutines.delay(50)
+            }
+            assertTrue("compat enqueue must submit under $compatName", compatSubmitted)
+            PcSampleWorker.cancelAll(context)
+            assertNull(PcSampleCoordinator.current(context, compatKey))
+            var compatRunning = true
+            for (i in 0 until 60) {
+                val infos =
+                    wm.getWorkInfosForUniqueWork(compatName)
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                compatRunning = active(infos.filter { it.id !in compatBefore })
+                if (!compatRunning) break
+                kotlinx.coroutines.delay(50)
+            }
+            assertFalse("cancelAll must cancel same work name $compatName", compatRunning)
+        }
+    }
+
+    @Test fun fleetRefreshWorkerRevisionScopeSwitchCannotWrite() = runBlocking {
+        withFleetState { context, repo, before, profile ->
+            val baseline = before
+            val snapshotBefore = repo.widgetSnapshot.first()
+            val revision = Part.revision.value
+            val target = maxOf(baseline.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+            var updated = false
+            val outcome =
+                runFleetRefreshWorker(
+                    context = context,
+                    repo = repo,
+                    hookBetweenRevisionAndScope = {
+                        // Disable and re-enable between the worker's revision and
+                        // scope captures, as in the residual race window.
+                        Part.revision.value = revision + 1
+                        Part.revision.value = revision + 2
+                    },
+                    fetch = { fleetRaw(target) },
+                    updateWidget = { updated = true },
+                )
+            assertEquals(FleetWorkerOutcome.SKIPPED, outcome)
+            assertFalse(updated)
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+
+            // Even if current revision equals the explicit revision passed to
+            // saveFleet, it must never override an older scope.moduleRevision.
+            val currentRevision = Part.revision.value
+            val oldScope = repo.quotaScope().copy(moduleRevision = revision)
+            assertEquals(
+                FleetSaveResult.Rejected,
+                repo.saveFleet(profile, fleetRaw(target), oldScope, currentRevision),
+            )
+            assertEquals(
+                FleetSaveResult.Rejected,
+                repo.saveFleetWithWidgetSnapshot(
+                    profile,
+                    fleetRaw(target),
+                    oldScope,
+                    "不应写入",
+                    currentRevision,
+                ),
+            )
+            assertFalse(repo.fleetCommitAllowed(profile, oldScope, currentRevision, null))
+            assertEquals(baseline, repo.current())
+            assertEquals(snapshotBefore, repo.widgetSnapshot.first())
+        }
+    }
+
+    @Test fun fleetCommitRejectsOldRevisionAndAttemptAfterDisableReenable() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val before = repo.current()
+        val profile = requireNotNull(before.pairing)
+        val scope = repo.quotaScope()
+        val widgetBefore = repo.widgetSnapshot.first()
+        val revisionBefore = Part.revision.value
+        WidgetRefresh.clear(context, "DEVICES")
+        val now = System.currentTimeMillis() / 1000
+        assertTrue(WidgetRefresh.begin(context, "DEVICES", now, dataToken = "synthetic"))
+        val attemptBefore = WidgetRefresh.currentAttempt(context, "DEVICES")
+        try {
+            // Same invalidation Part.change applies when disabling and then re-enabling
+            // the device module, and the guards PcSampleWorker/RemoteWidgetActions pass to
+            // the repository: revision advances and the pending refresh is cleared.
+            Part.revision.value = revisionBefore + 1
+            Part.revision.value = revisionBefore + 2
+            WidgetRefresh.clear(context, "DEVICES")
+            val future = maxOf(before.fleet?.now ?: 0L, now) + 86_400L
+            val raw =
+                """{"now":$future,"nodes":{"seoul":{"seen":${future - 1},"cpu":10,"memory":20}}}"""
+            assertEquals(
+                FleetSaveResult.Rejected,
+                repo.saveFleet(profile, raw, scope, revisionBefore, attemptBefore),
+            )
+            assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, raw, scope))
+            assertFalse(
+                repo.fleetCommitAllowed(profile, scope, revisionBefore, attemptBefore)
+            )
+            assertFalse(repo.fleetCommitAllowed(profile, scope))
+            assertFalse(
+                pcSampleCommitAllowed(context, repo, profile, scope, revisionBefore, attemptBefore)
+            )
+            assertFalse(
+                repo.saveFleetWidgetSnapshot(
+                    profile,
+                    scope,
+                    widgetBefore.copy(message = "旧请求"),
+                    revisionBefore,
+                    attemptBefore,
+                )
+            )
+            assertFalse(
+                repo.sampleNote(profile, "旧请求", scope, revisionBefore, attemptBefore)
+            )
+            assertFalse(
+                repo.saveFleetWidgetSnapshot(
+                    profile,
+                    scope,
+                    widgetBefore.copy(message = "旧 scope"),
+                )
+            )
+            assertFalse(repo.sampleNote(profile, "旧 scope", scope))
+            assertEquals(before.fleet, repo.current().fleet)
+            assertEquals(widgetBefore, repo.widgetSnapshot.first())
+            assertEquals(before.sampleNote, repo.current().sampleNote)
+        } finally {
+            WidgetRefresh.clear(context, "DEVICES")
+            Part.revision.value = revisionBefore
+        }
+    }
+
+    @Test fun fleetStaleAuthorizationScopeRejectedWithoutWrites() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        val repo = SettingsRepository(context)
+        val before = repo.current()
+        val profile = requireNotNull(before.pairing)
+        val scope = repo.quotaScope()
+        val staleScope = scope.copy(authEpoch = scope.authEpoch + 1L)
+        val revision = Part.revision.value
+        val widgetBefore = repo.widgetSnapshot.first()
+        val now = maxOf(before.fleet?.now ?: 0L, System.currentTimeMillis() / 1000) + 86_400L
+        val raw = """{"now":$now,"nodes":{"seoul":{"seen":${now - 1},"cpu":10,"memory":20}}}"""
+        assertFalse(repo.bindingCommitAllowed(profile, staleScope))
+        assertFalse(repo.fleetCommitAllowed(profile, staleScope, revision, null))
+        assertFalse(pcSampleCommitAllowed(context, repo, profile, staleScope, revision, null))
+        assertEquals(FleetSaveResult.Rejected, repo.saveFleet(profile, raw, staleScope, revision))
+        assertFalse(
+            repo.saveFleetWidgetSnapshot(
+                profile,
+                staleScope,
+                widgetBefore.copy(message = "旧授权"),
+                revision,
+            )
+        )
+        assertFalse(repo.sampleNote(profile, "旧授权", staleScope, revision))
+        assertEquals(before.fleet, repo.current().fleet)
+        assertEquals(widgetBefore, repo.widgetSnapshot.first())
+        assertEquals(before.sampleNote, repo.current().sampleNote)
+    }
+
+    @Test fun deviceFacesRenderActionHeaderCompactAt250x110WithoutOverlap() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val now = System.currentTimeMillis() / 1000
+        val devices =
+            listOf(
+                Device("LINUX", "Linux 主机", "Linux", "linux"),
+                Device("WINDOWS", "Windows 主机", "Windows", "windows"),
+                Device("SEOUL", "服务器", "服务器", "seoul"),
+                Device("STUDIO", "工作室", "工作室", "studio"),
+                Device("LIBRARY", "音乐库", "音乐库", "library"),
+                Device("LIVING", "客厅", "客厅", "living"),
+            )
+        val rows =
+            devices.mapIndexed { i, d ->
+                DeviceReading(
+                    d,
+                    13.0 + i * 7,
+                    31.0 + i * 9,
+                    now - i,
+                    listOf(12f, 19f, 9f, 24f, 15f, 20f),
+                    29.0 + i * 5,
+                )
+            }
+        fun signature(b: Bitmap): Long {
+            var hash = 1125899906842597L
+            val stepX = (b.width / 17).coerceAtLeast(1)
+            val stepY = (b.height / 11).coerceAtLeast(1)
+            var y = 0
+            while (y < b.height) {
+                var x = 0
+                while (x < b.width) {
+                    hash = 31 * hash + b.getPixel(x, y)
+                    x += stepX
+                }
+                y += stepY
+            }
+            return hash
+        }
+        for ((scale, count) in listOf(1f to 3, 1f to 6, 1.3f to 6, 1.7f to 3, 1.7f to 6)) {
+            val cfg = Configuration(base.resources.configuration).apply { fontScale = scale }
+            val context = base.createConfigurationContext(cfg)
+            val selected = rows.take(count)
+            val signatures = mutableSetOf<Long>()
+            for (face in Face.entries) {
+                val bmp =
+                    WidgetPlate.render(
+                        context,
+                        face,
+                        selected,
+                        250f,
+                        110f,
+                        now = now,
+                        style = PlateStyle(showArt = false),
+                        budget = 620_000,
+                        actionHeader = true,
+                    )
+                assertTrue(bmp.width > 0 && bmp.height > 0)
+                assertEquals(
+                    (250.0 / 110.0),
+                    bmp.width.toDouble() / bmp.height.toDouble(),
+                    .04,
+                )
+                val sx = bmp.width / 250f
+                val sy = bmp.height / 110f
+                fun px(xDp: Float, yDp: Float): Int =
+                    bmp.getPixel((xDp * sx).roundToInt(), (yDp * sy).roundToInt())
+                val bg = face.bg.toArgb()
+                // Touch targets end at 48dp; content starts below, so the 44..48dp gap stays background.
+                for (x in listOf(70f, 125f, 180f)) {
+                    for (y in listOf(45.5f, 46.5f)) {
+                        assertTrue(
+                            "gap painted face=$face scale=$scale count=$count y=$y",
+                            px(x, y) == bg,
+                        )
+                    }
+                }
+                assertTrue("edit control missing face=$face scale=$scale", px(28f, 38f) != bg)
+                assertTrue("refresh control missing face=$face scale=$scale", px(222f, 38f) != bg)
+                var nonBackground = 0
+                for (x in 20..230 step 10) {
+                    for (y in 52..100 step 6) {
+                        if (px(x.toFloat(), y.toFloat()) != bg) nonBackground++
+                    }
+                }
+                assertTrue("content missing face=$face scale=$scale count=$count", nonBackground > 10)
+                if (count == 3) signatures += signature(bmp)
+                bmp.recycle()
+            }
+            if (count == 3) assertEquals("faces must remain distinct at $scale", 6, signatures.size)
+        }
+        val customCfg = Configuration(base.resources.configuration).apply { fontScale = 1.7f }
+        val customContext = base.createConfigurationContext(customCfg)
+        val failed = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now)
+        val maxTimeWidth = 88f
+        assertTrue(
+            deviceActionTitleEnd(250f, maxTimeWidth, false) <=
+                deviceActionTimeLeft(250f, maxTimeWidth) - 6f + .01f,
+        )
+        for (face in Face.entries) {
+            val bmp =
+                WidgetPlate.render(
+                    customContext,
+                    face,
+                    rows.take(6),
+                    250f,
+                    110f,
+                    now = now,
+                    style = PlateStyle(caption = "海岸电台超长自定义名称", showArt = false),
+                    budget = 620_000,
+                    notice = failed,
+                    actionHeader = true,
+                )
+            assertTrue(bmp.width > 0 && bmp.height > 0)
+            val sx = bmp.width / 250f
+            val sy = bmp.height / 110f
+            assertTrue(
+                "custom header gap painted face=$face",
+                bmp.getPixel((125f * sx).roundToInt(), (46f * sy).roundToInt()) == face.bg.toArgb(),
+            )
+            bmp.recycle()
+        }
+    }
+
+    @Test fun opsWidgetLayoutsRenderFailureCapacityAndBackupReadably() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dm = context.resources.displayMetrics
+        val full =
+            "巡检正常  ·  原因 磁盘空间  ·  服务器 4 / 4 正常  ·  NAS 容量 剩余 42%  ·  " +
+                "活动事件 1  ·  备份失败 2 · 待传 1  ·  空书库 1 项无归档"
+        val compactState = opsWidgetCompactState(true, false, RefreshPhase.FAILED, "巡检正常")
+        val compact =
+            RemoteViews(context.packageName, R.layout.ops_widget_compact).apply {
+                setTextViewText(R.id.ops_widget_state, compactState)
+                setViewVisibility(R.id.ops_widget_title, View.GONE)
+                setViewVisibility(R.id.ops_widget_detail, View.GONE)
+                setViewVisibility(R.id.ops_widget_refresh, View.VISIBLE)
+            }
+        val compactRoot = compact.apply(context, FrameLayout(context))
+        compactRoot.measure(
+            View.MeasureSpec.makeMeasureSpec((140f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((70f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+        )
+        compactRoot.layout(0, 0, compactRoot.measuredWidth, compactRoot.measuredHeight)
+        val state = compactRoot.findViewById<TextView>(R.id.ops_widget_state)
+        val refresh = compactRoot.findViewById<TextView>(R.id.ops_widget_refresh)
+        assertEquals(View.VISIBLE, state.visibility)
+        assertEquals(compactState, state.text.toString())
+        assertTrue(state.text.toString().contains("刷新失败"))
+        assertTrue(state.text.toString().contains("巡检正常"))
+        assertTrue(state.width > 0 && state.height > 0)
+        assertTrue(state.lineCount in 2..3)
+        for (line in 0 until state.lineCount) {
+            assertEquals(0, state.layout.getEllipsisCount(line))
+        }
+        assertEquals(View.VISIBLE, refresh.visibility)
+        val dp48 = (48f * dm.density).roundToInt()
+        assertTrue(refresh.width >= dp48 - 1)
+        assertTrue(refresh.height >= dp48 - 1)
+
+        val standard = opsWidgetDetailText(full, OPS_WIDGET_STANDARD)
+        val standardRoot =
+            RemoteViews(context.packageName, R.layout.ops_widget).apply {
+                setTextViewText(R.id.ops_widget_title, "巡检与备份")
+                setTextViewText(R.id.ops_widget_state, "巡检正常")
+                setTextViewText(R.id.ops_widget_detail, standard)
+                setViewVisibility(R.id.ops_widget_title, View.VISIBLE)
+                setViewVisibility(R.id.ops_widget_detail, View.VISIBLE)
+                setViewVisibility(R.id.ops_widget_refresh, View.VISIBLE)
+            }.apply(context, FrameLayout(context))
+        standardRoot.measure(
+            View.MeasureSpec.makeMeasureSpec((180f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((90f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+        )
+        standardRoot.layout(0, 0, standardRoot.measuredWidth, standardRoot.measuredHeight)
+        val standardDetail = standardRoot.findViewById<TextView>(R.id.ops_widget_detail)
+        assertEquals(View.VISIBLE, standardDetail.visibility)
+        assertTrue(standardDetail.text.toString().contains("NAS 容量 剩余 42%"))
+        assertTrue(standardDetail.text.toString().contains("备份失败 2"))
+        assertTrue(standardDetail.width > 0 && standardDetail.height > 0)
+        assertTrue(standardDetail.lineCount in 1..2)
+        assertEquals(0, standardDetail.layout.getEllipsisCount(standardDetail.lineCount - 1))
+
+        val largeRoot =
+            RemoteViews(context.packageName, R.layout.ops_widget_large).apply {
+                setTextViewText(R.id.ops_widget_title, "巡检与备份")
+                setTextViewText(R.id.ops_widget_state, "巡检正常")
+                setTextViewText(R.id.ops_widget_detail, opsWidgetDetailText(full, OPS_WIDGET_LARGE))
+                setViewVisibility(R.id.ops_widget_title, View.VISIBLE)
+                setViewVisibility(R.id.ops_widget_detail, View.VISIBLE)
+                setViewVisibility(R.id.ops_widget_refresh, View.VISIBLE)
+            }.apply(context, FrameLayout(context))
+        largeRoot.measure(
+            View.MeasureSpec.makeMeasureSpec((320f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((140f * dm.density).roundToInt(), View.MeasureSpec.EXACTLY),
+        )
+        largeRoot.layout(0, 0, largeRoot.measuredWidth, largeRoot.measuredHeight)
+        val largeDetail = largeRoot.findViewById<TextView>(R.id.ops_widget_detail)
+        assertEquals(View.VISIBLE, largeDetail.visibility)
+        assertTrue(largeDetail.text.toString().contains("NAS 容量 剩余 42%"))
+        assertTrue(largeDetail.text.toString().contains("备份失败 2"))
+        assertTrue(largeDetail.text.toString().contains("空书库 1 项无归档"))
+        assertTrue(largeDetail.width > 0 && largeDetail.height > 0)
+        assertTrue(largeDetail.lineCount in 1..6)
+        assertEquals(0, largeDetail.layout.getEllipsisCount(largeDetail.lineCount - 1))
+    }
+
+    @Test fun dataPanelsKeepMeasuredTextInsideSlotsAtLargeFont() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val cfg = Configuration(base.resources.configuration).apply { fontScale = 1.7f }
+        val c = base.createConfigurationContext(cfg)
+        val scale = WidgetSizing.textScale(1.7f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun textHeight(text: String, baseSize: Float, bold: Boolean): Float {
+            paint.typeface =
+                Typeface.create(
+                    if (bold) "sans-serif" else "sans-serif-medium",
+                    if (bold) Typeface.BOLD else Typeface.NORMAL,
+                )
+            paint.textSize = baseSize.coerceAtLeast(6f) * scale
+            val fm = paint.fontMetrics
+            return fm.descent - fm.ascent
+        }
+        fun fits(label: String, text: String, size: Float, band: Float, bold: Boolean = true): Float {
+            val height = textHeight(text, size, bold)
+            assertTrue("$label text=$text height=$height band=$band", height <= band + .75f)
+            return height
+        }
+        fun drawn(bitmap: Bitmap) {
+            assertTrue(bitmap.width > 0 && bitmap.height > 0)
+            val colors = mutableSetOf<Int>()
+            val x0 = bitmap.width * 12 / 100
+            val x1 = (bitmap.width * 88 / 100).coerceAtLeast(x0 + 1)
+            val y0 = bitmap.height * 12 / 100
+            val y1 = (bitmap.height * 88 / 100).coerceAtLeast(y0 + 1)
+            val stepX = maxOf(1, (x1 - x0) / 96)
+            val stepY = maxOf(1, (y1 - y0) / 64)
+            for (y in y0 until y1 step stepY) {
+                for (x in x0 until x1 step stepX) {
+                    colors += bitmap.getPixel(x, y)
+                }
+            }
+            assertTrue(
+                "rendered bitmap must contain a panel and text (colors=${colors.size})",
+                colors.size >= 3,
+            )
+            bitmap.recycle()
+        }
+        val now = System.currentTimeMillis() / 1000
+
+        val ownedNode =
+            OwnedNode("coast", "海岸一号", now, "", 3_500_000_000L, 15_500_000_000L)
+        val ownedFace =
+            OwnedFace(
+                listOf(ownedNode, ownedNode.copy(id = "wood", label = "林间二号")),
+                now,
+                failed = true,
+            )
+        for ((width, height) in listOf(176f to 88f, 242f to 110f)) {
+            for (index in 0..1) {
+                val slot = ownedSlotGeometry(height, index, scale, compact = true)
+                val titleH = fits("owned title", "海岸一号", slot.titleSize, slot.band)
+                val totalH = fits("owned total", "19.0 GiB", slot.totalSize, slot.band)
+                val subH = fits("owned sub", "刷新失败", slot.subSize, slot.band)
+                assertTrue(slot.titleY + maxOf(titleH, totalH) / 2f <= slot.subY - subH / 2f + .1f)
+                assertTrue(slot.titleY - slot.band / 2f >= slot.slotTop - .01f)
+                assertTrue(slot.subY + slot.band / 2f <= slot.slotBottom + .01f)
+            }
+            drawn(
+                Board.render(c, width, height, 420_000, notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now)) {
+                    owned(ownedFace)
+                },
+            )
+        }
+
+        val rss =
+            Glimpse(
+                title = "FreshRSS",
+                note = "订阅源不可用",
+                at = now,
+                a = 12,
+                b = 0,
+                c = 24,
+                d = 3,
+                values = listOf(9, 7, 4),
+                labels = listOf("科技", "阅读", "视频"),
+                ready = 2,
+                services = 3,
+            )
+        for ((width, height) in listOf(250f to 110f, 320f to 220f)) {
+            val bands =
+                shelfBands(height, scale, 13f, minOf(38f, height * .264f), 11.6f)
+            val headerH = fits("rss header", "FreshRSS", bands.headerSize, bands.headerBand)
+            val mainH = fits("rss main", "12", bands.mainSize, bands.mainBand)
+            val statsH =
+                fits("rss stats", "订阅源不可用 · 上次数据", bands.statsSize, bands.statsBand, false)
+            assertTrue(bands.headerY + headerH / 2f <= bands.mainY - mainH / 2f - .5f)
+            assertTrue(bands.mainY + mainH / 2f <= bands.statsY - statsH / 2f - .5f)
+            val side = shelfSidePlan(3, bands.mainBand, scale)
+            if (height >= 200f) assertEquals(3, side.rows) else assertTrue(side.rows in 1..2)
+            if (side.rows > 0) {
+                val sideH = fits("rss side", "科技", side.fontSize, side.band, false)
+                assertTrue(sideH <= side.band + .75f)
+                assertTrue(side.band * side.rows + side.gap * (side.rows - 1) <= bands.mainBand + .1f)
+            }
+            drawn(
+                Board.render(
+                    c, width, height, 620_000,
+                    notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now),
+                ) { shelf(Part.RSS, rss) },
+            )
+        }
+
+        val music = Glimpse(title = "潮汐信笺", at = now, d = 1)
+        val musicBands = shelfBands(72f, scale, 12.5f, minOf(22f, 72f * .18f), 11.5f)
+        val musicHeaderH = fits("music header", "音乐", musicBands.headerSize, musicBands.headerBand)
+        val musicMainH = fits("music main", "0 首", musicBands.mainSize, musicBands.mainBand)
+        val musicStatsH = fits("music stats", "失败 1", musicBands.statsSize, musicBands.statsBand, false)
+        assertTrue(musicBands.headerY + musicHeaderH / 2f <= musicBands.mainY - musicMainH / 2f - .5f)
+        assertTrue(musicBands.mainY + musicMainH / 2f <= musicBands.statsY - musicStatsH / 2f - .5f)
+        drawn(
+            Board.render(c, 120f, 72f, 420_000, notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now)) {
+                shelf(Part.MUSIC, music)
+            },
+        )
+
+        val traffic =
+            TrafficSummary(
+                label = "海岸节点",
+                left = "12.5 GiB",
+                fraction = .62f,
+                expires = now + 2 * 86400,
+                quota = "100 GiB",
+                at = now,
+                failed = true,
+                id = "coast",
+            )
+        val trafficGlimpse = Glimpse(traffic = listOf(traffic))
+        for ((width, height, area) in listOf(Triple(320f, 160f, 160f), Triple(250f, 110f, 110f))) {
+            val bands = trafficBands(area, scale)
+            val headerH = fits("traffic header", "节点", bands.headerSize, bands.headerBand)
+            val mainH = fits("traffic main", "12.5 GiB", bands.mainSize, bands.mainBand)
+            val dueH = fits("traffic due", "剩余 2 天", bands.dueSize, bands.dueBand)
+            if (bands.showMeta) {
+                val metaH = fits("traffic meta", "上次记录", bands.metaSize, bands.metaBand, false)
+                assertTrue(bands.headerY + headerH / 2f <= bands.metaY - metaH / 2f - .25f)
+                assertTrue(bands.metaY + metaH / 2f <= bands.mainY - mainH / 2f - .5f)
+            } else {
+                assertTrue(bands.headerY + headerH / 2f <= bands.mainY - mainH / 2f - .5f)
+            }
+            assertTrue(bands.mainY + mainH / 2f <= bands.dueY - dueH / 2f - .5f)
+            for (phase in listOf(RefreshPhase.REFRESHING, RefreshPhase.STALE)) {
+                drawn(
+                    Board.render(
+                        c, width, height, 560_000,
+                        notice = RefreshNotice(phase, "", now),
+                    ) { shelf(Part.TRAFFIC, trafficGlimpse) },
+                )
+            }
+        }
+
+        val subs =
+            listOf(
+                Subscription("a", "Codex", "", windows = listOf(QuotaWindow("7d", 42.0, now + 86400))),
+                Subscription("b", "Claude", "", windows = listOf(QuotaWindow("7d", 58.0, now + 86400))),
+                Subscription("c", "DeepSeek", "", balance = "2.50", currency = "CNY"),
+            )
+        val top = minOf(20f, 110f * .172f)
+        val start = top * 1.75f
+        val available = 110f - start - minOf(110f * .085f, 13f)
+        val room = 250f - 2f * minOf(18f, maxOf(10f, 250f * .05f))
+        val plan = WidgetCards.quotaCompactPlan(3, available, room, scale)
+        val rowNameH = fits("quota name", "Codex", plan.fontSize, plan.rowBand)
+        val rowFailH = fits("quota fail", "同步失败", plan.fontSize, plan.rowBand)
+        assertTrue(plan.totalHeight <= available + .1f)
+        assertTrue(maxOf(rowNameH, rowFailH) <= plan.rowBand + .75f)
+        drawn(
+            Board.render(c, 250f, 110f, 560_000, notice = RefreshNotice(RefreshPhase.FAILED, "刷新失败", now)) {
+                quota(subs, true, now, setOf("a", "b", "c"))
+            },
+        )
+        val single =
+            Subscription(
+                "a",
+                "Codex",
+                "",
+                windows = listOf(QuotaWindow("7d", 32.0, now + 86400)),
+                measuredAt = now - 7200,
+            )
+        val info =
+            WidgetCards.quotaDetailBands(
+                available,
+                scale,
+                minOf(26f, available * .258f),
+                minOf(15f, available * .162f),
+            )
+        val singleMainH = fits("quota single main", "上次已用 68%", info.mainSize, info.mainBand)
+        val singleHintH = fits("quota single hint", "同步失败", info.hintSize, info.hintBand)
+        assertTrue(info.mainY + singleMainH / 2f <= info.hintY - singleHintH / 2f - .5f)
+        drawn(
+            Board.render(c, 250f, 110f, 560_000, notice = RefreshNotice(RefreshPhase.STALE, "待更新", now)) {
+                quota(listOf(single), true, now, emptySet())
+            },
+        )
+    }
+
+    @Test fun groupTrafficRendersLargeFontRowsInsideMeasuredBands() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val cfg = Configuration(base.resources.configuration).apply { fontScale = 1.7f }
+        val c = base.createConfigurationContext(cfg)
+        val scale = WidgetSizing.textScale(1.7f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun textHeight(text: String, baseSize: Float, bold: Boolean): Float {
+            paint.typeface =
+                Typeface.create(
+                    if (bold) "sans-serif" else "sans-serif-medium",
+                    if (bold) Typeface.BOLD else Typeface.NORMAL,
+                )
+            paint.textSize = baseSize.coerceAtLeast(6f) * scale
+            val fm = paint.fontMetrics
+            return fm.descent - fm.ascent
+        }
+        fun fits(label: String, text: String, size: Float, band: Float, bold: Boolean): Float {
+            val height = textHeight(text, size, bold)
+            assertTrue("$label text=$text height=$height band=$band", height <= band + .75f)
+            return height
+        }
+        fun regionHasInk(
+            bitmap: Bitmap,
+            widthDp: Float,
+            heightDp: Float,
+            xDp: Float,
+            yDp: Float,
+            wDp: Float,
+            hDp: Float,
+            bg: Int,
+        ): Boolean {
+            assertTrue(wDp > 0f && hDp > 0f)
+            val x0 = (xDp * bitmap.width / widthDp).toInt().coerceIn(0, bitmap.width - 1)
+            val x1 = ((xDp + wDp) * bitmap.width / widthDp).toInt()
+                .coerceIn(x0 + 1, bitmap.width)
+            val y0 = (yDp * bitmap.height / heightDp).toInt().coerceIn(0, bitmap.height - 1)
+            val y1 = ((yDp + hDp) * bitmap.height / heightDp).toInt()
+                .coerceIn(y0 + 1, bitmap.height)
+            for (y in y0 until y1) {
+                for (x in x0 until x1) {
+                    if (bitmap.getPixel(x, y) != bg) return true
+                }
+            }
+            return false
+        }
+        fun assertGroupContent(bitmap: Bitmap, plan: GroupTrafficPlan, width: Float, height: Float) {
+            assertTrue(bitmap.width > 0 && bitmap.height > 0)
+            val bg = 0xff102f32.toInt()
+            val colors = mutableSetOf<Int>()
+            val x0 = bitmap.width * 12 / 100
+            val x1 = (bitmap.width * 88 / 100).coerceAtLeast(x0 + 1)
+            val y0 = bitmap.height * 12 / 100
+            val y1 = (bitmap.height * 88 / 100).coerceAtLeast(y0 + 1)
+            val stepX = maxOf(1, (x1 - x0) / 96)
+            val stepY = maxOf(1, (y1 - y0) / 64)
+            for (y in y0 until y1 step stepY) {
+                for (x in x0 until x1 step stepX) {
+                    colors += bitmap.getPixel(x, y)
+                }
+            }
+            assertTrue(
+                "rendered group traffic must contain panel and text (colors=${colors.size})",
+                colors.size >= 3,
+            )
+            val pad = minOf(18f, maxOf(10f, width * .05f))
+            val room = width - 2f * pad
+            assertTrue(
+                "group header missing at ${width}x$height",
+                regionHasInk(
+                    bitmap, width, height,
+                    pad,
+                    plan.headerY - plan.headerBand * .5f,
+                    minOf(80f, plan.headerMax, room),
+                    plan.headerBand,
+                    bg,
+                ),
+            )
+            for (row in 0 until plan.rows) {
+                val rowTop = plan.contentTop + row * (plan.rowBand + plan.rowGap)
+                assertTrue(
+                    "group name missing row=$row at ${width}x$height",
+                    regionHasInk(
+                        bitmap, width, height,
+                        pad, rowTop, minOf(90f, room), plan.nameBand, bg,
+                    ),
+                )
+                assertTrue(
+                    "group main reading missing row=$row at ${width}x$height",
+                    regionHasInk(
+                        bitmap, width, height,
+                        pad,
+                        rowTop + plan.nameBand + plan.innerGap,
+                        minOf(90f, room),
+                        plan.mainBand,
+                        bg,
+                    ),
+                )
+                assertTrue(
+                    "group progress bar missing row=$row at ${width}x$height",
+                    regionHasInk(
+                        bitmap, width, height,
+                        pad,
+                        rowTop + plan.rowBand - plan.barH,
+                        minOf(room * .5f, 60f),
+                        plan.barH,
+                        bg,
+                    ),
+                )
+            }
+        }
+        val now = System.currentTimeMillis() / 1000
+        val items =
+            (0 until 6).map { i ->
+                TrafficSummary(
+                    label = "套餐 ${i + 1}",
+                    left = "12.5 GiB",
+                    fraction = (.62f - i * .07f).coerceAtLeast(.1f),
+                    expires = now + (i + 1) * 86400,
+                    quota = "100 GiB",
+                    at = now - i,
+                    failed = i == 0,
+                    id = "plan-$i",
+                )
+            }
+        val glimpse = Glimpse(traffic = items, d = 1)
+        for ((width, height, expectedRows) in listOf(
+            Triple(320f, 180f, 3),
+            Triple(160f, 105f, 2),
+        )) {
+            val plan = groupTrafficPlan(width, height, scale, 6, noticeActive = true)
+            assertEquals(1, plan.columns)
+            assertEquals(expectedRows, plan.rows)
+            assertEquals(expectedRows, plan.shown)
+            val headerH = fits("group header", "套餐余量", plan.headerSize, plan.headerBand, true)
+            val nameH = fits("group name", "套餐 1", plan.nameSize, plan.nameBand, true)
+            val metaH = fits("group meta", "上次记录", plan.metaSize, plan.nameBand, false)
+            val mainH = fits("group main", "12.5 GiB", plan.mainSize, plan.mainBand, true)
+            val auxH = fits("group aux", "62%", plan.auxSize, plan.mainBand, true)
+            assertTrue(plan.headerY + headerH / 2f <= plan.contentTop + .01f)
+            val nameCenter = plan.contentTop + plan.nameBand * .5f
+            val mainCenter =
+                plan.contentTop + plan.nameBand + plan.innerGap + plan.mainBand * .5f
+            val barTop = plan.contentTop + plan.rowBand - plan.barH
+            assertTrue(nameCenter + maxOf(nameH, metaH) / 2f <= mainCenter - mainH / 2f - .1f)
+            assertTrue(mainCenter + maxOf(mainH, auxH) / 2f <= barTop + .05f)
+            val lastBottom =
+                plan.contentTop + plan.rows * plan.rowBand + (plan.rows - 1) * plan.rowGap
+            assertTrue("group rows exceed height", lastBottom <= height + .01f)
+            val rendered = mutableMapOf<RefreshPhase, Bitmap>()
+            for (phase in listOf(RefreshPhase.FAILED, RefreshPhase.IDLE)) {
+                val bitmap =
+                    Board.render(
+                        c, width, height, 620_000,
+                        notice = RefreshNotice(phase, if (phase == RefreshPhase.FAILED) "刷新失败" else "", now),
+                    ) { shelf(Part.TRAFFIC, glimpse) }
+                assertGroupContent(bitmap, plan, width, height)
+                rendered[phase] = bitmap
+            }
+            val failedBitmap = rendered.getValue(RefreshPhase.FAILED)
+            val idleBitmap = rendered.getValue(RefreshPhase.IDLE)
+            val diffStepX = maxOf(1, failedBitmap.width / 120)
+            val diffStepY = maxOf(1, failedBitmap.height / 80)
+            var changed = 0
+            for (y in 0 until failedBitmap.height step diffStepY) {
+                for (x in 0 until failedBitmap.width step diffStepX) {
+                    if (failedBitmap.getPixel(x, y) != idleBitmap.getPixel(x, y)) changed++
+                }
+            }
+            assertTrue(
+                "group failed notice must change rendering at ${width}x$height (changed=$changed)",
+                changed >= 5,
+            )
+            val headerX0 = failedBitmap.width * 50 / 100
+            val headerX1 = (failedBitmap.width * 95 / 100).coerceAtLeast(headerX0 + 1)
+            val headerY0 = ((plan.headerY - plan.headerBand * .5f) * failedBitmap.height / height)
+                .toInt().coerceIn(0, failedBitmap.height - 1)
+            val headerY1 = ((plan.headerY + plan.headerBand * .5f) * failedBitmap.height / height)
+                .toInt().coerceIn(headerY0 + 1, failedBitmap.height)
+            var headerChanged = 0
+            for (y in headerY0 until headerY1) {
+                for (x in headerX0 until headerX1) {
+                    if (failedBitmap.getPixel(x, y) != idleBitmap.getPixel(x, y)) headerChanged++
+                }
+            }
+            assertTrue(
+                "group failed status text missing at ${width}x$height (headerChanged=$headerChanged)",
+                headerChanged >= 5,
+            )
+            failedBitmap.recycle()
+            idleBitmap.recycle()
         }
     }
 }

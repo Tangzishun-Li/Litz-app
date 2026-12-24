@@ -356,3 +356,621 @@ fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
     player.deactivate(&mut cx);
     assert!(cx.store.pending().is_empty());
 }
+
+#[test]
+fn home_cover_grid_does_not_stretch_three_covers_across_wide_windows() {
+    let (cols, cell) = views::home_cover_grid(900., 3);
+    assert_eq!(cols, 3);
+    assert!(cell <= 200.);
+    let used = cols as f32 * cell + (cols.saturating_sub(1)) as f32 * 12.;
+    assert!(used <= 900.);
+    assert!(
+        used < 720.,
+        "three covers should stay in a compact left grid"
+    );
+
+    let (cols, cell) = views::home_cover_grid(470., 5);
+    assert!((2..=4).contains(&cols));
+    let used = cols as f32 * cell + (cols.saturating_sub(1)) as f32 * 12.;
+    assert!(used <= 470. + 0.01);
+
+    let (cols, cell) = views::home_cover_grid(320., 6);
+    assert_eq!(cols, 2);
+    let used = cols as f32 * cell + (cols.saturating_sub(1)) as f32 * 12.;
+    assert!(used <= 320. + 0.01);
+    assert!(cell >= 132. - 0.01);
+}
+
+fn assert_visible_text_fits(out: egui::FullOutput, width: f32, label: &str) {
+    for obj in out.shapes {
+        if let egui::Shape::Text(text) = obj.shape {
+            let b = text.visual_bounding_rect();
+            if !obj.clip_rect.intersects(b) || text.galley.text().is_empty() {
+                continue;
+            }
+            assert!(
+                b.right() <= width + 2. && b.left() >= -1.,
+                "{label} width {width} text clipped {b:?} {:?}",
+                text.galley.text()
+            );
+            assert!(
+                !text.galley.text().contains("used twice"),
+                "{label} duplicate control"
+            );
+        }
+    }
+}
+
+#[test]
+fn cloud_wall_and_nas_fit_narrow_long_names_in_light_and_dark() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.loaded = true;
+    app.db.nas_art = false;
+    let long = "合成超长歌单与曲目名称".repeat(12);
+    let account = "a".repeat(32);
+    let mut track = fixture(&long);
+    track.title = long.clone();
+    track.artist = long.clone();
+    track.album = long.clone();
+    track.duration = 191_000;
+    track.source = Source::Nas {
+        account: account.clone(),
+        song: "synthetic-1".into(),
+        cover: String::new(),
+        album_art: String::new(),
+    };
+    let mut second = track.clone();
+    second.id = library::hash("nas-second-synthetic");
+    second.title = "合成第二首".into();
+    second.duration = 120_000;
+    app.db.tracks.insert(track.id.clone(), track.clone());
+    app.db.sort_ids.push(track.id.clone());
+    app.db.tracks.insert(second.id.clone(), second.clone());
+    app.db.sort_ids.push(second.id.clone());
+    app.db.nas_account = Some(account.clone());
+    app.db.playlists.insert(
+        "playlist-synthetic".into(),
+        library::List {
+            title: long.clone(),
+            songs: Vec::new(),
+            netease: true,
+        },
+    );
+    app.cloud.entries = vec![super::netease_cloud::CloudEntry {
+        key: "b".repeat(24),
+        name: long.clone(),
+        count: 42,
+    }];
+    let mut profile = nas::Profile::default();
+    profile.address = "https://music.example.invalid".into();
+    profile.user = "sample".into();
+    profile.password = "synthetic".into();
+    profile.account = account;
+    app.remote.profile = Some(profile);
+    let group = nas::Group {
+        id: "album-synthetic".into(),
+        title: long.clone(),
+        by: long.clone(),
+        count: 3,
+        album: true,
+        art: String::new(),
+    };
+    for width in [360., 470., 980.] {
+        for dark in [false, true] {
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            app.tab = Tab::Home;
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                    assert!(
+                        ui.min_rect().right() <= width + 2.,
+                        "home right {} > {width}",
+                        ui.min_rect().right()
+                    );
+                });
+            });
+            assert_visible_text_fits(out, width, "home");
+
+            app.tab = Tab::Cloud;
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                    assert!(
+                        ui.min_rect().right() <= width + 2.,
+                        "cloud right {} > {width}",
+                        ui.min_rect().right()
+                    );
+                });
+            });
+            assert_visible_text_fits(out, width, "cloud");
+
+            app.remote.query = nas::Query {
+                section: nas::Section::Albums,
+                index: 0,
+            };
+            app.remote.page = Some(nas::Page {
+                groups: vec![group.clone(), group.clone()],
+                tracks: Vec::new(),
+                more: true,
+            });
+            app.tab = Tab::Nas;
+            let mut right = 0.;
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                    right = ui.min_rect().right();
+                });
+            });
+            if right > width + 2. {
+                let mut detail = Vec::new();
+                for item in &out.shapes {
+                    let b = item.shape.visual_bounding_rect();
+                    if b.right() > width + 2. {
+                        detail.push(format!("{:?} {:?}", b, item.shape));
+                    }
+                }
+                panic!("nas grid right {right} > {width}: {}", detail.join(" | "));
+            }
+            assert_visible_text_fits(out, width, "nas grid");
+
+            app.remote.parent = Some(nas::Query {
+                section: nas::Section::Albums,
+                index: 0,
+            });
+            app.remote.query = nas::Query {
+                section: nas::Section::Group(group.clone()),
+                index: 0,
+            };
+            app.remote.page = Some(nas::Page {
+                groups: Vec::new(),
+                tracks: vec![track.clone(), second.clone()],
+                more: false,
+            });
+            app.remote.selected = None;
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                    assert!(
+                        ui.min_rect().right() <= width + 2.,
+                        "nas tracks right {} > {width}",
+                        ui.min_rect().right()
+                    );
+                });
+            });
+            assert_visible_text_fits(out, width, "nas tracks");
+
+            app.remote.selected = Some(track.id.clone());
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                    assert!(
+                        ui.min_rect().right() <= width + 2.,
+                        "nas detail right {} > {width}",
+                        ui.min_rect().right()
+                    );
+                });
+            });
+            assert_visible_text_fits(out, width, "nas detail");
+        }
+    }
+    app.tab = Tab::Nas;
+    app.remote.parent = Some(nas::Query {
+        section: nas::Section::Albums,
+        index: 0,
+    });
+    let alignment_group = nas::Group {
+        id: group.id.clone(),
+        title: "合成专辑".into(),
+        by: "合成歌手".into(),
+        count: 2,
+        album: true,
+        art: String::new(),
+    };
+    app.remote.query = nas::Query {
+        section: nas::Section::Group(alignment_group),
+        index: 0,
+    };
+    app.remote.page = Some(nas::Page {
+        groups: Vec::new(),
+        tracks: vec![track.clone(), second.clone()],
+        more: false,
+    });
+    app.remote.selected = None;
+    let out = ctx.run(input(470.), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            app.ui(ui, &mut cx);
+        });
+    });
+    let mut detail_x = Vec::new();
+    for item in out.shapes {
+        if let egui::Shape::Text(text) = item.shape {
+            if text.galley.text() == "详情" {
+                detail_x.push(text.visual_bounding_rect().left());
+            }
+        }
+    }
+    assert!(
+        detail_x.len() >= 2,
+        "both NAS track rows must show detail: {detail_x:?}"
+    );
+    for x in &detail_x {
+        assert!(
+            (x - detail_x[0]).abs() < 0.5,
+            "NAS control columns must align: {detail_x:?}"
+        );
+    }
+    ctx.set_zoom_factor(1.4);
+    for tab in [Tab::Home, Tab::Cloud] {
+        app.tab = tab;
+        let out = ctx.run(input(470.), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                app.ui(ui, &mut cx);
+                assert!(ui.min_rect().right() <= 472., "zoomed layout overflow");
+            });
+        });
+        assert_visible_text_fits(out, 470., "zoomed 140%");
+    }
+    ctx.set_zoom_factor(1.0);
+    app.tab = Tab::Nas;
+    app.remote.selected = Some(track.id.clone());
+    assert!(app.back());
+    assert!(app.remote.selected.is_none());
+}
+
+#[test]
+fn empty_cloud_nas_and_home_remain_readable_without_art_or_data() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.loaded = true;
+    app.db.nas_art = false;
+    let mut profile = nas::Profile::default();
+    profile.address = "https://music.example.invalid".into();
+    profile.user = "sample".into();
+    profile.password = "synthetic".into();
+    profile.account = "b".repeat(32);
+    app.remote.profile = Some(profile);
+    app.remote.page = Some(nas::Page::default());
+    app.remote.query = nas::Query {
+        section: nas::Section::Albums,
+        index: 0,
+    };
+    for (width, dark) in [(360., false), (470., true)] {
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        for (tab, expected) in [
+            (Tab::Home, "本地音乐"),
+            (Tab::Cloud, "还没有可用歌单"),
+            (Tab::Nas, "这一页没有音乐"),
+        ] {
+            app.tab = tab;
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                    assert!(ui.min_rect().right() <= width + 2.);
+                });
+            });
+            let seen = out.shapes.iter().any(|item| match &item.shape {
+                egui::Shape::Text(text) => text.galley.text().contains(expected),
+                _ => false,
+            });
+            assert!(seen, "missing empty-state text {expected} at {width}");
+            assert_visible_text_fits(out, width, "empty state");
+        }
+    }
+}
+
+fn visible_text_right(out: &egui::FullOutput) -> f32 {
+    out.shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            egui::Shape::Text(text) if !text.galley.text().is_empty() => {
+                let b = text.visual_bounding_rect();
+                item.clip_rect.intersects(b).then_some(b.right())
+            }
+            _ => None,
+        })
+        .fold(0., f32::max)
+}
+
+fn queue_shape(app: &Music) -> (usize, usize, u64, &'static str) {
+    (
+        app.db.queue.slots.len(),
+        app.db.queue.index,
+        app.db.queue.ms,
+        app.db.queue.mode.label(),
+    )
+}
+
+#[test]
+fn page_queries_survive_same_account_and_clear_on_auth_or_disable() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.restore(cx.store);
+    app.cloud.enter(cx.store);
+
+    let track = recording("海风");
+    app.index_tracks(vec![track.clone()]);
+    assert!(app
+        .db
+        .queue
+        .replace(vec![track.id.clone(), track.id.clone()], 1, 3000, &[]));
+    let queue = queue_shape(&app);
+
+    app.go(Tab::All);
+    app.search = "合成查询".into();
+    app.go(Tab::Cloud);
+    let key = "b".repeat(24);
+    app.cloud.entries = vec![super::netease_cloud::CloudEntry {
+        key: key.clone(),
+        name: "同账号歌单".into(),
+        count: 3,
+    }];
+    app.cloud.open = Some(super::netease_cloud::CloudOpen {
+        key: key.clone(),
+        snapshot: super::bridge::Snapshot::netease_cloud("同账号歌单", &[], 1).unwrap(),
+    });
+    app.cloud.query = "筛选歌单".into();
+    app.cloud.filter = super::netease_cloud::CloudFilter::Local;
+    let view = app.view.value();
+
+    app.go(Tab::All);
+    assert_eq!(app.search, "合成查询");
+    assert_eq!(app.cloud.query, "筛选歌单");
+    assert_eq!(app.cloud.filter, super::netease_cloud::CloudFilter::Local);
+    assert_eq!(app.cloud.entries.len(), 1);
+    assert!(app.cloud.open.is_some());
+    assert_eq!(app.view.value(), view);
+    assert_eq!(queue_shape(&app), queue);
+
+    app.go(Tab::Cloud);
+    assert_eq!(app.cloud.query, "筛选歌单");
+    assert!(app.cloud.open.is_some());
+    app.go(Tab::All);
+    assert_eq!(app.search, "合成查询");
+
+    crate::pages::devices::set_read_for_test(
+        &mut *cx.store,
+        "https://example.invalid",
+        Some(&"a".repeat(43)),
+    );
+    app.tick(&ctx, &mut cx);
+    assert!(app.search.is_empty());
+    assert!(app.page_queries.is_empty());
+    assert!(app.cloud.query.is_empty());
+    assert_eq!(app.cloud.filter, super::netease_cloud::CloudFilter::All);
+    assert!(app.cloud.entries.is_empty());
+    assert!(app.cloud.open.is_none());
+    assert_ne!(app.view.value(), view);
+    assert_eq!(queue_shape(&app), queue);
+
+    // The UI entry point also notices a second credential/account change even
+    // before the next background tick.
+    app.search = "第二次账号查询".into();
+    app.cloud.entries = vec![super::netease_cloud::CloudEntry {
+        key: "c".repeat(24),
+        name: "上一账号歌单".into(),
+        count: 1,
+    }];
+    app.cloud.query = "上一账号筛选".into();
+    app.cloud.filter = super::netease_cloud::CloudFilter::Bound;
+    crate::pages::devices::set_read_for_test(
+        &mut *cx.store,
+        "https://example.invalid",
+        Some(&"b".repeat(43)),
+    );
+    let _ = ctx.run(input(470.), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            app.ui(ui, &mut cx);
+        });
+    });
+    assert!(app.search.is_empty());
+    assert!(app.page_queries.is_empty());
+    assert!(app.cloud.query.is_empty());
+    assert_eq!(app.cloud.filter, super::netease_cloud::CloudFilter::All);
+    assert!(app.cloud.entries.is_empty());
+    assert_eq!(queue_shape(&app), queue);
+
+    app.search = "停用前查询".into();
+    app.cloud.query = "停用前筛选".into();
+    app.cloud.filter = super::netease_cloud::CloudFilter::Local;
+    app.cloud.entries = vec![super::netease_cloud::CloudEntry {
+        key: "d".repeat(24),
+        name: "停用前歌单".into(),
+        count: 2,
+    }];
+    let before_disable = app.view.value();
+    app.deactivate(&mut cx);
+    assert!(app.search.is_empty());
+    assert!(app.page_queries.is_empty());
+    assert!(app.cloud.query.is_empty());
+    assert_eq!(app.cloud.filter, super::netease_cloud::CloudFilter::All);
+    assert!(app.cloud.entries.is_empty());
+    assert_ne!(app.view.value(), before_disable);
+    app.restore(cx.store);
+    assert_eq!(queue_shape(&app), queue);
+    assert!(app.search.is_empty());
+    assert!(app.cloud.entries.is_empty());
+}
+
+#[test]
+fn long_cloud_detail_fits_narrow_and_keyboard_back_closes_it_before_leaving() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.loaded = true;
+    app.cloud.enter(cx.store);
+    let long = "合成超长歌单标题".repeat(12);
+    let long_song = "合成超长歌曲名称".repeat(10);
+    let tracks = vec![json!({
+        "name": long_song,
+        "ar": [{"name": "合成歌手"}],
+        "al": {"name": "合成专辑"},
+        "dt": 191000
+    })];
+    let snapshot = super::bridge::Snapshot::netease_cloud(&long, &tracks, 100).unwrap();
+    let key = "b".repeat(24);
+    app.cloud.entries = vec![super::netease_cloud::CloudEntry {
+        key: key.clone(),
+        name: long.clone(),
+        count: 1,
+    }];
+    app.cloud.open = Some(super::netease_cloud::CloudOpen {
+        key: key.clone(),
+        snapshot,
+    });
+    app.cloud.query = "合成".into();
+    app.cloud.filter = super::netease_cloud::CloudFilter::Bound;
+    let track = recording("海风");
+    app.index_tracks(vec![track.clone()]);
+    assert!(app
+        .db
+        .queue
+        .replace(vec![track.id.clone(), track.id.clone()], 0, 1200, &[]));
+    let queue = queue_shape(&app);
+    app.go(Tab::All);
+    app.search = "保留查询".into();
+    app.go(Tab::Cloud);
+
+    for width in [360., 470., 1400.] {
+        for dark in [false, true] {
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                });
+            });
+            let seen_title = out.shapes.iter().any(|item| match &item.shape {
+                egui::Shape::Text(text) => text.galley.text().contains("合成超长歌单标题"),
+                _ => false,
+            });
+            assert!(seen_title, "detail title missing at {width}");
+            let max_right = visible_text_right(&out);
+            assert!(
+                max_right <= width + 2.,
+                "detail overflow at {width}: {max_right}"
+            );
+            if width > 1000. {
+                assert!(
+                    max_right <= views::CONTENT_MAX_WIDTH + 48.,
+                    "wide detail should leave whitespace: {max_right}"
+                );
+            }
+            assert_visible_text_fits(out, width, "cloud detail");
+        }
+    }
+    assert_eq!(app.tab, Tab::Cloud);
+    assert!(app.back());
+    assert!(app.cloud.open.is_none());
+    assert_eq!(app.tab, Tab::Cloud);
+    assert_eq!(app.cloud.query, "合成");
+    assert_eq!(app.cloud.filter, super::netease_cloud::CloudFilter::Bound);
+    assert_eq!(app.cloud.entries.len(), 1);
+    assert_eq!(queue_shape(&app), queue);
+    assert!(app.back());
+    assert_eq!(app.tab, Tab::All);
+    assert_eq!(app.search, "保留查询");
+    assert_eq!(app.cloud.query, "合成");
+    assert_eq!(app.cloud.filter, super::netease_cloud::CloudFilter::Bound);
+    assert_eq!(app.cloud.entries.len(), 1);
+    assert_eq!(queue_shape(&app), queue);
+
+    let list_key = "long-local-list".to_string();
+    app.db.playlists.insert(
+        list_key.clone(),
+        library::List {
+            title: long,
+            songs: vec![track.id.clone()],
+            netease: false,
+        },
+    );
+    app.go(Tab::List(list_key));
+    let out = ctx.run(input(360.), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            app.ui(ui, &mut cx);
+        });
+    });
+    assert_visible_text_fits(out, 360., "long local playlist title");
+    assert_eq!(queue_shape(&app), queue);
+}
+
+#[test]
+fn wide_music_content_caps_cards_and_sparse_items_leave_whitespace() {
+    assert_eq!(views::content_width(1400.), 960.);
+    assert_eq!(views::content_width(360.), 360.);
+    assert_eq!(views::detail_width(1400.), 760.);
+    assert_eq!(views::detail_width(360.), 360.);
+    let (cols, cell) = views::cloud_wall_grid(views::content_width(1400.));
+    assert!((2..=5).contains(&cols));
+    assert!(cell <= 220.);
+    let (cols, cell) = views::cloud_wall_grid(960.);
+    assert!(
+        (cols as f32 * cell + (cols.saturating_sub(1)) as f32 * views::CLOUD_WALL_GAP
+            - (960. - 16.))
+            .abs()
+            < 0.01
+    );
+    let (cols, cell) = views::cloud_wall_grid(1400.);
+    assert_eq!(cols, 5);
+    assert!(cell <= 220.);
+    let (cols, cell) = views::home_cover_grid(views::content_width(1400.), 1);
+    assert_eq!(cols, 1);
+    assert!(cell <= 200.);
+
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.loaded = true;
+    app.cloud.enter(cx.store);
+    let track = recording("海风");
+    app.index_tracks(vec![track]);
+    app.cloud.entries = vec![super::netease_cloud::CloudEntry {
+        key: "b".repeat(24),
+        name: "合成单张歌单".into(),
+        count: 1,
+    }];
+    for (tab, label) in [(Tab::Home, "home wide"), (Tab::Cloud, "cloud wide")] {
+        app.tab = tab;
+        for dark in [false, true] {
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let out = ctx.run(input(1400.), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                });
+            });
+            let max_right = visible_text_right(&out);
+            assert!(
+                max_right <= views::CONTENT_MAX_WIDTH + 48.,
+                "{label} should not stretch past the content cap: {max_right}"
+            );
+            assert!(
+                max_right < 1150.,
+                "{label} should leave wide-window whitespace: {max_right}"
+            );
+            assert_visible_text_fits(out, 1400., label);
+        }
+    }
+}

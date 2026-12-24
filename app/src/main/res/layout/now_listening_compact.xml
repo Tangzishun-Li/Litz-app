@@ -1,0 +1,24 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/playback_panel" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:gravity="center_vertical"
+    android:paddingStart="0dp" android:paddingEnd="0dp" android:background="@drawable/player_sleeve">
+    <ImageView android:id="@+id/playback_disk" android:layout_width="0dp" android:layout_height="0dp"
+        android:visibility="gone" android:src="@drawable/player_disk"
+        android:importantForAccessibility="no"/>
+    <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+        android:gravity="center_vertical" android:paddingStart="0dp" android:paddingEnd="0dp" android:orientation="vertical">
+        <TextView android:id="@+id/playback_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/player_name" android:textSize="13sp" android:textStyle="bold"
+            android:includeFontPadding="false" android:textColor="#FFFFFF" android:maxLines="2" android:ellipsize="end"/>
+        <TextView android:id="@+id/playback_sub" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:text="@string/player_idle" android:textSize="11sp" android:textColor="#C0DBD1"
+            android:visibility="gone" android:maxLines="1" android:ellipsize="end"/>
+    </LinearLayout>
+    <ImageView android:id="@+id/playback_prev" android:layout_width="48dp" android:layout_height="match_parent"
+        android:scaleType="center" android:contentDescription="@string/player_prev"
+        android:src="@drawable/transport_prev"/>
+    <ImageView android:id="@+id/playback_toggle" android:layout_width="48dp" android:layout_height="match_parent"
+        android:scaleType="center" android:contentDescription="@string/player_play" android:src="@drawable/transport_play"/>
+    <ImageView android:id="@+id/playback_next" android:layout_width="48dp" android:layout_height="match_parent"
+        android:scaleType="center" android:contentDescription="@string/player_next" android:src="@drawable/transport_next"/>
+</LinearLayout>

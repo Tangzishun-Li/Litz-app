@@ -1,18 +1,33 @@
 package site.litzs.pulse
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.MediaMetadata
+import android.media.session.MediaController
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.core.content.FileProvider
 import androidx.media3.common.C
 import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.runBlocking
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -679,6 +694,507 @@ class MusicFastStartTest {
             ui.runOnIdle { LitzPlayer.stop(c,true) }
             PlaybackTransport.fixture=null
             NasAccess.forget(c,NasRoute.RELAY)
+        }
+    }
+
+    private fun fixturePng(color:Int):ByteArray=
+        java.io.ByteArrayOutputStream().use {out->
+            val bitmap=Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(color)
+                check(bitmap.compress(Bitmap.CompressFormat.PNG,100,out))
+                out.toByteArray()
+            } finally {bitmap.recycle()}
+        }
+
+    private fun fixtureKey()=java.util.UUID.randomUUID().toString().replace("-","").take(24)
+
+    private fun platformArt(m:MediaMetadata?):Bitmap?=
+        m?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: m?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+
+    private fun mp3WithEmbeddedPng(audio:ByteArray,png:ByteArray):ByteArray {
+        var start=0
+        while(audio.size-start>=10 && String(audio,start,3,Charsets.ISO_8859_1)=="ID3") {
+            val flags=audio[start+5].toInt() and 0xff
+            val size=((audio[start+6].toInt() and 0x7f) shl 21) or
+                ((audio[start+7].toInt() and 0x7f) shl 14) or
+                ((audio[start+8].toInt() and 0x7f) shl 7) or
+                (audio[start+9].toInt() and 0x7f)
+            var end=start+10+size
+            if((flags and 0x10)!=0) end+=10
+            if(end<=start || end>audio.size) break
+            start=end
+        }
+        val body=java.io.ByteArrayOutputStream()
+        body.write(0)
+        body.write("image/png".toByteArray(Charsets.ISO_8859_1))
+        body.write(0)
+        body.write(3)
+        body.write(0)
+        body.write(png)
+        val frameBody=body.toByteArray()
+        val frame=java.io.ByteArrayOutputStream()
+        frame.write("APIC".toByteArray(Charsets.ISO_8859_1))
+        frame.write(byteArrayOf(
+            (frameBody.size ushr 24).toByte(),
+            (frameBody.size ushr 16).toByte(),
+            (frameBody.size ushr 8).toByte(),
+            frameBody.size.toByte(),
+        ))
+        frame.write(byteArrayOf(0,0))
+        frame.write(frameBody)
+        val frameBytes=frame.toByteArray()
+        val total=frameBytes.size
+        val header=byteArrayOf(
+            73,68,51,3,0,0,
+            ((total ushr 21) and 0x7f).toByte(),
+            ((total ushr 14) and 0x7f).toByte(),
+            ((total ushr 7) and 0x7f).toByte(),
+            (total and 0x7f).toByte(),
+        )
+        val result=ByteArray(header.size+frameBytes.size+audio.size-start)
+        header.copyInto(result,0)
+        frameBytes.copyInto(result,header.size)
+        audio.copyInto(result,header.size+frameBytes.size,start,audio.size)
+        return result
+    }
+
+    @Test fun onlineCoverPolicyOnlyAllowsPublicHttpsArtwork() {
+        val good="https://p1.music.126.net/cover.jpg"
+        assertEquals(good,PhoneAudio.safeOnlineCover(good))
+        assertEquals("https://p2.music.126.net/cover.png",
+            PhoneAudio.safeOnlineCover("https://p2.music.126.net/cover.png"))
+        listOf(
+            "http://p1.music.126.net/cover.jpg",
+            "https://i0.hdslb.com/bfs/archive/cover.webp",
+            "https://p1.qpic.cn/cover.jpg",
+            "https://p1.gtimg.cn/cover.jpg",
+            "https://p1.music.126.net.evil.invalid/cover.jpg",
+            "https://p1.music.126.net@evil.invalid/cover.jpg",
+            "https://user:pass@p1.music.126.net/cover.jpg",
+            "https://p1.music.126.net:444/cover.jpg",
+            "https://p1.music.126.net/cover.jpg?token=secret",
+            "https://p1.music.126.net/cover.jpg#frag",
+            "https://p1.music.126.net/../private.jpg",
+            "https://p1.music.126.net/a%2e%2e/b.jpg",
+            "https://127.0.0.1/cover.jpg",
+            "https://music.126.net/cover.jpg",
+            "https://p1.music.126.net/"+("a".repeat(351)),
+            "https://p1.music.126.net/a b.jpg",
+            "https://p1.music.126.net/a\\b.jpg",
+        ).forEach { assertNull(it,PhoneAudio.safeOnlineCover(it)) }
+    }
+
+    @Test fun onlineArtworkUsesSafeDecodedCacheAndRejectsBadResponses() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1")
+        val oldFixture=PlaybackTransport.fixture
+        val sections=c.getSharedPreferences("sections_v3",0)
+        val oldMusic=sections.getBoolean(Part.MUSIC.name,true)
+        val controls=MusicRoutes.prefs(c)
+        val oldWifi=controls.getBoolean("wifiOnly",false)
+        val token=fixtureKey()
+        val base="https://p1.music.126.net/"
+        val cover="$base$token-cover.png"
+        val bad="$base$token-bad.png"
+        val redirect="$base$token-redirect.png"
+        val huge="$base$token-huge.png"
+        val blue=fixturePng(Color.BLUE)
+        val requests=CopyOnWriteArrayList<Request>()
+        PlaybackTransport.fixture=OkHttpClient.Builder().addInterceptor { chain ->
+            val req=chain.request()
+            requests.add(req)
+            val builder=Response.Builder().protocol(Protocol.HTTP_1_1).request(req).message("fixture")
+            when(req.url.toString()) {
+                cover->builder.code(200).header("Content-Type","image/png")
+                    .header("Content-Length",blue.size.toString()).body(blue.toResponseBody("image/png".toMediaType())).build()
+                bad->builder.code(200).header("Content-Type","text/html")
+                    .body("<html>not an image</html>".toResponseBody("text/html".toMediaType())).build()
+                redirect->builder.code(302).header("Location",cover).body("".toResponseBody()).build()
+                huge->builder.code(200).header("Content-Type","image/png")
+                    .body(ByteArray(2*1024*1024+1).toResponseBody("image/png".toMediaType())).build()
+                else->builder.code(404).body("".toResponseBody()).build()
+            }
+        }.build()
+        fun track(key:String,url:String)=Track(key,"合成在线歌曲","合成歌手","合成专辑","netease",180,"song","","",0,url)
+        val song=track(fixtureKey(),cover)
+        try {
+            sections.edit().putBoolean(Part.MUSIC.name,true).apply()
+            controls.edit().putBoolean("wifiOnly",false).apply()
+            assertTrue(song.routeOnlineAudio)
+            assertNull(runBlocking { PhoneAudio.artwork(c,song) })
+            assertTrue(requests.isEmpty())
+            val bytes=checkNotNull(runBlocking { PhoneAudio.notificationArt(c,song) })
+            assertNotNull(bytes)
+            assertTrue(bytes!!.size<=131072)
+            assertEquals(0xff.toByte(),bytes[0])
+            assertEquals(0xd8.toByte(),bytes[1])
+            assertFalse(String(bytes, Charsets.UTF_8).contains("music.126.net"))
+            val bitmap=checkNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size))
+            try {
+                val pixel=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
+                assertTrue("blue cover pixel $pixel",Color.blue(pixel)>200 && Color.red(pixel)<60 && Color.green(pixel)<60)
+            } finally {bitmap.recycle()}
+            assertEquals(1,requests.size)
+            val request=requests.single()
+            assertEquals("p1.music.126.net",request.url.host)
+            assertTrue(request.url.isHttps)
+            assertNull(request.url.query)
+            assertNull(request.header("Authorization"))
+            assertNull(request.header("Cookie"))
+            assertNotNull(runBlocking { PhoneAudio.notificationArt(c,song) })
+            assertEquals(1,requests.size)
+            assertNull(runBlocking { PhoneAudio.notificationArt(c,track(fixtureKey(),bad)) })
+            assertEquals(2,requests.size)
+            assertNull(runBlocking { PhoneAudio.notificationArt(c,track(fixtureKey(),redirect)) })
+            assertEquals(3,requests.size)
+            assertNull(runBlocking { PhoneAudio.notificationArt(c,track(fixtureKey(),huge)) })
+            assertEquals(4,requests.size)
+            assertNull(runBlocking { PhoneAudio.notificationArt(c,track(fixtureKey(),"https://evil.invalid/cover.png")) })
+            assertEquals(4,requests.size)
+            val listOnly=track(fixtureKey(),"$base$token-list.png")
+            assertNull(runBlocking { PhoneAudio.listArt(c,listOnly) })
+            assertEquals(4,requests.size)
+            controls.edit().putBoolean("wifiOnly",true).apply()
+            if(!MusicRoutes.wifi(c)) {
+                assertNull(runBlocking { PhoneAudio.playingArt(c,track(fixtureKey(),"$base$token-wifi.png")) })
+                assertEquals(4,requests.size)
+            }
+            controls.edit().putBoolean("wifiOnly",false).apply()
+            val offline=track(fixtureKey(),"$base$token-offline.png")
+            val copy=PhoneAudio.offline(c,offline)
+            copy.parentFile?.mkdirs()
+            copy.writeBytes(byteArrayOf(0))
+            try {
+                assertNull(runBlocking { PhoneAudio.notificationArt(c,offline) })
+                assertEquals(4,requests.size)
+            } finally {copy.delete()}
+            val artDir=File(c.cacheDir,"song-art").apply {mkdirs()}
+            val sidecarNew=File(artDir,"online-sidecar-test.new")
+            val sidecarBak=File(artDir,"online-sidecar-test.bak")
+            sidecarNew.writeBytes(byteArrayOf(1))
+            sidecarBak.writeBytes(byteArrayOf(2))
+            try {
+                runBlocking { PhoneAudio.clearCovers(c) }
+                assertTrue(sidecarNew.isFile)
+                assertTrue(sidecarBak.isFile)
+            } finally {
+                sidecarNew.delete()
+                sidecarBak.delete()
+            }
+        } finally {
+            sections.edit().putBoolean(Part.MUSIC.name,oldMusic).apply()
+            controls.edit().putBoolean("wifiOnly",oldWifi).apply()
+            PlaybackTransport.fixture=oldFixture
+            runBlocking { PhoneAudio.clearCovers(c) }
+        }
+    }
+
+    @Test fun onlineTrackPublishesPlatformSessionArtworkAndIgnoresLateCover() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val oldFixture=PlaybackTransport.fixture
+        val oldCloud=CloudAudioRoute.enabled(c)
+        val controls=MusicRoutes.prefs(c)
+        val oldWifi=controls.getBoolean("wifiOnly",false)
+        val sections=c.getSharedPreferences("sections_v3",0)
+        val oldMusic=sections.getBoolean(Part.MUSIC.name,true)
+        val token=fixtureKey()
+        val base="https://p1.music.126.net/"
+        val coverA="$base$token-a.png"
+        val coverB="$base$token-b.png"
+        val coverC="$base$token-c.png"
+        val blue=fixturePng(Color.BLUE)
+        val green=fixturePng(Color.GREEN)
+        val red=fixturePng(Color.RED)
+        val covers=mapOf(coverA to blue,coverB to green,coverC to red)
+        val coverRequests=CopyOnWriteArrayList<String>()
+        val audioRequests=CopyOnWriteArrayList<String>()
+        val startedB=AtomicBoolean(false)
+        val releaseB=CountDownLatch(1)
+        val audio=driver.context.assets.open("codec-fixture/River.mp3").use {it.readBytes()}
+        PlaybackTransport.fixture=OkHttpClient.Builder().addInterceptor { chain ->
+            val req=chain.request()
+            val builder=Response.Builder().protocol(Protocol.HTTP_1_1).request(req).message("fixture")
+            val cover=req.url.toString()
+            when {
+                req.url.host=="p1.music.126.net" && cover in covers -> {
+                    coverRequests.add(cover)
+                    if(cover==coverB) {
+                        startedB.set(true)
+                        releaseB.await(10,TimeUnit.SECONDS)
+                    }
+                    val bytes=covers.getValue(cover)
+                    builder.code(200).header("Content-Type","image/png")
+                        .header("Content-Length",bytes.size.toString())
+                        .body(bytes.toResponseBody("image/png".toMediaType())).build()
+                }
+                req.url.host=="test.invalid" && req.url.encodedPath.startsWith("/pulse-edge/music/") -> {
+                    audioRequests.add(req.url.encodedPath)
+                    val range=req.header("Range")?.removePrefix("bytes=")
+                    val start=range?.substringBefore('-')?.toIntOrNull()?:0
+                    val end=minOf(audio.lastIndex,range?.substringAfter('-')?.toIntOrNull()?:audio.lastIndex)
+                    val bytes=audio.copyOfRange(start,end+1)
+                    if(range!=null)builder.header("Content-Range","bytes $start-$end/${audio.size}")
+                    builder.code(if(range==null)200 else 206).header("Content-Type","audio/mpeg")
+                        .header("Accept-Ranges","bytes").header("Content-Length",bytes.size.toString())
+                        .body(bytes.toResponseBody("audio/mpeg".toMediaType())).build()
+                }
+                else->error("unexpected request ${req.url}")
+            }
+        }.build()
+        val first=Track(fixtureKey(),"第一首在线","合成歌手","合成专辑","netease",30,"song","","",0,coverA)
+        val second=Track(fixtureKey(),"第二首在线","合成歌手","合成专辑","netease",30,"song","","",0,coverB)
+        val third=Track(fixtureKey(),"第三首在线","合成歌手","合成专辑","netease",30,"song","","",0,coverC)
+        val metadata=AtomicReference<MediaMetadata?>(null)
+        var controller:MediaController?=null
+        val callback=object:MediaController.Callback() {
+            override fun onMetadataChanged(value:MediaMetadata?) {
+                if(value!=null)metadata.set(value)
+            }
+        }
+        try {
+            sections.edit().putBoolean(Part.MUSIC.name,true).apply()
+            controls.edit().putBoolean("wifiOnly",false).apply()
+            CloudAudioRoute.setEnabled(c,false)
+            ui.setContent { ChajianTheme { PlayerStrip {} } }
+            ui.runOnIdle { LitzPlayer.stop(c,true) }
+            ui.runOnIdle { LitzPlayer.play(c,listOf(first,second,third)) }
+            ui.waitUntil(20_000) {LitzPlayer.state.value.let {it.track?.key==first.key && it.playing}}
+            val session=checkNotNull(LitzPlayer.service).sessions.single()
+            val handler=Handler(Looper.getMainLooper())
+            ui.runOnIdle {
+                val created=MediaController(c,session.platformToken)
+                controller=created
+                metadata.set(created.metadata)
+                created.registerCallback(callback,handler)
+            }
+            fun pixelMatches(color:Int):Boolean {
+                val bitmap=platformArt(metadata.get()) ?: return false
+                val pixel=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
+                return when(color) {
+                    Color.BLUE -> Color.blue(pixel)>200 && Color.red(pixel)<60 && Color.green(pixel)<60
+                    Color.RED -> Color.red(pixel)>200 && Color.blue(pixel)<60 && Color.green(pixel)<60
+                    else -> false
+                }
+            }
+            ui.waitUntil(15_000) {
+                metadata.get()?.getString(MediaMetadata.METADATA_KEY_TITLE)==first.name &&
+                    pixelMatches(Color.BLUE)
+            }
+            assertEquals(listOf(coverA),coverRequests.toList())
+            ui.runOnIdle { LitzPlayer.next(c,1) }
+            ui.waitUntil(15_000) {LitzPlayer.state.value.let {it.track?.key==second.key && it.playing}}
+            ui.waitUntil(5_000) {startedB.get()}
+            ui.runOnIdle { LitzPlayer.next(c,1) }
+            ui.waitUntil(15_000) {LitzPlayer.state.value.let {it.track?.key==third.key && it.playing}}
+            ui.waitUntil(15_000) {
+                metadata.get()?.getString(MediaMetadata.METADATA_KEY_TITLE)==third.name &&
+                    pixelMatches(Color.RED)
+            }
+            releaseB.countDown()
+            SystemClock.sleep(600)
+            ui.waitForIdle()
+            assertTrue(pixelMatches(Color.RED))
+            assertEquals(third.name,metadata.get()?.getString(MediaMetadata.METADATA_KEY_TITLE))
+            assertEquals(listOf(coverA,coverB,coverC),coverRequests.toList())
+            assertTrue(audioRequests.isNotEmpty())
+        } finally {
+            releaseB.countDown()
+            runCatching {
+                ui.runOnIdle {
+                    controller?.unregisterCallback(callback)
+                    LitzPlayer.stop(c,true)
+                }
+            }
+            PlaybackTransport.fixture=oldFixture
+            CloudAudioRoute.setEnabled(c,oldCloud)
+            controls.edit().putBoolean("wifiOnly",oldWifi).apply()
+            sections.edit().putBoolean(Part.MUSIC.name,oldMusic).apply()
+            runBlocking { PhoneAudio.clearCovers(c) }
+        }
+    }
+
+    @Test fun onlineTrackPauseResumeKeepsArtworkAndArtlessTrackRemovesOldCover() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val oldFixture=PlaybackTransport.fixture
+        val oldCloud=CloudAudioRoute.enabled(c)
+        val controls=MusicRoutes.prefs(c)
+        val oldWifi=controls.getBoolean("wifiOnly",false)
+        val sections=c.getSharedPreferences("sections_v3",0)
+        val oldMusic=sections.getBoolean(Part.MUSIC.name,true)
+        val token=fixtureKey()
+        val cover="https://p1.music.126.net/$token-pause.png"
+        val blue=fixturePng(Color.BLUE)
+        val coverRequests=CopyOnWriteArrayList<String>()
+        val audioRequests=CopyOnWriteArrayList<String>()
+        val audio=driver.context.assets.open("codec-fixture/River.mp3").use {it.readBytes()}
+        PlaybackTransport.fixture=OkHttpClient.Builder().addInterceptor { chain ->
+            val req=chain.request()
+            val builder=Response.Builder().protocol(Protocol.HTTP_1_1).request(req).message("fixture")
+            val url=req.url.toString()
+            when {
+                req.url.host=="p1.music.126.net" && url==cover -> {
+                    coverRequests.add(cover)
+                    builder.code(200).header("Content-Type","image/png")
+                        .header("Content-Length",blue.size.toString())
+                        .body(blue.toResponseBody("image/png".toMediaType())).build()
+                }
+                req.url.host=="test.invalid" && req.url.encodedPath.startsWith("/pulse-edge/music/") -> {
+                    audioRequests.add(req.url.encodedPath)
+                    val range=req.header("Range")?.removePrefix("bytes=")
+                    val start=range?.substringBefore('-')?.toIntOrNull()?:0
+                    val end=minOf(audio.lastIndex,range?.substringAfter('-')?.toIntOrNull()?:audio.lastIndex)
+                    val bytes=audio.copyOfRange(start,end+1)
+                    if(range!=null)builder.header("Content-Range","bytes $start-$end/${audio.size}")
+                    builder.code(if(range==null)200 else 206).header("Content-Type","audio/mpeg")
+                        .header("Accept-Ranges","bytes").header("Content-Length",bytes.size.toString())
+                        .body(bytes.toResponseBody("audio/mpeg".toMediaType())).build()
+                }
+                else->error("unexpected request $url")
+            }
+        }.build()
+        val first=Track(fixtureKey(),"封面暂停恢复","合成歌手","合成专辑","netease",30,"song","","",0,cover)
+        val artless=Track(fixtureKey(),"无图下一首","合成歌手","合成专辑","netease",30,"song","","",0,"")
+        val metadata=AtomicReference<MediaMetadata?>(null)
+        val controller=AtomicReference<MediaController?>(null)
+        val callback=object:MediaController.Callback() {
+            override fun onMetadataChanged(value:MediaMetadata?) {
+                if(value!=null)metadata.set(value)
+            }
+        }
+        try {
+            sections.edit().putBoolean(Part.MUSIC.name,true).apply()
+            controls.edit().putBoolean("wifiOnly",false).apply()
+            CloudAudioRoute.setEnabled(c,false)
+            ui.setContent { ChajianTheme { PlayerStrip {} } }
+            ui.runOnIdle { LitzPlayer.stop(c,true) }
+            ui.runOnIdle { LitzPlayer.play(c,listOf(first,artless)) }
+            ui.waitUntil(20_000) { LitzPlayer.state.value.let {it.track?.key==first.key && it.playing} }
+            val session=checkNotNull(LitzPlayer.service).sessions.single()
+            val handler=Handler(Looper.getMainLooper())
+            ui.runOnIdle {
+                val created=MediaController(c,session.platformToken)
+                controller.set(created)
+                metadata.set(created.metadata)
+                created.registerCallback(callback,handler)
+            }
+            fun blueArt(value:MediaMetadata?):Boolean {
+                val bitmap=platformArt(value) ?: return false
+                val pixel=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
+                return Color.blue(pixel)>200 && Color.red(pixel)<60 && Color.green(pixel)<60
+            }
+            ui.waitUntil(15_000) {
+                val current=controller.get()?.metadata
+                current?.getString(MediaMetadata.METADATA_KEY_TITLE)==first.name && blueArt(current)
+            }
+            ui.runOnIdle { LitzPlayer.toggle(c) }
+            ui.waitUntil(8_000) { !LitzPlayer.state.value.playing }
+            ui.waitUntil(3_000) {
+                val current=controller.get()?.metadata
+                current?.getString(MediaMetadata.METADATA_KEY_TITLE)==first.name && blueArt(current)
+            }
+            ui.runOnIdle { LitzPlayer.toggle(c) }
+            ui.waitUntil(10_000) { LitzPlayer.state.value.playing }
+            ui.waitUntil(3_000) {
+                val current=controller.get()?.metadata
+                current?.getString(MediaMetadata.METADATA_KEY_TITLE)==first.name && blueArt(current)
+            }
+            ui.runOnIdle { LitzPlayer.next(c,1) }
+            ui.waitUntil(15_000) { LitzPlayer.state.value.let {it.track?.key==artless.key && it.playing} }
+            ui.waitUntil(15_000) {
+                val current=controller.get()?.metadata
+                current?.getString(MediaMetadata.METADATA_KEY_TITLE)==artless.name &&
+                    platformArt(current)==null
+            }
+            SystemClock.sleep(400)
+            ui.waitForIdle()
+            val current=controller.get()?.metadata
+            assertEquals(artless.name,current?.getString(MediaMetadata.METADATA_KEY_TITLE))
+            assertNull(platformArt(current))
+            assertEquals(listOf(cover),coverRequests.toList())
+            assertTrue(audioRequests.isNotEmpty())
+        } finally {
+            runCatching {
+                ui.runOnIdle {
+                    controller.get()?.unregisterCallback(callback)
+                    LitzPlayer.stop(c,true)
+                }
+            }
+            PlaybackTransport.fixture=oldFixture
+            CloudAudioRoute.setEnabled(c,oldCloud)
+            controls.edit().putBoolean("wifiOnly",oldWifi).apply()
+            sections.edit().putBoolean(Part.MUSIC.name,oldMusic).apply()
+            runBlocking { PhoneAudio.clearCovers(c) }
+        }
+    }
+
+    @Test fun localEmbeddedCoverPublishesToPlatformSession() {
+        val driver=InstrumentationRegistry.getInstrumentation()
+        val c=driver.targetContext
+        check(InstrumentationRegistry.getArguments().getString("sandbox")=="1" && PhoneIdentity.HUB=="https://test.invalid/pulse")
+        val oldCloud=CloudAudioRoute.enabled(c)
+        val controls=MusicRoutes.prefs(c)
+        val oldWifi=controls.getBoolean("wifiOnly",false)
+        val sections=c.getSharedPreferences("sections_v3",0)
+        val oldMusic=sections.getBoolean(Part.MUSIC.name,true)
+        val file=File(c.cacheDir,"install/cover-check-${fixtureKey()}.mp3")
+        val metadata=AtomicReference<MediaMetadata?>(null)
+        val controller=AtomicReference<MediaController?>(null)
+        val callback=object:MediaController.Callback() {
+            override fun onMetadataChanged(value:MediaMetadata?) {
+                if(value!=null)metadata.set(value)
+            }
+        }
+        try {
+            file.parentFile?.mkdirs()
+            val audio=driver.context.assets.open("codec-fixture/River.mp3").use {it.readBytes()}
+            file.writeBytes(mp3WithEmbeddedPng(audio,fixturePng(Color.BLUE)))
+            val uri=FileProvider.getUriForFile(c,c.packageName+".install",file).toString()
+            val local=Track(fixtureKey(),"本机封面","合成歌手","合成专辑","本机",120,
+                "song","","",file.length(),"",uri)
+            sections.edit().putBoolean(Part.MUSIC.name,true).apply()
+            controls.edit().putBoolean("wifiOnly",false).apply()
+            CloudAudioRoute.setEnabled(c,false)
+            assertNotNull(runBlocking { PhoneAudio.notificationArt(c,local) })
+            ui.setContent { ChajianTheme { PlayerStrip {} } }
+            ui.runOnIdle { LitzPlayer.stop(c,true) }
+            ui.runOnIdle { LitzPlayer.play(c,listOf(local)) }
+            ui.waitUntil(20_000) { LitzPlayer.state.value.let {it.track?.key==local.key && it.playing} }
+            val session=checkNotNull(LitzPlayer.service).sessions.single()
+            val handler=Handler(Looper.getMainLooper())
+            ui.runOnIdle {
+                val created=MediaController(c,session.platformToken)
+                controller.set(created)
+                metadata.set(created.metadata)
+                created.registerCallback(callback,handler)
+            }
+            ui.waitUntil(15_000) {
+                val current=controller.get()?.metadata ?: metadata.get()
+                val bitmap=platformArt(current)
+                if(current?.getString(MediaMetadata.METADATA_KEY_TITLE)!=local.name || bitmap==null)false
+                else {
+                    val pixel=bitmap.getPixel(bitmap.width/2,bitmap.height/2)
+                    Color.blue(pixel)>200 && Color.red(pixel)<60 && Color.green(pixel)<60
+                }
+            }
+        } finally {
+            runCatching {
+                ui.runOnIdle {
+                    controller.get()?.unregisterCallback(callback)
+                    LitzPlayer.stop(c,true)
+                }
+            }
+            CloudAudioRoute.setEnabled(c,oldCloud)
+            controls.edit().putBoolean("wifiOnly",oldWifi).apply()
+            sections.edit().putBoolean(Part.MUSIC.name,oldMusic).apply()
+            file.delete()
+            runBlocking { PhoneAudio.clearCovers(c) }
         }
     }
 }

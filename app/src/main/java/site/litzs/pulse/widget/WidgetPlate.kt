@@ -26,7 +26,16 @@ internal fun widgetReadings(settings: SettingsState, devices: List<Device>) =
             DeviceReading(device, pc?.cpu, pc?.memoryPercent?.toDouble(), pc?.at, emptyList())
         } else {
             val n = settings.fleet?.nodes?.get(device.node)
-            DeviceReading(device, n?.cpu, n?.memory, n?.seen, n?.history.orEmpty(), n?.disk)
+            // Omitted metrics stay unknown so cards render "—", never a fake 0%.
+            // Explicit zero values keep cpuKnown/memoryKnown/diskKnown and remain 0%.
+            DeviceReading(
+                device = device,
+                cpu = n?.takeIf { it.cpuKnown }?.cpu,
+                ram = n?.takeIf { it.memoryKnown }?.memory,
+                at = n?.seen?.takeIf { it > 0L },
+                history = n?.history.orEmpty(),
+                disk = n?.takeIf { it.diskKnown }?.disk,
+            )
         }
     }
 
@@ -34,8 +43,71 @@ private fun percent(v: Double?) = v?.roundToInt()?.toString()?.plus("%") ?: "—
 
 internal fun deviceDescription(rows: List<DeviceReading>) =
     rows.joinToString("。") {
-        "${it.device.title}，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，最近采样 ${pulseTime(it.at)}"
+        "${it.device.title}，CPU ${percent(it.cpu)}，内存 ${percent(it.ram)}，磁盘 ${percent(it.disk)}，最近采样 ${pulseTime(it.at)}"
     }
+
+/**
+ * Per-card device fingerprint. A single-PC sample only tracks the PC reading
+ * (and its legacy node slot); multi-device cards pass their own device list so
+ * an unrelated fleet node update can never invalidate a pending refresh.
+ */
+internal fun deviceDataToken(
+    settings: SettingsState,
+    devices: List<Device> = listOf(Device.PC),
+): String = buildString {
+    val nodes = devices.map { it.node }.distinct().sorted()
+    for (node in nodes) {
+        append(node).append('|')
+        if (node == "pc") {
+            val pc = settings.savedPcMetrics
+            append(pc?.id).append('|').append(pc?.at).append('|').append(pc?.cpu).append('|')
+                .append(pc?.memoryPercent).append('|')
+        }
+        // Include the legacy PC slot, and distinguish omitted metrics from measured zeros.
+        val sample = settings.fleet?.nodes?.get(node)
+        append(sample?.seen).append('|')
+            .append(sample?.cpuKnown).append('|').append(sample?.cpu).append('|')
+            .append(sample?.memoryKnown).append('|').append(sample?.memory).append('|')
+            .append(sample?.diskKnown).append('|').append(sample?.disk).append(';')
+    }
+}
+
+internal const val DEVICE_ACTION_WIDTH = 48f
+internal const val DEVICE_ACTION_TOUCH = 48f
+internal const val DEVICE_ACTION_HEADER = 44f
+internal const val DEVICE_ACTION_INSET = 56f
+
+internal fun deviceHeaderHeight(actionHeader: Boolean, height: Float): Float =
+    if (actionHeader) DEVICE_ACTION_HEADER else min(32f, height * .24f)
+
+internal fun deviceContentTop(header: Float, actionHeader: Boolean = false): Float =
+    header + (if (actionHeader) DEVICE_ACTION_TOUCH - DEVICE_ACTION_HEADER else 2f)
+
+internal fun deviceContentUsable(height: Float, header: Float, actionHeader: Boolean = false): Float =
+    (height - deviceContentTop(header, actionHeader) - min(14f, height * .08f)).coerceAtLeast(0f)
+
+internal fun deviceTitleWidth(width: Float, notice: Boolean, pcTag: Boolean): Float {
+    val pad = min(18f, max(10f, width * .05f))
+    val room = width - 2 * pad
+    return room - when {
+        pcTag -> 162f
+        width > 202f -> if (notice) 98f else 74f
+        else -> if (notice) 58f else 30f
+    }
+}
+
+internal fun deviceActionTitleWidth(width: Float, timeWidth: Float, pcTag: Boolean): Float =
+    (width - DEVICE_ACTION_INSET - timeWidth - (if (pcTag) 92f else 0f) - 6f - DEVICE_ACTION_INSET)
+        .coerceAtLeast(16f)
+
+internal fun deviceActionTitleEnd(width: Float, timeWidth: Float, pcTag: Boolean): Float =
+    DEVICE_ACTION_INSET + deviceActionTitleWidth(width, timeWidth, pcTag)
+
+internal fun deviceActionTimeLeft(width: Float, timeWidth: Float): Float =
+    width - DEVICE_ACTION_INSET - timeWidth
+
+internal fun compactFont(desired: Float, band: Float, textScale: Float): Float =
+    min(desired, band / (1.35f * max(1f, textScale))).coerceAtLeast(0.1f)
 
 internal object WidgetPlate {
     fun render(
@@ -47,8 +119,19 @@ internal object WidgetPlate {
         now: Long = System.currentTimeMillis() / 1000,
         style: PlateStyle = PlateStyle(),
         budget: Int = widgetPixels(context, 1),
+        notice: RefreshNotice? = null,
+        refreshEnabled: Boolean = true,
+        actionHeader: Boolean = false,
     ): Bitmap =
-        Board.render(context, width, height, budget) {
+        Board.render(
+            context,
+            width,
+            height,
+            budget,
+            notice = notice,
+            refreshEnabled = refreshEnabled && !actionHeader,
+            endInset = if (actionHeader) DEVICE_ACTION_INSET - 4f else 0f,
+        ) {
             if (rows.isEmpty()) {
                 dormant(Part.DEVICES, "请选择显示的设备")
                 return@render
@@ -59,11 +142,38 @@ internal object WidgetPlate {
             val muted = ink.copy(alpha = .68f)
             val accent = f.accent
             val title = style.title(face)
-            val header = min(32f, h * .24f)
-            val headerY = header * .59f
-            val top = header + 2f
-            val usable = h - top - min(14f, h * .08f)
+            val n = rows.size
+            val header = deviceHeaderHeight(actionHeader, h)
+            val headerY = if (actionHeader) header * .5f else header * .59f
+            val top = deviceContentTop(header, actionHeader)
+            val usable = deviceContentUsable(h, header, actionHeader)
+            val compactMode = h < 90f || (actionHeader && usable < 75f)
+            val compactPlan =
+                if (compactMode) WidgetCards.deviceCompactPlan(f, n, textScale, usable)
+                else CompactDevicePlan(n, n, 1)
+            val titleText = compactDeviceTitle(title, n, compactMode, compactPlan.shown)
             val stamp = rows.mapNotNull { it.at }.maxOrNull()
+            val bigText = textScale > 1.22f
+            val noticeActive = notice?.visible == true
+            val timeSize = if (w > 202f) 10.6f else 9.3f
+            val timeText =
+                if (noticeActive) {
+                    when (notice?.phase) {
+                        RefreshPhase.REFRESHING -> "更新中"
+                        RefreshPhase.FAILED -> "刷新失败"
+                        RefreshPhase.STALE, RefreshPhase.MISSING -> "待更新"
+                        else -> ""
+                    }
+                } else if (stamp != null && stamp > 0) minuteTime(stamp)
+                else "待更新"
+            val timeBold =
+                noticeActive &&
+                    (notice?.phase == RefreshPhase.FAILED || notice?.phase == RefreshPhase.REFRESHING)
+            val timeWidth =
+                if (actionHeader && w > 202f) {
+                    (measure(timeText, timeSize, timeBold) + 10f).coerceIn(32f, 88f)
+                } else 0f
+            if (actionHeader) timeMaxWidth = timeWidth
             if (style.showArt && f == Face.PAPER) {
                 for (i in 0..11) {
                     val path = Path()
@@ -97,21 +207,46 @@ internal object WidgetPlate {
                 }
             }
             val pc = rows.firstOrNull { it.device.node == "pc" }
-            val pcTag = pc != null && rows.size > 1 && room > 227f
-            if (title.isNotEmpty())
+            val pcTag =
+                pc != null && rows.size > 1 &&
+                    (if (actionHeader) w >= 360f && !noticeActive else room > 227f)
+            if (actionHeader) {
+                val buttonBg = face.surface.copy(alpha = .92f)
+                box(4f, 0f, DEVICE_ACTION_WIDTH, header, buttonBg, 14f)
+                center("编辑", 28f, headerY, min(11f, header * .25f), ink, 42f, true)
+                box(w - 4f - DEVICE_ACTION_WIDTH, 0f, DEVICE_ACTION_WIDTH, header, buttonBg, 14f)
+                val primary =
+                    if (rows.singleOrNull()?.device?.node == "pc" && Part.TOOLS.enabled(context)) "采样"
+                    else "刷新"
+                center(primary, w - 28f, headerY, min(11f, header * .25f), accent, 42f, true)
+            }
+            val titleX = if (actionHeader) DEVICE_ACTION_INSET else pad
+            val titleMax =
+                if (actionHeader) deviceActionTitleWidth(w, timeWidth, pcTag)
+                else deviceTitleWidth(w, noticeActive, pcTag)
+            val titleDesired =
+                if (actionHeader) min(12f, header * .30f) else min(14f, header * .52f)
+            val titleBase =
+                if (actionHeader && titleText.isNotEmpty()) {
+                    val measured = measure(titleText, titleDesired, true)
+                    if (measured > titleMax && measured > 0f) {
+                        (titleDesired * titleMax / measured * .96f).coerceIn(6f, titleDesired)
+                    } else titleDesired
+                } else titleDesired
+            if (titleText.isNotEmpty())
                 label(
-                    title,
-                    pad,
+                    titleText,
+                    titleX,
                     headerY,
-                    min(14f, header * .52f),
+                    titleBase,
                     ink,
-                    room - if (pcTag) 162 else if (w > 202) 74 else 30,
+                    titleMax,
                     true,
                 )
             else if (w > 160f) {
                 listOf(4, 12, 7, 16, 10, 4).forEachIndexed { i, v ->
                     line(
-                        pad + i * 4,
+                        titleX + i * 4,
                         headerY - v * .35f,
                         pad + i * 4,
                         headerY + v * .35f,
@@ -123,19 +258,13 @@ internal object WidgetPlate {
             if (pcTag)
                 right(
                     "主电脑 " + (pc?.at?.let(::minuteTime) ?: "待采样"),
-                    w - pad - 67,
+                    if (actionHeader) w - DEVICE_ACTION_INSET - timeWidth - 6f else w - pad - 67,
                     headerY,
-                    10f,
+                    if (actionHeader) 9.5f else 10f,
                     muted,
                     88f,
                 )
             time(headerY, stamp, muted)
-            val n = rows.size
-            val cells =
-                if (n <= 3 || (n == 4 && room >= 275f && h < w * .61f && f != Face.BLOCKS)) n
-                else if (n == 4) 2 else 3
-            val cellW = room / cells
-            val cellH = usable / ceil(n.toFloat() / cells)
             fun age(r: DeviceReading): String {
                 val t = r.at ?: return "待采样"
                 return if (now - t > 75 || r.device.node == "pc") "上次 " + minuteTime(t)
@@ -150,8 +279,6 @@ internal object WidgetPlate {
                     box(x + i * k, y, k * .78f * fill, th, color, 1.5f)
                 }
             }
-            val tight = cellW < 60f || cellH < 39f
-            val low = h < 93f
             val palette =
                 listOf(
                     SoftBlue,
@@ -161,6 +288,235 @@ internal object WidgetPlate {
                     Color(0xffe1efee),
                     Color(0xfff7e4ec),
                 )
+            if (compactMode) {
+                val plan = compactPlan
+                val shown = rows.take(plan.shown)
+                val cols = plan.columns.coerceAtLeast(1)
+                val gridRows = plan.rows.coerceAtLeast(1)
+                val gridH = usable / gridRows
+                val coral = if (f == Face.TERMINAL) Apricot else Copper
+                val tones = listOf(Foam, Lilac, Apricot, Color(0xffdaa9dd))
+                fun cellWidth(i: Int, size: Int): Float {
+                    val row = i / cols
+                    return room / min(cols, size - row * cols).coerceAtLeast(1)
+                }
+                fun cellX(i: Int, size: Int): Float = pad + cellWidth(i, size) * (i % cols)
+                fun cellY(i: Int): Float = top + gridH * (i / cols)
+                fun metricTexts(
+                    cpu: String,
+                    ram: String,
+                    maxWidth: Float,
+                    base: Float,
+                ): Pair<String, String> {
+                    val fullCpu = "CPU " + cpu
+                    val fullRam = "内存 " + ram
+                    val full =
+                        measure(fullCpu, base, true) <= maxWidth &&
+                            measure(fullRam, base, true) <= maxWidth
+                    return if (full) fullCpu to fullRam else "C$cpu" to "M$ram"
+                }
+                when (f) {
+                    Face.ORBIT -> {
+                        val nameBand = gridH * .30f
+                        val memBand = gridH * .30f
+                        val nameBase = compactFont(9.5f, nameBand, textScale)
+                        val memBase = compactFont(8.5f, memBand, textScale)
+                        shown.forEachIndexed { i, r ->
+                            val cw = cellWidth(i, shown.size)
+                            val x = cellX(i, shown.size)
+                            val y = cellY(i)
+                            val cx = x + cw * .5f
+                            val radius = min(gridH * .18f, cw * .22f).coerceAtLeast(4f)
+                            val ringY = y + gridH * .50f
+                            val stroke = max(1.3f, radius * .24f)
+                            val inner = radius * .66f
+                            arc(cx, ringY, radius, -90f, 360f, f.surface, stroke)
+                            r.cpu?.let {
+                                arc(cx, ringY, radius, -90f, (it.coerceIn(0.0, 100.0) * 3.6).toFloat(), accent, stroke)
+                            }
+                            arc(cx, ringY, inner, -90f, 360f, f.surface, max(1.1f, stroke * .7f))
+                            r.ram?.let {
+                                arc(
+                                    cx, ringY, inner, -90f,
+                                    (it.coerceIn(0.0, 100.0) * 3.6).toFloat(), coral,
+                                    max(1.1f, stroke * .7f),
+                                )
+                            }
+                            center(
+                                percent(r.cpu), cx, ringY,
+                                compactFont(10f, radius * 1.5f, textScale), ink, radius * 2f, true,
+                            )
+                            center(
+                                r.device.short, cx, y + gridH * .16f,
+                                nameBase, ink, cw - 4f, true,
+                            )
+                            center(
+                                "内存 " + percent(r.ram), cx, y + gridH * .84f,
+                                memBase, coral, cw - 4f, true,
+                            )
+                        }
+                    }
+                    Face.PAPER -> {
+                        val nameBand = gridH * .30f
+                        val metricBand = gridH * .26f
+                        val nameBase = compactFont(9.5f, nameBand, textScale)
+                        val metricBase = compactFont(8f, metricBand, textScale)
+                        val barH = min(3f, gridH * .08f).coerceAtLeast(1f)
+                        shown.forEachIndexed { i, r ->
+                            val cw = cellWidth(i, shown.size)
+                            val x = cellX(i, shown.size)
+                            val y = cellY(i)
+                            label(r.device.short, x + 3f, y + gridH * .16f, nameBase, ink, cw - 6f, true)
+                            val metricY = y + gridH * .50f
+                            val (cpuText, ramText) =
+                                metricTexts(
+                                    percent(r.cpu), percent(r.ram), cw * .5f - 5f, metricBase,
+                                )
+                            label(
+                                cpuText, x + 3f, metricY, metricBase,
+                                accent, cw * .5f - 5f, true,
+                            )
+                            right(
+                                ramText, x + cw - 3f, metricY, metricBase,
+                                coral, cw * .5f - 5f, true,
+                            )
+                            seg(x + 3f, y + gridH * .76f, cw - 6f, barH, r.cpu, accent, 10)
+                            seg(x + 3f, y + gridH * .89f, cw - 6f, barH, r.ram, coral, 10)
+                        }
+                    }
+                    Face.TERMINAL -> {
+                        val nameBand = gridH * .30f
+                        val metricBand = gridH * .26f
+                        val nameBase = compactFont(9.5f, nameBand, textScale)
+                        val metricBase = compactFont(8f, metricBand, textScale)
+                        shown.forEachIndexed { i, r ->
+                            val cw = cellWidth(i, shown.size)
+                            val x = cellX(i, shown.size)
+                            val y = cellY(i)
+                            val textW = (cw - 20f).coerceAtLeast(18f)
+                            label(
+                                r.device.short, x + 3f, y + gridH * .18f, nameBase, ink,
+                                textW, true,
+                            )
+                            val metricY = y + gridH * .50f
+                            val half = (textW * .5f - 2f).coerceAtLeast(8f)
+                            val (cpuText, ramText) =
+                                metricTexts(percent(r.cpu), percent(r.ram), half, metricBase)
+                            label(
+                                cpuText, x + 3f, metricY, metricBase,
+                                accent, half, true,
+                            )
+                            label(
+                                ramText, x + 3f + textW * .5f + 1f, metricY, metricBase,
+                                coral, half,
+                            )
+                            val bw = min(4.5f, cw * .07f).coerceAtLeast(2f)
+                            val barTop = y + gridH * .28f
+                            val barH = gridH * .56f
+                            val first = x + cw - 14f
+                            for (b in 0..1) {
+                                val bx = first + b * (bw + 2.4f)
+                                val ratio = if (b == 0) r.cpu else r.ram
+                                box(bx, barTop, bw, barH, f.surface, 2f)
+                                val fill = barH * ((ratio ?: 0.0).coerceIn(0.0, 100.0) / 100.0).toFloat()
+                                box(bx, barTop + barH - fill, bw, fill, if (b == 0) accent else Apricot, 2f)
+                            }
+                        }
+                    }
+                    Face.GRAPH -> {
+                        val nameBand = gridH * .26f
+                        val metricBand = gridH * .26f
+                        val nameBase = compactFont(9.5f, nameBand, textScale)
+                        val metricBase = compactFont(8f, metricBand, textScale)
+                        shown.forEachIndexed { i, r ->
+                            val cw = cellWidth(i, shown.size)
+                            val x = cellX(i, shown.size)
+                            val y = cellY(i)
+                            label(r.device.short, x + 3f, y + gridH * .16f, nameBase, ink, cw - 6f, true)
+                            val wh = (gridH * .24f).coerceAtLeast(3f)
+                            wave(r.history, x + 3f, y + gridH * .34f, cw - 6f, wh, tones[i % tones.size])
+                            val metricY = y + gridH * .80f
+                            val (cpuText, ramText) =
+                                metricTexts(
+                                    percent(r.cpu), percent(r.ram), cw * .5f - 5f, metricBase,
+                                )
+                            label(
+                                cpuText, x + 3f, metricY, metricBase,
+                                accent, cw * .5f - 5f, true,
+                            )
+                            right(
+                                ramText, x + cw - 3f, metricY, metricBase,
+                                ink, cw * .5f - 5f, true,
+                            )
+                        }
+                    }
+                    Face.BLOCKS -> {
+                        val nameBand = gridH * .32f
+                        val metricBand = gridH * .30f
+                        val nameBase = compactFont(9.5f, nameBand, textScale)
+                        val metricBase = compactFont(8f, metricBand, textScale)
+                        shown.forEachIndexed { i, r ->
+                            val cw = cellWidth(i, shown.size)
+                            val x = cellX(i, shown.size)
+                            val y = cellY(i)
+                            box(
+                                x + 1.5f, y + 1.5f, cw - 3f, (gridH - 3f).coerceAtLeast(8f),
+                                palette[i % palette.size], min(gridH * .25f, 10f),
+                            )
+                            val nameY = y + gridH * .28f
+                            label(r.device.short, x + 5f, nameY, nameBase, ink, cw - 9f, true)
+                            val metricY = y + gridH * .72f
+                            val (cpuText, ramText) =
+                                metricTexts(
+                                    percent(r.cpu), percent(r.ram), cw * .5f - 7f, metricBase,
+                                )
+                            label(
+                                cpuText, x + 5f, metricY, metricBase,
+                                ink, cw * .5f - 7f, true,
+                            )
+                            right(
+                                ramText, x + cw - 5f, metricY, metricBase,
+                                Lime, cw * .5f - 7f, true,
+                            )
+                        }
+                    }
+                    Face.TABLE -> {
+                        shown.forEachIndexed { i, r ->
+                            val cw = cellWidth(i, shown.size)
+                            val x = cellX(i, shown.size)
+                            val y = cellY(i)
+                            val row = i / cols
+                            val col = i % cols
+                            if (row > 0) line(x, y, x + cw, y, face.surface, .7f)
+                            if (col > 0) line(x, y + 2f, x, y + gridH - 2f, face.surface, .7f)
+                            val fontBase = compactFont(9.5f, gridH * .72f, textScale)
+                            label(
+                                r.device.short, x + 3f, y + gridH * .5f, fontBase, ink,
+                                cw * .36f, true,
+                            )
+                            val colW = cw * .20f
+                            val start = x + cw * .38f
+                            listOf(percent(r.cpu), percent(r.ram), percent(r.disk)).forEachIndexed { j, value ->
+                                right(
+                                    value,
+                                    start + colW * (j + 1) - 2f,
+                                    y + gridH * .5f,
+                                    fontBase,
+                                    ink,
+                                    colW - 2f,
+                                    j == 0,
+                                )
+                            }
+                        }
+                    }
+                }
+                return@render
+            }
+            val cells = WidgetCards.deviceCells(n, room, h, f, textScale)
+            val cellW = room / cells
+            val cellH = usable / ceil(n.toFloat() / cells)
+            val tight = cellW < (if (bigText) 82f else 60f) || cellH < (if (bigText) 52f else 39f)
+            val low = h < (if (bigText) 102f else 93f)
             if (!tight && !low && f in listOf(Face.ORBIT, Face.TERMINAL, Face.BLOCKS)) {
                 rows.forEachIndexed { i, r ->
                     val row = i / cells
@@ -593,8 +949,5 @@ internal object WidgetPlate {
 // RemoteViews counts all layouts in an update together. Reserve headroom for icons and padding.
 internal fun widgetPixels(context: Context, variants: Int): Int {
     val dm = context.resources.displayMetrics
-    return ((dm.widthPixels.toLong() * dm.heightPixels).coerceIn(1L, 4_500_000L) /
-            variants.coerceAtLeast(1))
-        .coerceIn(1L, 2_000_000L)
-        .toInt()
+    return WidgetSizing.pixels(dm.widthPixels, dm.heightPixels, variants)
 }

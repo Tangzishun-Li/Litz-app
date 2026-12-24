@@ -333,6 +333,96 @@ fn icon_choices_change_the_sidebar_and_survive_restart_without_changing_layout()
 }
 
 #[test]
+fn home_prioritizes_real_content_and_shows_continue_entries() {
+    let (ctx, mut app) = fixture();
+    let size = [900., 760.];
+    let texts = |shell: &mut Shell| {
+        let out = frame(&ctx, shell, size, vec![]);
+        out.shapes
+            .into_iter()
+            .filter_map(|item| match item.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let empty = texts(&mut app);
+    assert!(empty.iter().any(|text| text.contains("从收藏馆开始")));
+    assert!(!empty.iter().any(|text| text == "可用内容"));
+
+    app.store
+        .summary("music", "合成旋律", "12 首音乐 · 2 张歌单");
+    app.store
+        .summary("feeds", "RSS 阅读", "4 篇未读 · 2 个来源");
+    app.prefs.recent = vec![Feeds, Music];
+    let populated = texts(&mut app);
+    assert!(populated.iter().any(|text| text == "可用内容"));
+    assert!(populated.iter().any(|text| text.contains("合成旋律")));
+    assert!(populated.iter().any(|text| text == "继续读文章"));
+    assert!(populated
+        .iter()
+        .any(|text| text.contains("可用内容 · RSS 阅读")));
+    let out = frame(&ctx, &mut app, size, vec![]);
+    let pos = out
+        .shapes
+        .into_iter()
+        .find_map(|item| match item.shape {
+            egui::Shape::Text(text) if text.galley.text() == "合成旋律" => {
+                Some(text.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .expect("music continue card must show real track content");
+    for pressed in [true, false] {
+        let _ = frame(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert_eq!(app.current, Music);
+    app.go(Home);
+
+    // Disabled or empty modules never become continuation entries.
+    set_enabled(&mut app.store, Feeds, false).unwrap();
+    app.prefs.recent.retain(|page| *page != Feeds);
+    let without_feeds = texts(&mut app);
+    assert!(without_feeds
+        .iter()
+        .any(|text| text.contains("可用内容 · 音乐")));
+    assert!(!without_feeds.iter().any(|text| text == "继续读文章"));
+
+    // Long synthetic summaries stay inside narrow and wide workbench layouts.
+    app.store.summary(
+        "music",
+        "长标题".repeat(80).as_str(),
+        "长说明".repeat(90).as_str(),
+    );
+    for width in [486., 680., 1260.] {
+        let out = frame(&ctx, &mut app, [width, 740.], vec![]);
+        for item in out.shapes {
+            if let egui::Shape::Text(text) = item.shape {
+                let b = text.visual_bounding_rect();
+                if !item.clip_rect.intersects(b) || text.galley.text().is_empty() {
+                    continue;
+                }
+                assert!(b.right() <= width + 2., "home text clipped {b:?}");
+                assert!(!text.galley.text().contains("used twice"));
+            }
+        }
+    }
+}
+
+#[test]
 fn startup_shortcut_only_navigates_and_sync_respects_disabled_state() {
     let (ctx, mut app) = fixture();
     let size = [760., 570.];

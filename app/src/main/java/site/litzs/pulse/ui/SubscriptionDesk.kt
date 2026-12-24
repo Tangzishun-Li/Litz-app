@@ -137,8 +137,11 @@ internal fun SubscriptionDesk(
         if (settings.quotaDocumentFailed && list.none { it.source == QUOTA_DOCUMENT_SOURCE })
             item { Text("关联快照文件同步失败", color = MaterialTheme.colorScheme.error) }
         items(list, key = { it.id }) { s ->
-            val windows = s.currentQuotaWindows(now)
-            val failed = s.id in failures
+            val reading = s.quotaReading(now, failed = s.id in failures)
+            val windows = reading.windows
+            val failed = reading.failed
+            val failureReason = settings.quotaProviderFailureReasons[s.id].orEmpty()
+            val fresh = reading.freshness == Freshness.Valid
             Surface(
                 onClick = {
                     when (s.id) {
@@ -176,9 +179,37 @@ internal fun SubscriptionDesk(
                             color = Quiet,
                         )
                     }
-                    if (failed) Text("最近同步失败", color = MaterialTheme.colorScheme.error)
+                    if (failed) {
+                        val failure = "最近同步失败" +
+                            (if (failureReason.isNotBlank()) " · $failureReason" else "") +
+                            (if (reading.freshness != Freshness.Valid)
+                                " · " + reading.reason()
+                            else "")
+                        Text(
+                            failure,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (s.id == "qwen") Text("个人套餐用量在百炼查看", color = Quiet)
-                    else if (windows.isEmpty() && s.balance.isBlank()) Text("暂无有效读数", color = Quiet)
+                    else if (!failed && !fresh) {
+                        val expired = if (reading.freshness == Freshness.Stale) {
+                            "额度采样已过期"
+                        } else {
+                            "暂无有效读数"
+                        }
+                        val expiredColor =
+                            if (reading.freshness == Freshness.Stale) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                Quiet
+                            }
+                        Text(
+                            expired,
+                            color = expiredColor,
+                        )
+                    } else if (fresh && windows.isEmpty() && s.balance.isBlank()) {
+                        Text("暂无有效读数", color = Quiet)
+                    }
                     for (win in windows) {
                         val remaining = win.remaining
                         val tone =
@@ -234,7 +265,7 @@ internal fun SubscriptionDesk(
                     }
                     if (s.balance.isNotBlank())
                         Text(
-                            (if (failed) "上次余额  " else "余额  ") + s.balance + " " + s.currency,
+                            (if (failed || !fresh) "上次余额  " else "余额  ") + s.balance + " " + s.currency,
                             fontWeight = FontWeight.Medium,
                         )
                     if (s.expireDate.isNotBlank()) Text("到期  " + s.expireDate)
@@ -244,10 +275,13 @@ internal fun SubscriptionDesk(
                     if (s.note.isNotBlank()) Text(s.note, color = Quiet)
                     if (s.measuredAt != null)
                         Text(
-                            (s.source.ifBlank { "手动记录" }) + " · 采样于 " + quotaTime(s.measuredAt),
+                            (s.source.ifBlank { "手动记录" }) + " · 采样于 " + quotaTime(s.measuredAt) +
+                                (if (!fresh && reading.reason().isNotBlank()) " · " + reading.reason() else ""),
                             color = Quiet,
                             style = MaterialTheme.typography.labelMedium,
                         )
+                    else if (!fresh && reading.reason().isNotBlank())
+                        Text(reading.reason(), color = Quiet, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

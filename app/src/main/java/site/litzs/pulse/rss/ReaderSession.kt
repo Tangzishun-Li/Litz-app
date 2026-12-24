@@ -2,6 +2,9 @@ package site.litzs.pulse.rss
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,11 +15,43 @@ import kotlinx.coroutines.sync.withLock
 import org.jsoup.Jsoup
 import site.litzs.pulse.data.*
 
+/** Tracks only sync-time writes made by the current widget refresh coroutine. */
+internal class ReaderSyncWriteTracker : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ReaderSyncWriteTracker>
+    val owner: String = UUID.randomUUID().toString()
+    private var generation = 0L
+    private var preserved = 0L
+
+    @Synchronized fun record(
+        writtenAt: Long, generation: Long, owner: String,
+        before: Long, beforeOwner: String,
+    ) {
+        if (writtenAt <= 0L || generation <= 0L || owner != this.owner) return
+        if (beforeOwner != owner && before > preserved) preserved = before
+        if (generation > this.generation) this.generation = generation
+    }
+
+    @Synchronized fun snapshot(): Triple<String, Long, Long> = Triple(owner, generation, preserved)
+}
+
+/** Defers meta(synced) commits until an entire multi-page/multi-feed download succeeds. */
+internal class ReaderSyncDefer : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ReaderSyncDefer>
+}
+
+internal data class ReaderDownloadResult(
+    val batch: RssBatch,
+    val warning: String? = null,
+    /** Successful source fetch responses completed by this download; 0 means nothing was fetched. */
+    val requests: Int = 0,
+)
+
 /** A foreground session owns one directory and one outbox. Closing the UI cancels
  * that session's network operations without cancelling the maintenance screen.
  */
 internal class ReaderSession(
     context: Context, private val remote: ReaderRemote, private val resources: okhttp3.Call.Factory? = null,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : RssReaderPort {
     val account = remote.account
     val writable get() = remote.writable
@@ -30,8 +65,6 @@ internal class ReaderSession(
         val api = checkNotNull((remote as? DirectReader)?.companionApi)
         network.withLock { checkSession(account); api.action() }
     }
-    var warning: String? = null
-        private set
     private val c = context.applicationContext
     private val ticket = RssRequests.reading.generation.value
     private val epoch = ReaderSchedule.epoch
@@ -40,6 +73,7 @@ internal class ReaderSession(
     private val lifetime = Job()
     private val disk = ReaderIntents.lock(account)
     private val network = Mutex()
+    private val sessionSyncOwner = UUID.randomUUID().toString()
     private val state = MutableStateFlow(ReaderShelf())
     val shelf = state.asStateFlow()
     private val visited = mutableMapOf<String, MutableSet<String>>()
@@ -70,7 +104,13 @@ internal class ReaderSession(
         }
     }
 
-    private suspend fun <T> local(publish: Boolean = false, block: ReaderStore.() -> T): T = perform {
+    private suspend fun <T> local(
+        publish: Boolean = false,
+        authoritativeSync: Boolean = false,
+        block: ReaderStore.() -> T,
+    ): T = perform {
+        val tracker = currentCoroutineContext()[ReaderSyncWriteTracker]
+        val deferSynced = currentCoroutineContext()[ReaderSyncDefer] != null
         disk.withLock {
             checkSession(account)
             val job = currentCoroutineContext().job
@@ -78,6 +118,8 @@ internal class ReaderSession(
                 db.beginTransaction()
                 try {
                     val store = ReaderStore(db, account, gateway)
+                    store.syncOwner = tracker?.owner ?: sessionSyncOwner
+                    store.deferSynced = deferSynced
                     val result = store.block()
                     val next = if (publish) store.shelf(System.currentTimeMillis()) else null
                     synchronized(RssRequests) {
@@ -85,9 +127,18 @@ internal class ReaderSession(
                         checkSession(account)
                         db.setTransactionSuccessful()
                         db.endTransaction()
+                        if (tracker != null && store.lastSyncedGeneration > 0L) {
+                            tracker.record(
+                                store.lastSyncedWrite,
+                                store.lastSyncedGeneration,
+                                store.lastSyncedOwner,
+                                store.syncedBeforeWrite,
+                                store.syncedBeforeOwner,
+                            )
+                        }
                         if (next != null) {
                             state.value = next
-                            ReaderCards.publish(c, account, next)
+                            ReaderCards.publish(c, account, next, authoritativeSync)
                         }
                     }
                     result
@@ -148,6 +199,7 @@ internal class ReaderSession(
         try {
             if (durableValid(epoch, ticket)) {
                 val store = ReaderStore(db, account, gateway)
+                store.syncOwner = sessionSyncOwner
                 store.block()
                 val next = store.shelf(System.currentTimeMillis())
                 synchronized(RssRequests) {
@@ -168,9 +220,24 @@ internal class ReaderSession(
 
     suspend fun open() = local(true) { Unit }
 
+    /** Failed/partial manual refresh restores persisted success time for later reopen. */
+    internal suspend fun restorePersistedSyncTime(
+        previous: Long,
+        owner: String = "",
+        generation: Long = 0L,
+        preserved: Long = 0L,
+    ) {
+        local(publish = true, authoritativeSync = true) {
+            restoreSyncedAt(previous, owner, generation, preserved)
+        }
+    }
+
+    internal suspend fun persistedSyncTime(): Long = local { syncedAt() }
+
     // Reuse the foreground session's account fence, disk mutex and publication
     // path, including widget privacy. No network or provider outbox is involved.
-    internal suspend fun <T> relayTransaction(publish: Boolean, block: ReaderStore.() -> T) = local(publish, block)
+    internal suspend fun <T> relayTransaction(publish: Boolean, block: ReaderStore.() -> T) =
+        local(publish = publish, block = block)
     suspend fun article(id: String) = local { this.article(id) }
     suspend fun openArticle(id: String) = local { this.openArticle(id) }
     /** Record the article as opened and publish the shelf, matching normal article navigation. */
@@ -344,7 +411,7 @@ internal class ReaderSession(
     }
 
     private suspend fun downloadDevice(query: RssQuery, directory: RssSnapshot, candidates: List<Feed>,
-                                       automatic: ReaderSyncScope?): RssBatch {
+                                       automatic: ReaderSyncScope?): ReaderDownloadResult {
         val background = automatic?.period != null
         if (candidates.isEmpty() && automatic == null) throw PulseServiceError("请先添加或导入订阅")
         val chosen = if (background) {
@@ -361,6 +428,7 @@ internal class ReaderSession(
         } else candidates
         val items = mutableListOf<RssEntry>()
         val failed = mutableListOf<String>()
+        var requests = 0
         local { saveSources(directory) }
         for (feed in chosen) {
             checkSession(account)
@@ -374,14 +442,17 @@ internal class ReaderSession(
                 failed.add(feed.title)
                 continue
             }
+            requests++
             check(page.items.all { it.id.validId() && it.feed == feed.id })
-            local { accept(query, page, System.currentTimeMillis(), keepFlags = true) }
+            local { accept(query, page, clockMs(), keepFlags = true) }
             items.addAll(page.items.take((1200 - items.size).coerceAtLeast(0)).map { it.copy(content = null) })
         }
         open()
-        if (failed.isNotEmpty()) warning = "已读取 " + (chosen.size - failed.size) + " 个源，" +
-            failed.size + " 个失败（" + failed.take(2).joinToString("、") + "）。可选择单源重试。"
-        return RssBatch(items, null)
+        val warning =
+            if (failed.isNotEmpty()) "已读取 " + (chosen.size - failed.size) + " 个源，" +
+                failed.size + " 个失败（" + failed.take(2).joinToString("、") + "）。可选择单源重试。"
+            else null
+        return ReaderDownloadResult(RssBatch(items, null), warning, requests)
     }
 
     /** Flush only the user's selected items. Ack each successful batch immediately,
@@ -438,49 +509,70 @@ internal class ReaderSession(
         }
     }
 
-    suspend fun download(query: RssQuery, pages: Int = 1, automatic: ReaderSyncScope? = null): RssBatch = perform {
-        require(query.limit <= 12 && query.category == null && query.search.isBlank())
-        require(!(query.unreadOnly && query.starredOnly) && pages in 1..10)
-        require(query.cursor == null || remote.validCursor(query.cursor))
-        network.withLock {
-            warning = null
-            val directory = remote.directory()
-            require(query.feed == null || directory.feeds.any { it.id == query.feed })
-            val feeds = directory.feeds.filter { feed ->
-                (query.feed == null || query.feed == feed.id) && automatic?.includes(feed) != false
-            }
-            if (localOnly) return@withLock downloadDevice(query, directory, feeds, automatic)
-            val budget = pages * query.limit
-            if (automatic == null || feeds.size == directory.feeds.size)
-                return@withLock stream(query, directory, budget)
+    internal suspend fun downloadResult(
+        query: RssQuery,
+        pages: Int = 1,
+        automatic: ReaderSyncScope? = null,
+    ): ReaderDownloadResult =
+        withContext(ReaderSyncDefer()) {
+            perform {
+                require(query.limit <= 12 && query.category == null && query.search.isBlank())
+                require(!(query.unreadOnly && query.starredOnly) && pages in 1..10)
+                require(query.cursor == null || remote.validCursor(query.cursor))
+                var eligible = false
+                val result = network.withLock {
+                    val directory = remote.directory()
+                    require(query.feed == null || directory.feeds.any { it.id == query.feed })
+                    val feeds = directory.feeds.filter { feed ->
+                        (query.feed == null || query.feed == feed.id) && automatic?.includes(feed) != false
+                    }
+                    eligible = feeds.isNotEmpty()
+                    if (localOnly) return@withLock downloadDevice(query, directory, feeds, automatic)
+                    val budget = pages * query.limit
+                    if (automatic == null || feeds.size == directory.feeds.size)
+                        return@withLock stream(query, directory, budget)
 
-            // A partial refresh must not replace the cursor for the whole inbox or
-            // overwrite a source's manual pagination. Always save the full directory.
-            local { saveSources(directory) }
-            val result = when {
-                feeds.isEmpty() -> RssBatch(emptyList(), null)
-                // Fever only exposes a shared item stream. Filter before persistence.
-                remote is FeverReader -> stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id })
-                else -> selectedStreams(query, directory, feeds, budget)
+                    // A partial refresh must not replace the cursor for the whole inbox or
+                    // overwrite a source's manual pagination. Always save the full directory.
+                    local { saveSources(directory) }
+                    val selected = when {
+                        feeds.isEmpty() -> ReaderDownloadResult(RssBatch(emptyList(), null))
+                        // Fever only exposes a shared item stream. Filter before persistence.
+                        remote is FeverReader ->
+                            stream(query, directory, budget, feeds.mapTo(hashSetOf()) { it.id })
+                        else -> selectedStreams(query, directory, feeds, budget)
+                    }
+                    open()
+                    selected
+                }
+                if (result.warning == null && result.requests > 0 && eligible) {
+                    local(publish = true, authoritativeSync = true) {
+                        commitSyncedAt(clockMs() / 1000)
+                    }
+                }
+                result
             }
-            open()
-            result
         }
-    }
+
+    suspend fun download(query: RssQuery, pages: Int = 1, automatic: ReaderSyncScope? = null): RssBatch =
+        downloadResult(query, pages, automatic).batch
 
     /** Use the same authenticated, single-source path as a manual refresh. Limit
      * the total item budget and rotate older sources first, including failed attempts. */
     private suspend fun selectedStreams(query: RssQuery, directory: RssSnapshot, feeds: List<Feed>,
-                                        budget: Int): RssBatch {
+                                        budget: Int): ReaderDownloadResult {
         val last = local { polls() }
         val chosen = feeds.sortedBy { last[it.id] ?: 0L }.take(minOf(budget, 18))
         val items = mutableListOf<RssEntry>()
         var failures = 0
+        var requests = 0
         for ((i, feed) in chosen.withIndex()) {
             local { polled(feed.id, System.currentTimeMillis() / 1000) }
             val quota = budget / chosen.size + if (i < budget % chosen.size) 1 else 0
             try {
-                items += stream(query.copy(feed = feed.id), directory, quota, setOf(feed.id)).items
+                val streamed = stream(query.copy(feed = feed.id), directory, quota, setOf(feed.id))
+                requests += streamed.requests
+                items += streamed.batch.items
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -488,24 +580,26 @@ internal class ReaderSession(
                 failures++
             }
         }
-        if (failures > 0) warning = "有 " + failures + " 个来源读取失败，可选择单源重试。"
-        return RssBatch(items, null)
+        val warning = if (failures > 0) "有 " + failures + " 个来源读取失败，可选择单源重试。" else null
+        return ReaderDownloadResult(RssBatch(items, null), warning, requests)
     }
 
     private suspend fun stream(query: RssQuery, directory: RssSnapshot, budget: Int,
-                               subset: Set<Long>? = null): RssBatch {
+                               subset: Set<Long>? = null): ReaderDownloadResult {
         val allowed = directory.feeds.mapTo(hashSetOf()) { it.id }
         val cursors = if (subset == null) visited.getOrPut(query.pageKey) { hashSetOf() } else hashSetOf<String>()
         if (query.cursor == null) cursors.clear()
         var cursor = query.cursor
         val items = linkedMapOf<String, RssEntry>()
         var remaining = budget
+        var requests = 0
         while (remaining > 0) {
             currentCoroutineContext().ensureActive()
             checkSession(account)
             val q = query.copy(cursor = cursor, limit = minOf(remaining, query.limit))
             val requestedAt = System.currentTimeMillis()
             val result = remote.fetch(q, directory)
+            requests++
             check(result.items.size <= q.limit && result.items.all {
                 it.id.validId() && it.feed in allowed && (q.feed == null || q.feed == it.feed) &&
                     (!q.unreadOnly || it.unread) && (!q.starredOnly || it.starred)
@@ -517,7 +611,7 @@ internal class ReaderSession(
             }
             local(publish = subset == null) {
                 if (remaining == budget && subset == null) saveSources(directory)
-                accept(q, RssBatch(page, next), System.currentTimeMillis(), rememberPage = subset == null,
+                accept(q, RssBatch(page, next), clockMs(), rememberPage = subset == null,
                     observedAt = requestedAt)
             }
             cursor?.let { cursors.add(it) }
@@ -526,7 +620,7 @@ internal class ReaderSession(
             cursor = next
             if (cursor == null) break
         }
-        return RssBatch(items.values.toList(), cursor)
+        return ReaderDownloadResult(RssBatch(items.values.toList(), cursor), requests = requests)
     }
 
     override fun stop() {

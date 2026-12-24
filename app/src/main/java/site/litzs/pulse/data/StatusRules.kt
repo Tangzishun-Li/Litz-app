@@ -1,0 +1,254 @@
+package site.litzs.pulse.data
+
+import java.util.Locale
+
+/**
+ * Shared freshness rules for the Android device list, workbench and quota display.
+ * Missing timestamps, failed refreshes and confirmed offline hosts stay distinct;
+ * an old sample is never promoted to a fresh reading or rewritten as zero.
+ */
+internal const val DEVICE_FRESH_SECONDS = 35L
+internal const val FLEET_CACHE_MAX_AGE_SECONDS = 60L
+internal const val QUOTA_DISPLAY_MAX_AGE_SECONDS = 24L * 60L * 60L
+internal const val CODEX_QUOTA_MAX_AGE_SECONDS = 2L * 60L * 60L
+
+internal enum class Freshness {
+    Valid,
+    Stale,
+    Missing,
+    Offline,
+}
+
+internal enum class RouteFreshness {
+    Online,
+    Offline,
+    Stale,
+    Missing,
+}
+
+internal val Freshness.label: String
+    get() = when (this) {
+        Freshness.Valid -> "有效"
+        Freshness.Stale -> "过期"
+        Freshness.Missing -> "未采"
+        Freshness.Offline -> "确证离线"
+    }
+
+internal fun NodeSample.freshness(now: Long): Freshness {
+    val declared = status?.trim()?.lowercase()
+    if (declared == "offline" || online == false) return Freshness.Offline
+    if (declared == "missing") return Freshness.Missing
+    if (seen <= 0L || now <= 0L) return Freshness.Missing
+    if (declared == "stale") return Freshness.Stale
+    if (!cpuKnown && !memoryKnown) return Freshness.Missing
+    return if (now - seen in 0..DEVICE_FRESH_SECONDS) Freshness.Valid else Freshness.Stale
+}
+
+/**
+ * Current time expressed on the server's clock: the fleet snapshot's
+ * `now` plus elapsed time measured locally since that snapshot was received.
+ * Phone wall-clock time is never mixed with server sample timestamps.
+ */
+internal data class FleetClock(
+    val serverNow: Long,
+    val elapsedSeconds: Long,
+) {
+    val elapsed: Long get() = elapsedSeconds.coerceAtLeast(0L)
+
+    val reference: Long
+        get() {
+            if (serverNow <= 0L) return 0L
+            val delta = elapsed
+            return if (delta > Long.MAX_VALUE - serverNow) Long.MAX_VALUE else serverNow + delta
+        }
+
+    val expired: Boolean get() = serverNow <= 0L || elapsed > FLEET_CACHE_MAX_AGE_SECONDS
+}
+
+internal fun Fleet.clockAt(elapsedSeconds: Long = 0L): FleetClock =
+    FleetClock(now, elapsedSeconds.coerceAtLeast(0L))
+
+internal fun Fleet.sampleFreshness(
+    node: NodeSample?,
+    elapsedSeconds: Long = 0L,
+): Freshness = node?.freshness(clockAt(elapsedSeconds).reference) ?: Freshness.Missing
+
+/**
+ * Save decisions keep a monotonic server-time high-water mark. Older reports
+ * are rejected; equal/unknown times may merge data but never refresh the UI
+ * receipt or claim a fresh reading.
+ */
+internal enum class FleetSaveResult {
+    Rejected,
+    Accepted,
+    Advanced,
+}
+
+internal val FleetSaveResult.applied: Boolean
+    get() = this != FleetSaveResult.Rejected
+
+/**
+ * A network action may only commit while its module is still enabled and the
+ * exact profile, installation binding, and authorization epoch captured before
+ * the request are unchanged. A disable/re-enable cycle changes the epoch or the
+ * action attempt and therefore cannot resurrect the old request.
+ */
+internal fun fleetSaveCommitAllowed(
+    moduleEnabled: Boolean,
+    expectedProfile: Pairing,
+    currentProfile: Pairing?,
+    expectedScope: QuotaScope?,
+    currentPairing: Pairing?,
+    currentBinding: String?,
+    currentAuthEpoch: Long,
+    expectedRevision: Int? = null,
+    currentRevision: Int = 0,
+    attemptActive: Boolean = true,
+): Boolean =
+    moduleEnabled &&
+        attemptActive &&
+        (expectedRevision == null || expectedRevision == currentRevision) &&
+        (expectedRevision == null ||
+            expectedScope?.moduleRevision == null ||
+            expectedRevision == expectedScope.moduleRevision) &&
+        currentProfile == expectedProfile &&
+        (expectedScope == null ||
+            expectedScope.sameAccount(currentPairing, currentBinding, currentAuthEpoch))
+
+internal fun fleetSaveResult(incomingNow: Long, previousHighWater: Long): FleetSaveResult {
+    val incoming = incomingNow.coerceAtLeast(0L)
+    val previous = previousHighWater.coerceAtLeast(0L)
+    return when {
+        incoming > 0L && incoming < previous -> FleetSaveResult.Rejected
+        incoming > 0L && incoming > previous -> FleetSaveResult.Advanced
+        else -> FleetSaveResult.Accepted
+    }
+}
+
+internal enum class FleetReceiptEffect {
+    Keep,
+    ClearFresh,
+    RefreshFresh,
+}
+
+internal fun FleetSaveResult.receiptEffect(incomingNow: Long): FleetReceiptEffect =
+    when {
+        this == FleetSaveResult.Advanced && incomingNow > 0L -> FleetReceiptEffect.RefreshFresh
+        this == FleetSaveResult.Accepted && incomingNow <= 0L -> FleetReceiptEffect.ClearFresh
+        else -> FleetReceiptEffect.Keep
+    }
+
+internal fun serverTimeFromHttpDate(value: String?): Long? {
+    val header = value?.trim().orEmpty()
+    if (header.isEmpty()) return null
+    return runCatching {
+            java.time.ZonedDateTime.parse(
+                header,
+                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME,
+            ).toEpochSecond()
+        }
+        .getOrNull()
+        ?.takeIf { it > 0L }
+}
+
+/**
+ * Device-detail resource rows. Missing legacy fields stay explicit instead of
+ * being rendered as zero cores, zero capacity or zero uptime; a value that was
+ * actually sampled as zero remains a real zero.
+ */
+internal fun NodeSample.resourceDetails(): List<Pair<String, String>> =
+    listOf(
+        "处理器" to if (coresKnown) "$cores 核" else "未提供",
+        "内存占用" to memoryDetail(),
+        "磁盘占用" to diskDetail(),
+        "持续运行" to if (uptimeKnown) uptimeDetail() else "未提供",
+    )
+
+private fun NodeSample.memoryDetail(): String =
+    when {
+        memoryKnown && memoryGbKnown ->
+            String.format(
+                Locale.ROOT,
+                "%.2f / %.2f GB",
+                memory * memoryGb / 100.0,
+                memoryGb,
+            )
+        memoryKnown -> String.format(Locale.ROOT, "%.1f%% · 总量未提供", memory)
+        memoryGbKnown -> String.format(Locale.ROOT, "总量 %.2f GB · 占比未提供", memoryGb)
+        else -> "未提供"
+    }
+
+private fun NodeSample.diskDetail(): String =
+    when {
+        diskKnown && diskGbKnown ->
+            String.format(
+                Locale.ROOT,
+                "%.1f / %.1f GB",
+                disk * diskGb / 100.0,
+                diskGb,
+            )
+        diskKnown -> String.format(Locale.ROOT, "%.1f%% · 总量未提供", disk)
+        diskGbKnown -> String.format(Locale.ROOT, "总量 %.1f GB · 占比未提供", diskGb)
+        else -> "未提供"
+    }
+
+private fun NodeSample.uptimeDetail(): String =
+    "${uptime / 86400} 天 ${uptime / 3600 % 24} 小时 ${uptime / 60 % 60} 分钟"
+
+internal fun DesktopRoute.freshness(now: Long): RouteFreshness {
+    if (checked <= 0L || now <= 0L || online == null) return RouteFreshness.Missing
+    if (now - checked !in 0..DEVICE_FRESH_SECONDS) return RouteFreshness.Stale
+    return if (online) RouteFreshness.Online else RouteFreshness.Offline
+}
+
+internal fun Subscription.quotaMaxAgeSeconds(): Long =
+    if (id == AiProvider.CODEX.id) CODEX_QUOTA_MAX_AGE_SECONDS else QUOTA_DISPLAY_MAX_AGE_SECONDS
+
+internal data class QuotaReading(
+    val freshness: Freshness,
+    val failed: Boolean,
+    val measuredAt: Long?,
+    val maxAgeSeconds: Long,
+    val ageSeconds: Long?,
+    val windows: List<QuotaWindow>,
+) {
+    fun reason(): String =
+        when (freshness) {
+            Freshness.Stale ->
+                if (ageSeconds != null && ageSeconds > maxAgeSeconds) {
+                    "距上次采样已超过 ${maxAgeSeconds / 3600} 小时"
+                } else {
+                    "采样时间无效"
+                }
+            Freshness.Missing ->
+                if (measuredAt == null || measuredAt <= 0L) "缺少采样时间" else "缺少有效读数"
+            Freshness.Valid, Freshness.Offline -> ""
+        }
+}
+
+internal fun Subscription.quotaReading(now: Long, failed: Boolean = false): QuotaReading {
+    val measured = measuredAt
+    val maxAge = quotaMaxAgeSeconds()
+    val age = measured?.let { now - it }
+    val hasReading = windows.any { it.remaining in 0.0..100.0 } || balance.isNotBlank()
+    val freshness =
+        when {
+            measured == null || measured <= 0L || now <= 0L -> Freshness.Missing
+            age == null || age !in 0L..maxAge -> Freshness.Stale
+            !hasReading -> Freshness.Missing
+            else -> Freshness.Valid
+        }
+    val windows = if (freshness == Freshness.Valid) currentQuotaWindows(now) else emptyList()
+    return QuotaReading(freshness, failed, measured, maxAge, age, windows)
+}
+
+internal fun Subscription.quotaFreshness(now: Long): Freshness = quotaReading(now).freshness
+
+/** Windows that may be shown on pages and widget card faces for this reading. */
+internal fun Subscription.quotaCardWindows(
+    now: Long,
+    failed: Boolean = false,
+): List<QuotaWindow> = quotaReading(now, failed).windows
+
+internal fun quotaBalancePrefix(failed: Boolean, fresh: Boolean): String =
+    if (failed || !fresh) "上次余额" else "余额"

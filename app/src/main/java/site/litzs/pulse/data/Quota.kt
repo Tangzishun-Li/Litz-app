@@ -23,6 +23,7 @@ internal data class QuotaScope(
     val pairing: Pairing?,
     val binding: String,
     val authEpoch: Long,
+    val moduleRevision: Int? = null,
 ) {
     fun sameAccount(pairing: Pairing?, binding: String?, authEpoch: Long): Boolean =
         this.authEpoch == authEpoch &&

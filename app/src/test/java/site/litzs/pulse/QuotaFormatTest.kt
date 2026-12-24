@@ -2,6 +2,8 @@ package site.litzs.pulse
 
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.SubscriptionTask
+import site.litzs.pulse.widget.quotaRedrawSchedule
+import site.litzs.pulse.widget.quotaWidgetDescription
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -41,6 +43,223 @@ class QuotaFormatTest {
         assertTrue(balance.currentQuotaWindows(200).isEmpty())
         assertEquals("2.50", balance.balance)
         assertNull(listOf(go, balance).nextQuotaReset(200))
+    }
+
+    @Test fun quotaReadingSeparatesRealZeroMissingStaleAndFailedCache() {
+        val now = 1_000_000L
+        val zero = Subscription(
+            "opencode-go",
+            "OpenCode Go",
+            "",
+            windows = listOf(QuotaWindow("7d", 0.0, now + 3600)),
+            measuredAt = now - 10,
+        )
+        val valid = zero.quotaReading(now)
+        assertEquals(Freshness.Valid, valid.freshness)
+        assertFalse(valid.failed)
+        assertEquals(listOf(0.0), valid.windows.map { it.remaining })
+        assertEquals(Freshness.Valid, zero.quotaFreshness(now))
+
+        val missing = zero.copy(measuredAt = null).quotaReading(now)
+        assertEquals(Freshness.Missing, missing.freshness)
+        assertTrue(missing.windows.isEmpty())
+        assertTrue(missing.reason().contains("缺少采样时间"))
+
+        val stale = zero.copy(measuredAt = now - QUOTA_DISPLAY_MAX_AGE_SECONDS - 1).quotaReading(now)
+        assertEquals(Freshness.Stale, stale.freshness)
+        assertTrue(stale.windows.isEmpty())
+        assertTrue(stale.reason().contains("24"))
+
+        val failedFresh = zero.quotaReading(now, failed = true)
+        assertEquals(Freshness.Valid, failedFresh.freshness)
+        assertTrue(failedFresh.failed)
+        assertEquals(listOf(0.0), failedFresh.windows.map { it.remaining })
+        val failedStale =
+            zero.copy(measuredAt = now - QUOTA_DISPLAY_MAX_AGE_SECONDS - 1)
+                .quotaReading(now, failed = true)
+        assertTrue(failedStale.failed)
+        assertEquals(Freshness.Stale, failedStale.freshness)
+        assertTrue(failedStale.windows.isEmpty())
+
+        val codexEdge = zero.copy(
+            id = "codex-local",
+            measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS,
+        )
+        assertEquals(Freshness.Valid, codexEdge.quotaReading(now).freshness)
+        assertEquals(
+            Freshness.Stale,
+            codexEdge.copy(measuredAt = codexEdge.measuredAt!! - 1).quotaReading(now).freshness,
+        )
+        assertEquals(
+            Freshness.Valid,
+            codexEdge.copy(measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS - 1)
+                .copy(id = "deepseek", balance = "1.00", currency = "CNY", windows = emptyList())
+                .quotaReading(now).freshness,
+        )
+    }
+
+    @Test fun codexFreshnessStaysTwoHoursAcrossAlertsWidgetsAndPages() {
+        val now = 2_000_000L
+        val codexKey = quotaAlertWindowKey("codex-local", "7d", now + 3600)
+        val staleCodex =
+            Subscription(
+                "codex-local",
+                "Codex",
+                "",
+                windows =
+                    listOf(
+                        QuotaWindow("5h", 0.0, now + 600),
+                        QuotaWindow("7d", 5.0, now + 3600),
+                    ),
+                measuredAt = now - 3 * 60 * 60,
+            )
+        assertEquals(Freshness.Stale, staleCodex.quotaReading(now).freshness)
+        assertTrue(staleCodex.quotaReading(now).windows.isEmpty())
+        assertTrue(staleCodex.quotaCardWindows(now).isEmpty())
+        val staleScan = scanQuotaAlerts(listOf(staleCodex), emptySet(), now, 20)
+        assertTrue(staleScan.low.isEmpty())
+        assertTrue(quotaAlertSubscriptionHash("codex-local") in staleScan.unavailable)
+
+        val prefs = QuotaAlertPrefs(enabled = true, threshold = 20)
+        val active = QuotaAlertState(account = "acct", low = setOf(codexKey), noticeState = "open")
+        val held = planQuotaAlert(active, "acct", prefs, staleScan, canDeliver = true)
+        assertEquals(QuotaAlertAction.NONE, held.action)
+        assertEquals(setOf(codexKey), held.state.low)
+        assertEquals("open", held.state.noticeState)
+
+        val other =
+            Subscription(
+                "go",
+                "OpenCode Go",
+                "",
+                windows = listOf(QuotaWindow("7d", 5.0, now + 3600)),
+                measuredAt = now - 3 * 60 * 60,
+            )
+        assertEquals(Freshness.Valid, other.quotaReading(now).freshness)
+        assertEquals(listOf(5.0), other.quotaCardWindows(now).map { it.remaining })
+        assertTrue(scanQuotaAlerts(listOf(other), emptySet(), now, 20).low.isNotEmpty())
+
+        val zeroCodex =
+            staleCodex.copy(
+                windows = listOf(QuotaWindow("7d", 0.0, now + 3600)),
+                measuredAt = now - 60,
+            )
+        assertEquals(Freshness.Valid, zeroCodex.quotaReading(now).freshness)
+        assertEquals(listOf(0.0), zeroCodex.quotaCardWindows(now).map { it.remaining })
+        assertTrue(scanQuotaAlerts(listOf(zeroCodex), emptySet(), now, 1).low.isNotEmpty())
+        assertTrue(quotaWidgetDescription(listOf(zeroCodex), now, emptySet()).contains("剩余 0%"))
+        val staleText = quotaWidgetDescription(listOf(staleCodex), now, emptySet())
+        assertFalse(staleText.contains("%"))
+        assertTrue(staleText.contains("暂无有效读数"))
+
+        val future = staleCodex.copy(measuredAt = now + 1)
+        assertEquals(Freshness.Stale, future.quotaReading(now).freshness)
+        assertTrue(future.quotaCardWindows(now).isEmpty())
+        assertTrue(scanQuotaAlerts(listOf(future), emptySet(), now, 20).unavailable.isNotEmpty())
+        val reset = zeroCodex.copy(windows = listOf(QuotaWindow("7d", 0.0, now)))
+        assertTrue(reset.quotaCardWindows(now).isEmpty())
+        val resetScan = scanQuotaAlerts(listOf(reset), emptySet(), now, 20)
+        assertTrue(resetScan.low.isEmpty())
+        assertTrue(quotaAlertSubscriptionHash("codex-local") in resetScan.unavailable)
+
+        val edge = zeroCodex.copy(measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS)
+        assertEquals(Freshness.Valid, edge.quotaReading(now).freshness)
+        assertEquals(1, edge.quotaCardWindows(now).size)
+        assertTrue(scanQuotaAlerts(listOf(edge), emptySet(), now, 20).low.isNotEmpty())
+        val expiredEdge = edge.copy(measuredAt = edge.measuredAt!! - 1)
+        assertEquals(Freshness.Stale, expiredEdge.quotaReading(now).freshness)
+        assertTrue(expiredEdge.quotaCardWindows(now).isEmpty())
+        assertTrue(scanQuotaAlerts(listOf(expiredEdge), emptySet(), now, 20).unavailable.isNotEmpty())
+        val otherEdge = other.copy(measuredAt = now - QUOTA_DISPLAY_MAX_AGE_SECONDS)
+        assertEquals(Freshness.Valid, otherEdge.quotaReading(now).freshness)
+        val otherExpired = other.copy(measuredAt = now - QUOTA_DISPLAY_MAX_AGE_SECONDS - 1)
+        assertEquals(Freshness.Stale, otherExpired.quotaReading(now).freshness)
+        assertTrue(scanQuotaAlerts(listOf(otherExpired), emptySet(), now, 20).unavailable.isNotEmpty())
+    }
+
+    @Test fun staleOrFutureBalanceNeverLooksLikeCurrentBalance() {
+        val now = 2_000_000L
+        val fresh =
+            Subscription(
+                "deepseek",
+                "DeepSeek",
+                "",
+                balance = "2.50",
+                currency = "CNY",
+                measuredAt = now - 60,
+            )
+        val stale = fresh.copy(measuredAt = now - QUOTA_DISPLAY_MAX_AGE_SECONDS - 1)
+        val future = fresh.copy(measuredAt = now + 1)
+        assertEquals("余额", quotaBalancePrefix(failed = false, fresh = true))
+        assertEquals("上次余额", quotaBalancePrefix(failed = true, fresh = true))
+        assertEquals("上次余额", quotaBalancePrefix(failed = false, fresh = false))
+        assertTrue(stale.quotaCardWindows(now).isEmpty())
+        assertTrue(future.quotaCardWindows(now).isEmpty())
+        val freshText = quotaWidgetDescription(listOf(fresh), now, emptySet())
+        assertTrue(freshText.contains("余额 2.50 CNY"))
+        assertFalse(freshText.contains("上次余额"))
+        assertTrue(
+            quotaWidgetDescription(listOf(stale), now, emptySet())
+                .contains("上次余额 2.50 CNY")
+        )
+        assertTrue(
+            quotaWidgetDescription(listOf(future), now, emptySet())
+                .contains("上次余额 2.50 CNY")
+        )
+        assertTrue(
+            quotaWidgetDescription(listOf(fresh), now, setOf("deepseek"))
+                .contains("上次余额 2.50 CNY")
+        )
+    }
+
+    @Test fun staleOrMissingQuotaNeverReportsRecovery() {
+        val now = 1_000_000L
+        val prefs = QuotaAlertPrefs(enabled = true, threshold = 20)
+        val key = quotaAlertWindowKey("go", "7d", now + 3600)
+        val low = Subscription(
+            "go",
+            "Go",
+            "",
+            windows = listOf(QuotaWindow("7d", 10.0, now + 3600)),
+            measuredAt = now - 60,
+        )
+        val first = planQuotaAlert(
+            QuotaAlertState(),
+            "acct",
+            prefs,
+            scanQuotaAlerts(listOf(low), emptySet(), now, 20),
+            canDeliver = true,
+        )
+        assertEquals(QuotaAlertAction.POST_LOW, first.action)
+        assertEquals(setOf(key), first.state.low)
+        for (stale in listOf(
+            low.copy(measuredAt = now - QUOTA_ALERT_MAX_AGE_SECONDS - 1),
+            low.copy(measuredAt = null),
+            low.copy(windows = listOf(QuotaWindow("7d", 10.0, now - 1))),
+        )) {
+            val plan = planQuotaAlert(
+                first.state,
+                "acct",
+                prefs,
+                scanQuotaAlerts(listOf(stale), emptySet(), now, 20),
+                canDeliver = true,
+            )
+            assertEquals(QuotaAlertAction.NONE, plan.action)
+            assertEquals(setOf(key), plan.state.low)
+        }
+        val recovered = planQuotaAlert(
+            first.state,
+            "acct",
+            prefs,
+            scanQuotaAlerts(
+                listOf(low.copy(windows = listOf(QuotaWindow("7d", 90.0, now + 3600)))),
+                emptySet(),
+                now,
+                20,
+            ),
+            canDeliver = true,
+        )
+        assertEquals(QuotaAlertAction.POST_RECOVERY, recovered.action)
     }
 
     @Test fun strictLocalTimesRoundTrip() {
@@ -252,5 +471,78 @@ class QuotaFormatTest {
         QuotaAlertPrefs(threshold = 100).validated()
         assertTrue(runCatching { QuotaAlertPrefs(threshold = 0).validated() }.isFailure)
         assertTrue(runCatching { QuotaAlertPrefs(threshold = 101).validated() }.isFailure)
+    }
+
+    @Test fun quotaWidgetRedrawsAtCodexStaleBoundaryAndExpiredSampleOnlyOnce() {
+        val now = 2_000_000L
+        val reset = now + 10_000L
+        val codex =
+            Subscription(
+                AiProvider.CODEX.id,
+                "Codex",
+                "",
+                windows = listOf(QuotaWindow("7d", 50.0, reset)),
+                measuredAt = now,
+            )
+        val fresh = quotaRedrawSchedule(listOf(codex), now)
+        assertEquals(now + CODEX_QUOTA_MAX_AGE_SECONDS + 1L, fresh.at)
+        assertFalse(fresh.immediate)
+        val boundary =
+            quotaRedrawSchedule(
+                listOf(codex.copy(measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS)),
+                now,
+            )
+        assertEquals(now + 1L, boundary.at)
+        assertFalse(boundary.immediate)
+        val resetSoon =
+            quotaRedrawSchedule(
+                listOf(codex.copy(windows = listOf(QuotaWindow("7d", 50.0, now + 1_000L)))),
+                now,
+            )
+        assertEquals(now + 1_000L, resetSoon.at)
+        assertFalse(resetSoon.immediate)
+        val other =
+            Subscription(
+                "deepseek",
+                "DeepSeek",
+                "",
+                balance = "2.50",
+                currency = "CNY",
+                windows = listOf(QuotaWindow("7d", 50.0, reset)),
+                measuredAt = now,
+            )
+        val otherPlan = quotaRedrawSchedule(listOf(other), now)
+        assertEquals(reset, otherPlan.at)
+        assertFalse(otherPlan.immediate)
+        val expired = codex.copy(measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS - 1L)
+        val due = quotaRedrawSchedule(listOf(expired), now)
+        assertEquals(now, due.at)
+        assertTrue(due.immediate)
+        val noSpin = quotaRedrawSchedule(listOf(expired), now, afterReset = true)
+        assertEquals(reset, noSpin.at)
+        assertFalse(noSpin.immediate)
+        val noSpinAgain = quotaRedrawSchedule(listOf(expired), now + 1L, afterReset = true)
+        assertEquals(reset, noSpinAgain.at)
+        assertFalse(noSpinAgain.immediate)
+        val expiredNoReset =
+            Subscription(
+                AiProvider.CODEX.id,
+                "Codex",
+                "",
+                balance = "2.50",
+                currency = "CNY",
+                measuredAt = now - CODEX_QUOTA_MAX_AGE_SECONDS - 1L,
+            )
+        val dueNoReset = quotaRedrawSchedule(listOf(expiredNoReset), now)
+        assertEquals(now, dueNoReset.at)
+        assertTrue(dueNoReset.immediate)
+        val afterNoReset = quotaRedrawSchedule(listOf(expiredNoReset), now, afterReset = true)
+        assertNull(afterNoReset.at)
+        assertFalse(afterNoReset.immediate)
+        val future = quotaRedrawSchedule(listOf(codex.copy(measuredAt = now + 10L)), now)
+        // A future timestamp is already not fresh; it still preserves the
+        // normal reset boundary and never creates an immediate expiry redraw.
+        assertEquals(reset, future.at)
+        assertFalse(future.immediate)
     }
 }

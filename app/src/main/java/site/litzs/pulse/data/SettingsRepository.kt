@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import site.litzs.pulse.widget.PcSampleWorker
+import site.litzs.pulse.widget.WidgetRefresh
 
 private val Context.settingsDataStore: DataStore<Preferences> by
     preferencesDataStore(name = "remote_settings")
@@ -49,6 +51,7 @@ data class SettingsState(
     val servicesReady: Boolean = false,
     val serverLabels: Map<String,String> = emptyMap(),
     val quotaProviderFailures: Set<String> = emptySet(),
+    val quotaProviderFailureReasons: Map<String, String> = emptyMap(),
     val quotaDocumentFailed: Boolean = false,
     val quotaAlertGenerations: Map<String, Long> = emptyMap(),
 )
@@ -73,6 +76,111 @@ val SettingsState.desktopRoute: DesktopRoute?
         if (known?.id == id && known.server == server && known.key == key) return known
         return DesktopRoute(id, server, key, null, 0, 0)
     }
+
+private const val FLEET_SERVER_NOW = "_server_now"
+
+internal data class FleetMerge(
+    val result: FleetSaveResult,
+    val json: JSONObject?,
+)
+
+private fun fleetHighWater(raw: String?): Long {
+    val previous = raw?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return 0L
+    return maxOf(
+        previous.optLong(FLEET_SERVER_NOW, 0L).coerceAtLeast(0L),
+        previous.optLong("now", 0L).coerceAtLeast(0L),
+    )
+}
+
+/**
+ * Merge one fleet response into the stored snapshot. A report older than the
+ * monotonic server-time high-water mark is rejected. A report without a
+ * server time (partial local fallback) may still merge its local/linked data,
+ * but stores `now = 0` and never advances the high-water mark or fresh state.
+ */
+internal fun mergeFleet(previousRaw: String?, incoming: JSONObject): FleetMerge {
+    val previous = previousRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val incomingNow = incoming.optLong("now", 0L).coerceAtLeast(0L)
+    val previousHigh = fleetHighWater(previousRaw)
+    val result = fleetSaveResult(incomingNow, previousHigh)
+    if (result == FleetSaveResult.Rejected) return FleetMerge(result, null)
+    val hubMissing = incoming.optBoolean("hub_missing", false)
+    val localMissing = incoming.optBoolean("local_missing", false)
+    val nodes = incoming.optJSONObject("nodes") ?: JSONObject().also { incoming.put("nodes", it) }
+    val prior = previous?.optJSONObject("nodes")
+    fun nodeTime(value: JSONObject?): Long =
+        value?.let { node ->
+            listOf("seen", "measured_at", "measuredAt", "collected_at", "collectedAt")
+                .firstNotNullOfOrNull { key ->
+                    if (node.has(key) && !node.isNull(key)) {
+                        node.optLong(key, 0L).takeIf { it > 0L }
+                    } else null
+                } ?: 0L
+        } ?: 0L
+    fun keepNewer(key: String) {
+        val old = prior?.optJSONObject(key) ?: return
+        val fresh = nodes.optJSONObject(key)
+        if (fresh == null || nodeTime(old) > nodeTime(fresh)) nodes.put(key, old)
+    }
+    // linked belongs to the local /node source. Only an explicit linked object
+    // from that successful response (including {}) is authoritative; source
+    // unavailable or a missing field preserves the previous confirmed map.
+    val incomingLinked = incoming.optJSONObject("linked")
+    val finalLinked =
+        if (!localMissing && incomingLinked != null) {
+            incomingLinked
+        } else {
+            previous?.optJSONObject("linked") ?: JSONObject()
+        }
+    val linkedKeys =
+        runCatching { parseLinks(finalLinked).keys }
+            .getOrDefault(emptySet())
+    incoming.put("linked", finalLinked)
+    for (key in linkedKeys) keepNewer(key)
+    val linkedId = Regex("n[a-f0-9]{16}")
+    for (key in nodes.keys().asSequence().toList()) {
+        if (key.matches(linkedId) && key !in linkedKeys) nodes.remove(key)
+    }
+    // Main /nodes owns the classic nodes (pc/linux/windows) and its desktop
+    // records. When that source is unavailable keep its previous samples;
+    // a successful response is authoritative and omitted nodes are not
+    // resurrected from old data.
+    val mainNodes = listOf("pc", "windows", "linux")
+    if (hubMissing) {
+        for (key in mainNodes) {
+            prior?.optJSONObject(key)?.let { nodes.put(key, it) }
+        }
+    } else {
+        for (key in mainNodes) {
+            if (nodes.optJSONObject(key) != null) keepNewer(key)
+        }
+    }
+    // seoul belongs to the local /node source too; local_missing preserves its
+    // last sample and never lets the main response replace/remove it.
+    if (localMissing) {
+        nodes.remove("seoul")
+        prior?.optJSONObject("seoul")?.let { nodes.put("seoul", it) }
+    } else if (nodes.optJSONObject("seoul") != null) {
+        keepNewer("seoul")
+    }
+    if (hubMissing) {
+        previous?.optJSONObject("desktop")?.let { incoming.put("desktop", it) }
+        previous?.optJSONObject("pc_metrics")?.let { incoming.put("pc_metrics", it) }
+    } else {
+        val last = previous?.optJSONObject("pc_metrics")
+        if (
+            last != null &&
+                last.optString("id") == incoming.optJSONObject("desktop")?.optString("id") &&
+                last.optLong("measured_at") >
+                    (incoming.optJSONObject("pc_metrics")?.optLong("measured_at") ?: 0L)
+        ) {
+            incoming.put("pc_metrics", last)
+        }
+    }
+    incoming.put("now", incomingNow)
+    incoming.put(FLEET_SERVER_NOW, maxOf(previousHigh, incomingNow))
+    return FleetMerge(result, incoming)
+}
 
 class SettingsRepository(context: Context) {
 
@@ -120,6 +228,7 @@ class SettingsRepository(context: Context) {
         androidx.datastore.preferences.core.stringSetPreferencesKey("hidden_quota_ids")
     private val keyQuotaProviderFailures =
         androidx.datastore.preferences.core.stringSetPreferencesKey("quota_provider_failures")
+    private val keyQuotaFailureReasons = stringPreferencesKey("quota_provider_failure_reasons")
     private val keyQuotaDocumentFailed = booleanPreferencesKey("quota_document_failed")
     private fun alertGeneration(id: String) =
         androidx.datastore.preferences.core.longPreferencesKey("quota_alert_generation_$id")
@@ -137,6 +246,46 @@ class SettingsRepository(context: Context) {
                 throw throwable
             }
         }
+
+    private fun decodeFailureReasons(raw: String?): Map<String, String> =
+        runCatching {
+                if (raw.isNullOrBlank()) emptyMap()
+                else {
+                    val obj = JSONObject(raw)
+                    obj.keys().asSequence().mapNotNull { key ->
+                        obj.optString(key, "").trim().takeIf { it.isNotEmpty() }?.let { key to it }
+                    }.toMap()
+                }
+            }
+            .getOrDefault(emptyMap())
+
+    private fun encodeFailureReasons(reasons: Map<String, String>): String =
+        JSONObject().apply { reasons.forEach { (key, value) -> put(key, value) } }.toString()
+
+    private fun cleanFailureReason(raw: String): String =
+        raw.trim().map { if (it.isISOControl()) ' ' else it }.joinToString("").take(160)
+
+    private fun clearProviderFailure(prefs: MutablePreferences, id: String) {
+        val left = prefs[keyQuotaProviderFailures].orEmpty() - id
+        if (left.isEmpty()) prefs.remove(keyQuotaProviderFailures)
+        else prefs[keyQuotaProviderFailures] = left
+        val reasons = decodeFailureReasons(prefs[keyQuotaFailureReasons]) - id
+        if (reasons.isEmpty()) prefs.remove(keyQuotaFailureReasons)
+        else prefs[keyQuotaFailureReasons] = encodeFailureReasons(reasons)
+    }
+
+    private fun setProviderFailed(prefs: MutablePreferences, id: String, reason: String) {
+        val failures = prefs[keyQuotaProviderFailures].orEmpty() + id
+        prefs[keyQuotaProviderFailures] = failures
+        val reasons =
+            decodeFailureReasons(prefs[keyQuotaFailureReasons])
+                .filterKeys { it in failures }
+                .toMutableMap()
+        val clean = cleanFailureReason(reason)
+        if (clean.isNotEmpty()) reasons[id] = clean
+        if (reasons.isEmpty()) prefs.remove(keyQuotaFailureReasons)
+        else prefs[keyQuotaFailureReasons] = encodeFailureReasons(reasons)
+    }
 
     /** Explicit, credential-free allowlist. New settings are device-only until reviewed. */
     internal suspend fun portable():JSONObject {
@@ -187,6 +336,8 @@ class SettingsRepository(context: Context) {
             bumpQuotaAuth(it)
         }
         withContext(NonCancellable) {
+            PcSampleWorker.cancelAll(app)
+            setSampleNoteForStop()
             try {
                 site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
             } finally {
@@ -198,6 +349,7 @@ class SettingsRepository(context: Context) {
     private fun bumpQuotaAuth(prefs: MutablePreferences) {
         prefs[keyQuotaAuthEpoch] = (prefs[keyQuotaAuthEpoch] ?: 0L) + 1L
         prefs.remove(keyQuotaProviderFailures)
+        prefs.remove(keyQuotaFailureReasons)
         prefs.remove(keyQuotaDocumentFailed)
     }
 
@@ -206,6 +358,7 @@ class SettingsRepository(context: Context) {
             pairing = prefs[keyPairing]?.let { runCatching { Pairing.parse(it) }.getOrNull() },
             binding = prefs[keyPhone].orEmpty(),
             authEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+            moduleRevision = Part.revision.value,
         )
 
     internal suspend fun quotaScope(): QuotaScope = quotaScopeOf(safeData.first())
@@ -238,6 +391,8 @@ class SettingsRepository(context: Context) {
         }
         // A binding change can dismiss the screen and cancel its coroutine.
         withContext(NonCancellable) {
+            PcSampleWorker.cancelAll(app)
+            setSampleNoteForStop()
             try {
                 try {
                     CloudCache.unpair(app)
@@ -269,6 +424,8 @@ class SettingsRepository(context: Context) {
             bumpQuotaAuth(prefs)
         }
         withContext(NonCancellable) {
+            PcSampleWorker.cancelAll(app)
+            setSampleNoteForStop()
             try {
                 try {
                     OwnedTraffic.stop(app, forget = true)
@@ -303,6 +460,7 @@ class SettingsRepository(context: Context) {
                 quotaDocument = prefs[keyQuotaDocument].orEmpty(),
                 hiddenSubscriptions = prefs[keyInvisible].orEmpty(),
                 quotaProviderFailures = prefs[keyQuotaProviderFailures].orEmpty(),
+                quotaProviderFailureReasons = decodeFailureReasons(prefs[keyQuotaFailureReasons]),
                 quotaDocumentFailed = prefs[keyQuotaDocumentFailed] == true,
                 quotaAlertGenerations = AiProvider.entries.filter { it.requiresKey }.associate {
                     it.id to (prefs[alertGeneration(it.id)] ?: 0L)
@@ -335,48 +493,220 @@ class SettingsRepository(context: Context) {
         return current().pairing?.takeIf { it == pair }
     }
 
-    suspend fun saveFleet(profile: Pairing, raw: String) {
-        store.edit {
-            if (it[keyPairing]?.let(Pairing::parse) != profile) return@edit
-            val incoming = JSONObject(raw)
-            val previous = it[keyFleet]?.let(::JSONObject)
-            if (incoming.getLong("now") < (previous?.optLong("now") ?: 0L)) return@edit
-            if (profile.url == PhoneIdentity.HUB)
-                ServiceProfile.updateLabels(RecoveredProfile.labels(incoming.remove("labels") as? JSONObject))
-            val nodes = incoming.getJSONObject("nodes")
-            val prior = previous?.optJSONObject("nodes")
-            if (!incoming.has("linked"))
-                previous?.optJSONObject("linked")?.let { v -> incoming.put("linked", v) }
-            for (key in
-                listOf("linux", "windows", "seoul") +
-                    parseLinks(incoming.optJSONObject("linked")).keys) {
-                val old = prior?.optJSONObject(key) ?: continue
-                if (old.optLong("seen") > (nodes.optJSONObject(key)?.optLong("seen") ?: 0))
-                    nodes.put(key, old)
-            }
-            if (incoming.optBoolean("hub_missing"))
-                previous?.optJSONObject("desktop")?.let { incoming.put("desktop", it) }
-            val last = previous?.optJSONObject("pc_metrics")
-            if (
-                last != null &&
-                    last.optString("id") == incoming.optJSONObject("desktop")?.optString("id") &&
-                    last.optLong("measured_at") >
-                        (incoming.optJSONObject("pc_metrics")?.optLong("measured_at") ?: 0L)
-            ) {
-                incoming.put("pc_metrics", last)
-            }
-            it[keyFleet] = incoming.toString()
-        }
-        if (Part.DEVICES.enabled(app)) {
-            val state = current()
-            if (state.pairing == profile) state.fleet?.let { logSamples(app, state, it) }
+    internal suspend fun saveFleet(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope? = null,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): FleetSaveResult =
+        saveFleetInternal(profile, raw, scope, null, revision, attempt)
+
+    /**
+     * Commits the fleet snapshot and, only when the merge advanced the server
+     * clock, the widget success snapshot in one DataStore transaction. A
+     * disable/re-enable or identity change between the two writes is thus
+     * impossible.
+     */
+    internal suspend fun saveFleetWithWidgetSnapshot(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope?,
+        widgetMessage: String,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): FleetSaveResult =
+        saveFleetInternal(profile, raw, scope, widgetMessage, revision, attempt)
+
+    internal suspend fun fleetStateRawForTest(): Pair<String?, String?> =
+        safeData.first().let { it[keyFleet] to it[keyWidgetState] }
+
+    internal suspend fun restoreFleetStateRawForTest(state: Pair<String?, String?>) {
+        store.edit { prefs ->
+            val (fleet, widget) = state
+            if (fleet == null) prefs.remove(keyFleet) else prefs[keyFleet] = fleet
+            if (widget == null) prefs.remove(keyWidgetState) else prefs[keyWidgetState] = widget
         }
     }
 
-    suspend fun sampleNote(profile: Pairing, message: String) {
+    private suspend fun saveFleetInternal(
+        profile: Pairing,
+        raw: String,
+        scope: QuotaScope?,
+        widgetMessage: String?,
+        revision: Int?,
+        attempt: Long?,
+    ): FleetSaveResult {
+        var result = FleetSaveResult.Rejected
         store.edit {
-            if (it[keyPairing]?.let(Pairing::parse) == profile) it[keySampleNote] = message
+            val currentProfile =
+                it[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            val expectedRevision = revision ?: scope?.moduleRevision
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = it[keyPhone],
+                    currentAuthEpoch = it[keyQuotaAuthEpoch] ?: 0L,
+                    expectedRevision = expectedRevision,
+                    currentRevision = Part.revision.value,
+                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+                )
+            ) return@edit
+            if (scope == null && it[keyPhone] != PhoneIdentity.fingerprint()) return@edit
+            val incoming = JSONObject(raw)
+            val labels =
+                if (profile.url == PhoneIdentity.HUB)
+                    incoming.remove("labels") as? JSONObject
+                else null
+            val merge = mergeFleet(it[keyFleet], incoming)
+            if (merge.result == FleetSaveResult.Rejected) return@edit
+            val stored = merge.json ?: return@edit
+            if (profile.url == PhoneIdentity.HUB)
+                ServiceProfile.updateLabels(RecoveredProfile.labels(labels))
+            it[keyFleet] = stored.toString()
+            if (merge.result == FleetSaveResult.Advanced && widgetMessage != null) {
+                val base =
+                    WidgetState.fromJsonString(
+                        if (it[keyPhone] == null) null else it[keyWidgetState]
+                    )
+                it[keyWidgetState] =
+                    base.copy(
+                        updatedAt = System.currentTimeMillis(),
+                        stationMessage = true,
+                        message = widgetMessage,
+                    ).toJsonString()
+            }
+            result = merge.result
         }
+        if (result.applied && Part.DEVICES.enabled(app)) {
+            val state = current()
+            val latest = quotaScope()
+            val expectedRevision = revision ?: scope?.moduleRevision
+            if (
+                fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = state.pairing,
+                    expectedScope = scope,
+                    currentPairing = latest.pairing,
+                    currentBinding = latest.binding,
+                    currentAuthEpoch = latest.authEpoch,
+                    expectedRevision = expectedRevision,
+                    currentRevision = Part.revision.value,
+                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+                )
+            ) state.fleet?.let { logSamples(app, state, it) }
+        }
+        return result
+    }
+
+    internal suspend fun bindingCommitAllowed(profile: Pairing, scope: QuotaScope?): Boolean {
+        val prefs = safeData.first()
+        val currentProfile =
+            prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+        if (scope == null && prefs[keyPhone] != PhoneIdentity.fingerprint()) return false
+        return currentProfile == profile &&
+            (scope == null ||
+                scope.sameAccount(currentProfile, prefs[keyPhone], prefs[keyQuotaAuthEpoch] ?: 0L))
+    }
+
+    internal suspend fun fleetCommitAllowed(
+        profile: Pairing,
+        scope: QuotaScope?,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): Boolean {
+        if (!Part.DEVICES.enabled(app)) return false
+        val prefs = safeData.first()
+        val currentProfile =
+            prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+        val expectedRevision = revision ?: scope?.moduleRevision
+        return fleetSaveCommitAllowed(
+            moduleEnabled = Part.DEVICES.enabled(app),
+            expectedProfile = profile,
+            currentProfile = currentProfile,
+            expectedScope = scope,
+            currentPairing = currentProfile,
+            currentBinding = prefs[keyPhone],
+            currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+            expectedRevision = expectedRevision,
+            currentRevision = Part.revision.value,
+            attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+        ) && (scope != null || prefs[keyPhone] == PhoneIdentity.fingerprint())
+    }
+
+    internal suspend fun saveFleetWidgetSnapshot(
+        profile: Pairing,
+        scope: QuotaScope?,
+        state: WidgetState,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): Boolean {
+        var stored = false
+        store.edit { prefs ->
+            val currentProfile =
+                prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            val expectedRevision = revision ?: scope?.moduleRevision
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = prefs[keyPhone],
+                    currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+                    expectedRevision = expectedRevision,
+                    currentRevision = Part.revision.value,
+                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+                )
+            ) return@edit
+            if (scope == null && prefs[keyPhone] != PhoneIdentity.fingerprint()) return@edit
+            prefs[keyWidgetState] = state.toJsonString()
+            stored = true
+        }
+        return stored
+    }
+
+    suspend fun sampleNote(profile: Pairing, message: String) {
+        sampleNote(profile, message, null)
+    }
+
+    internal suspend fun sampleNote(
+        profile: Pairing,
+        message: String,
+        scope: QuotaScope?,
+        revision: Int? = null,
+        attempt: Long? = null,
+    ): Boolean {
+        var stored = false
+        store.edit { prefs ->
+            val currentProfile =
+                prefs[keyPairing]?.let { value -> runCatching { Pairing.parse(value) }.getOrNull() }
+            val expectedRevision = revision ?: scope?.moduleRevision
+            if (
+                !fleetSaveCommitAllowed(
+                    moduleEnabled = Part.DEVICES.enabled(app),
+                    expectedProfile = profile,
+                    currentProfile = currentProfile,
+                    expectedScope = scope,
+                    currentPairing = currentProfile,
+                    currentBinding = prefs[keyPhone],
+                    currentAuthEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+                    expectedRevision = expectedRevision,
+                    currentRevision = Part.revision.value,
+                    attemptActive = attempt == null || WidgetRefresh.active(app, "DEVICES", attempt),
+                )
+            ) return@edit
+            if (scope == null && prefs[keyPhone] != PhoneIdentity.fingerprint()) return@edit
+            prefs[keySampleNote] = message
+            stored = true
+        }
+        return stored
     }
 
     suspend fun setLegacyEnabled(enabled: Boolean) {
@@ -449,6 +779,10 @@ class SettingsRepository(context: Context) {
             prefs[keySubscriptions] = encodeSubscriptions(merged.values.toList())
             if (failures.isEmpty()) prefs.remove(keyQuotaProviderFailures)
             else if (failures != prefs[keyQuotaProviderFailures].orEmpty()) prefs[keyQuotaProviderFailures] = failures
+            val reasons =
+                decodeFailureReasons(prefs[keyQuotaFailureReasons]).filterKeys { it in failures }
+            if (reasons.isEmpty()) prefs.remove(keyQuotaFailureReasons)
+            else prefs[keyQuotaFailureReasons] = encodeFailureReasons(reasons)
             prefs.remove(keyQuotaDocumentFailed)
         }
     }
@@ -493,11 +827,8 @@ class SettingsRepository(context: Context) {
                 val generation = alertGeneration(record.id)
                 prefs[generation] = (prefs[generation] ?: 0L) + 1L
             }
-            val failures = prefs[keyQuotaProviderFailures].orEmpty()
-            if (record.id in failures) {
-                val left = failures - record.id
-                if (left.isEmpty()) prefs.remove(keyQuotaProviderFailures)
-                else prefs[keyQuotaProviderFailures] = left
+            if (record.id in prefs[keyQuotaProviderFailures].orEmpty()) {
+                clearProviderFailure(prefs, record.id)
             }
             val rows =
                 decodeSubscriptions(prefs[keySubscriptions]).associateByTo(linkedMapOf()) { it.id }
@@ -510,13 +841,13 @@ class SettingsRepository(context: Context) {
         return accepted
     }
 
-    internal suspend fun markQuotaProviderFailed(id: String, scope: QuotaScope) {
+    internal suspend fun markQuotaProviderFailed(id: String, scope: QuotaScope, reason: String = "") {
         store.edit { prefs ->
             if (!Part.AI.enabled(app)) return@edit
             val current = quotaScopeOf(prefs)
             if (!scope.sameAccount(current.pairing, current.binding, current.authEpoch)) return@edit
             if (decodeSubscriptions(prefs[keySubscriptions]).none { it.id == id }) return@edit
-            prefs[keyQuotaProviderFailures] = prefs[keyQuotaProviderFailures].orEmpty() + id
+            setProviderFailed(prefs, id, reason)
         }
     }
 
@@ -534,7 +865,7 @@ class SettingsRepository(context: Context) {
                 prefs[keyHiddenQuotaIds] = prefs[keyHiddenQuotaIds].orEmpty() + id
             val list = decodeSubscriptions(prefs[keySubscriptions]).filterNot { it.id == id }
             prefs[keySubscriptions] = encodeSubscriptions(list)
-            prefs[keyQuotaProviderFailures] = prefs[keyQuotaProviderFailures].orEmpty() - id
+            clearProviderFailure(prefs, id)
         }
     }
 

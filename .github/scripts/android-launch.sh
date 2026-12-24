@@ -256,6 +256,21 @@ seed() {
 scenario() {
     run_tests "$1" -e hosted 1 -e upgrade "$1" -e targetCode "$code"
 }
+# Only the RSS suite binds AppWidgetHost/ReaderCardProvider; grant the same
+# workspace bind permission used above, always revoke, and propagate the
+# original test/command failure instead of masking it.
+run_with_appwidget_bind() {
+    local rc=0
+    adb shell appwidget grantbind --package "$pkg" --user 0 || rc=$?
+    if ((rc == 0)); then
+        ( "$@" ) || rc=$?
+    fi
+    if ! adb shell appwidget revokebind --package "$pkg" --user 0; then
+        echo "::warning::appwidget revokebind failed for $* (rc=$rc)"
+        ((rc != 0)) || rc=1
+    fi
+    return "$rc"
+}
 case "$SUITE" in
     previews)
         run_tests original -e hosted 1 -e upgrade original -e targetCode "$code" -e previewMatrix 1
@@ -309,7 +324,7 @@ case "$SUITE" in
         # The feed and reading journeys start with a clean installation, independent
         # of the media service tests on the workspace VM.
         seed
-        run_tests feeds
+        run_with_appwidget_bind run_tests feeds
         run_tests features -e gallery 1
         for name in rule-preview subscription-results shelf-group jacket; do
       adb pull "/sdcard/Android/data/$pkg/files/gallery/$name.png" "$report/$name.png"
@@ -403,7 +418,9 @@ case "$SUITE" in
         # Run the full RSS suite in its own process on the same offline API 37 device.
         # Keep the per-invocation limit and require both complete logs.
         seed
-        (run_tests feeds17) || save_music_failure feeds
+        if ! run_with_appwidget_bind run_tests feeds17; then
+            save_music_failure feeds
+        fi
         seed
         (run_tests transport17 -e hosted 1) || save_music_failure transport
         if adb shell test -d "/sdcard/Android/data/$pkg/files/reader-gallery"; then

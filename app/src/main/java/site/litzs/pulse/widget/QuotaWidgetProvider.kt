@@ -77,7 +77,7 @@ class QuotaWidgetProvider : AppWidgetProvider() {
 
         suspend fun update(context: Context) = update(context, afterReset = false)
 
-        internal suspend fun update(context: Context, afterReset: Boolean) =
+        internal suspend fun update(context: Context, afterReset: Boolean, schedule: Boolean = true) =
             withContext(Dispatchers.IO) {
                 lock.withLock {
                     val manager = AppWidgetManager.getInstance(context)
@@ -89,9 +89,16 @@ class QuotaWidgetProvider : AppWidgetProvider() {
                     val rows = state.visibleSubscriptions
                     val now = System.currentTimeMillis() / 1000
                     val failures = state.quotaFailures
-                    val desc =
+                    val newest = rows.mapNotNull { it.measuredAt }.maxOrNull() ?: 0L
+                    val notice =
+                        if (canUpdate) WidgetRefresh.notice(
+                            context, "AI", now, newest, staleAfter = 6 * 3600L,
+                        ) else RefreshNotice(RefreshPhase.IDLE, "")
+                    val descBase =
                         if (!active) "AI 订阅不可用"
                         else quotaWidgetDescription(rows, now, failures)
+                    val desc =
+                        if (notice.visible) descBase + "，" + notice.short else descBase
                     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                     val open =
                         PendingIntent.getActivity(
@@ -117,7 +124,10 @@ class QuotaWidgetProvider : AppWidgetProvider() {
                                 RemoteViews(context.packageName, R.layout.shelf_widget).apply {
                                     setImageViewBitmap(
                                         R.id.shelf_art,
-                                        Board.render(context, size.width, size.height, budget) {
+                                        Board.render(
+                                            context, size.width, size.height, budget,
+                                            notice = notice, refreshEnabled = canUpdate,
+                                        ) {
                                             if (active) quota(rows, canUpdate, now, failures)
                                             else
                                                 dormant(
@@ -132,25 +142,72 @@ class QuotaWidgetProvider : AppWidgetProvider() {
                                         R.id.shelf_touch,
                                         if (canUpdate) View.VISIBLE else View.GONE,
                                     )
-                                    if (canUpdate)
+                                    if (canUpdate) {
+                                        setContentDescription(
+                                            R.id.shelf_touch,
+                                            if (notice.visible) "刷新 AI 订阅，${notice.short}" else "刷新 AI 订阅",
+                                        )
                                         setOnClickPendingIntent(R.id.shelf_touch, refresh)
+                                    }
                                 }
                             }
                         try {
                             manager.updateAppWidget(id, layouts)
                         } catch (_: IllegalArgumentException) {}
                     }
-                    QuotaRefreshWorker.scheduleRedraw(context, if (active) rows.nextQuotaReset(now) else null, afterReset)
+                    if (schedule) {
+                        val redraw =
+                            if (active) quotaRedrawSchedule(rows, now, afterReset)
+                            else QuotaRedrawSchedule(null, false)
+                        QuotaRefreshWorker.scheduleRedraw(
+                            context,
+                            redraw.at,
+                            if (redraw.immediate) false else afterReset,
+                        )
+                    }
                 }
             }
     }
+}
+
+internal data class QuotaRedrawSchedule(val at: Long?, val immediate: Boolean)
+
+/**
+ * Local redraw boundaries: the normal quota reset, or the first stale second
+ * after Codex leaves its two-hour validity window. An expired Codex reading
+ * triggers one immediate local redraw (never a fetch loop); the redraw worker
+ * passes afterReset=true so it only appends the normal reset and cannot spin.
+ */
+internal fun quotaRedrawSchedule(
+    rows: List<Subscription>,
+    now: Long,
+    afterReset: Boolean = false,
+): QuotaRedrawSchedule {
+    if (now <= 0L) return QuotaRedrawSchedule(null, false)
+    var next = rows.nextQuotaReset(now)
+    var expiredCodex = false
+    for (row in rows) {
+        if (row.id != AiProvider.CODEX.id) continue
+        val measured = row.measuredAt ?: continue
+        if (measured <= 0L || measured > now) continue
+        val staleAt = measured + CODEX_QUOTA_MAX_AGE_SECONDS + 1L
+        if (staleAt > now) {
+            if (next == null || staleAt < next) next = staleAt
+        } else {
+            expiredCodex = true
+        }
+    }
+    return if (expiredCodex && !afterReset) QuotaRedrawSchedule(now, true)
+    else QuotaRedrawSchedule(next, false)
 }
 
 internal fun quotaWidgetDescription(rows: List<Subscription>, now: Long, failures: Set<String>): String =
     if (rows.isEmpty()) "添加 AI 订阅"
     else rows.joinToString("。") { row ->
         val failed = row.id in failures
-        val windows = row.currentQuotaWindows(now)
+        val reading = row.quotaReading(now, failed)
+        val windows = reading.windows
+        val fresh = reading.freshness == Freshness.Valid
         listOfNotNull(
             row.name,
             "最近同步失败".takeIf { failed },
@@ -158,7 +215,7 @@ internal fun quotaWidgetDescription(rows: List<Subscription>, now: Long, failure
                 quotaPeriod(window.label) + (if (failed) " 上次剩余 " else " 剩余 ") + quotaPercent(window.remaining)
             },
             row.balance.takeIf { it.isNotBlank() }?.let {
-                (if (failed) "上次余额 " else "余额 ") + it + " " + row.currency
+                quotaBalancePrefix(failed, fresh) + " " + it + " " + row.currency
             },
             row.expireDate,
             "暂无有效读数".takeIf { windows.isEmpty() && row.balance.isBlank() && row.id != AiProvider.QWEN.id },
