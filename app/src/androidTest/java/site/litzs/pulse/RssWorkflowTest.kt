@@ -6844,7 +6844,7 @@ class RssWorkflowTest {
                             val seeded = reader.download(RssQuery(limit = 12), 1, ReaderSyncScope(plan, 17))
                             assertTrue(seeded.items.isEmpty())
                             assertEquals(1, remote.fetches.size)
-                            reader.saveRule(81L, Kind.Video, SourceRule(ReaderPriority.Quiet))
+                            reader.saveRule(81L, Kind.Video, site.litzs.pulse.rss.SourceRule(ReaderPriority.Quiet))
                             assertEquals(ReaderPriority.Quiet, reader.shelf.value.rules[81L]?.priority)
                         } else {
                             val seeded = reader.download(RssQuery(limit = 12), 1, null)
