@@ -1251,6 +1251,106 @@ class QuotaStorageTest {
         }
     }
 
+    @Test fun pcSampleWorkNameIsSinglePrefixedAcrossSubmitQueryAndCancel() = runBlocking {
+        withPcSampleState { context, _ ->
+            val app = context.applicationContext
+            val wm = androidx.work.WorkManager.getInstance(app)
+            val currentKey =
+                SettingsRepository(app).current().pairing?.let {
+                    PcSampleWorker.profileKey(it)
+                }
+            fun choose(suffixes: List<String>): Pairing =
+                suffixes
+                    .asSequence()
+                    .map { Pairing(PhoneIdentity.HUB, "device-signature", it, "", "") }
+                    .first { PcSampleWorker.profileKey(it) != currentKey }
+            fun active(infos: List<androidx.work.WorkInfo>): Boolean =
+                infos.any {
+                    it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                        it.state == androidx.work.WorkInfo.State.RUNNING ||
+                        it.state == androidx.work.WorkInfo.State.BLOCKED
+                }
+
+            val profile = choose(listOf("111111", "222222"))
+            val key = PcSampleWorker.profileKey(profile)
+            val name = PcSampleWorker.workName(key)
+            assertEquals("pc-sample-$key", name)
+            assertFalse(name.startsWith("pc-sample-pc-sample-"))
+            val before =
+                wm.getWorkInfosForUniqueWork(name)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .map { it.id }
+                    .toSet()
+            val now = System.currentTimeMillis()
+            val submitted =
+                PcSampleWorker.enqueueOrAttach(
+                    context = context,
+                    profile = profile,
+                    waiterAttempt = null,
+                    requestedAtMs = now,
+                    nowMs = now,
+                )
+            assertTrue(
+                submitted.outcome == PcSampleEnqueueOutcome.STARTED ||
+                    submitted.outcome == PcSampleEnqueueOutcome.COMPLETED,
+            )
+            val after =
+                wm.getWorkInfosForUniqueWork(name)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val submittedIds = after.map { it.id }.toSet() - before
+            assertTrue("default enqueue must submit under $name", submittedIds.isNotEmpty())
+            PcSampleWorker.stop(context, profile)
+            assertNull(PcSampleCoordinator.current(context, key))
+            var running = true
+            for (i in 0 until 60) {
+                val infos =
+                    wm.getWorkInfosForUniqueWork(name)
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                running = active(infos.filter { it.id in submittedIds })
+                if (!running) break
+                kotlinx.coroutines.delay(50)
+            }
+            assertFalse("stop must cancel same work name $name", running)
+
+            val compatProfile = choose(listOf("333333", "444444"))
+            val compatKey = PcSampleWorker.profileKey(compatProfile)
+            val compatName = PcSampleWorker.workName(compatKey)
+            assertEquals("pc-sample-$compatKey", compatName)
+            assertFalse(compatName.startsWith("pc-sample-pc-sample-"))
+            val compatBefore =
+                wm.getWorkInfosForUniqueWork(compatName)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .map { it.id }
+                    .toSet()
+            val compat = PcSampleWorker.enqueue(context, compatProfile)
+            assertEquals(PcSampleEnqueueOutcome.STARTED, compat.outcome)
+            var compatSubmitted = false
+            for (i in 0 until 60) {
+                val infos =
+                    wm.getWorkInfosForUniqueWork(compatName)
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                if (infos.any { it.id !in compatBefore }) {
+                    compatSubmitted = true
+                    break
+                }
+                kotlinx.coroutines.delay(50)
+            }
+            assertTrue("compat enqueue must submit under $compatName", compatSubmitted)
+            PcSampleWorker.cancelAll(context)
+            assertNull(PcSampleCoordinator.current(context, compatKey))
+            var compatRunning = true
+            for (i in 0 until 60) {
+                val infos =
+                    wm.getWorkInfosForUniqueWork(compatName)
+                        .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                compatRunning = active(infos.filter { it.id !in compatBefore })
+                if (!compatRunning) break
+                kotlinx.coroutines.delay(50)
+            }
+            assertFalse("cancelAll must cancel same work name $compatName", compatRunning)
+        }
+    }
+
     @Test fun fleetRefreshWorkerRevisionScopeSwitchCannotWrite() = runBlocking {
         withFleetState { context, repo, before, profile ->
             val baseline = before
