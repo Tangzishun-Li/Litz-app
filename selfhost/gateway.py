@@ -196,6 +196,8 @@ class Gateway:
         except (OSError, HTTPException, ValueError):
             return result(start, 401)
         check(isinstance(body, bytes) and len(body) == int(length), 401)
+        if desktop_grants.is_v2_body(body):
+            desktop_music.sync_scope(self.root, self.db)
         status, reply = desktop.pair(self.root, body)
         return result(start, status, reply)
 
@@ -309,6 +311,8 @@ class Gateway:
             return result(start, 200, gateway_status.read())
         if audience == "seoul" and path == "/desktop/link":
             check(secure_entry(env) and method == "POST", 401)
+            if desktop_grants.is_v2_body(handler.verified_body):
+                desktop_music.sync_scope(self.root, self.db)
             status, reply = desktop.link(self.root, handler.verified_body)
             return result(start, status, reply)
         if audience=="seoul" and path.startswith("/library/"):
