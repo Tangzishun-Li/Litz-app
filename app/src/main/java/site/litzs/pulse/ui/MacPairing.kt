@@ -413,28 +413,29 @@ internal fun MacPairingDialog(
                                     "无法复制，请在 Mac 手动输入。"
                                 }
                             }, Modifier.fillMaxWidth(), enabled = !busy) { Text("复制地址和配对码") }
-                        } else if (!link.canIssue) {
+                        }
+                        if (!link.canIssue) {
                             Text("Mac 当前只支持 /pulse-edge 地址。请先确认服务器路径，已有授权仍可撤销。", color = Copper)
-                        } else if (current.pending == 0) {
+                        } else if (current.pending == 0 && code == null) {
                             Button({
                                 action = MacAction.ISSUE
                             }, Modifier.fillMaxWidth(), enabled = !busy && selectedGrants.isNotEmpty()) {
                                 Text("生成配对码")
                             }
                             Small("15 分钟内有效，仅可使用一次；每台 Mac 独立授权。", lines = 3)
-                        } else {
+                        } else if (code == null || current.ticketId != null) {
                             Button({
                                 action = MacAction.ISSUE
                             }, Modifier.fillMaxWidth(), enabled = !busy && selectedGrants.isNotEmpty()) {
                                 Text("重新生成配对码")
                             }
-                            if (code != null && current.ticketId != null) {
-                                Small("15 分钟内有效，仅可使用一次；重新生成会原子替换当前待用码，不影响其他待用码。", lines = 3)
-                            } else if (code != null) {
-                                Small("15 分钟内有效，仅可使用一次；服务器未提供票据编号，重新生成不会自动作废旧待用码，请核对设备列表。", lines = 4)
+                            if (code != null) {
+                                Small("重新生成后，当前码立即失效。其他设备的配对码不受影响。", lines = 3)
                             } else {
                                 Small("15 分钟内有效，仅可使用一次；当前待用码未在本机保存，新码不会作废已有待用码，请核对设备列表。", lines = 4)
                             }
+                        } else {
+                            Small("服务器暂不支持单独替换。请等当前码过期后再生成。", lines = 3)
                         }
                         TextButton({ action = MacAction.STATUS }, enabled = !busy) { Text("刷新授权状态") }
                         if (pending) {
