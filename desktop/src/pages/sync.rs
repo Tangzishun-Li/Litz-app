@@ -215,7 +215,10 @@ impl SyncPage {
             return Ok(());
         };
         let raw = Zeroizing::new(serde_json::to_string(session).map_err(|_| Fault::Store)?);
-        store.set_secret(SECRET, Some(&raw))
+        store
+            .set_secret(SECRET, Some(&raw))
+            .map_err(|_| Fault::Store)?;
+        Ok(())
     }
     pub(crate) fn busy(&self) -> bool {
         self.job.is_some() || self.show_lan
