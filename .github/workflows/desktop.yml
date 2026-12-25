@@ -1,6 +1,7 @@
 name: Verify Litz Desktop
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
     paths:
       - 'desktop/**'
       - 'selfhost/sync/**'
@@ -23,6 +24,7 @@ concurrency:
 
 jobs:
   native:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: ${{ matrix.label }} · Rust tests, bundle, launch and navigation
     strategy:
       fail-fast: false

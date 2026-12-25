@@ -1,14 +1,16 @@
 # 自动回归测试
 
-[项目首页](../README.md) · [每次代码变更的检查](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/verify.yml) · [正式发布核验](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/check-release.yml)
+[项目首页](../README.md) · [主线和 PR 检查](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/verify.yml) · [正式发布核验](https://github.com/Tangzishun-Li/Litz-app/actions/workflows/check-release.yml)
 
-以前出过的问题要能重现。合入 main、打开或更新涉及 Android 或服务端的拉取请求，会在 GitHub 托管的 Linux 机器上运行 **Verify Litz**。纯 Mac 客户端改动由独立工作流验证。查看某次运行的 Summary 了解测试结果和耗时，再进对应的任务查看出错步骤。**无需连接手机，也无需在电脑上启动 Gradle、模拟器或 Docker。**
+**Draft PR** 创建、重新打开或推送新提交时跳过自动构建。Actions 可能显示 `skipped`，交接时标为未运行。需要提前验证时，可在 Actions 选择相应工作流和分支，手动运行。
+
+**Ready for review** 会启动适用检查。直接创建、重新打开或更新非草稿 PR 时也会按改动路径触发 [Verify Litz](../.github/workflows/verify.yml)、[桌面端](../.github/workflows/desktop.yml)和 [Mac 客户端](../.github/workflows/macos.yml)验证。合入 `main` 后自动运行 Verify Litz。合并前核对最新提交实际执行的检查，发布后另行核对安装包。
 
 正式版本沿用 **5.x** 或 **5.x.y** 编号。打包时从实际 APK 清单读取版本和包名，飞牛模板包使用同一版本规则。调试签名、历史迁移包和正式签名包各自独立。
 
 ## 提交前先检查什么
 
-推送到已有 PR 会重新运行整套检查。先在仓库根目录执行 `python -B .github/scripts/preflight.py`。它离线核对改动格式、冲突标记、空文件与空字节、Android XML、脚本语法、说明文档链接、截图元数据、测试登记和正式版升级路径。只检查 Git 已跟踪的源码和脚本，请先暂存计划提交的新文件。新建按钮或改文案时同步查找 `onNodeWithText` 和 `onNodeWithContentDescription`，改构造参数时记得检查测试用例。该命令不会运行 Gradle、Docker 或模拟器。
+每次推送前在仓库根目录执行 `python -B .github/scripts/preflight.py`。它离线核对改动格式、冲突标记、空文件与空字节、Android XML、脚本语法、说明文档链接、截图元数据、测试登记和正式版升级路径。只检查 Git 已跟踪的源码和脚本，请先暂存计划提交的新文件。新建按钮或改文案时同步查找 `onNodeWithText` 和 `onNodeWithContentDescription`，改构造参数时记得检查测试用例。该命令不会运行 Gradle、Docker 或模拟器。
 
 CI 在构建前重复预检。遇到失败先保存具体场景、构建号和日志，确认是产品行为、测试选择器还是外部依赖。只对可恢复的网络和启动就绪状态做有界重试。编译失败、断言不符、测试缺席和应用进程崩溃均保留失败。修复和回归用例尽量同批提交，发布前只认最终提交的完整结果。
 
