@@ -352,14 +352,18 @@ class MacPairingTest {
         val second = "b".repeat(32)
         val other = "c".repeat(32)
         val secondCode = "QRSTABCDEFGHIJKLMNOP"
+        val pending = mutableSetOf(other)
         val bodies = mutableListOf<JSONObject>()
         val endpoint = MacLink(edge) { raw ->
             val body = JSONObject(raw)
             bodies += body
             when (body.getString("action")) {
-                "status" -> statusJson(pending = 2, enabled = true, pendingIds = listOf(other)).toString()
+                "status" -> statusJson(pending = pending.size, enabled = true,
+                    pendingIds = pending.toList()).toString()
                 "issue" -> {
                     val replacing = body.has("replaceId")
+                    if (replacing) assertTrue(pending.remove(body.getString("replaceId")))
+                    assertTrue(pending.add(if (replacing) second else first))
                     val asked = (0 until body.getJSONArray("grants").length())
                         .map { body.getJSONArray("grants").getString(it) }
                     JSONObject().put("v", 2)
@@ -371,6 +375,7 @@ class MacPairingTest {
                 }
                 "cancel" -> {
                     assertEquals(second, body.getString("ticketId"))
+                    assertTrue(pending.remove(body.getString("ticketId")))
                     JSONObject().put("v", 2).put("cancelled", 1).toString()
                 }
                 else -> error("unexpected action")
@@ -405,6 +410,7 @@ class MacPairingTest {
         val cancel = bodies.single { it.getString("action") == "cancel" }
         assertEquals(second, cancel.getString("ticketId"))
         assertTrue(bodies.none { it.optString("ticketId") == other })
+        assertEquals(setOf(other), pending)
     }
 
     @Test fun oldServerMultiPendingCodeRefusesBlanketCancel() {
