@@ -120,12 +120,21 @@ internal fun LazyListScope.localRules(ui: BeeLocalState) {
             Spacer(Modifier.height(9.dp))
             LocalStrip {
                 if (!done) LocalChip(if (rule.active) "暂停" else "恢复") {
-                    val updated = book.copy(schedules = book.schedules.map {
-                        if (it.id == rule.id) rule.copy(active = !rule.active) else it
+                    fun changed(next: BeePeriodical) = book.copy(schedules = book.schedules.map {
+                        if (it.id == rule.id) next else it
                     })
-                    if (rule.active) ui.update(updated, "已暂停周期入账")
-                    else ui.confirm("将从 ${rule.next} 起恢复，并补记此前未记的到期流水。") {
-                        ui.update(updated.settle(LocalDateTime.now()), "已恢复周期记账")
+                    if (rule.active) ui.update(changed(rule.copy(active = false)), "已暂停周期入账")
+                    else {
+                        val now = LocalDateTime.now()
+                        var next = rule
+                        while (next.next.atTime(row.date.toLocalTime()) < now) {
+                            next = next.copy(next = next.following())
+                        }
+                        if (next.next.year > 2200 || rule.until?.let { next.next > it } == true) {
+                            ui.status = "已过结束日期，可编辑周期任务续期。"
+                        } else ui.confirm("将从 ${next.next} 恢复，跳过暂停期间的入账日期。") {
+                            ui.update(changed(next.copy(active = true)), "已恢复周期记账")
+                        }
                     }
                 }
                 LocalChip("编辑", color = 2) { ui.open(BeePane.Edit(rule = rule, repeat = true)) }

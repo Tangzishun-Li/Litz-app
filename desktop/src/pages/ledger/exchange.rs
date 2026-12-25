@@ -215,7 +215,7 @@ impl Ledger {
                     if !plan.rows.is_empty(){
                         for r in plan.rows.iter().skip(flow.page*10).take(10){
                             ui.label(format!("{}   {}   {}   {}   {}",Zone::Local.show(r.at).format(FORMAT),
-                                r.kind.label(),money(r.amount,&r.currency),r.category,r.account_label()));
+                                r.kind.label(),r.amount_label(),r.category_label(),r.account_label()));
                         }
                         ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(flow.page>0,egui::Button::new("上页")).clicked(){flow.page-=1;}

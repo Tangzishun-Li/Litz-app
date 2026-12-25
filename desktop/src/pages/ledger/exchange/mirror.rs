@@ -189,6 +189,7 @@ struct Remote {
 struct Plan {
     remote: Remote,
     local: Rows,
+    aliases: BTreeMap<String,String>,
     conflicts: Vec<String>,
     uploads: usize,
     downloads: usize,
@@ -200,9 +201,60 @@ fn snapshot(book: &LocalBook) -> Rows {
         .map(|row| (row.id.clone(), Entry::from(row, book)))
         .collect()
 }
+// Independent imports get device-specific batch IDs. Only reconcile a one-to-one
+// source match, after review. A local attachment follows the accepted identifier.
+const DUPLICATE: &str = "同一导入单号对应多笔流水，请先核对两端的导入批次。";
+fn match_imports(local: &Rows, remote: &Rows) -> Result<BTreeMap<String,String>> {
+    let mut aliases = BTreeMap::new();
+    if remote.is_empty() || local.is_empty() { return Ok(aliases); }
+    let mut index = BTreeMap::<String, &str>::new();
+    for id in local.keys().filter(|id| !remote.contains_key(*id)) {
+        for key in super::bills::source_keys(id) {
+            index.entry(key).and_modify(|old| if *old != id.as_str() { *old = "" }).or_insert(id);
+        }
+    }
+    if index.is_empty() {return Ok(aliases);}
+    let mut used = BTreeSet::new();
+    for id in remote.keys().filter(|id| !local.contains_key(*id)) {
+        let keys = super::bills::source_keys(id).filter_map(|k|index.get(&k).copied()).collect::<BTreeSet<_>>();
+        if let Some(&old) = keys.first() {
+            require(keys.len()==1 && !old.is_empty() && used.insert(old),DUPLICATE)?;
+            aliases.insert(id.clone(),old.to_owned());
+        }
+    }
+    Ok(aliases)
+}
+fn snapshot_with_aliases(book:&LocalBook, aliases:&BTreeMap<String,String>) -> Result<Rows>{
+    let mut local=snapshot(book);
+    for (id,old) in aliases {
+        let mut entry = local.remove(old).ok_or(CHANGED)?;
+        entry.id.clone_from(id);
+        require(local.insert(id.clone(),entry).is_none(),CHANGED)?;
+    }
+    Ok(local)
+}
+
+fn remap(book:&mut LocalBook, aliases:&BTreeMap<String,String>){
+    if aliases.is_empty(){return;}
+    let lookup = aliases.iter().map(|(id,old)|(old,id)).collect::<BTreeMap<_,_>>();
+    for row in &mut book.rows {
+        if let Some(&id) = lookup.get(&row.id) {
+            if let Some(receipt) = book.receipts.remove(&row.id) {
+                book.receipts.insert(id.clone(),receipt);
+            }
+            row.id.clone_from(id);
+        }
+    }
+}
 impl Plan {
-    fn new(remote: Remote, book: &LocalBook, known: &BTreeSet<String>) -> Self {
-        let local = snapshot(book);
+    fn new(remote: Remote, book: &LocalBook, known: &BTreeSet<String>) -> Result<Self> {
+        let mut local = snapshot(book);
+        let aliases = match_imports(&local,&remote.rows)?;
+        for (id,old) in &aliases {
+            let mut entry = local.remove(old).ok_or(CHANGED)?;
+            entry.id.clone_from(id);
+            local.insert(id.clone(),entry);
+        }
         let uploads = local
             .keys()
             .filter(|k| !remote.rows.contains_key(*k))
@@ -221,14 +273,15 @@ impl Plan {
             .filter(|(k, v)| remote.rows.get(*k).is_some_and(|r| r != *v))
             .map(|(k, _)| k.clone())
             .collect();
-        Self {
+        Ok(Self {
             remote,
             local,
+            aliases,
             conflicts,
             uploads,
             downloads,
             removed,
-        }
+        })
     }
 }
 
@@ -237,6 +290,7 @@ enum Outcome {
     Complete {
         channel: String,
         before: Rows,
+        aliases: BTreeMap<String,String>,
         merged: Rows,
         updated: Option<LocalBook>,
     },
@@ -321,11 +375,11 @@ impl Work {
             .build()
             .map_err(|_| NETWORK_ERROR)?;
         let plan = if let Some(plan) = self.manual.take() {
-            require(plan.local == snapshot(&self.book), CHANGED)?;
+            require(plan.local == snapshot_with_aliases(&self.book, &plan.aliases)?, CHANGED)?;
             plan
         } else {
-            let plan = Plan::new(self.fetch(&client, from).await?, &self.book, &self.known);
-            if !self.automatic || !plan.conflicts.is_empty() || plan.removed > 0 {
+            let plan = Plan::new(self.fetch(&client, from).await?, &self.book, &self.known)?;
+            if !self.automatic || !plan.aliases.is_empty() || !plan.conflicts.is_empty() || plan.removed > 0 {
                 return Ok(Outcome::Review(plan));
             }
             plan
@@ -350,8 +404,9 @@ impl Work {
                 extras.push(row);
             }
         }
-        let updated = if merged != plan.local {
+        let updated = if !plan.aliases.is_empty() || merged != plan.local {
             let mut book = self.book.clone();
+            remap(&mut book, &plan.aliases);
             for row in &mut book.rows {
                 if self.decisions.get(&row.id) == Some(&true) {
                     *row = merged.get(&row.id).ok_or(BAD)?.row()?;
@@ -386,7 +441,8 @@ impl Work {
         }
         Ok(Outcome::Complete {
             channel: plan.remote.id,
-            before: plan.local,
+            before: if plan.aliases.is_empty() { plan.local } else { snapshot(&self.book) },
+            aliases: plan.aliases,
             merged,
             updated,
         })
@@ -492,7 +548,7 @@ impl Panel {
             self.next = Some(Instant::now() + Duration::from_secs(120));
             match result? {
                 Outcome::Review(plan) => {
-                    require(plan.local == snapshot(book), CHANGED)?;
+                    require(plan.local == snapshot_with_aliases(book, &plan.aliases)?, CHANGED)?;
                     self.preview = Some(plan);
                     self.message = "请在「导入与联动」确认合并范围。".into();
                     self.choices.clear();
@@ -501,6 +557,7 @@ impl Panel {
                 Outcome::Complete {
                     channel,
                     before,
+                    aliases,
                     merged,
                     updated,
                 } => {
@@ -517,6 +574,7 @@ impl Panel {
                     return updated.map(|snapshot| {
                         require(snapshot.currency == book.currency, CHANGED)?;
                         let mut current = book.clone();
+                        remap(&mut current,&aliases);
                         current.rows = snapshot.rows;
                         current.adopt_labels()?;
                         current.validate()?;
@@ -571,8 +629,11 @@ impl Panel {
                     plan.downloads,
                     plan.conflicts.len()
                 ));
+                if !plan.aliases.is_empty() {
+                    ui.strong(format!("识别到 {} 笔同源导入。确认后每笔只保留一份，沿用远端编号，本机小票会保留。",plan.aliases.len()));
+                }
                 ui.weak(
-                    "保留两端全部独有记录，包括曾在一端删除的流水。不同编号的相同内容也会保留。",
+                    "保留其他独有记录，包括曾在一端删除的流水。不同单号的相同内容仍会保留。",
                 );
                 if plan.remote.tag.is_none() {
                     ui.strong("将创建新的加密文件。");

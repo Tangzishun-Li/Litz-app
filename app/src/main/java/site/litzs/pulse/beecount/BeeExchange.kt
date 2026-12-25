@@ -204,7 +204,11 @@ internal fun BeeExchange(
                 Text("新增 ${p.rows.size} · 重复 ${p.duplicates} · 非收支或已关闭 ${p.ignored} · 异常 ${p.invalid}")
                 if (p.errors.isNotEmpty()) Text("异常行 ${p.errors.joinToString()}，将跳过。请核对退款与分类。")
                 p.rows.drop(page * 8).take(8).forEach { item ->
-                    Text("${item.day}  ${item.title}  ${if (item.expense) "−" else ""}${beePlain(item.amount)} ${item.currency}")
+                    val incoming = if (item.transfer) {
+                        val target = book.accounts.firstOrNull { it.name == item.toAccount }?.currency ?: item.currency
+                        " → ${item.toAccount}  ${beePlain(item.toAmount)} $target"
+                    } else ""
+                    Text("${item.day}  ${item.title}  ${if (item.expense) "−" else ""}${beePlain(item.amount)} ${item.currency}$incoming")
                 }
                 Row {
                     TextButton(enabled = page > 0, onClick = { page-- }) { Text("上页") }

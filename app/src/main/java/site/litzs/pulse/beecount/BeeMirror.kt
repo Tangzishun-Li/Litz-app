@@ -43,7 +43,7 @@ private data class MirrorConnection(val read: String, val write: String, val use
 private data class MirrorFile(val id: String, val rows: Map<String, BeeRow>, val etag: String?)
 private data class Merge(
     val file: MirrorFile, val version: Long, val local: Map<String, BeeRow>,
-    val conflicts: List<String>, val missing: Int, val uploads: Int, val downloads: Int,
+    val aliases: Map<String, String>, val conflicts: List<String>, val missing: Int, val uploads: Int, val downloads: Int,
 )
 private fun BeeBookData.portable(): Map<String, BeeRow> {
     return entries.associate { row ->
@@ -51,6 +51,34 @@ private fun BeeBookData.portable(): Map<String, BeeRow> {
             noBudget = row.transfer || row.noBudget, noStats = row.transfer || row.noStats)
     }
 }
+
+// A CSV copy has a local batch identifier. Adopt the remote identifier only after
+// explicit review. A many-to-one match is never a safe automatic merge.
+private fun matchImports(local: Map<String, BeeRow>, remote: Map<String, BeeRow>): Map<String, String> {
+    if (local.isEmpty() || remote.isEmpty()) return emptyMap()
+    val sources = HashMap<String, String>()
+    val used = HashSet<String>()
+    val aliases = LinkedHashMap<String, String>()
+    fun keys(id: String) = listOfNotNull(beeImportKey(id), beeDigest("litz|$id").take(32))
+    local.keys.filterNot(remote::containsKey).forEach { id ->
+        keys(id).forEach { key ->
+            val other = sources.put(key, id)
+            if (other != null && other != id) sources[key] = ""
+        }
+    }
+    if (sources.isEmpty()) return emptyMap()
+    remote.keys.filterNot(local::containsKey).forEach { id ->
+        val matches = keys(id).mapNotNull(sources::get).distinct()
+        if (matches.isNotEmpty()) {
+            val match = matches.singleOrNull()
+            if (match.isNullOrEmpty() || !used.add(match)) throw AmbiguousImports()
+            aliases[id] = match
+        }
+    }
+    return aliases
+}
+
+private class AmbiguousImports : Exception()
 
 private fun wire(book: BeeBookData, file: MirrorFile): ByteArray {
     val wallets = book.accounts.associate { it.name to it.currency }
@@ -161,14 +189,18 @@ internal class BeeMirror(private val app: Context) {
                         try { decode(raw, etag, book) } finally { raw.fill(0) }
                     }
                     require(previous == null || file.id == previous)
-                    val local = book.portable()
+                    val local = book.portable().toMutableMap()
+                    val aliases = matchImports(local, file.rows)
+                    aliases.forEach { (remoteId, localId) ->
+                        local[remoteId] = requireNotNull(local.remove(localId)).copy(id = remoteId)
+                    }
                     val overlap = file.rows.keys.intersect(local.keys)
                     val different = overlap.filter { file.rows[it] != local[it] }
                     val missing = baseline.count { (it in local) != (it in file.rows) }
-                    Merge(file, library.revision, local, different, missing, local.size - overlap.size, file.rows.size - overlap.size)
+                    Merge(file, library.revision, local, aliases, different, missing, local.size - overlap.size, file.rows.size - overlap.size)
                 }
                 choices.clear()
-                if (!automatic || fetched.conflicts.isNotEmpty() || fetched.missing > 0) {
+                if (!automatic || fetched.aliases.isNotEmpty() || fetched.conflicts.isNotEmpty() || fetched.missing > 0) {
                     preview = fetched
                     message = if (automatic) "有改动或删除需要核对，请打开「数据」。" else "请确认目标和合并范围。"
                     return
@@ -182,11 +214,12 @@ internal class BeeMirror(private val app: Context) {
                 if (id !in next || choices[id] == true) next[id] = row
             }
             val merged = merge.file.copy(rows = next)
-            val changes = next != merge.local
+            val changes = merge.aliases.isNotEmpty() || next != merge.local
             val candidate = withContext(Dispatchers.Default) {
                 val original = book.entries.associateBy { it.id }
                 val entries = next.values.map { row ->
-                    if (merge.local[row.id] == row) original.getValue(row.id) else row.copy(receipt = original[row.id]?.receipt)
+                    val old = original[merge.aliases[row.id] ?: row.id]
+                    if (merge.local[row.id] == row) requireNotNull(old).copy(id = row.id) else row.copy(receipt = old?.receipt)
                 }
                 library.replacing(book.copy(entries = emptyList()).accept(entries)).also { it.validate() }
             }
@@ -209,7 +242,11 @@ internal class BeeMirror(private val app: Context) {
                 else "已核对 ${next.size} 笔 · " + java.time.LocalTime.now().withNano(0)
             if (changes) save(candidate)
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) {
+        catch (_: AmbiguousImports) {
+            preview = null
+            auto = false
+            message = "未确认同步结果。同一导入单号对应多笔流水，请先核对两端的导入批次。"
+        } catch (_: Exception) {
             preview = null
             message = "未确认同步结果。请核对网络、密码、账户币种及服务的 ETag 支持。跨币种转账需先在两端设置转入账户。"
             auto = false
@@ -238,13 +275,26 @@ internal class BeeMirror(private val app: Context) {
             TextButton(onClick = { scope.launch { sync(library, false, false, save) } }) { Text("读取远端并核对") }
             preview?.let { p ->
                 Text("本机独有 ${p.uploads} · 远端独有 ${p.downloads} · 同一笔有差异 ${p.conflicts.size}")
-                Text("两端独有的流水将全部保留，包括曾在另一端删除的记录。相同内容不同编号会作为不同流水。")
+                if (p.aliases.isNotEmpty()) {
+                    Text("识别到 ${p.aliases.size} 笔同源导入。确认后每笔只保留一份，沿用远端编号，本机小票会保留。")
+                }
+                Text("其余独有的流水将全部保留，包括曾在另一端删除的记录。不同单号的相同内容仍会保留。")
                 if (p.file.etag == null) Text("将创建新的加密文件。")
                 p.conflicts.forEach { id ->
                     val a = p.local.getValue(id)
                     val b = p.file.rows.getValue(id)
-                    Text("${a.day} · ${a.title} ↔ ${b.day} · ${b.title}")
-                    if (!library.hidden) Text("本机 ${beePlain(a.amount)} ${a.currency} ${a.note}\n远端 ${beePlain(b.amount)} ${b.currency} ${b.note}")
+                    if (!library.hidden) {
+                        fun describe(r: BeeRow) = listOfNotNull(
+                            "${r.date} · ${r.title} · ${beePlain(r.amount)} ${r.currency}",
+                            r.account.takeIf(String::isNotEmpty),
+                            if (r.transfer) "→ ${r.toAccount} 到账 ${beePlain(r.toAmount)}" else null,
+                            r.tags.joinToString(" ") { "#$it" }.ifBlank { null },
+                            r.note.ifBlank { null },
+                            if (r.noBudget && !r.transfer) "不计预算" else null,
+                            if (r.noStats && !r.transfer) "不计统计" else null,
+                        ).joinToString("  ")
+                        Text("本机 ${describe(a)}\n远端 ${describe(b)}")
+                    }
                     Row {
                         TextButton(onClick = { choices[id] = false }) { Text(if (choices[id] == false) "✓ 保留本机" else "保留本机") }
                         TextButton(onClick = { choices[id] = true }) { Text(if (choices[id] == true) "✓ 采用远端" else "采用远端") }

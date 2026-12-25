@@ -237,8 +237,18 @@ internal fun beeDigest(value: String): String {
 }
 
 private fun BeeRow.fingerprint() = beeDigest(copy(id = "").toString()).take(24)
-private fun BeeRow.contentKey() = listOf(date.withNano(0), kind, amount, currency, category, account, toAccount, note)
+private fun BeeRow.contentKey() = listOf(date.withNano(0), kind, amount, currency, category, account, toAccount, toAmount, note)
 private val batchPattern = Regex("I-([a-f0-9]{32})-([a-f0-9]{24})-([a-f0-9]{24})")
+internal fun beeImportKey(id: String): String? = batchPattern.matchEntire(id)?.groupValues?.get(1)
+
+// Both platforms use the same second-resolution civil time and decimal integer fields.
+// Length-prefix text to keep a literal separator in the note or account unambiguous.
+private fun BeeRow.noOrderKey(): String {
+    val parts = listOf(date.withNano(0).format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME),
+        kind, amount.toString(), currency, category, account, toAccount, toAmount.toString(), note)
+    return beeDigest(parts.joinToString("") { "${it.toByteArray().size}:$it" }).take(32)
+}
+
 internal fun BeeBookData.importGroups() = entries.mapNotNull { row ->
     val parts = batchPattern.matchEntire(row.id)?.groupValues ?: return@mapNotNull null
     if (parts[3] == row.fingerprint()) parts[2] to row.id else null
@@ -307,7 +317,8 @@ internal fun BeeTable.plan(book: BeeBookData): BeeBatch {
             if (transfer) {
                 require(dest.isNotBlank() && account.isNotBlank() && dest != account)
                 val target = assigned[dest] ?: currency
-                require(get(15).isBlank() || target == get(15))
+                require(get(15).isBlank() || target == get(15).uppercase())
+                require(target == currency || (get(13).isNotBlank() && get(15).isNotBlank()))
                 require(to in 1..BEE_MONEY_LIMIT && (currency != target || to == amount))
             } else require(dest.isBlank())
             val row = BeeRow(kind, amount, currency, billDate(get(0)), baseAmount = base,
@@ -320,8 +331,11 @@ internal fun BeeTable.plan(book: BeeBookData): BeeBatch {
             require(row.date.year in 1900..2200 && row.note.length <= 1024 && row.tags.size <= 32)
             require((row.tags + listOf(row.account, row.toAccount, row.category)).all { it.length <= 64 && it.none(Char::isISOControl) })
             val origin = get(11)
-            val key = if (origin.isNotEmpty()) beeDigest("$source|$origin").take(32)
-                else beeDigest("row|" + row.contentKey()).take(32)
+            val key = when {
+                origin.isEmpty() -> row.noOrderKey()
+                source == "litz" -> beeImportKey(origin) ?: beeDigest("litz|$origin").take(32)
+                else -> beeDigest("$source|$origin").take(32)
+            }
             if (origin in known || key in existing || row.contentKey() in old) duplicates++ else {
                 existing.add(key)
                 if (account.isNotBlank()) assigned[account] = currency

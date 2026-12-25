@@ -242,7 +242,7 @@ internal fun LocalEditor(ui: BeeLocalState, edit: BeePane.Edit) {
             if (draft.active && due <= LocalDateTime.now()) {
                 Notice("计划已到期。保存会从 ${draft.day} 起补记，每轮每项最多 366 笔。", true)
             }
-            Small("仅记入本机账本，绝不会发起扣款。暂停后重新启用会补记到期流水，请先核对下次日期。", lines = 5)
+            Small("仅记入本机账本，不会发起扣款。恢复时跳过暂停期间的入账日期。", lines = 5)
         }
         LocalChooseTags(book, draft)
         LocalField("备注", draft.note, limit = 1_024) { draft.note = it }

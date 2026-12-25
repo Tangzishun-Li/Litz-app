@@ -208,6 +208,27 @@ fn content(r: &Row) -> String {
         .unwrap_or_default(),
     )
 }
+// Mirror BeeBillFiles.noOrderKey. Preserve embedded punctuation in user input.
+fn no_order_key(row: &Row) -> String {
+    let kind = match row.kind {
+        Kind::Expense => "expense", Kind::Income => "income", Kind::Transfer => "transfer",
+    };
+    let date = Zone::Local.show(row.at).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let amount = row.amount.to_string();
+    let incoming = if row.kind == Kind::Transfer { row.received() } else {0}.to_string();
+    let mut body = String::new();
+    for value in [date.as_str(),kind,&amount,&row.currency,&row.category,&row.account,
+        &row.to_account,&incoming,&row.note] {
+        body.push_str(&value.len().to_string());
+        body.push(':');
+        body.push_str(value);
+    }
+    digest(body)
+}
+pub(super) fn source_keys(id: &str) -> impl Iterator<Item=String> {
+    parts(id).map(|p| p.0.to_owned()).into_iter().chain(std::iter::once(digest(format!("litz|{id}"))[..32].to_owned()))
+}
+
 fn parts(id: &str) -> Option<(&str, &str, &str)> {
     let mut it = id.split('-');
     if it.next()? != "I" {
@@ -400,7 +421,9 @@ impl Table {
                 Ok(mut value) => {
                     let original = get(11);
                     let key = if original.is_empty() {
-                        content(&value)
+                        no_order_key(&value)
+                    } else if source == "litz" {
+                        source_keys(original).next().ok_or(CHANGED)?
                     } else {
                         digest(format!("{source}|{original}"))
                     };
