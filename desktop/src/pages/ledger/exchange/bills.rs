@@ -102,7 +102,7 @@ pub fn csv(book: &LocalBook) -> Result<Vec<u8>> {
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string(),
             row.kind.label().into(),
-            amount.clone(),
+            amount,
             row.currency.clone(),
             row.category.clone(),
             row.account.clone(),
@@ -117,10 +117,10 @@ pub fn csv(book: &LocalBook) -> Result<Vec<u8>> {
             u8::from(row.no_budget).to_string(),
             row.id.clone(),
             number(row.base(&book.currency), 4),
-            if transfer { amount } else { String::new() },
+            if transfer { number(row.received(), 4) } else { String::new() },
             book.currency.clone(),
             if transfer {
-                row.currency.clone()
+                row.received_currency().to_owned()
             } else {
                 String::new()
             },
@@ -201,6 +201,8 @@ fn content(r: &Row) -> String {
             &r.category,
             &r.account,
             &r.to_account,
+            r.received_currency(),
+            r.received(),
             &r.note,
         ))
         .unwrap_or_default(),
@@ -332,13 +334,15 @@ impl Table {
                     get(3).to_ascii_uppercase()
                 };
                 require(local::currency_code(&currency), "币种无效")?;
-                if transfer {
-                    require(
-                        (get(15).is_empty() || get(15) == currency)
-                            && (get(13).is_empty() || sum(get(13))? == amount),
-                        "转账币种或转入金额不一致",
-                    )?;
-                }
+                let (to_currency, to_amount) = if transfer {
+                    let target = if get(15).is_empty() { currency.clone() } else { get(15).to_ascii_uppercase() };
+                    require(local::currency_code(&target), "转入币种无效")?;
+                    require(target == currency || !get(13).is_empty(), "跨币转账缺少实际到账金额")?;
+                    let received = if get(13).is_empty() { amount } else { sum(get(13))? };
+                    (target, Some(received))
+                } else {
+                    (String::new(), None)
+                };
                 let native =
                     if currency != book.currency && get(14) == book.currency && !get(12).is_empty()
                     {
@@ -382,6 +386,8 @@ impl Table {
                     category: category.into(),
                     account: get(5).into(),
                     to_account: get(6).into(),
+                    to_currency,
+                    to_amount,
                     tags: labels,
                     note: notes.join(" · "),
                     no_stats: transfer || flag(get(9))?,

@@ -62,7 +62,7 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn password(ui: &mut Ui, title: &str, value: &mut String) {
+fn password(ui: &mut Ui, title: &str, value: &mut String) -> bool {
     let mut edit = TextEdit::singleline(value)
         .hint_text(title)
         .char_limit(8192)
@@ -70,6 +70,7 @@ fn password(ui: &mut Ui, title: &str, value: &mut String) {
         .show(ui);
     edit.state.clear_undoer();
     edit.state.store(ui.ctx(), edit.response.id);
+    edit.response.changed()
 }
 
 impl Ledger {
@@ -132,7 +133,7 @@ impl Ledger {
             }
             3 => {
                 let (assets, debt) = book
-                    .totals(&book.balances(Some(Local::now().date_naive())))
+                    .totals(&book.balances(None))
                     .ok()?;
                 Some((
                     format!("净资产  {}", cash(assets - debt)),

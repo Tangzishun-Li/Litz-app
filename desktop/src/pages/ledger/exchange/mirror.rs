@@ -13,7 +13,7 @@ use std::{
 use tokio::sync::oneshot;
 use zeroize::{Zeroize, Zeroizing};
 
-const BAD: &str = "请核对两端的文件、密码、本位币、汇率和同币种转账账户。";
+const BAD: &str = "请核对两端的文件、密码、本位币、汇率和转入账户币种。";
 const ADDRESS: &str = "请使用同一 HTTPS 文件的访问地址。签名读写地址不能附带其他登录信息。";
 const NETWORK_ERROR: &str =
     "同步未确认，请核对网络、授权、对象版本和强 ETag 支持，重新读取后再操作。";
@@ -92,6 +92,8 @@ struct Entry {
     date: String,
     account: String,
     to_account: String,
+    #[serde(default)]
+    to_currency: String,
     to_amount: Amount,
     category: String,
     tags: Vec<String>,
@@ -114,7 +116,8 @@ impl Entry {
                 .to_string(),
             account: row.account.clone(),
             to_account: row.to_account.clone(),
-            to_amount: if transfer { row.amount } else { 0 },
+            to_currency: if transfer { row.received_currency().to_owned() } else { String::new() },
+            to_amount: if transfer { row.received() } else { 0 },
             category: if transfer {
                 String::new()
             } else {
@@ -139,9 +142,10 @@ impl Entry {
                 && (1..=90_000_000_000_000).contains(&self.amount)
                 && (1..=90_000_000_000_000).contains(&self.base_amount)
                 && (if self.kind == Kind::Transfer {
-                    self.amount == self.to_amount && self.category.is_empty()
+                    (1..=90_000_000_000_000).contains(&self.to_amount) && self.category.is_empty()
+                        && self.no_stats && self.no_budget
                 } else {
-                    self.to_amount == 0 && self.to_account.is_empty()
+                    self.to_amount == 0 && self.to_account.is_empty() && self.to_currency.is_empty()
                 }),
             BAD,
         )?;
@@ -158,6 +162,8 @@ impl Entry {
                 .to_utc(),
             account: self.account.clone(),
             to_account: self.to_account.clone(),
+            to_currency: self.to_currency.clone(),
+            to_amount: (self.kind == Kind::Transfer).then_some(self.to_amount),
             category: self.category.clone(),
             tags: self.tags.clone(),
             note: self.note.clone(),
@@ -289,6 +295,9 @@ impl Work {
         )?;
         let mut rows = BTreeMap::new();
         for mut entry in f.entries {
+            if entry.kind == Kind::Transfer && entry.to_currency.is_empty() {
+                entry.to_currency.clone_from(&entry.currency);
+            }
             let row = entry.row()?;
             self.book.validate_row(&row)?;
             entry.date = Zone::Local
@@ -534,10 +543,16 @@ impl Panel {
     pub(super) fn ui(&mut self, ui: &mut Ui, book: &LocalBook) -> Result<()> {
         ui.strong("跨端加密流水同步");
         ui.label("仅本次打开账本期间连接。同一文件、密码和本位币。仅合并流水，不传附件、期初余额、周期计划和云端凭证。");
+        ui.label("跨币种转账请先在两端设置汇率，建立同名、同币种的转入账户。");
         if self.channel.is_none() && self.preview.is_none() && self.job.is_none() {
             ui.label("填写支持强 ETag 和条件写入的 HTTPS WebDAV 文件，或 S3、Supabase S3 兼容的同一对象签名读写地址。");
             ui.horizontal_wrapped(|ui| {
-                password(ui, "文件地址或签名 GET", &mut self.config.read);
+                if password(ui, "文件地址或签名 GET", &mut self.config.read) {
+                    self.config.write.zeroize();
+                    self.config.user.zeroize();
+                    self.config.token.zeroize();
+                    self.config.secret.zeroize();
+                }
                 password(ui, "签名 PUT · WebDAV 留空", &mut self.config.write);
                 password(ui, "WebDAV 用户名 · 可留空", &mut self.config.user);
                 password(ui, "访问密码或令牌 · 签名地址留空", &mut self.config.token);
