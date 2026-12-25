@@ -291,54 +291,7 @@ fn cloud_filter_allows(filter: CloudFilter, bound: bool) -> bool {
     }
 }
 
-fn wall_feature(
-    ui: &mut Ui,
-    id: &str,
-    title: &str,
-    subtitle: &str,
-    kind: ArtKind,
-    badge: &str,
-    action: Option<&str>,
-) -> bool {
-    let mut clicked = false;
-    card(ui).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            clicked |= art_tile(ui, id, None, 64., kind).clicked();
-            ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 4.).max(60.));
-                ui.horizontal_wrapped(|ui| {
-                    clicked |= ui
-                        .add(
-                            Label::new(RichText::new(title).strong().size(16.))
-                                .sense(egui::Sense::click()),
-                        )
-                        .clicked();
-                    if !badge.is_empty() {
-                        ui.label(RichText::new(badge).size(12.).strong().color(accent(ui)));
-                    }
-                });
-                clicked |= ui
-                    .add(
-                        Label::new(RichText::new(subtitle).weak().size(12.5))
-                            .wrap()
-                            .sense(egui::Sense::click()),
-                    )
-                    .clicked();
-                if let Some(label) = action {
-                    clicked |= ui
-                        .add(
-                            Button::new(RichText::new(label).strong().size(12.5).color(accent(ui)))
-                                .frame(false),
-                        )
-                        .clicked();
-                }
-            });
-        });
-    });
-    clicked
-}
-fn is_heart_name(name: &str) -> bool {
+pub(super) fn is_heart_name(name: &str) -> bool {
     let s = name.split_whitespace().collect::<String>();
     s.ends_with("喜欢的音乐")
         || s.ends_with("喜歡的音樂")
@@ -482,6 +435,7 @@ impl Music {
                     .inner_margin(8)
                     .show(ui, |ui| {
                         ui.set_width(cover_side);
+                        ui.set_min_height(cover_side + 80.);
                         ui.spacing_mut().item_spacing.y = 4.;
                         let kind = if card.heart {
                             ArtKind::Heart
@@ -577,11 +531,15 @@ impl Music {
     }
 
     pub(super) fn cloud_page(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        self.cloud.enter(cx.store);
+        if self.cloud.open.is_some() {
+            self.cloud_open_ui(ui);
+            return;
+        }
         ScrollArea::vertical()
             .id_salt(("music.cloud", self.cloud.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.cloud.enter(cx.store);
                 let busy = self.cloud.busy();
                 let width = ui.available_width();
                 let mut refresh = false;
@@ -663,49 +621,12 @@ impl Music {
                         None,
                     ),
                 };
-                let mut heart_clicked = false;
-                let mut service_clicked = false;
-                if width >= 560. {
-                    ui.columns(2, |cols| {
-                        heart_clicked = wall_feature(
-                            &mut cols[0],
-                            "cloud-heart",
-                            "我喜欢的音乐",
-                            &heart_sub,
-                            ArtKind::Heart,
-                            "红心",
-                            heart_action,
-                        );
-                        service_clicked = wall_feature(
-                            &mut cols[1],
-                            "cloud-service",
-                            "已授权服务",
-                            &service_sub,
-                            ArtKind::Bound,
-                            if bound { "已绑定" } else { "未授权" },
-                            service_action,
-                        );
-                    });
-                } else {
-                    heart_clicked = wall_feature(
-                        ui,
-                        "cloud-heart",
-                        "我喜欢的音乐",
-                        &heart_sub,
-                        ArtKind::Heart,
-                        "红心",
-                        heart_action,
-                    );
-                    service_clicked = wall_feature(
-                        ui,
-                        "cloud-service",
-                        "已授权服务",
-                        &service_sub,
-                        ArtKind::Bound,
-                        if bound { "已绑定" } else { "未授权" },
-                        service_action,
-                    );
-                }
+                let show_heart=|ui:&mut Ui| landing::source_tile(ui,true,"我喜欢的音乐",&heart_sub,heart_action);
+                let show_service=|ui:&mut Ui| landing::source_tile(ui,false,
+                    if bound {"已授权服务"}else{"连接歌单服务"},&service_sub,service_action);
+                let (heart_clicked,service_clicked)=if width>=560.{
+                    ui.columns(2,|cols|(show_heart(&mut cols[0]),show_service(&mut cols[1])))
+                }else{(show_heart(ui),show_service(ui))};
                 if heart_clicked {
                     match &heart {
                         Some(HeartTarget::Local(item)) => go = Some(item.destination.clone()),
@@ -723,28 +644,13 @@ impl Music {
                     }
                 }
 
-                self.cloud_open_ui(ui);
-
+                ui.add_space(4.);
                 ui.horizontal_wrapped(|ui| {
-                    let desired = if width < 520. {
-                        (width - 12.).clamp(120., 300.)
-                    } else {
-                        240.
-                    };
-                    let query_id = ("music.cloud.query", self.cloud.view.value());
-                    let _field = ui.add(
-                        TextEdit::singleline(&mut self.cloud.query)
-                            .id_salt(query_id)
-                            .char_limit(80)
-                            .hint_text("搜索歌单名称")
-                            .desired_width(desired),
-                    );
-                    if !self.cloud.query.is_empty() && ui.button("清除").clicked() {
-                        self.cloud.query.clear();
-                    }
+                    search_box(ui, ("music.cloud.query", self.cloud.view.value()),
+                        &mut self.cloud.query, "搜索歌单名称", width.min(330.), 80);
                     for filter in [CloudFilter::All, CloudFilter::Bound, CloudFilter::Local] {
                         if ui
-                            .selectable_label(self.cloud.filter == filter, filter.label())
+                            .add(filter_button(ui, filter.label(), self.cloud.filter == filter))
                             .clicked()
                         {
                             self.cloud.filter = filter;
@@ -758,18 +664,6 @@ impl Music {
                 if cloud_filter_allows(filter, true) {
                     for entry in &self.cloud.entries {
                         if cloud_search_match(&entry.name, &query) {
-                            let opened_track = if self
-                                .cloud
-                                .open
-                                .as_ref()
-                                .is_some_and(|open| open.key == entry.key)
-                            {
-                                self.matched
-                                    .as_ref()
-                                    .and_then(|matched| matched.playable.first().cloned())
-                            } else {
-                                None
-                            };
                             cards.push(WallCard {
                                 key: entry.key.clone(),
                                 title: entry.name.clone(),
@@ -779,7 +673,7 @@ impl Music {
                                 heart: self.db.heart_entry.as_deref() == Some(entry.key.as_str())
                                     || is_heart_name(&entry.name),
                                 destination: None,
-                                track: opened_track,
+                                track: None,
                             });
                         }
                     }

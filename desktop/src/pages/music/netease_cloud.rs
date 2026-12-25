@@ -3,12 +3,10 @@
 //! playlist remains an explicit user action.
 use super::{
     bridge::Snapshot,
-    views::*,
     work::{Job, Stop},
     *,
 };
 use crate::pages::devices;
-use egui::{Label, RichText, ScrollArea, Ui};
 use reqwest::{
     header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE},
     redirect::Policy,
@@ -50,6 +48,7 @@ pub(super) struct CloudEntry {
 pub(super) struct CloudOpen {
     pub(super) key: String,
     pub(super) snapshot: Snapshot,
+    pub(super) songs: songbook::SongView,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -326,6 +325,7 @@ impl Cloud {
         }
         self.message = None;
         self.open = Some(CloudOpen {
+            songs: Default::default(),
             key: data.key,
             snapshot: data.snapshot,
         });
@@ -524,146 +524,6 @@ fn fetch_open(
     )?;
     stop.check()?;
     decode_open(&bytes, scope, key, when)
-}
-
-impl Music {
-    pub(super) fn cloud_open_ui(&mut self, ui: &mut Ui) {
-        if self.cloud.open.is_none() {
-            return;
-        }
-        if self.matched.is_none() {
-            let mapping = self
-                .cloud
-                .open
-                .as_ref()
-                .map(|open| open.snapshot.mapping(&self.db));
-            self.matched = mapping;
-        }
-        let mut play: Option<usize> = None;
-        let mut save = false;
-        let mut close = false;
-        let view = self.cloud.view.value();
-        let card_width = detail_width(ui.available_width());
-        {
-            let Some(open) = self.cloud.open.as_ref() else {
-                return;
-            };
-            let Some(matched) = self.matched.as_ref() else {
-                return;
-            };
-            ui.scope(|ui| {
-                ui.set_max_width(card_width);
-                ui.set_min_width(card_width);
-                ui.add_space(9.);
-                ui.add(Label::new(RichText::new(&open.snapshot.title).strong().size(19.)).wrap());
-                ui.add_space(4.);
-                card(ui).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    if open.snapshot.songs.is_empty() {
-                        ui.label("这个歌单为空，没有曲目。");
-                        if link(ui, "关闭").clicked() {
-                            close = true;
-                        }
-                        return;
-                    }
-                    muted(
-                        ui,
-                        format!(
-                            "共 {} 首 · 可播放 {} 首 · 缺少音频或版本不唯一 {} 首",
-                            open.snapshot.songs.len(),
-                            matched.playable.len(),
-                            matched.missing()
-                        ),
-                    );
-                    if matched.playable.is_empty() {
-                        ui.label("没有在本机或飞牛曲库找到可播放的匹配录音。");
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if !matched.playable.is_empty() {
-                            if primary(ui, "播放已匹配曲目").clicked() {
-                                play = Some(0);
-                            }
-                            if link(ui, "已匹配曲目另存为歌单").clicked() {
-                                save = true;
-                            }
-                        }
-                        if link(ui, "关闭").clicked() {
-                            close = true;
-                        }
-                    });
-                    ScrollArea::vertical()
-                        .id_salt(("music.cloud.open", &open.key, view))
-                        .max_height(360.)
-                        .auto_shrink([false, false])
-                        .show_rows(ui, 49., open.snapshot.songs.len(), |ui, range| {
-                            for i in range {
-                                let song = &open.snapshot.songs[i];
-                                let by = format!("{} · {}", song.artist, song.album);
-                                ui.push_id(i, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if let Some(slot) = matched.slots.get(i).copied().flatten()
-                                        {
-                                            if link(ui, "播放").clicked() {
-                                                play = Some(slot);
-                                            }
-                                        } else {
-                                            muted(ui, "待匹配");
-                                        }
-                                        ui.vertical(|ui| {
-                                            ui.set_max_width((ui.available_width() - 4.).max(60.));
-                                            let title = ui
-                                                .add(
-                                                    Label::new(
-                                                        RichText::new(&song.title)
-                                                            .strong()
-                                                            .color(accent(ui)),
-                                                    )
-                                                    .truncate()
-                                                    .sense(egui::Sense::click()),
-                                                )
-                                                .on_hover_text(&song.title);
-                                            if title.clicked() {
-                                                if let Some(slot) =
-                                                    matched.slots.get(i).copied().flatten()
-                                                {
-                                                    play = Some(slot);
-                                                }
-                                            }
-                                            muted(ui, &by);
-                                        });
-                                    });
-                                });
-                            }
-                        });
-                });
-            });
-        }
-        if let Some(index) = play {
-            if let Some(matched) = self.matched.as_ref() {
-                let ids = matched.playable.clone();
-                if !ids.is_empty() {
-                    let at = index.min(ids.len() - 1);
-                    self.play_list(ids, at);
-                }
-            }
-        } else if save {
-            if let Some(matched) = self.matched.as_ref() {
-                let ids = matched.playable.clone();
-                if !ids.is_empty() {
-                    let title = self
-                        .cloud
-                        .open
-                        .as_ref()
-                        .map(|open| open.snapshot.title.clone())
-                        .unwrap_or_default();
-                    self.new_list(title, ids);
-                }
-            }
-        } else if close {
-            self.cloud.open = None;
-            self.matched = None;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -874,6 +734,7 @@ mod tests {
             count: 1,
         }];
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: "b".repeat(24),
             snapshot: Snapshot::netease_cloud("第一张", &[], 1).unwrap(),
         });
@@ -898,6 +759,7 @@ mod tests {
             count: 0,
         });
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: "e".repeat(24),
             snapshot: Snapshot::netease_cloud("第三张", &[], 3).unwrap(),
         });
@@ -959,6 +821,7 @@ mod tests {
             count: 1,
         }];
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: "f".repeat(24),
             snapshot: Snapshot::netease_cloud("旧歌单", &[], 1).unwrap(),
         });
@@ -1022,6 +885,7 @@ mod tests {
             count: 2,
         }];
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: key.clone(),
             snapshot: Snapshot::netease_cloud("合成长歌单", &[], 1).unwrap(),
         });
@@ -1078,6 +942,7 @@ mod tests {
         }];
         cloud.scope = Some(scope.clone());
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: key.clone(),
             snapshot: Snapshot::netease_cloud("新账号歌单", &[], 2).unwrap(),
         });

@@ -782,6 +782,7 @@ fn page_queries_survive_same_account_and_clear_on_auth_or_disable() {
         count: 3,
     }];
     app.cloud.open = Some(super::netease_cloud::CloudOpen {
+        songs: Default::default(),
         key: key.clone(),
         snapshot: super::bridge::Snapshot::netease_cloud("同账号歌单", &[], 1).unwrap(),
     });
@@ -892,6 +893,7 @@ fn long_cloud_detail_fits_narrow_and_keyboard_back_closes_it_before_leaving() {
         count: 1,
     }];
     app.cloud.open = Some(super::netease_cloud::CloudOpen {
+        songs: Default::default(),
         key: key.clone(),
         snapshot,
     });
@@ -1035,4 +1037,105 @@ fn wide_music_content_caps_cards_and_sparse_items_leave_whitespace() {
             assert_visible_text_fits(out, 1400., label);
         }
     }
+}
+#[test]
+fn details_and_preferences_fit_and_back_preserves_playlist_and_queue() {
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.restore(cx.store);
+    let t = recording(&"合成长歌名".repeat(12));
+    app.index_tracks(vec![t.clone()]);
+    app.db.queue.add(t.id.clone(), false);
+    let before = queue_shape(&app);
+    app.go(Tab::Cloud);
+    let ctx = egui::Context::default();
+    crate::shell::configure(&ctx);
+    for width in [360., 470., 960.] {
+        for panel in [
+            details::Panel::Song(t.id.clone()),
+            details::Panel::Preferences,
+        ] {
+            app.panel = Some(panel);
+            let out = ctx.run(input(width), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    app.ui(ui, &mut cx);
+                    assert!(ui.min_rect().right() <= width + 2.);
+                });
+            });
+            assert_visible_text_fits(out, width, "song detail/settings");
+            assert!(app.back());
+            assert_eq!(app.tab, Tab::Cloud);
+            assert!(app.panel.is_none());
+            assert_eq!(before, queue_shape(&app));
+        }
+    }
+}
+
+#[test]
+fn clicking_a_playlist_title_starts_at_that_occurrence_and_details_leave_it_alone() {
+    let ctx = egui::Context::default();
+    crate::shell::configure(&ctx);
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.restore(cx.store);
+    app.cloud.enter(cx.store);
+    let mut a = recording("合成前奏");
+    let mut b = recording("合成尾声");
+    // A deliberately absent source exercises queue dispatch without opening an audio device.
+    a.source = Source::Local(cx.store.dir().join("absent-a.wav"));
+    b.source = Source::Local(cx.store.dir().join("absent-b.wav"));
+    app.index_tracks(vec![a.clone(), b.clone()]);
+    let rows = ["合成前奏", "未匹配样例", "合成尾声"].map(|name| {
+        json!({
+            "name":name,"ar":[{"name":"乐手"}],"al":{"name":"有声"},"dt":191000
+        })
+    });
+    app.cloud.open = Some(netease_cloud::CloudOpen {
+        key: "f".repeat(24),
+        snapshot: Snapshot::netease_cloud("合成歌单", &rows, 1).unwrap(),
+        songs: Default::default(),
+    });
+    app.go(Tab::Cloud);
+    let mut click = |app: &mut Music, title: &str| {
+        let mut pos = egui::Pos2::ZERO;
+        for press in [None, None, Some(true), Some(false)] {
+            let mut raw = input(976.);
+            if let Some(pressed) = press {
+                raw.events.push(egui::Event::PointerMoved(pos));
+                raw.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let output = ctx.run(raw, |ctx| {
+                CentralPanel::default().show(ctx, |ui| app.ui(ui, &mut cx));
+            });
+            if press.is_none() {
+                pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|item| match &item.shape {
+                        egui::Shape::Text(t) if t.galley.text() == title => {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .expect("visible song title");
+            }
+        }
+    };
+    click(&mut app, "合成尾声");
+    assert_eq!(app.db.queue.ids(), [a.id, b.id]);
+    assert_eq!(app.db.queue.index, 1);
+    assert!(app.player.is_some());
+    let before = queue_shape(&app);
+    click(&mut app, "未匹配样例");
+    assert!(matches!(app.panel, Some(details::Panel::Missing(_))));
+    assert_eq!(before, queue_shape(&app));
+    assert!(app.back());
+    assert!(app.cloud.open.is_some());
 }

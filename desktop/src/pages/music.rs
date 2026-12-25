@@ -3,6 +3,7 @@
 mod art;
 mod bridge;
 mod controls;
+mod details;
 mod files;
 mod landing;
 mod library;
@@ -10,8 +11,10 @@ mod lyrics;
 mod nas;
 mod netease;
 mod netease_cloud;
+mod offline;
 mod play;
 mod screens;
+mod songbook;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -65,7 +68,7 @@ fn desktop_identity(store: &Store) -> Option<String> {
 fn page_has_search(tab: &Tab) -> bool {
     matches!(
         tab,
-        Tab::All | Tab::Recent | Tab::Frequent | Tab::Hearts | Tab::List(_)
+        Tab::All | Tab::Offline | Tab::Recent | Tab::Frequent | Tab::Hearts | Tab::List(_)
     )
 }
 
@@ -74,6 +77,7 @@ enum Tab {
     #[default]
     Home,
     All,
+    Offline,
     Recent,
     Frequent,
     Hearts,
@@ -176,6 +180,8 @@ pub struct Music {
     share: netease::Share,
     cloud: netease_cloud::Cloud,
     art: art::Art,
+    offline: offline::Offline,
+    panel: Option<details::Panel>,
     words: art::Words,
     tab: Tab,
     previous: Vec<Tab>,
@@ -198,6 +204,7 @@ impl Music {
         if self.loaded {
             return;
         }
+        self.offline.init(store);
         self.view_auth = Some(desktop_identity(store));
         self.cloud_view = Some(self.cloud.view.value());
         let state = store.get::<State>(KEY);
@@ -237,6 +244,7 @@ impl Music {
     }
 
     fn go(&mut self, dest: Tab) {
+        self.panel = None;
         if dest == self.tab {
             return;
         }
@@ -288,6 +296,7 @@ impl Music {
     /// Clear local page queries and scroll memory while retaining the queue,
     /// playback and saved library records.
     fn clear_local_page_state(&mut self) {
+        self.panel = None;
         self.search.zeroize();
         self.search.clear();
         for query in self.page_queries.values_mut() {
@@ -329,6 +338,9 @@ impl Music {
         }
         self.matched = None;
         self.creating_for = None;
+        if dest == Tab::Offline {
+            self.offline.refresh();
+        }
         self.tab = dest;
         self.focus_words = false;
         self.follow = true;
@@ -341,6 +353,9 @@ impl Music {
         }
     }
     pub fn back(&mut self) -> bool {
+        if self.panel.take().is_some() {
+            return true;
+        }
         if self.focus_words {
             self.focus_words = false;
             return true;
@@ -478,7 +493,15 @@ impl Music {
         if self.db.queue.ms >= t.duration && t.duration > 0 {
             self.db.queue.ms = 0;
         }
-        self.player = Some(Player::start(t, profile, self.db.queue.ms, self.db.volume));
+        // Swap only the decoder input. The queue, exports and history keep the original ID and source.
+        let input = self.decoder_input(t);
+        let profile = profile.filter(|_| matches!(input.source, Source::Nas { .. }));
+        self.player = Some(Player::start(
+            input,
+            profile,
+            self.db.queue.ms,
+            self.db.volume,
+        ));
         self.db.hidden = false;
         self.follow = true;
         self.dirty = true;
@@ -566,17 +589,20 @@ impl Music {
         let ended = p.ended();
         if ready {
             if let Some(track) = self.db.current().cloned() {
-                let stat = self.db.stats.entry(track.id.clone()).or_default();
                 if !self.started {
                     self.started = true;
-                    stat.last = now_ms();
-                    stat.count = stat.count.saturating_add(1);
-                    if let Err(e) = bridge::publish_history(store, &track, stat.last) {
-                        self.tell(e);
+                    if !self.db.skip_history {
+                        let stat = self.db.stats.entry(track.id.clone()).or_default();
+                        stat.last = now_ms();
+                        stat.count = stat.count.saturating_add(1);
+                        if let Err(e) = bridge::publish_history(store, &track, stat.last) {
+                            self.tell(e);
+                        }
                     }
                     self.changed("queue");
                 } else {
-                    if delta < 5000 {
+                    if delta < 5000 && !self.db.skip_history {
+                        let stat = self.db.stats.entry(track.id.clone()).or_default();
                         stat.played = stat.played.saturating_add(delta);
                     }
                     if self.published.is_none_or(|t| t.elapsed().as_secs() >= 15)
@@ -638,10 +664,12 @@ impl Music {
         }
         self.sync_cloud_state();
         self.poll_tasks(cx.store);
+        self.poll_offline();
         self.poll_share();
         self.pulse(cx.store);
         let drawing = self.art.poll(ctx) | self.words.poll();
         if drawing
+            || self.offline.busy()
             || self.tasks.busy()
             || self.share.busy()
             || self.cloud.busy()

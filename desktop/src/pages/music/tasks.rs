@@ -218,6 +218,7 @@ impl Music {
         store
             .set_secret(nas::SECRET, raw.as_ref().map(|s| s.as_str()))
             .map_err(|_| "无法保存飞牛连接，原连接已保留")?;
+        let mut cleanup_failed = false;
         let account_changed = self.db.nas_account.as_deref() != next.as_ref().map(Profile::scope);
         if let Some(old) = self.db.nas_account.clone() {
             if next.as_ref().map(Profile::scope) != Some(&old) {
@@ -230,6 +231,18 @@ impl Music {
                 }
                 self.undo = None;
                 bridge::detach_nas(store, &self.db, &mut self.export);
+                self.offline.cancel();
+                self.offline.refresh();
+                let saved = self.offline.library(&self.db).0.clone();
+                for id in saved {
+                    if let Some(track) = self.db.tracks.get(&id) {
+                        if matches!(&track.source, Source::Nas { account, .. } if account == &old)
+                            && self.offline.remove(track).is_err()
+                        {
+                            cleanup_failed = true;
+                        }
+                    }
+                }
                 self.db.forget_account(&old);
             }
         }
@@ -254,6 +267,9 @@ impl Music {
             self.browse(nas::Query::default());
         } else {
             self.tell("已移除本机飞牛连接");
+        }
+        if cleanup_failed {
+            self.tell("连接已更新，部分旧账号副本未能清除，已解除关联");
         }
         Ok(())
     }

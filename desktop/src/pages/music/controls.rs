@@ -115,7 +115,7 @@ impl Music {
             self.advance(false, false);
         }
     }
-    fn gain(&mut self, ui: &mut Ui) {
+    pub(super) fn gain(&mut self, ui: &mut Ui) {
         let color = accent(ui);
         ui.visuals_mut().selection.bg_fill = color;
         ui.spacing_mut().slider_width = 88.;
@@ -327,7 +327,7 @@ impl Music {
         });
     }
 
-    fn timer_menu(&mut self, ui: &mut Ui) {
+    pub(super) fn timer_menu(&mut self, ui: &mut Ui) {
         let title = match self.timer {
             Timer::Off => "定时".into(),
             Timer::End => "本曲后停止".into(),
@@ -377,6 +377,9 @@ impl Music {
                 ui.label(RichText::new(&t.title).size(21.).strong());
                 self.star(ui, &t);
                 self.track_menu(ui, &t, None);
+                if ui.add(filter_button(ui, "歌曲详情与离线", true)).clicked() {
+                    self.panel = Some(details::Panel::Song(t.id.clone()));
+                }
                 muted(ui, format!("{}  ·  {status}", t.label()));
             });
             muted(ui, t.byline());
@@ -453,6 +456,10 @@ impl Music {
 
     fn play_options(&mut self, ui: &mut Ui, narrow: bool) {
         ui.menu_button("播放选项", |ui| {
+            if ui.button("播放与网络设置").clicked() {
+                self.panel = Some(details::Panel::Preferences);
+                ui.close_menu();
+            }
             if narrow {
                 ui.horizontal(|ui| {
                     ui.label("音量");

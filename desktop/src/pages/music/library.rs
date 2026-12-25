@@ -378,6 +378,7 @@ pub(super) struct Library {
     pub volume: f32,
     pub hidden: bool,
     pub nas_art: bool,
+    pub skip_history: bool,
     pub nas_account: Option<String>,
     pub heart_entry: Option<String>,
 }
@@ -393,6 +394,7 @@ impl Default for Library {
             volume: 0.65,
             hidden: false,
             nas_art: true,
+            skip_history: false,
             nas_account: None,
             heart_entry: None,
         }

@@ -103,15 +103,9 @@ fn keyline(p: &Painter, r: Rect, radius: u8, color: Color, hot: bool) {
     }
 }
 
-fn feature(ui: &mut Ui, left: bool, status: &str, h: f32, cover: Option<TextureHandle>) -> bool {
-    let title = if left {
-        "我喜欢的音乐"
-    } else {
-        "飞牛音乐"
-    };
-    let (r, hit) = tap(ui, h, title);
-    let p = ui.painter_at(r);
-    let (a, b, fg, sub, ring) = match (left, ui.visuals().dark_mode) {
+pub(super) fn feature_background(p: &Painter, r: Rect, left: bool, dark: bool) -> (Color, Color) {
+    let h = r.height();
+    let (a, b, fg, sub, ring) = match (left, dark) {
         (true, false) => (
             rgb(255, 232, 222),
             rgb(255, 197, 194),
@@ -134,7 +128,7 @@ fn feature(ui: &mut Ui, left: bool, status: &str, h: f32, cover: Option<TextureH
             Color::from_white_alpha(28),
         ),
     };
-    gradient(&p, r, 19., a, b);
+    gradient(p, r, 19., a, b);
     let center = r.right_top() + vec2(-9., 9.);
     for i in 0..=5 {
         let radius = h * (0.17 + 0.081 * i as f32);
@@ -143,6 +137,55 @@ fn feature(ui: &mut Ui, left: bool, status: &str, h: f32, cover: Option<TextureH
             .collect();
         p.add(Shape::line(arc, (1.4, ring)));
     }
+    (fg, sub)
+}
+
+pub(super) fn source_tile(
+    ui: &mut Ui,
+    heart_tile: bool,
+    title: &str,
+    subtitle: &str,
+    action: Option<&str>,
+) -> bool {
+    let (r, hit) = tap(ui, 106., title);
+    let p = ui.painter_at(r);
+    let (fg, sub) = feature_background(&p, r, heart_tile, ui.visuals().dark_mode);
+    let at = r.left_top() + vec2(29., 28.);
+    if heart_tile {
+        heart(&p, at, 24.);
+    } else {
+        nas_mark(&p, at, 23.);
+    }
+    text(&p, at + vec2(23., 0.), 19., fg, title);
+    songbook::line(
+        &p,
+        r.left_top() + vec2(18., 58.),
+        r.width() - 34.,
+        13.5,
+        sub,
+        subtitle,
+    );
+    if let Some(label) = action {
+        text(&p, r.left_bottom() + vec2(18., -21.), 13., fg, label);
+        keyline(&p, r, 19, fg, hit.hovered() || hit.has_focus());
+        hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(subtitle)
+            .clicked()
+    } else {
+        hit.on_hover_text(subtitle);
+        false
+    }
+}
+
+fn feature(ui: &mut Ui, left: bool, status: &str, h: f32, cover: Option<TextureHandle>) -> bool {
+    let title = if left {
+        "我喜欢的音乐"
+    } else {
+        "飞牛音乐"
+    };
+    let (r, hit) = tap(ui, h, title);
+    let p = ui.painter_at(r);
+    let (fg, sub) = feature_background(&p, r, left, ui.visuals().dark_mode);
     let tiny = r.width() < 257.;
     let pad = if tiny { 16. } else { 22. };
     let x = r.left() + pad;
@@ -308,7 +351,7 @@ fn shortcut(ui: &mut Ui, kind: Quick, sub: &str) -> bool {
     hit.clicked()
 }
 
-fn disc(p: &Painter, c: Pos2, edge: f32) {
+pub(super) fn disc(p: &Painter, c: Pos2, edge: f32) {
     p.circle_filled(c, edge * 0.5, rgb(25, 45, 65));
     for i in 0..9 {
         p.circle_stroke(
@@ -324,14 +367,43 @@ fn disc(p: &Painter, c: Pos2, edge: f32) {
 // A geometric sleeve for empty state and missing art. No placeholder titles,
 // no imitation of a real album or network lookup for an unrecognised song.
 pub(super) fn paper_sleeve(p: &Painter, r: Rect, tone: usize) {
-    let (a, b, ink) = match tone % 4 {
-        0 => (rgb(254, 225, 182), rgb(238, 141, 128), rgb(41, 100, 97)),
-        1 => (rgb(195, 236, 237), rgb(113, 181, 179), rgb(28, 70, 88)),
-        2 => (rgb(208, 215, 247), rgb(137, 147, 199), rgb(49, 56, 111)),
-        _ => (rgb(247, 216, 212), rgb(219, 126, 150), rgb(85, 50, 85)),
+    let (a, b, ink) = match tone % 6 {
+        0 => (rgb(255, 237, 192), rgb(255, 222, 171), rgb(37, 120, 115)),
+        1 => (rgb(29, 82, 87), rgb(38, 135, 141), rgb(255, 214, 159)),
+        2 => (rgb(23, 51, 83), rgb(89, 124, 164), rgb(255, 212, 150)),
+        3 => (rgb(248, 218, 195), rgb(218, 139, 128), rgb(131, 61, 63)),
+        4 => (rgb(73, 66, 102), rgb(147, 113, 152), rgb(255, 208, 190)),
+        _ => (rgb(71, 92, 80), rgb(152, 169, 120), rgb(255, 226, 161)),
     };
     let edge = r.width();
-    gradient(p, r, edge * 0.09, a, b);
+    gradient(p, r, edge * 0.14, a, b);
+    // Small unillustrated albums use the record, waves and arches from the phone shelves.
+    if tone % 3 == 0 {
+        disc(p, r.center(), edge * 0.76);
+        for n in 0..3 {
+            let pt = r.center() + vec2(0., (n as f32 - 1.) * edge * 0.12);
+            line(p, pt, pt + vec2(edge * 0.46, 0.), b, edge * 0.07);
+        }
+        return;
+    }
+    if tone % 3 == 1 {
+        p.circle_filled(
+            r.left_top() + vec2(edge * 0.31, edge * 0.30),
+            edge * 0.17,
+            ink,
+        );
+        for n in 0..4 {
+            let wave = (0..=24)
+                .map(|i| {
+                    let t = i as f32 / 24.;
+                    r.left_top()
+                        + edge * vec2(t, 0.60 + 0.068 * n as f32 + 0.083 * (t * TAU - 1.75).cos())
+                })
+                .collect();
+            p.add(Shape::line(wave, (edge * 0.029, ink)));
+        }
+        return;
+    }
     let c = r.left_top() + vec2(edge * 0.72, edge * 0.30);
     p.circle_filled(c, edge * 0.13, rgb(255, 246, 215));
     let points = [
@@ -399,7 +471,7 @@ pub(super) fn art_palette(seed: &str) -> usize {
     (hash as usize) % 6
 }
 
-fn playlist_cover(p: &Painter, r: Rect, seed: &str, kind: ArtKind) {
+pub(super) fn playlist_cover(p: &Painter, r: Rect, seed: &str, kind: ArtKind) {
     let palettes = [
         (rgb(39, 83, 85), rgb(131, 194, 164), rgb(237, 244, 224)),
         (rgb(72, 63, 112), rgb(179, 150, 203), rgb(252, 231, 200)),
