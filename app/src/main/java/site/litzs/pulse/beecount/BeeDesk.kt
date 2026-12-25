@@ -233,6 +233,7 @@ internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
                 }
             } else if (book == null || period == null) {
                 item { Section(if (set.ledgers.isEmpty()) "还没有可用账本" else "选择账本") }
+                item { BeeShareLinks(model) }
                 if (set.conflicts > 0) item { BeeConflicts(set.conflicts) }
                 if (set.ledgers.isEmpty() && set.conflicts == 0) {
                     item { Notice("请在原版创建账本或检查访问权限，再回到这里刷新。") }

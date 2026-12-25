@@ -188,6 +188,7 @@ internal fun BeeOverlay(model: BeeState, files: BeeCloudFiles? = null) {
                                 BeeSheet.CONNECTION -> BeeConnect(model)
                                 BeeSheet.LEDGERS -> {
                                     BeeConflicts(model.books?.conflicts ?: 0)
+                                    BeeShareLinks(model)
                                     model.books?.ledgers?.forEach { book ->
                                         BeeBook(book, !model.busy) { model.choose(book.id) }
                                     }

@@ -146,11 +146,7 @@ internal fun BeeCloudPanel(model: BeeState, files: BeeCloudFiles?) {
                         " · 支出 " + money(total(EntryType.EXPENSE), book.currency), lines = 3)
                 }
             }
-            val context = LocalContext.current
-            Small("邀请、加入或调整权限需要在原版完成，Litz 不代发邀请。", lines = 4)
-            BeeAction("打开原版管理成员", Modifier.fillMaxWidth(), enabled = ready) {
-                launchOriginal(context, model, model.site != null)
-            }
+            BeeShareLinks(model)
         }
         BeeRoute.FILES -> if (files != null) BeeCloudFileForm(model, files, write)
         BeeRoute.PLAN -> BeeImportReview(model, books, panel.record, write) { preview = it }
@@ -172,6 +168,25 @@ internal fun BeeCloudPanel(model: BeeState, files: BeeCloudFiles?) {
             }
         }
         BeeRoute.DOWNLOAD -> BeeReceiptPreview(panel)
+    }
+}
+
+@Composable
+internal fun BeeShareLinks(model: BeeState) {
+    val context = LocalContext.current
+    val site = model.site
+    Small("在原版账本页选择「加入共享账本」。所有者可从账本的「成员/邀请」生成或撤销邀请码、移除成员。浏览器需单独登录。", lines = 7)
+    if (site == null) {
+        Small("请先在连接设置填写原版 HTTPS 网页，也可打开原版 App。", lines = 4)
+        BeeAction("打开原版 App", Modifier.fillMaxWidth(), Panel, Tide, !model.busy) {
+            launchOriginal(context, model, false)
+        }
+        return
+    }
+    val base = site.encodedPath.trimEnd('/').substringBefore("/app/").removeSuffix("/app").removeSuffix("/login")
+    val ledgers = site.newBuilder().encodedPath(base + "/app/ledgers").build()
+    BeeAction("加入共享账本或管理邀请", Modifier.fillMaxWidth(), Panel, Tide, !model.busy) {
+        launchOriginal(context, model, true, ledgers)
     }
 }
 

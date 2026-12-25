@@ -186,7 +186,11 @@ private fun localCandidates(blob: BeeUpload, books: Books, offset: Int): Pair<JS
     val book = requireNotNull(books.current)
     val zone = ZoneId.systemDefault()
     val format = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss").withResolverStyle(java.time.format.ResolverStyle.STRICT)
-    for (row in rows.drop(1 + offset).take(200)) {
+    for (values in rows.drop(1 + offset).take(200)) {
+        val row = values.map { value ->
+            if (value.startsWith("'") && value.drop(1).trimStart().firstOrNull()?.let { it in "=+-@'" } == true)
+                value.drop(1) else value
+        }
         beeCheck(row.size == header.size && row[11].isNotBlank() && row[11].length <= 255)
         val type = when (row[1]) {
             "收入" -> "income"
@@ -212,7 +216,9 @@ private fun localCandidates(blob: BeeUpload, books: Books, offset: Int): Pair<JS
             if (row[4].isNotBlank()) item.put("category", row[4])
             if (row[12].isNotBlank()) item.put("native_amount", row[12].toBigDecimal())
         }
-        if (row[7].isNotBlank()) item.put("tags", JSONArray(row[7].split('|')))
+        if (row[7].isNotBlank()) item.put("tags", JSONArray(row[7].split('|').map {
+            it.replace("%7C", "|").replace("%25", "%")
+        }))
         val source = JSONObject().put("source_system", "litz").put("source_id", row[11])
         candidates.put(JSONObject().put("transaction", item).put("sources", JSONArray().put(source)))
     }
