@@ -103,6 +103,49 @@ class DesktopGrantTests(unittest.TestCase):
         status, raw = self.send(HTTP_AUTHORIZATION="Bearer " + token)
         return status, json.loads(raw) if raw else None
 
+    def test_extended_desktop_reads_are_separate_scoped_and_revocable(self):
+        self.app.reading = dict(cpu=17, memory=45, disk=33, cores=8, memory_gb=12,
+                                seen=int(time.time()), private="not-for-projection")
+        base, _ = self.enroll(["monitor"])
+        self.assertNotIn("disk", self.get(base)[1]["nodes"][0])
+        full, device = self.enroll(["monitor", "details", "ops"])
+        status, listing = self.link(v=2, action="status")
+        self.assertEqual(200, status)
+        self.assertNotIn("details", listing["supported"])
+        self.assertIn("ops", listing["extraSupported"])
+        row = next(d for d in listing["devices"] if d["device"] == device)
+        self.assertEqual(["monitor"], row["grants"])
+        self.assertEqual(["details", "ops"], row["extraGrants"])
+        node = self.get(full)[1]["nodes"][0]
+        self.assertEqual(33, node["disk"])
+        self.assertNotIn("private", node)
+        self.assertEqual(400, self.link(v=2, action="issue", grants=["processes"])[0])
+        def read(token, path="summary", **kw):
+            return self.send(PATH + "/insights/" + path, HTTP_AUTHORIZATION="Bearer " + token, **kw)[0]
+        self.assertEqual(403, read(base))
+        self.assertEqual(403, read(full, "nas"))
+        self.assertEqual(403, read(full, "processes/seoul"))
+        self.assertEqual(401, read(full, scheme="http"))
+        self.assertEqual(405, read(full, method="POST"))
+        with patch.object(gateway.ops.Ops, "enabled", return_value=True), patch.object(
+                self.app.ops, "summary", return_value={"v": 1}), patch.object(
+                self.app.ops, "history", return_value={}), patch.object(
+                self.app.ops, "events", return_value={}):
+            self.assertEqual(200, read(full))
+            self.assertEqual(200, read(full, "history/nas"))
+            self.assertEqual(200, read(full, "events/0"))
+            for path in ("report", "history/unknown", "events/-1", "events/9223372036854775808"):
+                self.assertEqual(404, read(full, path))
+            self.assertEqual(200, self.link(v=2, action="revoke", device=device)[0])
+            self.assertEqual(401, read(full))
+        extra, _ = self.enroll(["monitor", "processes", "nas"])
+        with patch.object(self.app.db, "phone", return_value={"waiting": True}) as phone, patch.object(
+                gateway.gateway_status, "read", return_value=b"{}"):
+            self.assertEqual(200, read(extra, "processes/seoul"))
+            phone.assert_called_once_with("/processes/seoul")
+            self.assertEqual(200, read(extra, "nas"))
+            self.assertEqual(403, read(extra))
+
     def test_matrix_filters_each_read_only_project(self):
         desktop_grants.sync_netease_scope(self.root, "a" * 32)
         windows, win_dev = self.enroll(["monitor", "usage"])

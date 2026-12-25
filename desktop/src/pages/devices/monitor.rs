@@ -5,7 +5,7 @@ use super::{
 };
 use egui::{vec2, Align, Color32, Frame, Layout, RichText, Ui};
 
-fn secondary(ui: &Ui) -> Color32 {
+pub(super) fn secondary(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
         Color32::from_rgb(162, 185, 203)
     } else {
@@ -102,7 +102,13 @@ fn contours(ui: &Ui, center: egui::Pos2, width: f32, ink: Color32) {
     }
 }
 
-pub(super) fn dashboard(ui: &mut Ui, cx: &mut Context<'_>, report: &Report) {
+pub(super) fn dashboard(
+    ui: &mut Ui,
+    cx: &mut Context<'_>,
+    report: &Report,
+    insights: &super::Insights,
+) -> Option<String> {
+    let mut opened = None;
     let time = now();
     let visible: Vec<_> = report
         .nodes
@@ -163,7 +169,7 @@ pub(super) fn dashboard(ui: &mut Ui, cx: &mut Context<'_>, report: &Report) {
                 "没有匹配的设备"
             },
         );
-        return;
+        return None;
     }
 
     ui.scope(|ui| {
@@ -174,15 +180,23 @@ pub(super) fn dashboard(ui: &mut Ui, cx: &mut Context<'_>, report: &Report) {
         for row in visible.chunks(columns) {
             ui.columns(columns, |cols| {
                 for (col, host) in cols.iter_mut().zip(row) {
-                    col.push_id(&host.id, |ui| host_card(ui, host, time));
+                    if col
+                        .push_id(&host.id, |ui| {
+                            host_card(ui, host, time, insights.host_status(&host.id))
+                        })
+                        .inner
+                    {
+                        opened = Some(host.id.clone());
+                    }
                 }
             });
         }
     });
     ui.add_space(6.);
+    opened
 }
 
-fn host_card(ui: &mut Ui, host: &Host, time: i64) {
+fn host_card(ui: &mut Ui, host: &Host, time: i64, inspection: Option<&str>) -> bool {
     let live = host.live(time);
     let quiet = secondary(ui);
     let ink = if live { accent(ui) } else { quiet };
@@ -191,7 +205,7 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64) {
     } else {
         Color32::from_rgb(56, 106, 185)
     };
-    Frame::new()
+    let card = Frame::new()
         .fill(ui.visuals().window_fill)
         .corner_radius(16)
         .inner_margin(16)
@@ -199,6 +213,7 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64) {
             ui.set_width(ui.available_width().max(1.));
             ui.spacing_mut().item_spacing = vec2(9., 7.);
             ui.spacing_mut().interact_size.y = 20.;
+            ui.style_mut().interaction.selectable_labels = false;
             ui.horizontal(|ui| {
                 mark_icon(ui, Mark::Server, ink);
                 let name_width = (ui.available_width() - 61.).max(1.);
@@ -226,6 +241,16 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64) {
                     );
                 });
             });
+            if let Some(status) = inspection {
+                ui.colored_label(
+                    if status == "巡检正常" {
+                        accent(ui)
+                    } else {
+                        super::insights::warn(ui)
+                    },
+                    RichText::new(status).size(14.),
+                );
+            }
             ui.add_space(3.);
             let load_color = |color: Color32| {
                 if live {
@@ -236,12 +261,32 @@ fn host_card(ui: &mut Ui, host: &Host, time: i64) {
             };
             metric(ui, "CPU", host.cpu_percent, load_color(accent(ui)));
             metric(ui, "内存", host.memory_percent, load_color(memory));
-            detail(
-                ui,
-                host.measured_at
-                    .map_or_else(|| "尚无采样".into(), |t| format!("上次采样  {}", stamp(t))),
-            );
-        });
+            ui.horizontal(|ui| {
+                detail(
+                    ui,
+                    host.measured_at
+                        .map_or_else(|| "尚无采样".into(), |t| format!("上次采样  {}", stamp(t))),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new("详情 ›").size(13.).color(ink));
+                });
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    card.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            format!("{} · 设备详情", host.name),
+        )
+    });
+    if card.hovered() || card.has_focus() {
+        ui.painter()
+            .rect_stroke(card.rect, 16, (1.5, accent(ui)), egui::StrokeKind::Inside);
+    }
+    card.clicked()
 }
 
 fn metric(ui: &mut Ui, label: &str, percent: Option<f64>, color: Color32) {

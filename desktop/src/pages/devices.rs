@@ -1,6 +1,8 @@
 //! Desktop device, quota and traffic panels. None of these modules publish to sync.
 mod ai;
 mod gateway;
+mod insights;
+use insights::{Insights, View};
 mod meter;
 mod monitor;
 mod net;
@@ -621,6 +623,7 @@ pub struct Devices {
     next_upload: Option<Instant>,
     last_upload: Option<i64>,
     meter: Meter,
+    insights: Insights,
 }
 
 impl Devices {
@@ -679,6 +682,7 @@ impl Devices {
     }
 
     fn apply(&mut self, store: &mut Store, report: Report) -> Result<()> {
+        self.insights.record(store, self.read.as_ref(), &report);
         store.remove(CODEX_CACHE);
         let codex = report
             .subscriptions
@@ -690,6 +694,14 @@ impl Devices {
             store.put(CODEX_CACHE, &sub).map_err(|_| SAVE_ERROR)?;
         }
         Ok(())
+    }
+
+    fn revoke_read(&mut self, store: &mut Store) {
+        self.auto_read = false;
+        self.report = None;
+        self.insights.clear(store);
+        self.revoked = true;
+        store.remove(CODEX_CACHE);
     }
 
     fn complete(
@@ -707,9 +719,7 @@ impl Devices {
                 self.auto_read = false;
             }
             if matches!(outcome, Err(net::REVOKED)) && !uploading {
-                self.report = None;
-                self.revoked = true;
-                cx.store.remove(CODEX_CACHE);
+                self.revoke_read(cx.store);
             }
         }
         match outcome? {
@@ -733,7 +743,9 @@ impl Devices {
                     self.last_upload = None;
                     cx.notice = Some("已登记，尚未上传本机负载".into());
                 } else {
+                    self.insights.clear(cx.store);
                     self.read = Some(keys);
+                    self.insights.restore(cx.store, self.read.as_ref());
                     self.revoked = false;
                     cx.notice = Some("只读连接已保存".into());
                     if let Some(report) = report {
@@ -756,11 +768,21 @@ impl Devices {
         if !self.loaded {
             self.problem = self.restore(cx.store).err();
             self.blocked = self.problem.is_some();
+            self.insights.restore(cx.store, self.read.as_ref());
             if !self.blocked && self.read.is_some() && cx.store.get::<bool>(ON_OPEN) == Some(true) {
                 self.refresh(cx.store, ctx);
             }
         }
         self.meter.tick(ctx);
+        if !self.blocked && !self.revoked && !self.pairing {
+            if let Err(e) = self.insights.tick(ctx, cx, self.read.as_ref()) {
+                if !self.uploading {
+                    self.work = None;
+                }
+                self.revoke_read(cx.store);
+                self.problem = Some(e);
+            }
+        }
         if !self.meter.running() {
             self.auto_upload = false;
         }
@@ -818,7 +840,7 @@ impl Devices {
         if self.pairing {
             return false;
         }
-        self.form.take().is_some() || self.forget.take().is_some()
+        self.form.take().is_some() || self.forget.take().is_some() || self.insights.back()
     }
 
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
@@ -843,6 +865,7 @@ impl Devices {
         } else {
             self.auto_read = false;
             self.read = None;
+            self.insights.clear(store);
             self.report = None;
             self.revoked = false;
         }
@@ -964,9 +987,25 @@ impl Devices {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         page(
             ui,
-            ("devices", self.form.is_some() || self.forget.is_some()),
+            (
+                "devices",
+                self.form.is_some() || self.forget.is_some(),
+                self.insights.view.clone(),
+            ),
             |ui| {
                 let show_dashboard = self.form.is_none() && self.forget.is_none();
+                if show_dashboard && self.insights.view != View::List {
+                    if self.insights.subpage(ui, cx, self.report.as_ref())
+                        && self.work.is_none()
+                        && !self.blocked
+                    {
+                        self.refresh(cx.store, ui.ctx())
+                    }
+                    if let Some(e) = self.problem {
+                        error(ui, e)
+                    }
+                    return;
+                }
                 if let Some(report) = self.report.as_ref().filter(|_| show_dashboard) {
                     let enabled = self.read.is_some() && self.work.is_none() && !self.blocked;
                     if monitor::heading(ui, report.generated_at, enabled) {
@@ -1002,11 +1041,15 @@ impl Devices {
                     });
                 }
                 if show_dashboard {
+                    self.insights.shortcuts(ui);
+                    self.insights.subpage(ui, cx, self.report.as_ref());
                     ui.add_enabled_ui(!self.uploading, |ui| {
                         self.meter.ui(ui, cx.store.dir(), cx.store.is_preview())
                     });
                     if let Some(report) = &self.report {
-                        monitor::dashboard(ui, cx, report);
+                        if let Some(id) = monitor::dashboard(ui, cx, report, &self.insights) {
+                            self.insights.go(View::Device(id));
+                        }
                     }
                 }
                 if self.form.is_none()

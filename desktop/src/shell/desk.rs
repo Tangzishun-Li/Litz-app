@@ -109,6 +109,15 @@ impl Shell {
                 ui.add_space(6.);
                 if home {
                     self.hero(ui);
+                    if live(&self.store, Devices)
+                        && self
+                            .sessions
+                            .devices
+                            .as_mut()
+                            .is_some_and(|d| d.ops_summary(ui))
+                    {
+                        self.go(Devices);
+                    }
                     if !self.store.is_preview()
                         && self.store.secret("sync.session.v1").is_none()
                         && live(&self.store, Sync)
@@ -378,6 +387,17 @@ impl Shell {
     pub(super) fn widgets(&mut self, ctx: &egui::Context) {
         if self.store.is_preview() {
             return;
+        }
+        if live(&self.store, Devices)
+            && self
+                .sessions
+                .devices
+                .as_mut()
+                .is_some_and(|d| d.ops_widget(ctx, &mut self.store))
+        {
+            self.go(Devices);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         for p in self.prefs.floating.clone() {
             if !live(&self.store, p) || p == Ledger {
