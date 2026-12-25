@@ -3,12 +3,10 @@
 //! playlist remains an explicit user action.
 use super::{
     bridge::Snapshot,
-    views::*,
     work::{Job, Stop},
     *,
 };
 use crate::pages::devices;
-use egui::{Label, RichText, ScrollArea, Ui};
 use reqwest::{
     header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE},
     redirect::Policy,
@@ -50,6 +48,7 @@ pub(super) struct CloudEntry {
 pub(super) struct CloudOpen {
     pub(super) key: String,
     pub(super) snapshot: Snapshot,
+    pub(super) songs: songbook::SongView,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -69,6 +68,7 @@ struct ListData {
 }
 
 struct OpenData {
+    streams: Vec<String>,
     scope: String,
     key: String,
     snapshot: Snapshot,
@@ -95,6 +95,8 @@ struct OpenReply {
     scope: String,
     name: String,
     tracks: Vec<Value>,
+    #[serde(default)]
+    streams: Vec<String>,
 }
 
 #[derive(Default)]
@@ -106,6 +108,7 @@ pub(super) struct Cloud {
     pub(super) query: String,
     pub(super) view: ViewSalt,
     identity: Option<String>,
+    pub(super) streams: Vec<String>,
     scope: Option<String>,
     entered: bool,
     pending_auto: bool,
@@ -132,6 +135,18 @@ impl CloudFilter {
 }
 
 impl Cloud {
+    pub(super) fn access(&self, store: &Store) -> Option<super::online::Access> {
+        let auth = devices::desktop_read(store)?;
+        if self.identity.as_ref() != Some(&auth.identity) || self.streams.is_empty() {
+            return None;
+        }
+        Some(super::online::Access {
+            auth: std::sync::Arc::new(auth),
+            scope: self.scope.clone()?,
+            key: self.open.as_ref()?.key.clone(),
+        })
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -148,6 +163,7 @@ impl Cloud {
         if matches!(self.loading.as_ref(), Some(Loading::Open(_))) {
             self.job = None;
             self.loading = None;
+            self.streams.clear();
             self.open = None;
             true
         } else {
@@ -232,6 +248,7 @@ impl Cloud {
             return;
         };
         let key = key.to_owned();
+        self.streams.clear();
         self.open = None;
         self.message = None;
         self.loading = Some(Loading::Open(key.clone()));
@@ -265,6 +282,7 @@ impl Cloud {
         self.job = None;
         self.loading = None;
         self.entries.clear();
+        self.streams.clear();
         self.open = None;
         self.scope = None;
         self.query.zeroize();
@@ -313,6 +331,7 @@ impl Cloud {
         }
         self.message = None;
         // A manual refresh can remove a playlist even when the account is unchanged.
+        self.streams.clear();
         self.open = None;
         self.scope = Some(data.scope);
         self.entries = data.entries;
@@ -325,7 +344,9 @@ impl Cloud {
             return;
         }
         self.message = None;
+        self.streams = data.streams;
         self.open = Some(CloudOpen {
+            songs: Default::default(),
             key: data.key,
             snapshot: data.snapshot,
         });
@@ -336,6 +357,7 @@ impl Cloud {
         if clear {
             self.clear_account_state();
         } else if matches!(loading, Some(Loading::Open(_))) {
+            self.streams.clear();
             self.open = None;
         }
         self.message = Some(error);
@@ -405,7 +427,14 @@ fn decode_open(bytes: &[u8], scope: &str, key: &str, when: i64) -> Outcome<OpenD
     }
     let snapshot =
         Snapshot::netease_cloud(&reply.name, &reply.tracks, when).map_err(|_| INVALID)?;
+    if !reply.streams.is_empty()
+        && (reply.streams.len() != snapshot.songs.len()
+            || reply.streams.iter().any(|v| !hex(v, 24)))
+    {
+        return Err(INVALID);
+    }
     Ok(OpenData {
+        streams: reply.streams,
         scope: reply.scope,
         key: key.to_owned(),
         snapshot,
@@ -435,7 +464,29 @@ fn net_error(error: reqwest::Error) -> &'static str {
     }
 }
 
-fn request(auth: &devices::DesktopRead, body: Value, stop: &Stop) -> Outcome<Vec<u8>> {
+pub(super) fn request(auth: &devices::DesktopRead, body: Value, stop: &Stop) -> Outcome<Vec<u8>> {
+    let mut bytes = Vec::new();
+    transfer(auth, body, stop, false, |chunk, _| {
+        bytes.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
+pub(super) fn transfer(
+    auth: &devices::DesktopRead,
+    body: Value,
+    stop: &Stop,
+    ipv4: bool,
+    mut consume: impl FnMut(&[u8], Option<u64>) -> Outcome<()>,
+) -> Outcome<()> {
+    let audio = body["op"] == "play";
+    let media = audio || body["op"] == "words";
+    let limit = if audio {
+        32 * 1024 * 1024
+    } else {
+        MAX_RESPONSE
+    };
     let url = endpoint(auth)?;
     let body = serde_json::to_vec(&body).map_err(|_| UNAVAILABLE)?;
     stop.check()?;
@@ -444,20 +495,26 @@ fn request(auth: &devices::DesktopRead, body: Value, stop: &Stop) -> Outcome<Vec
         .build()
         .map_err(|_| UNAVAILABLE)?;
     runtime.block_on(async {
-        let client = Client::builder()
+        let mut builder = Client::builder();
+        if ipv4 {
+            builder = builder.local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+        }
+        let client = builder
             .no_proxy()
             .retry(reqwest::retry::never())
             .https_only(true)
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(6))
-            .timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(if audio { 180 } else { 12 }))
+            .read_timeout(Duration::from_secs(18))
             .http1_only()
             .build()
             .map_err(|_| UNAVAILABLE)?;
         let request = client
             .post(url)
             .bearer_auth(auth.token.as_str())
-            .header(ACCEPT, "application/json")
+            .header("X-Litz-Playback", "1")
+            .header(ACCEPT, if audio { "audio/*" } else { "application/json" })
             .header(CONTENT_TYPE, "application/json")
             .header(CACHE_CONTROL, "no-store")
             .header(ACCEPT_ENCODING, "identity")
@@ -466,31 +523,55 @@ fn request(auth: &devices::DesktopRead, body: Value, stop: &Stop) -> Outcome<Vec
             let mut response = request.send().await.map_err(net_error)?;
             let status = response.status().as_u16();
             if status != 200 {
+                if media {
+                    return Err(match status {
+                        401 | 403 => "请确认服务器已为当前设备开启在线播放",
+                        409 => "歌单或账号已变化，请刷新后重试",
+                        413 => "音频超过在线大小限制",
+                        429 => "音乐服务忙，请稍后重试",
+                        404 => "服务器尚未支持在线播放",
+                        300..=399 => REDIRECT,
+                        _ => "网易云暂时无法提供这首歌的音频或歌词",
+                    });
+                }
                 return Err(http_error(status));
             }
-            if !response
+            let mime = response
                 .headers()
                 .get(CONTENT_TYPE)
-                .and_then(|h| h.to_str().ok())
-                .and_then(|s| s.split(';').next())
-                .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
-            {
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if audio {
+                if !(mime.starts_with("audio/")
+                    || matches!(mime.as_str(), "application/octet-stream" | "video/mp4"))
+                {
+                    return Err("服务器没有返回可播放的音频");
+                }
+            } else if mime != "application/json" {
                 return Err(INVALID);
             }
-            if response
-                .content_length()
-                .is_some_and(|len| len > MAX_RESPONSE as u64)
-            {
+            let total = response.content_length();
+            if total.is_some_and(|len| len > limit as u64) {
                 return Err(TOO_LARGE);
             }
-            let mut bytes = Vec::new();
+            let mut size = 0usize;
             while let Some(chunk) = response.chunk().await.map_err(net_error)? {
-                if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE {
+                stop.check()?;
+                size = size.saturating_add(chunk.len());
+                if size > limit {
                     return Err(TOO_LARGE);
                 }
-                bytes.extend_from_slice(&chunk);
+                consume(&chunk, total)?;
             }
-            Ok(bytes)
+            if size == 0 || total.is_some_and(|n| n != size as u64) {
+                return Err(UNAVAILABLE);
+            }
+            Ok(())
         };
         let cancel = async {
             loop {
@@ -526,152 +607,30 @@ fn fetch_open(
     decode_open(&bytes, scope, key, when)
 }
 
-impl Music {
-    pub(super) fn cloud_open_ui(&mut self, ui: &mut Ui) {
-        if self.cloud.open.is_none() {
-            return;
-        }
-        if self.matched.is_none() {
-            let mapping = self
-                .cloud
-                .open
-                .as_ref()
-                .map(|open| open.snapshot.mapping(&self.db));
-            self.matched = mapping;
-        }
-        let mut play: Option<usize> = None;
-        let mut save = false;
-        let mut close = false;
-        let view = self.cloud.view.value();
-        let card_width = detail_width(ui.available_width());
-        {
-            let Some(open) = self.cloud.open.as_ref() else {
-                return;
-            };
-            let Some(matched) = self.matched.as_ref() else {
-                return;
-            };
-            ui.scope(|ui| {
-                ui.set_max_width(card_width);
-                ui.set_min_width(card_width);
-                ui.add_space(9.);
-                ui.add(Label::new(RichText::new(&open.snapshot.title).strong().size(19.)).wrap());
-                ui.add_space(4.);
-                card(ui).show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    if open.snapshot.songs.is_empty() {
-                        ui.label("这个歌单为空，没有曲目。");
-                        if link(ui, "关闭").clicked() {
-                            close = true;
-                        }
-                        return;
-                    }
-                    muted(
-                        ui,
-                        format!(
-                            "共 {} 首 · 可播放 {} 首 · 缺少音频或版本不唯一 {} 首",
-                            open.snapshot.songs.len(),
-                            matched.playable.len(),
-                            matched.missing()
-                        ),
-                    );
-                    if matched.playable.is_empty() {
-                        ui.label("没有在本机或飞牛曲库找到可播放的匹配录音。");
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if !matched.playable.is_empty() {
-                            if primary(ui, "播放已匹配曲目").clicked() {
-                                play = Some(0);
-                            }
-                            if link(ui, "已匹配曲目另存为歌单").clicked() {
-                                save = true;
-                            }
-                        }
-                        if link(ui, "关闭").clicked() {
-                            close = true;
-                        }
-                    });
-                    ScrollArea::vertical()
-                        .id_salt(("music.cloud.open", &open.key, view))
-                        .max_height(360.)
-                        .auto_shrink([false, false])
-                        .show_rows(ui, 49., open.snapshot.songs.len(), |ui, range| {
-                            for i in range {
-                                let song = &open.snapshot.songs[i];
-                                let by = format!("{} · {}", song.artist, song.album);
-                                ui.push_id(i, |ui| {
-                                    ui.horizontal(|ui| {
-                                        if let Some(slot) = matched.slots.get(i).copied().flatten()
-                                        {
-                                            if link(ui, "播放").clicked() {
-                                                play = Some(slot);
-                                            }
-                                        } else {
-                                            muted(ui, "待匹配");
-                                        }
-                                        ui.vertical(|ui| {
-                                            ui.set_max_width((ui.available_width() - 4.).max(60.));
-                                            let title = ui
-                                                .add(
-                                                    Label::new(
-                                                        RichText::new(&song.title)
-                                                            .strong()
-                                                            .color(accent(ui)),
-                                                    )
-                                                    .truncate()
-                                                    .sense(egui::Sense::click()),
-                                                )
-                                                .on_hover_text(&song.title);
-                                            if title.clicked() {
-                                                if let Some(slot) =
-                                                    matched.slots.get(i).copied().flatten()
-                                                {
-                                                    play = Some(slot);
-                                                }
-                                            }
-                                            muted(ui, &by);
-                                        });
-                                    });
-                                });
-                            }
-                        });
-                });
-            });
-        }
-        if let Some(index) = play {
-            if let Some(matched) = self.matched.as_ref() {
-                let ids = matched.playable.clone();
-                if !ids.is_empty() {
-                    let at = index.min(ids.len() - 1);
-                    self.play_list(ids, at);
-                }
-            }
-        } else if save {
-            if let Some(matched) = self.matched.as_ref() {
-                let ids = matched.playable.clone();
-                if !ids.is_empty() {
-                    let title = self
-                        .cloud
-                        .open
-                        .as_ref()
-                        .map(|open| open.snapshot.title.clone())
-                        .unwrap_or_default();
-                    self.new_list(title, ids);
-                }
-            }
-        } else if close {
-            self.cloud.open = None;
-            self.matched = None;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn json_bytes(value: Value) -> Vec<u8> {
         serde_json::to_vec(&value).unwrap()
+    }
+
+    #[test]
+    fn streams_are_optional_but_must_match_exactly() {
+        let scope = "a".repeat(32);
+        let key = "b".repeat(24);
+        let mut body = json!({"scope":scope,"name":"Playlist","tracks":[{"name":"Song","ar":[],"dt":42000}],"streams":["c".repeat(24)]});
+        assert_eq!(
+            decode_open(&json_bytes(body.clone()), &scope, &key, 1)
+                .unwrap()
+                .streams
+                .len(),
+            1
+        );
+        body["streams"] = json!(["c".repeat(24), "d".repeat(24)]);
+        assert!(decode_open(&json_bytes(body.clone()), &scope, &key, 1).is_err());
+        body["streams"] = json!(["https://invalid.example"]);
+        assert!(decode_open(&json_bytes(body), &scope, &key, 1).is_err());
     }
 
     #[test]
@@ -874,10 +833,12 @@ mod tests {
             count: 1,
         }];
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: "b".repeat(24),
             snapshot: Snapshot::netease_cloud("第一张", &[], 1).unwrap(),
         });
         cloud.apply_open(OpenData {
+            streams: vec![],
             scope: scope.clone(),
             key: "c".repeat(24),
             snapshot: Snapshot::netease_cloud("第二张", &[], 2).unwrap(),
@@ -898,6 +859,7 @@ mod tests {
             count: 0,
         });
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: "e".repeat(24),
             snapshot: Snapshot::netease_cloud("第三张", &[], 3).unwrap(),
         });
@@ -959,6 +921,7 @@ mod tests {
             count: 1,
         }];
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: "f".repeat(24),
             snapshot: Snapshot::netease_cloud("旧歌单", &[], 1).unwrap(),
         });
@@ -1022,6 +985,7 @@ mod tests {
             count: 2,
         }];
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: key.clone(),
             snapshot: Snapshot::netease_cloud("合成长歌单", &[], 1).unwrap(),
         });
@@ -1078,6 +1042,7 @@ mod tests {
         }];
         cloud.scope = Some(scope.clone());
         cloud.open = Some(CloudOpen {
+            songs: Default::default(),
             key: key.clone(),
             snapshot: Snapshot::netease_cloud("新账号歌单", &[], 2).unwrap(),
         });

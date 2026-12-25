@@ -102,6 +102,22 @@ pub(super) fn section(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).size(19.).strong());
     ui.add_space(4.);
 }
+pub(super) fn filter_button(ui: &Ui, title: &str, chosen: bool) -> Button<'static> {
+    Button::new(RichText::new(title.to_owned()).size(14.).color(if chosen {
+        accent(ui)
+    } else {
+        ui.visuals().text_color()
+    }))
+    .fill(if chosen {
+        soft(ui)
+    } else {
+        Color32::TRANSPARENT
+    })
+    .stroke(egui::Stroke::NONE)
+    .corner_radius(16)
+    .min_size(vec2(46., 32.))
+}
+
 pub(super) fn tab(ui: &mut Ui, title: &str, chosen: bool) -> Response {
     let text = RichText::new(title)
         .color(if chosen {
@@ -118,10 +134,118 @@ pub(super) fn tab(ui: &mut Ui, title: &str, chosen: bool) -> Response {
                 Color32::TRANSPARENT
             })
             .stroke(egui::Stroke::NONE)
-            .min_size(vec2(55., 32.))
+            .min_size(vec2(
+                if ui.max_rect().width() < 360. {
+                    49.
+                } else {
+                    55.
+                },
+                32.,
+            ))
             .corner_radius(11),
     )
 }
+/// Leaves submission to the caller. Only a deliberate clear should leave a NAS results page.
+pub(super) struct SearchAction {
+    pub submitted: bool,
+    pub cleared: bool,
+}
+
+pub(super) fn search_box(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    limit: usize,
+) -> SearchAction {
+    let id = ui.make_persistent_id(salt);
+    let width = width.min(ui.max_rect().width()).max(96.);
+    let (rect, surface) = ui.allocate_exact_size(vec2(width, 38.), Sense::click());
+    let p = ui.painter_at(rect);
+    let bg = p.add(egui::Shape::Noop);
+    let center = rect.center();
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_max(
+                rect.min + vec2(34., 0.),
+                rect.max - vec2(33., 0.),
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let field = inner.add(
+        egui::TextEdit::singleline(value)
+            .id(id)
+            .frame(false)
+            .char_limit(limit)
+            .hint_text(
+                RichText::new(hint)
+                    .size(14.)
+                    .color(if ui.visuals().dark_mode {
+                        Color32::from_rgb(166, 184, 202)
+                    } else {
+                        Color32::from_rgb(93, 111, 134)
+                    }),
+            )
+            .desired_width(inner.available_width()),
+    );
+    if surface.clicked() {
+        field.request_focus();
+    }
+    let ink = if field.has_focus() {
+        accent(ui)
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let stroke = if field.has_focus() {
+        egui::Stroke::new(1.5_f32, ink)
+    } else {
+        ui.visuals().window_stroke
+    };
+    p.set(
+        bg,
+        egui::Shape::rect_filled(rect, 19, ui.visuals().window_fill),
+    );
+    p.rect_stroke(rect, 19, stroke, egui::StrokeKind::Inside);
+    let lens = egui::pos2(rect.left() + 18., center.y - 1.);
+    p.circle_stroke(lens, 6., (1.6, ink));
+    p.line_segment([lens + vec2(4.3, 4.3), lens + vec2(8., 8.)], (1.6, ink));
+    let mut cleared = false;
+    if !value.is_empty() {
+        let c = egui::pos2(rect.right() - 19., center.y);
+        let x = ui
+            .interact(
+                egui::Rect::from_center_size(c, Vec2::splat(28.)),
+                id.with("clear"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("清除搜索");
+        x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "清除搜索"));
+        p.circle_filled(
+            c,
+            10.,
+            if x.hovered() || x.has_focus() {
+                soft(ui)
+            } else {
+                ui.visuals().faint_bg_color
+            },
+        );
+        for dy in [-3.5, 3.5] {
+            p.line_segment([c - vec2(3.5, dy), c + vec2(3.5, dy)], (1.5, ink));
+        }
+        if x.clicked() {
+            value.clear();
+            field.request_focus();
+            cleared = true;
+        }
+    }
+    SearchAction {
+        submitted: field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)),
+        cleared,
+    }
+}
+
 pub(super) fn sleeve(ui: &mut Ui, id: &str, tex: Option<TextureHandle>, side: f32) -> Response {
     if let Some(tex) = tex {
         let dim = tex.size_vec2();
@@ -133,12 +257,12 @@ pub(super) fn sleeve(ui: &mut Ui, id: &str, tex: Option<TextureHandle>, side: f3
         ui.add(
             egui::Image::new((tex.id(), Vec2::splat(side)))
                 .uv(centered)
-                .corner_radius((side * 0.13).round() as u8)
+                .corner_radius((side * 0.13).round().min(20.) as u8)
                 .sense(Sense::click()),
         )
     } else {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-        let i = id.bytes().fold(0usize, |a, b| a + usize::from(b)) % 4;
+        let i = landing::art_palette(id);
         super::landing::paper_sleeve(ui.painter(), rect, i);
         response
     }
@@ -158,7 +282,16 @@ impl Music {
         } else {
             None
         };
-        let r = sleeve(ui, &t.id, tex, size);
+        let r = sleeve(
+            ui,
+            if t.album.is_empty() {
+                &t.title
+            } else {
+                &t.album
+            },
+            tex,
+            size,
+        );
         if self.art_busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(80));
         }
@@ -169,30 +302,75 @@ impl Music {
     }
 
     fn navigation(&mut self, ui: &mut Ui) {
+        let wide = ui.available_width() >= 930.;
         ui.horizontal_wrapped(|ui| {
-            if self.tab != Tab::Home && link(ui, "返回").clicked() {
-                self.back();
+            if self.tab != Tab::Home {
+                let (r, hit) = ui.allocate_exact_size(Vec2::splat(34.), Sense::click());
+                hit.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "返回")
+                });
+                let c = r.center();
+                ui.painter().circle_filled(
+                    c,
+                    17.,
+                    if hit.hovered() || hit.has_focus() {
+                        soft(ui)
+                    } else {
+                        ui.visuals().window_fill
+                    },
+                );
+                ui.painter().add(egui::Shape::line(
+                    vec![c + vec2(2., -6.), c - vec2(4., 0.), c + vec2(2., 6.)],
+                    (1.8, ui.visuals().text_color()),
+                ));
+                let back = if self.tab == Tab::Cloud && self.cloud.open.is_some() {
+                    "返回歌单列表"
+                } else {
+                    "返回"
+                };
+                if hit
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(back)
+                    .clicked()
+                {
+                    self.back();
+                }
             }
-            ui.label(RichText::new("音乐").size(26.).strong());
-            if self.db.current().is_some() {
-                if link(ui, "播放页").clicked() {
-                    self.go(Tab::Player);
-                }
-                if link(ui, &format!("队列 {}", self.db.queue.slots.len())).clicked() {
-                    self.go(Tab::Queue);
-                }
-                if self.db.hidden && ui.button("显示播放条").clicked() {
-                    self.db.hidden = false;
-                    self.dirty = true;
-                }
-            }
-            if self.tab != Tab::Cloud && (self.tab != Tab::Home || !self.db.tracks.is_empty()) {
-                self.import_menu(ui);
+            ui.label(RichText::new("音乐").size(25.).strong());
+            if wide {
+                ui.add_space(10.);
+                ui.allocate_ui_with_layout(vec2(387., 38.), Layout::top_down(Align::Min), |ui| {
+                    self.music_tabs(ui)
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.music_actions(ui)
+                });
+            } else {
+                self.music_actions(ui);
             }
         });
+        if !wide {
+            self.music_tabs(ui);
+        }
+        ui.add_space(9.);
+        self.import_status(ui);
+        if self.incoming.pending.contains_key("queue")
+            && !matches!(self.tab, Tab::Handoff | Tab::Match(_) | Tab::Player)
+        {
+            ui.horizontal_wrapped(|ui| {
+                muted(ui, "另一台设备有新进度，当前队列会继续播放");
+                if link(ui, "查看接续").clicked() {
+                    self.go(Tab::Match("queue".into()));
+                }
+            });
+        }
+    }
+
+    fn music_tabs(&mut self, ui: &mut Ui) {
         card(ui).inner_margin(3).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.;
+                ui.spacing_mut().button_padding.x = 6.;
                 for (page, title) in [
                     (Tab::Home, "首页"),
                     (Tab::All, "曲库"),
@@ -204,6 +382,11 @@ impl Music {
                     if tab(ui, title, self.tab == page).clicked() {
                         if page == Tab::Nas {
                             self.open_nas();
+                        } else if page == Tab::Cloud
+                            && self.tab == Tab::Cloud
+                            && self.cloud.open.is_some()
+                        {
+                            self.back();
                         } else {
                             self.go(page);
                         }
@@ -211,7 +394,42 @@ impl Music {
                 }
             });
         });
-        ui.add_space(9.);
+    }
+
+    fn music_actions(&mut self, ui: &mut Ui) {
+        if ui
+            .add(filter_button(ui, "播放设置", false).fill(ui.visuals().window_fill))
+            .clicked()
+        {
+            self.panel = Some(details::Panel::Preferences);
+        }
+        if self.current_track().is_some() {
+            if tab(ui, "播放页", self.tab == Tab::Player).clicked() {
+                self.go(Tab::Player);
+            }
+            if tab(
+                ui,
+                &format!("队列 {}", self.active_queue().slots.len()),
+                self.tab == Tab::Queue,
+            )
+            .clicked()
+            {
+                self.go(Tab::Queue);
+            }
+            if self.db.hidden && ui.button("显示播放条").clicked() {
+                self.db.hidden = false;
+                self.dirty = true;
+            }
+        }
+        if self.tab != Tab::Player
+            && self.tab != Tab::Cloud
+            && (self.tab != Tab::Home || !self.db.tracks.is_empty())
+        {
+            self.import_menu(ui);
+        }
+    }
+
+    fn import_status(&mut self, ui: &mut Ui) {
         if self.tasks.busy() {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -221,16 +439,6 @@ impl Music {
                 );
                 if link(ui, "取消").clicked() {
                     self.tasks = Default::default();
-                }
-            });
-        }
-        if self.incoming.pending.contains_key("queue")
-            && !matches!(self.tab, Tab::Handoff | Tab::Match(_) | Tab::Player)
-        {
-            ui.horizontal_wrapped(|ui| {
-                muted(ui, "另一台设备有新进度，当前队列会继续播放");
-                if link(ui, "查看接续").clicked() {
-                    self.go(Tab::Match("queue".into()));
                 }
             });
         }
@@ -283,19 +491,29 @@ impl Music {
         }
         ui.spacing_mut().item_spacing = vec2(8., 7.);
         let has_global = !cx.query.trim().is_empty();
-        let width = content_width(ui.available_width());
+        let width = if !has_global && self.panel.is_none() && self.tab == Tab::Player {
+            ui.available_width()
+        } else {
+            content_width(ui.available_width())
+        };
         ui.scope(|ui| {
             ui.set_max_width(width);
             ui.set_min_width(width);
-            if has_global {
+            if self.panel.is_some() {
+                self.music_panel(ui, cx.store);
+            } else if has_global {
                 section(ui, "搜索音乐");
                 self.tracks(ui, self.db.sort_ids.clone(), cx.query.trim());
             } else {
-                if !self.focus_words {
+                if self.tab == Tab::Player {
+                    self.import_status(ui);
+                } else {
                     self.navigation(ui);
                 }
                 match self.tab.clone() {
+                    Tab::Queue if self.online.is_some() => self.session_queue(ui),
                     Tab::All
+                    | Tab::Offline
                     | Tab::Hearts
                     | Tab::Recent
                     | Tab::Frequent
@@ -312,7 +530,7 @@ impl Music {
                 }
             }
         });
-        self.player_page = !has_global && self.tab == Tab::Player;
+        self.player_page = !has_global && self.panel.is_none() && self.tab == Tab::Player;
         self.save(cx);
     }
 
@@ -387,6 +605,13 @@ impl Music {
     fn catalog(&mut self, ui: &mut Ui) {
         let (title, ids) = match &self.tab {
             Tab::Queue => ("播放队列".to_string(), self.db.queue.ids()),
+            Tab::Offline => {
+                let (ids, bytes) = self.offline.library(&self.db);
+                (
+                    format!("已离线 · {:.1} MB", *bytes as f64 / 1048576.),
+                    ids.clone(),
+                )
+            }
             Tab::Recent => ("最近播放".into(), self.db.recent(false)),
             Tab::Frequent => ("常听音乐".into(), self.db.recent(true)),
             Tab::Hearts => ("本机收藏".into(), self.db.hearts.clone()),
@@ -413,32 +638,43 @@ impl Music {
                 self.clear_menu(ui);
             } else {
                 let search_id = ("music.rows.query", self.view.value(), self.tab.clone());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .id_salt(search_id)
-                        .desired_width(174.)
-                        .hint_text("歌曲、歌手、专辑"),
+                search_box(
+                    ui,
+                    search_id,
+                    &mut self.search,
+                    "歌曲、歌手、专辑",
+                    260.,
+                    usize::MAX,
                 );
                 if self.tab == Tab::All {
-                    if link(ui, "最近").clicked() {
+                    if tab(ui, "已离线", false).clicked() {
+                        self.go(Tab::Offline);
+                    }
+                    if tab(ui, "最近", false).clicked() {
                         self.go(Tab::Recent);
                     }
-                    if link(ui, "常听").clicked() {
+                    if tab(ui, "常听", false).clicked() {
                         self.go(Tab::Frequent);
                     }
-                    if link(ui, "收藏").clicked() {
+                    if tab(ui, "收藏", false).clicked() {
                         self.go(Tab::Hearts);
                     }
                 }
             }
         });
+        if self.tab == Tab::Offline {
+            self.downloads(ui);
+        }
         if self.tab == Tab::Hearts {
             muted(
                 ui,
                 "本机收藏写入本机收藏库（本机写入，离线可用）；开启收藏同步后，匹配的收藏记录可跨设备同步；网易云红心是独立只读来源，取消本机收藏不会改动网易云红心。",
             );
         }
-        self.tracks(ui, ids, &self.search.clone());
+        card(ui).inner_margin(12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            self.tracks(ui, ids, &self.search.clone());
+        });
     }
 
     pub(super) fn tracks(&mut self, ui: &mut Ui, mut ids: Vec<String>, search: &str) {
@@ -448,19 +684,23 @@ impl Music {
             muted(
                 ui,
                 if query.is_empty() {
-                    "这里还没有歌曲"
+                    if self.tab == Tab::Offline {
+                        "在歌曲详情中保存离线副本，就能在这里播放。"
+                    } else {
+                        "这里还没有歌曲"
+                    }
                 } else {
                     "没有匹配的歌曲"
                 },
             );
             return;
         }
-        if self.tab != Tab::Queue || !query.is_empty() {
+        if self.panel.is_some() || self.tab != Tab::Queue || !query.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 if primary(ui, "播放全部").clicked() {
                     self.play_list(ids.clone(), 0);
                 }
-                if link(ui, "加入队尾").clicked() {
+                if ui.add(filter_button(ui, "加入队尾", true)).clicked() {
                     let mut added = 0;
                     for id in &ids {
                         if !self.db.queue.add(id.clone(), false) {
@@ -471,87 +711,165 @@ impl Music {
                     self.changed("queue");
                     self.tell(format!("已加入 {added} 首"));
                 }
+                if self.tab != Tab::Offline
+                    && ui
+                        .add(filter_button(ui, "批量离线", false))
+                        .on_hover_text("保存当前筛选结果，自动跳过已有副本")
+                        .clicked()
+                {
+                    self.batch_save(&ids);
+                }
+                if self.offline.busy() && link(ui, "任务进度").clicked() {
+                    self.go(Tab::Offline);
+                }
             });
         }
         let selected = self.tab.clone();
-        let height = ui.text_style_height(&egui::TextStyle::Body).max(20.) * 2. + 16.;
-        ScrollArea::vertical()
-            .id_salt(("music.rows", self.view.value(), &selected, query.as_str()))
-            .auto_shrink([false, false])
-            .show_rows(ui, height, ids.len(), |ui, range| {
-                for i in range {
-                    if let Some(track) = self.db.tracks.get(&ids[i]).cloned() {
-                        ui.push_id(i, |ui| {
-                            ui.allocate_ui_with_layout(
-                                vec2(ui.available_width(), height),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    self.row(ui, &track, i, &ids);
-                                },
-                            );
-                        });
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            ScrollArea::vertical()
+                .id_salt(("music.rows", self.view.value(), &selected, query.as_str()))
+                .auto_shrink([false, false])
+                .show_rows(ui, songbook::HEIGHT, ids.len(), |ui, range| {
+                    for i in range {
+                        if let Some(track) = self.db.tracks.get(&ids[i]).cloned() {
+                            ui.push_id(i, |ui| self.row(ui, &track, i, &ids));
+                        }
                     }
-                }
-            });
+                });
+        });
     }
 
-    fn row(&mut self, ui: &mut Ui, t: &Track, i: usize, ids: &[String]) {
-        let queued = self.tab == Tab::Queue && self.db.queue.slots.len() == ids.len();
+    pub(super) fn row(&mut self, ui: &mut Ui, t: &Track, i: usize, ids: &[String]) {
+        let queued = self.panel.is_none()
+            && self.tab == Tab::Queue
+            && self.db.queue.slots.len() == ids.len();
         let on = if queued {
             self.db.queue.index == i
         } else {
-            self.db.current().is_some_and(|item| item.id == t.id)
+            self.current_track().is_some_and(|item| item.id == t.id)
         };
-        let wide = ui.available_width() >= 485.;
-        let mut play = false;
-        ui.horizontal(|ui| {
-            play |= self.cover(ui, t, 44.).on_hover_text("播放").clicked();
-            let w = (ui.available_width() - if wide { 231. } else { 120. }).max(52.);
-            ui.allocate_ui_with_layout(vec2(w, 48.), Layout::top_down(Align::Min), |ui| {
-                ui.set_max_width(w);
-                ui.spacing_mut().item_spacing.y = 3.;
-                let title = RichText::new(&t.title).size(16.).strong().color(if on {
-                    accent(ui)
-                } else {
-                    ui.visuals().text_color()
-                });
-                play |= ui
-                    .add(Label::new(title).truncate().sense(Sense::click()))
-                    .on_hover_text(&t.title)
-                    .clicked();
-                let detail = if self.tab == Tab::Frequent {
-                    format!(
-                        "{} · 累计 {}",
-                        t.artist,
-                        clock(self.db.stats.get(&t.id).map_or(0, |s| s.played))
-                    )
-                } else {
-                    t.byline()
-                };
-                play |= ui
-                    .add(
-                        Label::new(RichText::new(detail).weak().size(13.))
-                            .truncate()
-                            .sense(Sense::click()),
-                    )
-                    .clicked();
-            });
-            if wide {
-                ui.add_sized(
-                    vec2(40., 30.),
-                    Label::new(RichText::new(t.label()).weak().size(13.)),
-                );
-                ui.add_sized(
-                    vec2(58., 30.),
-                    Label::new(RichText::new(clock(t.duration)).weak().size(13.)),
-                );
-            }
-            self.star(ui, t);
-            if queued && ui.small_button("移除").clicked() {
-                self.remove_slot(i);
-            }
-            self.track_menu(ui, t, if queued { Some(i) } else { None });
+        let (r, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), songbook::HEIGHT), Sense::hover());
+        let mut body = r;
+        body.max.x -= if queued || (self.panel.is_none() && self.tab == Tab::Nas) {
+            164.
+        } else {
+            110.
+        };
+        let hit = ui.interact(body, ui.id().with("play"), Sense::click());
+        hit.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("播放 {}", t.title))
         });
+        let p = ui.painter_at(r);
+        let x = r.left();
+        let y = r.center().y;
+        let muted = songbook::secondary(ui);
+        songbook::row_background(ui, &p, r, i, hit.hovered() || hit.has_focus(), on, 60.);
+        let album = body.width() >= 550. && self.tab != Tab::Frequent;
+        let wide = body.width() >= 355.;
+        let end = body.right() - if wide { 118. } else { 8. };
+        let split = x + body.width() * 0.52;
+        let text_width = (if album { split } else { end }) - x - 72.;
+        let detail = if self.tab == Tab::Frequent {
+            format!(
+                "{} · 累计 {}",
+                t.artist,
+                clock(self.db.stats.get(&t.id).map_or(0, |s| s.played))
+            )
+        } else if album {
+            if t.artist.is_empty() {
+                "未知歌手".into()
+            } else {
+                t.artist.clone()
+            }
+        } else {
+            t.byline()
+        };
+        let tex = self.art.track(
+            t,
+            self.db.stats.get(&t.id),
+            self.remote.profile.as_ref().filter(|_| self.db.nas_art),
+            false,
+        );
+        songbook::cover(
+            &p,
+            egui::pos2(x + 27., y),
+            tex,
+            if t.album.is_empty() {
+                &t.title
+            } else {
+                &t.album
+            },
+        );
+        songbook::line(
+            &p,
+            egui::pos2(x + 60., y - 10.),
+            text_width,
+            16.,
+            if on {
+                accent(ui)
+            } else {
+                ui.visuals().text_color()
+            },
+            &t.title,
+        );
+        songbook::line(
+            &p,
+            egui::pos2(x + 60., y + 11.),
+            text_width,
+            13.,
+            muted,
+            &detail,
+        );
+        if album {
+            songbook::line(
+                &p,
+                egui::pos2(split, y),
+                end - split - 10.,
+                14.,
+                muted,
+                &t.album,
+            );
+        }
+        if wide {
+            songbook::line(&p, egui::pos2(end, y), 48., 13., muted, t.label());
+            songbook::line(
+                &p,
+                egui::pos2(end + 52., y),
+                60.,
+                13.5,
+                muted,
+                &clock(t.duration),
+            );
+        }
+        let play = hit
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("{}\n{}", t.title, t.byline()))
+            .clicked();
+        let mut actions = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(body.right(), r.top()),
+                    r.max,
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        actions.spacing_mut().button_padding.x = 8.;
+        actions.spacing_mut().item_spacing.x = 6.;
+        self.track_menu(&mut actions, t, queued.then_some(i));
+        if queued && actions.small_button("移除").clicked() {
+            self.remove_slot(i);
+        }
+        self.star(&mut actions, t);
+        if self.panel.is_none()
+            && self.tab == Tab::Nas
+            && actions
+                .add(Button::new(RichText::new("详情").size(13.)).frame(false))
+                .clicked()
+        {
+            self.remote.selected = Some(t.id.clone());
+        }
         if play {
             if queued {
                 self.db.queue.select(i);
@@ -597,6 +915,13 @@ impl Music {
 
     pub(super) fn track_menu(&mut self, ui: &mut Ui, t: &Track, queued: Option<usize>) {
         ui.menu_button("更多", |ui| {
+            if !matches!(self.panel, Some(details::Panel::Song(_)))
+                && self.remote.selected.is_none()
+                && ui.button("歌曲详情与离线").clicked()
+            {
+                self.push_panel(details::Panel::Song(t.id.clone()));
+                ui.close_menu();
+            }
             for (title, next) in [("下一首播放", true), ("加入队尾", false)] {
                 if ui.button(title).clicked() {
                     if self.db.queue.add(t.id.clone(), next) {
@@ -652,7 +977,7 @@ impl Music {
                     ui.close_menu();
                 }
             });
-            if let Tab::List(key) = self.tab.clone() {
+            if let (None, Tab::List(key)) = (&self.panel, self.tab.clone()) {
                 if self.incoming.pending.contains_key(&key) {
                     muted(ui, "接续中有待匹配的歌单");
                 } else if ui.button("从歌单移除").clicked() {
@@ -669,9 +994,13 @@ impl Music {
             self.media_menu(ui, t);
             if matches!(t.source, Source::Local(_)) {
                 ui.menu_button("移出曲库", |ui| {
-                    ui.label("同时移出电脑上的歌单和队列，原文件保留");
+                    ui.label("同时移出电脑上的歌单和队列，清除离线副本，保留原文件。");
                     if ui.button("确认移除").clicked() {
-                        if self.db.current().is_some_and(|cur| cur.id == t.id) {
+                        if let Err(e) = self.offline.remove(t) {
+                            self.tell(e);
+                            return;
+                        }
+                        if self.current_track().is_some_and(|cur| cur.id == t.id) {
                             self.cancel_player();
                         }
                         self.db.remove(&t.id);

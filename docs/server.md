@@ -280,6 +280,19 @@ docker compose exec litz python manage.py desktop-netease-on
 
 仅允许同一 HTTPS 入口的 `POST /pulse-edge/desktop/netease`，沿用桌面只读认证。请求 `{"op":"lists"}` 至多返回 50 张歌单的名称、预估首数、标识及授权代次。传入 `{"op":"open","key":"…","scope":"…"}` 时重新核实该歌单仍在账号列表内，返回至多 3000 首歌的标题、歌手、专辑、时长。响应不缓存，不含封面链接、音频链接、会话凭据或下载任务。接口不接受任意歌单地址，不能修改红心、下载、换绑或调用其他音乐操作。
 
+### 桌面网易云在线播放
+
+歌单读取默认不包含在线播放。管理员可在自托管网关为一台已有当前账号歌单权限的 v2 桌面额外开启播放。先从手机的桌面设备列表或 v2 设备清单核对设备标识，使用 16 位小写十六进制的 device 值。下列命令中的 DEVICE_ID 需换为目标标识。
+
+```sh
+docker compose exec litz python manage.py desktop-play-on --device DEVICE_ID
+```
+
+该操作将唯一的播放授权固定到当前设备凭据摘要及当前网易云绑定代次。改授另一台设备、撤销设备、换绑或关闭歌单权限后原授权无法继续请求。运行 `docker compose exec litz python manage.py desktop-play-off` 仅关闭播放，保留歌单读取。已交付给播放器的缓冲内容可能继续播放。回退服务端版本前可用该命令移除播放授权文件。旧版设备令牌不支持这项授权。
+
+新版客户端仍只向原 HTTPS 路径发送 POST。只有明确发送 `X-Litz-Playback: 1` 且已额外授权的设备才会在 open 响应中收到与曲目等长的 streams 标识列表。play 和 words 只接受 op、scope、key、track 四个字段。网关重新核验设备和网易云授权，重新读取账号歌单及曲目成员关系，使用既有授权预览服务，并在返回内容前再次核验。音频沿用 32 MiB 上限，歌词最多读取 60000 字节。不会创建下载任务或修改音乐收藏。旧客户端响应形状不变，旧服务端继续提供原只读能力。
+
+
 ### 按设备选择桌面只读能力
 
 同一个网关现支持多台桌面只读设备，通过 `POST /pulse-edge/desktop/link` 的新协议 `{"v":2,"action":"issue","grants":[...]}` 为新设备选择 `monitor`（监控读数）、`usage`（AI 用量）、`unread`（RSS 未读）、`netease`（网易云只读歌单）及可选的 `details`（资源与趋势）、`processes`（进程占用）、`ops`（巡检与备份）、`nas`（线路与容器）中的子集；`nodes`（节点管理）当前没有桌面接口，请求时明确返回不支持。设备用 `POST /pulse-edge/desktop/pair` 的 `{"v":2,"code":"…","grants":[...]}` 兑换专属令牌，读回 `device` 和 `grants`；手机可用 `devices`/`revoke` v2 管理并按设备撤销。旧协议单令牌绑定保持原能力和原响应形状，不会被自动扩权；旧全局 `revoke` 为故障安全会撤销全部桌面设备。详细矩阵、请求/响应样例与未支持边界见 [权限清单](grants.md)。

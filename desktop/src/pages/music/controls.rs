@@ -1,5 +1,12 @@
+mod player;
+
 use super::{library::clock, tasks::Pick, views::*, *};
-use egui::{pos2, vec2, Align, Color32, Label, Layout, RichText, ScrollArea, Sense, Ui};
+use egui::{pos2, vec2, Align, Color32, Label, Layout, RichText, Sense, Ui};
+
+// Space on either side of the centered transport. Hidden controls move into
+// the same options menu; keep these thresholds in sync with the visible bar.
+const TOOLS_WIDTH: f32 = 198.;
+const VOLUME_WIDTH: f32 = 320.;
 
 pub(super) fn mini_byline(artist: &str, waiting: bool, running: bool, label: &str) -> String {
     let status = if waiting {
@@ -41,13 +48,17 @@ fn icon(ui: &mut Ui, kind: Glyph, edge: f32) -> bool {
         paint.circle_filled(
             rect.center(),
             edge * 0.49,
-            if hit.hovered() {
-                Color32::from_rgb(20, 130, 110)
+            if hit.hovered() || hit.has_focus() {
+                Color32::from_rgb(22, 150, 130)
             } else {
-                Color32::from_rgb(23, 43, 63)
+                accent(ui)
             },
         );
-        Color32::from_rgb(131, 220, 195)
+        if ui.visuals().dark_mode {
+            Color32::from_rgb(17, 41, 55)
+        } else {
+            Color32::WHITE
+        }
     } else {
         if hit.hovered() || hit.has_focus() {
             paint.circle_filled(rect.center(), edge * 0.49, soft(ui));
@@ -94,12 +105,62 @@ fn icon(ui: &mut Ui, kind: Glyph, edge: f32) -> bool {
             line(pt(-0.16, 0.16), pt(0.16, -0.16));
         }
     }
-    hit.on_hover_text(label).clicked()
+    let hint = if matches!(kind, Glyph::Play | Glyph::Pause) && edge > 40. {
+        format!("{label}  空格")
+    } else {
+        label.to_owned()
+    };
+    hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
+}
+
+// Keep the native slider's keyboard, focus and full-height pointer target.
+// A zero-width handle lets the entire painted rail map to the value range.
+fn rail(ui: &mut Ui, name: &str, value: &mut f64, max: f64, width: f32) -> egui::Response {
+    let hit = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = width;
+            ui.spacing_mut().interact_size.y = 26.;
+            ui.set_opacity(0.);
+            ui.add_enabled(
+                max > 0.,
+                egui::Slider::new(value, 0.0..=max.max(1.))
+                    .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0. })
+                    .smart_aim(false)
+                    .show_value(false),
+            )
+        })
+        .inner;
+    hit.widget_info(|| egui::WidgetInfo::slider(hit.enabled(), *value, name));
+    let active = hit.enabled() && (hit.hovered() || hit.dragged() || hit.has_focus());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(hit.id.with("thumb"), active, 0.12);
+    let track =
+        egui::Rect::from_center_size(hit.rect.center(), vec2(hit.rect.width(), 3.5 + hover * 1.5));
+    let ink = accent(ui);
+    let paint = ui.painter();
+    paint.rect_filled(track, 3, ui.visuals().window_stroke.color);
+    if max > 0. {
+        let x = egui::lerp(track.x_range(), (*value / max).clamp(0., 1.) as f32);
+        paint.rect_filled(
+            egui::Rect::from_min_max(track.min, pos2(x, track.bottom())),
+            3,
+            ink,
+        );
+        let tip = pos2(x, track.center().y);
+        if hover > 0. {
+            paint.circle_filled(tip, 10., ink.gamma_multiply(0.15 * hover));
+        }
+        paint.circle_filled(tip, 5. + 1.5 * hover, ink);
+    }
+    hit
 }
 
 impl Music {
     fn transport(&mut self, ui: &mut Ui, mini: bool) {
-        let step = if mini { 31. } else { 40. };
+        let step = if mini { 31. } else { 42. };
         if icon(ui, Glyph::Previous, step) {
             self.advance(true, false);
         }
@@ -108,34 +169,91 @@ impl Music {
         } else {
             Glyph::Play
         };
-        if icon(ui, state, if mini { 40. } else { 53. }) {
+        if icon(ui, state, if mini { 40. } else { 55. }) {
             self.toggle();
         }
         if icon(ui, Glyph::Next, step) {
             self.advance(false, false);
         }
     }
-    fn gain(&mut self, ui: &mut Ui) {
-        let color = accent(ui);
-        ui.visuals_mut().selection.bg_fill = color;
-        ui.spacing_mut().slider_width = 88.;
-        if ui
-            .add(
-                egui::Slider::new(&mut self.db.volume, 0.0..=1.0)
-                    .show_value(false)
-                    .trailing_fill(true),
-            )
-            .on_hover_text(format!("音量 {:.0}%", self.db.volume * 100.))
+    pub(super) fn gain(&mut self, ui: &mut Ui) {
+        self.gain_sized(ui, 88.);
+    }
+    pub(super) fn gain_sized(&mut self, ui: &mut Ui, width: f32) {
+        let mut volume = f64::from(self.db.volume);
+        let hit = rail(ui, "音量", &mut volume, 1., width);
+        if hit
+            .on_hover_text(format!("音量 {:.0}%", volume * 100.))
             .changed()
         {
-            if let Some(p) = self.player.as_ref() {
-                p.volume(self.db.volume);
+            self.set_volume(volume as f32);
+        }
+    }
+    fn set_volume(&mut self, volume: f32) {
+        if volume == 0. && self.db.volume > 0. {
+            self.unmuted_volume = Some(self.db.volume);
+        }
+        self.db.volume = volume;
+        if let Some(p) = self.player.as_ref() {
+            p.volume(volume);
+        }
+        self.dirty = true;
+    }
+    fn speaker(&mut self, ui: &mut Ui) {
+        let muted = self.db.volume == 0.;
+        let hint = if muted { "取消静音" } else { "静音" };
+        let (r, hit) = ui.allocate_exact_size(egui::Vec2::splat(30.), Sense::click());
+        hit.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), hint)
+        });
+        let c = r.center();
+        let p = ui.painter();
+        let ink = if hit.has_focus() || hit.hovered() {
+            accent(ui)
+        } else {
+            ui.visuals().text_color()
+        };
+        let pt = |x, y| c + vec2(x, y);
+        p.add(egui::Shape::closed_line(
+            vec![
+                pt(-9., -3.),
+                pt(-5., -3.),
+                pt(0., -7.),
+                pt(0., 7.),
+                pt(-5., 3.),
+                pt(-9., 3.),
+            ],
+            (1.6, ink),
+        ));
+        if muted {
+            for dy in [-2.5, 2.5] {
+                p.line_segment([pt(4., dy), pt(9., -dy)], (1.6, ink));
             }
-            self.dirty = true;
+        } else {
+            for radius in [5., 9.] {
+                if radius > 5. && self.db.volume < 0.5 {
+                    break;
+                }
+                let arc = (-5..=5)
+                    .map(|i| c + egui::Vec2::angled(i as f32 * 0.14) * radius)
+                    .collect();
+                p.add(egui::Shape::line(arc, (1.6, ink)));
+            }
+        }
+        if hit
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            self.set_volume(if muted {
+                self.unmuted_volume.unwrap_or(0.65)
+            } else {
+                0.
+            });
         }
     }
     fn progress(&mut self, ui: &mut Ui, duration: u64) {
-        let mut position = self.drag_ms.unwrap_or(self.db.queue.ms);
+        let position = self.drag_ms.unwrap_or(self.active_queue().ms);
         ui.horizontal(|ui| {
             // Reserve both clocks so dragging does not move the seek target.
             let clock_width = if duration.max(position) >= 3_600_000 {
@@ -145,8 +263,6 @@ impl Music {
             };
             let length =
                 (ui.available_width() - 2. * (clock_width + ui.spacing().item_spacing.x)).max(32.);
-            let color = accent(ui);
-            ui.visuals_mut().selection.bg_fill = color;
             let time = |ui: &mut Ui, value: String| {
                 ui.add_sized(
                     vec2(clock_width, 18.),
@@ -154,21 +270,22 @@ impl Music {
                 );
             };
             time(ui, clock(position));
-            ui.spacing_mut().slider_width = length;
-            let hit = ui.add_enabled(
-                duration > 0,
-                egui::Slider::new(&mut position, 0..=duration.max(1))
-                    .show_value(false)
-                    .trailing_fill(true)
-                    .step_by(1.0),
-            );
-            let commit = hit.drag_stopped() || hit.changed() && !hit.dragged();
-            if hit.dragged() {
-                self.drag_ms = Some(position);
-            }
-            if commit {
-                self.drag_ms = None;
-                self.seek(position);
+            let mut value = position as f64;
+            let hit = rail(ui, "播放进度", &mut value, duration as f64, length);
+            if duration > 0 {
+                // Preview while dragging, then seek once, even for a network track.
+                if hit.drag_stopped() || hit.changed() && !hit.dragged() {
+                    self.drag_ms = None;
+                    self.seek(value.round() as u64);
+                } else if hit.dragged() {
+                    self.drag_ms = Some(value.round() as u64);
+                } else {
+                    self.drag_ms = None;
+                }
+                if let Some(cursor) = hit.hover_pos() {
+                    let fraction = ((cursor.x - hit.rect.left()) / hit.rect.width()).clamp(0., 1.);
+                    hit.on_hover_text_at_pointer(clock((fraction as f64 * duration as f64) as u64));
+                }
             }
             time(
                 ui,
@@ -190,7 +307,7 @@ impl Music {
         if self.db.hidden || self.player.is_none() {
             return;
         }
-        let Some(t) = self.db.current().cloned() else {
+        let Some(t) = self.current_track().cloned() else {
             return;
         };
         let line = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -280,7 +397,7 @@ impl Music {
     fn queue_button(&self, ui: &mut Ui) -> bool {
         ui.add(
             egui::Button::new(
-                RichText::new(format!("队列 {}", self.db.queue.slots.len()))
+                RichText::new(format!("队列 {}", self.active_queue().slots.len()))
                     .color(accent(ui))
                     .strong(),
             )
@@ -296,7 +413,7 @@ impl Music {
             vec2(134., 32.),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.label(RichText::new("音量").size(13.));
+                self.speaker(ui);
                 self.gain(ui);
             },
         );
@@ -310,6 +427,9 @@ impl Music {
                     .clicked()
                 {
                     self.db.queue.set_mode(mode);
+                    if let Some(s) = &mut self.online {
+                        s.queue.set_mode(mode);
+                    }
                     self.changed("queue");
                     ui.close_menu();
                 }
@@ -327,7 +447,7 @@ impl Music {
         });
     }
 
-    fn timer_menu(&mut self, ui: &mut Ui) {
+    pub(super) fn timer_menu(&mut self, ui: &mut Ui) {
         let title = match self.timer {
             Timer::Off => "定时".into(),
             Timer::End => "本曲后停止".into(),
@@ -357,243 +477,111 @@ impl Music {
         });
     }
 
-    pub(super) fn now(&mut self, ui: &mut Ui) {
-        let Some(t) = self.db.current().cloned() else {
-            ui.label("播放队列还是空的");
-            if primary(ui, "回到音乐").clicked() {
-                self.go(Tab::Home);
-            }
-            return;
-        };
-        let status = match self.player.as_ref() {
-            Some(p) if p.paused() => "已暂停",
-            Some(p) if p.waiting() => "正在缓冲",
-            Some(_) => "正在播放",
-            None => "等待播放",
-        };
-        let narrow = ui.available_width() < 570.;
-        if !self.focus_words {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&t.title).size(21.).strong());
-                self.star(ui, &t);
-                self.track_menu(ui, &t, None);
-                muted(ui, format!("{}  ·  {status}", t.label()));
-            });
-            muted(ui, t.byline());
-        }
-        let remaining = (ui.available_height() - if narrow { 172. } else { 133. }).max(127.);
-        if narrow || self.focus_words {
-            self.lyrics(ui, &t, remaining);
-        } else {
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), remaining),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    let size = (ui.available_width() * 0.38).min(remaining - 8.).min(430.);
-                    if self.cover(ui, &t, size).on_hover_text("专注歌词").clicked() {
-                        self.focus_words = true;
+    fn play_options(&mut self, ui: &mut Ui, width: f32) {
+        ui.menu_button(
+            if width < 88. {
+                "选项"
+            } else {
+                "播放选项"
+            },
+            |ui| {
+                if let Some(t) = self.current_track().cloned() {
+                    if ui.button("切换版本").clicked() {
+                        self.push_panel(details::Panel::Browse(
+                            details::Group::Version,
+                            t.title,
+                            t.artist,
+                        ));
+                        ui.close_menu();
                     }
-                    ui.add_space(11.);
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), remaining),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            self.lyrics(ui, &t, remaining);
-                        },
-                    );
-                },
-            );
-        }
-        self.progress(ui, t.duration);
-        let width = ui.available_width();
-        if width < 670. {
-            ui.horizontal_wrapped(|ui| {
-                self.transport(ui, false);
-                self.mode_menu(ui);
-                if self.queue_button(ui) {
-                    self.go(Tab::Queue);
                 }
-                self.timer_menu(ui);
-                self.play_options(ui, true);
-            });
-        } else {
-            ui.spacing_mut().item_spacing.x = 8.;
-            let side = (width - 165.) * 0.5;
-            ui.allocate_ui_with_layout(
-                vec2(width, 53.),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2(side, 53.),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_width(side);
-                            self.mode_menu(ui);
-                            if self.queue_button(ui) {
-                                self.go(Tab::Queue);
-                            }
-                        },
-                    );
-                    self.transport(ui, false);
-                    ui.allocate_ui_with_layout(
-                        vec2(side, 53.),
-                        Layout::right_to_left(Align::Center),
-                        |ui| {
-                            self.play_options(ui, side < 365.);
-                            self.timer_menu(ui);
-                            if side >= 365. {
-                                self.volume_control(ui);
-                            }
-                        },
-                    );
-                },
-            );
-        }
+                if ui.button("播放与网络设置").clicked() {
+                    self.panel = Some(details::Panel::Preferences);
+                    ui.close_menu();
+                }
+                if width < TOOLS_WIDTH {
+                    self.mode_menu(ui);
+                    self.timer_menu(ui);
+                }
+                if width < VOLUME_WIDTH {
+                    ui.horizontal(|ui| {
+                        self.speaker(ui);
+                        self.gain(ui);
+                    });
+                }
+                if ui
+                    .button(if self.db.hidden {
+                        "显示播放条"
+                    } else {
+                        "隐藏播放条"
+                    })
+                    .clicked()
+                {
+                    self.db.hidden = !self.db.hidden;
+                    self.dirty = true;
+                    ui.close_menu();
+                }
+                if ui.button("停止并保留进度").clicked() {
+                    self.cancel_player();
+                    self.timer = Timer::Off;
+                    self.changed("queue");
+                    ui.close_menu();
+                }
+                self.clear_menu(ui);
+            },
+        );
     }
 
-    fn play_options(&mut self, ui: &mut Ui, narrow: bool) {
-        ui.menu_button("播放选项", |ui| {
-            if narrow {
-                ui.horizontal(|ui| {
-                    ui.label("音量");
-                    self.gain(ui);
-                });
-            }
-            if ui
-                .button(if self.db.hidden {
-                    "显示播放条"
-                } else {
-                    "隐藏播放条"
-                })
-                .clicked()
-            {
-                self.db.hidden = !self.db.hidden;
-                self.dirty = true;
-                ui.close_menu();
-            }
-            if ui.button("停止并保留进度").clicked() {
-                self.cancel_player();
-                self.timer = Timer::Off;
-                self.changed("queue");
-                ui.close_menu();
-            }
-            self.clear_menu(ui);
-        });
-    }
-
-    fn lyrics(&mut self, ui: &mut Ui, t: &Track, height: f32) {
-        self.words
-            .load(t, self.db.stats.get(&t.id), self.remote.profile.as_ref());
+    fn lyric_settings(&mut self, ui: &mut Ui, t: &Track) {
         let mut offset = self
             .db
             .stats
             .get(&t.id)
             .map_or(0, |s| s.lyrics_offset)
             .clamp(-120000, 120000);
-        ui.horizontal_wrapped(|ui| {
-            if link(
-                ui,
-                if self.focus_words {
-                    "退出专注"
-                } else {
-                    "专注歌词"
-                },
-            )
-            .clicked()
-            {
-                self.focus_words = !self.focus_words;
-            }
-            if !self.follow && link(ui, "回到当前行").clicked() {
-                self.follow = true;
-            }
-            ui.menu_button("歌词设置", |ui| {
-                muted(ui, format!("校准 {:+.1} 秒", offset as f64 / 1000.));
-                ui.horizontal(|ui| {
-                    for (label, delta) in [("提前 0.1", 100), ("延后 0.1", -100), ("重置", 0)]
-                    {
-                        if ui.button(label).clicked() {
-                            offset = if delta == 0 {
-                                0
-                            } else {
-                                (offset + delta).clamp(-120_000, 120_000)
-                            };
+        let online = matches!(t.source, Source::Online);
+        if online {
+            offset = self.online.as_ref().map_or(0, |s| s.offset);
+        }
+        ui.menu_button("歌词设置", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("字号");
+                let mut scale = (self.db.lyric_size.clamp(16, 32) - 16) as f64;
+                if rail(ui, "歌词字号", &mut scale, 16., 126.).changed() {
+                    self.db.lyric_size = 16 + scale.round() as u8;
+                    self.dirty = true;
+                }
+                ui.label(format!("{} pt", self.db.lyric_size));
+            });
+            muted(ui, format!("校准 {:+.1} 秒", offset as f64 / 1000.));
+            ui.horizontal(|ui| {
+                for (label, delta) in [("提前 0.1", 100), ("延后 0.1", -100), ("重置", 0)] {
+                    if ui.button(label).clicked() {
+                        offset = if delta == 0 {
+                            0
+                        } else {
+                            (offset + delta).clamp(-120_000, 120_000)
+                        };
+                        if online {
+                            if let Some(s) = &mut self.online {
+                                s.offset = offset;
+                            }
+                        } else {
                             self.db.stats.entry(t.id.clone()).or_default().lyrics_offset = offset;
                             self.dirty = true;
                         }
                     }
-                });
-                if ui.button("重新加载").clicked() {
-                    self.words = Default::default();
-                    ui.close_menu();
-                }
-                if ui.button("使用本地歌词").clicked() {
-                    self.tasks.open(Pick::Words(t.id.clone()));
-                    ui.close_menu();
                 }
             });
-        });
-        let height = (height - 46.).max(76.);
-        if self.words.lines.is_empty() {
-            if self.words.busy() {
-                ui.ctx().request_repaint_after(Duration::from_millis(75));
+            if ui.button("重新加载").clicked() {
+                self.words = Default::default();
+                ui.close_menu();
             }
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), height),
-                Layout::top_down(Align::Center),
-                |ui| {
-                    ui.add_space(height * 0.32);
-                    muted(ui, self.words.status());
-                    if !self.words.busy() && link(ui, "选择歌词").clicked() {
-                        self.tasks.open(Pick::Words(t.id.clone()));
-                    }
-                },
-            );
-            return;
-        }
-        let pos = self.drag_ms.unwrap_or(self.db.queue.ms);
-        let current = lyrics::current(&self.words.lines, pos, offset);
-        let mut seek = None;
-        // Keep translations intact. Scroll to the active block unless the
-        // user chose to explore other verses with the wheel or touchpad.
-        let area = ScrollArea::vertical()
-            .id_salt(("music.words", &t.id))
-            .max_height(height)
-            .min_scrolled_height(height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for (i, row) in self.words.lines.iter().enumerate() {
-                    let active = Some(i) == current;
-                    let font = if self.focus_words { 25. } else { 20. };
-                    let text = RichText::new(&row.words).size(font);
-                    let text = if active {
-                        text.strong().color(accent(ui))
-                    } else if row.ms.is_some() {
-                        text.weak()
-                    } else {
-                        text
-                    };
-                    let label = ui.add(Label::new(text).wrap().sense(if row.ms.is_some() {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    }));
-                    if active && self.follow {
-                        label.scroll_to_me(Some(Align::Center));
-                    }
-                    if label.clicked() {
-                        seek = row.ms.map(|value| value.saturating_add_signed(-offset));
-                    }
-                    ui.add_space(if self.focus_words { 12. } else { 8. });
-                }
-            });
-        if ui.rect_contains_pointer(area.inner_rect)
-            && ui.input(|i| i.raw_scroll_delta.y.abs() > 0. || i.pointer.is_decidedly_dragging())
-        {
-            self.follow = false;
-        }
-        if let Some(ms) = seek {
-            self.seek(ms);
-        }
+            if !online && ui.button("使用本地歌词").clicked() {
+                self.tasks.open(Pick::Words(t.id.clone()));
+                ui.close_menu();
+            }
+        });
     }
 }
 
@@ -641,4 +629,41 @@ fn playback_controls_fit_long_tracks_in_both_themes() {
             );
         }
     }
+}
+
+#[test]
+fn rail_click_and_drag_clamp_to_the_visible_range() {
+    let ctx = egui::Context::default();
+    let mut volume = 65.0;
+    let mut rect = egui::Rect::NOTHING;
+    let mut frame = |events: Vec<egui::Event>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    rect = rail(ui, "音量", &mut volume, 100., 200.).rect;
+                });
+            },
+        );
+        (rect, volume.round() as u64)
+    };
+    let (r, _) = frame(vec![]);
+    let point = r.center() + vec2(0., 8.);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(vec![egui::Event::PointerMoved(point), button(point, true)]);
+    assert_eq!(frame(vec![button(point, false)]).1, 50);
+    frame(vec![button(point, true)]);
+    let end = point + vec2(122., 0.);
+    assert_eq!(frame(vec![egui::Event::PointerMoved(end)]).1, 100);
+    let start = point - vec2(121., 0.);
+    assert_eq!(frame(vec![egui::Event::PointerMoved(start)]).1, 0);
+    frame(vec![button(start, false)]);
 }

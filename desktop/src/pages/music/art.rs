@@ -60,6 +60,7 @@ impl Art {
             };
             Job::run(move |stop| {
                 let image = files::chosen_picture(&stats, edge).or_else(|| match &t.source {
+                    Source::Online => None,
                     Source::Local(path) => files::art(path, edge),
                     Source::Nas { .. } => profile?.art(&t, edge, &stop).ok(),
                 });
@@ -116,6 +117,15 @@ pub(super) struct Words {
     id: String,
 }
 impl Words {
+    pub fn online(&mut self, id: &str, request: super::online::Request) {
+        if self.id == id {
+            return;
+        }
+        self.id = id.to_string();
+        self.lines.clear();
+        self.error = None;
+        self.job = Some(Job::run(move |stop| request.words(&stop)));
+    }
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
@@ -138,6 +148,7 @@ impl Words {
                 return Ok(lines);
             }
             match &t.source {
+                Source::Online => Ok(vec![]),
                 Source::Local(path) => Ok(files::words(path)),
                 Source::Nas { .. } => p.ok_or("请先验证飞牛连接")?.lyrics(&t, &stop),
             }

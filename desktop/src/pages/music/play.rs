@@ -136,7 +136,61 @@ impl Seek for RemoteReader {
     }
 }
 
+const PROBE: usize = 256 * 1024;
+
+fn source_format(header: Vec<u8>) -> Option<String> {
+    use symphonia::core::{
+        io::MediaSourceStream,
+        meta::{Limit, MetadataOptions},
+        probe::Hint,
+    };
+    let stream = MediaSourceStream::new(Box::new(io::Cursor::new(header)), Default::default());
+    let media = symphonia::default::get_probe()
+        .format(
+            &Hint::new(),
+            stream,
+            &Default::default(),
+            &MetadataOptions {
+                limit_visual_bytes: Limit::Maximum(PROBE),
+                limit_metadata_bytes: Limit::Maximum(PROBE),
+            },
+        )
+        .ok()?;
+    let info = &media.format.default_track()?.codec_params;
+    let codec = symphonia::default::get_codecs()
+        .get_codec(info.codec)?
+        .short_name
+        .to_uppercase();
+    Some(match info.bits_per_sample.filter(|v| *v != 0) {
+        Some(depth) => format!("{codec} · {depth} bit"),
+        None => codec,
+    })
+}
+
+fn description(
+    header: Vec<u8>,
+    bytes: Option<u64>,
+    ms: u64,
+    decoder: &impl Source<Item = i16>,
+) -> String {
+    let mut fields = Vec::new();
+    if let Some(codec) = source_format(header) {
+        fields.push(codec);
+    }
+    fields.push(format!("{} Hz", decoder.sample_rate()));
+    fields.push(match decoder.channels() {
+        1 => "单声道".into(),
+        2 => "立体声".into(),
+        n => format!("{n} 声道"),
+    });
+    if let Some(n) = bytes.filter(|_| ms > 0) {
+        fields.push(format!("约 {:.0} kbps", n as f64 * 8. / ms as f64));
+    }
+    fields.join("   ·   ")
+}
+
 struct Control {
+    quality: std::sync::OnceLock<String>,
     stop: Stop,
     sink: Mutex<Option<Arc<Sink>>>,
     paused: AtomicBool,
@@ -149,6 +203,7 @@ struct Control {
 impl Control {
     fn new(ms: u64, volume: f32) -> Self {
         Self {
+            quality: Default::default(),
             stop: Stop::default(),
             sink: Mutex::new(None),
             paused: AtomicBool::new(false),
@@ -208,18 +263,30 @@ pub(super) struct Player {
 }
 impl Player {
     pub fn start(t: Track, profile: Option<Profile>, pos: u64, volume: f32) -> Self {
+        Self::launch(t, profile, None, pos, volume)
+    }
+    pub fn launch(
+        t: Track,
+        profile: Option<Profile>,
+        online: Option<super::online::Request>,
+        pos: u64,
+        volume: f32,
+    ) -> Self {
         let ctrl = Arc::new(Control::new(pos, volume));
         let shared = ctrl.clone();
         let (tx, events) = mpsc::sync_channel(1);
         let _ = thread::Builder::new()
             .name("music-decoder".into())
             .spawn(move || {
-                let outcome = run(&t, profile, &shared);
+                let outcome = run(&t, profile, online, &shared);
                 shared.detach();
                 shared.stop.cancel();
                 let _ = tx.send(outcome);
             });
         Self { ctrl, events }
+    }
+    pub fn quality(&self) -> Option<&str> {
+        self.ctrl.quality.get().map(String::as_str)
     }
     pub fn ready(&self) -> bool {
         self.ctrl.ready.load(Acquire)
@@ -262,14 +329,18 @@ impl Drop for Player {
     }
 }
 
-fn run(t: &Track, profile: Option<Profile>, ctrl: &Arc<Control>) -> Outcome<()> {
+fn run(
+    t: &Track,
+    profile: Option<Profile>,
+    online: Option<super::online::Request>,
+    ctrl: &Arc<Control>,
+) -> Outcome<()> {
     match &t.source {
         Location::Local(path) => {
             let file = File::open(path).map_err(|_| "没有找到音频，请重新挂载磁盘或导入文件")?;
             render(BufReader::new(file), ctrl, None, t.duration)
         }
-        Location::Nas { .. } => {
-            let user = profile.ok_or("请重新连接飞牛曲库")?;
+        Location::Online | Location::Nas { .. } => {
             let buffer = Arc::new(BufferSlot::default());
             let feed = buffer.clone();
             let track = t.clone();
@@ -277,7 +348,12 @@ fn run(t: &Track, profile: Option<Profile>, ctrl: &Arc<Control>) -> Outcome<()> 
             thread::Builder::new()
                 .name("music-stream".into())
                 .spawn(move || {
-                    let status = user.stream(&track, &stop, |part, size| feed.extend(part, size));
+                    let append = |part: &[u8], size| feed.extend(part, size);
+                    let status = match (online, profile) {
+                        (Some(request), _) => request.stream(&stop, append),
+                        (_, Some(user)) => user.stream(&track, &stop, append),
+                        _ => Err("请重新连接音乐服务"),
+                    };
                     feed.finish(status);
                 })
                 .map_err(|_| NET)?;
@@ -292,14 +368,32 @@ fn run(t: &Track, profile: Option<Profile>, ctrl: &Arc<Control>) -> Outcome<()> 
 }
 
 fn render<R: Read + Seek + Send + Sync + 'static>(
-    reader: R,
+    mut reader: R,
     ctrl: &Control,
     remote: Option<&BufferSlot>,
     duration: u64,
 ) -> Outcome<()> {
+    let mut header = Vec::new();
+    let mut bytes = None;
+    if remote.is_none() {
+        bytes = reader.seek(SeekFrom::End(0)).ok();
+        reader.rewind().map_err(|_| BAD_FILE)?;
+        let _ = reader.by_ref().take(PROBE as u64).read_to_end(&mut header);
+        reader.rewind().map_err(|_| BAD_FILE)?;
+    }
     let decoder = Decoder::new(reader)
         .map_err(|_| remote.and_then(BufferSlot::failure).unwrap_or(BAD_FILE))?;
     ctrl.stop.check()?;
+    if let Some(buffer) = remote.and_then(|slot| slot.state.lock().ok()) {
+        header.extend_from_slice(&buffer.bytes[..buffer.bytes.len().min(PROBE)]);
+        bytes = buffer.total;
+    }
+    let duration_ms = decoder
+        .total_duration()
+        .map_or(duration, |d| d.as_millis() as u64);
+    let _ = ctrl
+        .quality
+        .set(description(header, bytes, duration_ms, &decoder));
     let (_stream, handle) = OutputStream::try_default().map_err(|_| OUTPUT)?;
     feed_audio(decoder, ctrl, remote, duration, || {
         Sink::try_new(&handle).map_err(|_| OUTPUT)
@@ -396,6 +490,18 @@ mod tests {
     use super::super::files::sample_wav;
     use super::super::work::CANCELLED;
     use super::*;
+    #[test]
+    fn format_uses_actual_source_not_output_device() {
+        let wav = super::super::files::sample_wav();
+        let d = Decoder::new(io::Cursor::new(wav.clone())).unwrap();
+        let label = description(wav, None, 0, &d);
+        assert!(
+            label.contains("8000 Hz") && label.contains("单声道") && label.contains("16 bit"),
+            "{label}"
+        );
+        assert!(!label.contains("kbps"));
+    }
+
     #[test]
     fn decoded_samples_seek_and_finish_on_an_in_memory_sink() {
         let mut wav = sample_wav();

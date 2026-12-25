@@ -143,7 +143,7 @@ pub(super) struct Import {
     pub limited: bool,
 }
 
-fn link(meta: &fs::Metadata) -> bool {
+pub(super) fn link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

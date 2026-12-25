@@ -6,7 +6,7 @@ use super::{
     views::*,
     *,
 };
-use egui::{Align, Button, Label, Layout, RichText, ScrollArea, Sense, TextEdit, Ui};
+use egui::{Align, Button, Label, RichText, ScrollArea, Sense, TextEdit, Ui};
 
 fn entry(ui: &mut Ui, title: &str, sub: &str) -> bool {
     ui.vertical(|ui| {
@@ -77,7 +77,7 @@ impl Music {
                         ui.checkbox(&mut p.lan,"仅此家庭内网使用 HTTP，已知传输未经加密");
                     }
                     if self.db.nas_account.is_some(){
-                        ui.checkbox(&mut self.remote.replace,"同意更换账号时清除旧飞牛曲目索引和队列中的对应歌曲");
+                        ui.checkbox(&mut self.remote.replace,"同意更换账号时清除旧飞牛曲目索引、离线副本和队列中的对应歌曲");
                     }
                     primary(ui,"验证并连接").clicked()
                 }).inner{self.verify();}
@@ -94,7 +94,7 @@ impl Music {
                     self.art=Default::default();self.dirty=true;
                 }
                 if self.remote.disconnect{
-                    ui.label("移除凭据及此账号的曲目索引、相关收藏和队列项。本机音频文件和服务器原件会保留。");
+                    ui.label("移除凭据及此账号的曲目索引、离线副本、相关收藏和队列项。本机音频文件和服务器原件会保留。");
                     ui.horizontal(|ui|{
                         if ui.button("保留连接").clicked(){self.remote.disconnect=false;}
                         if ui.button("确认移除").clicked(){
@@ -110,6 +110,15 @@ impl Music {
         if self.remote.profile.is_none() {
             self.go(Tab::Settings);
             return;
+        }
+        if let Some(selected) = self.remote.selected.clone() {
+            if self.db.tracks.contains_key(&selected) {
+                ScrollArea::vertical()
+                    .id_salt(("music.nas.detail", self.view.value(), &selected))
+                    .show(ui, |ui| self.nas_detail(ui, &selected));
+                return;
+            }
+            self.remote.selected = None;
         }
         let width = ui.available_width();
         let mut switch: Option<Section> = None;
@@ -161,40 +170,22 @@ impl Music {
         });
         card(ui).inner_margin(12).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            let narrow = width < 540.;
-            if narrow {
-                let field = ui.add(
-                    TextEdit::singleline(&mut self.remote.search)
-                        .char_limit(100)
-                        .hint_text("搜索飞牛歌曲、专辑或歌手")
-                        .desired_width(ui.available_width()),
-                );
-                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    submit_search = true;
-                }
+            let field_width = if width < 480. {
+                ui.available_width()
             } else {
-                ui.horizontal(|ui| {
-                    let field = ui.add(
-                        TextEdit::singleline(&mut self.remote.search)
-                            .char_limit(100)
-                            .hint_text("搜索飞牛歌曲、专辑或歌手")
-                            .desired_width(360.),
-                    );
-                    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        submit_search = true;
-                    }
-                });
-            }
+                (ui.available_width() - 86.).min(400.)
+            };
             ui.horizontal_wrapped(|ui| {
-                if primary(ui, "搜索").clicked() {
-                    submit_search = true;
-                }
-                if !self.remote.search.is_empty() && link(ui, "清除").clicked() {
-                    clear_search = true;
-                }
-                if link(ui, "刷新列表").clicked() {
-                    refresh = true;
-                }
+                let field = search_box(
+                    ui,
+                    ("nas.search", self.view.value()),
+                    &mut self.remote.search,
+                    "搜索飞牛歌曲、专辑或歌手",
+                    field_width,
+                    100,
+                );
+                submit_search = field.submitted || primary(ui, "搜索").clicked();
+                clear_search = field.cleared;
                 muted(
                     ui,
                     if matches!(query_snapshot.section, Section::Search(_)) {
@@ -204,6 +195,9 @@ impl Music {
                     },
                 );
             });
+            if query_snapshot.index == 0 && !more_snapshot {
+                return;
+            }
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 let page = query_snapshot.index;
@@ -281,13 +275,6 @@ impl Music {
                 }
             });
             return;
-        }
-        if let Some(selected) = self.remote.selected.clone() {
-            if self.db.tracks.contains_key(&selected) {
-                self.nas_detail(ui, &selected);
-                return;
-            }
-            self.remote.selected = None;
         }
         let Some(page) = self.remote.page.as_ref() else {
             ui.label("尚无结果，点刷新重试");
@@ -494,75 +481,11 @@ impl Music {
     }
 
     fn nas_detail(&mut self, ui: &mut Ui, id: &str) {
-        let Some(track) = self.db.tracks.get(id).cloned() else {
-            self.remote.selected = None;
-            return;
-        };
-        let width = ui.available_width();
-        let mut back = false;
-        let mut play = false;
-        let mut queue = false;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add(Button::new(RichText::new("返回曲目列表").size(13.)).frame(false))
-                .clicked()
-            {
-                back = true;
-            }
-            muted(ui, "曲目详情");
-        });
-        if back {
+        if link(ui, "返回曲目列表").clicked() {
             self.remote.selected = None;
             return;
         }
-        let cover = if width < 420. { 100. } else { 168. };
-        ui.horizontal(|ui| {
-            let hit = self.cover(ui, &track, cover);
-            if hit.clicked() {
-                play = true;
-            }
-            ui.vertical(|ui| {
-                ui.set_max_width((width - cover - 20.).max(100.));
-                ui.add(Label::new(RichText::new(&track.title).size(21.).strong()).wrap());
-                let artist = if track.artist.trim().is_empty() {
-                    "未知歌手"
-                } else {
-                    track.artist.as_str()
-                };
-                ui.add(Label::new(RichText::new(artist).size(15.)).wrap());
-                if !track.album.trim().is_empty() {
-                    let album = format!("专辑 · {}", track.album);
-                    muted(ui, album);
-                }
-                muted(
-                    ui,
-                    format!("{} · {} · 飞牛曲库", clock(track.duration), track.label()),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    if primary(ui, "播放").clicked() {
-                        play = true;
-                    }
-                    if link(ui, "加入队尾").clicked() {
-                        queue = true;
-                    }
-                    self.star(ui, &track);
-                });
-            });
-        });
-        if self.art.busy() {
-            ui.ctx().request_repaint_after(Duration::from_millis(80));
-        }
-        if play {
-            self.play_list(vec![track.id.clone()], 0);
-        }
-        if queue {
-            if self.db.queue.add(track.id.clone(), false) {
-                self.changed("queue");
-                self.tell("已加入播放队列");
-            } else {
-                self.tell("播放队列已满");
-            }
-        }
+        self.track_details(ui, id);
     }
 
     fn nas_tracks(&mut self, ui: &mut Ui, ids: Vec<String>) {
@@ -573,16 +496,14 @@ impl Music {
         let mut play_all = false;
         let mut add_all = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!("{} 首", ids.len()))
-                    .strong()
-                    .size(16.),
-            );
             if primary(ui, "播放全部").clicked() {
                 play_all = true;
             }
-            if link(ui, "加入队尾").clicked() {
+            if ui.add(filter_button(ui, "加入队尾", true)).clicked() {
                 add_all = true;
+            }
+            if ui.add(filter_button(ui, "批量离线", false)).clicked() {
+                self.batch_save(&ids);
             }
         });
         if play_all {
@@ -599,112 +520,20 @@ impl Music {
             self.changed("queue");
             self.tell(format!("已加入 {added} 首"));
         }
-        let width = (ui.available_width() - 14.).max(180.);
-        let compact = width < 420.;
-        let cover = if compact {
-            34.
-        } else if width < 540. {
-            40.
-        } else {
-            44.
-        };
-        let duration = if compact {
-            38.
-        } else if width < 540. {
-            44.
-        } else {
-            52.
-        };
-        let detail = 30.;
-        let star = 28.;
-        let menu = 52.;
-        let gap = if compact { 4. } else { 6. };
-        let text = (width - cover - duration - detail - star - menu - gap * 5.).max(48.);
-        let row_height = if compact { 52. } else { 56. };
-        let mut detail_id: Option<String> = None;
-        let mut play: Option<usize> = None;
-        ScrollArea::vertical()
-            .id_salt(("music.nas.tracks", self.view.value(), ids.len()))
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, ids.len(), |ui, range| {
-                for i in range {
-                    let Some(track) = self.db.tracks.get(&ids[i]).cloned() else {
-                        continue;
-                    };
-                    ui.push_id(i, |ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), row_height),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                let hit = self
-                                    .cover(ui, &track, cover)
-                                    .on_hover_text(format!("播放 {}", track.title));
-                                if hit.clicked() {
-                                    play = Some(i);
-                                }
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(text, row_height - 8.),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        ui.set_width(text);
-                                        let title = ui
-                                            .add(
-                                                Label::new(
-                                                    RichText::new(&track.title).strong().size(15.),
-                                                )
-                                                .truncate()
-                                                .sense(Sense::click()),
-                                            )
-                                            .on_hover_text(&track.title);
-                                        if title.clicked() {
-                                            play = Some(i);
-                                        }
-                                        muted(ui, track.byline());
-                                    },
-                                );
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(duration, 28.),
-                                    Layout::right_to_left(Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(clock(track.duration)).weak().size(12.5),
-                                        );
-                                    },
-                                );
-                                if ui
-                                    .add(
-                                        Button::new(RichText::new("详情").size(12.))
-                                            .frame(false)
-                                            .min_size(egui::vec2(detail, 28.)),
-                                    )
-                                    .clicked()
-                                {
-                                    detail_id = Some(track.id.clone());
-                                }
-                                self.star(ui, &track);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(menu, 28.),
-                                    Layout::right_to_left(Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 0.;
-                                        self.track_menu(ui, &track, None);
-                                    },
-                                );
-                            },
-                        );
-                    });
-                }
-            });
-        if self.art.busy() {
-            ui.ctx().request_repaint_after(Duration::from_millis(80));
-        }
-        if let Some(id) = detail_id {
-            self.remote.selected = Some(id);
-        }
-        if let Some(index) = play {
-            self.play_list(ids, index);
-        }
+        card(ui).inner_margin(10).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.;
+            ScrollArea::vertical()
+                .id_salt(("music.nas.tracks", self.view.value(), ids.len()))
+                .auto_shrink([false, false])
+                .show_rows(ui, songbook::HEIGHT, ids.len(), |ui, range| {
+                    for i in range {
+                        if let Some(track) = self.db.tracks.get(&ids[i]).cloned() {
+                            ui.push_id(i, |ui| self.row(ui, &track, i, &ids));
+                        }
+                    }
+                });
+        });
     }
 
     pub(super) fn new_list(&mut self, title: String, songs: Vec<String>) {
@@ -944,45 +773,51 @@ impl Music {
                 },
             );
         });
-        ScrollArea::vertical()
-            .id_salt(("music.match", self.view.value(), key))
-            .show_rows(ui, 49., snapshot.songs.len(), |ui, range| {
-                for i in range {
-                    let s = &snapshot.songs[i];
-                    let by = format!("{} · {}", s.artist, s.album);
-                    ui.push_id(i, |ui| {
+        if key == "queue" {
+            ScrollArea::vertical()
+                .id_salt(("music.match", self.view.value(), key))
+                .show_rows(ui, 49., snapshot.songs.len(), |ui, range| {
+                    for i in range {
+                        let s = &snapshot.songs[i];
                         ui.horizontal(|ui| {
-                            if let Some(slot) = matched.slots[i] {
-                                if key == "queue" {
-                                    if snapshot.index == i {
-                                        ui.label(
-                                            RichText::new(clock(snapshot.ms))
-                                                .strong()
-                                                .color(accent(ui)),
-                                        );
-                                    } else {
-                                        muted(ui, "已匹配");
-                                    }
-                                } else if link(ui, "播放").clicked() {
-                                    play = Some(slot);
-                                }
-                            } else {
+                            if matched.slots[i].is_none() {
                                 muted(ui, "待匹配");
+                            } else if snapshot.index == i {
+                                ui.label(
+                                    RichText::new(clock(snapshot.ms)).strong().color(accent(ui)),
+                                );
+                            } else {
+                                muted(ui, "已匹配");
                             }
-                            if key == "queue" {
-                                ui.vertical(|ui| {
-                                    ui.add(Label::new(RichText::new(&s.title).strong()).truncate());
-                                    muted(ui, &by);
-                                });
-                            } else if entry(ui, &s.title, &by) {
-                                if let Some(index) = matched.slots[i] {
-                                    play = Some(index);
-                                }
-                            }
+                            ui.vertical(|ui| {
+                                ui.add(Label::new(RichText::new(&s.title).strong()).truncate());
+                                muted(ui, format!("{} · {}", s.artist, s.album));
+                            });
                         });
-                    });
+                    }
+                });
+        } else {
+            let rows: Vec<_> = (0..snapshot.songs.len()).collect();
+            let mut recordings = songbook::Recordings {
+                online: false,
+                active_row: None,
+                panel: &mut self.panel,
+                db: &self.db,
+                matched,
+                art: &mut self.art,
+                profile: self.remote.profile.as_ref().filter(|_| self.db.nas_art),
+            };
+            card(ui).inner_margin(12).show(ui, |ui| {
+                if let Some(i) = recordings.table(
+                    ui,
+                    ("music.match", self.view.value(), key),
+                    &snapshot.songs,
+                    &rows,
+                ) {
+                    play = matched.slots[i];
                 }
             });
+        }
         if accept {
             if let Some(q) = snapshot.queue(matched) {
                 self.cancel_player();

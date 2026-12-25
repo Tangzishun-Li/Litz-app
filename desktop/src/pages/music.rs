@@ -3,6 +3,7 @@
 mod art;
 mod bridge;
 mod controls;
+mod details;
 mod files;
 mod landing;
 mod library;
@@ -10,8 +11,11 @@ mod lyrics;
 mod nas;
 mod netease;
 mod netease_cloud;
+mod offline;
+mod online;
 mod play;
 mod screens;
+mod songbook;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -65,7 +69,7 @@ fn desktop_identity(store: &Store) -> Option<String> {
 fn page_has_search(tab: &Tab) -> bool {
     matches!(
         tab,
-        Tab::All | Tab::Recent | Tab::Frequent | Tab::Hearts | Tab::List(_)
+        Tab::All | Tab::Offline | Tab::Recent | Tab::Frequent | Tab::Hearts | Tab::List(_)
     )
 }
 
@@ -74,6 +78,7 @@ enum Tab {
     #[default]
     Home,
     All,
+    Offline,
     Recent,
     Frequent,
     Hearts,
@@ -154,6 +159,14 @@ struct Remote {
     disconnect: bool,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum PlayerPane {
+    #[default]
+    Lyrics,
+    Focus,
+    Queue,
+}
+
 /// Owned by the shell, including while a different module is in front.
 #[derive(Default)]
 pub struct Music {
@@ -167,6 +180,7 @@ pub struct Music {
     checkpoint: Option<Instant>,
     published: Option<Instant>,
     player: Option<Player>,
+    online: Option<online::Session>,
     started: bool,
     drag_ms: Option<u64>,
     timer: Timer,
@@ -176,6 +190,10 @@ pub struct Music {
     share: netease::Share,
     cloud: netease_cloud::Cloud,
     art: art::Art,
+    offline: offline::Offline,
+    panel: Option<details::Panel>,
+    panel_history: Vec<details::Panel>,
+    related_search: String,
     words: art::Words,
     tab: Tab,
     previous: Vec<Tab>,
@@ -188,7 +206,9 @@ pub struct Music {
     creating_for: Option<String>,
     matched: Option<bridge::Matching>,
     player_page: bool,
-    focus_words: bool,
+    pane: PlayerPane,
+    queue_anchor: Option<usize>,
+    unmuted_volume: Option<f32>,
     follow: bool,
     notice: Option<String>,
 }
@@ -198,6 +218,7 @@ impl Music {
         if self.loaded {
             return;
         }
+        self.offline.init(store);
         self.view_auth = Some(desktop_identity(store));
         self.cloud_view = Some(self.cloud.view.value());
         let state = store.get::<State>(KEY);
@@ -237,6 +258,9 @@ impl Music {
     }
 
     fn go(&mut self, dest: Tab) {
+        self.panel_history.clear();
+        self.related_search.clear();
+        self.panel = None;
         if dest == self.tab {
             return;
         }
@@ -288,6 +312,12 @@ impl Music {
     /// Clear local page queries and scroll memory while retaining the queue,
     /// playback and saved library records.
     fn clear_local_page_state(&mut self) {
+        if self.online.is_some() {
+            self.cancel_player();
+        }
+        self.panel_history.clear();
+        self.related_search.clear();
+        self.panel = None;
         self.search.zeroize();
         self.search.clear();
         for query in self.page_queries.values_mut() {
@@ -329,8 +359,12 @@ impl Music {
         }
         self.matched = None;
         self.creating_for = None;
+        if dest == Tab::Offline {
+            self.offline.refresh();
+        }
         self.tab = dest;
-        self.focus_words = false;
+        self.pane = PlayerPane::Lyrics;
+        self.drag_ms = None;
         self.follow = true;
         self.list_title.clear();
         if self.tab != Tab::Settings {
@@ -341,8 +375,13 @@ impl Music {
         }
     }
     pub fn back(&mut self) -> bool {
-        if self.focus_words {
-            self.focus_words = false;
+        if self.panel.take().is_some() {
+            self.panel = self.panel_history.pop();
+            self.related_search.clear();
+            return true;
+        }
+        if self.pane != PlayerPane::Lyrics {
+            self.pane = PlayerPane::Lyrics;
             return true;
         }
         if self.tab == Tab::Cloud {
@@ -457,6 +496,9 @@ impl Music {
         self.player.as_ref().is_some_and(|p| !p.paused())
     }
     fn cancel_player(&mut self) {
+        if self.online.take().is_some() {
+            self.words = Default::default();
+        }
         self.player = None;
         self.drag_ms = None;
         self.started = false;
@@ -478,7 +520,15 @@ impl Music {
         if self.db.queue.ms >= t.duration && t.duration > 0 {
             self.db.queue.ms = 0;
         }
-        self.player = Some(Player::start(t, profile, self.db.queue.ms, self.db.volume));
+        // Swap only the decoder input. The queue, exports and history keep the original ID and source.
+        let input = self.decoder_input(t);
+        let profile = profile.filter(|_| matches!(input.source, Source::Nas { .. }));
+        self.player = Some(Player::start(
+            input,
+            profile,
+            self.db.queue.ms,
+            self.db.volume,
+        ));
         self.db.hidden = false;
         self.follow = true;
         self.dirty = true;
@@ -487,12 +537,20 @@ impl Music {
         if let Some(p) = self.player.as_ref() {
             let pause = !p.paused();
             p.pause(pause);
-            self.changed("queue");
+            if self.online.is_none() {
+                self.changed("queue");
+            }
+        } else if self.online.is_some() {
+            self.start_online(false);
         } else {
             self.start()
         }
     }
     fn advance(&mut self, back: bool, automatic: bool) {
+        if self.online.is_some() {
+            self.advance_online(back, automatic);
+            return;
+        }
         if self.db.queue.advance(back, automatic) {
             self.start();
             self.changed("queue");
@@ -512,6 +570,19 @@ impl Music {
         }
     }
     fn seek(&mut self, ms: u64) {
+        if let Some(s) = &mut self.online {
+            let end = if s.track.duration > 0 {
+                s.track.duration
+            } else {
+                library::MAX_MS
+            };
+            s.queue.ms = ms.min(end);
+            if let Some(p) = &self.player {
+                p.seek(s.queue.ms);
+            }
+            self.follow = true;
+            return;
+        }
         let Some(t) = self.db.current() else { return };
         let stop = if t.duration == 0 {
             library::MAX_MS
@@ -526,10 +597,17 @@ impl Music {
         self.changed("queue");
     }
     fn clear(&mut self) {
+        let session = self.online.is_some();
         self.cancel_player();
+        if session {
+            self.pane = PlayerPane::Lyrics;
+            self.timer = Timer::Off;
+            return;
+        }
         self.timer = Timer::Off;
         self.undo = None;
         self.db.queue = Queue::default();
+        self.pane = PlayerPane::Lyrics;
         self.changed("queue");
     }
     fn remove_slot(&mut self, index: usize) {
@@ -556,6 +634,10 @@ impl Music {
             }
             self.tell("定时结束，已保留队列进度");
         }
+        if self.online.is_some() {
+            self.online_pulse();
+            return;
+        }
         let Some(p) = self.player.as_ref() else {
             return;
         };
@@ -566,17 +648,20 @@ impl Music {
         let ended = p.ended();
         if ready {
             if let Some(track) = self.db.current().cloned() {
-                let stat = self.db.stats.entry(track.id.clone()).or_default();
                 if !self.started {
                     self.started = true;
-                    stat.last = now_ms();
-                    stat.count = stat.count.saturating_add(1);
-                    if let Err(e) = bridge::publish_history(store, &track, stat.last) {
-                        self.tell(e);
+                    if !self.db.skip_history {
+                        let stat = self.db.stats.entry(track.id.clone()).or_default();
+                        stat.last = now_ms();
+                        stat.count = stat.count.saturating_add(1);
+                        if let Err(e) = bridge::publish_history(store, &track, stat.last) {
+                            self.tell(e);
+                        }
                     }
                     self.changed("queue");
                 } else {
-                    if delta < 5000 {
+                    if delta < 5000 && !self.db.skip_history {
+                        let stat = self.db.stats.entry(track.id.clone()).or_default();
                         stat.played = stat.played.saturating_add(delta);
                     }
                     if self.published.is_none_or(|t| t.elapsed().as_secs() >= 15)
@@ -638,10 +723,12 @@ impl Music {
         }
         self.sync_cloud_state();
         self.poll_tasks(cx.store);
+        self.poll_offline();
         self.poll_share();
         self.pulse(cx.store);
         let drawing = self.art.poll(ctx) | self.words.poll();
         if drawing
+            || self.offline.busy()
             || self.tasks.busy()
             || self.share.busy()
             || self.cloud.busy()

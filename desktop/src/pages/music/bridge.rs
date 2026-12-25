@@ -64,6 +64,7 @@ pub(super) struct Song {
 impl Song {
     fn from_local(t: &Track) -> Outcome<Self> {
         let (kind, reference) = match &t.source {
+            Source::Online => return Err(PRIVATE),
             Source::Local(_) => ("local", String::new()),
             Source::Nas { song, .. } => ("nas", hash(format!("nas|{song}"))[..32].to_string()),
         };
@@ -384,6 +385,7 @@ impl<'a> Catalog<'a> {
         let mut ambiguous = false;
         for t in &mut choices {
             let preferred = match &t.source {
+                Source::Online => false,
                 Source::Local(_) => s.kind == "local",
                 Source::Nas { song, .. } => {
                     s.kind == "nas"

@@ -649,7 +649,12 @@ class Library:
 
     @contextmanager
     def preview(self, key, lyric=False, byte_range=None):
-        item = self.track(key)
+        with self.preview_item(self.track(key), lyric, byte_range) as response:
+            yield response
+
+    @contextmanager
+    def preview_item(self, item, lyric=False, byte_range=None):
+        """Play a server-resolved recording without adding it to the user's library."""
         check(item["kind"] == "song")
         check(self.engine.limit.acquire(False), 429, "busy")
         try:
