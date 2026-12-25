@@ -212,16 +212,20 @@ class GalleryTest {
                 else if(extra==6) {
                     key("b5-playback-home") {
                         CompositionLocalProvider(LocalMusicWindow provides musicWindow) {
-                            GlobalPlayback(musicWindow, root = true, musicPage = false) {
-                                Column(
-                                    Modifier.fillMaxSize().background(Paper)
-                                        .testTag("b5-playback-home")
-                                        .windowInsetsPadding(WindowInsets.systemBars.only(
-                                            WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                            // Match MainActivity: the dock owns the bottom inset, below the player.
+                            Column(Modifier.fillMaxSize().background(Paper)) {
+                                GlobalPlayback(
+                                    musicWindow, root = true, modifier = Modifier.weight(1f), musicPage = false,
                                 ) {
-                                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                                    Box(
+                                        Modifier.fillMaxSize().testTag("b5-playback-home")
+                                            .windowInsetsPadding(WindowInsets.systemBars.only(
+                                                WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                                    ) {
                                         Workspace(state, status, {}, false)
                                     }
+                                }
+                                Box(Modifier.fillMaxWidth().navigationBarsPadding().testTag("b5-playback-dock")) {
                                     Dock(Destination.HOME) {}
                                 }
                             }
@@ -439,6 +443,9 @@ class GalleryTest {
             hasText("潮汐信笺") and hasAnyAncestor(hasTestTag("music-strip")),
             useUnmergedTree = true,
         ).assertIsDisplayed()
+        val playerBounds = ui.onNodeWithTag("music-strip", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val dockBounds = ui.onNodeWithTag("b5-playback-dock").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        Assert.assertTrue("Playback strip overlaps bottom dock", playerBounds.bottom <= dockBounds.top + 1f)
         capture("b5-playback-bar")
         ui.runOnIdle { extra = 0 }
         ui.runOnIdle { musicWindow.hide() }
