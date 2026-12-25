@@ -489,8 +489,8 @@ internal class ReaderStore(
             articleId, feed.toString()) { getInt(0) }.firstOrNull()?.let { it != 0 }
 
     fun noticeSourceActive(feed: Long): Boolean? =
-        list("SELECT 1 FROM sources WHERE feed=? AND subscribed=1 AND paused=0",
-            feed.toString()) { true }.firstOrNull()
+        list("SELECT subscribed,paused FROM sources WHERE feed=?",
+            feed.toString()) { getInt(0) != 0 && getInt(1) == 0 }.firstOrNull()
 
     fun rule(feed: Long, rule: SourceRule) = meta("rule." + feed, JSONObject()
         .put("priority", rule.priority.name).put("notify", rule.notify).put("full", rule.fullContent)

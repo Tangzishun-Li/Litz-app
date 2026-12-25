@@ -777,7 +777,7 @@ class RssWorkflowTest {
         val whoB = readerScope("fixture", "alert-history-b", java.util.UUID.randomUUID().toString())
         val t = System.currentTimeMillis() / 1000
         fun readable(who: String) = AlertRecordStore.read(
-            c, AlertKind.RSS, AlertRecordStore.scope(who), Part.READ_YOU.enabled(c),
+            c, AlertKind.RSS, who, Part.READ_YOU.enabled(c),
         )
         try {
             sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
@@ -1826,6 +1826,7 @@ class RssWorkflowTest {
             store.saveSources(directory)
             assertEquals(1, store.waitingNotices().size)
             assertEquals(true, store.noticeSourceActive(entry.feed))
+            assertNull("missing source row is unknown, not disabled", store.noticeSourceActive(entry.feed + 100_000L))
             store.acknowledge(FlagBatch(Flag.Read, true, listOf(ArticleTarget(entry.id, entry.feed))))
             assertTrue(store.waitingNotices().isEmpty())
             assertEquals(true, store.noticeRead(entry.feed, entry.id))

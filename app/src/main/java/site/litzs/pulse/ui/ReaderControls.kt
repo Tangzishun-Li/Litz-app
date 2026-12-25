@@ -83,7 +83,7 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
             AlertRecordsPanel(
                 records = remember(who, currentOwner, partRevision) {
                     AlertRecordStore.read(
-                        c, AlertKind.RSS, AlertRecordStore.scope(who),
+                        c, AlertKind.RSS, who,
                         Part.READ_YOU.enabled(c) && currentOwner == who,
                     )
                 },
