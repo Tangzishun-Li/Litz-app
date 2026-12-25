@@ -25,7 +25,9 @@ import site.litzs.pulse.data.*
 
 @Composable
 internal fun GatewayEntry(open: (Destination) -> Unit) {
-    site.litzs.pulse.ops.NasDeviceRow(open)
+    Shortcut(Mark.SERVER, "飞牛网关", "线路状态与 Docker 容器  ·  只读", Tide, SoftSea) {
+        open(Destination.GATEWAY)
+    }
 }
 
 @Composable

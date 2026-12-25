@@ -142,7 +142,10 @@ impl Page {
     }
     pub fn matches(self, text: &str) -> bool {
         let (id, title, hint, terms) = self.info();
-        let haystack = format!("{id} {title} {hint} {terms}").to_lowercase();
+        let mut haystack = format!("{id} {title} {hint} {terms}").to_lowercase();
+        if self == Devices {
+            haystack.push_str(" 飞牛网关 nas 线路 容器 docker");
+        }
         text.split_whitespace()
             .all(|w| haystack.contains(&w.to_lowercase()))
     }
