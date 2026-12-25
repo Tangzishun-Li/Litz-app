@@ -3,7 +3,7 @@ use egui::{vec2, Align2, Color32, FontId, Rect, Stroke, StrokeKind, Ui};
 
 impl Tools {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        egui::ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt("pc1")
             .auto_shrink([false, false])
             .show(ui, |ui| {

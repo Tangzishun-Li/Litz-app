@@ -4,8 +4,8 @@ use super::{
     *,
 };
 use egui::{
-    vec2, Align, Button, Color32, Frame, Label, Layout, Response, RichText, ScrollArea, Sense,
-    TextureHandle, Ui, Vec2,
+    vec2, Align, Button, Color32, Frame, Label, Layout, Response, RichText, Sense, TextureHandle,
+    Ui, Vec2,
 };
 
 pub(super) const CONTENT_MAX_WIDTH: f32 = 960.;
@@ -475,7 +475,7 @@ impl Music {
         }
         let selected = self.tab.clone();
         let height = ui.text_style_height(&egui::TextStyle::Body).max(20.) * 2. + 16.;
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("music.rows", self.view.value(), &selected, query.as_str()))
             .auto_shrink([false, false])
             .show_rows(ui, height, ids.len(), |ui, range| {
@@ -628,7 +628,7 @@ impl Music {
                     ui.close_menu();
                 }
                 let mut add = None;
-                ScrollArea::vertical().max_height(208.).show(ui, |ui| {
+                crate::scroll::vertical().max_height(208.).show(ui, |ui| {
                     for (key, list) in &self.db.playlists {
                         if ui.button(&list.title).clicked() {
                             add = Some(key.clone());

@@ -4,6 +4,7 @@
 mod local_windows;
 mod pages;
 mod platform;
+mod scroll;
 mod setup;
 mod shared;
 mod shell;
@@ -50,6 +51,14 @@ fn main() -> eframe::Result<()> {
     let small = preview && std::env::var_os("LITZ_PREVIEW_COMPACT").is_some();
     let options = eframe::NativeOptions {
         renderer: renderer(),
+        // Move and wheel events use the same thread as presentation. Avoid
+        // waiting on a queue of older frames during interactive redraws.
+        #[cfg(windows)]
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
+            present_mode: wgpu::PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: Some(1),
+            ..Default::default()
+        },
         viewport: egui::ViewportBuilder::default()
             .with_app_id("site.litzs.desktop")
             .with_title(if preview {
@@ -89,6 +98,8 @@ enum Stage {
 struct Desktop {
     stage: Stage,
     smoke: Option<Smoke>,
+    #[cfg(windows)]
+    wheel: egui::Vec2,
 }
 
 impl Desktop {
@@ -114,7 +125,12 @@ impl Desktop {
         } else {
             Stage::Locked("无法启动本机资料读取任务。".into())
         };
-        Self { stage, smoke }
+        Self {
+            stage,
+            smoke,
+            #[cfg(windows)]
+            wheel: egui::Vec2::ZERO,
+        }
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -141,9 +157,15 @@ impl eframe::App for Desktop {
             input.hovered_files.clear();
             input.dropped_files.clear();
         }
+        #[cfg(windows)]
+        if input.viewport_id == egui::ViewportId::ROOT {
+            self.wheel = scroll::take_wheel(input);
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        scroll::apply_wheel(ctx, std::mem::take(&mut self.wheel));
         self.poll(ctx);
         let mut retry = false;
         match &mut self.stage {

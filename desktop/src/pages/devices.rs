@@ -409,7 +409,7 @@ fn json_box(ui: &mut Ui, value: &mut String, hint: &str) {
 }
 
 fn page(ui: &mut Ui, id: impl std::hash::Hash, draw: impl FnOnce(&mut Ui)) {
-    egui::ScrollArea::vertical()
+    crate::scroll::vertical()
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {

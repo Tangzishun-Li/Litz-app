@@ -8,7 +8,7 @@ use super::{
     views::*,
     *,
 };
-use egui::{Button, Label, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, Label, RichText, TextEdit, Ui};
 use reqwest::{
     header::{ACCEPT, CONTENT_TYPE},
     redirect::Policy,
@@ -577,7 +577,7 @@ impl Music {
     }
 
     pub(super) fn cloud_page(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("music.cloud", self.cloud.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {

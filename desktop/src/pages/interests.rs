@@ -11,7 +11,7 @@ mod tests;
 
 use crate::shared::{now_ms, Context, Store};
 use chrono::{Datelike, Local, NaiveDate};
-use egui::{RichText, ScrollArea, Ui};
+use egui::{RichText, Ui};
 use history::History;
 use model::*;
 use std::{
@@ -700,7 +700,7 @@ impl Interests {
                     });
             }
             ui.add_space(10.0);
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .auto_shrink([false, false])
                 .id_salt(("interest", self.shelf, self.view))
                 .show(ui, |ui| {

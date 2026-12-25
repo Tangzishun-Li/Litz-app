@@ -113,7 +113,7 @@ impl Ledger {
             self.sheet,
             self.loaded.as_ref().map(|v| (v.query.tab, v.window.month)),
         );
-        egui::ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("ledger", id))
             .auto_shrink([false, false])
             .show(ui, |ui| {

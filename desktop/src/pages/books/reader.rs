@@ -4,7 +4,7 @@ use super::{
     state::{Book, Bookmark, Changes, Position, Preferences},
 };
 use crate::shared::now_ms;
-use egui::{Align, Color32, Key, Layout, RichText, ScrollArea, Vec2};
+use egui::{Align, Color32, Key, Layout, RichText, Vec2};
 use std::{collections::HashMap, time::Duration};
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -206,7 +206,7 @@ impl Session {
                             || c.title.to_lowercase().contains(&filter)
                     })
                     .collect();
-                let mut scroll = ScrollArea::vertical()
+                let mut scroll = crate::scroll::vertical()
                     .id_salt("toc")
                     .auto_shrink([false, false]);
                 let height = ui.spacing().interact_size.y.max(30.);
@@ -270,7 +270,7 @@ impl Session {
                     ui.weak("已达到 2000 条上限");
                 }
                 let mut remove = None;
-                ScrollArea::vertical().id_salt("notes").show(ui, |ui| {
+                crate::scroll::vertical().id_salt("notes").show(ui, |ui| {
                     for (i, m) in book.marks.iter().enumerate() {
                         ui.separator();
                         if ui
@@ -300,7 +300,7 @@ impl Session {
             }
             Panel::Display => {
                 let old = prefs.clone();
-                ScrollArea::vertical()
+                crate::scroll::vertical()
                     .id_salt("book_preferences")
                     .show(ui, |ui| {
                         ui.label("字号");
@@ -401,7 +401,7 @@ impl Session {
                     ui.weak("仅检索前 2000 处，请缩小搜索范围。");
                 }
                 let mut jump = None;
-                ScrollArea::vertical()
+                crate::scroll::vertical()
                     .id_salt("search-results")
                     .show(ui, |ui| {
                         for (i, &(p, l)) in self.hits.iter().enumerate().take(100) {
@@ -682,7 +682,7 @@ impl Session {
             .inner_margin(14)
             .corner_radius(16)
             .show(ui, |ui| {
-                let mut scroll = ScrollArea::vertical()
+                let mut scroll = crate::scroll::vertical()
                     .id_salt(("book-paper", &self.id, self.page))
                     .auto_shrink([false, false])
                     .max_height((height - 28.).max(72.));

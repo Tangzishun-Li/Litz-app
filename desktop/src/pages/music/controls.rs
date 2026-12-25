@@ -1,5 +1,5 @@
 use super::{library::clock, tasks::Pick, views::*, *};
-use egui::{pos2, vec2, Align, Color32, Label, Layout, RichText, ScrollArea, Sense, Ui};
+use egui::{pos2, vec2, Align, Color32, Label, Layout, RichText, Sense, Ui};
 
 pub(super) fn mini_byline(artist: &str, waiting: bool, running: bool, label: &str) -> String {
     let status = if waiting {
@@ -555,7 +555,7 @@ impl Music {
         let mut seek = None;
         // Keep translations intact. Scroll to the active block unless the
         // user chose to explore other verses with the wheel or touchpad.
-        let area = ScrollArea::vertical()
+        let area = crate::scroll::vertical()
             .id_salt(("music.words", &t.id))
             .max_height(height)
             .min_scrolled_height(height)
@@ -587,7 +587,7 @@ impl Music {
                 }
             });
         if ui.rect_contains_pointer(area.inner_rect)
-            && ui.input(|i| i.raw_scroll_delta.y.abs() > 0. || i.pointer.is_decidedly_dragging())
+            && (ui.input(|i| i.raw_scroll_delta.y != 0.) || ui.ctx().dragged_id().is_some())
         {
             self.follow = false;
         }

@@ -81,7 +81,7 @@ impl Shell {
                     }
                 });
             });
-        let mut scroll = egui::ScrollArea::vertical()
+        let mut scroll = crate::scroll::vertical()
             .auto_shrink([false, false])
             .id_salt(("settings", self.settings.section as u8));
         if std::mem::take(&mut self.settings.reveal_startup) {

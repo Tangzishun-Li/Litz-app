@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use crate::pages::devices;
-use egui::{Label, RichText, ScrollArea, Ui};
+use egui::{Label, RichText, Ui};
 use reqwest::{
     header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_TYPE},
     redirect::Policy,
@@ -591,7 +591,7 @@ impl Music {
                             close = true;
                         }
                     });
-                    ScrollArea::vertical()
+                    crate::scroll::vertical()
                         .id_salt(("music.cloud.open", &open.key, view))
                         .max_height(360.)
                         .auto_shrink([false, false])

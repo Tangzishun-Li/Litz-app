@@ -3,8 +3,8 @@
 //! when a real cover is unavailable.
 use super::{netease::CloudItem, tasks::Pick, views::*, *};
 use egui::{
-    pos2, vec2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, ScrollArea, Sense,
-    Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
+    pos2, vec2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
+    StrokeKind, TextureHandle, Ui, Vec2,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -600,7 +600,7 @@ impl Music {
         self.tasks.dropped(dropped);
         let available = ui.available_height();
         let h = (ui.available_width() * 0.207).clamp(127., 178.);
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("music.home", self.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {

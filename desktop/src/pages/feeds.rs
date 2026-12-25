@@ -42,7 +42,7 @@ pub(crate) fn provision(
 }
 
 use crate::shared::{now_ms, Context, Store};
-use egui::{Color32, RichText, ScrollArea, Ui, Vec2};
+use egui::{Color32, RichText, Ui, Vec2};
 use runtime::{
     accent, action, address, get, media, surface, tabs, time_label, Cache, Cancel, Job, Picture,
     Pictures,
