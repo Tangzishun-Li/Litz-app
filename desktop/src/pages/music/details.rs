@@ -1,5 +1,5 @@
 use super::{library::clock, tasks::Pick, views::*, *};
-use egui::{Label, RichText, ScrollArea, Ui};
+use egui::{Label, RichText, Ui};
 
 #[derive(Clone)]
 pub(super) enum Panel {
@@ -165,7 +165,7 @@ impl Music {
             if ids.is_empty() {
                 ui.label("曲库暂无候选版本，可以调整搜索词或导入音频。");
             }
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt(("versions", name))
                 .show_rows(ui, 62., ids.len(), |ui, range| {
                     for i in range {
@@ -253,7 +253,7 @@ impl Music {
             ui.set_min_width(ui.available_width());
             muted(ui, format!("来自当前网易云歌单 · {} 首", rows.len()));
             ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt(("cloud.related", group, name))
                 .max_height(158.)
                 .show_rows(ui, songbook::HEIGHT, rows.len(), |ui, range| {
@@ -352,7 +352,7 @@ impl Music {
             self.browse_group(ui, *group, name, artist, store);
             return;
         }
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt((
                 "music.panel",
                 self.view.value(),

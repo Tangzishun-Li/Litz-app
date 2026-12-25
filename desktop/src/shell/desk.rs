@@ -47,7 +47,7 @@ impl Shell {
 
     pub(super) fn desk(&mut self, ui: &mut Ui) {
         let home = self.current == Home;
-        egui::ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt("shelf")
             .auto_shrink([false, false])
             .show(ui, |ui| {

@@ -28,7 +28,7 @@ impl Activity {
     }
     pub fn update(&mut self, ctx: &Context, page: Page) {
         let now = Instant::now();
-        if ctx.input(|i| !i.events.is_empty()) {
+        if ctx.input(|i| !i.events.is_empty() || i.raw_scroll_delta != egui::Vec2::ZERO) {
             self.interaction = Some(now);
         }
         let Some(i) = PAGES.iter().position(|&p| p == page) else {

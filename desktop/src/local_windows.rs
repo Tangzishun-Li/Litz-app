@@ -20,6 +20,39 @@ use windows_sys::Win32::{
     },
 };
 
+// Native move events and presentation share the UI thread. DX12 offers
+// Mailbox without requiring tearing, so the compositor can take the newest
+// frame instead of making the next window move wait behind old redraws.
+pub(crate) fn graphics(renderer: eframe::Renderer) -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+    let mut config = WgpuConfiguration::default();
+    if renderer != eframe::Renderer::Wgpu || wgpu::Backends::from_env().is_some() {
+        return config;
+    }
+    let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else {
+        return config;
+    };
+    let mut dx12 = setup.instance_descriptor.clone();
+    dx12.backends = wgpu::Backends::DX12;
+    // Probe once at startup. Keep eframe's normal selection on older systems
+    // and hosts where the only D3D12 adapter is software (WARP).
+    let hardware = wgpu::Instance::new(&dx12)
+        .enumerate_adapters(dx12.backends)
+        .iter()
+        .any(|adapter| {
+            matches!(
+                adapter.get_info().device_type,
+                wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
+            )
+        });
+    if hardware {
+        setup.instance_descriptor = dx12;
+        config.present_mode = wgpu::PresentMode::Mailbox;
+        config.desired_maximum_frame_latency = Some(1);
+    }
+    config
+}
+
 pub(crate) fn backend() -> Option<PathBuf> {
     host::restore_executable()
 }

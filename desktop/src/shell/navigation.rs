@@ -110,7 +110,7 @@ impl Shell {
                 }
                 ui.add_space(8.);
                 let h = (ui.available_height() - 54.).max(80.);
-                egui::ScrollArea::vertical()
+                crate::scroll::vertical()
                     .max_height(h)
                     .auto_shrink([false, false])
                     .id_salt("nav-list")
@@ -391,7 +391,7 @@ impl Shell {
             if enter {
                 chosen = Some(rows[panel.cursor]);
             }
-            egui::ScrollArea::vertical()
+            crate::scroll::vertical()
                 .max_height((ctx.screen_rect().height() * 0.58).min(420.))
                 .show(ui, |ui| {
                     for (index, (p, filter)) in rows.into_iter().enumerate() {

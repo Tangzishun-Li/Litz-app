@@ -8,7 +8,7 @@ use super::{
     views::*,
     *,
 };
-use egui::{Button, Label, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Button, Label, RichText, TextEdit, Ui};
 use reqwest::{
     header::{ACCEPT, CONTENT_TYPE},
     redirect::Policy,
@@ -536,7 +536,7 @@ impl Music {
             self.cloud_open_ui(ui, cx.store);
             return;
         }
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("music.cloud", self.cloud.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {

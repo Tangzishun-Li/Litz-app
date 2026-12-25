@@ -6,7 +6,7 @@ use super::{
     views::*,
     *,
 };
-use egui::{Align, Button, Label, RichText, ScrollArea, Sense, TextEdit, Ui};
+use egui::{Align, Button, Label, RichText, Sense, TextEdit, Ui};
 
 fn entry(ui: &mut Ui, title: &str, sub: &str) -> bool {
     ui.vertical(|ui| {
@@ -52,7 +52,7 @@ pub(super) fn private_field(ui: &mut Ui, name: &str, value: &mut String, masked:
 
 impl Music {
     pub(super) fn nas_settings(&mut self, ui: &mut Ui, store: &mut Store) {
-        ScrollArea::vertical().id_salt(("music.nas.connection", self.view.value())).show(ui,|ui|{
+        crate::scroll::vertical().id_salt(("music.nas.connection", self.view.value())).show(ui,|ui|{
             ui.set_max_width(ui.available_width().min(680.));
             section(ui,"连接飞牛音乐");
             card(ui).show(ui,|ui|{
@@ -113,7 +113,7 @@ impl Music {
         }
         if let Some(selected) = self.remote.selected.clone() {
             if self.db.tracks.contains_key(&selected) {
-                ScrollArea::vertical()
+                crate::scroll::vertical()
                     .id_salt(("music.nas.detail", self.view.value(), &selected))
                     .show(ui, |ui| self.nas_detail(ui, &selected));
                 return;
@@ -375,7 +375,7 @@ impl Music {
             ((grid_width - gap * (cols.saturating_sub(1)) as f32) / cols as f32).clamp(1., 220.);
         let row_height = cell + 66.;
         let rows = (groups.len() + cols - 1) / cols;
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt((
                 "music.nas",
                 self.view.value(),
@@ -523,7 +523,7 @@ impl Music {
         card(ui).inner_margin(10).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt(("music.nas.tracks", self.view.value(), ids.len()))
                 .auto_shrink([false, false])
                 .show_rows(ui, songbook::HEIGHT, ids.len(), |ui, range| {
@@ -559,7 +559,7 @@ impl Music {
         self.go(Tab::List(key));
     }
     pub(super) fn lists(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("music.playlists", self.view.value()))
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -666,7 +666,7 @@ impl Music {
             return;
         }
         let mut open = None;
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("music.handoff", self.view.value()))
             .show(ui, |ui| {
                 let mut items = self.incoming.pending.iter().collect::<Vec<_>>();
@@ -774,7 +774,7 @@ impl Music {
             );
         });
         if key == "queue" {
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt(("music.match", self.view.value(), key))
                 .show_rows(ui, 49., snapshot.songs.len(), |ui, range| {
                     for i in range {

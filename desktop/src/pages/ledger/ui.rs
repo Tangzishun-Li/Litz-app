@@ -137,7 +137,7 @@ impl Ledger {
             self.loaded.as_ref().map(|v| (v.query.tab, v.window.month)),
             self.cloud_ops.scroll_id(),
         );
-        egui::ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("ledger", id))
             .auto_shrink([false, false])
             .show(ui, |ui| {

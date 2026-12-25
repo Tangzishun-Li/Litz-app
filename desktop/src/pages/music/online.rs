@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::pages::devices::DesktopRead;
-use egui::{Label, RichText, ScrollArea, Ui};
+use egui::{Label, RichText, Ui};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -316,7 +316,7 @@ impl Music {
         card(ui).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt(("online.queue", &s.access.key))
                 .show_rows(ui, songbook::HEIGHT, s.items.len(), |ui, range| {
                     for i in range {

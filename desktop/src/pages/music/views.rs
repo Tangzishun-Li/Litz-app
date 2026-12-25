@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use egui::{
-    vec2, Align, Button, Color32, Frame, Label, Layout, Response, RichText, ScrollArea, Sense,
+    vec2, Align, Button, Color32, Frame, Label, Layout, Response, RichText, Sense,
     TextureHandle, Ui, Vec2,
 };
 
@@ -727,7 +727,7 @@ impl Music {
         let selected = self.tab.clone();
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.;
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt(("music.rows", self.view.value(), &selected, query.as_str()))
                 .auto_shrink([false, false])
                 .show_rows(ui, songbook::HEIGHT, ids.len(), |ui, range| {
@@ -953,7 +953,7 @@ impl Music {
                     ui.close_menu();
                 }
                 let mut add = None;
-                ScrollArea::vertical().max_height(208.).show(ui, |ui| {
+                crate::scroll::vertical().max_height(208.).show(ui, |ui| {
                     for (key, list) in &self.db.playlists {
                         if ui.button(&list.title).clicked() {
                             add = Some(key.clone());

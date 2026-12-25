@@ -341,7 +341,7 @@ impl Music {
             }
             let mut retry = None;
             if !jobs.failures.is_empty() {
-                egui::ScrollArea::vertical()
+                crate::scroll::vertical()
                     .id_salt("music.errors")
                     .max_height(94.)
                     .show(ui, |ui| {

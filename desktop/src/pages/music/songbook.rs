@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use egui::{
-    pos2, vec2, Align2, Button, Color32, FontId, Painter, Pos2, Rect, RichText, ScrollArea, Sense,
+    pos2, vec2, Align2, Button, Color32, FontId, Painter, Pos2, Rect, RichText, Sense,
     Shape, Stroke, Ui, Vec2,
 };
 
@@ -475,7 +475,7 @@ impl Recordings<'_> {
             if ui.available_width() >= 425. {
                 heading(ui);
             }
-            ScrollArea::vertical()
+            crate::scroll::vertical()
                 .id_salt(salt)
                 .auto_shrink([false, false])
                 .show_rows(ui, HEIGHT, rows.len(), |ui, visible| {

@@ -562,7 +562,7 @@ impl SyncPage {
             }
         });
         ui.add_space(8.0);
-        egui::ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("sync.scroll", self.show_lan))
             .auto_shrink([false, false])
             .show(ui, |ui| {

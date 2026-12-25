@@ -1,6 +1,6 @@
 //! One transport for the cover, lyrics and the in-place queue.
 use super::*;
-use egui::{CursorIcon, Key, Rect, ScrollArea, UiBuilder, Vec2};
+use egui::{CursorIcon, Key, Rect, UiBuilder, Vec2};
 use songbook::secondary;
 
 fn section_ui(ui: &mut Ui, id: &str, rect: Rect, layout: Layout) -> Ui {
@@ -299,7 +299,7 @@ impl Music {
         let row = 50.;
         let step = row + ui.spacing().item_spacing.y;
         let salt = ("now.queue", self.view.value());
-        let mut list = ScrollArea::vertical()
+        let mut list = crate::scroll::vertical()
             .min_scrolled_height(0.)
             .id_salt(salt)
             .auto_shrink([false, false]);
@@ -469,16 +469,14 @@ impl Music {
         }
         if timed
             && ui.rect_contains_pointer(bounds)
-            && ui.input(|i| {
-                i.raw_scroll_delta.y != 0.
-                    || i.pointer.is_decidedly_dragging()
-                        && i.pointer.press_origin().is_some_and(|p| bounds.contains(p))
-            })
+            && (ui.input(|i| i.raw_scroll_delta.y != 0.)
+                || ui.ctx().dragged_id().is_some()
+                    && ui.input(|i| i.pointer.press_origin().is_some_and(|p| bounds.contains(p))))
         {
             self.follow = false;
         }
         let mut seek = None;
-        ScrollArea::vertical()
+        crate::scroll::vertical()
             .id_salt(("music.words", &t.id))
             .min_scrolled_height(0.)
             .auto_shrink([false, false])
