@@ -209,7 +209,7 @@ internal object ReaderSchedule {
             val rule = after.rules[row.entry.feed]
             if (row.entry.unread && row.entry.id !in ids && row.entry.feed in active &&
                 rule?.notify == true && rule.priority != ReaderPriority.Off)
-                ReaderNotice(row.entry.id, row.entry.feed, row.source, rule) else null
+                ReaderNotice(row.entry.id, row.entry.feed, row.source, rule, row.entry.published) else null
         }
     }
 
@@ -429,7 +429,18 @@ internal object ReaderSchedule {
             synchronized(RssRequests) {
                 if (!current() || running !== reader) return
                 val after = reader.shelf.value
-                if (settings.notify) ReaderReminders.accept(c, who, newRows(previous, after))
+                if (settings.notify) {
+                    ReaderReminders.accept(c, who, newRows(previous, after))
+                    if (previous.directory.fetchedAt == 0L && after.directory.fetchedAt > 0L) {
+                        val activeFeeds = after.directory.feeds.filterNot { it.disabled }.map { it.id }.toSet()
+                        val existingUnread = after.rows.count { row ->
+                            val rule = after.rules[row.entry.feed]
+                            row.entry.feed in activeFeeds && row.entry.unread &&
+                                rule?.notify == true && rule.priority != ReaderPriority.Off
+                        }
+                        ReaderReminders.firstSyncBaseline(c, who, existingUnread, after.directory.fetchedAt)
+                    }
+                }
                 result = when {
                     downloaded == null -> "本次超时，已完成的来源保留"
                     downloaded.warning != null -> "部分来源读取失败，请在最新文章重试"

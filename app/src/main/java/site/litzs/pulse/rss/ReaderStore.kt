@@ -483,6 +483,15 @@ internal class ReaderStore(
         }.filterNotNull()
     }
 
+    /** Evidence for a queued reminder that disappeared from waitingNotices(). */
+    fun noticeRead(feed: Long, articleId: String): Boolean? =
+        list("SELECT COALESCE(a.want_read,a.seen) FROM articles a WHERE a.id=? AND a.source=?",
+            articleId, feed.toString()) { getInt(0) }.firstOrNull()?.let { it != 0 }
+
+    fun noticeSourceActive(feed: Long): Boolean? =
+        list("SELECT subscribed,paused FROM sources WHERE feed=?",
+            feed.toString()) { getInt(0) != 0 && getInt(1) == 0 }.firstOrNull()
+
     fun rule(feed: Long, rule: SourceRule) = meta("rule." + feed, JSONObject()
         .put("priority", rule.priority.name).put("notify", rule.notify).put("full", rule.fullContent)
         .put("browser", rule.browser).put("times", rule.reminders.sorted().joinToString(",")).toString())

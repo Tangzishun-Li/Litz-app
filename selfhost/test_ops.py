@@ -525,6 +525,65 @@ class OpsTest(unittest.TestCase):
         self.assertEqual(1, len(recovered))
         self.assertEqual(t0 + 5400, recovered[0]["since"])
 
+    def test_clock_89_90_91_minutes_marks_only_reporter_stale(self):
+        self.activate_phone()
+        t0 = self.now()
+        self.assertEqual(204, self.report(self.base_report(t0))[0])
+        for minutes, expected in ((89, "ok"), (90, "ok"), (91, "stale")):
+            self.fake_now[0] = t0 + minutes * 60
+            summary = self.summary()
+            self.assertEqual(expected, summary["state"], minutes)
+            if minutes < 91:
+                self.assertEqual([], summary["events"])
+            else:
+                # A stopped reporter creates one fleet stale event, never five
+                # invented host offline events for the computers that stopped
+                # sending their samples.
+                self.assertEqual([("fleet", "stale", "open")],
+                                 [(e["host"], e["code"], e["phase"])
+                                  for e in summary["events"]])
+
+    def test_host_fault_is_distinct_from_reporter_stale(self):
+        self.activate_phone()
+        t0 = self.now()
+        report = self.base_report(t0)
+        gz = next(h for h in report["hosts"] if h["id"] == "gz")
+        gz["reachable"] = False
+        gz["issues"] = []
+        self.assertEqual(204, self.report(report)[0])
+        for minutes, expected in ((89, "issue"), (90, "issue"), (91, "stale")):
+            self.fake_now[0] = t0 + minutes * 60
+            summary = self.summary()
+            self.assertEqual(expected, summary["state"], minutes)
+            events = {(e["host"], e["code"], e["phase"]) for e in summary["events"]}
+            self.assertIn(("gz", "offline", "open"), events)
+            self.assertEqual(minutes >= 91, ("fleet", "stale", "open") in events)
+            self.assertEqual(1, sum(e["code"] == "offline" for e in summary["events"]))
+
+    def test_stale_newer_report_cannot_recover_host_events(self):
+        self.activate_phone()
+        t0 = self.now()
+        report = self.base_report(t0)
+        gz = next(h for h in report["hosts"] if h["id"] == "gz")
+        gz["reachable"] = False
+        gz["issues"] = []
+        self.assertEqual(204, self.report(report)[0])
+        self.fake_now[0] = t0 + 12000
+        newer_stale = self.base_report(t0 + 6000)
+        self.assertEqual(204, self.report(newer_stale)[0])
+        summary = self.summary()
+        self.assertEqual("stale", summary["state"])
+        events = [(e["host"], e["code"], e["phase"]) for e in summary["events"]]
+        self.assertIn(("gz", "offline", "open"), events)
+        self.assertNotIn(("gz", "offline", "recovered"), events)
+        # Only a fresh sample (inside the 90-minute window) can recover it.
+        fresh = self.base_report(t0 + 12000)
+        self.assertEqual(204, self.report(fresh)[0])
+        recovered = {(e["host"], e["code"], e["phase"])
+                     for e in self.events(0)["events"]}
+        self.assertIn(("gz", "offline", "recovered"), recovered)
+        self.assertIn(("fleet", "stale", "recovered"), recovered)
+
     def test_backlog_sample_after_stale_open_keeps_since_until_current_sample(self):
         self.activate_phone()
         t0 = self.now()
@@ -916,6 +975,8 @@ class OpsTest(unittest.TestCase):
         third["backupAt"] = t0 + 3600 - 600
         for backup in third["backups"]:
             backup["collectedAt"] = t0 + 3600
+            backup["presentAt"] = t0 + 3600
+            backup["verifiedAt"] = t0 + 3600
         self.fake_now[0] = t0 + 3600
         self.assertEqual(204, self.report(third)[0])
         self.assertEqual("issue", self.summary()["state"])
@@ -935,6 +996,49 @@ class OpsTest(unittest.TestCase):
                if e["code"] == "backup_late" and e["phase"] == "recovered"]
         self.assertEqual({("ca", "site"), ("gz", "apps")},
                          {(e["host"], e.get("group")) for e in rec})
+        self.assertEqual("ok", self.summary()["state"])
+
+    def test_backup_upload_proof_rejects_future_and_non_upload_evidence(self):
+        self.activate_phone()
+        t0 = self.now()
+        first = self.base_report(t0)
+        first["backupAt"] = t0 - 91 * 60
+        first["backups"][0]["uploadedAt"] = t0 - 31 * 3600
+        self.assertEqual(204, self.report(first)[0])
+        second = copy.deepcopy(first)
+        second["checked"] = t0 + 1200
+        second["backupAt"] = t0 + 1200 - 91 * 60
+        second["backups"][0]["uploadedAt"] = t0 + 1200 - 31 * 3600
+        self.fake_now[0] = t0 + 1200
+        self.assertEqual(204, self.report(second)[0])
+        opens = [e for e in self.events(0)["events"]
+                 if e["code"] == "backup_late" and e["phase"] == "open"]
+        self.assertEqual({("ca", "site"), ("fleet", None)},
+                         {(e["host"], e.get("group")) for e in opens})
+        # Future upload time, present-at, verified-at, and future top-level
+        # backupAt are not upload proof and cannot recover active overdue events.
+        third = copy.deepcopy(second)
+        third["checked"] = t0 + 2400
+        third["backupAt"] = t0 + 2400 + 600
+        third["backups"][0].update(uploadedAt=t0 + 99999, presentAt=t0 + 2400,
+                                   verifiedAt=t0 + 2400)
+        self.fake_now[0] = t0 + 2400
+        self.assertEqual(204, self.report(third)[0])
+        self.assertEqual("issue", self.summary()["state"])
+        self.assertEqual([], [e for e in self.events(0)["events"]
+                              if e["code"] == "backup_late" and e["phase"] == "recovered"])
+        # A fresh uploadedAt and fresh top-level backupAt recover both events.
+        fourth = copy.deepcopy(third)
+        fourth["checked"] = t0 + 3600
+        fourth["backupAt"] = t0 + 3600 - 600
+        fourth["backups"][0]["uploadedAt"] = t0 + 3600 - 600
+        fourth["backups"][0]["presentAt"] = t0 + 3600
+        fourth["backups"][0]["verifiedAt"] = t0 + 3600
+        self.fake_now[0] = t0 + 3600
+        self.assertEqual(204, self.report(fourth)[0])
+        rec = {(e["host"], e.get("group")) for e in self.events(0)["events"]
+               if e["code"] == "backup_late" and e["phase"] == "recovered"}
+        self.assertEqual({("ca", "site"), ("fleet", None)}, rec)
         self.assertEqual("ok", self.summary()["state"])
 
     def test_events_pagination_summary_and_history_shapes(self):

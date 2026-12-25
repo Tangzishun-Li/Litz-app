@@ -43,7 +43,7 @@ class RelayTests(unittest.TestCase):
         self.first = self.app.store.owner_code()["code"]
         self.owner = self.pair(self.first)
 
-    def send(self, action, body=None, auth=None, *, status=200, **extra):
+    def send(self, action, body=None, auth=None, *, status=200, app=None, **extra):
         data = body if isinstance(body, bytes) else json.dumps({} if body is None else body).encode()
         env = {"PATH_INFO": relay.PREFIX + action, "REQUEST_METHOD": "POST",
                "CONTENT_TYPE": "application/json; charset=utf-8",
@@ -51,7 +51,8 @@ class RelayTests(unittest.TestCase):
         if auth:
             env["HTTP_AUTHORIZATION"] = "Bearer " + auth["token"]
         result = []
-        raw = b"".join(self.app(env | extra, lambda line, headers: result.extend([line, dict(headers)])))
+        target = self.app if app is None else app
+        raw = b"".join(target(env | extra, lambda line, headers: result.extend([line, dict(headers)])))
         code = int(result[0][:3])
         if status is not None:
             self.assertEqual(status, code)
@@ -138,6 +139,69 @@ class RelayTests(unittest.TestCase):
         self.send("revoke", {"device": owner["device"]}, owner)
         self.pair(invitation, status=401)
         self.send("devices", auth=owner, status=401)
+
+    def test_two_spaces_and_revoked_generation_keep_late_retries_idempotent(self):
+        member = self.pair(self.invite())
+        with self.app.store.transaction() as db:
+            owner_principal = vault.principal(
+                db, vault.authenticate(db, "Bearer " + self.owner["token"]))
+            member_principal = vault.principal(
+                db, vault.authenticate(db, "Bearer " + member["token"]))
+        self.assertEqual(owner_principal.account, owner_principal.space)
+        self.assertEqual(self.owner["vault"], owner_principal.space)
+        self.assertEqual(self.owner["device"], owner_principal.device)
+        self.assertEqual(("manage", "read", "write"), owner_principal.permissions)
+        self.assertEqual(("read", "write"), member_principal.permissions)
+        self.assertEqual(0, owner_principal.generation)
+        first = row()
+        # A lost acknowledgement followed by revocation must reject the old
+        # device's retry, while the already committed object stays visible once.
+        self.assertEqual({"rev": 1}, self.send("push", first, member))
+        self.send("revoke", {"device": member["device"]}, self.owner)
+        self.send("push", first, member, status=401)
+        with self.app.store.transaction() as db:
+            owner_after = vault.principal(
+                db, vault.authenticate(db, "Bearer " + self.owner["token"]))
+            self.assertEqual(1, owner_after.generation)
+            self.assertEqual(owner_after.generation,
+                             vault.revoked_generation(db, member["device"]))
+        self.assertEqual(dict(rows=[first | {"rev": 1}], cursor=1, more=False),
+                         self.send("pull", pull(), self.owner))
+        # A re-paired device can safely replay the same operation; it receives
+        # the committed revision and does not create a duplicate row/write.
+        replacement = self.pair(self.invite())
+        self.assertEqual({"rev": 1}, self.send("push", first, replacement))
+        self.assertEqual(dict(rows=[first | {"rev": 1}], cursor=1, more=False),
+                         self.send("pull", pull(), self.owner))
+        # A different account/space in another database may reuse the exact
+        # same object identifier/op/box without crossing accounts.
+        peer = relay.create(self.path / "peer")
+        peer_owner = self.send("pair", dict(code=peer.store.owner_code()["code"],
+                                            check=self.check), app=peer)
+        self.assertEqual({"rev": 1}, self.send("push", first, peer_owner, app=peer))
+        self.assertEqual(dict(rows=[first | {"rev": 1}], cursor=1, more=False),
+                         self.send("pull", pull(), peer_owner, app=peer))
+        self.send("revoke", {"device": peer_owner["device"]}, peer_owner, app=peer)
+        self.assertEqual(dict(rows=[first | {"rev": 1}], cursor=1, more=False),
+                         self.send("pull", pull(), self.owner))
+        self.send("pull", pull(), peer_owner, status=401, app=peer)
+        # Management recovery advances the generation and invalidates the old
+        # owner token while preserving healthy members.
+        generation = owner_after.generation
+        recovery_code = self.app.store.owner_code(recovery=True)["code"]
+        self.send("devices", auth=self.owner, status=401)
+        with self.app.store.transaction() as db:
+            self.assertEqual(generation + 1, vault.Vault._generation(db))
+        recovered_owner = self.pair(recovery_code)
+        self.assertEqual(("manage", "read", "write"),
+                         self.principal_of(recovered_owner).permissions)
+        self.assertEqual(generation + 1,
+                         self.principal_of(recovered_owner).generation)
+
+    def principal_of(self, account):
+        with self.app.store.transaction() as db:
+            return vault.principal(
+                db, vault.authenticate(db, "Bearer " + account["token"]))
 
     def test_context_cas_race_lost_ack_and_restart(self):
         member = self.pair(self.invite())

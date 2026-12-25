@@ -545,4 +545,41 @@ class QuotaFormatTest {
         assertEquals(reset, future.at)
         assertFalse(future.immediate)
     }
+
+    @Test fun alertRecordsAreAccountScopedAndNeverClaimUserVisibility() {
+        val scope = "a".repeat(64)
+        val otherScope = "b".repeat(64)
+        val read = AlertRecord(
+            AlertKind.RSS,
+            "合成来源 · 晨报",
+            AlertOutcome.SKIPPED_READ,
+            "定时前已读，不再提醒",
+            dataTime = 1_700_000_000L,
+            scheduledTime = 1_700_000_600L,
+            attemptTime = 1_700_000_700L,
+            id = "read-1",
+        )
+        val encoded = encodeAlertRecord(scope, read)
+        assertEquals(read, decodeAlertRecord(scope, encoded))
+        assertNull(decodeAlertRecord(otherScope, encoded))
+        assertTrue(filterAlertRecords(otherScope, listOf(encoded)).isEmpty())
+
+        val submitted = AlertRecord(
+            AlertKind.OPS,
+            "服务器巡检 · 重复故障",
+            AlertOutcome.SUBMITTED,
+            "持续故障 2 项",
+            dataTime = 1_700_000_100L,
+            attemptTime = 1_700_000_900L,
+            id = "repeat-1",
+        )
+        val records = filterAlertRecords(scope, listOf(encoded, encodeAlertRecord(scope, submitted)))
+        assertEquals(listOf("repeat-1", "read-1"), records.map { it.id })
+        assertTrue(submitted.reasonText().contains("不代表用户已经看到"))
+        assertTrue(read.reasonText().contains("定时前已读"))
+        assertTrue(alertVisibilityText().contains("未知"))
+        assertEquals("时间未知", alertTimeText(0L))
+        assertEquals(AlertOutcome.SKIPPED_QUIET, AlertOutcome.valueOf("SKIPPED_QUIET"))
+        assertTrue(AlertOutcome.SUBMITTED_DELAYED.defaultReason.contains("省电"))
+    }
 }

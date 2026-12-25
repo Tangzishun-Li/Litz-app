@@ -362,8 +362,12 @@ def _backup_timeout_state(backup, checked):
     if not _backup_timeout_eligible(backup):
         return "ineligible"
     if "uploadedAt" in backup:
+        if backup["uploadedAt"] > checked:
+            return "unknown"
         return "late" if checked - backup["uploadedAt"] > BACKUP_TIMEOUT else "ok"
     if "collectedAt" in backup:
+        if backup["collectedAt"] > checked:
+            return "unknown"
         return "late" if checked - backup["collectedAt"] > BACKUP_TIMEOUT else "unknown"
     return "unknown"
 
@@ -661,7 +665,12 @@ class Ops:
                 raw = self._meta(conn, "latest_body")
                 if raw is not None:
                     previous = json.loads(raw)
-            self._apply_report(conn, report, previous, latest_checked, now)
+            # Only a sample that is still inside the stale window may mutate
+            # active host/backup events. A newer-but-still-stale snapshot may
+            # advance latest metadata and history, but it cannot close or open
+            # current faults (otherwise a late report fabricates recovery).
+            if now - checked <= STALE_AFTER:
+                self._apply_report(conn, report, previous, latest_checked, now)
             self._set_meta(conn, "latest_body", latest_body)
             self._set_meta(conn, "latest_checked", checked)
             self._set_meta(conn, "latest_digest", report_digest)
@@ -857,7 +866,7 @@ class Ops:
                 return False
             if code == "backup_late" and not group:
                 backup_at = report.get("backupAt")
-                if backup_at is not None and checked - backup_at <= 90 * 60:
+                if backup_at is not None and 0 <= checked - backup_at <= 90 * 60:
                     return True
                 return row["origin"] == "explicit"
             return True

@@ -12,7 +12,10 @@ import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import site.litzs.pulse.data.AlertKind
+import site.litzs.pulse.data.AlertRecordStore
 import site.litzs.pulse.data.Feed
+import site.litzs.pulse.data.Part
 import site.litzs.pulse.rss.*
 
 @Composable
@@ -20,6 +23,9 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
     val c = LocalContext.current
     val session = actions.session
     val who = session.account
+    val accountRevision by ReaderSchedule.accountsChanged.collectAsState()
+    val partRevision by Part.revision.collectAsState()
+    val currentOwner = remember(c, accountRevision, partRevision) { ReaderSchedule.owner(c) }
     var draft by remember(who) { mutableStateOf(ReaderSchedule.plan(c, who)) }
     val report = remember(who) { ReaderSchedule.report(c, who) }
     val shelf by session.shelf.collectAsState()
@@ -74,6 +80,16 @@ internal fun ReaderSyncSettings(actions: ReaderActions, close: () -> Unit) {
                 }) { Text("系统通知渠道设置") }
                 ScreenOffHelp()
             }
+            AlertRecordsPanel(
+                records = remember(who, currentOwner, partRevision) {
+                    AlertRecordStore.read(
+                        c, AlertKind.RSS, who,
+                        Part.READ_YOU.enabled(c) && currentOwner == who,
+                    )
+                },
+                title = "RSS 提醒记录",
+                testTag = "rss-alert-records",
+            )
             Notice(when {
                 session.localOnly -> "手机直连 HTTPS 来源，后台每次轮换最多 18 个到期订阅。单独设置的间隔优先于原采集等级。"
                 session.fever -> "Fever 只提供合并文章流，手机只保存和提醒本次到期的订阅。"

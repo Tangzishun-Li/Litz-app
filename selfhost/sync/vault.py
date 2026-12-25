@@ -2,6 +2,7 @@
 
 import base64
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 import hmac
 import os
@@ -37,6 +38,12 @@ CREATE TABLE objects (
     box TEXT NOT NULL, rev INTEGER NOT NULL UNIQUE, PRIMARY KEY(kind,key)
 );
 CREATE INDEX changes ON objects(kind,rev);
+CREATE TABLE authority (
+    space TEXT PRIMARY KEY, account TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>=0)
+);
+CREATE TABLE revoked_devices (
+    device TEXT PRIMARY KEY, generation INTEGER NOT NULL CHECK(generation>=0)
+);
 PRAGMA user_version = 1;
 """
 
@@ -107,7 +114,9 @@ def new_database(path):
     with closing(connect(path)) as db:
         db.executescript(SCHEMA)
         with db:
-            db.execute("INSERT INTO space VALUES(1,?,NULL,0,0,0)", (secrets.token_hex(16),))
+            vault = secrets.token_hex(16)
+            db.execute("INSERT INTO space VALUES(1,?,NULL,0,0,0)", (vault,))
+            db.execute("INSERT INTO authority VALUES(?,?,0)", (vault, vault))
 
 
 def snapshot(source, target):
@@ -142,9 +151,30 @@ class Vault:
         if not self.path.exists():
             new_database(self.path)
         private_path(self.path, False)
-        with self.transaction() as db:
+        with self.transaction(write=True) as db:
             ensure(db.execute("PRAGMA user_version").fetchone()[0] == 1)
-            ensure(db.execute("SELECT 1 FROM space WHERE singleton=1").fetchone())
+            db.execute("""CREATE TABLE IF NOT EXISTS authority (
+                space TEXT PRIMARY KEY, account TEXT NOT NULL,
+                generation INTEGER NOT NULL CHECK(generation>=0))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS revoked_devices (
+                device TEXT PRIMARY KEY,
+                generation INTEGER NOT NULL CHECK(generation>=0))""")
+            info = db.execute("SELECT vault FROM space WHERE singleton=1").fetchone()
+            ensure(info is not None)
+            db.execute("INSERT OR IGNORE INTO authority VALUES(?,?,0)",
+                       (info["vault"], info["vault"]))
+
+    @staticmethod
+    def _generation(db):
+        row = db.execute("SELECT generation FROM authority").fetchone()
+        ensure(row is not None, 503)
+        return row["generation"]
+
+    @staticmethod
+    def _bump_generation(db):
+        generation = Vault._generation(db) + 1
+        db.execute("UPDATE authority SET generation=?", (generation,))
+        return generation
 
     @contextmanager
     def transaction(self, *, write=False):
@@ -158,8 +188,17 @@ class Vault:
         with self.transaction(write=True) as db:
             initialized = db.execute("SELECT key_check IS NOT NULL FROM space").fetchone()[0]
             ensure(bool(initialized) == recovery, 409)
+            revoked = []
+            if recovery:
+                revoked = [row["device"] for row in db.execute(
+                    "SELECT device FROM devices WHERE owner=1").fetchall()]
             db.execute("DELETE FROM devices WHERE owner=1")
             db.execute("DELETE FROM codes")
+            if recovery:
+                generation = Vault._bump_generation(db)
+                for device in revoked:
+                    db.execute("INSERT OR REPLACE INTO revoked_devices VALUES(?,?)",
+                               (device, generation))
             return issue(db, "R" if recovery else "O")
 
 
@@ -209,10 +248,73 @@ def devices(db):
 
 def revoke(db, device):
     matches(device, "[0-9a-f]{16}")
-    if db.execute("SELECT 1 FROM devices WHERE device=? AND owner=1", (device,)).fetchone():
+    row = db.execute("SELECT owner FROM devices WHERE device=?", (device,)).fetchone()
+    if row is not None and row["owner"]:
         db.execute("DELETE FROM codes")
     db.execute("DELETE FROM devices WHERE device=?", (device,))
+    if row is not None:
+        generation = Vault._bump_generation(db)
+        db.execute("INSERT OR REPLACE INTO revoked_devices VALUES(?,?)",
+                   (device, generation))
     return {}
+
+
+@dataclass(frozen=True)
+class Principal:
+    """Minimal account/space/device/permission/revocation-generation view.
+
+    This is deliberately independent of the HTTP wire JSON so existing clients
+    keep their exact response shapes. ``account`` and ``space`` are both the
+    opaque space identifier in this single-household service; keeping both
+    fields makes the boundary explicit for callers that add multi-account
+    routing later. Permissions are capability strings, not UI labels.
+    """
+
+    account: str
+    space: str
+    device: str
+    permissions: tuple[str, ...]
+    generation: int
+
+    def as_dict(self):
+        return {
+            "account": self.account,
+            "space": self.space,
+            "device": self.device,
+            "permissions": list(self.permissions),
+            "generation": self.generation,
+        }
+
+
+PERMISSIONS = {
+    True: ("manage", "read", "write"),
+    False: ("read", "write"),
+}
+
+
+def principal(db, account):
+    """Return the opaque safety boundary for an authenticated device row."""
+
+    ensure(isinstance(account, sqlite3.Row) or isinstance(account, dict))
+    info = db.execute("SELECT space,account,generation FROM authority").fetchone()
+    ensure(info is not None, 503)
+    owner = bool(account["owner"])
+    return Principal(
+        account=info["account"],
+        space=info["space"],
+        device=account["device"],
+        permissions=PERMISSIONS[owner],
+        generation=info["generation"],
+    )
+
+
+def revoked_generation(db, device):
+    """Return the generation at which a device was revoked, or None."""
+
+    matches(device, "[0-9a-f]{16}")
+    row = db.execute("SELECT generation FROM revoked_devices WHERE device=?",
+                     (device,)).fetchone()
+    return None if row is None else row["generation"]
 
 
 def manage(db, account, action, body):

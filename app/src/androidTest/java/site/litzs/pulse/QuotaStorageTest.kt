@@ -2095,4 +2095,229 @@ class QuotaStorageTest {
             idleBitmap.recycle()
         }
     }
+
+    @Test fun alertRecordStoreOrdersConcurrentWritesAndBlocksStaleAccountRevival() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val kind = AlertKind.OPS
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        val a = "synthetic-account-a"
+        val b = "synthetic-account-b"
+        AlertRecordStore.clear(context, kind)
+        try {
+            val first = (1..60).shuffled()
+            first.map { at ->
+                pool.submit {
+                    AlertRecordStore.append(
+                        context, kind, a, "合成巡检 $at", AlertOutcome.SUBMITTED,
+                        "合成记录 $at", dataTime = at.toLong(), attemptTime = at.toLong(),
+                        active = { true },
+                    )
+                }
+            }.forEach { it.get() }
+            val initial = AlertRecordStore.read(context, kind, a)
+            assertEquals(60, initial.size)
+            assertEquals((60 downTo 1).toList(), initial.map { it.attemptTime.toInt() })
+
+            val more = (61..120).shuffled()
+            more.map { at ->
+                pool.submit {
+                    AlertRecordStore.append(
+                        context, kind, a, "合成巡检 $at", AlertOutcome.SUBMITTED,
+                        "合成记录 $at", dataTime = at.toLong(), attemptTime = at.toLong(),
+                        active = { true },
+                    )
+                }
+            }.forEach { it.get() }
+            val limited = AlertRecordStore.read(context, kind, a)
+            assertEquals(ALERT_RECORD_LIMIT, limited.size)
+            assertEquals((120 downTo 41).toList(), limited.map { it.attemptTime.toInt() })
+
+            AlertRecordStore.append(
+                context, kind, b, "新账号", AlertOutcome.SUBMITTED,
+                "仅当前账号", attemptTime = 500L, active = { true },
+            )
+            assertNull(
+                AlertRecordStore.append(
+                    context, kind, a, "旧账号迟到", AlertOutcome.SUBMITTED,
+                    "不能覆盖新账号", attemptTime = 999L, active = { false },
+                ),
+            )
+            assertEquals(listOf("新账号"), AlertRecordStore.read(context, kind, b).map { it.source })
+            assertEquals(80, AlertRecordStore.read(context, kind, a).size)
+
+            // Scoped deletion removes only one account; a racing stale callback cannot revive it.
+            val gate = java.util.concurrent.CountDownLatch(1)
+            val late = pool.submit<AlertRecord?> {
+                gate.await()
+                AlertRecordStore.append(
+                    context, kind, a, "并发旧账号迟到", AlertOutcome.SUBMITTED,
+                    "清空后不能复活", attemptTime = 1001L, active = { false },
+                )
+            }
+            AlertRecordStore.clear(context, kind, rawScope = a)
+            gate.countDown()
+            assertNull(late.get())
+            assertTrue(AlertRecordStore.read(context, kind, a).isEmpty())
+            assertEquals(listOf("新账号"), AlertRecordStore.read(context, kind, b).map { it.source })
+
+            AlertRecordStore.clear(context, kind)
+            assertNull(
+                AlertRecordStore.append(
+                    context, kind, a, "停用后迟到", AlertOutcome.SUBMITTED,
+                    "不能复活旧记录", attemptTime = 1000L, active = { false },
+                ),
+            )
+            assertTrue(AlertRecordStore.read(context, kind, a).isEmpty())
+            assertTrue(AlertRecordStore.read(context, kind, b).isEmpty())
+            AlertRecordStore.append(
+                context, kind, b, "新账号重连", AlertOutcome.SUBMITTED,
+                "仅新账号可见", attemptTime = 501L, active = { true },
+            )
+            assertEquals(
+                listOf("新账号重连"),
+                AlertRecordStore.read(context, kind, b).map { it.source },
+            )
+        } finally {
+            pool.shutdownNow()
+            AlertRecordStore.clear(context, kind)
+        }
+    }
+
+    @Test fun alertLifecycleHooksPreserveScopedHistoryHideWhenDisabledAndClearPrecisely() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val opsKind = AlertKind.OPS
+        val quotaKind = AlertKind.QUOTA
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val previousOps = OpsPrefsStore.read(context)
+        val previousQuota = QuotaAlerts.prefs(context)
+        val opsA = "synthetic-ops-account-a"
+        val opsB = "synthetic-ops-account-b"
+        val quotaA = "synthetic-quota-account-a"
+        val quotaB = "synthetic-quota-account-b"
+        AlertRecordStore.clear(context, opsKind)
+        AlertRecordStore.clear(context, quotaKind)
+        try {
+            for ((scope, label) in listOf(opsA to "A", opsB to "B")) {
+                AlertRecordStore.append(
+                    context, opsKind, scope, "巡检合成 $label", AlertOutcome.SUBMITTED,
+                    "账号隔离记录", attemptTime = if (label == "A") 100L else 101L, active = { true },
+                )
+            }
+            for ((scope, label) in listOf(quotaA to "A", quotaB to "B")) {
+                AlertRecordStore.append(
+                    context, quotaKind, scope, "额度合成 $label", AlertOutcome.SUBMITTED,
+                    "账号隔离记录", attemptTime = if (label == "A") 200L else 201L, active = { true },
+                )
+            }
+
+            OpsRuntime.onModuleChanged(context, false)
+            OpsRuntime.onAuthorizationChanged(context, false)
+            assertEquals(1, AlertRecordStore.read(context, opsKind, opsA).size)
+            assertEquals(1, AlertRecordStore.read(context, opsKind, opsB).size)
+
+            val started = java.util.concurrent.CountDownLatch(1)
+            val gate = java.util.concurrent.CountDownLatch(1)
+            val stale = pool.submit<AlertRecord?> {
+                started.countDown()
+                gate.await()
+                AlertRecordStore.append(
+                    context, opsKind, opsA, "巡检旧账号迟到", AlertOutcome.SUBMITTED,
+                    "旧账号不得复活", attemptTime = 999L, active = { false },
+                )
+            }
+            check(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            OpsRuntime.onAuthorizationChanged(context, false)
+            gate.countDown()
+            assertNull(stale.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(1, AlertRecordStore.read(context, opsKind, opsA).size)
+            assertEquals(1, AlertRecordStore.read(context, opsKind, opsB).size)
+
+            OpsPrefsStore.write(context, OpsPrefs(enabled = false))
+            assertTrue(OpsRuntime.records(context).isEmpty())
+            assertEquals(1, AlertRecordStore.read(context, opsKind, opsA, enabled = true).size)
+            OpsPrefsStore.write(context, previousOps)
+
+            QuotaAlerts.onModuleChanged(context, false)
+            QuotaAlerts.onAuthorizationChanged(context)
+            assertEquals(1, AlertRecordStore.read(context, quotaKind, quotaA).size)
+            assertEquals(1, AlertRecordStore.read(context, quotaKind, quotaB).size)
+            QuotaAlerts.save(context, QuotaAlertPrefs(false, previousQuota.threshold))
+            assertTrue(QuotaAlerts.records(context).isEmpty())
+            assertEquals(1, AlertRecordStore.read(context, quotaKind, quotaA, enabled = true).size)
+            QuotaAlerts.save(context, previousQuota)
+
+            QuotaAlerts.clearAccountHistory(context, quotaA)
+            assertTrue(AlertRecordStore.read(context, quotaKind, quotaA).isEmpty())
+            assertEquals(listOf("额度合成 B"), AlertRecordStore.read(context, quotaKind, quotaB).map { it.source })
+            OpsRuntime.clearAccountHistory(context, opsA)
+            assertTrue(AlertRecordStore.read(context, opsKind, opsA).isEmpty())
+            assertEquals(listOf("巡检合成 B"), AlertRecordStore.read(context, opsKind, opsB).map { it.source })
+
+            // Manual full-kind clears keep their existing explicit meaning.
+            AlertRecordStore.clear(context, quotaKind)
+            assertTrue(AlertRecordStore.read(context, quotaKind, quotaB).isEmpty())
+            AlertRecordStore.clear(context, opsKind)
+            assertTrue(AlertRecordStore.read(context, opsKind, opsB).isEmpty())
+        } finally {
+            QuotaAlerts.save(context, previousQuota)
+            OpsPrefsStore.write(context, previousOps)
+            pool.shutdownNow()
+            AlertRecordStore.clear(context, opsKind)
+            AlertRecordStore.clear(context, quotaKind)
+        }
+    }
+
+    @Test fun explicitLockPhoneClearsOnlyRemovedBoundAccountHistory() = runBlocking {
+        val fixture = InstrumentationRegistry.getInstrumentation()
+        check(InstrumentationRegistry.getArguments().getString("sandbox") == "1")
+        check(PhoneIdentity.HUB == "https://test.invalid/pulse")
+        val context = fixture.targetContext
+        if (!ServiceProfile.routes.ready) {
+            ServiceProfile.install(ServiceRoutes.from("https://test.invalid"))
+        }
+        val repo = SettingsRepository(context)
+        if (repo.quotaScope().binding.isEmpty()) repo.authorizePhone(PhoneIdentity.fingerprint())
+        val pairing = checkNotNull(SettingsRepository(context).current().pairing)
+        val scope = repo.quotaScope()
+        val quotaOld = quotaAlertAccountKey(pairing.url, pairing.token, scope.binding, scope.authEpoch)
+        val opsOld = requireNotNull(runCatching {
+            if (ServiceProfile.routes.ready) {
+                OpsPolicy.accountKey(ServiceProfile.routes.edge, pairing.url, pairing.token)
+            } else null
+        }.getOrNull())
+        val other = "synthetic-other-bound-account"
+        AlertRecordStore.clear(context, AlertKind.QUOTA)
+        AlertRecordStore.clear(context, AlertKind.OPS)
+        try {
+            AlertRecordStore.append(
+                context, AlertKind.QUOTA, quotaOld, "旧绑定额度", AlertOutcome.SUBMITTED,
+                "仅随显式解绑清理", attemptTime = 300L, active = { true },
+            )
+            AlertRecordStore.append(
+                context, AlertKind.OPS, opsOld, "旧绑定巡检", AlertOutcome.SUBMITTED,
+                "仅随显式解绑清理", attemptTime = 301L, active = { true },
+            )
+            for (kind in listOf(AlertKind.QUOTA, AlertKind.OPS)) {
+                AlertRecordStore.append(
+                    context, kind, other, "其他账号保留", AlertOutcome.SUBMITTED,
+                    "不受当前绑定清理影响", attemptTime = 302L, active = { true },
+                )
+            }
+            repo.lockPhone()
+            assertTrue(AlertRecordStore.read(context, AlertKind.QUOTA, quotaOld).isEmpty())
+            assertTrue(AlertRecordStore.read(context, AlertKind.OPS, opsOld).isEmpty())
+            assertEquals(
+                listOf("其他账号保留"),
+                AlertRecordStore.read(context, AlertKind.QUOTA, other).map { it.source },
+            )
+            assertEquals(
+                listOf("其他账号保留"),
+                AlertRecordStore.read(context, AlertKind.OPS, other).map { it.source },
+            )
+        } finally {
+            if (repo.quotaScope().binding.isEmpty()) repo.authorizePhone(PhoneIdentity.fingerprint())
+            AlertRecordStore.clear(context, AlertKind.QUOTA)
+            AlertRecordStore.clear(context, AlertKind.OPS)
+        }
+    }
 }

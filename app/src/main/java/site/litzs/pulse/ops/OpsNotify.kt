@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import site.litzs.pulse.MainActivity
 import site.litzs.pulse.R
+import site.litzs.pulse.data.AlertOutcome
 import site.litzs.pulse.data.Part
 
 /**
@@ -27,12 +28,27 @@ internal object OpsNotify {
     private const val NOTICE_ID = 9001
     private const val REQUEST_CODE = 605
 
-    fun allowed(context: Context, highPriority: Boolean = false): Boolean {
-        if (!permissionGranted(context)) return false
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
-        if (!manager.areNotificationsEnabled()) return false
-        return channelAllowed(manager, CHANNEL) && (!highPriority || channelAllowed(manager, FAULT_CHANNEL))
+    internal data class Block(val outcome: AlertOutcome, val detail: String)
+
+    fun block(context: Context, highPriority: Boolean = false): Block? {
+        if (!permissionGranted(context)) {
+            return Block(AlertOutcome.SKIPPED_PERMISSION, "未授予 Litz 系统通知权限")
+        }
+        val manager = context.getSystemService(NotificationManager::class.java)
+            ?: return Block(AlertOutcome.FAILED, "系统通知服务不可用")
+        if (!manager.areNotificationsEnabled()) {
+            return Block(AlertOutcome.SKIPPED_NOTIFICATIONS, "系统设置中关闭了 Litz 的应用通知")
+        }
+        if (!channelAllowed(manager, CHANNEL)) {
+            return Block(AlertOutcome.SKIPPED_CHANNEL, "服务器巡检通知渠道已关闭")
+        }
+        if (highPriority && !channelAllowed(manager, FAULT_CHANNEL)) {
+            return Block(AlertOutcome.SKIPPED_CHANNEL, "重要故障通知渠道已关闭")
+        }
+        return null
     }
+
+    fun allowed(context: Context, highPriority: Boolean = false): Boolean = block(context, highPriority) == null
 
     fun postOpen(context: Context, highPriority: Boolean = false): Boolean =
         post(context, "服务器巡检发现异常", "有未恢复的巡检项目，点按查看详情", highPriority)

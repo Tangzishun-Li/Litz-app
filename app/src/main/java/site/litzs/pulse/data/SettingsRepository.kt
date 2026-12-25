@@ -363,6 +363,25 @@ class SettingsRepository(context: Context) {
 
     internal suspend fun quotaScope(): QuotaScope = quotaScopeOf(safeData.first())
 
+    /** Raw account scopes of the currently bound phone, for explicit delete/unpair cleanup only. */
+    private fun alertHistoryKeys(prefs: Preferences): Pair<String?, String?> {
+        val pairing = prefs[keyPairing]?.let { runCatching { Pairing.parse(it) }.getOrNull() }
+            ?: return null to null
+        val quota = quotaAlertAccountKey(
+            pairingUrl = pairing.url,
+            token = pairing.token,
+            binding = prefs[keyPhone].orEmpty(),
+            authEpoch = prefs[keyQuotaAuthEpoch] ?: 0L,
+        )
+        val ops = runCatching {
+            if (!ServiceProfile.routes.ready) null
+            else site.litzs.pulse.ops.OpsPolicy.accountKey(
+                ServiceProfile.routes.edge, pairing.url, pairing.token,
+            )
+        }.getOrNull()
+        return quota to ops
+    }
+
     internal suspend fun desktop(enabled: Boolean, relay: Boolean, files: Boolean, id: String? = null,
                                  server: String = "", key: String = "") {
         store.edit { prefs ->
@@ -383,6 +402,7 @@ class SettingsRepository(context: Context) {
     }
 
     internal suspend fun lockPhone() {
+        val (oldQuotaAccount, oldOpsAccount) = alertHistoryKeys(safeData.first())
         store.edit {
             it.remove(keyLocal)
             it.remove(keyPhone)
@@ -400,11 +420,21 @@ class SettingsRepository(context: Context) {
                     try {
                         site.litzs.pulse.ops.OpsRuntime.onAuthorizationChanged(app, false)
                     } finally {
-                        OwnedTraffic.stop(app, forget = true)
+                        try {
+                            OwnedTraffic.stop(app, forget = true)
+                        } finally {
+                            oldOpsAccount?.let {
+                                site.litzs.pulse.ops.OpsRuntime.clearAccountHistory(app, it)
+                            }
+                        }
                     }
                 }
             } finally {
-                QuotaAlerts.onAuthorizationChanged(app)
+                try {
+                    QuotaAlerts.onAuthorizationChanged(app)
+                } finally {
+                    oldQuotaAccount?.let { QuotaAlerts.clearAccountHistory(app, it) }
+                }
             }
         }
     }

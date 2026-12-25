@@ -321,6 +321,11 @@ internal fun QuotaAlertEntry() {
     var enabled by remember(saved) { mutableStateOf(saved.enabled) }
     var threshold by remember(saved) { mutableStateOf(saved.threshold.toString()) }
     var notice by remember { mutableStateOf("") }
+    var alertRecords by remember { mutableStateOf<List<AlertRecord>>(emptyList()) }
+    val partRevision by Part.revision.collectAsState()
+    LaunchedEffect(open, saved, partRevision) {
+        if (open) alertRecords = QuotaAlerts.records(c)
+    }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -400,6 +405,11 @@ internal fun QuotaAlertEntry() {
             )
             Small("可设 1–100%，剩余百分比小于等于阈值时提醒。未开启提醒时不会通知。", lines = 3)
             Small("沿用「AI 订阅」的刷新计划；设为仅手动时不会自动检查或提醒。", lines = 3)
+            AlertRecordsPanel(
+                records = alertRecords,
+                title = "额度提醒记录",
+                testTag = "quota-alert-records",
+            )
             if (notice.isNotBlank()) {
                 Spacer(Modifier.height(7.dp))
                 Notice(notice, true)

@@ -140,6 +140,10 @@ class OpsPolicyTest {
         assertEquals(latest, fresh.latest)
         assertEquals(events, fresh.events)
         assertEquals(5L, fresh.cursor)
+        // Explicit minute-clock boundaries around the 90-minute stale window.
+        assertEquals("ok", OpsPolicy.effectiveSummary(source, 89 * 60).state)
+        assertEquals("ok", OpsPolicy.effectiveSummary(source, 90 * 60).state)
+        assertEquals("stale", OpsPolicy.effectiveSummary(source, 91 * 60).state)
         val stale = OpsPolicy.effectiveSummary(source, 5401)
         assertEquals(6401L, stale.now)
         assertEquals("stale", stale.state)

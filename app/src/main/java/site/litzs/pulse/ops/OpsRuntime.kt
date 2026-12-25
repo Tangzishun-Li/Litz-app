@@ -15,6 +15,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import site.litzs.pulse.data.AlertKind
+import site.litzs.pulse.data.AlertOutcome
+import site.litzs.pulse.data.AlertRecord
+import site.litzs.pulse.data.AlertRecordStore
 import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.ServiceProfile
 import site.litzs.pulse.data.SettingsRepository
@@ -77,6 +81,47 @@ internal object OpsRuntime {
     }
 
     private fun wallNow(): Long = System.currentTimeMillis() / 1000L
+
+    private fun recordAlert(
+        app: Context,
+        account: String,
+        source: String,
+        outcome: AlertOutcome,
+        detail: String,
+        dataTime: Long,
+        attemptTime: Long = wallNow(),
+    ) {
+        if (account.isBlank()) return
+        AlertRecordStore.append(
+            app, AlertKind.OPS, account, source, outcome, detail,
+            dataTime = dataTime, attemptTime = attemptTime,
+            active = {
+                Part.DEVICES.enabled(app) && lastAccount == account &&
+                    lastAuthorized != false && lastPartOn != false &&
+                    OpsPrefsStore.read(app).enabled
+            },
+        )
+    }
+
+    private fun minuteLabel(minute: Int): String =
+        if (minute in 0..1439) (minute / 60).toString().padStart(2, '0') + ":" +
+            (minute % 60).toString().padStart(2, '0') else "未设置"
+
+    suspend fun records(context: Context): List<AlertRecord> {
+        val app = context.applicationContext
+        if (!Part.DEVICES.enabled(app) || !OpsPrefsStore.read(app).enabled) return emptyList()
+        val settings = readSettings(app) ?: return emptyList()
+        if (!isAuthorized(settings)) return emptyList()
+        val account = accountKey(settings) ?: return emptyList()
+        return AlertRecordStore.read(app, AlertKind.OPS, account)
+    }
+
+    /** Explicit account deletion only: remove that account's patrol history, never all accounts. */
+    internal fun clearAccountHistory(context: Context, rawAccount: String) {
+        if (rawAccount.isNotBlank()) {
+            AlertRecordStore.clear(context.applicationContext, AlertKind.OPS, rawScope = rawAccount)
+        }
+    }
 
     private suspend fun readSettings(app: Context): SettingsState? =
         try {
@@ -638,7 +683,8 @@ internal object OpsRuntime {
                     val zone = ZoneId.systemDefault()
                     val quiet = OpsPolicy.silentAt(prefsNow, wall, zone)
                     val expectedOffline = OpsPolicy.expectedOfflineAt(prefsNow, wall, zone)
-                    val allowed = OpsNotify.allowed(app, prefsNow.faultHigh)
+                    val blocked = OpsNotify.block(app, prefsNow.faultHigh)
+                    val allowed = blocked == null
                     if (!allowed) OpsNotify.cancel(app)
                     val canDeliver = !quiet && allowed
                     val plan = planNotice(
@@ -659,6 +705,79 @@ internal object OpsRuntime {
                         }
                         OpsNoticeAction.NONE -> true
                     }
+                    val dataAt = summary.latest?.checked ?: summary.now
+                    val activeCount = eventState.active.size
+                    val recoveredCount = eventState.recovered.size
+                    val repeating = plan.action == OpsNoticeAction.POST_OPEN &&
+                        eventState.notified.isNotEmpty() &&
+                        eventState.active.any { (key, event) -> eventState.notified[key] == event.seq }
+                    val failure = when {
+                        !prefsNow.notify -> AlertOutcome.SKIPPED_DISABLED to "巡检通知已关闭"
+                        quiet -> AlertOutcome.SKIPPED_QUIET to
+                            "静默时段 ${minuteLabel(prefsNow.quietStart)}–${minuteLabel(prefsNow.quietEnd)}，暂缓提醒"
+                        blocked != null -> blocked.outcome to blocked.detail
+                        else -> AlertOutcome.FAILED to "系统通知调用失败"
+                    }
+                    when (plan.action) {
+                        OpsNoticeAction.POST_OPEN -> {
+                            val source = if (repeating) "服务器巡检 · 重复故障" else "服务器巡检 · 新故障"
+                            val detail = if (repeating)
+                                "持续故障 $activeCount 项；重复提醒间隔 ${prefsNow.repeatMin} 分钟"
+                            else "检测到 $activeCount 项未恢复"
+                            if (posted) {
+                                recordAlert(
+                                    app, account, source, AlertOutcome.SUBMITTED,
+                                    "$detail；已提交系统通知", dataAt, wall,
+                                )
+                            } else {
+                                recordAlert(
+                                    app, account, source, failure.first,
+                                    "$detail；${failure.second}", dataAt, wall,
+                                )
+                            }
+                        }
+                        OpsNoticeAction.POST_RECOVERY -> {
+                            val detail = "近期恢复 $recoveredCount 项"
+                            if (posted) {
+                                recordAlert(
+                                    app, account, "服务器巡检 · 恢复提醒", AlertOutcome.SUBMITTED,
+                                    "$detail；已提交系统通知", dataAt, wall,
+                                )
+                            } else {
+                                recordAlert(
+                                    app, account, "服务器巡检 · 恢复提醒", failure.first,
+                                    "$detail；${failure.second}", dataAt, wall,
+                                )
+                            }
+                        }
+                        OpsNoticeAction.NONE -> {
+                            val suppressed = when {
+                                activeCount == 0 && recoveredCount == 0 -> null
+                                !prefsNow.notify -> AlertOutcome.SKIPPED_DISABLED to
+                                    "巡检通知已关闭；$activeCount 项未恢复未提醒"
+                                quiet -> AlertOutcome.SKIPPED_QUIET to
+                                    "静默时段 ${minuteLabel(prefsNow.quietStart)}–${minuteLabel(prefsNow.quietEnd)}；" +
+                                    "$activeCount 项未恢复暂缓提醒"
+                                blocked != null -> blocked.outcome to
+                                    "${blocked.detail}；$activeCount 项未恢复未投递"
+                                expectedOffline && eventState.active.values.any { it.code == "stale" } ->
+                                    AlertOutcome.SKIPPED_EXPECTED_OFFLINE to "预期离线时段暂缓 stale 提醒"
+                                activeCount > 0 && eventState.notified.isNotEmpty() ->
+                                    AlertOutcome.SKIPPED_REPEAT to if (prefsNow.repeatMin == 0)
+                                        "重复提醒设为只提醒一次；$activeCount 项持续故障未再次提醒"
+                                    else
+                                        "重复提醒间隔 ${prefsNow.repeatMin} 分钟未到；$activeCount 项持续故障未再次提醒"
+                                else -> null
+                            }
+                            if (suppressed != null) {
+                                recordAlert(
+                                    app, account, "服务器巡检 · 提醒暂缓", suppressed.first,
+                                    suppressed.second, dataAt, wall,
+                                )
+                            }
+                        }
+                        OpsNoticeAction.CANCEL -> Unit
+                    }
                     if (
                         !posted &&
                             (plan.action == OpsNoticeAction.POST_OPEN ||
@@ -677,6 +796,16 @@ internal object OpsRuntime {
                         eventState = finalState
                         cacheData = cacheData.copy(eventState = eventState)
                         OpsCache(OpsVault(app)).save(account, cacheData)
+                    }
+                } else {
+                    val active = nextEventState.active.size
+                    val recovered = nextEventState.recovered.size
+                    if (active > 0 || recovered > 0) {
+                        recordAlert(
+                            app, account, "服务器巡检 · 首次同步", AlertOutcome.SKIPPED_FIRST_SYNC,
+                            "首次同步已建立基准（$active 项未恢复，$recovered 项近期恢复），不补发历史提醒",
+                            summary.latest?.checked ?: summary.now, wall,
+                        )
                     }
                 }
                 OpsNotify.redraw(app)
