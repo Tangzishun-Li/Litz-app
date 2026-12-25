@@ -18,7 +18,13 @@
 
 **直接前往**　[底栏与播放条](docs/navigation.md) · [订阅与找书](docs/reading.md) · [云端书库](docs/library.md) · [音乐与续播](docs/music.md) · [飞牛部署](selfhost/fnos/README.md) · [兴趣馆](docs/interests.md) · [RSS 阅读](docs/rss-reader.md) · [订阅维护与提醒](docs/refresh.md) · [模块预览](docs/preview-updates.md) · [自动测试](docs/testing.md)
 
-**安卓升级到 [5.3.12](docs/releases/5.3.12.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.12.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本。升级前请先看[备份范围](docs/privacy.md)。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
+**安卓升级到 [5.3.13](docs/releases/5.3.13.md)**　在 **设置 → 应用更新 → 检查更新** 选择正式版，或下载 `Litz-5.3.13.apk` 直接覆盖安装。请保留原应用、绑定和资料，无需先装中间版本；升级前请先看[备份范围](docs/privacy.md)，回退前先备份并保留 5.3.12 安装包和资料。兴趣馆的加密档案仍留在原手机，暂未纳入通用 ZIP。
+
+**为什么没收到提醒？**　在 RSS、AI 额度和巡检的提醒设置中展开「提醒记录」，就能看到最近一次处理的时间和原因。巡检超过 90 分钟没有新报告会提示断报，设备仍保留上次采样。
+
+**这台电脑能看什么？**　新版服务支持逐台设备选择同步内容和只读权限。原绑定保留原范围。切换账号时，本机待同步的更改会留在原账号下。音乐收藏时也能看清保存位置，取消本机收藏不影响网易云红心。
+
+**桌面预览版 5.3.13-preview.1**　Windows 和 Mac 可在「同步与互传」核对权限。播放栏、RSS 篇数和设备详情也做了调整。Windows x64 包未做发布者签名，Apple 芯片 Mac 需要 macOS 14 或更高版本，使用临时签名且未经公证。[查看桌面版说明](desktop/README.md) · [查看服务升级要求](docs/grants.md)
 
 **四款橘猫图标**　默认「搓手手」，另有「捧花」「听音乐」「伸懒腰」。手机在 **设置 → 外观与说明 → 应用图标** 切换；Windows 和 Mac 桌面预览版在 **设置 → 常规 → 外观 → 应用图标** 切换；独立 Mac 菜单栏版在 **设置菜单栏 → 应用图标** 切换。选择仅对当前设备生效，不需要网络或账号；启动底图、通知剪影、快捷方式与程序坞的生效边界见 [5.3.12 发布说明](docs/releases/5.3.12.md)。
 
@@ -53,7 +59,7 @@
 
 </details>
 
-[上一版的改动](docs/releases/5.3.11.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
+[上一版的改动](docs/releases/5.3.12.md) · [网易云红心](docs/screens/cloud-songs.png) · [收起播放条](docs/screens/music-floating-handle.png) · [小说按键翻页](docs/screens/page-keys-layout.png) · [同步间隔](docs/screens/rss-sync.png) · [自有节点桌面卡](docs/screens/owned-editor.png)
 
 **切换预览**　在 **设置 → 应用更新 → 模块预览 → 查看预览版** 手动查询。每次只能安装一个版本，同批的四个预览可以互切。装上 5.3.0 或更新的正式版后仍可查看这些预览，不能再用旧预览覆盖。详见[预览说明与验证记录](docs/preview-updates.md)。
 
