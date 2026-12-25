@@ -93,7 +93,7 @@ impl Editor {
         edit.destination = field(row, "to_account_id").into();
         edit.category = field(row, "category_id").into();
         edit.note = field(row, "note").into();
-        edit.amount = number(amount(row, "amount")?, scale(&edit.currency));
+        edit.amount = editable_amount(amount(row, "amount")?);
         edit.original_date = Zone::Service(ctx.zone).show(instant(row, "happened_at")?).format(FORMAT).to_string();
         edit.at.clone_from(&edit.original_date);
         edit.no_stats = row["exclude_from_stats"] == true;
@@ -144,7 +144,7 @@ impl Editor {
             }
             KindOfRecord::Budget => {
                 if let Some(b) = self.budgets.iter().find(|b| b["id"] == self.target) {
-                    self.amount = amount(b, "amount").map(|v| number(v, scale(&ctx.book.currency))).unwrap_or_default();
+                    self.amount = amount(b, "amount").map(editable_amount).unwrap_or_default();
                     self.subtype = field(b, "period").into();
                     self.enabled = b["enabled"] == true;
                 }
@@ -512,6 +512,10 @@ fn options(items: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 fn period(key: &str) -> &'static str {
     PERIODS.iter().find(|(k, _)| *k == key).map_or("未识别周期", |(_, text)| *text)
+}
+fn editable_amount(value: Amount) -> String {
+    // Keep every nonzero digit. A currency-precision mismatch needs an explicit correction.
+    number(value, 4).trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 fn positive(raw: &str, unit: &str) -> Result<Amount> {
     let value = decimal(raw.trim(), scale(unit), 10).map_err(|_| "请核对金额和小数位数。")?;

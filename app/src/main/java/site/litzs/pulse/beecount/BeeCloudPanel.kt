@@ -29,7 +29,10 @@ private fun BeeState.management(route: BeeRoute) {
     extraRead { api, set ->
         val book = requireNotNull(set.current)
         val rows = api.invoke(BeeTool.BUDGETS, JSONObject().put("ledger_id", book.id)).beeList()
-        beeCheck(rows.all { it.getString("ledger_id") == book.id && it.getString("currency") == book.currency })
+        beeCheck(rows.all {
+            it.getString("ledger_id") == book.id && it.getString("currency") == book.currency &&
+                beeSafeId(it.getString("id")) && it.decimal("amount").signum() > 0
+        })
         BeePanel(route, rows = rows)
     }
 }
@@ -220,7 +223,7 @@ private fun BeeManage(model: BeeState, set: Books, panel: BeePanel, onReview: (B
         var day by remember { mutableStateOf(if (create) "1" else book.startDay.toString()) }
         var kind by remember { mutableStateOf(category?.kind ?: "expense") }
         var parent by remember { mutableStateOf<String?>(null) }
-        var amount by remember { mutableStateOf(budget?.opt("amount")?.toString().orEmpty()) }
+        var amount by remember { mutableStateOf(budget?.decimal("amount")?.stripTrailingZeros()?.toPlainString().orEmpty()) }
         var period by remember { mutableStateOf(budget?.beeString("period") ?: "monthly") }
         var enabled by remember { mutableStateOf(budget?.optBoolean("enabled") ?: true) }
         var type by remember { mutableStateOf(if (create) "cash" else "") }
@@ -304,6 +307,7 @@ private fun BeeManage(model: BeeState, set: Books, panel: BeePanel, onReview: (B
             BeeRoute.BUDGET -> {
                 BeeField("预算金额", amount, "bee-extra-limit", KeyboardType.Decimal, max = 15) { amount = it }
                 val value = parseAmount(amount, book.currency)
+                if (amount.isNotBlank() && value == null) Small("请核对预算金额和币种精度，不会自动舍入。", Copper)
                 valid = value != null
                 data.put("amount", value)
                 val periods = listOf("monthly" to "每月", "weekly" to "每周", "yearly" to "每年")
@@ -419,6 +423,7 @@ private fun BeeCloudEntry(model: BeeState, books: Books, row: JSONObject, files:
             (transfer || editing || cat != null) && (!transfer || source != null && destination != null) &&
             (transfer || unit == book.currency || settlement.isBlank() || native != null) &&
             (!includeReceipt || receipt != null)
+        if (amount.isNotBlank() && value == null) Small("请核对交易金额和币种精度，不会自动舍入。", Copper)
         if (date == null) Small("请核对日期、时区和夏令时，时间应唯一有效。", Copper)
         if (transfer && (source == null || destination == null)) Small("转账需要两个不同的同币种账户。", Copper)
         BeeAction("核对交易", Modifier.fillMaxWidth(), enabled = valid && !model.busy) {

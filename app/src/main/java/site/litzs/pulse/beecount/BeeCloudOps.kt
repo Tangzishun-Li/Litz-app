@@ -117,6 +117,9 @@ internal suspend fun BeeProtocol.verifiedPlan(books: Books, id: String, revision
     val row = invoke(BeeTool.RECORD, JSONObject().put("record_id", id)) as JSONObject
     beeCheck(row.getString("ledger_id") == books.current?.id && row.getString("kind") == "import_plan" &&
         row.getString("id") == id && row.getLong("revision") == revision, BeeProblem.CHANGED)
+    val items = row.getJSONObject("data").getJSONArray("items")
+    beeCheck(items.length() <= 200)
+    for (index in 0 until items.length()) items.getJSONObject(index)
     return row
 }
 
