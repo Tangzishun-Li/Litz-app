@@ -85,9 +85,9 @@ private suspend fun Call.transfer(): Pair<String?, ByteArray>? = suspendCancella
         override fun onResponse(call: Call, response: Response) {
             val result = runCatching {
                 response.use {
-                    if (request().method == "GET" && it.code == 404) return@use null
+                    if (call.request().method == "GET" && it.code == 404) return@use null
                     require(it.code in setOf(200,201,204))
-                    val bytes = if (request().method == "GET") it.body.byteStream().beeRead(LIMIT) else byteArrayOf()
+                    val bytes = if (call.request().method == "GET") it.body.byteStream().beeRead(LIMIT) else byteArrayOf()
                     it.header("ETag") to bytes
                 }
             }
@@ -109,6 +109,7 @@ internal class BeeMirror(private val app: Context) {
     private var connected: String? = null
     private var baseline = emptySet<String>()
     private var preview by mutableStateOf<Merge?>(null)
+    val attention get() = preview != null || message.startsWith("未确认")
     private val choices = mutableStateMapOf<String, Boolean>()
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).callTimeout(45, TimeUnit.SECONDS).cookieJar(CookieJar.NO_COOKIES).build()
@@ -196,7 +197,8 @@ internal class BeeMirror(private val app: Context) {
             baseline = next.keys.toSet()
             preview = null
             choices.clear()
-            message = "已核对 ${next.size} 笔 · " + java.time.LocalTime.now().withNano(0)
+            message = if (changes) "远端已核对，本机保存结果请看账本提示。"
+                else "已核对 ${next.size} 笔 · " + java.time.LocalTime.now().withNano(0)
             if (changes) save(candidate)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
@@ -215,10 +217,10 @@ internal class BeeMirror(private val app: Context) {
         Text("使用支持强 ETag 与条件写入的 HTTPS WebDAV 文件，或同一对象的 S3 / Supabase S3 兼容预签名读取、写入地址。")
         if (connected == null && preview == null && !busy) {
             fun changeAddress(s: String) { address = s; user = ""; token = ""; upload = ""; secret = "" }
-            BeePassword(address, ::changeAddress, "HTTPS 文件或签名 GET 地址")
-            BeePassword(upload, { upload = it }, "签名 PUT 地址 · WebDAV 留空")
+            BeePassword(address, ::changeAddress, "HTTPS 文件或签名 GET 地址", 8192)
+            BeePassword(upload, { upload = it }, "签名 PUT 地址 · WebDAV 留空", 8192)
             OutlinedTextField(user, { user = it }, label = { Text("WebDAV 用户名 · 留空使用 Bearer") }, singleLine = true)
-            BeePassword(token, { token = it }, "访问密码或令牌 · 签名地址留空")
+            BeePassword(token, { token = it }, "访问密码或令牌 · 签名地址留空", 4096)
             BeePassword(secret, { secret = it }, "文件独立密码 · 至少 12 位")
         }
         if (message.isNotEmpty()) Text(message)

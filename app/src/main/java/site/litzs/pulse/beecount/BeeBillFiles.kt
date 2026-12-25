@@ -18,6 +18,7 @@ import java.util.zip.ZipInputStream
 internal const val BEE_FILE_MAX = 16 * 1024 * 1024
 private const val MAX_INFLATED = 48 * 1024 * 1024
 private const val MAX_CELLS = 600_000
+private val groupedMoney = Regex("""[0-9]{1,3}(,[0-9]{3})+(\.[0-9]{1,4})?""")
 
 internal fun InputStream.beeRead(max: Int = BEE_FILE_MAX): ByteArray {
     val buffer = ByteArray(16384)
@@ -206,7 +207,7 @@ private fun billDate(text: String): LocalDateTime {
 }
 
 private fun quoted(value: String): String {
-    val safe = if (value.trimStart().firstOrNull() in listOf('=', '+', '-', '@', '\'')) "'$value" else value
+    val safe = if (value.trimStart().firstOrNull()?.let { it in "=+-@'" } == true) "'$value" else value
     return "\"" + safe.replace("\"", "\"\"") + "\""
 }
 internal fun beeCsv(book: BeeBookData): ByteArray = buildString {
@@ -258,10 +259,14 @@ internal fun BeeTable.plan(book: BeeBookData): BeeBatch {
     var ignored = 0
     var invalid = 0
     val wallets = book.accounts.associateBy { it.name }
+    val rates = book.accounts.groupBy { it.currency }.mapValues { (_, items) ->
+        items.map { it.rate.toBigDecimal().stripTrailingZeros().toPlainString() }.distinct().singleOrNull()
+    }
+    val assigned = wallets.mapValues { it.value.currency }.toMutableMap()
     records.forEachIndexed { index, data ->
         fun get(i: Int): String {
-            val raw = data.getOrNull(columns[i])?.trim().orEmpty().takeUnless { it == "/" }.orEmpty()
-            return if (source == "litz") raw.removePrefix("'") else raw
+            val raw = data.getOrNull(columns[i])?.trim().orEmpty()
+            return if (source == "litz") raw.removePrefix("'") else raw.takeUnless { it == "/" }.orEmpty()
         }
         fun flag(i: Int) = when (get(i).lowercase()) {
             "", "0", "false", "否" -> false
@@ -285,20 +290,26 @@ internal fun BeeTable.plan(book: BeeBookData): BeeBatch {
             val currency = get(3).uppercase().ifEmpty { if (source == "wechat" || get(2).contains("¥") ||
                 get(2).contains("￥") || header.any { "元" in it }) "CNY" else book.currency }
             require(beeCurrency(currency))
-            val amount = requireNotNull(beeUnits(get(2).replace("¥", "").replace("￥", "").replace(",", "").trim()))
+            val rawMoney = get(2).removePrefix("¥").removePrefix("￥").trim()
+            require(',' !in rawMoney || rawMoney.matches(groupedMoney))
+            val amount = requireNotNull(beeUnits(rawMoney.replace(",", "")))
             require(amount > 0)
             val account = get(5)
             val dest = get(6)
             val base = when {
                 currency == book.currency -> amount
                 get(14) == book.currency && get(12).isNotEmpty() -> requireNotNull(beeUnits(get(12)))
-                else -> beeConverted(amount, wallets.values.first { it.currency == currency }.rate)
+                else -> beeConverted(amount, requireNotNull(wallets[account]?.rate ?: rates[currency]))
             }
+            require(base in 1..BEE_MONEY_LIMIT)
+            require(account !in assigned || assigned[account] == currency)
             val to = if (!transfer) 0L else if (get(13).isBlank()) amount else requireNotNull(beeUnits(get(13)))
             if (transfer) {
                 require(dest.isNotBlank() && account.isNotBlank() && dest != account)
-                require(get(15).isBlank() || (wallets[dest]?.currency ?: currency) == get(15))
-            }
+                val target = assigned[dest] ?: currency
+                require(get(15).isBlank() || target == get(15))
+                require(to in 1..BEE_MONEY_LIMIT && (currency != target || to == amount))
+            } else require(dest.isBlank())
             val row = BeeRow(kind, amount, currency, billDate(get(0)), baseAmount = base,
                 category = if (transfer) "" else get(4).ifBlank { if (kind == "expense") "其他支出" else "其他收入" },
                 account = account, toAccount = dest, toAmount = to,
@@ -306,11 +317,15 @@ internal fun BeeTable.plan(book: BeeBookData): BeeBatch {
                     .filter(String::isNotBlank).distinct(),
                 note = listOf(get(17), get(18), get(8)).filter(String::isNotBlank).distinct().joinToString(" · "),
                 noStats = transfer || flag(9), noBudget = transfer || flag(10))
+            require(row.date.year in 1900..2200 && row.note.length <= 1024 && row.tags.size <= 32)
+            require((row.tags + listOf(row.account, row.toAccount, row.category)).all { it.length <= 64 && it.none(Char::isISOControl) })
             val origin = get(11)
             val key = if (origin.isNotEmpty()) beeDigest("$source|$origin").take(32)
                 else beeDigest("row|" + row.contentKey()).take(32)
             if (origin in known || key in existing || row.contentKey() in old) duplicates++ else {
                 existing.add(key)
+                if (account.isNotBlank()) assigned[account] = currency
+                if (transfer) assigned.putIfAbsent(dest, currency)
                 result.add(row.copy(id = "I-$key-$batch-" + row.fingerprint()))
             }
         } catch (_: Exception) {

@@ -106,6 +106,12 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
             }
         }
         val lists = remember(current.activeId) { BeeArea.entries.associateWith { androidx.compose.foundation.lazy.LazyListState() } }
+        val mirror = remember(current.activeId, current.hidden) { BeeMirror(app) }
+        DisposableEffect(mirror) { onDispose { mirror.clear() } }
+        if (!current.hidden) mirror.follow(ui, current)
+        if (ui.area != BeeArea.DATA && mirror.attention && !current.hidden) {
+            BeeAction("跨端同步需要核对 · 打开数据", Modifier.padding(horizontal = 16.dp)) { ui.select(BeeArea.DATA) }
+        }
         val list = lists.getValue(ui.area)
         LaunchedEffect(ui.filter, ui.ordering) { if (ui.area == BeeArea.FLOW) list.scrollToItem(0) }
         LazyColumn(
@@ -126,9 +132,12 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
                 BeeArea.LABELS -> localLabels(ui)
                 BeeArea.DATA -> item {
                     // Keep the exchange component alive during a system file chooser.
-                    BeeExchange(current, { ui.save(it, "已更新本机账本") }) { category, note, due ->
-                        ui.open(BeePane.Edit(repeat = true, category = category, note = note,
-                            day = due?.coerceAtLeast(ui.today)))
+                    if (current.hidden) Notice("请先点账本旁的眼睛显示金额，再操作导入、导出和同步。")
+                    else CompositionLocalProvider(LocalBeeMirror provides mirror) {
+                        BeeExchange(current, { ui.save(it, "已更新本机账本") }) { category, note, due ->
+                            ui.open(BeePane.Edit(repeat = true, category = category, note = note,
+                                day = due?.coerceAtLeast(ui.today)))
+                        }
                     }
                 }
                 BeeArea.SETUP -> item { LocalPreferences(ui) }

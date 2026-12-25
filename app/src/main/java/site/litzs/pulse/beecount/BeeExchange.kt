@@ -73,8 +73,8 @@ private suspend fun costs(context: Context): List<Cost> {
 }
 
 @Composable
-internal fun BeePassword(value: String, onChange: (String) -> Unit, label: String) {
-    OutlinedTextField(value, { if (it.length <= 256) onChange(it) }, Modifier.fillMaxWidth(),
+internal fun BeePassword(value: String, onChange: (String) -> Unit, label: String, limit: Int = 256) {
+    OutlinedTextField(value, { if (it.length <= limit) onChange(it) }, Modifier.fillMaxWidth(),
         label = { Text(label) }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
 }
