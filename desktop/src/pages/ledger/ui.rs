@@ -1,8 +1,8 @@
 use super::*;
 mod home;
 mod input_form;
-mod manager;
 mod insights;
+mod manager;
 mod transactions;
 use egui::{vec2, Align2, Button, Color32, FontId, Frame, RichText, Sense, TextEdit, Ui};
 use std::collections::BTreeSet;
@@ -13,6 +13,14 @@ pub struct LocalCache {
     overview: Option<home::Overview>,
     analysis: Option<insights::Analysis>,
     transactions: Option<transactions::Matches>,
+}
+
+fn named(icon: &str, name: &str) -> String {
+    if icon.is_empty() || name.contains(icon) {
+        name.to_owned()
+    } else {
+        format!("{icon}  {name}")
+    }
 }
 
 const TEAL: Color32 = Color32::from_rgb(16, 121, 105);
@@ -180,11 +188,23 @@ impl Ledger {
                     }
                     match self.sheet {
                         Sheet::Exchange => {}
-                        Sheet::Manage => manager::editor(ui, &mut self.desk, &self.local, &mut action),
+                        Sheet::Manage => {
+                            manager::editor(ui, &mut self.desk, &self.local, &mut action)
+                        }
                         Sheet::Main if view.context.is_none() => {
                             home::workspace(
-                                ui, view, &self.local, &self.library, &mut self.desk, &mut self.form,
-                                self.saved.as_ref(), pending.is_some(), self.synthetic, cx.query, self.shown, &mut action,
+                                ui,
+                                view,
+                                &self.local,
+                                &self.library,
+                                &mut self.desk,
+                                &mut self.form,
+                                self.saved.as_ref(),
+                                pending.is_some(),
+                                self.synthetic,
+                                cx.query,
+                                self.shown,
+                                &mut action,
                             );
                         }
                         Sheet::Main => {
@@ -254,7 +274,10 @@ impl Ledger {
                         }
                         Sheet::Settings => card(ui, |ui| {
                             title(ui, &self.local.name);
-                            muted(ui, format!("{} · 系统时区 · 仅保存在这台电脑", self.local.currency));
+                            muted(
+                                ui,
+                                format!("{} · 系统时区 · 仅保存在这台电脑", self.local.currency),
+                            );
                             let mut on = self.form.reminder.is_some();
                             if ui.checkbox(&mut on, "当天未记账时提醒我").changed() {
                                 self.form.reminder = on.then_some(20);
@@ -286,16 +309,32 @@ impl Ledger {
                                 if view.context.is_some() {
                                     editor(ui, d, view, &self.local, &mut action);
                                 } else {
-                                    input_form::edit(ui, d, &mut self.form.entry, &self.local, self.synthetic, &mut action);
+                                    input_form::edit(
+                                        ui,
+                                        d,
+                                        &mut self.form.entry,
+                                        &self.local,
+                                        self.synthetic,
+                                        &mut action,
+                                    );
                                 }
                             }
                         }
                         Sheet::Filter => {
                             filters(ui, &mut self.form.filter, view, &self.local, &mut action)
                         }
-                        Sheet::Detail | Sheet::Preview | Sheet::Remove if view.context.is_none() => {
+                        Sheet::Detail | Sheet::Preview | Sheet::Remove
+                            if view.context.is_none() =>
+                        {
                             if let Some(row) = &self.form.row {
-                                input_form::detail(ui, row, &self.form.entry, &self.local, self.sheet, &mut action);
+                                input_form::detail(
+                                    ui,
+                                    row,
+                                    &self.form.entry,
+                                    &self.local,
+                                    self.sheet,
+                                    &mut action,
+                                );
                             }
                         }
                         Sheet::Detail | Sheet::Preview | Sheet::Remove => {
@@ -1218,7 +1257,14 @@ fn login(ui: &mut Ui, login: &mut Login, a: &mut Action, linked: bool, synthetic
 fn review(ui: &mut Ui, p: &Pending, checked: &mut bool, a: &mut Action) {
     card(ui, |ui| {
         let operation = p.key.starts_with("cloud:");
-        title(ui, if operation { "核对云端操作" } else { "核对云账本流水" });
+        title(
+            ui,
+            if operation {
+                "核对云端操作"
+            } else {
+                "核对云账本流水"
+            },
+        );
         pair(ui, "账本", &p.title);
         if !operation {
             pair(ui, p.kind.label(), &money(p.amount, &p.currency));
@@ -1229,10 +1275,20 @@ fn review(ui: &mut Ui, p: &Pending, checked: &mut bool, a: &mut Action) {
             .map(Zone::Service)
             .map(|z| format!("{}  {}", z.show(p.at).format(FORMAT), p.zone))
             .unwrap_or_else(|_| p.at.to_rfc3339());
-        pair(ui, if operation { "提交时间" } else { "发生时间" }, &at);
+        pair(
+            ui,
+            if operation {
+                "提交时间"
+            } else {
+                "发生时间"
+            },
+            &at,
+        );
         ui.label(if operation {
             "请核对原账本的流水或管理项。附件可能已上传，导入可能部分完成。请勿直接重复操作。"
-        } else { "提交结果未确认。请核对原始流水，查无记录不代表未入账。" });
+        } else {
+            "提交结果未确认。请核对原始流水，查无记录不代表未入账。"
+        });
         if !operation && button(ui, "查看交易当分钟的流水") {
             *a = Action::Review;
         }

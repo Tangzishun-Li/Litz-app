@@ -132,9 +132,7 @@ impl Ledger {
                 ))
             }
             3 => {
-                let (assets, debt) = book
-                    .totals(&book.balances(None))
-                    .ok()?;
+                let (assets, debt) = book.totals(&book.balances(None)).ok()?;
                 Some((
                     format!("净资产  {}", cash(assets - debt)),
                     format!("资产 {} · 负债 {}", cash(assets), cash(debt)),

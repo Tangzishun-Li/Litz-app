@@ -7,9 +7,26 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const DATE: &str = "%Y-%m-%d";
 pub const MONEY_LIMIT: Amount = 100_000_000_000_000;
-pub const COLORS: [&str; 8] = ["松绿", "海蓝", "杏橙", "紫藤", "砖红", "青碧", "靛青", "鼠尾草"];
+pub const COLORS: [&str; 8] = [
+    "松绿",
+    "海蓝",
+    "杏橙",
+    "紫藤",
+    "砖红",
+    "青碧",
+    "靛青",
+    "鼠尾草",
+];
 pub const ACCOUNT_KINDS: [&str; 7] = ["现金", "银行卡", "微信", "支付宝", "信用卡", "负债", "其他"];
-pub const HOME: [&str; 7] = ["近期收支", "资产总览", "预算进度", "最近流水", "分类排行", "每日收支", "周期提醒"];
+pub const HOME: [&str; 7] = [
+    "近期收支",
+    "资产总览",
+    "预算进度",
+    "最近流水",
+    "分类排行",
+    "每日收支",
+    "周期提醒",
+];
 pub const CYCLES: [&str; 4] = ["每日", "每周", "每月", "每年"];
 
 pub fn id() -> String {
@@ -42,10 +59,16 @@ impl Library {
         let mut names = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for book in std::iter::once(active).chain(&self.others) {
-            require(names.insert(&book.name) && ids.insert(&book.id), "账本名称或标识重复。")?;
+            require(
+                names.insert(&book.name) && ids.insert(&book.id),
+                "账本名称或标识重复。",
+            )?;
             book.validate()?;
         }
-        require(self.pinned.is_empty() || ids.contains(&self.pinned), STORAGE)
+        require(
+            self.pinned.is_empty() || ids.contains(&self.pinned),
+            STORAGE,
+        )
     }
 
     pub fn switch(&mut self, current: &mut LocalBook, id: &str) -> Result<()> {
@@ -69,7 +92,10 @@ pub struct Account {
 
 impl Account {
     pub fn simple(name: String, currency: String) -> Self {
-        let index = ACCOUNT_KINDS.iter().position(|label| name.contains(*label)).unwrap_or(6);
+        let index = ACCOUNT_KINDS
+            .iter()
+            .position(|label| name.contains(*label))
+            .unwrap_or(6);
         Self {
             icon: ACCOUNT_KINDS[index].chars().take(1).collect(),
             kind: index as u8,
@@ -103,7 +129,10 @@ impl Category {
 fn templates() -> Vec<Category> {
     let mut cats = Vec::new();
     for (kind, list) in [
-        (Kind::Expense, "餐饮 交通 购物 居住 娱乐 医疗 学习 家庭 通讯 订阅 设备 其他支出"),
+        (
+            Kind::Expense,
+            "餐饮 交通 购物 居住 娱乐 医疗 学习 家庭 通讯 订阅 设备 其他支出",
+        ),
         (Kind::Income, "工资 奖金 兼职 理财 退款 其他收入"),
     ] {
         for (index, name) in list.split_whitespace().enumerate() {
@@ -117,7 +146,10 @@ fn templates() -> Vec<Category> {
         }
     }
     for (parent, children) in [("餐饮", "早餐 午餐 晚餐"), ("居住", "房租")] {
-        let color = cats.iter().find(|c| c.name == parent).map_or(0, |c| c.color);
+        let color = cats
+            .iter()
+            .find(|c| c.name == parent)
+            .map_or(0, |c| c.color);
         for name in children.split_whitespace() {
             cats.push(Category {
                 kind: Kind::Expense,
@@ -159,16 +191,23 @@ pub struct Plan {
 
 impl Plan {
     pub fn next(&self) -> Option<NaiveDate> {
-        self.scheduled_day().filter(|day| self.until.is_none_or(|end| *day <= end))
+        self.scheduled_day()
+            .filter(|day| self.until.is_none_or(|end| *day <= end))
     }
 
     pub fn scheduled_day(&self) -> Option<NaiveDate> {
         // Always advance from the anchor. A February clamp must not turn the 31st into the 28th.
         let date = match self.cycle {
-            0 => self.anchor.checked_add_days(Days::new(u64::from(self.index))),
-            1 => self.anchor.checked_add_days(Days::new(u64::from(self.index) * 7)),
+            0 => self
+                .anchor
+                .checked_add_days(Days::new(u64::from(self.index))),
+            1 => self
+                .anchor
+                .checked_add_days(Days::new(u64::from(self.index) * 7)),
             2 => self.anchor.checked_add_months(Months::new(self.index)),
-            3 => self.anchor.checked_add_months(Months::new(self.index.checked_mul(12)?)),
+            3 => self
+                .anchor
+                .checked_add_months(Months::new(self.index.checked_mul(12)?)),
             _ => None,
         }?;
         ((2..=9997).contains(&date.year())).then_some(date)
@@ -182,7 +221,8 @@ impl Plan {
         use chrono::TimeZone;
         (0..=1440)
             .find_map(|m| {
-                Local.from_local_datetime(&(date.and_time(clock) + chrono::Duration::minutes(m)))
+                Local
+                    .from_local_datetime(&(date.and_time(clock) + chrono::Duration::minutes(m)))
                     .earliest()
                     .map(|v| v.to_utc())
             })
@@ -266,7 +306,9 @@ impl Default for LocalBook {
 /// Preserve the precision of imported rows even when their currency usually uses fewer digits.
 pub fn places(value: Amount, currency: &str) -> usize {
     let mut n = scale(currency);
-    while n < 4 && value % 10_i128.pow((4 - n) as u32) != 0 { n += 1; }
+    while n < 4 && value % 10_i128.pow((4 - n) as u32) != 0 {
+        n += 1;
+    }
     n
 }
 
@@ -276,34 +318,62 @@ pub fn exact_money(value: Amount, currency: &str) -> String {
         return money(value, currency);
     }
     let text = number(value, digits);
-    if currency == "CNY" { format!("¥{text}") } else { format!("{currency} {text}") }
+    if currency == "CNY" {
+        format!("¥{text}")
+    } else {
+        format!("{currency} {text}")
+    }
 }
 
 impl Row {
-    pub fn places(&self) -> usize { places(self.amount, &self.currency) }
-
-    pub fn received(&self) -> Amount { self.to_amount.unwrap_or(self.amount) }
-
-    pub fn received_currency(&self) -> &str {
-        if self.to_currency.is_empty() { &self.currency } else { &self.to_currency }
+    pub fn places(&self) -> usize {
+        places(self.amount, &self.currency)
     }
 
-    pub fn received_places(&self) -> usize { places(self.received(), self.received_currency()) }
+    pub fn received(&self) -> Amount {
+        self.to_amount.unwrap_or(self.amount)
+    }
+
+    pub fn received_currency(&self) -> &str {
+        if self.to_currency.is_empty() {
+            &self.currency
+        } else {
+            &self.to_currency
+        }
+    }
+
+    pub fn received_places(&self) -> usize {
+        places(self.received(), self.received_currency())
+    }
 
     pub fn category_label(&self) -> &str {
-        if self.kind == Kind::Transfer { "转账" }
-        else if self.category.is_empty() { "未分类" } else { &self.category }
+        if self.kind == Kind::Transfer {
+            "转账"
+        } else if self.category.is_empty() {
+            "未分类"
+        } else {
+            &self.category
+        }
     }
 
     pub fn amount_label(&self) -> String {
         let outgoing = exact_money(self.amount, &self.currency);
         if self.kind == Kind::Transfer && self.received_currency() != self.currency {
-            format!("{} → {}", outgoing, exact_money(self.received(), self.received_currency()))
-        } else { outgoing }
+            format!(
+                "{} → {}",
+                outgoing,
+                exact_money(self.received(), self.received_currency())
+            )
+        } else {
+            outgoing
+        }
     }
 
     fn account_legs(&self) -> [(&str, &str); 2] {
-        [(&self.account, &self.currency), (&self.to_account, self.received_currency())]
+        [
+            (&self.account, &self.currency),
+            (&self.to_account, self.received_currency()),
+        ]
     }
 
     pub fn base(&self, currency: &str) -> Amount {
@@ -333,11 +403,16 @@ impl LocalBook {
         if self.currency == currency {
             return Ok(amount);
         }
-        let rate = self.rates.get(currency).copied()
+        let rate = self
+            .rates
+            .get(currency)
+            .copied()
             .filter(|rate| (1..MONEY_LIMIT).contains(rate))
             .ok_or("请在资产中设置该币种对本位币的汇率。")?;
         let value = amount.checked_mul(rate).ok_or("折算金额过大。")?;
-        let rounded = value.checked_add(5_000 * value.signum()).ok_or("折算金额过大。")?;
+        let rounded = value
+            .checked_add(5_000 * value.signum())
+            .ok_or("折算金额过大。")?;
         Ok(rounded / 10_000)
     }
 
@@ -346,56 +421,91 @@ impl LocalBook {
     }
 
     pub fn category(&self, kind: Kind, name: &str) -> Option<&Category> {
-        self.categories.iter().find(|item| item.kind == kind && item.name == name)
+        self.categories
+            .iter()
+            .find(|item| item.kind == kind && item.name == name)
     }
 
     pub fn references(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().chain(self.plans.iter().map(|p| &p.template))
+        self.rows
+            .iter()
+            .chain(self.plans.iter().map(|p| &p.template))
     }
 
     pub(super) fn validate_row(&self, row: &Row) -> Result<()> {
-        self.check_transaction(row, |name, currency| self.account(name).is_none_or(|a| a.currency == currency))
+        self.check_transaction(row, |name, currency| {
+            self.account(name).is_none_or(|a| a.currency == currency)
+        })
     }
 
     fn check_transaction(&self, row: &Row, currency_ok: impl Fn(&str, &str) -> bool) -> Result<()> {
-        require(!row.id.is_empty() && row.id.len() <= 200, "流水标识不完整。")?;
+        require(
+            !row.id.is_empty() && row.id.len() <= 200,
+            "流水标识不完整。",
+        )?;
         require((2..=9997).contains(&Zone::Local.show(row.at).year()), WHEN)?;
         require((1..MONEY_LIMIT).contains(&row.amount), "流水金额超出范围。")?;
         if row.currency != self.currency {
             require(
                 self.rates.contains_key(&row.currency)
-                    && row.native.is_some_and(|n| (1..=MONEY_LIMIT * MONEY_LIMIT / 10_000).contains(&n)),
+                    && row
+                        .native
+                        .is_some_and(|n| (1..=MONEY_LIMIT * MONEY_LIMIT / 10_000).contains(&n)),
                 "外币交易需要有效的汇率和折算金额。",
             )?;
         } else {
-            require(row.native.is_none_or(|n| n == row.amount), "本位币金额与原币金额不符。")?;
+            require(
+                row.native.is_none_or(|n| n == row.amount),
+                "本位币金额与原币金额不符。",
+            )?;
         }
         if row.kind == Kind::Transfer {
             require(
-                !row.account.is_empty() && !row.to_account.is_empty()
-                    && row.account != row.to_account && row.no_budget && row.no_stats,
+                !row.account.is_empty()
+                    && !row.to_account.is_empty()
+                    && row.account != row.to_account
+                    && row.no_budget
+                    && row.no_stats,
                 "转账需要两个不同账户，且不计入收支统计和预算。",
             )?;
             let target = row.received_currency();
             if target == row.currency {
-                require(row.received() == row.amount, "同币种转账的转入、转出金额应一致。")?;
+                require(
+                    row.received() == row.amount,
+                    "同币种转账的转入、转出金额应一致。",
+                )?;
             } else {
-                require(target == self.currency || self.rates.contains_key(target), "请先在资产页设置转入币种汇率。")?;
-                require(row.to_amount.is_some_and(|n| (1..MONEY_LIMIT).contains(&n)), "请核对实际到账金额。")?;
+                require(
+                    target == self.currency || self.rates.contains_key(target),
+                    "请先在资产页设置转入币种汇率。",
+                )?;
+                require(
+                    row.to_amount.is_some_and(|n| (1..MONEY_LIMIT).contains(&n)),
+                    "请核对实际到账金额。",
+                )?;
             }
         } else {
-            require((row.category.is_empty() || valid_name(&row.category))
-                && row.to_account.is_empty() && row.to_currency.is_empty() && row.to_amount.is_none(),
-                "请核对分类和转入账户。")?;
+            require(
+                (row.category.is_empty() || valid_name(&row.category))
+                    && row.to_account.is_empty()
+                    && row.to_currency.is_empty()
+                    && row.to_amount.is_none(),
+                "请核对分类和转入账户。",
+            )?;
         }
-        for (name, currency) in row.account_legs().into_iter().filter(|(name, _)| !name.is_empty()) {
+        for (name, currency) in row
+            .account_legs()
+            .into_iter()
+            .filter(|(name, _)| !name.is_empty())
+        {
             require(
                 valid_name(name) && currency_ok(name, currency),
                 "账户币种与交易不一致，请核对账户。",
             )?;
         }
         require(
-            row.tags.len() <= 32 && row.tags.iter().all(|s| valid_name(s))
+            row.tags.len() <= 32
+                && row.tags.iter().all(|s| valid_name(s))
                 && row.tags.iter().collect::<BTreeSet<_>>().len() == row.tags.len(),
             "单笔最多 32 个互不重复的有效标签。",
         )
@@ -405,8 +515,11 @@ impl LocalBook {
         let valid_value = |v: &Amount| (1..MONEY_LIMIT).contains(v);
         let valid_color = |v: u8| usize::from(v) < COLORS.len();
         require(
-            valid_name(&self.name) && !self.id.is_empty() && self.id.len() <= 200
-                && currency_code(&self.currency) && (1..=28).contains(&self.first)
+            valid_name(&self.name)
+                && !self.id.is_empty()
+                && self.id.len() <= 200
+                && currency_code(&self.currency)
+                && (1..=28).contains(&self.first)
                 && self.remind_at.is_none_or(|h| h <= 23)
                 && self.cards.iter().all(|i| usize::from(*i) < HOME.len())
                 && self.cards.iter().collect::<BTreeSet<_>>().len() == self.cards.len()
@@ -414,36 +527,58 @@ impl LocalBook {
             "请核对账本名称、币种和账期设置。",
         )?;
         for (code, rate) in &self.rates {
-            require(currency_code(code) && code != &self.currency && valid_value(rate), "汇率资料无效。")?;
+            require(
+                currency_code(code) && code != &self.currency && valid_value(rate),
+                "汇率资料无效。",
+            )?;
         }
         let mut accounts = BTreeMap::new();
         for account in &self.accounts {
             require(
-                valid_name(&account.name) && accounts.insert(account.name.as_str(), account.currency.as_str()).is_none()
-                    && (account.currency == self.currency || self.rates.contains_key(&account.currency))
-                    && account.opening > -MONEY_LIMIT && account.opening < MONEY_LIMIT
-                    && valid_color(account.color) && usize::from(account.kind) < ACCOUNT_KINDS.len(),
+                valid_name(&account.name)
+                    && accounts
+                        .insert(account.name.as_str(), account.currency.as_str())
+                        .is_none()
+                    && (account.currency == self.currency
+                        || self.rates.contains_key(&account.currency))
+                    && account.opening > -MONEY_LIMIT
+                    && account.opening < MONEY_LIMIT
+                    && valid_color(account.color)
+                    && usize::from(account.kind) < ACCOUNT_KINDS.len(),
                 "账户资料、币种或余额无效。",
             )?;
         }
-        let roots: BTreeSet<_> = self.categories.iter().filter(|cat| cat.parent.is_empty())
-            .map(|cat| (cat.kind.label(), cat.name.as_str())).collect();
+        let roots: BTreeSet<_> = self
+            .categories
+            .iter()
+            .filter(|cat| cat.parent.is_empty())
+            .map(|cat| (cat.kind.label(), cat.name.as_str()))
+            .collect();
         let mut cats = BTreeSet::new();
         for cat in &self.categories {
             require(
-                valid_name(&cat.name) && cat.kind != Kind::Transfer && valid_color(cat.color)
+                valid_name(&cat.name)
+                    && cat.kind != Kind::Transfer
+                    && valid_color(cat.color)
                     && cats.insert((cat.kind.label(), &cat.name))
-                    && (cat.parent.is_empty() || (cat.name != cat.parent
-                        && roots.contains(&(cat.kind.label(), cat.parent.as_str())))),
+                    && (cat.parent.is_empty()
+                        || (cat.name != cat.parent
+                            && roots.contains(&(cat.kind.label(), cat.parent.as_str())))),
                 "分类重复或父级无效。每个分类最多两级。",
             )?;
         }
         let mut tags = BTreeSet::new();
         for tag in &self.tags {
-            require(valid_name(&tag.name) && tags.insert(&tag.name) && valid_color(tag.color), "标签重复或无效。")?;
+            require(
+                valid_name(&tag.name) && tags.insert(&tag.name) && valid_color(tag.color),
+                "标签重复或无效。",
+            )?;
         }
         for (name, cap) in &self.limits {
-            require(valid_value(cap) && self.category(Kind::Expense, name).is_some(), "分类预算没有有效归属。")?;
+            require(
+                valid_value(cap) && self.category(Kind::Expense, name).is_some(),
+                "分类预算没有有效归属。",
+            )?;
         }
         let mut ids = BTreeSet::new();
         for row in &self.rows {
@@ -463,9 +598,14 @@ impl LocalBook {
         let mut plans = BTreeSet::new();
         for plan in &self.plans {
             require(
-                !plan.id.is_empty() && plan.id.len() <= 100 && plans.insert(&plan.id) && plan.cycle < 4
+                !plan.id.is_empty()
+                    && plan.id.len() <= 100
+                    && plans.insert(&plan.id)
+                    && plan.cycle < 4
                     && (2..=9997).contains(&plan.anchor.year())
-                    && plan.until.is_none_or(|d| d >= plan.anchor && d.year() <= 9997),
+                    && plan
+                        .until
+                        .is_none_or(|d| d >= plan.anchor && d.year() <= 9997),
                 "周期计划无效。",
             )?;
             self.validate_row(&plan.template)?;
@@ -476,18 +616,28 @@ impl LocalBook {
         Ok(())
     }
 
-
     /// Adopt free-form v1 labels and imported labels without changing any original row.
     pub fn adopt_labels(&mut self) -> Result<()> {
-        let mut accounts: BTreeMap<String, String> = self.accounts.iter()
-            .map(|a| (a.name.clone(), a.currency.clone())).collect();
-        let mut cats: BTreeSet<_> = self.categories.iter().map(|c| (c.kind.label(), c.name.clone())).collect();
+        let mut accounts: BTreeMap<String, String> = self
+            .accounts
+            .iter()
+            .map(|a| (a.name.clone(), a.currency.clone()))
+            .collect();
+        let mut cats: BTreeSet<_> = self
+            .categories
+            .iter()
+            .map(|c| (c.kind.label(), c.name.clone()))
+            .collect();
         let mut tags: BTreeSet<_> = self.tags.iter().map(|t| t.name.clone()).collect();
         let mut add_accounts = Vec::new();
         let mut add_categories = Vec::new();
         let mut add_tags = Vec::new();
         for row in self.references() {
-            for (name, currency) in row.account_legs().into_iter().filter(|(name, _)| !name.is_empty()) {
+            for (name, currency) in row
+                .account_legs()
+                .into_iter()
+                .filter(|(name, _)| !name.is_empty())
+            {
                 if let Some(code) = accounts.get(name) {
                     require(code == currency, "同一账户不能混用币种。")?;
                 } else {
@@ -495,7 +645,10 @@ impl LocalBook {
                     add_accounts.push(Account::simple(name.to_owned(), currency.to_owned()));
                 }
             }
-            if row.kind != Kind::Transfer && !row.category.is_empty() && cats.insert((row.kind.label(), row.category.clone())) {
+            if row.kind != Kind::Transfer
+                && !row.category.is_empty()
+                && cats.insert((row.kind.label(), row.category.clone()))
+            {
                 add_categories.push(Category {
                     kind: row.kind,
                     name: row.category.clone(),
@@ -506,7 +659,10 @@ impl LocalBook {
             }
             for name in &row.tags {
                 if tags.insert(name.clone()) {
-                    add_tags.push(Label { name: name.clone(), color: (tags.len() % COLORS.len()) as u8 });
+                    add_tags.push(Label {
+                        name: name.clone(),
+                        color: (tags.len() % COLORS.len()) as u8,
+                    });
                 }
             }
         }
@@ -571,7 +727,10 @@ impl LocalBook {
         }
         let count = new_rows.len();
         if count > 0 {
-            require(!self.rows.iter().any(|r| ids.contains(&r.id)), "周期流水编号重复，已暂停补记。")?;
+            require(
+                !self.rows.iter().any(|r| ids.contains(&r.id)),
+                "周期流水编号重复，已暂停补记。",
+            )?;
             for (i, index, enabled) in updates {
                 self.plans[i].index = index;
                 self.plans[i].enabled = enabled;
@@ -585,9 +744,14 @@ impl LocalBook {
     pub fn reminder(&mut self, now: DateTime<Utc>) -> bool {
         let local = Zone::Local.show(now);
         let day = local.date();
-        if self.remind_at.is_some_and(|hour| local.hour() >= u32::from(hour))
+        if self
+            .remind_at
+            .is_some_and(|hour| local.hour() >= u32::from(hour))
             && self.reminded != Some(day)
-            && !self.rows.iter().any(|r| Zone::Local.show(r.at).date() == day)
+            && !self
+                .rows
+                .iter()
+                .any(|r| Zone::Local.show(r.at).date() == day)
         {
             self.reminded = Some(day);
             true
@@ -598,7 +762,13 @@ impl LocalBook {
 
     pub fn find(&self, w: Window, f: &Filter) -> Result<Page> {
         let (min, max) = f.bounds()?;
-        let parse = |s: &str| if s.trim().is_empty() { Ok(None) } else { day(s).map(Some) };
+        let parse = |s: &str| {
+            if s.trim().is_empty() {
+                Ok(None)
+            } else {
+                day(s).map(Some)
+            }
+        };
         let from = parse(&f.date_from)?;
         let until = parse(&f.date_to)?;
         require(
@@ -613,7 +783,9 @@ impl LocalBook {
                 from.is_none_or(|d| date >= d) && until.is_none_or(|d| date <= d)
             }
         };
-        let mut rows: Vec<_> = self.rows.iter()
+        let mut rows: Vec<_> = self
+            .rows
+            .iter()
             .filter(|r| {
                 dates(r)
                     && f.kind.is_none_or(|k| k == r.kind)
@@ -633,7 +805,11 @@ impl LocalBook {
             3 => rows.sort_by_key(|r| r.base(&self.currency)),
             _ => rows.sort_by_key(|r| std::cmp::Reverse(r.at)),
         }
-        Ok(Page { total: rows.len(), rows, ..Default::default() })
+        Ok(Page {
+            total: rows.len(),
+            rows,
+            ..Default::default()
+        })
     }
 
     pub fn report(&self, w: Window) -> Report {
@@ -643,7 +819,11 @@ impl LocalBook {
         for date in w.first.iter_days().take_while(|date| *date < w.limit) {
             days.insert(date, (0, 0));
         }
-        for r in self.rows.iter().filter(|r| w.contains(r.at) && !r.no_stats && r.kind != Kind::Transfer) {
+        for r in self
+            .rows
+            .iter()
+            .filter(|r| w.contains(r.at) && !r.no_stats && r.kind != Kind::Transfer)
+        {
             let bucket = days.entry(Zone::Local.show(r.at).date()).or_default();
             let amount = r.base(&self.currency);
             if r.kind == Kind::Expense {
@@ -657,9 +837,13 @@ impl LocalBook {
             d.count += 1;
         }
         d.balance = d.income - d.expense;
-        d.series = days.into_iter().map(|(day, (i, e))| (day.to_string(), i, e)).collect();
+        d.series = days
+            .into_iter()
+            .map(|(day, (i, e))| (day.to_string(), i, e))
+            .collect();
         d.ranks = cats.into_iter().collect();
-        d.ranks.sort_by_key(|(_, amount)| std::cmp::Reverse(*amount));
+        d.ranks
+            .sort_by_key(|(_, amount)| std::cmp::Reverse(*amount));
         d
     }
 
@@ -668,7 +852,11 @@ impl LocalBook {
         for a in &self.accounts {
             balances.insert(a.name.as_str(), (a.opening, 0, 0));
         }
-        for r in self.rows.iter().filter(|r| until.is_none_or(|d| Zone::Local.show(r.at).date() <= d)) {
+        for r in self
+            .rows
+            .iter()
+            .filter(|r| until.is_none_or(|d| Zone::Local.show(r.at).date() <= d))
+        {
             if !r.account.is_empty() {
                 let entry = balances.entry(&r.account).or_default();
                 if r.kind == Kind::Income {
@@ -685,18 +873,21 @@ impl LocalBook {
                 balances.entry(&r.to_account).or_default().0 += r.received();
             }
         }
-        self.accounts.iter().filter_map(|a| {
-            let (amount, income, expense) = balances.get(a.name.as_str()).copied()?;
-            Some(Balance {
-                id: a.name.clone(),
-                label: a.name.clone(),
-                currency: a.currency.clone(),
-                amount,
-                income,
-                expense,
-                hidden: false,
+        self.accounts
+            .iter()
+            .filter_map(|a| {
+                let (amount, income, expense) = balances.get(a.name.as_str()).copied()?;
+                Some(Balance {
+                    id: a.name.clone(),
+                    label: a.name.clone(),
+                    currency: a.currency.clone(),
+                    amount,
+                    income,
+                    expense,
+                    hidden: false,
+                })
             })
-        }).collect()
+            .collect()
     }
 
     pub fn totals(&self, balances: &[Balance]) -> Result<(Amount, Amount)> {
@@ -713,13 +904,23 @@ impl LocalBook {
     }
 
     pub fn profile(&self, w: Window) -> Profile {
-        let mut out = Profile { balances: self.balances(None), budgets: Vec::new() };
+        let mut out = Profile {
+            balances: self.balances(None),
+            budgets: Vec::new(),
+        };
         let mut spent = 0;
         let mut category_spent = BTreeMap::<&str, Amount>::new();
-        let parents: BTreeMap<_, _> = self.categories.iter()
+        let parents: BTreeMap<_, _> = self
+            .categories
+            .iter()
             .filter(|c| c.kind == Kind::Expense && !c.parent.is_empty())
-            .map(|c| (c.name.as_str(), c.parent.as_str())).collect();
-        for r in self.rows.iter().filter(|r| w.contains(r.at) && r.kind == Kind::Expense && !r.no_budget) {
+            .map(|c| (c.name.as_str(), c.parent.as_str()))
+            .collect();
+        for r in self
+            .rows
+            .iter()
+            .filter(|r| w.contains(r.at) && r.kind == Kind::Expense && !r.no_budget)
+        {
             let n = r.base(&self.currency);
             spent += n;
             *category_spent.entry(&r.category).or_default() += n;
@@ -740,9 +941,15 @@ impl LocalBook {
             budget("本期预算", cap, spent);
         }
         for (name, cap) in &self.limits {
-            budget(name, *cap, category_spent.get(name.as_str()).copied().unwrap_or_default());
+            budget(
+                name,
+                *cap,
+                category_spent
+                    .get(name.as_str())
+                    .copied()
+                    .unwrap_or_default(),
+            );
         }
         out
     }
 }
-

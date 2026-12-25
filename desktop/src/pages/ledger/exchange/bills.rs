@@ -117,7 +117,11 @@ pub fn csv(book: &LocalBook) -> Result<Vec<u8>> {
             u8::from(row.no_budget).to_string(),
             row.id.clone(),
             number(row.base(&book.currency), 4),
-            if transfer { number(row.received(), 4) } else { String::new() },
+            if transfer {
+                number(row.received(), 4)
+            } else {
+                String::new()
+            },
             book.currency.clone(),
             if transfer {
                 row.received_currency().to_owned()
@@ -171,12 +175,16 @@ fn flag(s: &str) -> Result<bool> {
     }
 }
 fn sum(s: &str) -> Result<Amount> {
-    let s = s.strip_prefix(['¥','￥']).unwrap_or(s).trim();
+    let s = s.strip_prefix(['¥', '￥']).unwrap_or(s).trim();
     if s.contains(',') {
-        let (int,frac) = s.split_once('.').unwrap_or((s,""));
+        let (int, frac) = s.split_once('.').unwrap_or((s, ""));
         let mut groups = int.split(',');
-        require((1..=3).contains(&groups.next().unwrap_or_default().len())
-            && groups.all(|part|part.len()==3) && !frac.contains(','), "金额千分位有歧义")?;
+        require(
+            (1..=3).contains(&groups.next().unwrap_or_default().len())
+                && groups.all(|part| part.len() == 3)
+                && !frac.contains(','),
+            "金额千分位有歧义",
+        )?;
     }
     let t = s.replace(',', "");
     let v = decimal(t.trim(), 4, 10).map_err(|_| "金额无效")?;
@@ -211,22 +219,46 @@ fn content(r: &Row) -> String {
 // Mirror BeeBillFiles.noOrderKey. Preserve embedded punctuation in user input.
 fn no_order_key(row: &Row) -> String {
     let kind = match row.kind {
-        Kind::Expense => "expense", Kind::Income => "income", Kind::Transfer => "transfer",
+        Kind::Expense => "expense",
+        Kind::Income => "income",
+        Kind::Transfer => "transfer",
     };
-    let date = Zone::Local.show(row.at).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let date = Zone::Local
+        .show(row.at)
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
     let amount = row.amount.to_string();
-    let incoming = if row.kind == Kind::Transfer { row.received() } else {0}.to_string();
+    let incoming = if row.kind == Kind::Transfer {
+        row.received()
+    } else {
+        0
+    }
+    .to_string();
     let mut body = String::new();
-    for value in [date.as_str(),kind,&amount,&row.currency,&row.category,&row.account,
-        &row.to_account,&incoming,&row.note] {
+    for value in [
+        date.as_str(),
+        kind,
+        &amount,
+        &row.currency,
+        &row.category,
+        &row.account,
+        &row.to_account,
+        &incoming,
+        &row.note,
+    ] {
         body.push_str(&value.len().to_string());
         body.push(':');
         body.push_str(value);
     }
     digest(body)
 }
-pub(super) fn source_keys(id: &str) -> impl Iterator<Item=String> {
-    parts(id).map(|p| p.0.to_owned()).into_iter().chain(std::iter::once(digest(format!("litz|{id}"))[..32].to_owned()))
+pub(super) fn source_keys(id: &str) -> impl Iterator<Item = String> {
+    parts(id)
+        .map(|p| p.0.to_owned())
+        .into_iter()
+        .chain(std::iter::once(
+            digest(format!("litz|{id}"))[..32].to_owned(),
+        ))
 }
 
 fn parts(id: &str) -> Option<(&str, &str, &str)> {
@@ -356,10 +388,21 @@ impl Table {
                 };
                 require(local::currency_code(&currency), "币种无效")?;
                 let (to_currency, to_amount) = if transfer {
-                    let target = if get(15).is_empty() { currency.clone() } else { get(15).to_ascii_uppercase() };
+                    let target = if get(15).is_empty() {
+                        currency.clone()
+                    } else {
+                        get(15).to_ascii_uppercase()
+                    };
                     require(local::currency_code(&target), "转入币种无效")?;
-                    require(target == currency || !get(13).is_empty(), "跨币转账缺少实际到账金额")?;
-                    let received = if get(13).is_empty() { amount } else { sum(get(13))? };
+                    require(
+                        target == currency || !get(13).is_empty(),
+                        "跨币转账缺少实际到账金额",
+                    )?;
+                    let received = if get(13).is_empty() {
+                        amount
+                    } else {
+                        sum(get(13))?
+                    };
                     (target, Some(received))
                 } else {
                     (String::new(), None)

@@ -129,11 +129,18 @@ fn value_with_precision(raw: &str, precision: usize) -> Result<Amount> {
 
 impl Editor {
     pub fn needs_confirmation(&self) -> bool {
-        matches!(self.target, Target::DeleteAccount(_) | Target::DeleteTag(_) | Target::DeleteCategory(_)
-            | Target::DeletePlan(_) | Target::DeleteBook | Target::MoveCategory(_) | Target::Batch(_)
-            | Target::Reconcile(_))
+        matches!(
+            self.target,
+            Target::DeleteAccount(_)
+                | Target::DeleteTag(_)
+                | Target::DeleteCategory(_)
+                | Target::DeletePlan(_)
+                | Target::DeleteBook
+                | Target::MoveCategory(_)
+                | Target::Batch(_)
+                | Target::Reconcile(_)
+        )
     }
-
 
     fn for_target(target: Target, ledger: &Ledger) -> Result<Self> {
         let book = &ledger.local;
@@ -176,18 +183,33 @@ impl Editor {
                 e.icon = c.icon.clone();
                 e.color = c.color;
                 e.kind = c.kind;
-                e.group = if matches!(e.target, Target::MoveCategory(_)) { String::new() } else { c.parent.clone() };
-                e.count = book.references().filter(|r| r.kind == c.kind && r.category == c.name).count();
+                e.group = if matches!(e.target, Target::MoveCategory(_)) {
+                    String::new()
+                } else {
+                    c.parent.clone()
+                };
+                e.count = book
+                    .references()
+                    .filter(|r| r.kind == c.kind && r.category == c.name)
+                    .count();
             }
             Target::Tag(Some(i)) | Target::DeleteTag(i) => {
                 let t = book.tags.get(*i).ok_or(CHANGED)?;
                 e.name = t.name.clone();
                 e.color = t.color;
-                e.count = book.references().filter(|r| r.tags.contains(&t.name)).count();
+                e.count = book
+                    .references()
+                    .filter(|r| r.tags.contains(&t.name))
+                    .count();
             }
             Target::DeletePlan(i) => {
                 let r = &book.plans.get(*i).ok_or(CHANGED)?.template;
-                e.name = format!("{} · {} {}", r.category_label(), r.kind.label(), r.amount_label());
+                e.name = format!(
+                    "{} · {} {}",
+                    r.category_label(),
+                    r.kind.label(),
+                    r.amount_label()
+                );
             }
             Target::DeleteBook => {
                 e.group = book.name.clone();
@@ -196,15 +218,26 @@ impl Editor {
             Target::Batch(delete) => {
                 e.count = ledger.desk.selected.len();
                 require(e.count != 0, "请先选择流水。")?;
-                let mut selected = book.rows.iter().filter(|r| ledger.desk.selected.contains(&r.id));
+                let mut selected = book
+                    .rows
+                    .iter()
+                    .filter(|r| ledger.desk.selected.contains(&r.id));
                 e.kind = selected.next().ok_or(CHANGED)?.kind;
-                require(*delete || (e.kind != Kind::Transfer && selected.all(|r| r.kind == e.kind)),
-                    "请仅选择同类收入或支出，再批量修改分类。")?;
+                require(
+                    *delete || (e.kind != Kind::Transfer && selected.all(|r| r.kind == e.kind)),
+                    "请仅选择同类收入或支出，再批量修改分类。",
+                )?;
             }
             Target::Cap(key) => {
                 e.name = key.clone();
-                let amount = if key.is_empty() { book.budget } else { book.limits.get(key).copied() };
-                e.value = amount.map(|n| number(n, scale(&book.currency))).unwrap_or_default();
+                let amount = if key.is_empty() {
+                    book.budget
+                } else {
+                    book.limits.get(key).copied()
+                };
+                e.value = amount
+                    .map(|n| number(n, scale(&book.currency)))
+                    .unwrap_or_default();
             }
             Target::Rate => e.currency.clear(),
             _ => {}
@@ -223,38 +256,71 @@ impl Editor {
         match &self.target {
             Target::Book => {
                 require(local::valid_name(name), "账本名称为 1 至 64 字。")?;
-                require(local::currency_code(&code), "请填写三个英文字母的币种代码。")?;
-                require(book.currency == code || book.empty_for_currency(), "已有资料的账本不能直接更换币种。")?;
+                require(
+                    local::currency_code(&code),
+                    "请填写三个英文字母的币种代码。",
+                )?;
+                require(
+                    book.currency == code || book.empty_for_currency(),
+                    "已有资料的账本不能直接更换币种。",
+                )?;
                 book.name = name.into();
                 book.cover = icon;
                 book.currency = code;
             }
             Target::Rate => {
-                require(local::currency_code(&code) && code != book.currency, "请填入与本位币不同的三字母代码。")?;
+                require(
+                    local::currency_code(&code) && code != book.currency,
+                    "请填入与本位币不同的三字母代码。",
+                )?;
                 if self.value.trim().is_empty() {
-                    require(!book.references().any(|r| r.currency == code || r.received_currency() == code)
-                        && !book.accounts.iter().any(|a| a.currency == code),
-                        "已有流水、账户或计划使用此汇率。")?;
+                    require(
+                        !book
+                            .references()
+                            .any(|r| r.currency == code || r.received_currency() == code)
+                            && !book.accounts.iter().any(|a| a.currency == code),
+                        "已有流水、账户或计划使用此汇率。",
+                    )?;
                     book.rates.remove(&code);
                 } else {
-                    let rate = decimal(self.value.trim(), 4, 10).map_err(|_| "汇率应为正数，最多四位小数。")?;
+                    let rate = decimal(self.value.trim(), 4, 10)
+                        .map_err(|_| "汇率应为正数，最多四位小数。")?;
                     require(rate > 0, "请设置有效汇率。")?;
                     book.rates.insert(code, rate);
                 }
             }
             Target::Account(index) => {
                 require(local::valid_name(name), "请输入账户名称。")?;
-                require(book.currency == code || book.rates.contains_key(&code), "请先在资产页设置汇率。")?;
-                let opening = if self.value.trim().is_empty() { 0 } else { value(&self.value, &code)? };
+                require(
+                    book.currency == code || book.rates.contains_key(&code),
+                    "请先在资产页设置汇率。",
+                )?;
+                let opening = if self.value.trim().is_empty() {
+                    0
+                } else {
+                    value(&self.value, &code)?
+                };
                 let account = Account {
-                    name: name.into(), icon, currency: code, opening, kind: self.account_kind, color: self.color,
+                    name: name.into(),
+                    icon,
+                    currency: code,
+                    opening,
+                    kind: self.account_kind,
+                    color: self.color,
                 };
                 if let Some(i) = index {
                     let old = book.accounts.get(*i).ok_or(CHANGED)?.clone();
-                    require(self.count == 0 || old.currency == account.currency, "已有流水或计划，不能更换账户币种。")?;
+                    require(
+                        self.count == 0 || old.currency == account.currency,
+                        "已有流水或计划，不能更换账户币种。",
+                    )?;
                     for row in book.entries_mut() {
-                        if row.account == old.name { row.account = name.into(); }
-                        if row.to_account == old.name { row.to_account = name.into(); }
+                        if row.account == old.name {
+                            row.account = name.into();
+                        }
+                        if row.to_account == old.name {
+                            row.to_account = name.into();
+                        }
                     }
                     book.accounts[*i] = account;
                 } else {
@@ -263,11 +329,17 @@ impl Editor {
             }
             Target::Reconcile(i) => {
                 let a = book.accounts.get(*i).ok_or(CHANGED)?;
-                let diff = value_with_precision(&self.value, local::places(self.original, &a.currency))? - self.original;
+                let diff =
+                    value_with_precision(&self.value, local::places(self.original, &a.currency))?
+                        - self.original;
                 require(diff != 0, "实际余额与账面一致，无需调整。")?;
                 let row = Row {
                     id: local::id(),
-                    kind: if diff > 0 { Kind::Income } else { Kind::Expense },
+                    kind: if diff > 0 {
+                        Kind::Income
+                    } else {
+                        Kind::Expense
+                    },
                     amount: diff.abs(),
                     currency: a.currency.clone(),
                     native: Some(book.convert(diff.abs(), &a.currency)?),
@@ -286,13 +358,20 @@ impl Editor {
             }
             Target::DeleteAccount(i) => {
                 let a = book.accounts.get(*i).ok_or(CHANGED)?;
-                require(!book.references().any(|r| r.uses(&a.name)), "账户还有流水或周期计划，不能删除。")?;
+                require(
+                    !book.references().any(|r| r.uses(&a.name)),
+                    "账户还有流水或周期计划，不能删除。",
+                )?;
                 book.accounts.remove(*i);
             }
             Target::Category(index) => {
                 require(local::valid_name(name), "请输入分类名称。")?;
                 let item = Category {
-                    kind: self.kind, name: name.into(), icon, color: self.color, parent: self.group.clone(),
+                    kind: self.kind,
+                    name: name.into(),
+                    icon,
+                    color: self.color,
+                    parent: self.group.clone(),
                 };
                 if let Some(i) = index {
                     let old = book.categories.get(*i).ok_or(CHANGED)?.clone();
@@ -305,15 +384,24 @@ impl Editor {
             }
             Target::MoveCategory(i) => {
                 let old = book.categories.get(*i).ok_or(CHANGED)?.clone();
-                let dest = book.category(old.kind, &self.group).ok_or("请选择要合并到的分类。")?;
-                require(old.name != dest.name && dest.parent != old.name, "不能合并到原分类或自己的子分类。")?;
+                let dest = book
+                    .category(old.kind, &self.group)
+                    .ok_or("请选择要合并到的分类。")?;
+                require(
+                    old.name != dest.name && dest.parent != old.name,
+                    "不能合并到原分类或自己的子分类。",
+                )?;
                 book.rename_category(&old, &self.group)?;
                 book.categories.remove(*i);
             }
             Target::DeleteCategory(i) => {
                 let old = book.categories.get(*i).ok_or(CHANGED)?;
                 require(
-                    self.count == 0 && !book.categories.iter().any(|c| c.kind == old.kind && c.parent == old.name)
+                    self.count == 0
+                        && !book
+                            .categories
+                            .iter()
+                            .any(|c| c.kind == old.kind && c.parent == old.name)
                         && (old.kind != Kind::Expense || !book.limits.contains_key(&old.name)),
                     "该分类仍有子类、流水、预算或计划。请先合并或迁移。",
                 )?;
@@ -321,12 +409,17 @@ impl Editor {
             }
             Target::Tag(index) => {
                 require(local::valid_name(name), "请输入标签名称。")?;
-                let tag = Label { name: name.into(), color: self.color };
+                let tag = Label {
+                    name: name.into(),
+                    color: self.color,
+                };
                 if let Some(i) = index {
                     let old = book.tags.get(*i).ok_or(CHANGED)?.name.clone();
                     for row in book.entries_mut() {
                         for t in &mut row.tags {
-                            if *t == old { *t = name.into(); }
+                            if *t == old {
+                                *t = name.into();
+                            }
                         }
                     }
                     book.tags[*i] = tag;
@@ -369,7 +462,10 @@ impl Editor {
                     book.receipts.retain(|key, _| !selected.contains(key));
                     require(before - book.rows.len() == self.count, CHANGED)?;
                 } else {
-                    require(book.category(self.kind, &self.group).is_some(), "请先选择新的分类。")?;
+                    require(
+                        book.category(self.kind, &self.group).is_some(),
+                        "请先选择新的分类。",
+                    )?;
                     let mut n = 0;
                     for row in book.rows.iter_mut().filter(|r| selected.contains(&r.id)) {
                         require(row.kind == self.kind && row.kind != Kind::Transfer, CHANGED)?;
@@ -387,32 +483,49 @@ impl Editor {
 
 impl LocalBook {
     pub fn empty_for_currency(&self) -> bool {
-        self.rows.is_empty() && self.accounts.is_empty() && self.plans.is_empty()
-            && self.rates.is_empty() && self.budget.is_none() && self.limits.is_empty()
+        self.rows.is_empty()
+            && self.accounts.is_empty()
+            && self.plans.is_empty()
+            && self.rates.is_empty()
+            && self.budget.is_none()
+            && self.limits.is_empty()
     }
 
     fn entries_mut(&mut self) -> impl Iterator<Item = &mut Row> {
-        self.rows.iter_mut().chain(self.plans.iter_mut().map(|p| &mut p.template))
+        self.rows
+            .iter_mut()
+            .chain(self.plans.iter_mut().map(|p| &mut p.template))
     }
 
     fn rename_category(&mut self, old: &Category, new: &str) -> Result<()> {
-        if old.name == new { return Ok(()); }
-        for item in self.entries_mut().filter(|r| r.kind == old.kind && r.category == old.name) {
+        if old.name == new {
+            return Ok(());
+        }
+        for item in self
+            .entries_mut()
+            .filter(|r| r.kind == old.kind && r.category == old.name)
+        {
             item.category = new.into();
         }
-        for child in self.categories.iter_mut().filter(|c| c.kind == old.kind && c.parent == old.name) {
+        for child in self
+            .categories
+            .iter_mut()
+            .filter(|c| c.kind == old.kind && c.parent == old.name)
+        {
             child.parent = new.into();
         }
         if old.kind == Kind::Expense {
             if let Some(cap) = self.limits.remove(&old.name) {
-                require(!self.limits.contains_key(new), "两项均有分类预算，请先清除其中一项。")?;
+                require(
+                    !self.limits.contains_key(new),
+                    "两项均有分类预算，请先清除其中一项。",
+                )?;
                 self.limits.insert(new.into(), cap);
             }
         }
         Ok(())
     }
 }
-
 
 fn process_due(
     store: &mut Store,
@@ -450,8 +563,11 @@ pub(crate) fn background(store: &mut Store) -> Result<Option<&'static str>> {
 
 impl Ledger {
     pub(super) fn clock(&mut self, cx: &mut Host<'_>, ctx: &egui::Context) {
-        if self.locked || self.worker.is_some() || self.sheet != Sheet::Main
-            || !cx.store.enabled("ledger") || self.loaded.is_none()
+        if self.locked
+            || self.worker.is_some()
+            || self.sheet != Sheet::Main
+            || !cx.store.enabled("ledger")
+            || self.loaded.is_none()
         {
             return;
         }
@@ -465,7 +581,8 @@ impl Ledger {
             return;
         }
         self.desk.reminder_tick = Some(std::time::Instant::now());
-        if !std::iter::once(&self.local).chain(&self.library.others)
+        if !std::iter::once(&self.local)
+            .chain(&self.library.others)
             .any(|b| b.remind_at.is_some() || b.plans.iter().any(|p| p.enabled))
         {
             return;
@@ -484,7 +601,12 @@ impl Ledger {
         if notice.is_some() {
             self.local = book;
             self.library = library;
-            if let Some(q) = self.loaded.as_ref().filter(|v| v.context.is_none()).map(|v| v.query.clone()) {
+            if let Some(q) = self
+                .loaded
+                .as_ref()
+                .filter(|v| v.context.is_none())
+                .map(|v| v.query.clone())
+            {
                 self.show_local(q)?;
             }
         }
@@ -497,7 +619,11 @@ impl Ledger {
             note: note.chars().take(300).collect(),
             due,
         });
-        if self.ready && !self.locked && self.worker.is_none() && self.current().is_ok_and(|v| v.context.is_none()) {
+        if self.ready
+            && !self.locked
+            && self.worker.is_none()
+            && self.current().is_ok_and(|v| v.context.is_none())
+        {
             self.prefill_plan();
         }
     }
@@ -517,16 +643,26 @@ impl Ledger {
                 draft.at = format!("{date} 09:00");
             }
             self.form.draft = Some(draft);
-            self.form.entry = Entry { repeat: true, ..Entry::new(&self.local) };
+            self.form.entry = Entry {
+                repeat: true,
+                ..Entry::new(&self.local)
+            };
             self.sheet = Sheet::Edit;
         }
     }
 
-    pub(super) fn restore_book(&mut self, store: &mut Store, mut local: LocalBook, name: String) -> Result<()> {
+    pub(super) fn restore_book(
+        &mut self,
+        store: &mut Store,
+        mut local: LocalBook,
+        name: String,
+    ) -> Result<()> {
         require(self.current()?.context.is_none(), DENIED)?;
         local.name = name.trim().to_string();
         local.id = local::id();
-        for plan in &mut local.plans { plan.enabled = false; }
+        for plan in &mut local.plans {
+            plan.enabled = false;
+        }
         local.adopt_labels()?;
         local.validate()?;
         let mut next = self.library.clone();
@@ -555,7 +691,11 @@ impl Ledger {
             let count = local.due(Utc::now(), 366)?;
             self.save_local(store, local, Query::default())?;
             self.desk.panel = Panel::Plans;
-            self.status = Some(if count == 0 { "已保存周期计划。" } else { "已保存计划并记入到期流水。" });
+            self.status = Some(if count == 0 {
+                "已保存周期计划。"
+            } else {
+                "已保存计划并记入到期流水。"
+            });
             return Ok(());
         }
         let month = period(Zone::Local, row.at, local.first);
@@ -567,14 +707,27 @@ impl Ledger {
         } else {
             local.receipts.remove(&key);
         }
-        self.save_local(store, local, Query { month: Some(month), ..Default::default() })?;
+        self.save_local(
+            store,
+            local,
+            Query {
+                month: Some(month),
+                ..Default::default()
+            },
+        )?;
         self.desk.panel = Panel::Overview;
-        let overspent = self.current().is_ok_and(|v|
-            self.local.profile(v.window).budgets.iter().any(|item| item.spent > item.amount)
-        );
+        let overspent = self.current().is_ok_and(|v| {
+            self.local
+                .profile(v.window)
+                .budgets
+                .iter()
+                .any(|item| item.spent > item.amount)
+        });
         self.status = Some(if overspent {
             "已保存。本期存在超支预算，请在预算页核对。"
-        } else { "已保存到本机账本。" });
+        } else {
+            "已保存到本机账本。"
+        });
         if keep {
             self.form.draft = Some(Draft::new(Zone::Local));
             self.form.entry = Entry::new(&self.local);
@@ -583,7 +736,12 @@ impl Ledger {
         Ok(())
     }
 
-    pub(super) fn command(&mut self, ctx: &egui::Context, store: &mut Store, cmd: Command) -> Result<()> {
+    pub(super) fn command(
+        &mut self,
+        ctx: &egui::Context,
+        store: &mut Store,
+        cmd: Command,
+    ) -> Result<()> {
         require(self.current()?.context.is_none(), DENIED)?;
         let query = self.current()?.query.clone();
         match cmd {
@@ -598,7 +756,9 @@ impl Ledger {
             }
             Command::Exchange => self.sheet = Sheet::Exchange,
             Command::SelectBook(key) => {
-                if self.local.id == key {return Ok(());}
+                if self.local.id == key {
+                    return Ok(());
+                }
                 let mut book = self.local.clone();
                 let mut shelf = self.library.clone();
                 shelf.switch(&mut book, &key)?;
@@ -629,14 +789,20 @@ impl Ledger {
             Command::Commit => {
                 require(self.sheet == Sheet::Manage, CHANGED)?;
                 let e = self.desk.editor.as_ref().ok_or(CHANGED)?;
-                require(!e.needs_confirmation() || self.desk.confirm, "请先核对变更范围。")?;
+                require(
+                    !e.needs_confirmation() || self.desk.confirm,
+                    "请先核对变更范围。",
+                )?;
                 if e.create_book {
                     let mut book = LocalBook::default();
                     e.update(&mut book, &self.desk.selected)?;
                     let name = book.name.clone();
                     self.restore_book(store, book, name)?;
                 } else if matches!(e.target, Target::DeleteBook) {
-                    require(self.desk.confirm && e.name.trim() == self.local.name, "请核对并输入本机账本全名。")?;
+                    require(
+                        self.desk.confirm && e.name.trim() == self.local.name,
+                        "请核对并输入本机账本全名。",
+                    )?;
                     let mut library = self.library.clone();
                     if library.pinned == self.local.id {
                         library.pinned.clear();
@@ -652,7 +818,10 @@ impl Ledger {
             }
             Command::CreatePlan => {
                 self.form.draft = Some(Draft::new(Zone::Local));
-                self.form.entry = Entry { repeat: true, ..Entry::new(&self.local) };
+                self.form.entry = Entry {
+                    repeat: true,
+                    ..Entry::new(&self.local)
+                };
                 self.sheet = Sheet::Edit;
             }
             Command::EditPlan(i) => {
@@ -671,14 +840,25 @@ impl Ledger {
                 self.status = self.process_plans(store)?.or(Some("没有到期的周期流水。"));
             }
             Command::Duplicate(key) => {
-                let row = self.local.rows.iter().find(|r| r.id == key).ok_or(CHANGED)?;
+                let row = self
+                    .local
+                    .rows
+                    .iter()
+                    .find(|r| r.id == key)
+                    .ok_or(CHANGED)?;
                 let (draft, extra) = Entry::edit(&self.local, row, true);
                 self.form.draft = Some(draft);
                 self.form.entry = extra;
                 self.sheet = Sheet::Edit;
             }
             Command::Row(key) => {
-                let row = self.local.rows.iter().find(|r| r.id == key).ok_or(CHANGED)?.clone();
+                let row = self
+                    .local
+                    .rows
+                    .iter()
+                    .find(|r| r.id == key)
+                    .ok_or(CHANGED)?
+                    .clone();
                 self.form.row = Some(row);
                 self.form.entry = Entry::default();
                 self.sheet = Sheet::Detail;
@@ -714,10 +894,13 @@ impl Ledger {
                     self.form.entry.preview = None;
                 } else {
                     let pic = if self.sheet == Sheet::Detail {
-                        self.local.receipts.get(&self.form.row.as_ref().ok_or(CHANGED)?.id)
+                        self.local
+                            .receipts
+                            .get(&self.form.row.as_ref().ok_or(CHANGED)?.id)
                     } else {
                         self.form.entry.receipt.as_ref()
-                    }.ok_or(CHANGED)?;
+                    }
+                    .ok_or(CHANGED)?;
                     self.form.entry.preview = Some(pic.image(ctx)?);
                 }
             }
@@ -735,15 +918,26 @@ impl Ledger {
                             let today = Zone::Local.show(now).date();
                             let days = (today - plan.anchor).num_days().max(0) as u32;
                             let months = (12 * (today.year() - plan.anchor.year())
-                                + today.month() as i32 - plan.anchor.month() as i32).max(0) as u32;
+                                + today.month() as i32
+                                - plan.anchor.month() as i32)
+                                .max(0) as u32;
                             plan.index = plan.index.max(match plan.cycle {
-                                0 => days, 1 => days / 7, 2 => months, _ => months / 12,
+                                0 => days,
+                                1 => days / 7,
+                                2 => months,
+                                _ => months / 12,
                             });
-                            require(plan.next().is_some(), "计划已结束，请先修改下次入账或结束日期。")?;
+                            require(
+                                plan.next().is_some(),
+                                "计划已结束，请先修改下次入账或结束日期。",
+                            )?;
                             if plan.occurrence()? < now {
                                 plan.index = plan.index.checked_add(1).ok_or(WHEN)?;
                             }
-                            require(plan.next().is_some(), "计划已结束，请先修改下次入账或结束日期。")?;
+                            require(
+                                plan.next().is_some(),
+                                "计划已结束，请先修改下次入账或结束日期。",
+                            )?;
                             plan.enabled = true;
                         }
                     }
@@ -753,7 +947,10 @@ impl Ledger {
                         book.accounts.swap(i, j);
                     }
                     Command::MoveCategory(i, j) => {
-                        require(i < book.categories.len() && j < book.categories.len(), CHANGED)?;
+                        require(
+                            i < book.categories.len() && j < book.categories.len(),
+                            CHANGED,
+                        )?;
                         let item = book.categories.remove(i);
                         book.categories.insert(j, item);
                     }
@@ -765,4 +962,3 @@ impl Ledger {
         Ok(())
     }
 }
-

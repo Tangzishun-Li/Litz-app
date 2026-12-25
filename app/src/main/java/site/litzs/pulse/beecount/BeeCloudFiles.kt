@@ -262,4 +262,3 @@ internal suspend fun BeeProtocol.previewFile(
     return BeePanel(BeeRoute.PLAN, checked, message = "本批第 " + (offset + 1) + "–" + end +
         " 行，共 " + total + " 行。" + if (end < total) "下批请从第 " + (end + 1) + " 行继续。" else "")
 }
-

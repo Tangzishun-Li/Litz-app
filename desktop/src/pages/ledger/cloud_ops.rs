@@ -18,8 +18,11 @@ use files::{Attachment, UploadForm};
 pub(super) use remote::run;
 
 pub(super) fn safe_id(id: &str) -> bool {
-    (1..=256).contains(&id.len()) && !matches!(id, "." | "..")
-        && id.bytes().all(|v| v.is_ascii_alphanumeric() || b"-_:.~".contains(&v))
+    (1..=256).contains(&id.len())
+        && !matches!(id, "." | "..")
+        && id
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || b"-_:.~".contains(&v))
 }
 
 pub(super) struct Command {
@@ -33,11 +36,22 @@ pub(super) struct Command {
     revision: Option<u64>,
 }
 impl Command {
-    fn new(tool: Tool, args: V, title: impl Into<String>, description: String, destructive: bool) -> Self {
+    fn new(
+        tool: Tool,
+        args: V,
+        title: impl Into<String>,
+        description: String,
+        destructive: bool,
+    ) -> Self {
         Self {
             key: format!("cloud:{}", uuid::Uuid::new_v4()),
-            tool, args, title: title.into(), description, destructive,
-            attachment: None, revision: None,
+            tool,
+            args,
+            title: title.into(),
+            description,
+            destructive,
+            attachment: None,
+            revision: None,
         }
     }
     fn marker(&self, ctx: &Context) -> Pending {
@@ -115,11 +129,17 @@ pub(super) struct State {
     busy_poll: bool,
 }
 impl State {
-    pub(super) fn scroll_id(&self) -> u64 { self.serial }
+    pub(super) fn scroll_id(&self) -> u64 {
+        self.serial
+    }
     pub(super) fn on_view(&mut self, ctx: Option<&Context>) {
         let book = ctx.map(|v| v.book.clone());
         if self.book != book {
-            *self = Self { book, manual: self.manual, ..Default::default() };
+            *self = Self {
+                book,
+                manual: self.manual,
+                ..Default::default()
+            };
         } else {
             self.close();
             if !self.busy_poll {
@@ -156,7 +176,9 @@ impl State {
         self.screen = Some(screen);
     }
     fn close(&mut self) {
-        if self.screen.is_some() || self.preview.is_some() { self.serial += 1; }
+        if self.screen.is_some() || self.preview.is_some() {
+            self.serial += 1;
+        }
         self.screen = None;
         self.receipt = None;
         self.export = None;
@@ -173,15 +195,31 @@ impl Ledger {
     }
 
     pub(super) fn poll_cloud(&mut self, ui: &egui::Context) {
-        if !self.ready || self.synthetic || self.locked || self.worker.is_some() || self.error.is_some()
-            || self.sheet != Sheet::Main || self.cloud_ops.manual || self.cloud_ops.screen.is_some()
-            || self.pending().is_some() || ui.memory(|memory| memory.focused().is_some()) {
+        if !self.ready
+            || self.synthetic
+            || self.locked
+            || self.worker.is_some()
+            || self.error.is_some()
+            || self.sheet != Sheet::Main
+            || self.cloud_ops.manual
+            || self.cloud_ops.screen.is_some()
+            || self.pending().is_some()
+            || ui.memory(|memory| memory.focused().is_some())
+        {
             return;
         }
-        let Some(view) = self.loaded.as_ref() else { return };
-        if view.context.is_none() || view.query.filter.minute.is_some()
-            || self.form.month != view.window.month.format(MONTH).to_string() { return; }
-        let Some(next) = self.cloud_ops.next else { return };
+        let Some(view) = self.loaded.as_ref() else {
+            return;
+        };
+        if view.context.is_none()
+            || view.query.filter.minute.is_some()
+            || self.form.month != view.window.month.format(MONTH).to_string()
+        {
+            return;
+        }
+        let Some(next) = self.cloud_ops.next else {
+            return;
+        };
         let remaining = next.saturating_duration_since(Instant::now());
         if !remaining.is_zero() {
             ui.request_repaint_after(remaining);
@@ -198,7 +236,12 @@ impl Ledger {
         }
     }
 
-    pub(super) fn operations_result(&mut self, ui: &egui::Context, store: &mut Store, outcome: Outcome) -> Result<()> {
+    pub(super) fn operations_result(
+        &mut self,
+        ui: &egui::Context,
+        store: &mut Store,
+        outcome: Outcome,
+    ) -> Result<()> {
         match outcome {
             Outcome::Poll(revision, changed) => {
                 let current = self.current()?;
@@ -207,7 +250,8 @@ impl Ledger {
                 self.cloud_ops.busy_poll = false;
                 self.cloud_ops.next = Some(Instant::now() + Duration::from_secs(60));
                 if changed && extended {
-                    self.cloud_ops.description = Some("云端有更新。手动刷新后会回到第一页。".into());
+                    self.cloud_ops.description =
+                        Some("云端有更新。手动刷新后会回到第一页。".into());
                 } else {
                     self.cloud_ops.revision = Some(revision);
                     self.cloud_ops.displayed_revision = Some(revision);
@@ -215,7 +259,8 @@ impl Ledger {
                         self.cloud_ops.busy_poll = true;
                         self.query(ui, query, false)?;
                     }
-                    self.cloud_ops.description = Some(format!("上次检查 {}", chrono::Local::now().format("%H:%M")));
+                    self.cloud_ops.description =
+                        Some(format!("上次检查 {}", chrono::Local::now().format("%H:%M")));
                 }
             }
             Outcome::Panel(page, revision) => {
@@ -224,13 +269,17 @@ impl Ledger {
             }
             Outcome::Image(color) => {
                 self.cloud_ops.open(Screen::Image);
-                self.cloud_ops.receipt = Some(ui.load_texture("bee-receipt", color, egui::TextureOptions::LINEAR));
+                self.cloud_ops.receipt =
+                    Some(ui.load_texture("bee-receipt", color, egui::TextureOptions::LINEAR));
             }
             Outcome::Export(bytes, count) => {
                 self.cloud_ops.export = Some((bytes, count));
             }
             Outcome::Prepared(cmd) => {
-                require(self.pending().is_none() && self.cloud_ops.screen.is_some(), LOCK)?;
+                require(
+                    self.pending().is_none() && self.cloud_ops.screen.is_some(),
+                    LOCK,
+                )?;
                 let mut saved = self.linked()?.clone();
                 saved.pending = Some(cmd.marker(self.current()?.context.as_ref().ok_or(OWNER)?));
                 vault::change(store, Some(&saved))?;
@@ -258,9 +307,15 @@ impl Ledger {
     }
 
     pub(super) fn cloud_controls(&mut self, ui: &mut Ui, _store: &mut Store) -> bool {
-        let Some(view) = self.loaded.as_deref() else { return false };
-        let Some(ctx) = &view.context else { return false };
-        if !matches!(self.sheet, Sheet::Main | Sheet::Detail) { return false; }
+        let Some(view) = self.loaded.as_deref() else {
+            return false;
+        };
+        let Some(ctx) = &view.context else {
+            return false;
+        };
+        if !matches!(self.sheet, Sheet::Main | Sheet::Detail) {
+            return false;
+        }
         let pending = self.pending().is_some();
         let write = !pending && ctx.readonly.is_none();
         let active = self.cloud_ops.screen.is_some();
@@ -382,7 +437,9 @@ impl Ledger {
                 Ok(())
             }
             Next::Send => match self.cloud_ops.preview.take() {
-                Some(command) if write => self.start_operations(ui.ctx(), Request::Prepare(command)),
+                Some(command) if write => {
+                    self.start_operations(ui.ctx(), Request::Prepare(command))
+                }
                 _ => Err(LOCK),
             },
             Next::Save => {
@@ -396,12 +453,16 @@ impl Ledger {
                         Ok(false) => return true,
                         Err(e) => Err(e),
                     }
-                } else { Err(INVALID) }
+                } else {
+                    Err(INVALID)
+                }
             }
         };
         self.error = None;
         self.status = None;
-        if let Err(error) = result { self.fail(error); }
+        if let Err(error) = result {
+            self.fail(error);
+        }
         true
     }
 }
@@ -413,13 +474,18 @@ pub(super) fn shared_ledger_links(ui: &mut Ui, login: &Login, synthetic: bool) {
         return;
     };
     let path = url.path().trim_end_matches('/');
-    let root = path.split_once("/app/").map(|v| v.0)
-        .unwrap_or_else(|| path.strip_suffix("/app").or_else(|| path.strip_suffix("/login")).unwrap_or(path));
+    let root = path.split_once("/app/").map(|v| v.0).unwrap_or_else(|| {
+        path.strip_suffix("/app")
+            .or_else(|| path.strip_suffix("/login"))
+            .unwrap_or(path)
+    });
     let target = format!("{root}/app/ledgers");
     url.set_path(&target);
-    if ui.add_enabled(!synthetic, egui::Button::new("加入共享账本或管理邀请"))
-        .on_hover_text(url.as_str()).clicked() {
+    if ui
+        .add_enabled(!synthetic, egui::Button::new("加入共享账本或管理邀请"))
+        .on_hover_text(url.as_str())
+        .clicked()
+    {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
     }
 }
-

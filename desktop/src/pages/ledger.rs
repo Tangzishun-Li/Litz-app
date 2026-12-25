@@ -8,8 +8,8 @@ mod local;
 mod model;
 mod workspace;
 
-use workspace::{Command, Desk, Panel};
 pub(crate) use workspace::background;
+use workspace::{Command, Desk, Panel};
 mod ui;
 mod vault;
 mod wire;
@@ -135,7 +135,11 @@ impl Ledger {
                 self.desk.filter = loaded.query.filter.clone();
                 self.desk.panel = Panel::Transactions;
             } else if self.desk.panel.tab() != loaded.query.tab {
-                self.desk.panel = if loaded.query.tab == Tab::Profile { Panel::Assets } else { Panel::Overview };
+                self.desk.panel = if loaded.query.tab == Tab::Profile {
+                    Panel::Assets
+                } else {
+                    Panel::Overview
+                };
             }
         }
         self.loaded = Some(loaded);
@@ -190,8 +194,10 @@ impl Ledger {
             return true;
         }
         match self.sheet {
-            Sheet::Main if self.loaded.as_ref().is_some_and(|v| v.context.is_none())
-                && self.desk.panel != Panel::Overview => {
+            Sheet::Main
+                if self.loaded.as_ref().is_some_and(|v| v.context.is_none())
+                    && self.desk.panel != Panel::Overview =>
+            {
                 self.desk.panel = Panel::Overview;
                 if let Err(e) = self.show_local(Query::default()) {
                     self.error = Some(e);
@@ -450,8 +456,11 @@ impl Ledger {
             Action::Settings => {
                 self.form.first = self.local.first;
                 self.form.reminder = self.local.remind_at;
-                self.form.budget = self.local.budget
-                    .map(|v| number(v, scale(&self.local.currency))).unwrap_or_default();
+                self.form.budget = self
+                    .local
+                    .budget
+                    .map(|v| number(v, scale(&self.local.currency)))
+                    .unwrap_or_default();
                 self.sheet = Sheet::Settings;
             }
             Action::Apply => {
@@ -462,8 +471,8 @@ impl Ledger {
                 changed.budget = if budget.is_empty() {
                     None
                 } else {
-                    let v =
-                        decimal(budget, scale(&changed.currency), 10).map_err(|_| "月预算请按币种精度填写正数。")?;
+                    let v = decimal(budget, scale(&changed.currency), 10)
+                        .map_err(|_| "月预算请按币种精度填写正数。")?;
                     require(v > 0, "月预算应大于零，留空可取消。")?;
                     Some(v)
                 };
@@ -537,7 +546,8 @@ impl Ledger {
             }
             Action::Edit => {
                 require(self.current()?.context.is_none(), DENIED)?;
-                let (draft, extra) = entry::Entry::edit(&self.local, self.form.row.as_ref().ok_or(CHANGED)?, false);
+                let (draft, extra) =
+                    entry::Entry::edit(&self.local, self.form.row.as_ref().ok_or(CHANGED)?, false);
                 self.form.entry = extra;
                 self.form.draft = Some(draft);
                 self.sheet = Sheet::Edit;
