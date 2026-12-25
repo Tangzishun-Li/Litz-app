@@ -269,8 +269,9 @@ fn paint(ledger: &mut Ledger, store: &mut Store, width: f32, query: &str) {
             ledger.ui(ui, &mut cx);
             assert!(
                 ui.min_rect().max.x <= width + 1.0,
-                "{:?} at {width} overflow {:?}",
+                "{:?} / {:?} at {width} overflow {:?}",
                 ledger.sheet,
+                ledger.desk.panel,
                 ui.min_rect()
             );
         });

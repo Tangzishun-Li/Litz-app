@@ -122,9 +122,15 @@ pub(super) fn list(
         }
         let mut order = f.sort;
         let sorts = ["时间倒序", "时间正序", "金额从大到小", "金额从小到大"];
+        // A combo box reserves its full width before the wrapping row can move it.
+        let order_width = 130.;
+        if ui.available_size_before_wrap().x < order_width {
+            ui.end_row();
+        }
         egui::ComboBox::from_id_salt("local-order")
             .selected_text(sorts[usize::from(order).min(3)])
-            .width(130.)
+            .width(order_width)
+            .truncate()
             .show_ui(ui, |ui| {
                 for (i, label) in sorts.iter().enumerate() {
                     ui.selectable_value(&mut order, i as u8, *label);
