@@ -995,4 +995,38 @@ class CloudPlaylistTest {
         assertEquals(listOf("pair"), codes.toList())
         assertTrue(requests.isNotEmpty() && requests.all { it == "state" })
     }
+
+    @Test fun b2FavoriteNotesExplainWriteTargetOfflineRetryAndSourceIsolation() {
+        var local = 0
+        var explained = 0
+        var retried = 0
+        val cloudOffline = CloudFavorite(
+            true, false, true, { local++ }, { explained++ },
+            offline = true, retry = { retried++ },
+        )
+        assertTrue(cloudOffline.statusNote.contains("离线"))
+        assertTrue(cloudOffline.statusNote.contains("本机收藏"))
+        cloudOffline.toggle()
+        assertEquals(1, retried)
+        assertEquals(0, explained)
+        assertEquals(0, local)
+
+        val cloudOnline = CloudFavorite(true, false, true, { local++ }, { explained++ })
+        assertTrue(cloudOnline.statusNote.contains("网易云"))
+        assertTrue(cloudOnline.statusNote.contains("只读"))
+        cloudOnline.toggle()
+        assertEquals(1, explained)
+        assertEquals(0, local)
+
+        val localFailed = CloudFavorite(
+            false, true, true, { local++ }, { explained++ },
+            failed = true, retry = { retried++ },
+        )
+        assertTrue(localFailed.statusNote.contains("本机收藏"))
+        assertTrue(localFailed.statusNote.contains("重试"))
+        assertTrue(localFailed.statusNote.contains("网易云红心不变"))
+        localFailed.toggle()
+        assertEquals(1, local)
+        assertEquals(1, retried)
+    }
 }

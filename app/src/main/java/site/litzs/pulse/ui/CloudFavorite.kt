@@ -7,7 +7,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 
-internal const val CLOUD_HEART_HINT = "已在网易云「我喜欢的音乐」中，如需取消红心请在网易云操作"
+internal const val CLOUD_HEART_HINT =
+    "已在网易云「我喜欢的音乐」中。网易云红心由网易云账号管理、本应用只读；本机收藏独立保存，取消本机收藏不会改动它。"
 
 internal class CloudFavorite(
     val readOnly: Boolean,
@@ -15,6 +16,9 @@ internal class CloudFavorite(
     val enabled: Boolean,
     val changeLocal: () -> Unit,
     private val explain: () -> Unit,
+    val offline: Boolean = false,
+    val failed: Boolean = false,
+    val retry: (() -> Unit)? = null,
 ) {
     val liked get() = readOnly || local
     val description get() = if (readOnly) "网易云红心" else "本机收藏"
@@ -23,10 +27,18 @@ internal class CloudFavorite(
         local -> "移出本机收藏"
         else -> "加入本机收藏"
     }
+    val statusNote get() = when {
+        failed -> "保存本机收藏失败（只写本机，网易云红心不变）；请重试。"
+        offline -> "离线或核对失败：显示上次核对的网易云红心；本机收藏仍可离线使用。重试只重新核对红心。"
+        readOnly -> "写入位置：网易云账号「我喜欢的音乐」（本应用只读，取消请在网易云操作）；本机收藏另存本机，取消不影响网易云红心。"
+        else -> "写入位置：仅本机收藏库（仅此设备，离线可用）；不会改动网易云红心。"
+    }
 
     fun toggle() {
         if (!enabled) return
-        if (readOnly) explain() else changeLocal()
+        if (readOnly) {
+            if (offline) retry?.invoke() else explain()
+        } else changeLocal()
     }
 }
 
@@ -81,14 +93,26 @@ internal fun rememberCloudFavorite(
     val key = remember(track.key, track.source, track.kind, track.document, pointers) {
         track.cloudSongKey(pointers)
     }
+    var syncOffline by remember(api, key) { mutableStateOf(false) }
+    var syncTick by remember(api, key) { mutableIntStateOf(0) }
     // Reuse an in-flight sync while skipping songs. There is no per-track HTTP request.
-    LaunchedEffect(api, key != null) {
-        if (key != null && api != null) api.refreshHeartsQuietly()
+    LaunchedEffect(api, key != null, syncTick) {
+        if (key != null && api != null) {
+            syncOffline = try {
+                api.syncHearts()
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                true
+            }
+        }
     }
     val hearts = api?.cache?.hearts?.collectAsStateWithLifecycle()?.value.orEmpty()
     val cloud = key != null && key in hearts
     var liked by remember(track.key) { mutableStateOf<Boolean?>(null) }
     var saving by remember(track.key) { mutableStateOf(false) }
+    var failed by remember(track.key) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(track.key, catalog, saving) {
         if (!saving) liked = try {
@@ -97,19 +121,37 @@ internal fun rememberCloudFavorite(
         catch (_: Exception) { null }
     }
     fun notice(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
-    return CloudFavorite(cloud, liked == true, !saving && (cloud || liked != null), changeLocal = {
+    fun changeLocal() {
         val previous = liked
         if (previous != null && !saving && Part.MUSIC.enabled(app)) {
             saving = true
+            failed = false
             scope.launch {
                 try {
                     ListeningLibrary.like(app, track, !previous)
                     liked = !previous
-                    if (!previous && key != null) notice("已加入本机收藏")
+                    failed = false
+                    notice(
+                        if (!previous) "已加入本机收藏（仅此设备，离线可用；不改网易云红心）"
+                        else "已移出本机收藏（仅此设备；网易云红心不变）",
+                    )
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { notice("保存本机收藏时出错，请重试") }
+                catch (_: Exception) {
+                    failed = true
+                    notice("保存本机收藏时出错，请重试（仅重试本机收藏）")
+                }
                 finally { saving = false }
             }
         }
-    }, explain = { notice(CLOUD_HEART_HINT) })
+    }
+    return CloudFavorite(
+        cloud, liked == true, !saving && (cloud || liked != null),
+        changeLocal = { changeLocal() },
+        explain = { notice(CLOUD_HEART_HINT) },
+        offline = syncOffline,
+        failed = failed,
+        retry = {
+            if (failed) changeLocal() else syncTick++
+        },
+    )
 }

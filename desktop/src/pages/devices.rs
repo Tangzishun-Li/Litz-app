@@ -13,7 +13,7 @@ pub use nodes::Nodes;
 use crate::shared::{now_ms, Context, Store};
 use chrono::{DateTime, Local};
 use egui::{Color32, RichText, Ui};
-use gateway::{Credentials, Mode, Pairing, RemoteQuota, Report};
+use gateway::{Credentials, Mode, Pairing, RemoteQuota, Report, GRANTS};
 use meter::Meter;
 use net::{Job, Result};
 use serde::{de::DeserializeOwned, Serialize};
@@ -53,6 +53,27 @@ pub(crate) fn desktop_read(store: &Store) -> Option<DesktopRead> {
         token: Zeroizing::new(token),
         identity,
     })
+}
+
+/// Address suggestion only. Never expose the dashboard bearer to the sync client.
+pub(crate) fn read_origin(store: &Store) -> Option<String> {
+    if !store.enabled("devices") {
+        return None;
+    }
+    let raw = Zeroizing::new(store.secret(READ_KEY)?);
+    let mut keys: Credentials = serde_json::from_str(raw.as_str()).ok()?;
+    let checked = keys.checked().is_ok();
+    use zeroize::Zeroize;
+    match &mut keys {
+        Credentials::Read { origin, token } => {
+            token.zeroize();
+            checked.then(|| origin.clone())
+        }
+        Credentials::Agent { token, .. } => {
+            token.zeroize();
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -400,7 +421,6 @@ fn page(ui: &mut Ui, id: impl std::hash::Hash, draw: impl FnOnce(&mut Ui)) {
         });
 }
 
-#[derive(Default)]
 struct Form {
     address: String,
     input: String,
@@ -408,6 +428,20 @@ struct Form {
     confirm: Option<Pairing>,
     allow_replacement: bool,
     error: Option<&'static str>,
+    grants: Vec<String>,
+}
+impl Default for Form {
+    fn default() -> Self {
+        Self {
+            address: String::new(),
+            input: String::new(),
+            mode: Mode::default(),
+            confirm: None,
+            allow_replacement: false,
+            error: None,
+            grants: Vec::new(),
+        }
+    }
 }
 
 impl Form {
@@ -428,7 +462,7 @@ impl Form {
                 Mode::Pair => {
                     error(
                         ui,
-                        "此网关只保留一个桌面只读授权。兑换新码后，原 Mac 将无法再读取这个网关。",
+                        "新服务器按本设备选择的只读范围授权，其他设备互不影响；旧版网关仍只保留一个桌面只读授权，兑换新码后原设备将失效。",
                     );
                     ui.checkbox(&mut self.allow_replacement, "允许替换此网关的旧只读授权");
                     if ui.link("保留旧授权，改用已有只读令牌").clicked() {
@@ -487,6 +521,23 @@ impl Form {
                 },
             );
             field(ui, &mut self.address, "https://…  网关地址", 1024, false);
+            if self.mode == Mode::Pair {
+                ui.label("只读范围（显式选择；节点管理当前没有桌面接口，不授予）");
+                ui.horizontal_wrapped(|ui| {
+                    for (key, label) in GRANTS {
+                        let mut checked = self.grants.iter().any(|g| g.as_str() == key);
+                        if ui.checkbox(&mut checked, label).changed() {
+                            if checked {
+                                self.grants.push(key.to_owned());
+                                self.grants.sort();
+                            } else {
+                                self.grants.retain(|g| g.as_str() != key);
+                            }
+                            self.confirm = None;
+                        }
+                    }
+                });
+            }
             if self.mode == Mode::Token {
                 field(ui, &mut self.input, "43 位桌面只读令牌", 128, true);
             } else {
@@ -502,8 +553,17 @@ impl Form {
             if let Some(msg) = self.error {
                 error(ui, msg);
             }
-            if primary(ui, "核对地址") {
-                match Pairing::new(&self.address, &self.input, self.mode) {
+            let can_check = self.mode != Mode::Pair || !self.grants.is_empty();
+            if self.mode == Mode::Pair && self.grants.is_empty() {
+                muted(ui, "请先显式选择至少一项只读范围；不会默认全选。");
+            }
+            if ui.add_enabled_ui(can_check, |ui| primary(ui, "核对地址")).inner {
+                let parsed = if self.mode == Mode::Pair {
+                    Pairing::new_scoped(&self.address, &self.input, self.mode, &self.grants)
+                } else {
+                    Pairing::new(&self.address, &self.input, self.mode)
+                };
+                match parsed {
                     Ok(pair) => {
                         self.confirm = Some(pair);
                         self.allow_replacement = false;
@@ -1037,6 +1097,7 @@ fn first_launch_guides_fit_both_shell_widths_and_hide_empty_totals() {
 fn replacing_legacy_read_access_is_optional_and_specific_to_one_exchange() {
     let ctx = tests::ui_context();
     let mut form = Form::default();
+    assert!(form.grants.is_empty(), "new read-only issuance must default to no grants");
     let pair =
         |mode| Pairing::new("https://device.example.invalid", &"A".repeat(20), mode).unwrap();
     form.confirm = Some(pair(Mode::Pair));

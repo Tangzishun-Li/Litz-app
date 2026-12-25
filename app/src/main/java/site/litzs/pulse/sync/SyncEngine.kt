@@ -42,7 +42,9 @@ internal class SyncEngine(
 
         suspend fun guard() {
             currentCoroutineContext().ensureActive()
-            if (!account.running || account.grants[kind] != scope || source.scope(kind) != scope)
+            if (!account.running || !account.allowsServer(kind) ||
+                account.grants[kind] != scope || source.scope(kind) != scope
+            )
                 throw SyncScopeChanged(kind)
         }
 

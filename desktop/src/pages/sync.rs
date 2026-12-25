@@ -5,6 +5,8 @@ mod engine;
 mod lan;
 #[path = "sync/schema.rs"]
 mod schema;
+#[path = "sync/space.rs"]
+mod space;
 #[path = "sync/wire.rs"]
 mod wire;
 
@@ -62,10 +64,14 @@ pub(crate) fn provision(
 
 enum Command {
     Pair(String, String, String),
+    PairScoped(String, String, String, Vec<String>),
     Invite,
+    InviteScoped(Vec<String>),
     Cancel,
     Devices,
+    DevicesScoped,
     Revoke(String),
+    RevokeScoped(String),
     Round(Plan),
 }
 enum Output {
@@ -78,6 +84,11 @@ enum Output {
 }
 async fn execute(session: Option<Session>, cmd: Command) -> Result<Output> {
     let http = wire::client()?;
+    if let Command::PairScoped(root, code, secret, grants) = cmd {
+        return wire::pair_scoped(&http, root, code, secret, &grants)
+            .await
+            .map(Output::Paired);
+    }
     if let Command::Pair(root, code, secret) = cmd {
         return wire::pair(&http, root, code, secret)
             .await
@@ -86,15 +97,21 @@ async fn execute(session: Option<Session>, cmd: Command) -> Result<Output> {
     let s = session.as_ref().ok_or(Fault::Credentials)?;
     let remote = Remote::new(&http, s)?;
     Ok(match cmd {
-        Command::Pair(..) => return Err(Fault::Data),
+        Command::Pair(..) | Command::PairScoped(..) => return Err(Fault::Data),
         Command::Invite => Output::Invite(remote.invite().await?),
+        Command::InviteScoped(grants) => Output::Invite(remote.invite_scoped(&grants).await?),
         Command::Cancel => {
             remote.cancel().await?;
             Output::Cancelled
         }
         Command::Devices => Output::Devices(remote.devices().await?),
+        Command::DevicesScoped => Output::Devices(remote.devices_scoped().await?),
         Command::Revoke(id) => {
             remote.revoke(&id).await?;
+            Output::Revoked(id)
+        }
+        Command::RevokeScoped(id) => {
+            remote.revoke_scoped(&id).await?;
             Output::Revoked(id)
         }
         Command::Round(plan) => Output::Round(engine::exchange(&remote, plan).await?),
@@ -158,6 +175,7 @@ pub struct SyncPage {
     force: bool,
     staged: Grants,
     active: Grants,
+    server_grants: Vec<String>,
     initial_input: String,
     root: String,
     code: String,
@@ -171,6 +189,34 @@ pub struct SyncPage {
     show_lan: bool,
 }
 impl SyncPage {
+    /// Restricts daily-sync selection and drafts to the current device's effective
+    /// server grants. None (legacy binding) keeps the documented nine-kind compat;
+    /// Some(empty) removes every daily selection without touching local content.
+    fn restrict_server_grants(&mut self, store: &mut Store) -> Result<bool> {
+        let Some(grants) = self.session.as_ref().and_then(|s| s.grants.as_ref()) else {
+            return Ok(false);
+        };
+        let allowed: std::collections::BTreeSet<String> = grants.iter().cloned().collect();
+        let stale = self.settings.grants.keys().any(|k| !allowed.contains(k))
+            || self.staged.keys().any(|k| !allowed.contains(k));
+        if !stale {
+            return Ok(false);
+        }
+        self.settings.grants.retain(|k, _| allowed.contains(k));
+        self.staged.retain(|k, _| allowed.contains(k));
+        if self.settings.grants.is_empty() {
+            self.settings.running = false;
+        }
+        self.save(store)?;
+        Ok(true)
+    }
+    fn save_session(&self, store: &mut Store) -> Result<()> {
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        let raw = Zeroizing::new(serde_json::to_string(session).map_err(|_| Fault::Store)?);
+        store.set_secret(SECRET, Some(&raw))
+    }
     pub(crate) fn busy(&self) -> bool {
         self.job.is_some() || self.show_lan
     }
@@ -268,6 +314,8 @@ impl SyncPage {
                 self.confirm = None;
                 self.active.clear();
                 self.staged.clear();
+                // Selection drafts never carry over into a new account.
+                self.server_grants.clear();
                 self.session = Some(s);
                 self.save(store)?;
                 self.initial_input.zeroize();
@@ -287,8 +335,32 @@ impl SyncPage {
                 self.note = "待用邀请已作废。".into();
             }
             Output::Devices(list) => {
+                let current = self.session.as_ref().and_then(|s| {
+                    list.iter().find(|d| d.device == s.device).map(|d| {
+                        let next = if d.legacy {
+                            None
+                        } else {
+                            Some(d.grants.clone().unwrap_or_default())
+                        };
+                        (s.grants.clone(), next)
+                    })
+                });
                 self.devices = list;
-                self.note = "已更新授权设备。".into();
+                if let Some((old, next)) = current {
+                    if old != next {
+                        if let Some(session) = self.session.as_mut() {
+                            session.grants = next;
+                        }
+                        self.save_session(store)?;
+                        self.restrict_server_grants(store)?;
+                        self.note =
+                            "当前设备服务端授权已核对或调整；未获准类别已停用，本机内容保留。".into();
+                    } else {
+                        self.note = "已更新授权设备。".into();
+                    }
+                } else {
+                    self.note = "已更新授权设备。".into();
+                }
             }
             Output::Revoked(id) => {
                 if self.settings.device == id {
@@ -317,6 +389,10 @@ impl SyncPage {
         if !self.loaded {
             self.load(store)?
         }
+        if self.restrict_server_grants(store)? {
+            self.note =
+                "当前设备服务端授权已调整；未获准的同步类别已停止并移除，本机内容保留。".into();
+        }
         if self.session.is_some() && self.settings.running {
             let allowed = self.settings.active(store);
             if allowed != self.settings.grants {
@@ -331,6 +407,9 @@ impl SyncPage {
         }
         let mut active = self.settings.active(store);
         active.retain(|k, _| !self.damaged.contains(k));
+        if let Some(session) = &self.session {
+            active.retain(|kind, _| session.allows(kind));
+        }
         if active != self.active {
             self.active = active.clone();
             self.next = None;
@@ -462,7 +541,7 @@ impl SyncPage {
         ui.heading(egui::RichText::new("同步与互传").size(26.0));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.show_lan, false, "进度与列表");
+            ui.selectable_value(&mut self.show_lan, false, "服务器与内容");
             let label = if self.lan.busy() {
                 "局域网互传 · 进行中"
             } else {
@@ -490,7 +569,7 @@ impl SyncPage {
                     self.lan.ui(ui, preview);
                     return;
                 }
-                ui.label("进度和列表通过自建服务加密同步。原书和音乐可用局域网互传，飞牛曲库请在音乐里连接。");
+                self.server_overview(ui, store, &mut cx.navigate);
                 if let Some(e) = self.fault {
                     ui.colored_label(ui.visuals().warn_fg_color, e.message());
                 }
@@ -563,6 +642,26 @@ impl SyncPage {
         }
         Ok(())
     }
+    fn server_scope(&mut self, ui: &mut egui::Ui) {
+        ui.label("新邀请/新配对设备允许的同步类别（不预选；请显式勾选；旧绑定仅显示，保留九类兼容）");
+        let grants = &mut self.server_grants;
+        ui.horizontal_wrapped(|ui| {
+            for (kind, _, label) in schema::KINDS {
+                let mut checked = grants.iter().any(|g| g.as_str() == kind);
+                if ui.checkbox(&mut checked, label).changed() {
+                    if checked {
+                        grants.push(kind.to_owned());
+                        grants.sort();
+                    } else {
+                        grants.retain(|g| g.as_str() != kind);
+                    }
+                }
+            }
+        });
+        if self.server_grants.is_empty() {
+            ui.weak("未选择任何类别：新设备不会获得同步读写权限。");
+        }
+    }
     fn pair_form(&mut self, ui: &mut egui::Ui, store: &mut Store) -> Result<()> {
         let interactive = !store.is_preview() || cfg!(test);
         card(ui, "首台设备", |ui| {
@@ -604,6 +703,7 @@ impl SyncPage {
                 }
                 Ok(())
             })?;
+            self.server_scope(ui);
             ui.label("同步密钥仅在设备间传递。请先离线备份，服务无法代为找回。");
             controls(ui, interactive, |ui| -> Result<()> {
                 if private_edit(
@@ -627,10 +727,11 @@ impl SyncPage {
                 if controls(ui, can, |ui| ui.button("仅配对此设备").clicked()) {
                     self.start(
                         store,
-                        Command::Pair(
+                        Command::PairScoped(
                             self.root.trim().into(),
                             self.code.trim().into(),
                             self.key.trim().into(),
+                            self.server_grants.clone(),
                         ),
                     )?;
                 }
@@ -642,27 +743,25 @@ impl SyncPage {
         let Some(s) = self.session.clone() else {
             return Ok(());
         };
-        card(ui, "同步范围", |ui| -> Result<()> {
-            ui.label(&s.root);
-            ui.label("勾选后会双向交换所选类别已有的记录和后续更改，包括删除标记。停用模块或切换账号会暂停相关内容。");
-            ui.horizontal_wrapped(|ui| {
-                for (k, module, name) in schema::KINDS {
-                    let scope = engine::scope(store, module);
-                    let mut checked = scope.is_some() && self.staged.get(k) == scope.as_ref();
-                    if ui
-                        .add_enabled(scope.is_some(), egui::Checkbox::new(&mut checked, name))
-                        .changed()
-                    {
-                        if checked {
-                            if let Some(s) = scope {
-                                self.staged.insert(k.into(), s);
-                            }
-                        } else {
-                            self.staged.remove(k);
-                        }
-                    }
-                }
-            });
+        card(ui, "加密同步范围", |ui| -> Result<()> {
+            ui.label(
+                "应用后，在已配对设备间双向同步勾选的内容和删除记录。切换账号后需重新确认范围。",
+            );
+            match &s.grants {
+                Some(grants) if grants.is_empty() => ui.weak(
+                    "当前设备未获任何服务端同步授权；不会自动开启同步，本机内容保留。",
+                ),
+                Some(grants) => ui.weak(format!(
+                    "当前设备服务端授权：{}",
+                    grants
+                        .iter()
+                        .map(|k| schema::label(k))
+                        .collect::<Vec<_>>()
+                        .join("、")
+                )),
+                None => ui.weak("旧绑定：服务端保留九类兼容；不会自动全选日常同步范围。"),
+            };
+            self.content_groups(ui, store);
             if self.staged != self.settings.grants {
                 ui.weak("范围已修改，应用后生效。");
             }
@@ -676,13 +775,18 @@ impl SyncPage {
             };
             let mut changed = false;
             ui.horizontal_wrapped(|ui| {
+                let can_apply = !self.staged.is_empty()
+                    && self.staged.keys().all(|kind| s.allows(kind));
                 if ui
-                    .add_enabled(!self.staged.is_empty(), egui::Button::new(caption))
+                    .add_enabled(can_apply, egui::Button::new(caption))
                     .clicked()
                 {
-                    self.settings.grants = self.staged.clone();
-                    self.settings.running = true;
-                    changed = true;
+                    self.staged.retain(|kind, _| s.allows(kind));
+                    if !self.staged.is_empty() {
+                        self.settings.grants = self.staged.clone();
+                        self.settings.running = true;
+                        changed = true;
+                    }
                 }
                 if !self.settings.grants.is_empty()
                     && self.staged.is_empty()
@@ -757,12 +861,27 @@ impl SyncPage {
                 s.device,
                 if s.owner { "管理员" } else { "成员" }
             ));
+            match &s.grants {
+                Some(grants) => ui.label(format!(
+                    "本机服务端许可：{}",
+                    if grants.is_empty() {
+                        "（空）".to_owned()
+                    } else {
+                        grants.join("、")
+                    }
+                )),
+                None => ui.weak("本机为旧绑定：服务端保留原有九类兼容（不会自动填入下方选择）"),
+            };
+            if s.owner {
+                ui.label("新邀请/新配对设备允许的服务端同步类别（显式选择，不预选）");
+                self.server_scope(ui);
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.button("查看设备").clicked() {
-                    self.start(store, Command::Devices)?;
+                    self.start(store, Command::DevicesScoped)?;
                 }
                 if s.owner && ui.button("生成一次邀请").clicked() {
-                    self.start(store, Command::Invite)?;
+                    self.start(store, Command::InviteScoped(self.server_grants.clone()))?;
                 }
                 if s.owner && ui.button("作废邀请").clicked() {
                     self.start(store, Command::Cancel)?;
@@ -792,6 +911,12 @@ impl SyncPage {
                 ui.horizontal_wrapped(|ui| {
                     ui.monospace(&d.device);
                     ui.weak(if d.owner { "管理员" } else { "成员" });
+                    if let Some(grants) = &d.grants {
+                        ui.weak(format!("类别：{}", grants.join("、")));
+                        if d.legacy {
+                            ui.weak("旧绑定（保留九类兼容）");
+                        }
+                    }
                     if s.owner && !d.owner && ui.button("撤销").clicked() {
                         self.confirm = Some(d.device.clone());
                     }
@@ -813,7 +938,9 @@ impl SyncPage {
                 if ui.add_enabled(valid,egui::Button::new("使用原密钥重新配对")).clicked(){
                     self.settings.running=false;
                     self.save(store)?;
-                    self.start(store,Command::Pair(s.root.clone(),self.code.trim().into(),s.secret.clone()))?;
+                    self.start(store,Command::PairScoped(
+                        s.root.clone(),self.code.trim().into(),s.secret.clone(),
+                        self.server_grants.clone()))?;
                 }
                 Ok(())
             }).body_returned.transpose()?;
@@ -837,7 +964,7 @@ impl SyncPage {
                     if id.is_empty() {
                         self.forget(store)?
                     } else {
-                        self.start(store, Command::Revoke(id))?
+                        self.start(store, Command::RevokeScoped(id))?
                     }
                 }
             }
@@ -970,7 +1097,7 @@ fn controls<R>(ui: &mut egui::Ui, enabled: bool, draw: impl FnOnce(&mut egui::Ui
 }
 fn card<R>(ui: &mut egui::Ui, title: &str, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let response = egui::Frame::new()
-        .fill(ui.visuals().panel_fill)
+        .fill(ui.visuals().window_fill)
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(15.0)
         .inner_margin(16.0)

@@ -304,6 +304,44 @@ fn mobile_saved_station_playlist_finds_existing_nas_once_the_library_arrives() {
 }
 
 #[test]
+fn b2_local_favorites_write_target_and_remote_heart_stay_separate() {
+    let ctx = egui::Context::default();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut app = Music::default();
+    app.restore(cx.store);
+    app.loaded = true;
+    let track = recording("同名合成曲");
+    let mut other = recording("同名合成曲");
+    other.id = library::hash("synthetic-other-recording");
+    other.source = Source::Local("synthetic-other.wav".into());
+    app.index_tracks(vec![track.clone(), other.clone()]);
+    app.db.like(&track.id);
+    app.changed("favorites");
+    app.tab = Tab::Hearts;
+    let mut texts = Vec::new();
+    let out = ctx.run(input(900.), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            app.ui(ui, &mut cx);
+        });
+    });
+    for item in out.shapes {
+        if let egui::Shape::Text(text) = item.shape {
+            texts.push(text.galley.text().to_owned());
+        }
+    }
+    assert!(texts.iter().any(|text| text.contains("仅写入本机收藏库")));
+    assert!(app.db.hearts.contains(&track.id));
+    // A same-title track with another stable identity stays unliked and never aliases.
+    assert_ne!(other.id, track.id);
+    app.db.like(&other.id);
+    assert!(app.db.hearts.contains(&other.id));
+    app.db.like(&other.id);
+    assert!(!app.db.hearts.contains(&other.id));
+    assert!(app.db.hearts.contains(&track.id));
+}
+
+#[test]
 fn all_views_fit_a_desktop_panel_with_duplicate_slots() {
     let ctx = egui::Context::default();
     let mut store = Store::memory();

@@ -106,6 +106,13 @@ def issue(root):
 def revoke(root):
     with _file(root, "desktop.lock", lock=True):
         _replace(root, "")
+        # An old admin "revoke Mac" action remains fail-safe for new devices
+        # created through the v2 phone API as well.
+        try:
+            import desktop_grants
+            desktop_grants.revoke_all_locked(root)
+        except (OSError, ValueError):
+            pass
 
 
 def authorized(root, authorization):
@@ -133,6 +140,12 @@ def _field(body, key):
 
 def link(root, body):
     """Call only with the verified body from the signed phone /desktop/link operation."""
+    try:
+        import desktop_grants
+        if desktop_grants.is_v2_body(body):
+            return desktop_grants.handle_link(root, body)
+    except (OSError, ValueError):
+        pass
     action = _field(body, "action")
     if action not in ("status", "issue", "cancel", "revoke"):
         return 400, None
@@ -140,6 +153,11 @@ def link(root, body):
         with _file(root, "desktop.lock", lock=True):
             if action == "revoke":
                 _replace(root, "")
+                try:
+                    import desktop_grants
+                    desktop_grants.revoke_all_locked(root)
+                except (OSError, ValueError):
+                    pass
                 return 200, dict(enabled=False, expiresAt=0)
             active, pending, until = _state(root)
             now = int(time.time())
@@ -159,6 +177,12 @@ def link(root, body):
 
 def pair(root, body):
     """Redeem once, returning the new credential only to the requesting Mac."""
+    try:
+        import desktop_grants
+        if desktop_grants.is_v2_body(body):
+            return desktop_grants.handle_pair(root, body)
+    except (OSError, ValueError):
+        pass
     code = _field(body, "code")
     if not code or not re.fullmatch("[A-Z2-7]{20}", code):
         return 401, None

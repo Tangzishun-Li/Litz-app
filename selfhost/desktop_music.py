@@ -9,6 +9,7 @@ import tempfile
 import threading
 
 import desktop
+import desktop_grants
 from music_shelf import Problem, check
 
 GRANT = "desktop-netease.sha256"
@@ -37,21 +38,26 @@ def allow(root, library):
     with library.personal.session_lock, desktop._file(root, "desktop.lock", lock=True):
         active = desktop._state(root)[0]
         scope = _bound_scope(library)
-        content = _binding(active, scope)
-        with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
-            temp = Path(f.name)
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            os.replace(temp, root / GRANT)
-        finally:
-            temp.unlink(missing_ok=True)
+        # v2 devices do not need a legacy token to be re-enabled as a class;
+        # when a legacy binding exists, keep pinning its old admin grant too.
+        if active:
+            content = _binding(active, scope)
+            with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
+                temp = Path(f.name)
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.replace(temp, root / GRANT)
+            finally:
+                temp.unlink(missing_ok=True)
+        desktop_grants.enable_netease_locked(root)
 
 
 def disable(root):
     with desktop._file(root, "desktop.lock", lock=True):
         (root / GRANT).unlink(missing_ok=True)
+        desktop_grants.disable_netease_locked(root)
 
 
 def _check(root, auth, scope):
@@ -62,6 +68,18 @@ def _check(root, auth, scope):
     except OSError:
         raise Problem(403) from None
     check(hmac.compare_digest(actual, _binding(desktop._digest(auth[7:]), scope)), 403)
+
+
+def _allowed(root, auth, scope, principal):
+    if principal.legacy:
+        _check(root, auth, scope)
+        return principal
+    current = desktop_grants.authenticate(root, auth)
+    check(current is not None, 401)
+    check(current.device == principal.device
+          and desktop_grants.netease_enabled(root)
+          and current.allows("netease"), 403)
+    return current
 
 
 def _fields(pairs):
@@ -89,7 +107,8 @@ def _read(owner, data, scope):
 
 def handle(root, owner, auth, raw):
     try:
-        check(desktop.authorized(root, auth), 401)
+        principal = desktop_grants.authenticate(root, auth)
+        check(principal is not None, 401)
         check(isinstance(raw, bytes) and 0 < len(raw) <= LIMIT)
         try:
             data = json.loads(raw.decode("utf-8"), object_pairs_hook=_fields)
@@ -108,11 +127,11 @@ def handle(root, owner, auth, raw):
                     scope = _bound_scope(owner)
                     if data.get("scope", scope) != scope:
                         return 409, None
-                    _check(root, auth, scope)
+                    principal = _allowed(root, auth, scope, principal)
                     owner.engine.start()
                     result = _read(owner, data, scope)
                     check(_bound_scope(owner) == scope, 409)
-                    _check(root, auth, scope)
+                    principal = _allowed(root, auth, scope, principal)
                     check(len(json.dumps(result, ensure_ascii=False).encode()) <= 4 * 1024 * 1024, 413)
                     return 200, result
             finally:

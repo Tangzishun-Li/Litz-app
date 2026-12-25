@@ -23,6 +23,8 @@ pub(super) enum Fault {
     Network,
     Data,
     Recovery,
+    Grant,
+    Scope,
     Store,
     Key,
     TooLarge,
@@ -39,6 +41,8 @@ impl Fault {
             Self::Network => "连接中断。本地修改已保留，恢复网络后会重试。",
             Self::Data => "收到无法核验的资料，已保留本机内容。请检查两端版本。",
             Self::Recovery => "中转版本已变化。请核对备份并重新检查远端版本。",
+            Self::Grant => "所选同步类别超过当前服务端许可范围，请重新核对设备授权。",
+            Self::Scope => "服务器不支持按设备选择同步类别，请先更新服务器；不会降级为全量授权。",
             Self::Store => "本机资料未能安全保存，已停止交换。请检查可用空间和系统密钥库。",
             Self::Key => "请检查一次码和 86 位同步密钥。",
             Self::TooLarge => "单项上限为 48 KiB，超限内容完整保留在本机。可手动分成多个较小的歌单分批同步，或缩短播放队列。",
@@ -116,6 +120,8 @@ pub(super) struct Session {
     pub device: String,
     pub owner: bool,
     pub secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants: Option<Vec<String>>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -124,6 +130,9 @@ impl Drop for Session {
     }
 }
 impl Session {
+    pub fn allows(&self, kind: &str) -> bool {
+        self.grants.as_ref().is_none_or(|g| g.iter().any(|k| k.as_str() == kind))
+    }
     pub fn valid(&self) -> bool {
         endpoint(&self.root).as_ref() == Ok(&self.root)
             && hex(&self.device, 16)
@@ -131,17 +140,49 @@ impl Session {
             && self.token.len() == 43
             && B64.decode(&self.token).is_ok()
             && Keys::parse(&self.secret).is_ok()
+            && self.grants.as_ref().is_none_or(|g| valid_grants(g))
     }
 }
 #[derive(Deserialize, Clone)]
 pub(super) struct Device {
     pub device: String,
     pub owner: bool,
+    #[serde(default)]
+    pub grants: Option<Vec<String>>,
+    #[serde(default)]
+    pub legacy: bool,
 }
 #[derive(Deserialize)]
 pub(super) struct Ticket {
     pub code: String,
     pub expires: i64,
+    #[serde(default)]
+    pub v: Option<u32>,
+    #[serde(default)]
+    pub grants: Option<Vec<String>>,
+}
+
+pub(super) fn valid_grants(list: &[String]) -> bool {
+    list.len() <= KINDS.len()
+        && list.iter().all(|g| KINDS.iter().any(|&(k, _, _)| k == g.as_str()))
+        && list.iter().enumerate().all(|(i, g)| !list[..i].contains(g))
+}
+
+pub(super) fn normalize_grants(input: &[String]) -> Result<Vec<String>> {
+    let mut out = input.to_vec();
+    if !valid_grants(&out) {
+        return Err(Fault::Data);
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn scoped_error(e: Fault) -> Fault {
+    if e == Fault::Data {
+        Fault::Scope
+    } else {
+        e
+    }
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Row {
@@ -361,6 +402,51 @@ pub(super) async fn pair(
         owner: decode(v["owner"].clone())?,
         vault: decode(v["vault"].clone())?,
         device: decode(v["device"].clone())?,
+        grants: None,
+    };
+    if !s.valid() || s.owner == code.starts_with("M-") {
+        return Err(Fault::Data);
+    }
+    Ok(s)
+}
+
+pub(super) async fn pair_scoped(
+    http: &Client,
+    root: String,
+    code: String,
+    secret: String,
+    grants: &[String],
+) -> Result<Session> {
+    if !valid_code(&code) {
+        return Err(Fault::Key);
+    }
+    let root = endpoint(&root)?;
+    let keys = Keys::parse(&secret)?;
+    let list = normalize_grants(grants)?;
+    let (_, v) = post(
+        http,
+        &root,
+        None,
+        "pair",
+        json!({"v": 2, "code": code, "check": keys.check(), "grants": list}),
+    )
+    .await
+    .map_err(scoped_error)?;
+    if v.get("v").and_then(Value::as_u64) != Some(2) {
+        return Err(Fault::Scope);
+    }
+    let returned: Vec<String> = decode(v["grants"].clone())?;
+    if returned != list {
+        return Err(Fault::Data);
+    }
+    let s = Session {
+        root,
+        secret,
+        token: decode(v["token"].clone())?,
+        owner: decode(v["owner"].clone())?,
+        vault: decode(v["vault"].clone())?,
+        device: decode(v["device"].clone())?,
+        grants: Some(list),
     };
     if !s.valid() || s.owner == code.starts_with("M-") {
         return Err(Fault::Data);
@@ -408,6 +494,26 @@ impl<'a> Remote<'a> {
         }
         Ok(ticket)
     }
+    pub async fn invite_scoped(&self, grants: &[String]) -> Result<Ticket> {
+        let list = normalize_grants(grants)?;
+        let data = self
+            .call("invite", json!({"v": 2, "grants": list}))
+            .await
+            .map_err(scoped_error)?;
+        if data.get("v").and_then(Value::as_u64) != Some(2) {
+            return Err(Fault::Scope);
+        }
+        let ticket: Ticket = decode(data)?;
+        if ticket.v != Some(2)
+            || ticket.grants.as_deref() != Some(list.as_slice())
+            || !valid_code(&ticket.code)
+            || !ticket.code.starts_with("M-")
+            || !(1..=253402300799).contains(&ticket.expires)
+        {
+            return Err(Fault::Data);
+        }
+        Ok(ticket)
+    }
     pub async fn devices(&self) -> Result<Vec<Device>> {
         let mut data = self.call("devices", json!({})).await?;
         let list: Vec<Device> = decode(data["devices"].take())?;
@@ -419,8 +525,42 @@ impl<'a> Remote<'a> {
         }
         Ok(list)
     }
+    pub async fn devices_scoped(&self) -> Result<Vec<Device>> {
+        let mut data = self
+            .call("devices", json!({"v": 2}))
+            .await
+            .map_err(scoped_error)?;
+        if data.get("v").and_then(Value::as_u64) != Some(2) {
+            return Err(Fault::Scope);
+        }
+        let list: Vec<Device> = decode(data["devices"].take())?;
+        if list.len() > 16
+            || list.iter().any(|d| {
+                !hex(&d.device, 16)
+                    || d.grants
+                        .as_ref()
+                        .is_some_and(|g| !valid_grants(g))
+            })
+            || !list.iter().any(|d| d.device == self.session.device)
+        {
+            return Err(Fault::Data);
+        }
+        Ok(list)
+    }
     pub async fn revoke(&self, id: &str) -> Result<()> {
         self.call("revoke", json!({"device":id})).await.map(|_| ())
+    }
+    pub async fn revoke_scoped(&self, id: &str) -> Result<()> {
+        let data = self
+            .call("revoke", json!({"v": 2, "device": id}))
+            .await
+            .map_err(scoped_error)?;
+        if data.get("v").and_then(Value::as_u64) != Some(2)
+            || !data.get("revoked").is_some_and(|v| v.is_boolean())
+        {
+            return Err(Fault::Data);
+        }
+        Ok(())
     }
     pub async fn cancel(&self) -> Result<()> {
         self.call("cancel", json!({})).await.map(|_| ())
@@ -430,6 +570,9 @@ impl<'a> Remote<'a> {
         cursors: &std::collections::BTreeMap<String, u64>,
         seconds: u8,
     ) -> Result<bool> {
+        if !cursors.keys().all(|k| self.session.allows(k)) {
+            return Err(Fault::Grant);
+        }
         decode(
             self.call("wait", json!({"cursors":cursors,"wait":seconds}))
                 .await?["changed"]
@@ -437,6 +580,9 @@ impl<'a> Remote<'a> {
         )
     }
     pub async fn push(&self, row: &Row) -> Result<Receipt> {
+        if !self.session.allows(&row.kind) {
+            return Err(Fault::Grant);
+        }
         let base = row.base;
         let (code, mut result) = post(
             self.http,
@@ -464,6 +610,9 @@ impl<'a> Remote<'a> {
         Ok(Receipt::Sent(rev))
     }
     pub async fn pull(&self, k: &str, after: u64) -> Result<Batch> {
+        if !self.session.allows(k) {
+            return Err(Fault::Grant);
+        }
         #[derive(Deserialize)]
         struct Page {
             rows: Vec<Row>,

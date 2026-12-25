@@ -231,6 +231,154 @@ class RealtimeSyncTest {
         ui.runOnIdle { assertEquals(1, submissions) }
     }
 
+
+    @Test fun newPairingPersistsExplicitServerGrantsIncludingEmpty() = runBlocking {
+        val relay = SyncRelay { action, body ->
+            assertEquals("pair", action)
+            JSONObject().put("v", 2).put("device", account.device).put("owner", false)
+                .put("token", account.token).put("vault", account.vault)
+                .put("grants", body.getJSONArray("grants"))
+        }
+        val invite = "M-" + "Q".repeat(26)
+        val empty = SyncPairing.join(address, invite, secret, emptySet(), relay)
+        assertEquals(emptySet<String>(), empty.serverGrants)
+        assertFalse(empty.allowsServer("read"))
+        val subset = SyncPairing.join(address, invite, secret, setOf("read", "star"), relay)
+        assertEquals(setOf("read", "star"), subset.serverGrants)
+        assertTrue(subset.allowsServer("read"))
+        assertFalse(subset.allowsServer("playlist"))
+        val legacy = SyncAccount(address, "cd".repeat(8), false, account.vault, "u".repeat(43), secret)
+        assertNull(legacy.serverGrants)
+        assertTrue(legacy.allowsServer("interest"))
+        val full = SyncPairing.join(address, invite, secret, syncKinds.keys, relay)
+        assertEquals(syncKinds.keys, full.serverGrants)
+        assertTrue(syncKinds.keys.all { full.allowsServer(it) })
+    }
+
+    @Test fun serverGrantReadbackUsesCurrentDeviceRowAndFailsClosedOnUnknown() = runBlocking {
+        val member = SyncAccount(address, "ef".repeat(8), false, account.vault, "v".repeat(43), secret)
+        val devices = SyncRelay { action, _ ->
+            assertEquals("devices", action)
+            JSONObject().put("v", 2).put("devices", JSONArray(listOf(
+                JSONObject().put("device", member.device).put("owner", false)
+                    .put("grants", JSONArray(listOf("read"))).put("legacy", false),
+            )))
+        }
+        val refreshed = SyncPairing.selfDevice(member, devices)
+        assertFalse(refreshed.legacy)
+        assertEquals(setOf("read"), refreshed.grants)
+        val legacyRelay = SyncRelay { _, _ ->
+            JSONObject().put("v", 2).put("devices", JSONArray(listOf(
+                JSONObject().put("device", member.device).put("owner", false)
+                    .put("grants", JSONArray(syncKinds.keys.sorted())).put("legacy", true),
+            )))
+        }
+        assertTrue(SyncPairing.selfDevice(member, legacyRelay).legacy)
+        val missingRelay = SyncRelay { _, _ ->
+            JSONObject().put("v", 2).put("devices", JSONArray(listOf(
+                JSONObject().put("device", member.device).put("owner", false).put("legacy", false),
+            )))
+        }
+        val unknown = SyncPairing.selfDevice(member, missingRelay)
+        assertFalse(unknown.legacy)
+        assertTrue("missing non-legacy grants must fail closed", unknown.grants.isEmpty())
+        val wrongOwner = SyncRelay { _, _ ->
+            JSONObject().put("v", 2).put("devices", JSONArray(listOf(
+                JSONObject().put("device", member.device).put("owner", true)
+                    .put("grants", JSONArray(listOf("read"))).put("legacy", false),
+            )))
+        }
+        assertTrue(runCatching { SyncPairing.selfDevice(member, wrongOwner) }.isFailure)
+    }
+
+    @Test fun syncAccountStoreKeepsLegacyAndExplicitEmptyDistinct() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = SyncAccountStore(context)
+        val previous = store.load()
+        try {
+            store.save(account)
+            val legacy = checkNotNull(store.load())
+            assertNull(legacy.serverGrants)
+            assertTrue(legacy.allowsServer("star"))
+            val empty = account.withServerGrants(emptySet())
+            store.save(empty)
+            val loadedEmpty = checkNotNull(store.load())
+            assertEquals(emptySet<String>(), loadedEmpty.serverGrants)
+            assertFalse(loadedEmpty.allowsServer("read"))
+            val subset = account.withServerGrants(setOf("read", "star"))
+            store.save(subset)
+            assertEquals(setOf("read", "star"), checkNotNull(store.load()).serverGrants)
+        } finally {
+            store.save(previous)
+        }
+    }
+
+    @Test fun serverGrantRestrictionFiltersStaleSelectionBeforeNetwork() = journal { file ->
+        val restricted = account.withServerGrants(setOf("playlist"))
+        val stale = restricted.withAccess(mapOf("playlist" to local, "history" to local), true)
+        val data = Library()
+        data.current = item("Allowed")
+        val relay = Relay()
+        SyncJournal(file).use { db ->
+            val failure = runCatching { SyncEngine(stale, data, db, relay).step() }.exceptionOrNull()
+            assertTrue(failure is SyncScopeChanged)
+            assertEquals("unauthorized kind must not reach transport", 0, relay.requests)
+        }
+        val prefs = InstrumentationRegistry.getInstrumentation().targetContext
+            .getSharedPreferences("sync-test-" + file.name, 0)
+        val recording = RecordingGrant(prefs) {}
+        try {
+            val cleaned = stale.reviewGrants(data, recording)
+            assertEquals(setOf("playlist"), cleaned.grants.keys)
+            assertTrue(cleaned.running)
+            val none = account.withServerGrants(emptySet())
+                .withAccess(mapOf("playlist" to local), true)
+                .reviewGrants(data, recording)
+            assertTrue(none.grants.isEmpty())
+            assertFalse(none.running)
+            val legacy = account.withAccess(mapOf("playlist" to local), true)
+                .reviewGrants(data, recording)
+            assertEquals(setOf("playlist"), legacy.grants.keys)
+        } finally {
+            prefs.edit().clear().commit()
+            InstrumentationRegistry.getInstrumentation().targetContext
+                .deleteSharedPreferences("sync-test-" + file.name)
+        }
+    }
+
+    @Test fun syncDialogShowsEmptyServerGrantRestrictionAndKeepsLegacyCompatible() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val store = SyncAccountStore(context)
+        val previous = store.load()
+        val empty = account.withServerGrants(emptySet())
+        try {
+            store.save(empty)
+            ui.setContent {
+                ChajianTheme { Column(Modifier.systemBarsPadding()) { RealtimeSyncEntry() } }
+            }
+            ui.onNodeWithText("跨设备同步").performClick()
+            ui.waitUntil(10_000) {
+                ui.onAllNodesWithText("当前设备服务端授权", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            ui.onNodeWithText("当前设备服务端授权：无（任何类别均不可读写）").assertIsDisplayed()
+            assertTrue(
+                ui.onAllNodesWithText("当前设备未获服务端同步授权任何类别", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty(),
+            )
+            ui.onNodeWithText("核对当前设备授权").performScrollTo().assertIsDisplayed()
+            ui.onNodeWithText("授权并开启同步").assertIsNotEnabled()
+            assertTrue(
+                ui.onAllNodesWithText("当前设备未获此同步类别的服务端授权", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty(),
+            )
+            ui.onNodeWithText("完成").performClick()
+            ui.waitForIdle()
+        } finally {
+            store.save(previous)
+        }
+    }
+
     @Test fun pairUsesOnlyCodeAndKeyCheckAndOnlyTrustedRoutes() = runBlocking {
         val invalid = listOf("http://sync.example.org", "https://u:p@sync.example.org",
             address + "?x", address + "#x", address + "other", address + "../v1/")
@@ -240,21 +388,84 @@ class RealtimeSyncTest {
         val relay = SyncRelay { action, body ->
             assertEquals("pair", action)
             request = body
+            JSONObject().put("v", 2).put("device", account.device).put("owner", false)
+                .put("token", account.token).put("vault", account.vault)
+                .put("grants", JSONArray(listOf("read", "star")))
+        }
+        val invite = "M-" + "Z".repeat(26)
+        assertTrue(runCatching { SyncPairing.join(address, invite, "bad", emptySet(), relay) }.isFailure)
+        assertNull(request)
+        val joined = SyncPairing.join(address, invite, secret, setOf("read", "star"), relay)
+        val sent = checkNotNull(request)
+        assertEquals(4, sent.length())
+        assertEquals(2, sent.getInt("v"))
+        assertEquals(invite, sent.getString("code"))
+        assertEquals(cipher.check(), sent.getString("check"))
+        assertEquals(listOf("read", "star"), sent.getJSONArray("grants").let { array ->
+            List(array.length()) { array.getString(it) }
+        })
+        assertFalse(joined.running)
+        assertTrue(joined.grants.isEmpty())
+        assertEquals(setOf("read", "star"), joined.serverGrants)
+        assertFalse(joined.toString().contains(account.token))
+        assertTrue(runCatching {
+            SyncPairing.join(address, invite.replace("M-", "R-"), secret, emptySet(), relay)
+        }.isFailure)
+        assertEquals(0, request!!.getJSONArray("grants").length())
+    }
+
+    @Test fun syncV2InvitesDevicesRevokeAndOldServiceNeverGrantLegacyFullAccess() = runBlocking {
+        val seen = mutableListOf<Pair<String, JSONObject>>()
+        val member = "ab".repeat(8)
+        val relay = SyncRelay { action, body ->
+            seen += action to body
+            when (action) {
+                "pair" -> JSONObject().put("v", 2).put("device", account.device)
+                    .put("owner", false).put("token", account.token).put("vault", account.vault)
+                    .put("grants", body.getJSONArray("grants"))
+                "invite" -> JSONObject().put("v", 2).put("code", "M-" + "B".repeat(26))
+                    .put("expires", System.currentTimeMillis() / 1000 + 600)
+                    .put("grants", body.getJSONArray("grants"))
+                "devices" -> JSONObject().put("v", 2).put("devices", JSONArray(listOf(
+                    JSONObject().put("device", account.device).put("owner", true)
+                        .put("grants", JSONArray(listOf("read", "star"))).put("legacy", false),
+                    JSONObject().put("device", member).put("owner", false)
+                        .put("grants", JSONArray(listOf("read"))).put("legacy", false),
+                )))
+                "revoke" -> JSONObject().put("v", 2).put("device", body.getString("device"))
+                    .put("revoked", true)
+                "cancel" -> JSONObject().put("v", 2).put("cancelled", true)
+                else -> error("unexpected action $action")
+            }
+        }
+        val owner = SyncAccount(address, "ac".repeat(8), true, "01".repeat(16), "t".repeat(43), secret)
+        val invite = SyncPairing.invite(owner, setOf("read", "star"), relay)
+        assertEquals(setOf("read", "star"), invite.grants)
+        assertEquals(2, seen.last().second.getInt("v"))
+        assertTrue(runCatching { SyncPairing.invite(owner, setOf("unknown"), relay) }.isFailure)
+        assertEquals(1, seen.size)
+
+        val devices = SyncPairing.list(owner, relay)
+        assertEquals(setOf("read", "star"), devices.first { it.device == owner.device }.grants)
+        assertEquals(true, seen.last().second.let { it.getInt("v") == 2 && it.length() == 1 })
+        val memberAccount = SyncAccount(address, member, false, "01".repeat(16), "u".repeat(43), secret)
+        assertTrue(runCatching { SyncPairing.list(memberAccount, relay) }.isFailure)
+        assertEquals(1, seen.count { it.first == "devices" })
+        assertEquals(true, SyncPairing.revoke(owner, member, relay))
+        assertEquals(member, seen.last().second.getString("device"))
+        assertEquals(2, seen.last().second.getInt("v"))
+        assertEquals(true, SyncPairing.cancel(owner, relay))
+        assertEquals(2, seen.last().second.getInt("v"))
+
+        val legacyServer = SyncRelay { _, _ ->
             JSONObject().put("device", account.device).put("owner", false)
                 .put("token", account.token).put("vault", account.vault)
         }
-        val invite = "M-" + "Z".repeat(26)
-        assertTrue(runCatching { SyncPairing.join(address, invite, "bad", relay) }.isFailure)
-        assertNull(request)
-        val joined = SyncPairing.join(address, invite, secret, relay)
-        val sent = checkNotNull(request)
-        assertEquals(2, sent.length())
-        assertEquals(invite, sent.getString("code"))
-        assertEquals(cipher.check(), sent.getString("check"))
-        assertFalse(joined.running)
-        assertTrue(joined.grants.isEmpty())
-        assertFalse(joined.toString().contains(account.token))
-        assertTrue(runCatching { SyncPairing.join(address, invite.replace("M-", "R-"), secret, relay) }.isFailure)
+        val old = runCatching {
+            SyncPairing.join(address, "M-" + "C".repeat(26), secret, setOf("read"), legacyServer)
+        }.exceptionOrNull()
+        assertTrue(old is SyncFault)
+        assertTrue((old as SyncFault).hint.contains("不支持按设备选择同步授权"))
     }
 
     @Test fun pythonAndRustInteroperabilityVectorMatchesAndroidAndBindsAllHeaders() {

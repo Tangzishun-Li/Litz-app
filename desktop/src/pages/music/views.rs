@@ -432,6 +432,12 @@ impl Music {
                 }
             }
         });
+        if self.tab == Tab::Hearts {
+            muted(
+                ui,
+                "仅写入本机收藏库，离线可用；网易云红心是独立只读来源，取消本机收藏不会改动网易云红心。",
+            );
+        }
         self.tracks(ui, ids, &self.search.clone());
     }
 
@@ -574,9 +580,9 @@ impl Music {
                 .min_size(vec2(28., 30.)),
             )
             .on_hover_text(if liked {
-                "移出本机收藏"
+                "移出本机收藏（仅本机；不改网易云红心）"
             } else {
-                "加入本机收藏"
+                "加入本机收藏（仅本机，离线可用；不改网易云红心）"
             })
             .clicked()
         {

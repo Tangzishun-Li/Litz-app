@@ -23,6 +23,7 @@ from nas_delivery import Delivery
 from device_access import DeviceAccess
 from device_profile import profile
 import desktop
+import desktop_grants
 import desktop_music
 import gateway_status
 import update_cache
@@ -148,22 +149,39 @@ class Gateway:
 
     def desktop_view(self, env, start):
         auth = env.get("HTTP_AUTHORIZATION", "")
-        check(secure_entry(env) and desktop.authorized(self.root, auth), 401)
+        principal = desktop_grants.authenticate(self.root, auth)
+        check(secure_entry(env) and principal is not None, 401)
         check(env["REQUEST_METHOD"] == "GET", 405)
         check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING")
               and env.get("CONTENT_LENGTH", "") in ("", "0"), 400)
+        monitor = principal.legacy or principal.allows("monitor")
+        usage_allowed = principal.legacy or principal.allows("usage")
+        unread_allowed = principal.legacy or principal.allows("unread")
         nodes = {}
-        if self.reading:
-            labels = (profile(self.root, "seoul") or {}).get("labels", {})
-            nodes["seoul"] = {"name": labels.get("seoul"), "sample": self.reading}
-        nodes.update(self.db.nodes())
-        try:
-            usage = codex(self.root)
-        except (Problem, OSError, KeyError, ValueError, TypeError, AttributeError, ArithmeticError, RecursionError):
-            usage = None
-        data = desktop.snapshot(nodes, usage, self.desktop_count.get(auth))
+        if monitor:
+            if self.reading:
+                labels = (profile(self.root, "seoul") or {}).get("labels", {})
+                nodes["seoul"] = {"name": labels.get("seoul"), "sample": self.reading}
+            nodes.update(self.db.nodes())
+        usage = None
+        if usage_allowed:
+            try:
+                usage = codex(self.root)
+            except (Problem, OSError, KeyError, ValueError, TypeError, AttributeError, ArithmeticError, RecursionError):
+                usage = None
+        unread = self.desktop_count.get(auth) if unread_allowed else None
+        data = desktop.snapshot(nodes, usage, unread)
+        if not principal.legacy:
+            if not monitor:
+                data.pop("nodes", None)
+            if not usage_allowed:
+                data.pop("subscriptions", None)
+            if not unread_allowed:
+                data.pop("rssUnread", None)
+            data["device"] = principal.device
+            data["grants"] = list(principal.grants)
         # A token could have been rotated while the optional RSS service was busy.
-        check(desktop.authorized(self.root, auth), 401)
+        check(desktop_grants.authenticate(self.root, auth) == principal, 401)
         return result(start, 200, data)
 
     def desktop_pair(self, env, start):
@@ -238,7 +256,7 @@ class Gateway:
         uri=env["PATH_INFO"]
         if uri == "/pulse-edge/desktop/netease":
             auth = env.get("HTTP_AUTHORIZATION", "")
-            check(secure_entry(env) and desktop.authorized(self.root, auth), 401)
+            check(secure_entry(env) and desktop_grants.authenticate(self.root, auth) is not None, 401)
             check(method == "POST", 405)
             check(not env.get("QUERY_STRING") and not env.get("HTTP_TRANSFER_ENCODING"))
             length = env.get("CONTENT_LENGTH", "")
