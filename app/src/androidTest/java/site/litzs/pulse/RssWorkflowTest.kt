@@ -5346,19 +5346,98 @@ class RssWorkflowTest {
             assertNull(templateIntent.data)
             assertFalse(templateIntent.hasExtra(ReaderCards.ARTICLE_TOKEN))
 
-            fun rowTitle(rows: ListView, position: Int): String? {
-                val first = rows.firstVisiblePosition
-                val child = rows.getChildAt(position - first) ?: return null
-                return (viewById(child, R.id.inbox_row_title) as? TextView)?.text?.toString()
+            fun awaitHostRow(
+                what: String,
+                position: Int,
+                expectedTitle: String,
+                expectedMeta: String? = null,
+                action: ((ListView, View) -> Unit)? = null,
+            ) {
+                var attempts = 0
+                var lastSet = 0L
+                var done = false
+                var diagnostic = ""
+                fun requestPosition(rows: ListView?) {
+                    if (rows == null) return
+                    val now = SystemClock.uptimeMillis()
+                    if (attempts == 0 || (attempts < 2 && now - lastSet >= 500L &&
+                            rows.isLaidOut && !rows.isLayoutRequested)
+                    ) {
+                        attempts++
+                        lastSet = now
+                        rows.setSelection(position)
+                    }
+                }
+                ui.runOnUiThread { requestPosition(currentList()) }
+                fun probeAndActOnce(): Boolean {
+                    if (done) return true
+                    var ready = false
+                    ui.runOnUiThread {
+                        if (done) {
+                            ready = true
+                            return@runOnUiThread
+                        }
+                        val rows = currentList()
+                        if (rows == null) {
+                            diagnostic = "row=$position expected='$expectedTitle' real host list missing"
+                            return@runOnUiThread
+                        }
+                        val first = rows.firstVisiblePosition
+                        val last = rows.lastVisiblePosition
+                        val count = rows.adapter?.count ?: -1
+                        val child = if (position in first..last) rows.getChildAt(position - first) else null
+                        val titleView = child?.let { viewById(it, R.id.inbox_row_title) as? TextView }
+                        val metaView = child?.let { viewById(it, R.id.inbox_row_meta) as? TextView }
+                        val rowVisible = android.graphics.Rect().let { rect ->
+                            child != null && child.getGlobalVisibleRect(rect) &&
+                                rect.width() > 0 && rect.height() > 0
+                        }
+                        val titleVisible = android.graphics.Rect().let { rect ->
+                            titleView != null && titleView.getGlobalVisibleRect(rect) &&
+                                rect.width() > 0 && rect.height() > 0
+                        }
+                        val metaText = metaView?.text?.toString()
+                        val geometryReady = child != null && child.isLaidOut &&
+                            child.width > 0 && child.height > 0 && rowVisible &&
+                            titleView != null && titleView.isLaidOut &&
+                            titleView.width > 0 && titleView.height > 0 && titleVisible &&
+                            !rows.isLayoutRequested
+                        val titleReady = titleView?.text?.toString() == expectedTitle
+                        val metaReady = metaView != null &&
+                            (expectedMeta == null || metaText == expectedMeta) &&
+                            (metaView.visibility != View.VISIBLE ||
+                                (metaView.isLaidOut && metaView.width > 0 && metaView.height > 0 &&
+                                    android.graphics.Rect().let { rect ->
+                                        metaView.getGlobalVisibleRect(rect) &&
+                                            rect.width() > 0 && rect.height() > 0
+                                    }))
+                        if (geometryReady && titleReady && metaReady) {
+                            done = true
+                            if (action != null) action(rows, checkNotNull(child))
+                            ready = true
+                            return@runOnUiThread
+                        }
+                        diagnostic = buildString {
+                            append("row=$position expected='$expectedTitle' visible=$first..$last count=$count")
+                            append(" child=${child != null} childLaidOut=${child?.isLaidOut}")
+                            append(" childSize=${child?.width}x${child?.height} rowVisible=$rowVisible")
+                            append(" title='${titleView?.text}' titleLaidOut=${titleView?.isLaidOut}")
+                            append(" titleSize=${titleView?.width}x${titleView?.height} titleVisible=$titleVisible")
+                            append(" meta='$metaText' metaVisible=${metaView?.visibility == View.VISIBLE}")
+                            append(" layoutRequested=${rows.isLayoutRequested} attempts=$attempts")
+                        }
+                        if (!geometryReady) requestPosition(rows)
+                    }
+                    return ready
+                }
+                try {
+                    waitHost(what) { probeAndActOnce() }
+                } catch (failure: AssertionError) {
+                    throw AssertionError("timed out waiting for $what: $diagnostic", failure)
+                }
             }
             fun awaitFirstTitle(expected: String) {
-                waitHost("host row order update to '$expected'") {
-                    ui.runOnUiThread { currentList()?.setSelection(0) }
-                    InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-                    var current: String? = null
-                    ui.runOnUiThread { current = currentList()?.let { rowTitle(it, 0) } }
-                    current == expected
-                }
+                awaitHostRow("host row order update to '$expected'", 0, expected)
             }
             fun clickHostRow(position: Int, expected: ReaderCardLine) {
                 captured.clear()
@@ -5368,15 +5447,12 @@ class RssWorkflowTest {
                 assertEquals(expected.token, fill.getStringExtra(ReaderCards.ARTICLE_TOKEN))
                 assertNull(fill.action)
                 assertNull(fill.component)
-                ui.runOnUiThread { currentList()?.setSelection(position) }
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-                ui.runOnUiThread {
-                    val rows = checkNotNull(currentList()) { "real host collection missing" }
-                    val first = rows.firstVisiblePosition
-                    check(position in first..rows.lastVisiblePosition) {
-                        "row $position not visible in $first..${rows.lastVisiblePosition}"
-                    }
-                    val child = checkNotNull(rows.getChildAt(position - first))
+                awaitHostRow(
+                    "real host click row $position",
+                    position,
+                    expected.title,
+                    readerRowMeta(expected),
+                ) { rows, child ->
                     rows.performItemClick(child, position, rows.adapter.getItemId(position))
                 }
                 waitHost("real host click row $position") {
