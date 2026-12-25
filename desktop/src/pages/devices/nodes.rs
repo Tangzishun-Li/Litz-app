@@ -292,23 +292,26 @@ enum Setup {
 impl Setup {
     fn card(self, ui: &mut Ui, wide: bool) -> bool {
         use super::{guide, Mark};
-        let (icon, name, detail, button) = match self {
+        let (icon, name, source, detail, button) = match self {
             Self::Plan => (
                 Mark::Meter,
                 "套餐流量",
-                "填写 HTTPS 订阅地址，查询剩余流量和到期日。",
+                "填写 HTTPS 订阅地址",
+                "查询剩余流量和到期日",
                 "添加套餐",
             ),
             Self::Reminder => (
                 Mark::Calendar,
                 "到期提醒",
-                "只需套餐名称和日期，Litz 运行时会提前提醒。",
+                "填写套餐名称和到期日",
+                "Litz 运行时会提前提醒",
                 "记录到期日",
             ),
             Self::Snapshot => (
                 Mark::Server,
                 "自有节点",
-                "粘贴 v1 流量快照，查看今日用量、月累计和收发速率。",
+                "粘贴 v1 流量快照",
+                "查看日用量、月累计和收发速率",
                 "导入节点快照",
             ),
         };
@@ -318,15 +321,11 @@ impl Setup {
                 ui.vertical_centered(|ui| {
                     self.illustration(ui);
                     ui.label(RichText::new(name).size(20.).strong());
-                    let height = ui.text_style_height(&egui::TextStyle::Body) * 2.;
-                    ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
-                        ui.set_min_height(height);
-                        ui.label(RichText::new(detail).size(15.));
-                    });
+                    ui.label(RichText::new(format!("{source}\n{detail}")).size(15.));
                 });
                 ui.add_space(8.);
             } else {
-                guide(ui, icon, name, detail);
+                guide(ui, icon, name, &format!("{source}，{detail}。"));
             }
             let mut action = egui::Button::new(button);
             if matches!(self, Self::Plan) {
@@ -354,7 +353,7 @@ impl Setup {
         };
         let c = rect.center();
         let at = |x, y| c + vec2(x, y);
-        let stroke = egui::Stroke::new(2.5, ink);
+        let stroke = egui::Stroke::new(2.5_f32, ink);
         let line = |a, b| p.line_segment([a, b], stroke);
         p.rect_filled(rect, 12., ink.gamma_multiply(0.07));
         p.circle_filled(c, 36., ink.gamma_multiply(0.09));

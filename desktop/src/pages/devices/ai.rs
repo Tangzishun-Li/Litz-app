@@ -774,7 +774,7 @@ fn quota_window(ui: &mut Ui, w: &Window, now: i64) {
             error(ui, "已到重置时间，请刷新");
         } else {
             ui.label(
-                RichText::new(format!("{}后重置", time_left(at - now)))
+                RichText::new(format!("约 {}后重置", time_left(at - now)))
                     .size(18.)
                     .strong(),
             );
