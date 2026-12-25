@@ -53,6 +53,7 @@ class MacPairingTest {
 
     @Test fun codeIsExplicitlyCopiedThenCancelledWithoutRevokingCurrentMac() {
         val actions = mutableListOf<String>()
+        val issuedId = "b".repeat(32)
         val endpoint = MacLink(edge) { body ->
             val obj = JSONObject(body)
             assertEquals(2, obj.getInt("v"))
@@ -64,10 +65,14 @@ class MacPairingTest {
                     val asked = (0 until obj.getJSONArray("grants").length())
                         .map { obj.getJSONArray("grants").getString(it) }
                     JSONObject().put("v", 2).put("code", code).put("expiresAt", expiry)
+                        .put("ticketId", issuedId)
                         .put("grants", strings(asked)).put("supported", strings(supported))
                         .put("unsupported", strings(listOf("nodes"))).toString()
                 }
-                "cancel" -> JSONObject().put("v", 2).put("cancelled", 1).toString()
+                "cancel" -> {
+                    assertEquals(issuedId, obj.getString("ticketId"))
+                    JSONObject().put("v", 2).put("cancelled", 1).toString()
+                }
                 "revoke" -> JSONObject().put("v", 2)
                     .put("device", obj.getString("device")).put("revoked", true).toString()
                 else -> error("unexpected action $name")
@@ -402,13 +407,22 @@ class MacPairingTest {
     }
 
     @Test fun oldServerMultiPendingCodeRefusesBlanketCancel() {
+        checkLegacyCancelGuard(2)
+    }
+
+    @Test fun oldServerSingleCodeCannotCancelOtherPhonesLaterInvites() {
+        checkLegacyCancelGuard(0)
+    }
+
+    private fun checkLegacyCancelGuard(previous: Int) {
+        val issueLabel = if (previous == 0) "生成配对码" else "重新生成配对码"
         val actions = mutableListOf<String>()
         val endpoint = MacLink(edge) { raw ->
             val body = JSONObject(raw)
             val action = body.getString("action")
             actions += action
             when (action) {
-                "status" -> statusJson(pending = 2, expiresAt = expiry).toString()
+                "status" -> statusJson(pending = previous, expiresAt = if (previous == 0) 0L else expiry).toString()
                 "issue" -> {
                     val asked = (0 until body.getJSONArray("grants").length())
                         .map { body.getJSONArray("grants").getString(it) }
@@ -422,16 +436,16 @@ class MacPairingTest {
         }
         ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, {}) } }
         ui.waitUntil(8_000) {
-            ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
+            ui.onAllNodesWithText(issueLabel).fetchSemanticsNodes().isNotEmpty()
         }
         ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
-        ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
+        ui.onNodeWithText(issueLabel).performScrollTo().performClick()
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
         }
         ui.onNodeWithText("作废配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) {
-            ui.onAllNodesWithText("不会默认作废其他待用码", substring = true)
+            ui.onAllNodesWithText("无法只作废当前配对码", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(listOf("status", "issue"), actions)

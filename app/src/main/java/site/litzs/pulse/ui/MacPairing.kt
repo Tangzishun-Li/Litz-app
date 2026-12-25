@@ -102,9 +102,9 @@ internal fun MacPairingDialog(
             action = null
             return@LaunchedEffect
         }
-        if (op == MacAction.CANCEL && cancelId == null &&
-            !(active?.pendingIds == null && active?.pending == 1)
-        ) {
+        // Another phone may issue a code after our last poll. Even a previous
+        // count of one cannot make a server-wide cancellation safe.
+        if (op == MacAction.CANCEL && cancelId == null) {
             warning = "无法只作废当前配对码：服务器未提供票据编号，不会默认作废其他待用码。请刷新状态或等待到期。"
             revokeTarget = null
             action = null
@@ -189,7 +189,8 @@ internal fun MacPairingDialog(
                     val count = next.cancelled ?: 0
                     if (old == null) {
                         status = next
-                    } else if (cancelId != null) {
+                    } else {
+                        checkNotNull(cancelId)
                         val remaining = (old.pending - maxOf(count, 1)).coerceAtLeast(0)
                         val pendingIds = old.pendingIds?.minus(cancelId)
                         status = MacStatus(
@@ -207,22 +208,6 @@ internal fun MacPairingDialog(
                             count > 1 -> "服务器已作废 $count 张待用票据；请查看设备列表核对其他待用码。"
                             count > 0 -> "已作废当前配对码（仅此码）；其他待用码不受影响。"
                             else -> "当前配对码此前已使用、失效或撤销；未改动其他待用码，请查看设备列表。"
-                        }
-                    } else {
-                        status = MacStatus(
-                            enabled = old.devices.isNotEmpty() || old.legacy,
-                            expiresAt = 0,
-                            devices = old.devices,
-                            pending = 0,
-                            legacy = old.legacy,
-                            supported = old.supported,
-                            unsupported = old.unsupported,
-                            cancelled = count,
-                        )
-                        hint = if (count > 0) {
-                            "已向旧式服务请求作废；旧服务不区分具体票据，若同时存在其他待用码可能一并失效，请核对设备列表。"
-                        } else {
-                            "服务器未找到可作废的待用配对码。"
                         }
                     }
                 }
@@ -456,9 +441,7 @@ internal fun MacPairingDialog(
                             OutlinedButton({ action = MacAction.CANCEL }, Modifier.fillMaxWidth(), enabled = !busy) {
                                 Text("作废配对码")
                             }
-                            if (current.ticketId == null &&
-                                !(current.pendingIds == null && current.pending == 1)
-                            ) {
+                            if (current.ticketId == null) {
                                 Small("服务器或旧票据未提供票据编号，无法只作废当前码；不会默认作废其他待用码，请等待到期或更新服务端后重试。",
                                     Copper, lines = 3)
                             }

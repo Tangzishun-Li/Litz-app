@@ -104,6 +104,7 @@ class DesktopGrantTests(unittest.TestCase):
         return status, json.loads(raw) if raw else None
 
     def test_matrix_filters_each_read_only_project(self):
+        desktop_grants.sync_netease_scope(self.root, "a" * 32)
         windows, win_dev = self.enroll(["monitor", "usage"])
         mac, mac_dev = self.enroll(["unread", "netease"])
         guest, guest_dev = self.enroll([])
@@ -275,6 +276,7 @@ class DesktopGrantTests(unittest.TestCase):
         self.assertEqual(401, self.send(HTTP_AUTHORIZATION="Bearer " + legacy)[0])
 
     def test_admin_netease_off_blocks_v2_invites_and_does_not_revive_grants(self):
+        desktop_grants.sync_netease_scope(self.root, "a" * 32)
         device, device_id = self.enroll(["monitor", "netease"])
         other, other_id = self.enroll(["monitor", "unread"])
         pending_netease = self.issue(["netease", "monitor"])
@@ -658,6 +660,30 @@ class DesktopGrantTests(unittest.TestCase):
             self.root, owner_b, "Bearer " + paired["token"], b'{"op":"lists"}')[0])
         self.assertEqual(403, self.pair(
             v=2, code=pending_b_net, grants=["netease"])[0])
+
+    def test_direct_first_music_read_rejects_unscoped_grants_after_upgrade(self):
+        library = self.app.db
+        self.set_netease(library, "a" * 32)
+        desktop_music.allow(self.root, library)
+        device, _ = self.enroll(["monitor", "netease"])
+        pending_net = self.issue(["netease"])
+        pending_monitor = self.issue(["monitor"])
+        state = desktop_grants._read_state(self.root)
+        state.pop("neteaseScope")
+        desktop_grants._write_state(self.root, state)
+        # Simulate a legacy installation upgraded after a change of account.
+        # No intervening pairing/status call may be needed to block this read.
+        self.set_netease(library, "b" * 32)
+        owner = self.music_owner(library, [], [])
+        with patch.object(desktop_music, "_read") as fetch:
+            for _ in range(2):
+                status, result = desktop_music.handle(
+                    self.root, owner, "Bearer " + device, b'{"op":"lists"}')
+                self.assertEqual((403, None), (status, result))
+            fetch.assert_not_called()
+        self.assertEqual(["monitor"], self.get(device)[1]["grants"])
+        self.assertEqual(401, self.pair(v=2, code=pending_net, grants=["netease"])[0])
+        self.assertEqual(200, self.pair(v=2, code=pending_monitor, grants=["monitor"])[0])
 
     def test_missing_netease_generation_cannot_authorize_old_v2_device(self):
         library = self.app.db

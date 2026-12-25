@@ -538,13 +538,9 @@ def reauthorize_netease(root, auth, scope, device):
             if current is None:
                 return 401, None
             stored = state.get("neteaseScope")
-            if stored is None:
-                # Upgrade path: bind an already-authorized store to the scope
-                # observed by desktop_music; legacy missing-scope DBs never get
-                # here because _bound_scope rejects them first.
-                state["neteaseScope"] = scope
-                _write_state(root, state)
-            elif stored != scope:
+            # A direct first read after upgrade can precede any link/status
+            # request. A missing generation cannot prove who granted access.
+            if stored != scope:
                 _shrink_netease(state)
                 state["neteaseScope"] = scope
                 _write_state(root, state)
