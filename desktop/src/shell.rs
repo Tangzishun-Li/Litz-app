@@ -115,6 +115,11 @@ impl Shell {
         }
         if page != self.current {
             match self.current {
+                Page::Devices => {
+                    if let Some(devices) = self.sessions.devices.as_mut() {
+                        devices.leave_gateway();
+                    }
+                }
                 Page::Books => {
                     if let Some(books) = self.sessions.books.as_mut() {
                         books.leave_page();

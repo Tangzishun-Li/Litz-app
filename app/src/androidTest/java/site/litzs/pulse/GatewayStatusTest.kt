@@ -208,6 +208,11 @@ class GatewayStatusTest {
                 }
             }
         }
+        ui.onNodeWithText("飞牛网关").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(Destination.GATEWAY, target.value) }
+        await("手机尚未通过验证")
+        ui.onNodeWithContentDescription("刷新网关状态").assertDoesNotExist()
+        ui.runOnIdle { target.value = Destination.DEVICES }
         ui.onNodeWithText("飞牛 NAS").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(Destination.NAS, target.value) }
         ui.onNodeWithText("线路与容器").performScrollTo().performClick()

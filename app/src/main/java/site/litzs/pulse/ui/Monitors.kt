@@ -260,6 +260,7 @@ internal fun Monitors(
             Heading("设备总览","添加第一台主机"){}
             PairingBanner{open(Destination.CONNECTION)}
             NasDeviceRow(open)
+            GatewayEntry(open)
             Shortcut(Mark.SERVER,"自托管服务","在自己的 VPS 上部署 Litz，生成手机配对码"){open(Destination.CONNECTION)}
             Notice("绑定后，在设备管理中添加 Windows 或 Linux 采集器。离线时仍可查看最后一次读数。")
             ProjectGuideLink()
@@ -407,7 +408,10 @@ internal fun Monitors(
                 }
             }
         }
-        if (!search) item { NasDeviceRow(open) }
+        if (!search) {
+            item { NasDeviceRow(open) }
+            item { GatewayEntry(open) }
+        }
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

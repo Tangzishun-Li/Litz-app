@@ -10,6 +10,9 @@ mod nodes;
 mod providers;
 mod traffic;
 
+// The NAS web session is independent of desktop monitoring credentials.
+mod nas;
+
 pub use ai::Ai;
 pub use nodes::Nodes;
 
@@ -605,6 +608,7 @@ enum Outcome {
 
 #[derive(Default)]
 pub struct Devices {
+    nas: Option<nas::Panel>,
     loaded: bool,
     blocked: bool,
     read: Option<Credentials>,
@@ -836,7 +840,17 @@ impl Devices {
         summary(cx.store, "devices", heading, detail);
     }
 
+    pub(crate) fn leave_gateway(&mut self) {
+        self.nas = None;
+    }
+
     pub fn back(&mut self) -> bool {
+        if let Some(panel) = &mut self.nas {
+            if !panel.back() {
+                self.leave_gateway();
+            }
+            return true;
+        }
         if self.pairing {
             return false;
         }
@@ -985,6 +999,12 @@ impl Devices {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
+        if let Some(panel) = &mut self.nas {
+            if panel.show(ui, cx.store) {
+                self.leave_gateway();
+            }
+            return;
+        }
         page(
             ui,
             (
@@ -1016,6 +1036,14 @@ impl Devices {
                 }
                 if let Some(message) = self.problem {
                     error(ui, message);
+                }
+                if self.form.is_none() && self.forget.is_none() {
+                    ui.horizontal_wrapped(|ui| {
+                        if primary(ui, "飞牛网关") {
+                            self.nas = Some(nas::Panel::new(read_origin(cx.store)));
+                        }
+                        muted(ui, "线路与 Docker 容器  ·  独立登录");
+                    });
                 }
                 if self.work.is_some() {
                     ui.horizontal_wrapped(|ui| {
