@@ -327,12 +327,13 @@ class MacPairingTest {
         assertEquals(MacTicketOutcome.UNKNOWN, macTicketOutcome(
             active, MacStatus(false, expiry, pending = 1),
         ))
-        val legacyTicket = MacStatus(false, expiry, code = code)
+        val issuedExpiry = expiry
+        val legacyTicket = MacStatus(false, issuedExpiry, code = code)
         assertEquals(MacTicketOutcome.PENDING, macTicketOutcome(
-            legacyTicket, MacStatus(true, expiry, pending = 1),
+            legacyTicket, MacStatus(true, issuedExpiry, pending = 1),
         ))
         assertEquals(MacTicketOutcome.UNKNOWN, macTicketOutcome(
-            legacyTicket, MacStatus(true, expiry, pending = 2),
+            legacyTicket, MacStatus(true, issuedExpiry, pending = 2),
         ))
         assertEquals(MacTicketOutcome.GONE, macTicketOutcome(
             legacyTicket, MacStatus(false, 0, pending = 0),
