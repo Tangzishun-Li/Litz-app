@@ -194,7 +194,7 @@ class GalleryTest {
                             fleetReceivedElapsed = android.os.SystemClock.elapsedRealtime(),
                         )
                     }
-                    Box(Modifier.fillMaxSize().testTag("b5-device-detail-page")) {
+                    Box(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.systemBars).testTag("b5-device-detail-page")) {
                         DeviceDetail(
                             SettingsState(
                                 fleet = Fleet.parse(
@@ -606,7 +606,10 @@ class GalleryTest {
         ui.waitUntil(10_000) { ui.onAllNodesWithTag("device-detail").fetchSemanticsNodes().isNotEmpty() }
         ui.waitUntil(10_000) { ui.onAllNodesWithText("合成首尔节点").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("device-detail").assertIsDisplayed()
-        ui.onNodeWithText("合成首尔节点").assertIsDisplayed()
+        // The page heading and summary card intentionally repeat the device name.
+        val inSummary = hasAnyAncestor(hasTestTag("device-detail-summary"))
+        ui.onNode(hasText("合成首尔节点") and inSummary, useUnmergedTree = true).assertIsDisplayed()
+        ui.onNode(hasText("在线") and inSummary, useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithTag("device-detail-summary").assertIsDisplayed()
         Assert.assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().isNotEmpty())
         Assert.assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().all { it.boundsInRoot.height > 0f })
@@ -617,6 +620,7 @@ class GalleryTest {
         capture("b5-device-detail")
         ui.onNodeWithTag("device-detail").performScrollToNode(hasText("资源明细"))
         ui.onNodeWithText("资源明细").assertIsDisplayed()
+        ui.onNodeWithTag("device-detail").performScrollToNode(hasText("处理器"))
         ui.onNodeWithText("处理器").assertIsDisplayed()
         Assert.assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
         ui.runOnIdle { extra = 0 }
