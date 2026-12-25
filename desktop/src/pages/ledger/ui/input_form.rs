@@ -242,6 +242,7 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Draft, ext: &mut Entry, book: &LocalBook
         input(ui, if ext.repeat { "下次入账 · 系统时区" } else { "交易时间 · 系统时区" },
             &mut d.at, "年-月-日 时:分", 16);
         if ext.repeat {
+            input(ui, "结束日期 · 含当天", &mut ext.until, "年-月-日，留空长期执行", 10);
             muted(ui, "从这个时间起按期入账。遇短月取月末，后续恢复原定日期。错过的日期在下次运行时补记。");
         } else {
             ui.horizontal_wrapped(|ui| {
@@ -283,7 +284,11 @@ pub(super) fn detail(ui: &mut Ui, row: &Row, entry: &Entry, book: &LocalBook, sh
         pair(ui, "发生时间", &Zone::Local.show(row.at).format(FORMAT).to_string());
         if entry.repeat {
             pair(ui, "周期", CYCLES[entry.cycle as usize]);
-            if row.at <= Utc::now() {
+            if !entry.until.trim().is_empty() { pair(ui, "结束日期 · 含当天", entry.until.trim()); }
+            let paused = entry.plan.as_ref().and_then(|id| book.plans.iter().find(|p| p.id == *id)).is_some_and(|p| !p.enabled);
+            if paused {
+                muted(ui, "此计划当前未执行，保存后可在周期记账中恢复。");
+            } else if row.at <= Utc::now() {
                 ui.colored_label(expense(ui), "下次入账时间已到。保存启用的计划时将立即入账并补记此后到期的流水。");
             }
         }

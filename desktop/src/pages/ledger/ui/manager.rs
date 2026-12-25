@@ -330,13 +330,16 @@ pub(super) fn plans(ui: &mut Ui, book: &LocalBook, a: &mut Action) {
                 muted(ui, row.account_label());
             });
             if !row.note.is_empty() { ui.label(&row.note); }
+            if let Some(d) = p.until { pair(ui, "结束日期 · 含当天", &d.to_string()); }
             if p.enabled {
                 if let Some(d) = p.next() { pair(ui, "下次入账", &format!("{d}  {}", p.clock)); }
+            } else if p.next().is_none() {
+                muted(ui, "已结束，可修改日期后恢复。");
             } else {
                 muted(ui, "已暂停");
             }
             ui.horizontal_wrapped(|ui| {
-                if button(ui, if p.enabled { "暂停" } else { "恢复" }) { go(a, Command::Pause(i)); }
+                if p.next().is_some() && button(ui, if p.enabled { "暂停" } else { "恢复" }) { go(a, Command::Pause(i)); }
                 if button(ui, "编辑") { go(a, Command::EditPlan(i)); }
                 if button(ui, "删除计划") { go(a, Command::Start(Target::DeletePlan(i))); }
             });

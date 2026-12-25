@@ -658,7 +658,8 @@ impl Ledger {
             Command::EditPlan(i) => {
                 let plan = self.local.plans.get(i).ok_or(CHANGED)?;
                 let (mut draft, mut extra) = Entry::edit(&self.local, &plan.template, true);
-                draft.at = format!("{} {}", plan.next().ok_or(WHEN)?, plan.clock);
+                draft.at = format!("{} {}", plan.scheduled_day().ok_or(WHEN)?, plan.clock);
+                extra.until = plan.until.map(|d| d.to_string()).unwrap_or_default();
                 extra.plan = Some(plan.id.clone());
                 extra.repeat = true;
                 extra.cycle = plan.cycle;
@@ -738,9 +739,11 @@ impl Ledger {
                             plan.index = plan.index.max(match plan.cycle {
                                 0 => days, 1 => days / 7, 2 => months, _ => months / 12,
                             });
+                            require(plan.next().is_some(), "计划已结束，请先修改下次入账或结束日期。")?;
                             if plan.occurrence()? < now {
                                 plan.index = plan.index.checked_add(1).ok_or(WHEN)?;
                             }
+                            require(plan.next().is_some(), "计划已结束，请先修改下次入账或结束日期。")?;
                             plan.enabled = true;
                         }
                     }

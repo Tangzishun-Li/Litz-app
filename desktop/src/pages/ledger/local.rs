@@ -103,8 +103,8 @@ impl Category {
 fn templates() -> Vec<Category> {
     let mut cats = Vec::new();
     for (kind, list) in [
-        (Kind::Expense, "餐饮 交通 购物 住房 娱乐 医疗 教育 家庭 通讯 订阅 其他"),
-        (Kind::Income, "工资 奖金 兼职 理财 退款 其他"),
+        (Kind::Expense, "餐饮 交通 购物 居住 娱乐 医疗 学习 家庭 通讯 订阅 设备 其他支出"),
+        (Kind::Income, "工资 奖金 兼职 理财 退款 其他收入"),
     ] {
         for (index, name) in list.split_whitespace().enumerate() {
             cats.push(Category {
@@ -113,6 +113,18 @@ fn templates() -> Vec<Category> {
                 icon: name.chars().take(1).collect(),
                 color: (index % COLORS.len()) as u8,
                 parent: String::new(),
+            });
+        }
+    }
+    for (parent, children) in [("餐饮", "早餐 午餐 晚餐"), ("居住", "房租")] {
+        let color = cats.iter().find(|c| c.name == parent).map_or(0, |c| c.color);
+        for name in children.split_whitespace() {
+            cats.push(Category {
+                kind: Kind::Expense,
+                name: name.into(),
+                icon: name.chars().take(1).collect(),
+                color,
+                parent: parent.into(),
             });
         }
     }
@@ -138,6 +150,8 @@ pub struct Plan {
     /// 0 daily, 1 weekly, 2 monthly, 3 yearly.
     pub cycle: u8,
     pub anchor: NaiveDate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<NaiveDate>,
     pub clock: String,
     pub index: u32,
     pub enabled: bool,
@@ -145,6 +159,10 @@ pub struct Plan {
 
 impl Plan {
     pub fn next(&self) -> Option<NaiveDate> {
+        self.scheduled_day().filter(|day| self.until.is_none_or(|end| *day <= end))
+    }
+
+    pub fn scheduled_day(&self) -> Option<NaiveDate> {
         // Always advance from the anchor. A February clamp must not turn the 31st into the 28th.
         let date = match self.cycle {
             0 => self.anchor.checked_add_days(Days::new(u64::from(self.index))),
@@ -446,7 +464,8 @@ impl LocalBook {
         for plan in &self.plans {
             require(
                 !plan.id.is_empty() && plan.id.len() <= 100 && plans.insert(&plan.id) && plan.cycle < 4
-                    && (2..=9997).contains(&plan.anchor.year()),
+                    && (2..=9997).contains(&plan.anchor.year())
+                    && plan.until.is_none_or(|d| d >= plan.anchor && d.year() <= 9997),
                 "周期计划无效。",
             )?;
             self.validate_row(&plan.template)?;

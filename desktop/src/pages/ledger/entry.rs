@@ -1,6 +1,6 @@
 //! Local input helpers. Cloud drafts continue to use the server dictionary and scope checks.
 use super::{
-    local::{id, Plan, Receipt, CYCLES, MONEY_LIMIT},
+    local::{day, id, Plan, Receipt, CYCLES, MONEY_LIMIT},
     model::*,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -138,6 +138,7 @@ pub struct Entry {
     pub preview: Option<egui::TextureHandle>,
     pub plan: Option<String>,
     pub repeat: bool,
+    pub until: String,
     pub cycle: u8,
     pub keep_writing: bool,
     pub error: Option<&'static str>,
@@ -236,7 +237,17 @@ impl Entry {
             no_budget: transfer || d.no_budget,
         };
         book.validate_row(&row)?;
+        if self.repeat {
+            self.end(Zone::Local.show(row.at).date())?;
+        }
         Ok(row)
+    }
+
+    fn end(&self, start: NaiveDate) -> Result<Option<NaiveDate>> {
+        if self.until.trim().is_empty() { return Ok(None); }
+        let until = day(&self.until)?;
+        require(until >= start, "结束日期不能早于下次入账日期。")?;
+        Ok(Some(until))
     }
 
     pub fn save_plan(&self, local: &mut LocalBook, template: Row) -> Result<()> {
@@ -246,6 +257,7 @@ impl Entry {
             id: id(),
             cycle: self.cycle,
             anchor: start.date(),
+            until: self.end(start.date())?,
             clock: start.format("%H:%M").to_string(),
             template,
             index: 0,
