@@ -13,6 +13,11 @@ import sqlite3
 import stat
 import time
 
+try:
+    from . import grants as sync_grants
+except ImportError:  # pragma: no cover - local script/CLI import
+    import grants as sync_grants
+
 KINDS = frozenset(("book", "position", "playlist", "history", "queue", "favorites",
                    "read", "star", "interest"))
 MAX_ROWS = 250_000
@@ -113,6 +118,7 @@ def new_database(path):
     reserve(path)
     with closing(connect(path)) as db:
         db.executescript(SCHEMA)
+        sync_grants.ensure(db)
         with db:
             vault = secrets.token_hex(16)
             db.execute("INSERT INTO space VALUES(1,?,NULL,0,0,0)", (vault,))
@@ -128,6 +134,8 @@ def snapshot(source, target):
     try:
         with closing(connect(target)) as db:
             db.executescript(SCHEMA)
+            sync_grants.ensure(db)
+            db.commit()
             db.execute("ATTACH DATABASE ? AS src", (source.resolve().as_uri() + "?mode=ro",))
             with db:
                 db.execute("BEGIN")
@@ -153,6 +161,8 @@ class Vault:
         private_path(self.path, False)
         with self.transaction(write=True) as db:
             ensure(db.execute("PRAGMA user_version").fetchone()[0] == 1)
+            sync_grants.ensure(db)
+            ensure(db.execute("SELECT 1 FROM space WHERE singleton=1").fetchone())
             db.execute("""CREATE TABLE IF NOT EXISTS authority (
                 space TEXT PRIMARY KEY, account TEXT NOT NULL,
                 generation INTEGER NOT NULL CHECK(generation>=0))""")
@@ -188,12 +198,14 @@ class Vault:
         with self.transaction(write=True) as db:
             initialized = db.execute("SELECT key_check IS NOT NULL FROM space").fetchone()[0]
             ensure(bool(initialized) == recovery, 409)
-            revoked = []
-            if recovery:
-                revoked = [row["device"] for row in db.execute(
-                    "SELECT device FROM devices WHERE owner=1").fetchall()]
+            owner_devices = [row["device"] for row in db.execute(
+                "SELECT device FROM devices WHERE owner=1").fetchall()]
+            revoked = owner_devices if recovery else []
             db.execute("DELETE FROM devices WHERE owner=1")
+            for device in owner_devices:
+                sync_grants.remove_device(db, device)
             db.execute("DELETE FROM codes")
+            sync_grants.clear_all_invites(db)
             if recovery:
                 generation = Vault._bump_generation(db)
                 for device in revoked:
@@ -202,21 +214,51 @@ class Vault:
             return issue(db, "R" if recovery else "O")
 
 
-def issue(db, role):
+def issue(db, role, grant_values=None):
     code = role + "-" + base64.b32encode(secrets.token_bytes(16)).decode("ascii").rstrip("=")
     expires = int(time.time()) + 900
-    db.execute("INSERT OR REPLACE INTO codes VALUES(?,?,?)", (role, digest(code), expires))
+    encoded = None if grant_values is None else sync_grants.encode(grant_values)
+    db.execute("INSERT OR REPLACE INTO codes(role,digest,expires,grants) VALUES(?,?,?,?)",
+               (role, digest(code), expires, encoded))
     return dict(code=code, expires=expires)
 
 
 def pair(db, body):
-    fields(body, "code", "check")
+    v2 = isinstance(body, dict) and ("v" in body or "grants" in body)
+    if v2:
+        fields(body, "v", "code", "check", "grants")
+        ensure(type(body["v"]) is int and body["v"] == 2)
+        try:
+            wanted = sync_grants.normalize(body["grants"])
+        except ValueError:
+            raise Rejected() from None
+    else:
+        fields(body, "code", "check")
+        wanted = None
     code = matches(body["code"], "[OMR]-[A-Z2-7]{26}", 401)
     check = matches(body["check"], "[0-9a-f]{64}")
     role = code[0]
+    _expire_codes(db)
     ticket = db.execute("SELECT * FROM codes WHERE role=?", (role,)).fetchone()
     ensure(ticket and hmac.compare_digest(ticket["digest"], digest(code))
            and int(time.time()) < ticket["expires"], 401)
+    ticket_grants = None
+    if "grants" in ticket.keys() and ticket["grants"] is not None:
+        try:
+            ticket_grants = sync_grants.decode(ticket["grants"])
+        except ValueError:
+            raise Rejected(403) from None
+    if role == "M":
+        try:
+            mirror = sync_grants.invite_grants(db, role)
+        except ValueError:
+            raise Rejected(403) from None
+        if mirror is not None and (ticket_grants is None or mirror != ticket_grants):
+            raise Rejected(403)
+        if v2:
+            ensure(ticket_grants is not None and ticket_grants == wanted, 403)
+        else:
+            ensure(ticket_grants is None, 403)
     info = db.execute("SELECT vault,key_check FROM space").fetchone()
     if info["key_check"] is None:
         ensure(role == "O", 401)
@@ -229,8 +271,19 @@ def pair(db, body):
     token = secrets.token_urlsafe(32)
     owner = role in ("O", "R")
     db.execute("INSERT INTO devices VALUES(?,?,?)", (device, owner, digest(token)))
+    if v2:
+        sync_grants.set_device(db, device, wanted, legacy=False)
+    else:
+        # Old-protocol new pairings explicitly become legacy devices; later
+        # missing grant rows are therefore corruption, never implicit legacy.
+        sync_grants.set_device(db, device, sync_grants.ALL_KINDS, legacy=True)
     db.execute("DELETE FROM codes WHERE role=?", (role,))
-    return dict(device=device, token=token, owner=owner, vault=info["vault"])
+    if role == "M":
+        sync_grants.clear_invite(db, role)
+    reply = dict(device=device, token=token, owner=owner, vault=info["vault"])
+    if v2:
+        reply.update(v=2, grants=list(wanted))
+    return reply
 
 
 def authenticate(db, bearer):
@@ -246,16 +299,34 @@ def devices(db):
                         db.execute("SELECT device,owner FROM devices ORDER BY owner DESC,device")]}
 
 
+def _expire_codes(db, now=None):
+    now = int(time.time()) if now is None else int(now)
+    rows = db.execute("SELECT role FROM codes WHERE expires <= ?", (now,)).fetchall()
+    if not rows:
+        return
+    db.execute("DELETE FROM codes WHERE expires <= ?", (now,))
+    for row in rows:
+        sync_grants.clear_invite(db, row["role"])
+
+
+def expire_codes(db, now=None):
+    """Public prune used before a rejected pair so cleanup commits even on 401."""
+
+    _expire_codes(db, now)
+
+
 def revoke(db, device):
     matches(device, "[0-9a-f]{16}")
     row = db.execute("SELECT owner FROM devices WHERE device=?", (device,)).fetchone()
     if row is not None and row["owner"]:
         db.execute("DELETE FROM codes")
+        sync_grants.clear_all_invites(db)
     db.execute("DELETE FROM devices WHERE device=?", (device,))
     if row is not None:
         generation = Vault._bump_generation(db)
         db.execute("INSERT OR REPLACE INTO revoked_devices VALUES(?,?)",
                    (device, generation))
+    sync_grants.remove_device(db, device)
     return {}
 
 
@@ -319,22 +390,69 @@ def revoked_generation(db, device):
 
 def manage(db, account, action, body):
     if action == "revoke":
-        fields(body, "device")
+        v2 = isinstance(body, dict) and ("v" in body or "grants" in body)
+        if v2:
+            fields(body, "v", "device")
+            ensure(type(body["v"]) is int and body["v"] == 2)
+        else:
+            fields(body, "device")
         ensure(account["owner"] or body["device"] == account["device"], 403)
-        return revoke(db, body["device"])
-    fields(body)
+        existed = db.execute("SELECT 1 FROM devices WHERE device=?",
+                             (body["device"],)).fetchone() is not None
+        reply = revoke(db, body["device"])
+        return ({"v": 2, "device": body["device"], "revoked": existed}
+                if v2 else reply)
+    if action == "devices" and isinstance(body, dict) and "v" in body:
+        fields(body, "v")
+        ensure(type(body["v"]) is int and body["v"] == 2)
+        rows = []
+        for row in (db.execute(
+                "SELECT device,owner FROM devices ORDER BY owner DESC,device").fetchall()
+                if account["owner"] else
+                db.execute("SELECT device,owner FROM devices WHERE device=?",
+                           (account["device"],)).fetchall()):
+            values, legacy = sync_grants.device_grants(db, row["device"])
+            rows.append(dict(device=row["device"], owner=bool(row["owner"]),
+                             grants=list(values), legacy=legacy))
+        return {"v": 2, "devices": rows}
     if action == "devices":
+        fields(body)
         return devices(db)
-    ensure(account["owner"], 403)
     if action == "invite":
+        v2 = isinstance(body, dict) and ("v" in body or "grants" in body)
+        if v2:
+            fields(body, "v", "grants")
+            ensure(type(body["v"]) is int and body["v"] == 2)
+            try:
+                wanted = sync_grants.normalize(body["grants"])
+            except ValueError:
+                raise Rejected() from None
+        else:
+            fields(body)
+        ensure(account["owner"], 403)
         ensure(db.execute("SELECT count(*) FROM devices").fetchone()[0] < MAX_DEVICES, 409)
-        return issue(db, "M")
+        _expire_codes(db)
+        ticket = issue(db, "M", wanted if v2 else None)
+        if v2:
+            sync_grants.set_invite(db, "M", wanted)
+            return ticket | {"v": 2, "grants": list(wanted)}
+        sync_grants.clear_invite(db, "M")
+        return ticket
+    v2 = isinstance(body, dict) and ("v" in body or "grants" in body)
+    if v2:
+        fields(body, "v")
+        ensure(type(body["v"]) is int and body["v"] == 2)
+    else:
+        fields(body)
+    ensure(account["owner"], 403)
     ensure(action == "cancel")
+    _expire_codes(db)
     db.execute("DELETE FROM codes WHERE role='M'")
-    return {}
+    sync_grants.clear_invite(db, "M")
+    return {"v": 2, "cancelled": True} if v2 else {}
 
 
-def push(db, body):
+def push(db, body, account=None):
     fields(body, "kind", "key", "base", "op", "box")
     category = kind(body["kind"])
     key = matches(body["key"], "[0-9a-f]{64}")
@@ -342,6 +460,8 @@ def push(db, body):
     op = matches(body["op"], "[0-9a-f]{32}")
     box = matches(body["box"], "[A-Za-z0-9_-]+")
     ensure(39 <= len(box) <= 65536, 413)
+    if account is not None and not sync_grants.allows(db, account, category):
+        raise Rejected(403)
     try:
         raw = base64.b64decode(box + "=" * (-len(box) % 4), altchars=b"-_", validate=True)
     except ValueError:
@@ -369,7 +489,7 @@ def push(db, body):
     return {"rev": rev}
 
 
-def poll(db, action, body):
+def poll(db, action, body, account=None):
     if action == "pull":
         fields(body, "kind", "after", "wait")
         cursors = {kind(body["kind"]): number(body["after"])}
@@ -377,9 +497,12 @@ def poll(db, action, body):
         fields(body, "cursors", "wait")
         cursors = body["cursors"]
         ensure(isinstance(cursors, dict) and 1 <= len(cursors) <= len(KINDS))
+        cursors = {kind(name): number(after) for name, after in cursors.items()}
+    if account is not None:
+        for name in cursors:
+            ensure(sync_grants.allows(db, account, name), 403)
     water = db.execute("SELECT rev FROM space").fetchone()[0]
     for name, after in cursors.items():
-        kind(name)
         ensure(number(after) <= water, 409)
     if action == "wait":
         changed = any(db.execute("SELECT 1 FROM objects WHERE kind=? AND rev>? LIMIT 1",

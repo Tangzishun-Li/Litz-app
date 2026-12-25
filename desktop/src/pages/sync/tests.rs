@@ -49,6 +49,348 @@ fn defaults_off_and_account_switch_cannot_send() {
 }
 
 #[test]
+fn new_selection_stays_empty_and_old_binding_is_display_only() {
+    let mut page = SyncPage::default();
+    assert!(page.server_grants.is_empty());
+    assert!(page.recovery_grants.is_empty());
+    let mut store = Store::memory();
+    page.progress(&mut store).unwrap();
+    assert!(page.server_grants.is_empty());
+    assert!(page.recovery_grants.is_empty());
+    let session = Session {
+        root: "https://sync.example.invalid/litz-sync/v1/".into(),
+        token: "A".repeat(43),
+        vault: "01".repeat(16),
+        device: "ab".repeat(8),
+        owner: true,
+        secret: wire::new_secret().unwrap(),
+        grants: None,
+    };
+    let raw = serde_json::to_string(&session).unwrap();
+    // A session on its own must not revive a missing device or vault binding.
+    let mut incomplete = Store::memory();
+    incomplete.set_secret(SECRET, Some(&raw)).unwrap();
+    let outcome = SyncPage::default().load(&incomplete);
+    assert!(matches!(outcome, Err(Fault::Store)));
+    // Restore a complete legacy binding without enabling background sync.
+    provision(&mut store, &raw, false).unwrap();
+    let mut reopened = SyncPage::default();
+    reopened.load(&store).unwrap();
+    assert!(reopened.session.as_ref().unwrap().grants.is_none());
+    assert!(reopened.server_grants.is_empty());
+    assert!(reopened.recovery_grants.is_empty());
+    // Clearing a draft never repopulates all nine kinds.
+    reopened.server_grants.push("read".into());
+    reopened.server_grants.clear();
+    assert!(reopened.server_grants.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn member_recovery_selects_grants_separately_and_preserves_state_on_rejection() {
+    let server = Relay::start();
+    let http = wire::client().unwrap();
+    let secret = wire::new_secret().unwrap();
+    let all: Vec<String> = schema::KINDS
+        .iter()
+        .map(|&(kind, _, _)| kind.to_owned())
+        .collect();
+    let owner = wire::pair_scoped(
+        &http,
+        server.root.clone(),
+        server.first.clone(),
+        secret.clone(),
+        &all,
+    )
+    .await
+    .unwrap();
+    let remote = Remote::new(&http, &owner).unwrap();
+    let invite = remote
+        .invite_scoped(&vec!["read".to_owned()])
+        .await
+        .unwrap();
+    let feed_scope = "a".repeat(64);
+    let mut store = Store::memory();
+    store.put("feeds.sync.scope.v1", &feed_scope).unwrap();
+    store
+        .publish("music", &id(), Some(list("恢复前本机修改")))
+        .unwrap();
+    let mut page = SyncPage::default();
+    page.loaded = true;
+    page.session = Some(owner.clone());
+    page.settings = Settings {
+        running: true,
+        vault: owner.vault.clone(),
+        device: owner.device.clone(),
+        ..Default::default()
+    };
+    page.settings
+        .grants
+        .insert("read".into(), feed_scope.clone());
+    page.server_grants = vec!["star".into()];
+    page.code = invite.code.clone();
+    assert!(page.recovery_grants.is_empty());
+
+    page.start(
+        &mut store,
+        Command::PairScoped(
+            server.root.clone(),
+            invite.code.clone(),
+            secret.clone(),
+            page.recovery_grants.clone(),
+        ),
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(12);
+    let failure = loop {
+        match page.progress(&mut store) {
+            Ok(()) => {
+                assert!(
+                    Instant::now() < end,
+                    "empty recovery scope was not rejected"
+                );
+                thread::sleep(Duration::from_millis(15));
+            }
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(failure, Fault::Access);
+    assert!(page.session.as_ref().unwrap().owner);
+    assert!(page.settings.running);
+    assert_eq!(
+        page.settings.grants.get("read").map(String::as_str),
+        Some(feed_scope.as_str())
+    );
+    assert_eq!(page.server_grants, vec!["star".to_string()]);
+    assert!(page.recovery_grants.is_empty());
+    assert_eq!(page.code, invite.code);
+    assert_eq!(store.pending().len(), 1);
+
+    page.recovery_grants = vec!["read".into()];
+    page.start(
+        &mut store,
+        Command::PairScoped(
+            server.root.clone(),
+            invite.code.clone(),
+            secret.clone(),
+            page.recovery_grants.clone(),
+        ),
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(12);
+    loop {
+        page.progress(&mut store).unwrap();
+        if page.job.is_none() && page.session.as_ref().is_some_and(|session| !session.owner) {
+            break;
+        }
+        assert!(Instant::now() < end, "member recovery timed out");
+        thread::sleep(Duration::from_millis(15));
+    }
+    let member = page.session.as_ref().unwrap();
+    assert!(!member.owner);
+    assert_eq!(member.grants, Some(vec!["read".into()]));
+    assert!(page.recovery_grants.is_empty());
+    assert!(page.server_grants.is_empty());
+    assert!(!page.settings.running && page.settings.grants.is_empty());
+    assert!(page.code.is_empty());
+    assert_eq!(store.pending().len(), 1);
+}
+
+#[test]
+fn daily_selection_is_bounded_by_current_device_grants_and_fails_closed() {
+    let mut store = Store::memory();
+    store.put("feeds.sync.scope.v1", &"a".repeat(64)).unwrap();
+    store
+        .put("interests.sync.scope.v1", &"b".repeat(64))
+        .unwrap();
+    let all: Grants = schema::KINDS
+        .iter()
+        .map(|&(kind, module, _)| (kind.to_owned(), engine::scope(&store, module).unwrap()))
+        .collect();
+    assert_eq!(all.len(), schema::KINDS.len());
+    let keys = |grants: &Grants| {
+        grants
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let kinds = |list: &[&str]| {
+        list.iter()
+            .map(|kind| (*kind).to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let base = Session {
+        root: "https://sync.example.invalid/litz-sync/v1/".into(),
+        token: "A".repeat(43),
+        vault: "01".repeat(16),
+        device: "ab".repeat(8),
+        owner: true,
+        secret: wire::new_secret().unwrap(),
+        grants: Some(vec!["read".into(), "star".into(), "playlist".into()]),
+    };
+    let with_grants = |grants: Option<Vec<String>>| {
+        let mut session = base.clone();
+        session.grants = grants;
+        session
+    };
+    let mut page = SyncPage::default();
+    page.loaded = true;
+    page.session = Some(with_grants(Some(vec![
+        "read".into(),
+        "star".into(),
+        "playlist".into(),
+    ])));
+    page.settings.grants = all.clone();
+    page.settings.running = true;
+    page.staged = all.clone();
+    store
+        .publish("music", &id(), Some(list("保留本机内容")))
+        .unwrap();
+    let pending = store.pending().len();
+    assert!(pending > 0);
+
+    page.progress(&mut store).unwrap();
+    assert_eq!(
+        keys(&page.settings.grants),
+        kinds(&["playlist", "read", "star"])
+    );
+    assert_eq!(page.staged, page.settings.grants);
+    assert!(page.settings.running);
+    assert_eq!(pending, store.pending().len());
+    // Offline progress with the same cached restrictions never widens the selection.
+    let cached = page.settings.grants.clone();
+    page.progress(&mut store).unwrap();
+    assert_eq!(cached, page.settings.grants);
+
+    // Explicit empty grants disable and pause daily sync but keep local content.
+    page.session = Some(with_grants(Some(vec![])));
+    page.settings.grants = all.clone();
+    page.settings.running = true;
+    page.staged = all.clone();
+    page.progress(&mut store).unwrap();
+    assert!(page.settings.grants.is_empty());
+    assert!(page.staged.is_empty());
+    assert!(!page.settings.running);
+    assert_eq!(pending, store.pending().len());
+
+    // Legacy binding (None) keeps nine-kind compatibility, without auto-selecting a draft.
+    page.session = Some(with_grants(None));
+    page.settings.grants = all.clone();
+    page.settings.running = true;
+    page.staged = Grants::new();
+    page.progress(&mut store).unwrap();
+    assert_eq!(all, page.settings.grants);
+    assert!(page.staged.is_empty());
+    assert!(page.settings.running);
+
+    // A refreshed device row tightening grants immediately removes stale selections.
+    page.session = Some(with_grants(Some(vec!["read".into(), "playlist".into()])));
+    page.settings.grants = all.clone();
+    page.settings.running = true;
+    page.staged = all.clone();
+    page.progress(&mut store).unwrap();
+    assert_eq!(keys(&page.settings.grants), kinds(&["playlist", "read"]));
+    page.finish(
+        &mut store,
+        Output::Devices(vec![wire::Device {
+            device: "ab".repeat(8),
+            owner: true,
+            grants: Some(vec!["star".into()]),
+            legacy: false,
+        }]),
+    )
+    .unwrap();
+    assert_eq!(
+        page.session.as_ref().unwrap().grants,
+        Some(vec!["star".into()])
+    );
+    assert!(page.settings.grants.is_empty());
+    assert!(page.staged.is_empty());
+    assert!(!page.settings.running);
+    let saved: Session = serde_json::from_str(&store.secret(SECRET).unwrap()).unwrap();
+    assert_eq!(saved.grants, Some(vec!["star".into()]));
+    assert_eq!(pending, store.pending().len());
+
+    // Missing grant list on a non-legacy device row is unknown and fails closed.
+    page.session = Some(with_grants(Some(vec!["read".into()])));
+    page.settings.grants = all.clone();
+    page.settings.running = true;
+    page.staged = all.clone();
+    page.finish(
+        &mut store,
+        Output::Devices(vec![wire::Device {
+            device: "ab".repeat(8),
+            owner: true,
+            grants: None,
+            legacy: false,
+        }]),
+    )
+    .unwrap();
+    assert_eq!(page.session.as_ref().unwrap().grants, Some(vec![]));
+    assert!(page.settings.grants.is_empty());
+    assert!(page.staged.is_empty());
+    assert!(!page.settings.running);
+
+    // Full nine explicit grants allow all available kinds; no auto-selection elsewhere.
+    let every: Vec<String> = schema::KINDS
+        .iter()
+        .map(|&(kind, _, _)| kind.to_owned())
+        .collect();
+    page.session = Some(with_grants(Some(every)));
+    page.settings.grants = all.clone();
+    page.settings.running = true;
+    page.staged = all.clone();
+    page.progress(&mut store).unwrap();
+    assert_eq!(all, page.settings.grants);
+    assert_eq!(all, page.staged);
+    assert!(page.settings.running);
+
+    // A new paired account resets old drafts and never pre-selects new grants.
+    page.settings.grants = all.clone();
+    page.settings.running = true;
+    page.staged = all.clone();
+    page.finish(
+        &mut store,
+        Output::Paired(with_grants(Some(vec!["book".into()]))),
+    )
+    .unwrap();
+    assert!(page.settings.grants.is_empty());
+    assert!(page.staged.is_empty());
+    assert!(!page.settings.running);
+    assert!(page.server_grants.is_empty());
+    assert_eq!(
+        page.session.as_ref().unwrap().grants,
+        Some(vec!["book".into()])
+    );
+    assert_eq!(pending, store.pending().len());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn requests_outside_session_grants_are_rejected_before_network() {
+    let http = wire::client().unwrap();
+    let session = Session {
+        root: "https://sync.example.invalid/litz-sync/v1/".into(),
+        token: "A".repeat(43),
+        vault: "01".repeat(16),
+        device: "ab".repeat(8),
+        owner: false,
+        secret: wire::new_secret().unwrap(),
+        grants: Some(vec!["read".into()]),
+    };
+    assert!(session.allows("read"));
+    assert!(!session.allows("star"));
+    let remote = Remote::new(&http, &session).unwrap();
+    let mut cursors = std::collections::BTreeMap::new();
+    cursors.insert("star".into(), 0);
+    assert_eq!(remote.wait(&cursors, 0).await, Err(Fault::Grant));
+    assert_eq!(remote.pull("star", 0).await.err(), Some(Fault::Grant));
+    let row: wire::Row = serde_json::from_value(json!({
+        "kind":"star","key":"aa".repeat(32),"op":"ff".repeat(16),"base":0,
+        "box":"AAECAwQFBgcICQoLPCC_f-ff4GvhIO7n2JoMQLa3slXFGmodDQbQ5CgINdM0cZudmqAn-UHFSoy95h1ZzHVC4DWyyrxW8k5GdZDX1MEL9krj4RZRLGSbXNyjLIxd5qwWEwdxUpuc8r8d3Jv7qpQsg4Z7szjoeUzBIRpPXYBWTomXrFH2KN1t72d25ugzwuVOIz9q-yrNatJStCuxFM64aEhss6gs1di-ml5b536U5HAipQ"
+    })).unwrap();
+    assert_eq!(remote.push(&row).await.err(), Some(Fault::Grant));
+}
+
+#[test]
 fn rejects_credentials_and_unsafe_transport() {
     for s in [
         "https://user:pass@example.invalid",

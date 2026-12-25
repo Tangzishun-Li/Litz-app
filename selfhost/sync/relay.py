@@ -111,6 +111,10 @@ class Relay:
             if action == "pair":
                 self.pairings.charge()
                 ensure(not auth)
+                # Commit expiry cleanup before a rejected pair can roll back
+                # its request transaction (401 must not leave invite grants).
+                with self.store.transaction(write=True) as db:
+                    vault.expire_codes(db)
             if action in ("pull", "wait"):
                 return self.poll(action, auth, body)
             with self.store.transaction(write=action not in READ_ONLY) as db:
@@ -118,7 +122,7 @@ class Relay:
                     return vault.pair(db, body)
                 account = vault.authenticate(db, auth)
                 if action == "push":
-                    reply = vault.push(db, body)
+                    reply = vault.push(db, body, account)
                 else:
                     reply = vault.manage(db, account, action, body)
             if action in ("push", "revoke"):
@@ -130,7 +134,7 @@ class Relay:
         while True:
             with self.store.transaction() as db:
                 account = vault.authenticate(db, auth)
-                reply = vault.poll(db, action, body)
+                reply = vault.poll(db, action, body, account)
             remaining = deadline - time.monotonic()
             if remaining <= 0 or reply.get("changed") or reply.get("rows"):
                 return reply

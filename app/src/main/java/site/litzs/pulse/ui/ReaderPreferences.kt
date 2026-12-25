@@ -186,8 +186,10 @@ internal fun ReaderPreferences(
                 ReaderSegments(listOf("无操作", "切换下一源", "先确认已读再切换"), style.nextSource) {
                     style = style.copy(nextSource = it)
                 }
-                Small(if (actions.session.localOnly) "已读与星标只保存在本机。长按可以打开文章操作。"
-                    else "已读与星标会同步到当前账号。长按可打开文章操作，取消滑动不会提交。", lines = 3)
+                Small(if (actions.session.localOnly)
+                    "星标与已读写入本机 RSS 库（当前账号仅本机，不上传）；离线可操作，联网后也不会远端写入。长按可打开文章操作。"
+                    else "星标与已读写入当前 RSS 阅读账号；离线时先保存在本机待同步，失败可在「待同步」中重试。长按可打开文章操作，取消滑动不会提交。",
+                    lines = 4)
             }
             HorizontalDivider(color = Line)
             Strong("沿用 Read You · Litz")

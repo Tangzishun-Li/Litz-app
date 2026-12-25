@@ -1,13 +1,16 @@
 package site.litzs.pulse.ui
 
 import android.widget.Toast
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.*
 import site.litzs.pulse.data.*
 
-internal const val CLOUD_HEART_HINT = "已在网易云「我喜欢的音乐」中，如需取消红心请在网易云操作"
+internal const val CLOUD_HEART_HINT =
+    "已在网易云「我喜欢的音乐」中。网易云红心由网易云账号管理、本应用只读；本机收藏本机写入，开启收藏同步后匹配项可跨设备同步，取消本机收藏不会改动它。"
 
 internal class CloudFavorite(
     val readOnly: Boolean,
@@ -15,6 +18,9 @@ internal class CloudFavorite(
     val enabled: Boolean,
     val changeLocal: () -> Unit,
     private val explain: () -> Unit,
+    val offline: Boolean = false,
+    val failed: Boolean = false,
+    val retry: (() -> Unit)? = null,
 ) {
     val liked get() = readOnly || local
     val description get() = if (readOnly) "网易云红心" else "本机收藏"
@@ -23,10 +29,18 @@ internal class CloudFavorite(
         local -> "移出本机收藏"
         else -> "加入本机收藏"
     }
+    val statusNote get() = when {
+        failed -> "保存本机收藏失败（本机写入未完成；开启收藏同步后匹配项可跨设备；网易云红心只读（网易云红心不变））；请重试。"
+        offline -> "离线或核对失败：显示上次核对的网易云红心（只读）；本机收藏本机写入并可离线使用；开启收藏同步后匹配项可跨设备。重试只重新核对红心。"
+        readOnly -> "写入位置：网易云账号「我喜欢的音乐」（本应用只读，取消请在网易云操作）；本机收藏本机写入，开启收藏同步后匹配项可跨设备同步；取消不影响网易云红心。"
+        else -> "写入位置：本机收藏库（本机写入，离线可用）；开启收藏同步后，匹配的收藏记录可跨设备同步；网易云红心仍只读且不会改动。"
+    }
 
     fun toggle() {
         if (!enabled) return
-        if (readOnly) explain() else changeLocal()
+        if (readOnly) {
+            if (offline) retry?.invoke() else explain()
+        } else changeLocal()
     }
 }
 
@@ -81,14 +95,26 @@ internal fun rememberCloudFavorite(
     val key = remember(track.key, track.source, track.kind, track.document, pointers) {
         track.cloudSongKey(pointers)
     }
+    var syncOffline by remember(api, key) { mutableStateOf(false) }
+    var syncTick by remember(api, key) { mutableIntStateOf(0) }
     // Reuse an in-flight sync while skipping songs. There is no per-track HTTP request.
-    LaunchedEffect(api, key != null) {
-        if (key != null && api != null) api.refreshHeartsQuietly()
+    LaunchedEffect(api, key != null, syncTick) {
+        if (key != null && api != null) {
+            syncOffline = try {
+                api.syncHearts()
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                true
+            }
+        }
     }
     val hearts = api?.cache?.hearts?.collectAsStateWithLifecycle()?.value.orEmpty()
     val cloud = key != null && key in hearts
     var liked by remember(track.key) { mutableStateOf<Boolean?>(null) }
     var saving by remember(track.key) { mutableStateOf(false) }
+    var failed by remember(track.key) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(track.key, catalog, saving) {
         if (!saving) liked = try {
@@ -96,20 +122,54 @@ internal fun rememberCloudFavorite(
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
     }
-    fun notice(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
-    return CloudFavorite(cloud, liked == true, !saving && (cloud || liked != null), changeLocal = {
+    val currentKey by rememberUpdatedState(track.key)
+    fun notice(text: String) {
+        runCatching {
+            val show = Runnable {
+                if (!scope.isActive || currentKey != track.key || !Part.MUSIC.enabled(app)) return@Runnable
+                runCatching { Toast.makeText(app, text, Toast.LENGTH_SHORT).show() }
+            }
+            val main = Looper.getMainLooper()
+            if (Looper.myLooper() == main) show.run()
+            else Handler(main).post(show)
+        }
+    }
+    fun changeLocal() {
         val previous = liked
         if (previous != null && !saving && Part.MUSIC.enabled(app)) {
             saving = true
+            failed = false
             scope.launch {
-                try {
+                val saved = try {
                     ListeningLibrary.like(app, track, !previous)
-                    liked = !previous
-                    if (!previous && key != null) notice("已加入本机收藏")
+                    true
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { notice("保存本机收藏时出错，请重试") }
+                catch (_: Exception) {
+                    false
+                }
                 finally { saving = false }
+                if (saved) {
+                    liked = !previous
+                    failed = false
+                    notice(
+                        if (!previous) "已加入本机收藏（本机写入，离线可用；开启收藏同步后匹配项可跨设备；网易云红心只读且不改）"
+                        else "已移出本机收藏（本机写入；开启收藏同步后匹配项可跨设备；网易云红心只读且不变）",
+                    )
+                } else {
+                    failed = true
+                    notice("保存本机收藏时出错，请重试（仅重试本机收藏）")
+                }
             }
         }
-    }, explain = { notice(CLOUD_HEART_HINT) })
+    }
+    return CloudFavorite(
+        cloud, liked == true, !saving && (cloud || liked != null),
+        changeLocal = { changeLocal() },
+        explain = { notice(CLOUD_HEART_HINT) },
+        offline = syncOffline,
+        failed = failed,
+        retry = {
+            if (failed) changeLocal() else syncTick++
+        },
+    )
 }

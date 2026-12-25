@@ -3,6 +3,7 @@
 !gateway.py
 !gateway_status.py
 !desktop.py
+!desktop_grants.py
 !desktop_music.py
 !device_access.py
 !device_profile.py

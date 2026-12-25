@@ -74,7 +74,7 @@ internal suspend fun SyncAccount.reviewGrants(
     source: SyncSource, recording: RecordingGrant, denied: String? = null,
 ): SyncAccount {
     val valid = grants.filter { (kind, granted) ->
-        kind != denied && (kind != "history" || !recording.revoked) &&
+        allowsServer(kind) && kind != denied && (kind != "history" || !recording.revoked) &&
             (!running || source.scope(kind) == granted)
     }
     return if (valid == grants) this else withAccess(valid, running)
@@ -245,7 +245,13 @@ internal object SyncRuntime {
         return current
     }
 
-    suspend fun join(context: Context, address: String, code: String, supplied: String) = edit {
+    suspend fun join(
+        context: Context,
+        address: String,
+        code: String,
+        supplied: String,
+        grants: Set<String> = emptySet(),
+    ) = edit {
         val store = SyncAccountStore(context)
         check(store.load() == null)
         val recovery = store.staged()
@@ -259,7 +265,7 @@ internal object SyncRuntime {
         }
         if (recovery != null && key != recovery.secret)
             throw SyncFault("原密钥与输入不一致，请先保管并清除上次中断配对的密钥。")
-        val account = SyncPairing.join(address, code, key)
+        val account = SyncPairing.join(address, code, key, grants)
         store.save(account)
         store.clearStaged()
     }
@@ -272,7 +278,10 @@ internal object SyncRuntime {
 
     suspend fun permissions(context: Context, expected: SyncAccount, selected: Map<String, String>, run: Boolean) = edit {
         val account = checkSession(context, expected)
-        if (account.grants != expected.grants || account.running != expected.running) throw SyncScopeChanged()
+        if (account.serverGrants != expected.serverGrants ||
+            account.grants != expected.grants || account.running != expected.running
+        ) throw SyncScopeChanged()
+        if (selected.keys.any { !account.allowsServer(it) }) throw SyncScopeChanged()
         if (run) {
             val source = SyncMapping(context)
             for ((kind, approved) in selected) {
@@ -283,10 +292,34 @@ internal object SyncRuntime {
         SyncAccountStore(context).save(account.withAccess(selected, run))
     }
 
-    suspend fun recover(context: Context, expected: SyncAccount, code: String) = edit {
+    /** Re-read this device's current grants before trusting a stale daily selection. */
+    suspend fun refreshGrants(context: Context, expected: SyncAccount): SyncAccount = edit {
+        val account = checkSession(context, expected)
+        if (account.serverGrants != expected.serverGrants) throw SyncScopeChanged()
+        val self = SyncPairing.selfDevice(account)
+        val nextServer = if (self.legacy) null else self.grants
+        val filtered = account.grants.filterKeys { kind ->
+            nextServer?.contains(kind) ?: true
+        }
+        val next = account.withAccess(filtered, account.running && filtered.isNotEmpty())
+            .withServerGrants(nextServer)
+        if (next.serverGrants != account.serverGrants ||
+            next.grants != account.grants || next.running != account.running
+        ) {
+            SyncAccountStore(context).save(next)
+        }
+        next
+    }
+
+    suspend fun recover(
+        context: Context,
+        expected: SyncAccount,
+        code: String,
+        grants: Set<String> = emptySet(),
+    ) = edit {
         val previous = checkSession(context, expected)
         require(!code.startsWith("O-"))
-        val current = SyncPairing.join(previous.endpoint, code, previous.secret)
+        val current = SyncPairing.join(previous.endpoint, code, previous.secret, grants)
         if (previous.vault != current.vault || previous.device == current.device)
             throw SyncFault("空间与原连接不符，未替换本机连接。")
         val cipher = SyncCipher(current.secret)

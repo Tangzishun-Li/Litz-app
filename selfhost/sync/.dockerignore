@@ -3,3 +3,4 @@
 !gunicorn.conf.py
 !relay.py
 !vault.py
+!grants.py

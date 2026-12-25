@@ -443,7 +443,11 @@ internal fun PlayerRoom(pairing:Pairing?,initialPage:Int=0,close:()->Unit) {
                                 if (scheduled) Tide else Print, 23.dp, if (page == 1) "歌词选项" else "播放选项")
                         }
                         if (page != 1 && options) {
-                            PlayerOptions(t, { options = false }, { PlayerFavoriteButton(favorite) { options = false } }) { PlaybackActions() }
+                            PlayerOptions(
+                                t, { options = false }, { PlayerFavoriteButton(favorite) { options = false } },
+                                note = favorite.statusNote,
+                                onRetry = favorite.retry.takeIf { favorite.offline || favorite.failed },
+                            ) { PlaybackActions() }
                         }
                     }
                 }

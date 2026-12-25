@@ -28,6 +28,7 @@ import site.litzs.pulse.data.Track
 internal fun PlayerOptions(
     track: Track, close: () -> Unit, favorite: @Composable () -> Unit,
     section: String? = null, back: (() -> Unit)? = null,
+    note: String? = null, onRetry: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val textScale = LocalDensity.current.fontScale
@@ -69,6 +70,13 @@ internal fun PlayerOptions(
                         Box(Modifier.size(32.dp).background(Panel, CircleShape), contentAlignment = Alignment.Center) {
                             Glyph(Mark.CLOSE, Quiet, 18.dp, "收起选项")
                         }
+                    }
+                }
+                if (!note.isNullOrBlank()) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp).testTag("player-favorite-note"),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Small(note, Quiet, Modifier.weight(1f), lines = 4)
+                        if (onRetry != null) TextButton(onClick = onRetry) { Text("重试") }
                     }
                 }
                 key(section) {

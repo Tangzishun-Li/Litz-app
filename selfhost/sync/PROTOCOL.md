@@ -8,6 +8,20 @@
 
 ## 配对与授权
 
+### 逐设备九类授权（兼容扩展）
+
+旧协议请求（`pair` 只有 `code`/`check`，`invite`/`devices`/`cancel` 只有 `{}`）保持原有响应形状和旧设备九类能力。新协议请求带 `"v":2`，字段必须严格匹配：
+
+| 操作 | 新协议请求体 | 说明 |
+| --- | --- | --- |
+| `invite` | `{"v":2,"grants":[KIND,...]}` | 仅管理设备；显式选择本次邀请的九类子集（允许空列表），并绑定到一次性码 |
+| `pair` | `{"v":2,"code":CODE,"check":CHECK,"grants":[KIND,...]}` | 必须显式选择并与 `M-` 邀请的类别集合一致；缺失/未知/重复/不一致分别 400/400/400/403；不消费失败兑换的码 |
+| `devices` | `{"v":2}` | 返回每台设备的 `grants`、`legacy` 标记；旧 `{}` 仍只返回原 `device`/`owner` |
+| `revoke` | `{"v":2,"device":DEVICE}` | 撤销指定设备，返回 `{"v":2,"device":DEVICE,"revoked":BOOL}`；重复撤销幂等 |
+| `cancel` | `{"v":2}` | 取消当前邀请并返回 `{"v":2,"cancelled":true}` |
+
+`grants` 合法类别严格为 `book`、`position`、`playlist`、`history`、`queue`、`favorites`、`read`、`star`、`interest`。新设备的 `push`/`pull`/`wait` 必须限制到当前设备和服务端保存的类别；未准许类别返回 `403`，不写入、不推进游标、不进入等待。`devices` v2 仅 owner 返回全部设备，普通成员只返回自己的行；旧协议 `{}` 保持原列表形状。真老库升级时一次性把既有设备写成显式 legacy 行；已升级库缺少 grants 行、缺表重建或格式异常一律按空权限拒绝，不推断全九类；旧协议新配对也写入显式 legacy 行。旧协议邀请不能被 v2 兑换，v2 邀请也不能被旧协议兑换；旧绑定、旧协议不会自动获得新协议的扩展能力。owner 恢复/owner 撤销会清理被移除设备和所有失效邀请的授权，其他成员权限不变；过期邀请同步清除授权镜像。
+
 | POST 操作 | 请求体 | 成功响应 | 权限或行为 |
 | --- | --- | --- | --- |
 | `pair` | `{"code":CODE,"check":CHECK}` | `{"device":DEVICE,"token":TOKEN,"owner":BOOL,"vault":VAULT}` | 不附原令牌。单次码，最长 900 秒 |

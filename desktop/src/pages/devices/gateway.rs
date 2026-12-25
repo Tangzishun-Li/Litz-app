@@ -15,6 +15,15 @@ const LOST: &str = "未收到有效配对结果，配对码可能已使用。请
 const BAD_TOKEN: &str = "凭据格式有误，桌面只读令牌应为 43 位";
 const GATEWAY: &str = "/pulse-edge/desktop";
 const COLLECTOR: &str = "/pulse-edge/agent";
+const SCOPED_UNSUPPORTED: &str =
+    "服务器不支持按设备选择只读范围，请先更新服务器；不会降级为全量授权";
+const SCOPED_MISMATCH: &str = "服务器返回的授权范围与所选不一致，未保存连接";
+pub(super) const GRANTS: [(&str, &str); 4] = [
+    ("monitor", "设备监控"),
+    ("usage", "AI 用量"),
+    ("unread", "RSS 未读"),
+    ("netease", "网易云歌单"),
+];
 
 pub(super) fn origin(text: &str) -> Result<String> {
     let raw = text.trim();
@@ -41,10 +50,42 @@ pub(super) struct Pairing {
     pub origin: String,
     pub mode: Mode,
     code: String,
+    scoped: bool,
+    grants: Vec<String>,
 }
 
 impl Pairing {
     pub fn new(address: &str, raw: &str, mode: Mode) -> Result<Self> {
+        Self::parse(address, raw, mode, false, Vec::new())
+    }
+
+    pub fn new_scoped(address: &str, raw: &str, mode: Mode, grants: &[String]) -> Result<Self> {
+        if mode != Mode::Pair {
+            return Self::new(address, raw, mode);
+        }
+        let mut selected: Vec<String> = grants.to_vec();
+        if selected
+            .iter()
+            .any(|g| !GRANTS.iter().any(|&(key, _)| key == g.as_str()))
+            || selected.len() > GRANTS.len()
+            || selected
+                .iter()
+                .enumerate()
+                .any(|(i, g)| selected[..i].contains(g))
+        {
+            return Err("请选择支持的只读范围（节点管理暂不支持）");
+        }
+        selected.sort();
+        Self::parse(address, raw, mode, true, selected)
+    }
+
+    fn parse(
+        address: &str,
+        raw: &str,
+        mode: Mode,
+        scoped: bool,
+        grants: Vec<String>,
+    ) -> Result<Self> {
         if raw.len() > 1200 {
             return Err(BAD_CODE);
         }
@@ -79,6 +120,8 @@ impl Pairing {
             origin: endpoint,
             mode,
             code,
+            scoped,
+            grants,
         })
     }
 
@@ -86,7 +129,11 @@ impl Pairing {
         let (path, payload) = match self.mode {
             Mode::Pair => (
                 format!("{GATEWAY}/pair"),
-                serde_json::json!({"code": self.code}),
+                if self.scoped {
+                    serde_json::json!({"v": 2, "code": self.code, "grants": self.grants})
+                } else {
+                    serde_json::json!({"code": self.code})
+                },
             ),
             Mode::Join => (
                 format!("{COLLECTOR}/join"),
@@ -109,16 +156,48 @@ impl Pairing {
         #[derive(Deserialize)]
         struct Receipt {
             token: String,
+            #[serde(default)]
+            v: Option<u32>,
+            #[serde(default)]
+            device: Option<String>,
+            #[serde(default)]
+            grants: Option<Vec<String>>,
         }
         let receipt: Receipt = net::read(self.request(&net::client()?)?, 1024)
             .await
             .map_err(|e| {
                 if e == REVOKED {
-                    "配对码已失效，或与所选授权类型不符"
+                    if self.scoped {
+                        "配对码无效或已使用，也可能服务器不支持按设备选择只读范围；请更新服务器"
+                    } else {
+                        "配对码已失效，或与所选授权类型不符"
+                    }
                 } else {
                     LOST
                 }
             })?;
+        if self.scoped {
+            if receipt.v != Some(2) || receipt.device.is_none() {
+                return Err(SCOPED_UNSUPPORTED);
+            }
+            let device = receipt.device.as_deref().unwrap_or_default();
+            if device.len() != 16
+                || !device
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return Err(SCOPED_MISMATCH);
+            }
+            let mut returned = receipt.grants.ok_or(SCOPED_MISMATCH)?;
+            returned.sort();
+            let mut unique = returned.clone();
+            unique.dedup();
+            if unique != self.grants || returned != unique {
+                return Err(SCOPED_MISMATCH);
+            }
+        } else if receipt.v.is_some() || receipt.device.is_some() || receipt.grants.is_some() {
+            return Err(SCOPED_MISMATCH);
+        }
         let keys = if self.mode == Mode::Join {
             Credentials::Agent {
                 origin: self.origin,
@@ -260,9 +339,16 @@ pub(super) struct RemoteQuota {
 pub(super) struct Report {
     version: u32,
     pub generated_at: i64,
+    #[serde(default)]
     pub nodes: Vec<Host>,
+    #[serde(default)]
     pub subscriptions: Vec<RemoteQuota>,
+    #[serde(default)]
     pub rss_unread: Option<i32>,
+    #[serde(default)]
+    pub device: Option<String>,
+    #[serde(default)]
+    pub grants: Option<Vec<String>>,
 }
 
 impl Report {
@@ -272,6 +358,18 @@ impl Report {
             || self.nodes.len() > 256
             || self.subscriptions.len() > 128
             || self.rss_unread.is_some_and(|n| n < 0)
+            || self.device.as_deref().is_some_and(|d| {
+                d.len() != 16
+                    || !d
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
+            || self.grants.as_ref().is_some_and(|g| {
+                g.len() > GRANTS.len()
+                    || g.iter()
+                        .any(|k| !GRANTS.iter().any(|&(name, _)| name == k.as_str()))
+                    || g.iter().enumerate().any(|(i, k)| g[..i].contains(k))
+            })
         {
             return Err(INVALID);
         }

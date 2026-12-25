@@ -140,7 +140,7 @@ private fun SyncDialog(close: () -> Unit) {
                     key(current?.device) {
                         if (loaded) {
                             if (current == null) JoinPanel(busy, submit, recovery)
-                            else PairedPanel(current, available, busy, submit)
+                            else PairedPanel(current, available, busy, submit) { account = it }
                         }
                     }
                 }
@@ -187,6 +187,7 @@ internal fun JoinPanel(
     var address by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
+    var grants by remember { mutableStateOf<Set<String>>(emptySet()) }
     var review by remember(staged) { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf("") }
@@ -242,14 +243,34 @@ internal fun JoinPanel(
             label = { Text("空间密钥") }, singleLine = true, enabled = !busy,
             visualTransformation = PasswordVisualTransformation(),
         )
+        if (code.isNotBlank()) {
+            Text(
+                if (code.startsWith("M-")) {
+                    "邀请授权类别（必须与邀请方选择的类别完全一致；以服务端返回为准）"
+                } else {
+                    "本次配对授权类别（显式选择，不预选；未选则无同步权限）"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            for ((kind, label) in syncKinds) {
+                FilterChip(
+                    selected = kind in grants,
+                    onClick = { grants = if (kind in grants) grants - kind else grants + kind },
+                    label = { Text(label) },
+                    enabled = !busy,
+                )
+            }
+            Text("未选择任何类别时，新设备不能读取或写入同步内容。")
+        }
         if (recovery) Text("首次配对未收到确认时，可留空以尝试本机留存的待恢复密钥。")
     }
     Button({
         submit {
-            SyncRuntime.join(context, address, code, key)
+            SyncRuntime.join(context, address, code, key, grants)
             code = ""
             key = ""
-            "配对成功。尚未启用任何类别。"
+            grants = emptySet()
+            "配对成功。本机尚未启用类别；服务端仅授权所选类别。"
         }
     }, Modifier.fillMaxWidth(), enabled = !busy && validAddress && code.matches(syncCode) && validKey) {
         Text("确认配对")
@@ -288,12 +309,21 @@ private fun moment(time: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(time))
 
 @Composable
-private fun PairedPanel(account: SyncAccount, available: Map<String, String>, busy: Boolean, submit: Submit) {
+private fun PairedPanel(
+    account: SyncAccount,
+    available: Map<String, String>,
+    busy: Boolean,
+    submit: Submit,
+    onAccount: (SyncAccount) -> Unit,
+) {
     val context = LocalContext.current.applicationContext
     val status by SyncRuntime.status.collectAsState()
     var manage by remember { mutableStateOf(false) }
-    var selected by remember(account.grants, available) {
-        mutableStateOf(account.grants.filter { (kind, scope) -> available[kind] == scope })
+    val selectedActive = account.grants.filter { (kind, scope) ->
+        account.allowsServer(kind) && available[kind] == scope
+    }
+    var selected by remember(account.grants, account.serverGrants, available) {
+        mutableStateOf(selectedActive)
     }
     Text(account.endpoint, style = MaterialTheme.typography.bodyMedium)
     Text((if (account.owner) "管理设备" else "成员设备") + " · " + account.device, fontFamily = FontFamily.Monospace)
@@ -305,28 +335,60 @@ private fun PairedPanel(account: SyncAccount, available: Map<String, String>, bu
         DevicePanel(account, busy, submit)
         return
     }
+    val serverGrants = account.serverGrants
+    if (serverGrants == null) {
+        Text("旧绑定：服务端保留原有九类兼容；不会自动勾选任何同步类别。",
+            style = MaterialTheme.typography.bodySmall)
+    } else {
+        Text("当前设备服务端授权：" + if (serverGrants.isEmpty()) "无（任何类别均不可读写）"
+            else serverGrants.joinToString("、") { syncKinds[it] ?: it },
+            style = MaterialTheme.typography.bodySmall)
+        if (serverGrants.isEmpty()) {
+            Text("当前设备未获服务端同步授权任何类别。请在管理设备上重新授权或重新配对；本机内容和未发送修改会保留。",
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    OutlinedButton({
+        submit {
+            val updated = SyncRuntime.refreshGrants(context, account)
+            onAccount(updated)
+            val grants = updated.serverGrants
+            when {
+                grants == null -> "已核对：当前设备为旧绑定，服务端保留原有九类兼容。"
+                grants.isEmpty() -> "已核对：当前设备未获服务端授权任何同步类别；本机内容保留。"
+                else -> "已核对当前设备服务端授权：" + grants.joinToString("、") { syncKinds[it] ?: it }
+            }
+        }
+    }, Modifier.fillMaxWidth(), enabled = !busy) { Text("核对当前设备授权") }
     if (account.running) {
-        Text(account.grants.keys.mapNotNull { syncKinds[it] }.joinToString("、"))
+        Text(selectedActive.keys.mapNotNull { syncKinds[it] }.joinToString("、")
+            .ifEmpty { "当前没有可同步类别" })
         Text("待上传 " + status.queued + " 项" + if (status.last > 0) " · 上次核对 " + moment(status.last) else "")
         Button({
             submit {
-                SyncRuntime.permissions(context, account, account.grants, false)
+                SyncRuntime.permissions(context, account, selectedActive, false)
                 "同步已暂停，本地内容保留。"
             }
         }, Modifier.fillMaxWidth(), enabled = !busy) { Text("暂停并调整范围") }
         OutlinedButton({
             submit {
-                SyncRuntime.permissions(context, account, account.grants, true)
+                SyncRuntime.permissions(context, account, selectedActive, true)
                 "已请求立即核对。"
             }
-        }, Modifier.fillMaxWidth(), enabled = !busy) { Text("立即同步") }
+        }, Modifier.fillMaxWidth(), enabled = !busy && selectedActive.isNotEmpty()) { Text("立即同步") }
         status.report?.let { report -> PendingPanel(account, report, busy, submit) }
     } else {
         Text("选择要双向同步的内容", style = MaterialTheme.typography.titleMedium)
         Text("仅在应用前台自动同步。断网后保留本地修改，联网时重试。关闭模块或切换账号后请重新确认范围。")
         for ((kind, label) in syncKinds) {
             val grant = available[kind]
-            val enabled = !busy && grant != null
+            val allowed = account.allowsServer(kind)
+            val enabled = !busy && grant != null && allowed
+            val reason = when {
+                !allowed -> "当前设备未获此同步类别的服务端授权，不能选择或提交。"
+                grant == null -> "模块未开启或未连接账号。"
+                else -> explanations.getValue(kind)
+            }
             Row(
                 Modifier.fillMaxWidth()
                     .toggleable(kind in selected, enabled = enabled, role = Role.Checkbox) { checked ->
@@ -337,8 +399,7 @@ private fun PairedPanel(account: SyncAccount, available: Map<String, String>, bu
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(label, style = MaterialTheme.typography.titleSmall)
-                    Text(if (grant == null) "模块未开启或未连接账号。" else explanations.getValue(kind),
-                        style = MaterialTheme.typography.bodySmall)
+                    Text(reason, style = MaterialTheme.typography.bodySmall)
                 }
                 Checkbox(kind in selected, onCheckedChange = null, enabled = enabled)
             }
@@ -461,12 +522,14 @@ private fun summary(kind: String, item: SyncItem): String {
 private fun DevicePanel(account: SyncAccount, busy: Boolean, submit: Submit) {
     val context = LocalContext.current.applicationContext
     var invite by remember { mutableStateOf<SyncInvite?>(null) }
+    var inviteGrants by remember { mutableStateOf<Set<String>>(emptySet()) }
     var devices by remember { mutableStateOf<List<SyncDevice>>(emptyList()) }
     var reveal by remember { mutableStateOf(false) }
     var revoke by remember { mutableStateOf<String?>(null) }
     var detach by remember { mutableStateOf(false) }
     var recover by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf("") }
+    var recoverGrants by remember { mutableStateOf<Set<String>>(emptySet()) }
     val current = invite
     LaunchedEffect(current) {
         if (current != null) {
@@ -484,21 +547,30 @@ private fun DevicePanel(account: SyncAccount, busy: Boolean, submit: Submit) {
     }
     if (account.owner) {
         Text("邀请另一台设备", style = MaterialTheme.typography.titleMedium)
-        Text("一次码有效 15 分钟。生成新码会作废旧码。连接需要服务地址、邀请和另行传递的空间密钥。")
+        Text("先显式选择本次邀请允许的类别；新设备兑换时也必须选择完全相同的类别，否则服务端拒绝。一次码有效 15 分钟，生成新码会作废旧码。")
+        for ((kind, label) in syncKinds) {
+            FilterChip(
+                selected = kind in inviteGrants,
+                onClick = { inviteGrants = if (kind in inviteGrants) inviteGrants - kind else inviteGrants + kind },
+                label = { Text(label) },
+                enabled = !busy,
+            )
+        }
         Button({
             submit {
                 invite = null
-                invite = SyncPairing.invite(account)
-                "请只在受信任设备上输入。"
+                invite = SyncPairing.invite(account, inviteGrants)
+                "邀请已绑定所选类别并返回服务端确认；请只在受信任设备上输入。"
             }
-        }, Modifier.fillMaxWidth(), enabled = !busy) { Text("生成一次性邀请码") }
+        }, Modifier.fillMaxWidth(), enabled = !busy && inviteGrants.isNotEmpty()) { Text("生成一次性邀请码") }
         if (current != null) {
             SecretText("邀请码", current.code)
             Text("有效至 " + moment(current.expires * 1_000))
+            Text("服务端确认的邀请范围：" + current.grants.mapNotNull { syncKinds[it] }.joinToString("、"))
         }
         TextButton({
             submit {
-                account.relay().post("cancel", JSONObject())
+                SyncPairing.cancel(account)
                 invite = null
                 "已作废待用邀请。"
             }
@@ -506,24 +578,30 @@ private fun DevicePanel(account: SyncAccount, busy: Boolean, submit: Submit) {
     }
     HorizontalDivider()
     Text("设备使用随机编号，请在另一端核对。撤销会阻止后续访问，无法清除已下载的副本和密钥。")
-    OutlinedButton({
-        submit {
-            devices = SyncPairing.list(account)
-            revoke = null
-            "已核对设备。"
-        }
-    }, Modifier.fillMaxWidth(), enabled = !busy) { Text("查询已配对设备") }
+    if (account.owner) {
+        OutlinedButton({
+            submit {
+                devices = SyncPairing.list(account)
+                revoke = null
+                "已核对设备与服务端授权类别。"
+            }
+        }, Modifier.fillMaxWidth(), enabled = !busy) { Text("查询已配对设备") }
+    } else {
+        Text("普通成员不能查询其他设备的授权类别；仅可撤销/移除本机连接。")
+    }
     for (device in devices) {
         val self = device.device == account.device
         Text(device.device + if (self) " · 本机" else if (device.owner) " · 管理设备" else " · 成员")
-        if (!self && account.owner && !device.owner) {
+        Text("授权：" + device.grants.mapNotNull { syncKinds[it] }.joinToString("、") +
+            if (device.legacy) "  ·  旧绑定（服务端保留原有九类兼容）" else "")
+        if (!self && account.owner) {
             if (revoke == device.device) {
                 Button({
                     submit {
                         SyncPairing.revoke(account, device.device)
                         devices = devices.filterNot { it.device == device.device }
                         revoke = null
-                        "已撤销这台设备。"
+                        "已按设备撤销这台设备。"
                     }
                 }, enabled = !busy) { Text("确认撤销该成员") }
                 TextButton({ revoke = null }, enabled = !busy) { Text("取消撤销") }
@@ -536,13 +614,23 @@ private fun DevicePanel(account: SyncAccount, busy: Boolean, submit: Submit) {
     OutlinedButton({ recover = !recover }, enabled = !busy) { Text("服务恢复后重新配对") }
     if (recover) {
         Text("使用同一空间的新 R- 恢复码或 M- 邀请码。保留本机内容和待办，重新选择范围后从头核对。请在自建服务上另行撤销旧设备。")
+        Text("本次重新配对的授权类别（显式选择，不预选）")
+        for ((kind, label) in syncKinds) {
+            FilterChip(
+                selected = kind in recoverGrants,
+                onClick = { recoverGrants = if (kind in recoverGrants) recoverGrants - kind else recoverGrants + kind },
+                label = { Text(label) },
+                enabled = !busy,
+            )
+        }
         OutlinedTextField(
             code, { code = it.trim().uppercase().take(64) }, label = { Text("恢复码或邀请") },
             visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !busy,
         )
         Button({
             submit {
-                SyncRuntime.recover(context, account, code)
+                SyncRuntime.recover(context, account, code, recoverGrants)
+                recoverGrants = emptySet()
                 "已重新配对，请确认同步范围。"
             }
         }, enabled = !busy && code.matches(syncCode) && !code.startsWith("O-")) { Text("恢复并重新核对") }

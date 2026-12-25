@@ -390,7 +390,7 @@ internal fun BriefDesk(
             title = { Text("简报说明") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("收藏或忽略后会补充下一条，可撤销。只在设备上计算，不上传历史或偏好，不写回 GitHub。")
+                    Text("收藏或忽略后会补充下一条，可撤销。只在设备上计算，不上传历史或偏好，不写回 GitHub；离线也可操作，失败可再次点按重试。")
                     Text("日报保存在本机 RSS 缓存；收藏、忽略和撤销随当前兴趣馆空间加密保存，不修改 GitHub Star 或原订阅。")
                     Text("插图沿用 RSS 阅读的图片开关；关闭自动载入时可在图注上方按需载入。")
                 }
