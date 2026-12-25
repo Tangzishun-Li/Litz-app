@@ -73,6 +73,10 @@ fn password(ui: &mut Ui, title: &str, value: &mut String) {
 }
 
 impl Ledger {
+    pub(crate) fn needs_renewals(&self) -> bool {
+        self.sheet == Sheet::Exchange && !self.local.private && !self.locked
+    }
+
     pub(crate) fn renewals(&mut self, suggestions: Vec<Cost>) {
         if self.sheet == Sheet::Exchange {
             self.exchange.suggestions = suggestions;

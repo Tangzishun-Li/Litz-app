@@ -63,6 +63,7 @@ private data class Launch(
     val briefToken: String? = null,
     val articleToken: String? = null,
     val beeQuick: Boolean = false,
+    val beeLocal: Boolean = false,
 )
 
 /** One delivery to the unlocked UI. Never replay a private link after re-entering the phone gate. */
@@ -161,6 +162,7 @@ class MainActivity : ComponentActivity() {
                     briefToken = briefToken,
                     articleToken = articleToken,
                     beeQuick = intent.action == BeeWidget.NEW,
+                    beeLocal = intent.action == BeeWidget.OPEN,
                 )
     }
 }
@@ -241,7 +243,12 @@ private fun RemoteControlApp(
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
-            beeQuick = if (it.beeQuick && Part.BEECOUNT in activeParts) it.serial else 0L
+            beeQuick = when {
+                Part.BEECOUNT !in activeParts -> 0L
+                it.beeQuick -> it.serial
+                it.beeLocal -> -it.serial
+                else -> 0L
+            }
             sharedText = it.sharedText?.take()?.takeIf { Part.INTERESTS in activeParts }
             incomingRule = it.ruleLink?.takeIf { Part.READER in activeParts }
             incomingMime = it.bookMime

@@ -98,6 +98,7 @@ pub struct Ledger {
     local: LocalBook,
     library: local::Library,
     exchange: exchange::Exchange,
+    mirror: exchange::mirror::Panel,
     desk: Desk,
     saved: Option<Saved>,
     loaded: Option<Box<Loaded>>,
@@ -162,6 +163,7 @@ impl Ledger {
             }
         }
         self.clock(cx, _ctx);
+        self.mirror_tick(_ctx, cx.store);
         if let Some(worker) = self.worker.as_mut() {
             let result = match worker.reply.try_recv() {
                 Ok(r) => r,

@@ -164,7 +164,8 @@ private fun DisabledCardRow(part: Part, label: String, summary: String, id: Int,
             Column(Modifier.weight(1f)) {
                 Strong(label + " · 已停用", 15, Quiet)
                 Small(summary, lines = 2)
-                Small("原配置保留，重新启用后恢复显示；移除请在系统桌面长按该卡片。", lines = 2)
+                Small(if (part == Part.BEECOUNT) "重新启用后需再次选择显示金额。长按桌面卡片可移除。"
+                    else "原配置保留，重新启用后恢复显示；移除请在系统桌面长按该卡片。", lines = 2)
             }
             TextButton(
                 onClick = onSettings,
@@ -457,7 +458,7 @@ internal fun WidgetLibrary(
                         }
                     }
             }
-            if (parts.isEmpty() && Part.DEVICES !in active) item { Notice("请先在设置中启用想放到桌面的模块。") }
+            if (parts.isEmpty() && Part.DEVICES !in active && Part.BEECOUNT !in active) item { Notice("请先在设置中启用想放到桌面的模块。") }
         } else if (choice == 1) {
             if (Part.BEECOUNT in active && beeIds.isNotEmpty()) item { BeeWidgetSample(beeIds, true, ::addBee) }
             if (Part.BEECOUNT !in active) items(beeIds, key = { "disabled-bee-$it" }) {

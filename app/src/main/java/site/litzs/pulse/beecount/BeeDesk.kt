@@ -53,6 +53,13 @@ internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L) {
         local = value
         prefs.edit().putBoolean("local", value).apply()
     }
+    // A negative entry opens the local book without starting a draft.
+    LaunchedEffect(quickEntry, local) {
+        if (local && quick && quickEntry < 0L) {
+            consumed = quickEntry
+            prefs.edit().putLong("quick", consumed).apply()
+        }
+    }
     var current by remember(owner, visible) { mutableStateOf<BeeLease?>(null) }
     if (visible) DisposableEffect(context, owner, local) {
         val window = context.beeActivity()?.window
@@ -81,7 +88,7 @@ internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L) {
     if (visible && local) {
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
             BeeLocalDesk(
-                quickEntry = if (quick) quickEntry else 0L,
+                quickEntry = if (quick && quickEntry > 0L) quickEntry else 0L,
                 consumed = {
                     consumed = it
                     prefs.edit().putLong("quick", it).apply()

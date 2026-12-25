@@ -369,7 +369,7 @@ impl Shell {
                                     self.next_ledger = std::time::Instant::now();
                                 }
                             }
-                            ui.weak("工作台和独立窗口共用此设置。开启后旁人可看到金额。");
+                            ui.weak("工作台和独立窗口共用此设置。开启后旁人可看到默认账本的金额，切换默认账本后也会显示。");
                         }
                     });
                 });

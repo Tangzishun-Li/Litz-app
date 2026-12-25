@@ -314,10 +314,12 @@ impl Shell {
             if std::mem::take(&mut self.quick_ledger) {
                 ledger.quick_entry(ctx, cx.store);
             }
-            let sources = self.sessions.devices.as_deref().into_iter().flat_map(|x| x.renewals())
-                .chain(self.sessions.ai.as_deref().into_iter().flat_map(|x| x.renewals()))
-                .chain(self.sessions.nodes.as_deref().into_iter().flat_map(|x| x.renewals()));
-            ledger.renewals(sources.collect());
+            if ledger.needs_renewals() {
+                let sources = self.sessions.devices.as_deref().into_iter().flat_map(|x| x.renewals())
+                    .chain(self.sessions.ai.as_deref().into_iter().flat_map(|x| x.renewals()))
+                    .chain(self.sessions.nodes.as_deref().into_iter().flat_map(|x| x.renewals()));
+                ledger.renewals(sources.collect());
+            }
             // Hide previously rendered totals while changing the book or its privacy settings.
             self.ledger_preview = None;
         }
