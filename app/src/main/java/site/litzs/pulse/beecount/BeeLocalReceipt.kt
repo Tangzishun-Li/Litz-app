@@ -53,7 +53,7 @@ private fun receipt(context: Context, uri: Uri): BeeReceipt {
 }
 
 @Composable
-internal fun LocalReceiptPreview(receipt: BeeReceipt) {
+internal fun LocalReceiptPreview(receipt: BeeReceipt, cover: Boolean = false) {
     val image by produceState<Bitmap?>(null, receipt) {
         value = withContext(Dispatchers.Default) {
             runCatching {
@@ -67,11 +67,15 @@ internal fun LocalReceiptPreview(receipt: BeeReceipt) {
     }
     val bitmap = image
     if (bitmap == null) Small("无法显示附件时，请重新选择原图。")
-    else Image(bitmap.asImageBitmap(), "本笔小票", Modifier.fillMaxWidth().heightIn(max = 600.dp))
+    else Image(bitmap.asImageBitmap(), if (cover) "账本封面" else "本笔小票",
+        if (cover) Modifier.fillMaxWidth().height(112.dp) else Modifier.fillMaxWidth().heightIn(max = 600.dp),
+        contentScale = if (cover) androidx.compose.ui.layout.ContentScale.Crop else androidx.compose.ui.layout.ContentScale.Fit)
 }
 
 @Composable
-internal fun LocalReceiptPicker(current: BeeReceipt?, busy: (Boolean) -> Unit, set: (BeeReceipt?) -> Unit) {
+internal fun LocalReceiptPicker(
+    current: BeeReceipt?, busy: (Boolean) -> Unit, cover: Boolean = false, set: (BeeReceipt?) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var reading by remember { mutableStateOf(false) }
@@ -90,10 +94,11 @@ internal fun LocalReceiptPicker(current: BeeReceipt?, busy: (Boolean) -> Unit, s
             }
         }
     }
-    if (current != null) LocalReceiptPreview(current)
+    if (current != null) LocalReceiptPreview(current, cover)
     if (error) Notice("无法添加附件。请选用 12 MB 以内的图片，压缩后应不超过 1.2 MB。", true)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BeeAction(if (reading) "读取中" else if (current == null) "附上小票" else "更换小票",
+        val label = if (cover) "封面图" else "小票"
+        BeeAction(if (reading) "读取中" else if (current == null) "添加$label" else "更换$label",
             Modifier.weight(1f), Panel, Print, !reading) {
             runCatching { picker.launch("image/*") }.onFailure { error = true }
         }

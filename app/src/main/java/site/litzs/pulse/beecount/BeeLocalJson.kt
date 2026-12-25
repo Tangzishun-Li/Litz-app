@@ -51,6 +51,7 @@ internal object BeeLocalJson {
         .put("schema", 1).put("id", book.id).put("name", book.name)
         .put("currency", book.currency).put("startDay", book.startDay).put("budget", book.budget)
         .put("icon", book.icon).put("color", book.color).put("cover", book.cover)
+        .apply { book.coverImage?.let { put("coverJpeg", it.data) } }
         .put("cards", strings(book.cards))
         .put("accounts", records(book.accounts.map {
             JSONObject().put("name", it.name).put("currency", it.currency).put("initial", it.initial)
@@ -92,6 +93,7 @@ internal object BeeLocalJson {
         BeeBookData(id = text("id"), name = text("name"), currency = text("currency"),
             startDay = integer("startDay"), budget = number("budget"), cards = list("cards", beeCards.size),
             icon = integer("icon"), color = integer("color"), cover = text("cover"),
+            coverImage = if (has("coverJpeg")) BeeReceipt("image/jpeg", text("coverJpeg")) else null,
             accounts = objects("accounts", 512).map {
                 BeeWallet(it.text("name"), it.text("currency"), it.number("initial"),
                     it.text("type"), it.text("rate"), it.integer("icon"), it.integer("color"))

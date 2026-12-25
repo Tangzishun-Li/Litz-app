@@ -80,7 +80,7 @@ internal object BeeLocalSchedule {
         val now = LocalDateTime.now()
         val day = now.toLocalDate()
         val ready = allowed(context)
-        val books = current.books.map { it.settle(now) }
+        val books = current.settleAll(now).books
         val remind = ready && current.reminder.isNotEmpty() && current.remindedOn != day.toString() &&
             now.toLocalTime() >= LocalTime.parse(current.reminder)
         val exceeded = if (!current.budgetNotices || !ready) emptySet() else

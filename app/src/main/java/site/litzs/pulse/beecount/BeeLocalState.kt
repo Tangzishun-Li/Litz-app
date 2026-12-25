@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -150,10 +152,9 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
             try {
                 val saved = BeeLocalVault.read(app) ?: BeeLibrary()
                 val now = LocalDateTime.now()
-                val next = saved.copy(
-                    books = saved.books.map { it.settle(now) },
-                    activeId = saved.defaultId.ifBlank { saved.activeId },
-                )
+                val next = withContext(Dispatchers.Default) {
+                    saved.settleAll(now).copy(activeId = saved.defaultId.ifBlank { saved.activeId })
+                }
                 val count = next.books.sumOf { it.entries.size } - saved.books.sumOf { it.entries.size }
                 library = if (next == saved) saved else try {
                     BeeLocalVault.save(app, next)
@@ -190,7 +191,7 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
         scope.launch {
             try {
                 val old = book
-                val updated = BeeLocalVault.save(app, next)
+                val updated = BeeLocalVault.save(app, next, previous = data)
                 library = updated
                 if (old.id != book.id || old.startDay != book.startDay) {
                     resetBook()

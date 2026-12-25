@@ -181,6 +181,10 @@ internal fun LazyListScope.localBooks(ui: BeeLocalState) {
         val selected = book.id == data.activeId
         val pinned = book.id == data.defaultId
         PanelBox(color = if (selected) SoftSea else Panel) {
+            if (!data.hidden && book.coverImage != null) {
+                LocalReceiptPreview(book.coverImage, cover = true)
+                Spacer(Modifier.height(10.dp))
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Badge(beeIcons[book.icon], beeColors[book.color], beeSurfaces[book.color])
                 Column(Modifier.weight(1f)) {
@@ -208,6 +212,8 @@ internal fun LocalBookEditor(ui: BeeLocalState, original: BeeBookData?) {
     val data = ui.data
     var name by remember { mutableStateOf(original?.name.orEmpty()) }
     var cover by remember { mutableStateOf(original?.cover.orEmpty()) }
+    var coverImage by remember { mutableStateOf(original?.coverImage) }
+    var reading by remember { mutableStateOf(false) }
     var currency by remember { mutableStateOf(original?.currency ?: "CNY") }
     var start by remember { mutableStateOf(original?.startDay?.toString() ?: "1") }
     var icon by remember { mutableIntStateOf(original?.icon ?: 0) }
@@ -215,6 +221,7 @@ internal fun LocalBookEditor(ui: BeeLocalState, original: BeeBookData?) {
     var templates by remember { mutableStateOf(true) }
     LocalField("账本名称", name) { name = it }
     LocalField("封面寄语", cover, limit = 80) { cover = it }
+    LocalReceiptPicker(coverImage, { reading = it }, cover = true) { coverImage = it }
     LocalStyle(icon, color, { icon = it }) { color = it }
     val fixed = original != null && (original.entries.isNotEmpty() || original.schedules.isNotEmpty() ||
         original.accounts.isNotEmpty() || original.budget > 0L || original.categories.any { it.budget > 0L })
@@ -222,7 +229,7 @@ internal fun LocalBookEditor(ui: BeeLocalState, original: BeeBookData?) {
     else LocalCurrency(currency) { currency = it }
     LocalField("账期每月开始日 · 1 至 28", start, limit = 2, type = KeyboardType.Number) { start = it }
     if (original == null) LocalToggle("预置常用收支分类", templates) { templates = it }
-    BeeAction("保存账本", Modifier.fillMaxWidth(), enabled = !ui.busy) {
+    BeeAction("保存账本", Modifier.fillMaxWidth(), enabled = !ui.busy && !reading) {
         val day = start.toIntOrNull()
         val title = name.trim()
         when {
@@ -231,7 +238,8 @@ internal fun LocalBookEditor(ui: BeeLocalState, original: BeeBookData?) {
             day == null || day !in 1..28 -> ui.problem = "请填写 1 至 28 的日期。"
             else -> {
                 val book = (original ?: BeeBookData(categories = if (templates) beeTemplates() else emptyList()))
-                    .copy(name = title, cover = cover.trim(), icon = icon, color = color, currency = currency, startDay = day)
+                    .copy(name = title, cover = cover.trim(), coverImage = coverImage, icon = icon, color = color,
+                        currency = currency, startDay = day)
                 if (original == null) ui.save(data.copy(books = data.books + book, activeId = book.id), "已创建并切换账本")
                 else ui.update(book, "账本已更新")
             }

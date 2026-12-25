@@ -71,7 +71,7 @@ internal object BeeLocalVault {
     }
 
     suspend fun save(
-        context: Context, next: BeeLibrary, ensureActive: () -> Unit = {},
+        context: Context, next: BeeLibrary, previous: BeeLibrary? = null, ensureActive: () -> Unit = {},
     ): BeeLibrary = withContext(Dispatchers.IO) {
         val jobContext = coroutineContext
         fun guard() {
@@ -82,9 +82,17 @@ internal object BeeLocalVault {
         synchronized(lock) {
             guard()
             val file = file(context)
-            val revision = load(file)?.revision ?: 0L
-            if (revision != next.revision) throw BeeRevisionConflict()
-            val saved = next.copy(revision = Math.incrementExact(revision))
+            val current = load(file)
+            val revision = current?.revision ?: 0L
+            val candidate = when {
+                revision == next.revision -> next
+                !matchesAfterNotifications(previous, current) -> throw BeeRevisionConflict()
+                else -> next.copy(
+                    remindedOn = checkNotNull(current).remindedOn,
+                    notified = if (next.budgetNotices) checkNotNull(current).notified else emptySet(),
+                )
+            }
+            val saved = candidate.copy(revision = Math.incrementExact(revision))
             saved.validate()
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key(revision == 0L))
@@ -117,6 +125,13 @@ internal object BeeLocalVault {
             saved
         }
     }
+
+    // A reminder can fire while the user is typing. Rebase only notification markers,
+    // never merge different transactions, budget settings, account metadata or schedules.
+    private fun matchesAfterNotifications(before: BeeLibrary?, current: BeeLibrary?): Boolean =
+        before != null && current != null && current.copy(
+            revision = before.revision, remindedOn = before.remindedOn, notified = before.notified,
+        ) == before
 
     private fun afterWrite(context: Context, saved: BeeLibrary) {
         // A secondary UI failure must never invite the user to submit a committed row twice.

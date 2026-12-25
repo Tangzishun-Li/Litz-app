@@ -120,6 +120,7 @@ internal data class BeeBookData(
     val categories: List<BeeCategory> = beeTemplates(), val tags: List<BeeLocalTag> = emptyList(),
     val schedules: List<BeePeriodical> = emptyList(), val cards: List<String> = beeCards,
     val icon: Int = 0, val color: Int = 0, val cover: String = "",
+    val coverImage: BeeReceipt? = null,
 ) {
     fun toJson(): JSONObject = BeeLocalJson.encode(this)
     companion object {
@@ -198,7 +199,9 @@ internal data class BeeLibrary(
         require(notified.size <= 64 && notified.all { it.length <= 128 })
         books.forEach { it.validate() }
         require(books.sumOf { it.entries.size } <= BEE_ROWS_LIMIT)
-        require(books.sumOf { book -> book.entries.sumOf { it.receipt?.data?.length?.toLong() ?: 0L } } <= 8_000_000L)
+        require(books.sumOf { book ->
+            (book.coverImage?.data?.length ?: 0) + book.entries.sumOf { it.receipt?.data?.length?.toLong() ?: 0L }
+        } <= 8_000_000L)
     }
 }
 
@@ -240,6 +243,7 @@ internal fun BeeBookData.validate() {
     fun validAmount(value: Long) = value in 1..BEE_MONEY_LIMIT
     require(clean(id, 128) && clean(name) && beeCurrency(currency) && startDay in 1..28)
     require(style(icon, color) && cover.length <= 80 && budget in 0..BEE_MONEY_LIMIT)
+    coverImage?.let { require(it.mime == "image/jpeg" && it.data.length in 4..1_600_000) }
     require(cards.size == cards.distinct().size && cards.all { it in beeCards })
     require(entries.size <= BEE_ROWS_LIMIT && schedules.size <= 500 && accounts.size <= 512 &&
         categories.size <= 1_024 && tags.size <= 1_024)
@@ -300,14 +304,27 @@ internal fun BeeBookData.validate() {
     }
 }
 
+/** Bound catch-up across the entire vault, including very old imported schedules. */
+internal fun BeeLibrary.settleAll(now: LocalDateTime): BeeLibrary {
+    var remaining = (BEE_ROWS_LIMIT - books.sumOf { it.entries.size }).coerceIn(0, 4_096)
+    return copy(books = books.map { book ->
+        val settled = book.settle(now, remaining)
+        remaining -= settled.entries.size - book.entries.size
+        settled
+    })
+}
+
 /** A missed run advances only in the same atomic update that persists all generated entries. */
-internal fun BeeBookData.settle(now: LocalDateTime): BeeBookData {
+internal fun BeeBookData.settle(now: LocalDateTime, available: Int = 4_096): BeeBookData {
+    val capacity = minOf(available, BEE_ROWS_LIMIT - entries.size)
+    if (capacity <= 0 || schedules.none { it.active && it.next <= now.toLocalDate() }) return this
     val generated = mutableListOf<BeeRow>()
     val ids = entries.mapTo(mutableSetOf()) { it.id }
     val rules = schedules.map { source ->
         var rule = source
         var count = 0
-        while (rule.active && count++ < 366 && rule.next.atTime(rule.template.date.toLocalTime()) <= now) {
+        while (rule.active && count++ < 366 && generated.size < capacity &&
+            rule.next.atTime(rule.template.date.toLocalTime()) <= now) {
             val row = rule.template.copy(
                 date = rule.next.atTime(rule.template.date.toLocalTime()),
                 id = "auto-" + rule.id + "-" + rule.next,
