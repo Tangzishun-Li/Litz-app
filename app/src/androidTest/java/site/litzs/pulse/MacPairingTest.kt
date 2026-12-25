@@ -609,7 +609,10 @@ class MacPairingTest {
             ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
         }
         val neutralHint = "当前配对码已使用、失效或已撤销；请查看设备列表核对，不会仅凭状态推断已连接。"
-        ui.waitUntil(20_000) {
+        // The poll runs in LaunchedEffect. Advance the Compose clock past
+        // one interval, independently of the hosted runner's wall time.
+        ui.mainClock.advanceTimeBy(8_500L)
+        ui.waitUntil(8_000) {
             ui.onAllNodesWithText(neutralHint).fetchSemanticsNodes().isNotEmpty()
         }
         ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertDoesNotExist()
@@ -619,7 +622,7 @@ class MacPairingTest {
             assertEquals(1, issueRequests.get())
             assertEquals(setOf(other), pending)
         }
-        Thread.sleep(9_500L)
+        ui.mainClock.advanceTimeBy(9_500L)
         ui.waitForIdle()
         ui.runOnIdle {
             assertEquals(2, statusRequests.get())
