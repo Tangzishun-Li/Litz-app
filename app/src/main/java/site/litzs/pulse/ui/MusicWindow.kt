@@ -289,7 +289,7 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                 }
                 Column(Modifier.weight(1f).testTag("player-strip-meta")) {
                     Strong(song.name, 15, Color.White)
-                    Small(when {
+                    val hint = when {
                         held && tucked >= .78f -> "松开隐藏"
                         held && tucked > 0f -> "下拉隐藏"
                         held && pull >= threshold -> "松开展开"
@@ -298,11 +298,25 @@ internal fun PlayerStrip(queue: (() -> Unit)? = null, open: () -> Unit) {
                         deck.error.isNotBlank() -> "播放中断，点此重试或换源"
                         deck.loading -> "正在缓冲"
                         deck.ended -> "播放结束"
-                        else -> song.artist.ifBlank { song.provider } +
-                            if (width > 354.dp && density.fontScale < 1.2f)
-                                "  ·  " + clockText(deck.position) + " / " + clockText(deck.duration)
-                            else ""
-                    }, if (deck.error.isEmpty()) Cloud else Apricot, lines = 1)
+                        else -> null
+                    }
+                    val tone = if (deck.error.isEmpty()) Cloud else Apricot
+                    val artist = song.artist.ifBlank { song.provider }
+                    if (hint != null) {
+                        Small(hint, tone, lines = 1)
+                    } else if (width > 354.dp && density.fontScale < 1.2f) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Small(artist, tone, Modifier.weight(1f, fill = false), lines = 1)
+                            Small(
+                                clockText(deck.position) + " / " + clockText(deck.duration),
+                                tone,
+                                Modifier.padding(start = 5.dp).testTag("player-strip-time"),
+                                lines = 1,
+                            )
+                        }
+                    } else {
+                        Small(artist, tone, lines = 1)
+                    }
                 }
             }
             val active = (deck.playing || deck.loading) && deck.error.isBlank()
