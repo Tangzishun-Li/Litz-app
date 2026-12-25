@@ -482,7 +482,13 @@ pub(super) fn statistics(
         }
     };
     let cur = &book.currency;
-    let days = (to - from).num_days() as i128 + 1;
+    let today = Local::now().date_naive();
+    let elapsed_end = if (from..=to).contains(&today) {
+        today
+    } else {
+        to
+    };
+    let days = (elapsed_end - from).num_days() as i128 + 1;
     if desk
         .cache
         .analysis
@@ -538,7 +544,7 @@ pub(super) fn statistics(
         });
         muted(
             ui,
-            "日均按所选区间全部自然日计算。按交易当时折算金额统计，排除转账和不计入统计的流水。",
+            format!("日均按 {days} 个自然日计算，当前区间截至今天。按交易当时折算金额统计，排除转账和不计入统计的流水。"),
         );
     });
     card(ui, |ui| {

@@ -244,7 +244,7 @@ internal fun LazyListScope.localReport(ui: BeeLocalState) {
             LocalPair("计入统计的收支", "${rows.size} 笔") { ui.flow(BeeFind(range, stats = true)) }
             LocalPair("支出笔数", "${costs.size} 笔") { ui.flow(BeeFind(range, kind = "expense", stats = true)) }
             val elapsed = if (ui.today in range) ChronoUnit.DAYS.between(range.from, ui.today) + 1 else range.length
-            LocalPair("日均支出 · $elapsed 天", ui.mask(totals.expense / elapsed))
+            LocalPair("日均支出 · $elapsed 天", ui.dailyAverage(totals.expense, elapsed))
             if (max != null) LocalPair("最大支出 · ${max.title}", ui.mask(max.baseAmount)) { ui.open(BeePane.Detail(max)) }
             listOf("环比" to previous, "同比" to yearAgo).forEach { (name, interval) ->
                 val old = ui.book.entries.filter { it.day in interval }.beeFigures()

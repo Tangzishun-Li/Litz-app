@@ -33,7 +33,7 @@ internal fun LocalLimit(ui: BeeLocalState, limit: Long, used: Long, range: BeeDa
     LocalPair(if (remaining < 0) "超支" else "剩余预算", ui.mask(kotlin.math.abs(remaining)), tint)
     if (range.to >= ui.today && remaining > 0L) {
         val days = ChronoUnit.DAYS.between(maxOf(ui.today, range.from), range.to) + 1
-        LocalPair("余下 $days 天日均可用", ui.mask(remaining / days))
+        LocalPair("余下 $days 天日均可用", ui.dailyAverage(remaining, days))
     }
 }
 

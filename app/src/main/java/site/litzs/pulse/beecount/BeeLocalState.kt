@@ -96,6 +96,15 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
     fun mask(amount: Long, currency: String = book.currency) =
         if (hidden) "••••" else (if (currency == "CNY") "¥" else "$currency ") + beePlain(amount)
 
+    fun dailyAverage(total: Long, days: Long): String {
+        if (hidden) return "••••"
+        val currency = book.currency
+        val precision = java.util.Currency.getInstance(currency).defaultFractionDigits.coerceIn(0, 4)
+        val value = java.math.BigDecimal.valueOf(total, 4)
+            .divide(java.math.BigDecimal.valueOf(days.coerceAtLeast(1L)), precision, java.math.RoundingMode.HALF_UP)
+        return (if (currency == "CNY") "¥" else "$currency ") + value.toPlainString()
+    }
+
     fun togglePrivacy() { save(data.copy(hidden = !hidden), "") }
 
     fun select(target: BeeArea) {
