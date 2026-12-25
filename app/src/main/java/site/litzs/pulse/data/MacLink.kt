@@ -73,7 +73,11 @@ internal enum class MacGrant(val wire: String, val title: String) {
     MONITOR("monitor", "设备负载"),
     USAGE("usage", "AI 额度"),
     UNREAD("unread", "RSS 未读"),
-    NETEASE("netease", "网易云读取");
+    NETEASE("netease", "网易云读取"),
+    DETAILS("details", "设备资源与趋势（需设备负载）"),
+    PROCESSES("processes", "按需读取进程占用（需设备负载）"),
+    OPS("ops", "巡检与备份记录"),
+    NAS("nas", "NAS 线路与容器");
 
     companion object {
         fun parse(value: String): MacGrant? = entries.firstOrNull { it.wire == value }
@@ -177,7 +181,7 @@ internal class MacLink(
         if (ends !in 0L..253402300799L) {
             throw MacLinkFailure("服务器返回的授权期限超出范围，未修改本机状态。")
         }
-        val supported = parseGrantArray(reply.optJSONArray("supported"))
+        val supported = combinedGrants(reply, "supported", "extraSupported")
         val unsupported = parseStrings(reply.optJSONArray("unsupported"))
         return Triple(enabled, ends, supported)
     }
@@ -219,7 +223,7 @@ internal class MacLink(
         if (returned != requested) {
             throw MacLinkFailure("服务器返回的授权类别与选择不一致，未生成配对码。")
         }
-        val supported = parseGrantArray(reply.optJSONArray("supported"))
+        val supported = combinedGrants(reply, "supported", "extraSupported")
         val unsupported = parseStrings(reply.optJSONArray("unsupported"))
         if (!returned.all { it in supported }) {
             throw MacLinkFailure("服务器返回的授权类别不受支持。")
@@ -295,10 +299,18 @@ internal class MacLink(
                 throw MacLinkFailure("服务器返回的设备编号格式无效。")
             }
             if (!seen.add(name)) throw MacLinkFailure("服务器返回了重复的设备编号。")
-            val grants = parseGrantArray(row.optJSONArray("grants"))
+            val grants = combinedGrants(row, "grants", "extraGrants")
             result += MacDevice(name, grants, legacy)
         }
         return result
+    }
+
+    private fun combinedGrants(obj: JSONObject, base: String, extra: String): Set<MacGrant> {
+        val grants = parseGrantArray(obj.optJSONArray(base))
+        if (!obj.has(extra)) return grants
+        val extensions = parseGrantArray(obj.optJSONArray(extra))
+        if (extensions.any { it in grants }) throw MacLinkFailure("服务器返回了重复的授权类别。")
+        return grants + extensions
     }
 
     private fun parseGrantArray(array: JSONArray?): Set<MacGrant> {

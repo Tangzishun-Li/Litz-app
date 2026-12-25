@@ -1,7 +1,10 @@
 //! Desktop device, quota and traffic panels. None of these modules publish to sync.
 mod ai;
 mod gateway;
+mod insights;
+use insights::{Insights, View};
 mod meter;
+mod monitor;
 mod net;
 mod nodes;
 mod providers;
@@ -230,72 +233,80 @@ enum Mark {
     Pen,
 }
 
-fn guide(ui: &mut Ui, mark: Mark, label: &str, explanation: &str) {
-    ui.horizontal_wrapped(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(36., 36.), egui::Sense::hover());
-        let ink = accent(ui);
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 10., ink.gamma_multiply(0.12));
-        let point = |x: f32, y: f32| rect.center() + egui::vec2(x, y);
-        let stroke = egui::Stroke::new(1.7_f32, ink);
-        let line = |x1, y1, x2, y2| {
-            painter.line_segment([point(x1, y1), point(x2, y2)], stroke);
-        };
-        let outline = |x1, y1, x2, y2| {
-            painter.rect_stroke(
-                egui::Rect::from_two_pos(point(x1, y1), point(x2, y2)),
-                2.,
-                stroke,
-                egui::StrokeKind::Middle,
-            );
-        };
-        match mark {
-            Mark::Screen => {
-                outline(-10., -8., 10., 5.);
-                line(0., 5., 0., 9.);
-                line(-5., 9., 5., 9.);
-            }
-            Mark::Server => {
-                for y in [-9., 1.] {
-                    outline(-10., y, 10., y + 8.);
-                    painter.circle_filled(point(-6., y + 4.), 1.4, ink);
-                }
-            }
-            Mark::Phone => {
-                outline(-6., -10., 6., 10.);
-                line(-2., 7., 2., 7.);
-            }
-            Mark::Meter => {
-                painter.circle_stroke(rect.center(), 10., stroke);
-                line(0., 0., 0., -10.);
-                line(0., 0., 8., 6.);
-            }
-            Mark::Calendar => {
-                outline(-10., -7., 10., 10.);
-                line(-10., -2., 10., -2.);
-                for x in [-5., 5.] {
-                    line(x, -10., x, -5.);
-                }
-                line(-4., 4., -1., 7.);
-                line(-1., 7., 5., 1.);
-            }
-            Mark::Import => {
-                line(0., -10., 0., 4.);
-                line(0., 4., -5., -1.);
-                line(0., 4., 5., -1.);
-                line(-9., 3., -9., 9.);
-                line(-9., 9., 9., 9.);
-                line(9., 9., 9., 3.);
-            }
-            Mark::Pen => {
-                line(-9., 9., -8., 4.);
-                line(-8., 4., 5., -9.);
-                line(5., -9., 9., -5.);
-                line(9., -5., -4., 8.);
-                line(-4., 8., -9., 9.);
-                line(0., 9., 10., 9.);
+fn mark_icon(ui: &mut Ui, mark: Mark, ink: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(36., 36.), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 10., ink.gamma_multiply(0.12));
+    let point = |x: f32, y: f32| rect.center() + egui::vec2(x, y);
+    let stroke = egui::Stroke::new(1.7_f32, ink);
+    let line = |x1, y1, x2, y2| {
+        painter.line_segment([point(x1, y1), point(x2, y2)], stroke);
+    };
+    let outline = |x1, y1, x2, y2| {
+        painter.rect_stroke(
+            egui::Rect::from_two_pos(point(x1, y1), point(x2, y2)),
+            2.,
+            stroke,
+            egui::StrokeKind::Middle,
+        );
+    };
+    match mark {
+        Mark::Screen => {
+            outline(-10., -8., 10., 5.);
+            line(-7., -1., -4., -1.);
+            line(-4., -1., -2., -4.);
+            line(-2., -4., 1., 2.);
+            line(1., 2., 3., -1.);
+            line(3., -1., 7., -1.);
+            line(0., 5., 0., 9.);
+            line(-5., 9., 5., 9.);
+        }
+        Mark::Server => {
+            for y in [-9., 1.] {
+                outline(-10., y, 10., y + 8.);
+                painter.circle_filled(point(-6., y + 4.), 1.4, ink);
             }
         }
+        Mark::Phone => {
+            outline(-6., -10., 6., 10.);
+            line(-2., 7., 2., 7.);
+        }
+        Mark::Meter => {
+            painter.circle_stroke(rect.center(), 10., stroke);
+            line(0., 0., 0., -10.);
+            line(0., 0., 8., 6.);
+        }
+        Mark::Calendar => {
+            outline(-10., -7., 10., 10.);
+            line(-10., -2., 10., -2.);
+            for x in [-5., 5.] {
+                line(x, -10., x, -5.);
+            }
+            line(-4., 4., -1., 7.);
+            line(-1., 7., 5., 1.);
+        }
+        Mark::Import => {
+            line(0., -10., 0., 4.);
+            line(0., 4., -5., -1.);
+            line(0., 4., 5., -1.);
+            line(-9., 3., -9., 9.);
+            line(-9., 9., 9., 9.);
+            line(9., 9., 9., 3.);
+        }
+        Mark::Pen => {
+            line(-9., 9., -8., 4.);
+            line(-8., 4., 5., -9.);
+            line(5., -9., 9., -5.);
+            line(9., -5., -4., 8.);
+            line(-4., 8., -9., 9.);
+            line(0., 9., 10., 9.);
+        }
+    }
+}
+
+fn guide(ui: &mut Ui, mark: Mark, label: &str, explanation: &str) {
+    ui.horizontal_wrapped(|ui| {
+        mark_icon(ui, mark, accent(ui));
         sub(ui, label);
     });
     ui.label(RichText::new(explanation).size(15.));
@@ -612,6 +623,7 @@ pub struct Devices {
     next_upload: Option<Instant>,
     last_upload: Option<i64>,
     meter: Meter,
+    insights: Insights,
 }
 
 impl Devices {
@@ -670,6 +682,7 @@ impl Devices {
     }
 
     fn apply(&mut self, store: &mut Store, report: Report) -> Result<()> {
+        self.insights.record(store, self.read.as_ref(), &report);
         store.remove(CODEX_CACHE);
         let codex = report
             .subscriptions
@@ -681,6 +694,14 @@ impl Devices {
             store.put(CODEX_CACHE, &sub).map_err(|_| SAVE_ERROR)?;
         }
         Ok(())
+    }
+
+    fn revoke_read(&mut self, store: &mut Store) {
+        self.auto_read = false;
+        self.report = None;
+        self.insights.clear(store);
+        self.revoked = true;
+        store.remove(CODEX_CACHE);
     }
 
     fn complete(
@@ -698,9 +719,7 @@ impl Devices {
                 self.auto_read = false;
             }
             if matches!(outcome, Err(net::REVOKED)) && !uploading {
-                self.report = None;
-                self.revoked = true;
-                cx.store.remove(CODEX_CACHE);
+                self.revoke_read(cx.store);
             }
         }
         match outcome? {
@@ -724,7 +743,9 @@ impl Devices {
                     self.last_upload = None;
                     cx.notice = Some("已登记，尚未上传本机负载".into());
                 } else {
+                    self.insights.clear(cx.store);
                     self.read = Some(keys);
+                    self.insights.restore(cx.store, self.read.as_ref());
                     self.revoked = false;
                     cx.notice = Some("只读连接已保存".into());
                     if let Some(report) = report {
@@ -747,11 +768,21 @@ impl Devices {
         if !self.loaded {
             self.problem = self.restore(cx.store).err();
             self.blocked = self.problem.is_some();
+            self.insights.restore(cx.store, self.read.as_ref());
             if !self.blocked && self.read.is_some() && cx.store.get::<bool>(ON_OPEN) == Some(true) {
                 self.refresh(cx.store, ctx);
             }
         }
         self.meter.tick(ctx);
+        if !self.blocked && !self.revoked && !self.pairing {
+            if let Err(e) = self.insights.tick(ctx, cx, self.read.as_ref()) {
+                if !self.uploading {
+                    self.work = None;
+                }
+                self.revoke_read(cx.store);
+                self.problem = Some(e);
+            }
+        }
         if !self.meter.running() {
             self.auto_upload = false;
         }
@@ -809,7 +840,7 @@ impl Devices {
         if self.pairing {
             return false;
         }
-        self.form.take().is_some() || self.forget.take().is_some()
+        self.form.take().is_some() || self.forget.take().is_some() || self.insights.back()
     }
 
     pub fn deactivate(&mut self, cx: &mut Context<'_>) {
@@ -834,6 +865,7 @@ impl Devices {
         } else {
             self.auto_read = false;
             self.read = None;
+            self.insights.clear(store);
             self.report = None;
             self.revoked = false;
         }
@@ -883,7 +915,7 @@ impl Devices {
         ui.horizontal_wrapped(|ui| {
             sub(ui, "服务器只读监控");
             if self.read.is_some() {
-                if primary(ui, "刷新") {
+                if self.report.is_none() && primary(ui, "刷新") {
                     self.refresh(cx.store, ui.ctx());
                 }
                 ui.checkbox(&mut self.auto_read, "本次每 30 秒刷新");
@@ -952,68 +984,36 @@ impl Devices {
         }
     }
 
-    fn dashboard(&self, ui: &mut Ui, cx: &mut Context<'_>, report: &Report) {
-        let time = now();
-        let visible: Vec<_> = report
-            .nodes
-            .iter()
-            .filter(|node| matched(cx.query, &node.name))
-            .collect();
-        let online = visible.iter().filter(|node| node.live(time)).count();
-        ui.horizontal_wrapped(|ui| {
-            sub(ui, "设备详情");
-            muted(ui, format!("{online} / {} 在线", visible.len()));
-        });
-        ui.horizontal_wrapped(|ui| {
-            if !visible.is_empty() {
-                sub(ui, format!("设备  {}", visible.len()));
-            }
-            muted(ui, format!("上次读取  {}", stamp(report.generated_at)));
-            if let Some(total) = report.rss_unread {
-                ui.label(format!("RSS 未读  {total}"));
-            }
-            if cx.store.enabled("ai")
-                && !report.subscriptions.is_empty()
-                && ui.button("查看 AI 额度").clicked()
-            {
-                cx.navigate = Some("ai".into());
-            }
-        });
-        if visible.is_empty() {
-            muted(
-                ui,
-                if report.nodes.is_empty() {
-                    "网关尚无监控设备"
-                } else {
-                    "没有匹配的设备"
-                },
-            );
-        }
-        grid(ui, &visible, |ui, _, host| {
-            let live = host.live(time);
-            ui.horizontal_wrapped(|ui| {
-                sub(ui, &host.name);
-                if live {
-                    ui.colored_label(accent(ui), "在线");
-                } else {
-                    muted(ui, "离线 · 上次采样");
-                }
-            });
-            gauge(ui, "CPU", host.cpu_percent);
-            gauge(ui, "内存", host.memory_percent);
-            muted(
-                ui,
-                host.measured_at.map_or_else(|| "尚无采样".into(), stamp),
-            );
-        });
-    }
-
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         page(
             ui,
-            ("devices", self.form.is_some() || self.forget.is_some()),
+            (
+                "devices",
+                self.form.is_some() || self.forget.is_some(),
+                self.insights.view.clone(),
+            ),
             |ui| {
-                title(ui, "设备监控");
+                let show_dashboard = self.form.is_none() && self.forget.is_none();
+                if show_dashboard && self.insights.view != View::List {
+                    if self.insights.subpage(ui, cx, self.report.as_ref())
+                        && self.work.is_none()
+                        && !self.blocked
+                    {
+                        self.refresh(cx.store, ui.ctx())
+                    }
+                    if let Some(e) = self.problem {
+                        error(ui, e)
+                    }
+                    return;
+                }
+                if let Some(report) = self.report.as_ref().filter(|_| show_dashboard) {
+                    let enabled = self.read.is_some() && self.work.is_none() && !self.blocked;
+                    if monitor::heading(ui, report.generated_at, enabled) {
+                        self.refresh(cx.store, ui.ctx());
+                    }
+                } else {
+                    title(ui, "设备监控");
+                }
                 if let Some(message) = self.problem {
                     error(ui, message);
                 }
@@ -1040,14 +1040,16 @@ impl Devices {
                         }
                     });
                 }
-                if self.form.is_none() && self.forget.is_none() {
-                    tile(ui, |ui| {
-                        ui.add_enabled_ui(!self.uploading, |ui| {
-                            self.meter.ui(ui, cx.store.dir(), cx.store.is_preview())
-                        });
+                if show_dashboard {
+                    self.insights.shortcuts(ui);
+                    self.insights.subpage(ui, cx, self.report.as_ref());
+                    ui.add_enabled_ui(!self.uploading, |ui| {
+                        self.meter.ui(ui, cx.store.dir(), cx.store.is_preview())
                     });
                     if let Some(report) = &self.report {
-                        self.dashboard(ui, cx, report);
+                        if let Some(id) = monitor::dashboard(ui, cx, report, &self.insights) {
+                            self.insights.go(View::Device(id));
+                        }
                     }
                 }
                 if self.form.is_none()

@@ -23,7 +23,9 @@ import time
 import desktop
 
 FILE = "desktop-devices.v1.json"
-SUPPORTED = ("monitor", "usage", "unread", "netease")
+BASE = ("monitor", "usage", "unread", "netease")
+EXTENDED = ("details", "processes", "ops", "nas")
+SUPPORTED = BASE + EXTENDED
 # Known read-only project without a desktop endpoint on this gateway. It is
 # reported as unsupported instead of being silently dropped or granted.
 UNSUPPORTED = ("nodes",)
@@ -82,6 +84,8 @@ def _grant_list(value):
         raise InvalidGrant("unknown")
     if len(set(value)) != len(value):
         raise InvalidGrant("duplicate")
+    if ("details" in value or "processes" in value) and "monitor" not in value:
+        raise InvalidGrant("requires_monitor")
     unsupported = sorted(item for item in value if item in UNSUPPORTED)
     if unsupported:
         raise InvalidGrant("unsupported", unsupported)
@@ -225,7 +229,8 @@ def _legacy_grants(root):
 
 def _device_rows(root, state, legacy_active=None):
     rows = [
-        {"device": device, "grants": list(row["grants"]), "legacy": False}
+        {"device": device, "grants": [g for g in row["grants"] if g in BASE],
+         "extraGrants": [g for g in row["grants"] if g in EXTENDED], "legacy": False}
         for device, row in sorted(state["devices"].items())
     ]
     if legacy_active is None:
@@ -347,7 +352,7 @@ def handle_link(root, raw):
                         if "ticketId" in row),
                     "legacy": active_legacy,
                     "devices": devices,
-                    "supported": list(SUPPORTED),
+                    "supported": list(BASE), "extraSupported": list(EXTENDED),
                     "unsupported": list(UNSUPPORTED),
                 }
                 if dirty:
@@ -379,7 +384,7 @@ def handle_link(root, raw):
                 return 200, {
                     "v": 2, "code": code, "expiresAt": until,
                     "ticketId": ticket_id, "grants": list(grants),
-                    "supported": list(SUPPORTED),
+                    "supported": list(BASE), "extraSupported": list(EXTENDED),
                     "unsupported": list(UNSUPPORTED),
                 }
             if action == "cancel":

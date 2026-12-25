@@ -282,7 +282,7 @@ docker compose exec litz python manage.py desktop-netease-on
 
 ### 按设备选择桌面只读能力
 
-同一个网关现支持多台桌面只读设备，通过 `POST /pulse-edge/desktop/link` 的新协议 `{"v":2,"action":"issue","grants":[...]}` 为新设备选择 `monitor`（监控读数）、`usage`（AI 用量）、`unread`（RSS 未读）、`netease`（网易云只读歌单）中的子集；`nodes`（节点管理）当前没有桌面接口，请求时明确返回不支持。设备用 `POST /pulse-edge/desktop/pair` 的 `{"v":2,"code":"…","grants":[...]}` 兑换专属令牌，读回 `device` 和 `grants`；手机可用 `devices`/`revoke` v2 管理并按设备撤销。旧协议单令牌绑定保持原能力和原响应形状，不会被自动扩权；旧全局 `revoke` 为故障安全会撤销全部桌面设备。详细矩阵、请求/响应样例与未支持边界见 [权限清单](grants.md)。
+同一个网关现支持多台桌面只读设备，通过 `POST /pulse-edge/desktop/link` 的新协议 `{"v":2,"action":"issue","grants":[...]}` 为新设备选择 `monitor`（监控读数）、`usage`（AI 用量）、`unread`（RSS 未读）、`netease`（网易云只读歌单）及可选的 `details`（资源与趋势）、`processes`（进程占用）、`ops`（巡检与备份）、`nas`（线路与容器）中的子集；`nodes`（节点管理）当前没有桌面接口，请求时明确返回不支持。设备用 `POST /pulse-edge/desktop/pair` 的 `{"v":2,"code":"…","grants":[...]}` 兑换专属令牌，读回 `device` 和 `grants`；手机可用 `devices`/`revoke` v2 管理并按设备撤销。旧协议单令牌绑定保持原能力和原响应形状，不会被自动扩权；旧全局 `revoke` 为故障安全会撤销全部桌面设备。详细矩阵、请求/响应样例与未支持边界见 [权限清单](grants.md)。
 
 `desktop-netease-off` 除删除旧管理员授权文件外，还会全局关闭 v2 网易云能力：剥离所有 v2 设备的 `netease`（保留监控/用量/未读等其他权限）并使含 `netease` 的待用 v2 邀请失效；`desktop-netease-on` 复开只影响后续显式签发和旧绑定，不自动恢复已撤的设备/邀请。新签发桌面只读项目默认不勾选，已有绑定不变。
 

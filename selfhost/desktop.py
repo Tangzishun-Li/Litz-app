@@ -226,6 +226,29 @@ def _node(key, item, now):
     return row
 
 
+def include_resources(rows, nodes):
+    """Additional opt-in metrics only. No raw dictionaries, account or relay data."""
+    budget = 3600  # keep the combined desktop snapshot within its 256 KiB budget
+    for row in rows:
+        if "measuredAt" not in row:
+            continue
+        sample = nodes[row["id"]]["sample"]
+        for key, maximum in (("memory_gb", 1e7), ("disk_gb", 1e10), ("disk", 100),
+                             ("rx", 1e12), ("tx", 1e12), ("cores", 100000), ("uptime", 1e12)):
+            value = sample.get(key)
+            if type(value) in (int, float) and 0 <= value <= maximum:
+                row[key] = int(value) if key in ("cores", "uptime") else value
+        history = sample.get("history")
+        if isinstance(history, list) and budget:
+            points = [[p[0], p[1]] for p in history[-min(budget, 72):]
+                      if isinstance(p, list) and len(p) == 2 and type(p[0]) is int
+                      and row["measuredAt"] - 900 <= p[0] <= row["measuredAt"]
+                      and p[0] > 0 and _percent(p[1])]
+            if points:
+                row["history"] = points
+                budget -= len(points)
+
+
 def _subscriptions(codex, now):
     if not isinstance(codex, dict) or codex.get("id") != "codex-local":
         return []

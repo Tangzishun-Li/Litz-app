@@ -220,6 +220,16 @@ impl Shell {
                     (Sync, "同步与设备"),
                     (Feeds, "RSS 订阅"),
                 ] {
+                    if p == Devices
+                        && ui
+                            .add_enabled(live(&self.store, p), egui::Button::new("巡检设置"))
+                            .clicked()
+                    {
+                        if let Some(d) = self.sessions.devices.as_mut() {
+                            d.ops_settings();
+                        }
+                        self.go(Devices);
+                    }
                     if ui
                         .add_enabled(live(&self.store, p), egui::Button::new(title))
                         .clicked()

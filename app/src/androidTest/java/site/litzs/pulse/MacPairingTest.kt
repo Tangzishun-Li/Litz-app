@@ -197,6 +197,21 @@ class MacPairingTest {
         }
     }
 
+    @Test fun desktopExtensionsAreOptInAndMergeWithTheOriginalDeviceList() {
+        val extras = listOf("details", "processes", "ops", "nas")
+        val row = deviceJson(grants = listOf("monitor")).put("extraGrants", strings(extras))
+        runBlocking {
+            val old = MacLink(edge) { statusJson().toString() }.request(MacAction.STATUS)
+            assertFalse(MacGrant.OPS in old.supported)
+            val updated = MacLink(edge) {
+                statusJson(listOf(row)).put("extraSupported", strings(extras)).toString()
+            }.request(MacAction.STATUS)
+            assertTrue(MacGrant.OPS in updated.supported)
+            assertEquals(setOf(MacGrant.MONITOR, MacGrant.DETAILS, MacGrant.PROCESSES,
+                MacGrant.OPS, MacGrant.NAS), updated.devices.single().grants)
+        }
+    }
+
     @Test fun grantSelectionIsExplicitAndServerMismatchIsRejected() {
         val bodies = mutableListOf<JSONObject>()
         val endpoint = MacLink(edge) { raw ->
