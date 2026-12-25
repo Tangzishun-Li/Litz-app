@@ -502,6 +502,9 @@ impl Music {
             if ui.add(filter_button(ui, "加入队尾", true)).clicked() {
                 add_all = true;
             }
+            if ui.add(filter_button(ui, "批量离线", false)).clicked() {
+                self.batch_save(&ids);
+            }
         });
         if play_all {
             self.play_list(ids.clone(), 0);
@@ -796,6 +799,8 @@ impl Music {
         } else {
             let rows: Vec<_> = (0..snapshot.songs.len()).collect();
             let mut recordings = songbook::Recordings {
+                online: false,
+                active_row: None,
                 panel: &mut self.panel,
                 db: &self.db,
                 matched,

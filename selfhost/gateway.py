@@ -265,7 +265,15 @@ class Gateway:
             check(re.fullmatch("[1-9][0-9]{0,2}", length) and int(length) <= desktop_music.LIMIT)
             body = env["wsgi.input"].read(int(length))
             check(isinstance(body, bytes) and len(body) == int(length))
-            status, data = desktop_music.handle(self.root, self.db, auth, body)
+            status, data = desktop_music.handle(
+                self.root, self.db, auth, body, playback=env.get("HTTP_X_LITZ_PLAYBACK") == "1")
+            if isinstance(data, AudioStream):
+                try:
+                    start("200 OK", NO_CACHE + data.headers)
+                    return data
+                except BaseException:
+                    data.close()
+                    raise
             return result(start, status, data)
         if uri == "/pulse-edge/desktop":
             return self.desktop_view(env, start)

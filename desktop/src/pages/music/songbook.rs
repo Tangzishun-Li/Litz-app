@@ -242,12 +242,12 @@ pub(super) fn cover(p: &Painter, at: Pos2, texture: Option<egui::TextureHandle>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum SongAction {
+pub(super) enum SongAction {
     Play,
     Details,
 }
 
-fn song_row(
+pub(super) fn song_row(
     ui: &mut Ui,
     i: usize,
     song: &Song,
@@ -432,6 +432,8 @@ fn song_row(
 }
 
 pub(super) struct Recordings<'a> {
+    pub online: bool,
+    pub active_row: Option<usize>,
     pub panel: &'a mut Option<details::Panel>,
     pub db: &'a Library,
     pub matched: &'a Matching,
@@ -484,13 +486,27 @@ impl Recordings<'_> {
                             self.art
                                 .track(t, self.db.stats.get(&t.id), self.profile, false)
                         });
-                        let current = selected == Some(i);
+                        let current = if self.online {
+                            self.active_row == Some(i)
+                        } else {
+                            selected == Some(i)
+                        };
                         ui.push_id(i, |ui| {
-                            match song_row(ui, i, &songs[i], texture, track.is_some(), current) {
+                            match song_row(
+                                ui,
+                                i,
+                                &songs[i],
+                                texture,
+                                self.online || track.is_some(),
+                                current,
+                            ) {
                                 Some(SongAction::Play) => clicked = Some(i),
                                 Some(SongAction::Details) => {
                                     *self.panel = Some(match track {
                                         Some(t) => details::Panel::Song(t.id.clone()),
+                                        None if self.online => {
+                                            details::Panel::Stream(songs[i].clone())
+                                        }
                                         None => details::Panel::Missing(songs[i].clone()),
                                     });
                                 }
@@ -508,8 +524,9 @@ impl Recordings<'_> {
 }
 
 impl Music {
-    pub(super) fn cloud_open_ui(&mut self, ui: &mut Ui) {
+    pub(super) fn cloud_open_ui(&mut self, ui: &mut Ui, store: &Store) {
         let view = self.cloud.view.value();
+        let available = !self.cloud.streams.is_empty();
         let Some(open) = self.cloud.open.as_mut() else {
             return;
         };
@@ -522,6 +539,18 @@ impl Music {
             || self.db.heart_entry.as_ref() == Some(&open.key);
         banner(ui, &snapshot.title, &open.key, heart, songs.len());
         let state = &mut open.songs;
+        let mut batch = false;
+        if available {
+            ui.horizontal_wrapped(|ui| {
+                muted(ui, "播放来源");
+                if online::route_picker(ui, &mut self.db.music_route) {
+                    self.dirty = true;
+                    state.filter = Filter::All;
+                }
+            });
+        }
+        let online = available && self.db.music_route != online::Route::Library;
+        let end_online = self.online.is_some() && self.db.music_route == online::Route::Library;
         let mut play = None;
         let mut save = false;
         let mut rows = Vec::new();
@@ -533,7 +562,7 @@ impl Music {
             } else if width < 830. {
                 (width - 335.).min(340.)
             } else {
-                width - 566.
+                width - 626.
             };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -547,8 +576,16 @@ impl Music {
                 );
                 for (mode, label, n) in [
                     (Filter::All, "全部", songs.len()),
-                    (Filter::Ready, "可播放", matched.playable.len()),
-                    (Filter::Missing, "待匹配", matched.missing()),
+                    (
+                        Filter::Ready,
+                        if online { "已匹配" } else { "可播放" },
+                        matched.playable.len(),
+                    ),
+                    (
+                        Filter::Missing,
+                        if online { "仅在线" } else { "待匹配" },
+                        matched.missing(),
+                    ),
                 ] {
                     let text = if width < 355. {
                         label.to_string()
@@ -563,15 +600,22 @@ impl Music {
                     }
                 }
                 rows = state.rows(songs, matched);
-                let ready = rows.iter().filter(|&&i| matched.slots[i].is_some()).count();
+                let local = rows.iter().filter(|&&i| matched.slots[i].is_some()).count();
+                let ready = if online { rows.len() } else { local };
                 let mut buttons = |ui: &mut Ui| {
                     ui.spacing_mut().item_spacing.x = 8.;
                     if ready > 0 {
                         if primary(ui, &format!("播放 {ready} 首"))
-                            .on_hover_text("按歌单顺序播放筛选结果中已匹配的歌曲")
+                            .on_hover_text("按歌单顺序播放筛选结果中的歌曲")
                             .clicked()
                         {
-                            play = rows.iter().copied().find(|&i| matched.slots[i].is_some());
+                            play = rows
+                                .iter()
+                                .copied()
+                                .find(|&i| online || matched.slots[i].is_some());
+                        }
+                        if local == 0 {
+                            return;
                         }
                         save = ui
                             .add(
@@ -583,8 +627,20 @@ impl Music {
                                 .corner_radius(16),
                             )
                             .on_hover_text(format!(
-                                "将当前结果中的 {ready} 首可播放歌曲存为本机歌单"
+                                "将当前结果中的 {local} 首已匹配歌曲存为本机歌单"
                             ))
+                            .clicked();
+                        batch = ui
+                            .add(filter_button(
+                                ui,
+                                if width < 400. {
+                                    "离线"
+                                } else {
+                                    "批量离线"
+                                },
+                                false,
+                            ))
+                            .on_hover_text(format!("保存当前结果中 {local} 首已匹配的个人曲库录音"))
                             .clicked();
                     }
                 };
@@ -609,7 +665,7 @@ impl Music {
                 }
                 return;
             }
-            if !rows.iter().any(|&i| matched.slots[i].is_some()) {
+            if !online && !rows.iter().any(|&i| matched.slots[i].is_some()) {
                 ui.label(
                     RichText::new(
                         "在本机或飞牛曲库添加对应的录音后即可播放。多个版本无法自动匹配。",
@@ -619,6 +675,8 @@ impl Music {
                 );
             }
             let mut recordings = Recordings {
+                online,
+                active_row: self.online.as_ref().and_then(|s| s.active_row(&open.key)),
                 panel: &mut self.panel,
                 db: &self.db,
                 matched,
@@ -636,7 +694,22 @@ impl Music {
                 play = Some(i);
             }
         });
-        if let Some(start) = play {
+        if end_online {
+            self.cancel_player();
+            return;
+        }
+        if batch {
+            let (ids, _) = selection(&rows, matched, 0);
+            if ids.is_empty() {
+                self.tell("当前结果没有可离线的曲库录音");
+            } else {
+                self.batch_save(&ids);
+            }
+        } else if let Some(start) = play {
+            if online {
+                self.play_cloud_rows(store, &rows, start);
+                return;
+            }
             let (ids, index) = selection(&rows, matched, start);
             self.play_list(ids, index);
         } else if save {

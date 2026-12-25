@@ -43,6 +43,9 @@ pub(super) fn clock(ms: u64) -> String {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) enum Source {
     Local(PathBuf),
+    /// Display metadata for a transient session only. No URL or auth in the library.
+    #[serde(skip)]
+    Online,
     Nas {
         account: String,
         song: String,
@@ -75,6 +78,7 @@ impl Track {
     }
     pub fn label(&self) -> &'static str {
         match self.source {
+            Source::Online => "网易云在线",
             Source::Local(_) => "本地",
             Source::Nas { .. } => "飞牛",
         }
@@ -87,6 +91,7 @@ impl Track {
     }
     pub fn accessible(&self, account: Option<&str>) -> bool {
         match &self.source {
+            Source::Online => false,
             Source::Local(_) => true,
             Source::Nas { account: a, .. } => Some(a.as_str()) == account,
         }
@@ -379,6 +384,9 @@ pub(super) struct Library {
     pub hidden: bool,
     pub nas_art: bool,
     pub skip_history: bool,
+    pub music_route: super::online::Route,
+    pub music_ipv4: bool,
+    pub lyric_size: u8,
     pub nas_account: Option<String>,
     pub heart_entry: Option<String>,
 }
@@ -395,6 +403,9 @@ impl Default for Library {
             hidden: false,
             nas_art: true,
             skip_history: false,
+            music_route: Default::default(),
+            music_ipv4: false,
+            lyric_size: 21,
             nas_account: None,
             heart_entry: None,
         }

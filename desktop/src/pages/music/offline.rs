@@ -18,6 +18,10 @@ pub(super) struct Offline {
     job: Option<Job<NamedTempFile>>,
     id: String,
     progress: Arc<AtomicUsize>,
+    pending: std::collections::VecDeque<String>,
+    failures: BTreeMap<String, &'static str>,
+    done: usize,
+    total_bytes: Arc<AtomicUsize>,
     summary: Option<(Vec<String>, u64)>,
 }
 
@@ -28,6 +32,7 @@ impl Offline {
 
     fn filename(t: &Track) -> String {
         let scope = match &t.source {
+            Source::Online => "online",
             Source::Local(_) => "local",
             Source::Nas { account, .. } => account,
         };
@@ -91,19 +96,45 @@ impl Offline {
     }
 
     pub fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || !self.pending.is_empty()
+    }
+
+    fn enqueue(&mut self, ids: &[String], db: &Library) -> usize {
+        if !self.busy() {
+            self.done = 0;
+        }
+        let mut known: BTreeSet<_> = self.pending.iter().cloned().collect();
+        known.insert(self.id.clone());
+        let before = self.pending.len();
+        for id in ids {
+            if db.tracks.contains_key(id) && known.insert(id.clone()) {
+                self.failures.remove(id);
+                self.pending.push_back(id.clone());
+            }
+        }
+        self.pending.len() - before
+    }
+
+    fn skip(&mut self, id: &str) {
+        self.pending.retain(|i| i != id);
+        self.failures.remove(id);
+        if self.id == id {
+            self.job = None;
+            self.id.clear();
+        }
     }
 
     pub fn cancel(&mut self) {
+        self.pending.clear();
+        self.failures.clear();
+        self.done = 0;
         self.job = None;
         self.id.clear();
     }
 
     pub fn remove(&mut self, t: &Track) -> Outcome<()> {
         self.refresh();
-        if self.id == t.id {
-            self.cancel();
-        }
+        self.skip(&t.id);
         if let Some((path, _)) = self.saved(t) {
             fs::remove_file(path).map_err(|_| "暂时无法清除离线副本，请停止播放后重试")?;
         }
@@ -111,7 +142,7 @@ impl Offline {
     }
 
     fn start(&mut self, t: &Track, profile: Option<&Profile>) -> Outcome<()> {
-        if self.busy() {
+        if self.job.is_some() {
             return Err("已有歌曲正在保存");
         }
         if !t.accessible(profile.map(Profile::scope)) {
@@ -127,6 +158,8 @@ impl Offline {
             .cloned();
         self.progress = Arc::default();
         let progress = self.progress.clone();
+        self.total_bytes = Arc::default();
+        let total = self.total_bytes.clone();
         self.id = t.id.clone();
         self.job = Some(Job::run(move |stop| {
             let root = path.parent().ok_or(DISK)?;
@@ -135,13 +168,17 @@ impl Offline {
                 return Err(DISK);
             }
             let mut temp = NamedTempFile::new_in(root).map_err(|_| DISK)?;
-            let mut append = |part: &[u8], _: Option<u64>| {
+            let mut append = |part: &[u8], size: Option<u64>| {
+                if let Some(n) = size {
+                    total.store(n as usize, Ordering::Relaxed);
+                }
                 stop.check()?;
                 temp.write_all(part).map_err(|_| DISK)?;
                 progress.fetch_add(part.len(), Ordering::Relaxed);
                 Ok(())
             };
             match &track.source {
+                Source::Online => return Err(INVALID),
                 Source::Local(path) => {
                     let mut f = File::open(path).map_err(|_| "找不到原文件，请先连接存储设备")?;
                     let source = f.metadata().map_err(|_| INVALID)?;
@@ -205,11 +242,125 @@ impl Music {
     }
 
     pub(super) fn poll_offline(&mut self) {
-        match self.offline.poll(&self.db) {
-            Some(Ok(())) => self.tell("已保存到这台电脑，播放时优先使用离线副本"),
-            Some(Err(e)) if e != work::CANCELLED => self.tell(e),
-            _ => {}
+        let jobs = &mut self.offline;
+        if jobs.job.is_some() {
+            let id = jobs.id.clone();
+            match jobs.poll(&self.db) {
+                None => return,
+                Some(Ok(())) => jobs.done += 1,
+                Some(Err(e)) if e != work::CANCELLED => {
+                    jobs.failures.insert(id, e);
+                }
+                _ => {}
+            }
+        } else if jobs.pending.is_empty() {
+            return;
         }
+        // Keep disk probes bounded even for a playlist of thousands of cached songs.
+        for _ in 0..16 {
+            let Some(id) = jobs.pending.pop_front() else {
+                self.notice = Some(format!(
+                    "离线任务结束 · 已就绪 {} 首 · 失败 {} 首",
+                    jobs.done,
+                    jobs.failures.len()
+                ));
+                break;
+            };
+            let Some(t) = self.db.tracks.get(&id) else {
+                continue;
+            };
+            if jobs.saved(t).is_some() {
+                jobs.done += 1;
+                continue;
+            }
+            match jobs.start(t, self.remote.profile.as_ref()) {
+                Ok(()) => break,
+                Err(e) => {
+                    jobs.failures.insert(id, e);
+                }
+            }
+        }
+    }
+
+    pub(super) fn batch_save(&mut self, ids: &[String]) {
+        let count = self.offline.enqueue(ids, &self.db);
+        self.tell(if count == 0 {
+            "歌曲已在离线队列中".into()
+        } else {
+            format!("已加入 {count} 首 · 在「已离线」查看进度")
+        });
+    }
+
+    pub(super) fn downloads(&mut self, ui: &mut egui::Ui) {
+        use views::*;
+        let jobs = &mut self.offline;
+        let failed = jobs.failures.len();
+        let busy = jobs.busy();
+        if !busy && failed == 0 && jobs.done == 0 {
+            return;
+        }
+        card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let total = jobs.done + failed + jobs.pending.len() + usize::from(jobs.job.is_some());
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("离线任务   {}/{} 首就绪", jobs.done, total));
+                if failed > 0 && link(ui, &format!("重试失败的 {failed} 首")).clicked() {
+                    jobs.enqueue(&jobs.failures.keys().cloned().collect::<Vec<_>>(), &self.db);
+                }
+                if link(ui, if busy { "取消全部" } else { "清除记录" }).clicked() {
+                    jobs.cancel();
+                }
+            });
+            if jobs.busy() {
+                let bytes = jobs.progress.load(Ordering::Relaxed);
+                let length = jobs.total_bytes.load(Ordering::Relaxed);
+                let fraction = if length == 0 || jobs.job.is_none() {
+                    0.
+                } else {
+                    bytes as f32 / length as f32
+                };
+                ui.add(
+                    egui::ProgressBar::new(
+                        (jobs.done as f32 + failed as f32 + fraction) / total.max(1) as f32,
+                    )
+                    .fill(accent(ui)),
+                );
+                if let Some(t) = self.db.tracks.get(&jobs.id) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "正在保存  {}   ·   {:.1} MB   ·   等待 {} 首",
+                            t.title,
+                            bytes as f32 / 1048576.,
+                            jobs.pending.len()
+                        ));
+                        if link(ui, "跳过").clicked() {
+                            jobs.skip(&t.id);
+                        }
+                    });
+                }
+            }
+            let mut retry = None;
+            if !jobs.failures.is_empty() {
+                egui::ScrollArea::vertical()
+                    .id_salt("music.errors")
+                    .max_height(94.)
+                    .show(ui, |ui| {
+                        for (id, reason) in &jobs.failures {
+                            if let Some(t) = self.db.tracks.get(id) {
+                                ui.horizontal_wrapped(|ui| {
+                                    if link(ui, "重试").clicked() {
+                                        retry = Some(id.clone());
+                                    }
+                                    ui.label(format!("{}   ·   {reason}", t.title));
+                                });
+                            }
+                        }
+                    });
+            }
+            if let Some(id) = retry {
+                jobs.enqueue(&[id], &self.db);
+            }
+        });
     }
 
     pub(super) fn offline_ui(&mut self, ui: &mut egui::Ui, t: &Track) {
@@ -229,22 +380,22 @@ impl Music {
                     ui.close_menu();
                 }
             });
-        } else if self.offline.busy() {
+        } else if self.offline.id == t.id || self.offline.pending.contains(&t.id) {
             ui.horizontal_wrapped(|ui| {
                 ui.spinner();
-                let title = self
-                    .db
-                    .tracks
-                    .get(&self.offline.id)
-                    .map(|song| song.title.as_str())
-                    .unwrap_or("歌曲");
-                ui.label(format!(
-                    "正在保存《{}》 · {:.1} MB",
-                    title,
-                    self.offline.progress.load(Ordering::Relaxed) as f64 / 1048576.
-                ));
+                if self.offline.id == t.id {
+                    ui.label(format!(
+                        "正在保存 · {:.1} MB",
+                        self.offline.progress.load(Ordering::Relaxed) as f64 / 1048576.
+                    ));
+                } else {
+                    ui.label("等待保存");
+                }
                 if link(ui, "取消保存").clicked() {
-                    self.offline.cancel();
+                    self.offline.skip(&t.id);
+                }
+                if link(ui, "查看进度").clicked() {
+                    self.go(Tab::Offline);
                 }
             });
         } else {
@@ -252,12 +403,11 @@ impl Music {
                 Source::Nas { .. } => {
                     "通过已连接的飞牛曲库保存个人音频。仅此电脑可用，不随歌单同步。"
                 }
+                Source::Online => "在线歌曲仅可串流播放",
                 Source::Local(_) => "直接播放原文件。另存副本后，即使拔出原来的存储设备也能播放。",
             });
             if primary(ui, "保存到这台电脑").clicked() {
-                if let Err(e) = self.offline.start(t, self.remote.profile.as_ref()) {
-                    self.tell(e);
-                }
+                self.batch_save(std::slice::from_ref(&t.id));
             }
         }
     }
@@ -266,6 +416,39 @@ impl Music {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_deduplicates_continues_and_retries_only_failed_tracks() {
+        let store = Store::memory();
+        let mut app = Music::default();
+        app.restore(&store);
+        let mut a = library::fixture("a");
+        let mut b = library::fixture("b");
+        let missing = store.dir().join("missing.wav");
+        let good = store.dir().join("good.wav");
+        fs::write(&good, files::sample_wav()).unwrap();
+        a.source = Source::Local(missing.clone());
+        b.source = Source::Local(good);
+        app.index_tracks(vec![a.clone(), b.clone()]);
+        let drain = |app: &mut Music| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.offline.busy() {
+                app.poll_offline();
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        };
+        app.batch_save(&[a.id.clone(), b.id.clone(), a.id.clone()]);
+        assert_eq!(app.offline.pending.len(), 2);
+        drain(&mut app);
+        assert_eq!(app.offline.done, 1);
+        assert!(app.offline.failures.contains_key(&a.id));
+        fs::write(missing, files::sample_wav()).unwrap();
+        app.batch_save(std::slice::from_ref(&a.id));
+        drain(&mut app);
+        assert!(app.offline.failures.is_empty());
+        assert_eq!(app.offline.library(&app.db).0.len(), 2);
+    }
 
     fn finish(offline: &mut Offline, db: &Library) -> Outcome<()> {
         let deadline = Instant::now() + Duration::from_secs(5);

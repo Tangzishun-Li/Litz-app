@@ -134,10 +134,11 @@ fn rail(ui: &mut Ui, name: &str, value: &mut f64, max: f64, width: f32) -> egui:
         .inner;
     hit.widget_info(|| egui::WidgetInfo::slider(hit.enabled(), *value, name));
     let active = hit.enabled() && (hit.hovered() || hit.dragged() || hit.has_focus());
-    let track = egui::Rect::from_center_size(
-        hit.rect.center(),
-        vec2(hit.rect.width(), if active { 5. } else { 4. }),
-    );
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(hit.id.with("thumb"), active, 0.12);
+    let track =
+        egui::Rect::from_center_size(hit.rect.center(), vec2(hit.rect.width(), 3.5 + hover * 1.5));
     let ink = accent(ui);
     let paint = ui.painter();
     paint.rect_filled(track, 3, ui.visuals().window_stroke.color);
@@ -148,7 +149,11 @@ fn rail(ui: &mut Ui, name: &str, value: &mut f64, max: f64, width: f32) -> egui:
             3,
             ink,
         );
-        paint.circle_filled(pos2(x, track.center().y), if active { 7. } else { 5. }, ink);
+        let tip = pos2(x, track.center().y);
+        if hover > 0. {
+            paint.circle_filled(tip, 10., ink.gamma_multiply(0.15 * hover));
+        }
+        paint.circle_filled(tip, 5. + 1.5 * hover, ink);
     }
     hit
 }
@@ -172,8 +177,11 @@ impl Music {
         }
     }
     pub(super) fn gain(&mut self, ui: &mut Ui) {
+        self.gain_sized(ui, 88.);
+    }
+    pub(super) fn gain_sized(&mut self, ui: &mut Ui, width: f32) {
         let mut volume = f64::from(self.db.volume);
-        let hit = rail(ui, "音量", &mut volume, 1., 88.);
+        let hit = rail(ui, "音量", &mut volume, 1., width);
         if hit
             .on_hover_text(format!("音量 {:.0}%", volume * 100.))
             .changed()
@@ -245,7 +253,7 @@ impl Music {
         }
     }
     fn progress(&mut self, ui: &mut Ui, duration: u64) {
-        let position = self.drag_ms.unwrap_or(self.db.queue.ms);
+        let position = self.drag_ms.unwrap_or(self.active_queue().ms);
         ui.horizontal(|ui| {
             // Reserve both clocks so dragging does not move the seek target.
             let clock_width = if duration.max(position) >= 3_600_000 {
@@ -299,7 +307,7 @@ impl Music {
         if self.db.hidden || self.player.is_none() {
             return;
         }
-        let Some(t) = self.db.current().cloned() else {
+        let Some(t) = self.current_track().cloned() else {
             return;
         };
         let line = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -389,7 +397,7 @@ impl Music {
     fn queue_button(&self, ui: &mut Ui) -> bool {
         ui.add(
             egui::Button::new(
-                RichText::new(format!("队列 {}", self.db.queue.slots.len()))
+                RichText::new(format!("队列 {}", self.active_queue().slots.len()))
                     .color(accent(ui))
                     .strong(),
             )
@@ -419,6 +427,9 @@ impl Music {
                     .clicked()
                 {
                     self.db.queue.set_mode(mode);
+                    if let Some(s) = &mut self.online {
+                        s.queue.set_mode(mode);
+                    }
                     self.changed("queue");
                     ui.close_menu();
                 }
@@ -474,6 +485,16 @@ impl Music {
                 "播放选项"
             },
             |ui| {
+                if let Some(t) = self.current_track().cloned() {
+                    if ui.button("切换版本").clicked() {
+                        self.push_panel(details::Panel::Browse(
+                            details::Group::Version,
+                            t.title,
+                            t.artist,
+                        ));
+                        ui.close_menu();
+                    }
+                }
                 if ui.button("播放与网络设置").clicked() {
                     self.panel = Some(details::Panel::Preferences);
                     ui.close_menu();
@@ -518,7 +539,20 @@ impl Music {
             .get(&t.id)
             .map_or(0, |s| s.lyrics_offset)
             .clamp(-120000, 120000);
+        let online = matches!(t.source, Source::Online);
+        if online {
+            offset = self.online.as_ref().map_or(0, |s| s.offset);
+        }
         ui.menu_button("歌词设置", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("字号");
+                let mut scale = (self.db.lyric_size.clamp(16, 32) - 16) as f64;
+                if rail(ui, "歌词字号", &mut scale, 16., 126.).changed() {
+                    self.db.lyric_size = 16 + scale.round() as u8;
+                    self.dirty = true;
+                }
+                ui.label(format!("{} pt", self.db.lyric_size));
+            });
             muted(ui, format!("校准 {:+.1} 秒", offset as f64 / 1000.));
             ui.horizontal(|ui| {
                 for (label, delta) in [("提前 0.1", 100), ("延后 0.1", -100), ("重置", 0)] {
@@ -528,8 +562,14 @@ impl Music {
                         } else {
                             (offset + delta).clamp(-120_000, 120_000)
                         };
-                        self.db.stats.entry(t.id.clone()).or_default().lyrics_offset = offset;
-                        self.dirty = true;
+                        if online {
+                            if let Some(s) = &mut self.online {
+                                s.offset = offset;
+                            }
+                        } else {
+                            self.db.stats.entry(t.id.clone()).or_default().lyrics_offset = offset;
+                            self.dirty = true;
+                        }
                     }
                 }
             });
@@ -537,7 +577,7 @@ impl Music {
                 self.words = Default::default();
                 ui.close_menu();
             }
-            if ui.button("使用本地歌词").clicked() {
+            if !online && ui.button("使用本地歌词").clicked() {
                 self.tasks.open(Pick::Words(t.id.clone()));
                 ui.close_menu();
             }
@@ -589,4 +629,41 @@ fn playback_controls_fit_long_tracks_in_both_themes() {
             );
         }
     }
+}
+
+#[test]
+fn rail_click_and_drag_clamp_to_the_visible_range() {
+    let ctx = egui::Context::default();
+    let mut volume = 65.0;
+    let mut rect = egui::Rect::NOTHING;
+    let mut frame = |events: Vec<egui::Event>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    rect = rail(ui, "音量", &mut volume, 100., 200.).rect;
+                });
+            },
+        );
+        (rect, volume.round() as u64)
+    };
+    let (r, _) = frame(vec![]);
+    let point = r.center() + vec2(0., 8.);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    frame(vec![egui::Event::PointerMoved(point), button(point, true)]);
+    assert_eq!(frame(vec![button(point, false)]).1, 50);
+    frame(vec![button(point, true)]);
+    let end = point + vec2(122., 0.);
+    assert_eq!(frame(vec![egui::Event::PointerMoved(end)]).1, 100);
+    let start = point - vec2(121., 0.);
+    assert_eq!(frame(vec![egui::Event::PointerMoved(start)]).1, 0);
+    frame(vec![button(start, false)]);
 }

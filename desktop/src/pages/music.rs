@@ -12,6 +12,7 @@ mod nas;
 mod netease;
 mod netease_cloud;
 mod offline;
+mod online;
 mod play;
 mod screens;
 mod songbook;
@@ -179,6 +180,7 @@ pub struct Music {
     checkpoint: Option<Instant>,
     published: Option<Instant>,
     player: Option<Player>,
+    online: Option<online::Session>,
     started: bool,
     drag_ms: Option<u64>,
     timer: Timer,
@@ -190,6 +192,8 @@ pub struct Music {
     art: art::Art,
     offline: offline::Offline,
     panel: Option<details::Panel>,
+    panel_history: Vec<details::Panel>,
+    related_search: String,
     words: art::Words,
     tab: Tab,
     previous: Vec<Tab>,
@@ -254,6 +258,8 @@ impl Music {
     }
 
     fn go(&mut self, dest: Tab) {
+        self.panel_history.clear();
+        self.related_search.clear();
         self.panel = None;
         if dest == self.tab {
             return;
@@ -306,6 +312,11 @@ impl Music {
     /// Clear local page queries and scroll memory while retaining the queue,
     /// playback and saved library records.
     fn clear_local_page_state(&mut self) {
+        if self.online.is_some() {
+            self.cancel_player();
+        }
+        self.panel_history.clear();
+        self.related_search.clear();
         self.panel = None;
         self.search.zeroize();
         self.search.clear();
@@ -365,6 +376,8 @@ impl Music {
     }
     pub fn back(&mut self) -> bool {
         if self.panel.take().is_some() {
+            self.panel = self.panel_history.pop();
+            self.related_search.clear();
             return true;
         }
         if self.pane != PlayerPane::Lyrics {
@@ -483,6 +496,9 @@ impl Music {
         self.player.as_ref().is_some_and(|p| !p.paused())
     }
     fn cancel_player(&mut self) {
+        if self.online.take().is_some() {
+            self.words = Default::default();
+        }
         self.player = None;
         self.drag_ms = None;
         self.started = false;
@@ -521,12 +537,20 @@ impl Music {
         if let Some(p) = self.player.as_ref() {
             let pause = !p.paused();
             p.pause(pause);
-            self.changed("queue");
+            if self.online.is_none() {
+                self.changed("queue");
+            }
+        } else if self.online.is_some() {
+            self.start_online(false);
         } else {
             self.start()
         }
     }
     fn advance(&mut self, back: bool, automatic: bool) {
+        if self.online.is_some() {
+            self.advance_online(back, automatic);
+            return;
+        }
         if self.db.queue.advance(back, automatic) {
             self.start();
             self.changed("queue");
@@ -546,6 +570,19 @@ impl Music {
         }
     }
     fn seek(&mut self, ms: u64) {
+        if let Some(s) = &mut self.online {
+            let end = if s.track.duration > 0 {
+                s.track.duration
+            } else {
+                library::MAX_MS
+            };
+            s.queue.ms = ms.min(end);
+            if let Some(p) = &self.player {
+                p.seek(s.queue.ms);
+            }
+            self.follow = true;
+            return;
+        }
         let Some(t) = self.db.current() else { return };
         let stop = if t.duration == 0 {
             library::MAX_MS
@@ -560,7 +597,13 @@ impl Music {
         self.changed("queue");
     }
     fn clear(&mut self) {
+        let session = self.online.is_some();
         self.cancel_player();
+        if session {
+            self.pane = PlayerPane::Lyrics;
+            self.timer = Timer::Off;
+            return;
+        }
         self.timer = Timer::Off;
         self.undo = None;
         self.db.queue = Queue::default();
@@ -590,6 +633,10 @@ impl Music {
                 self.toggle();
             }
             self.tell("定时结束，已保留队列进度");
+        }
+        if self.online.is_some() {
+            self.online_pulse();
+            return;
         }
         let Some(p) = self.player.as_ref() else {
             return;

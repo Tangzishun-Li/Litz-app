@@ -14,7 +14,7 @@ fn section_ui(ui: &mut Ui, id: &str, rect: Rect, layout: Layout) -> Ui {
 
 impl Music {
     pub(in crate::pages::music) fn now(&mut self, ui: &mut Ui) {
-        let Some(t) = self.db.current().cloned() else {
+        let Some(t) = self.current_track().cloned() else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.36);
                 ui.heading("播放队列还是空的");
@@ -119,10 +119,23 @@ impl Music {
         } else if !small || self.follow || self.pane == PlayerPane::Queue {
             ui.label(RichText::new(status).color(accent(ui)).size(15.).strong());
             if !small {
-                ui.label(
-                    RichText::new(format!("·  {}", t.label()))
-                        .size(14.)
-                        .color(secondary(ui)),
+                let info = self.player.as_ref().and_then(Player::quality);
+                let caption = match info {
+                    Some(q) => format!("·  {}  ·  {q}", t.label()),
+                    None => format!("·  {}", t.label()),
+                };
+                let w =
+                    (ui.available_width() - if self.follow { 190. } else { 300. }).clamp(60., 450.);
+                ui.allocate_ui_with_layout(
+                    vec2(w, 24.),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            Label::new(RichText::new(&caption).size(14.).color(secondary(ui)))
+                                .truncate(),
+                        )
+                        .on_hover_text(caption);
+                    },
                 );
             }
         }
@@ -185,8 +198,18 @@ impl Music {
             Layout::right_to_left(Align::Center),
         );
         actions.spacing_mut().item_spacing.x = 0.;
-        self.track_menu(&mut actions, t, None);
-        self.star(&mut actions, t);
+        if matches!(t.source, Source::Online) {
+            if link(&mut actions, "切换版本").clicked() {
+                self.push_panel(details::Panel::Browse(
+                    details::Group::Version,
+                    t.title.clone(),
+                    t.artist.clone(),
+                ));
+            }
+        } else {
+            self.track_menu(&mut actions, t, None);
+            self.star(&mut actions, t);
+        }
         let mut text = available;
         text.max.x = (actions.min_rect().left() - 6.).max(text.left() + 1.);
         let mut labels = section_ui(&mut info, "title", text, Layout::top_down(Align::Min));
@@ -205,7 +228,13 @@ impl Music {
             .on_hover_text(format!("{} · 歌曲详情与离线", t.title))
             .clicked()
         {
-            self.panel = Some(details::Panel::Song(t.id.clone()));
+            if matches!(t.source, Source::Online) {
+                if let Some(s) = &self.online {
+                    self.push_panel(details::Panel::Stream(s.song()));
+                }
+            } else {
+                self.push_panel(details::Panel::Song(t.id.clone()));
+            }
         }
         labels
             .add(
@@ -256,17 +285,17 @@ impl Music {
         }
         if duration > 0 {
             if pressed(Key::ArrowLeft) {
-                self.seek(self.db.queue.ms.saturating_sub(5000));
+                self.seek(self.active_queue().ms.saturating_sub(5000));
             }
             if pressed(Key::ArrowRight) {
-                self.seek(self.db.queue.ms.saturating_add(5000));
+                self.seek(self.active_queue().ms.saturating_add(5000));
             }
         }
     }
 
     fn inline_queue(&mut self, ui: &mut Ui) {
-        let index = self.db.queue.index;
-        let n = self.db.queue.slots.len();
+        let index = self.active_queue().index;
+        let n = self.active_queue().slots.len();
         let row = 50.;
         let step = row + ui.spacing().item_spacing.y;
         let salt = ("now.queue", self.view.value());
@@ -283,7 +312,12 @@ impl Music {
         let mut selected = None;
         list.show_rows(ui, row, n, |ui, range| {
             for i in range {
-                let Some(track) = self.db.tracks.get(&self.db.queue.slots[i].track) else {
+                let track = if let Some(s) = &self.online {
+                    s.row_track(i)
+                } else {
+                    self.db.tracks.get(&self.db.queue.slots[i].track).cloned()
+                };
+                let Some(track) = track else {
                     continue;
                 };
                 let (r, hit) =
@@ -356,6 +390,10 @@ impl Music {
         if let Some(i) = selected {
             if i == index {
                 self.toggle();
+            } else if let Some(s) = &mut self.online {
+                if s.queue.select(i) {
+                    self.start_online(false);
+                }
             } else if self.db.queue.select(i) {
                 self.start();
                 self.changed("queue");
@@ -364,8 +402,19 @@ impl Music {
     }
 
     fn lyrics(&mut self, ui: &mut Ui, t: &Track) {
-        self.words
-            .load(t, self.db.stats.get(&t.id), self.remote.profile.as_ref());
+        let online = matches!(t.source, Source::Online);
+        if online {
+            if let Some(s) = self
+                .online
+                .as_ref()
+                .filter(|_| self.player.as_ref().is_some_and(Player::ready))
+            {
+                self.words.online(&t.id, s.request(self.db.music_ipv4));
+            }
+        } else {
+            self.words
+                .load(t, self.db.stats.get(&t.id), self.remote.profile.as_ref());
+        }
         let bounds = ui.available_rect_before_wrap();
         let height = bounds.height();
         if self.words.lines.is_empty() {
@@ -376,11 +425,15 @@ impl Music {
             ui.vertical_centered(|ui| {
                 ui.add_space((height / 2. - 32.).max(0.));
                 ui.label(
-                    RichText::new(self.words.status())
-                        .size(15.)
-                        .color(secondary(ui)),
+                    RichText::new(if online && !self.words.busy() {
+                        self.words.error.unwrap_or("暂无在线歌词")
+                    } else {
+                        self.words.status()
+                    })
+                    .size(15.)
+                    .color(secondary(ui)),
                 );
-                if !self.words.busy() && link(ui, "选择歌词").clicked() {
+                if !online && !self.words.busy() && link(ui, "选择歌词").clicked() {
                     self.tasks.open(Pick::Words(t.id.clone()));
                 }
             });
@@ -392,7 +445,12 @@ impl Music {
             .get(&t.id)
             .map_or(0, |s| s.lyrics_offset)
             .clamp(-120_000, 120_000);
-        let pos = self.drag_ms.unwrap_or(self.db.queue.ms);
+        let offset = if online {
+            self.online.as_ref().map_or(0, |s| s.offset)
+        } else {
+            offset
+        };
+        let pos = self.drag_ms.unwrap_or(self.active_queue().ms);
         let current = lyrics::current(&self.words.lines, pos, offset);
         let timed = self.words.lines[0].ms.is_some();
         let focus = self.pane == PlayerPane::Focus;
@@ -405,6 +463,7 @@ impl Music {
         } else {
             22.
         };
+        let size = (size + self.db.lyric_size.clamp(16, 32) as f32 - 21.).max(14.);
         if !timed {
             self.follow = true;
         }
@@ -519,7 +578,12 @@ impl Music {
         let mut leading = section_ui(ui, "now.left", left, Layout::left_to_right(Align::Center));
         let width = left.width();
         let selected = self.pane == PlayerPane::Queue;
-        if queue_button(&mut leading, width, self.db.queue.slots.len(), selected) {
+        if queue_button(
+            &mut leading,
+            width,
+            self.active_queue().slots.len(),
+            selected,
+        ) {
             self.queue_anchor = None;
             self.pane = if selected {
                 PlayerPane::Lyrics

@@ -7,15 +7,15 @@ from music_shelf import check, Problem
 CAP=32 << 20
 
 class AudioStream:
-    def __init__(self, library, key, header=None):
+    def __init__(self, library, key, header=None, *, resolved=None):
         self.stack=ExitStack()
         try:
-            self.prepare(library,key,header)
+            self.prepare(library,key,header,resolved)
         except Exception:
             self.close()
             raise
 
-    def prepare(self,library,key,header):
+    def prepare(self,library,key,header,resolved=None):
         first=0
         last=None
         if header is not None:
@@ -25,7 +25,12 @@ class AudioStream:
             last=int(match[2]) if match[2] else None
             check(first<CAP and (last is None or first<=last),416)
         try:
-            feed=self.stack.enter_context(library.preview(key,False,header))
+            if resolved is not None:
+                check(resolved["key"] == key and resolved["source"] == "netease", 403)
+                source = library.preview_item(resolved, False, header)
+            else:
+                source = library.preview(key, False, header)
+            feed = self.stack.enter_context(source)
         except HTTPError as e:
             if e.code==416:
                 raise Problem(416) from None

@@ -533,7 +533,7 @@ impl Music {
     pub(super) fn cloud_page(&mut self, ui: &mut Ui, cx: &mut Context<'_>) {
         self.cloud.enter(cx.store);
         if self.cloud.open.is_some() {
-            self.cloud_open_ui(ui);
+            self.cloud_open_ui(ui, cx.store);
             return;
         }
         ScrollArea::vertical()

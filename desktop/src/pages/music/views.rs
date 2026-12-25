@@ -403,13 +403,13 @@ impl Music {
         {
             self.panel = Some(details::Panel::Preferences);
         }
-        if self.db.current().is_some() {
+        if self.current_track().is_some() {
             if tab(ui, "播放页", self.tab == Tab::Player).clicked() {
                 self.go(Tab::Player);
             }
             if tab(
                 ui,
-                &format!("队列 {}", self.db.queue.slots.len()),
+                &format!("队列 {}", self.active_queue().slots.len()),
                 self.tab == Tab::Queue,
             )
             .clicked()
@@ -421,7 +421,10 @@ impl Music {
                 self.dirty = true;
             }
         }
-        if self.tab != Tab::Cloud && (self.tab != Tab::Home || !self.db.tracks.is_empty()) {
+        if self.tab != Tab::Player
+            && self.tab != Tab::Cloud
+            && (self.tab != Tab::Home || !self.db.tracks.is_empty())
+        {
             self.import_menu(ui);
         }
     }
@@ -497,7 +500,7 @@ impl Music {
             ui.set_max_width(width);
             ui.set_min_width(width);
             if self.panel.is_some() {
-                self.music_panel(ui);
+                self.music_panel(ui, cx.store);
             } else if has_global {
                 section(ui, "搜索音乐");
                 self.tracks(ui, self.db.sort_ids.clone(), cx.query.trim());
@@ -508,6 +511,7 @@ impl Music {
                     self.navigation(ui);
                 }
                 match self.tab.clone() {
+                    Tab::Queue if self.online.is_some() => self.session_queue(ui),
                     Tab::All
                     | Tab::Offline
                     | Tab::Hearts
@@ -658,6 +662,9 @@ impl Music {
                 }
             }
         });
+        if self.tab == Tab::Offline {
+            self.downloads(ui);
+        }
         if self.tab == Tab::Hearts {
             muted(
                 ui,
@@ -688,7 +695,7 @@ impl Music {
             );
             return;
         }
-        if self.tab != Tab::Queue || !query.is_empty() {
+        if self.panel.is_some() || self.tab != Tab::Queue || !query.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 if primary(ui, "播放全部").clicked() {
                     self.play_list(ids.clone(), 0);
@@ -703,6 +710,17 @@ impl Music {
                     }
                     self.changed("queue");
                     self.tell(format!("已加入 {added} 首"));
+                }
+                if self.tab != Tab::Offline
+                    && ui
+                        .add(filter_button(ui, "批量离线", false))
+                        .on_hover_text("保存当前筛选结果，自动跳过已有副本")
+                        .clicked()
+                {
+                    self.batch_save(&ids);
+                }
+                if self.offline.busy() && link(ui, "任务进度").clicked() {
+                    self.go(Tab::Offline);
                 }
             });
         }
@@ -723,16 +741,18 @@ impl Music {
     }
 
     pub(super) fn row(&mut self, ui: &mut Ui, t: &Track, i: usize, ids: &[String]) {
-        let queued = self.tab == Tab::Queue && self.db.queue.slots.len() == ids.len();
+        let queued = self.panel.is_none()
+            && self.tab == Tab::Queue
+            && self.db.queue.slots.len() == ids.len();
         let on = if queued {
             self.db.queue.index == i
         } else {
-            self.db.current().is_some_and(|item| item.id == t.id)
+            self.current_track().is_some_and(|item| item.id == t.id)
         };
         let (r, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), songbook::HEIGHT), Sense::hover());
         let mut body = r;
-        body.max.x -= if queued || self.tab == Tab::Nas {
+        body.max.x -= if queued || (self.panel.is_none() && self.tab == Tab::Nas) {
             164.
         } else {
             110.
@@ -842,7 +862,8 @@ impl Music {
             self.remove_slot(i);
         }
         self.star(&mut actions, t);
-        if self.tab == Tab::Nas
+        if self.panel.is_none()
+            && self.tab == Tab::Nas
             && actions
                 .add(Button::new(RichText::new("详情").size(13.)).frame(false))
                 .clicked()
@@ -894,11 +915,11 @@ impl Music {
 
     pub(super) fn track_menu(&mut self, ui: &mut Ui, t: &Track, queued: Option<usize>) {
         ui.menu_button("更多", |ui| {
-            if self.panel.is_none()
+            if !matches!(self.panel, Some(details::Panel::Song(_)))
                 && self.remote.selected.is_none()
                 && ui.button("歌曲详情与离线").clicked()
             {
-                self.panel = Some(details::Panel::Song(t.id.clone()));
+                self.push_panel(details::Panel::Song(t.id.clone()));
                 ui.close_menu();
             }
             for (title, next) in [("下一首播放", true), ("加入队尾", false)] {
@@ -956,7 +977,7 @@ impl Music {
                     ui.close_menu();
                 }
             });
-            if let Tab::List(key) = self.tab.clone() {
+            if let (None, Tab::List(key)) = (&self.panel, self.tab.clone()) {
                 if self.incoming.pending.contains_key(&key) {
                     muted(ui, "接续中有待匹配的歌单");
                 } else if ui.button("从歌单移除").clicked() {
@@ -979,7 +1000,7 @@ impl Music {
                             self.tell(e);
                             return;
                         }
-                        if self.db.current().is_some_and(|cur| cur.id == t.id) {
+                        if self.current_track().is_some_and(|cur| cur.id == t.id) {
                             self.cancel_player();
                         }
                         self.db.remove(&t.id);
