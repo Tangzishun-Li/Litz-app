@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 import site.litzs.pulse.data.*
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
@@ -343,6 +344,39 @@ class MacPairingTest {
             MacStatus(true, expiry, pending = 2,
                 pendingIds = setOf(ticket, otherTicket)),
         ))
+        val checkedExpiry = expiry
+        val checkedGrants: Set<MacGrant> = setOf(MacGrant.MONITOR)
+        val checked = MacStatus(
+            true, checkedExpiry, code = code, grants = checkedGrants, ticketId = ticket,
+        )
+        val stillThere = macCheckTicket(
+            checked,
+            MacStatus(true, checkedExpiry,
+                devices = listOf(MacDevice("2".repeat(16), setOf(MacGrant.UNREAD), false)),
+                pending = 2, pendingIds = setOf(ticket, otherTicket)),
+        )
+        assertEquals(MacTicketOutcome.PENDING, stillThere.outcome)
+        assertEquals(code, stillThere.status.code)
+        assertEquals(ticket, stillThere.status.ticketId)
+        assertEquals(checkedGrants, stillThere.status.grants)
+        assertEquals(checkedExpiry, stillThere.status.expiresAt)
+        assertEquals(setOf(ticket, otherTicket), stillThere.status.pendingIds)
+        val gone = macCheckTicket(
+            checked,
+            MacStatus(true, checkedExpiry, pending = 1, pendingIds = setOf(otherTicket)),
+        )
+        assertEquals(MacTicketOutcome.GONE, gone.outcome)
+        assertNull(gone.status.code)
+        assertNull(gone.status.ticketId)
+        assertEquals(setOf(otherTicket), gone.status.pendingIds)
+        val unknown = macCheckTicket(
+            MacStatus(false, checkedExpiry, code = code),
+            MacStatus(true, checkedExpiry, pending = 2),
+        )
+        assertEquals(MacTicketOutcome.UNKNOWN, unknown.outcome)
+        assertEquals(code, unknown.status.code)
+        assertNull(unknown.status.ticketId)
+        assertEquals(2, unknown.status.pending)
         assertNull(MacStatus(false, 0).ticketId)
         assertNotEquals(newTicket, otherTicket)
     }
@@ -351,15 +385,29 @@ class MacPairingTest {
         val first = "a".repeat(32)
         val second = "b".repeat(32)
         val other = "c".repeat(32)
+        val firstCode = code
         val secondCode = "QRSTABCDEFGHIJKLMNOP"
-        val pending = mutableSetOf(other)
+        val expires = expiry
+        val deviceId = "1".repeat(16)
+        val pending: MutableSet<String> = mutableSetOf(other)
         val bodies = mutableListOf<JSONObject>()
+        val statusRequests = AtomicInteger(0)
+        var devicePresent = true
+        val open = mutableStateOf(true)
         val endpoint = MacLink(edge) { raw ->
             val body = JSONObject(raw)
             bodies += body
             when (body.getString("action")) {
-                "status" -> statusJson(pending = pending.size, enabled = true,
-                    pendingIds = pending.toList()).toString()
+                "status" -> {
+                    statusRequests.incrementAndGet()
+                    statusJson(
+                        devices = if (devicePresent) listOf(deviceJson(deviceId)) else emptyList(),
+                        pending = pending.size,
+                        expiresAt = if (pending.isEmpty()) 0L else expires,
+                        enabled = devicePresent || pending.isNotEmpty(),
+                        pendingIds = pending.toList(),
+                    ).toString()
+                }
                 "issue" -> {
                     val replacing = body.has("replaceId")
                     if (replacing) assertTrue(pending.remove(body.getString("replaceId")))
@@ -367,9 +415,9 @@ class MacPairingTest {
                     val asked = (0 until body.getJSONArray("grants").length())
                         .map { body.getJSONArray("grants").getString(it) }
                     JSONObject().put("v", 2)
-                        .put("code", if (replacing) secondCode else code)
+                        .put("code", if (replacing) secondCode else firstCode)
                         .put("ticketId", if (replacing) second else first)
-                        .put("expiresAt", expiry).put("grants", strings(asked))
+                        .put("expiresAt", expires).put("grants", strings(asked))
                         .put("supported", strings(supported)).put("unsupported", strings(listOf("nodes")))
                         .toString()
                 }
@@ -378,10 +426,21 @@ class MacPairingTest {
                     assertTrue(pending.remove(body.getString("ticketId")))
                     JSONObject().put("v", 2).put("cancelled", 1).toString()
                 }
+                "revoke" -> {
+                    assertEquals(deviceId, body.getString("device"))
+                    assertTrue(devicePresent)
+                    devicePresent = false
+                    JSONObject().put("v", 2).put("device", deviceId)
+                        .put("revoked", true).toString()
+                }
                 else -> error("unexpected action")
             }
         }
-        ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, {}) } }
+        ui.setContent {
+            ChajianTheme {
+                if (open.value) MacPairingDialog(endpoint, { open.value = false }, {})
+            }
+        }
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
         }
@@ -390,6 +449,20 @@ class MacPairingTest {
         ui.waitUntil(8_000) {
             ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
         }
+        val beforeRefresh = statusRequests.get()
+        ui.onNodeWithText("刷新授权状态").performScrollTo().performClick()
+        ui.waitUntil(8_000) { statusRequests.get() > beforeRefresh }
+        ui.waitForIdle()
+        ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertExists()
+        ui.onNodeWithText("本次邀请授权：设备负载").assertExists()
+        ui.onNodeWithText("复制地址和配对码").assertExists()
+        ui.onNodeWithText("撤销此设备").performScrollTo().performClick()
+        ui.onNodeWithText("确认撤销").performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("已撤销：" + deviceId).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertExists()
+        ui.onNodeWithText("本次邀请授权：设备负载").assertExists()
         ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
         ui.waitUntil(8_000) {
             val shown = ui.onAllNodesWithText("QRST ABCD EFGH IJKL MNOP").fetchSemanticsNodes()
@@ -407,10 +480,217 @@ class MacPairingTest {
         assertEquals(2, issues.size)
         assertFalse(issues[0].has("replaceId"))
         assertEquals(first, issues[1].getString("replaceId"))
+        val asked = (0 until issues[1].getJSONArray("grants").length())
+            .map { issues[1].getJSONArray("grants").getString(it) }
+        assertEquals(listOf("monitor"), asked)
         val cancel = bodies.single { it.getString("action") == "cancel" }
         assertEquals(second, cancel.getString("ticketId"))
+        val revoke = bodies.single { it.getString("action") == "revoke" }
+        assertEquals(deviceId, revoke.getString("device"))
         assertTrue(bodies.none { it.optString("ticketId") == other })
+        assertTrue(bodies.none { it.optString("replaceId") == other })
         assertEquals(setOf(other), pending)
+        ui.onNodeWithText("完成").performScrollTo().performClick()
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("完成").fetchSemanticsNodes().isEmpty() }
+        ui.runOnIdle { open.value = true }
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("当前待用码未在本机保存", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertDoesNotExist()
+        ui.onNodeWithText("QRST ABCD EFGH IJKL MNOP").assertDoesNotExist()
+        ui.onNodeWithText("复制地址和配对码").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(2, bodies.count { it.getString("action") == "issue" })
+            assertEquals(setOf(other), pending)
+        }
+    }
+
+    @Test fun manualRefreshShowsNeutralHintWhenHeldCodeIsGoneButOtherTicketRemains() {
+        val first = "a".repeat(32)
+        val other = "c".repeat(32)
+        val expires = expiry
+        val pending: MutableSet<String> = mutableSetOf(other)
+        val statusRequests = AtomicInteger(0)
+        val issueRequests = AtomicInteger(0)
+        val endpoint = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            when (body.getString("action")) {
+                "status" -> {
+                    statusRequests.incrementAndGet()
+                    if (statusRequests.get() > 1) pending.remove(first)
+                    statusJson(
+                        pending = pending.size,
+                        expiresAt = if (pending.isEmpty()) 0L else expires,
+                        enabled = pending.isNotEmpty(),
+                        pendingIds = pending.toList(),
+                    ).toString()
+                }
+                "issue" -> {
+                    issueRequests.incrementAndGet()
+                    pending.add(first)
+                    val asked = (0 until body.getJSONArray("grants").length())
+                        .map { body.getJSONArray("grants").getString(it) }
+                    JSONObject().put("v", 2).put("code", code).put("expiresAt", expires)
+                        .put("ticketId", first).put("grants", strings(asked))
+                        .put("supported", strings(supported)).put("unsupported", strings(listOf("nodes")))
+                        .toString()
+                }
+                else -> error("unexpected ${body.getString("action")}")
+            }
+        }
+        ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, {}) } }
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
+        }
+        val beforeRefresh = statusRequests.get()
+        ui.onNodeWithText("刷新授权状态").performScrollTo().performClick()
+        val neutralHint = "当前配对码已使用、失效或已撤销；请查看设备列表核对，不会仅凭状态推断已连接。"
+        ui.waitUntil(8_000) {
+            statusRequests.get() > beforeRefresh &&
+                ui.onAllNodesWithText(neutralHint).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertDoesNotExist()
+        ui.onNodeWithText("刷新授权状态").assertExists()
+        ui.onNodeWithText("重新查询").assertDoesNotExist()
+        ui.onNodeWithText("重新生成配对码").assertExists()
+        ui.runOnIdle {
+            assertTrue(statusRequests.get() >= 2)
+            assertEquals(1, issueRequests.get())
+            assertEquals(setOf(other), pending)
+        }
+    }
+
+    @Test fun pollingStopsAndShowsNeutralHintWhenHeldCodeGoneButOtherRemains() {
+        val first = "a".repeat(32)
+        val other = "c".repeat(32)
+        val expires = expiry
+        val pending: MutableSet<String> = mutableSetOf(other)
+        val statusRequests = AtomicInteger(0)
+        val issueRequests = AtomicInteger(0)
+        val endpoint = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            when (body.getString("action")) {
+                "status" -> {
+                    val count = statusRequests.incrementAndGet()
+                    if (count > 1) pending.remove(first)
+                    statusJson(
+                        devices = listOf(deviceJson()),
+                        pending = pending.size,
+                        expiresAt = if (pending.isEmpty()) 0L else expires,
+                        pendingIds = pending.toList(),
+                    ).toString()
+                }
+                "issue" -> {
+                    issueRequests.incrementAndGet()
+                    pending.add(first)
+                    val asked = (0 until body.getJSONArray("grants").length())
+                        .map { body.getJSONArray("grants").getString(it) }
+                    JSONObject().put("v", 2).put("code", code).put("expiresAt", expires)
+                        .put("ticketId", first).put("grants", strings(asked))
+                        .put("supported", strings(supported)).put("unsupported", strings(listOf("nodes")))
+                        .toString()
+                }
+                else -> error("unexpected ${body.getString("action")}")
+            }
+        }
+        ui.setContent { ChajianTheme { MacPairingDialog(endpoint, {}, {}) } }
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
+        }
+        val neutralHint = "当前配对码已使用、失效或已撤销；请查看设备列表核对，不会仅凭状态推断已连接。"
+        ui.waitUntil(20_000) {
+            ui.onAllNodesWithText(neutralHint).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertDoesNotExist()
+        ui.onNodeWithText("重新生成配对码").assertExists()
+        ui.runOnIdle {
+            assertEquals(2, statusRequests.get())
+            assertEquals(1, issueRequests.get())
+            assertEquals(setOf(other), pending)
+        }
+        Thread.sleep(9_500L)
+        ui.waitForIdle()
+        ui.runOnIdle {
+            assertEquals(2, statusRequests.get())
+            assertEquals(1, issueRequests.get())
+            assertEquals(setOf(other), pending)
+        }
+        ui.onNodeWithText(neutralHint).assertExists()
+    }
+
+    @Test fun reopeningWhileCodePendingNeverRestoresPlaintext() {
+        val ticket = "a".repeat(32)
+        val other = "c".repeat(32)
+        val expires = expiry
+        val pending: MutableSet<String> = mutableSetOf(other)
+        val statusRequests = AtomicInteger(0)
+        val issueRequests = AtomicInteger(0)
+        val open = mutableStateOf(true)
+        val endpoint = MacLink(edge) { raw ->
+            val body = JSONObject(raw)
+            when (body.getString("action")) {
+                "status" -> {
+                    statusRequests.incrementAndGet()
+                    statusJson(
+                        pending = pending.size,
+                        expiresAt = if (pending.isEmpty()) 0L else expires,
+                        enabled = pending.isNotEmpty(),
+                        pendingIds = pending.toList(),
+                    ).toString()
+                }
+                "issue" -> {
+                    issueRequests.incrementAndGet()
+                    pending.add(ticket)
+                    val asked = (0 until body.getJSONArray("grants").length())
+                        .map { body.getJSONArray("grants").getString(it) }
+                    JSONObject().put("v", 2).put("code", code).put("expiresAt", expires)
+                        .put("ticketId", ticket).put("grants", strings(asked))
+                        .put("supported", strings(supported)).put("unsupported", strings(listOf("nodes")))
+                        .toString()
+                }
+                else -> error("unexpected ${body.getString("action")}")
+            }
+        }
+        ui.setContent {
+            ChajianTheme {
+                if (open.value) MacPairingDialog(endpoint, { open.value = false }, {})
+            }
+        }
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("重新生成配对码").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("设备负载  ·  monitor").performScrollTo().performClick()
+        ui.onNodeWithText("重新生成配对码").performScrollTo().performClick()
+        ui.waitUntil(8_000) {
+            ui.onAllNodesWithText("ABCD EFGH IJKL MNOP QRST").fetchSemanticsNodes().isNotEmpty()
+        }
+        val beforeReopen = statusRequests.get()
+        ui.onNodeWithText("完成").performScrollTo().performClick()
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("完成").fetchSemanticsNodes().isEmpty() }
+        ui.runOnIdle { open.value = true }
+        ui.waitUntil(8_000) {
+            statusRequests.get() > beforeReopen &&
+                ui.onAllNodesWithText("当前待用码未在本机保存", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("ABCD EFGH IJKL MNOP QRST").assertDoesNotExist()
+        ui.onNodeWithText("复制地址和配对码").assertDoesNotExist()
+        ui.runOnIdle {
+            assertTrue(statusRequests.get() > beforeReopen)
+            assertEquals(1, issueRequests.get())
+            assertEquals(setOf(other, ticket), pending)
+        }
     }
 
     @Test fun oldServerMultiPendingCodeRefusesBlanketCancel() {
