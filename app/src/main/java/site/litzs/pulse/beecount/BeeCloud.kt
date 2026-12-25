@@ -58,7 +58,7 @@ private fun JSONObject.required(key: String): String = text(key).also { beeCheck
 internal fun JSONObject.ownerId(): String? = (opt("owner_user_id") as? String)?.takeIf {
     it.isNotBlank() && it == it.trim()
 }
-private fun JSONObject.decimal(key: String): BigDecimal {
+internal fun JSONObject.decimal(key: String): BigDecimal {
     val raw = required(key)
     beeCheck(raw.length <= 40)
     val value = raw.toBigDecimalOrNull() ?: throw BeeFailure(BeeProblem.RESPONSE)

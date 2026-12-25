@@ -103,6 +103,8 @@ pub(super) struct State {
     next: Option<Instant>,
     book: Option<Book>,
     revision: Option<u64>,
+    // The visible page can be older than an individual transaction or import preview.
+    displayed_revision: Option<u64>,
     screen: Option<Screen>,
     serial: u64,
     preview: Option<Box<Command>>,
@@ -120,7 +122,11 @@ impl State {
             *self = Self { book, manual: self.manual, ..Default::default() };
         } else {
             self.close();
-            if !self.busy_poll { self.revision = None; }
+            if !self.busy_poll {
+                self.revision = None;
+                self.displayed_revision = None;
+                self.description = None;
+            }
         }
         self.next = Some(Instant::now() + Duration::from_secs(60));
         self.busy_poll = false;
@@ -181,9 +187,13 @@ impl Ledger {
             ui.request_repaint_after(remaining);
             return;
         }
+        let known = match &view.view {
+            View::Flow(page) => Some(page.revision),
+            _ => self.cloud_ops.displayed_revision,
+        };
         self.cloud_ops.busy_poll = true;
         self.cloud_ops.next = Some(Instant::now() + Duration::from_secs(60));
-        if let Err(err) = self.start_operations(ui, Request::Poll(self.cloud_ops.revision)) {
+        if let Err(err) = self.start_operations(ui, Request::Poll(known)) {
             self.fail(err);
         }
     }
@@ -200,6 +210,7 @@ impl Ledger {
                     self.cloud_ops.description = Some("云端有更新。手动刷新后会回到第一页。".into());
                 } else {
                     self.cloud_ops.revision = Some(revision);
+                    self.cloud_ops.displayed_revision = Some(revision);
                     if changed {
                         self.cloud_ops.busy_poll = true;
                         self.query(ui, query, false)?;
@@ -328,6 +339,7 @@ impl Ledger {
                                 next = Next::Open(Screen::Files(Box::default()));
                             }
                         });
+                        if let Some(link) = &self.saved { shared_ledger_links(ui, &link.login, self.synthetic); }
                     });
                 }
                 Screen::Edit(form) => {

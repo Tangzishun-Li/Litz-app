@@ -39,41 +39,55 @@ fn records(v: V) -> Result<Vec<V>> {
     }
 }
 
-async fn members<W: Wire>(s: &mut Session<W>, ctx: &Context, window: Window) -> Result<Vec<String>> {
+fn member_total(row: &V, key: &str) -> Result<Amount> {
+    // This upstream report sums floats. Normalize its display only; never use it in writes.
+    let value = row[key].as_f64().ok_or(INVALID)?;
+    require(value.is_finite() && value.abs() < 1.0e16, INVALID)?;
+    amount(&json!({"total":format!("{value:.4}")}), "total")
+}
+
+async fn members<W: Wire>(
+    s: &mut Session<W>, ctx: &Context, window: Window, revision: Option<u64>,
+) -> Result<Vec<String>> {
     let users = records(s.call(Tool::Members, json!({"ledger_id":ctx.book.id})).await?)?;
+    let from = window.from.to_rfc3339();
+    let until = window.until.to_rfc3339();
+    let report = s.call(Tool::Analyze, json!({
+        "ledger_id":ctx.book.id,"time_zone":ctx.zone.name(),"group_by":"member","top_n":500,
+        "filters":{"date_from":from,"date_to":until,"include_excluded":false}
+    })).await?;
+    let filter = &report["filters"];
+    require(report["ledger_id"] == ctx.book.id && report["currency"] == ctx.book.currency
+        && report["group_by"] == "member" && report["time_zone"] == ctx.zone.name()
+        && revision.is_some() && report["revision"].as_u64() == revision
+        && filter["date_from"] == from && filter["date_to"] == until && filter["include_excluded"] == false, CHANGED)?;
+    let partial = report["groups_truncated"].as_bool().ok_or(INVALID)?;
     let mut stats: BTreeMap<String, (Amount, Amount)> = BTreeMap::new();
-    let mut previous: Option<Page> = None;
-    let mut missing = 0usize;
-    let filter = Filter::default();
-    for _ in 0..10 {
-        let cursor = previous.as_ref().and_then(|p| p.cursor.as_deref());
-        let args = data::query(ctx, window, &filter, cursor)?;
-        let page = s.call(Tool::Entries, args).await?;
-        let rows = data::page(&page, ctx, window, &filter)?;
-        for (row, item) in rows.rows.iter().zip(array(&page, "items")?) {
-            if row.no_stats || row.kind == Kind::Transfer { continue; }
-            let id = field(item, "created_by_user_id");
-            let value = row.native.or_else(|| (row.currency == ctx.book.currency).then_some(row.amount));
-            if id.is_empty() || value.is_none() { missing += 1; continue; }
-            let totals = stats.entry(id.to_string()).or_default();
-            let bucket = if row.kind == Kind::Income { &mut totals.0 } else { &mut totals.1 };
-            *bucket = bucket.checked_add(value.unwrap_or_default()).ok_or(INVALID)?;
-        }
-        let more = rows.cursor.is_some();
-        previous = Some(Page::merge(previous, rows)?);
-        if !more { break; }
+    for row in array(&report, "groups")? {
+        let values = (member_total(row, "income")?, member_total(row, "expense")?);
+        require(stats.insert(required(row, "key")?, values).is_none() && stats.len() <= 500, INVALID)?;
     }
-    let summary = previous.ok_or(INVALID)?;
-    let mut lines = vec![format!("{} · 已检查 {}/{} 笔 · 按创建者统计 · {} 笔缺少归属或本位币金额",
-        window.month.format(MONTH), summary.rows.len(), summary.total, missing)];
+    require(partial || report["total_groups"].as_u64() == Some(stats.len() as u64), INVALID)?;
+    let mut lines = vec![format!("{} · 按创建人和本位币统计，不含转账及不计入统计的流水。",
+        window.month.format(MONTH))];
+    if partial { lines.push("仅返回前 500 组。".into()); }
+    if users.is_empty() { lines.push("暂无成员。".into()); }
+    let mut seen = std::collections::BTreeSet::new();
     for user in users {
         let id = required(&user, "user_id")?;
+        require(seen.insert(id.clone()), INVALID)?;
         let name = field(&user, "display_name");
         let label = if name.is_empty() { &id } else { name };
         let role = match field(&user, "role") { "owner" => "所有者", "editor" => "编辑者", _ => "成员" };
-        let totals = stats.remove(&id).unwrap_or_default();
-        lines.push(format!("{label}  ·  {role}  ·  收入 {}    支出 {}",
-            money(totals.0, &ctx.book.currency), money(totals.1, &ctx.book.currency)));
+        let me = if user["is_self"] == true { " · 我" } else { "" };
+        let totals = stats.remove(&id);
+        if totals.is_none() && partial {
+            lines.push(format!("{label} · {role}{me} · 未返回该成员的统计"));
+        } else {
+            let (income, expense) = totals.unwrap_or_default();
+            lines.push(format!("{label}  ·  {role}{me}  ·  收入 {}    支出 {}",
+                money(income, &ctx.book.currency), money(expense, &ctx.book.currency)));
+        }
     }
     if !stats.is_empty() { lines.push("另有非当前成员的流水，未计入上列成员。".into()); }
     Ok(lines)
@@ -207,7 +221,7 @@ pub(in crate::pages::ledger) async fn run<W: Wire>(s: &mut Session<W>, ctx: &Con
             let row = transaction(s, ctx, &id, None).await?;
             Outcome::Panel(Screen::Transaction(row), revision)
         }
-        Request::Members(w) => Outcome::Panel(Screen::Members(members(s, ctx, w).await?), revision),
+        Request::Members(w) => Outcome::Panel(Screen::Members(members(s, ctx, w, revision).await?), revision),
         Request::Budgets => {
             let rows = records(s.call(Tool::Budgets, json!({"ledger_id":ctx.book.id})).await?)?;
             require(rows.iter().all(|v| v["ledger_id"] == ctx.book.id && v["currency"] == ctx.book.currency

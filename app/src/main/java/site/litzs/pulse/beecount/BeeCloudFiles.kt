@@ -128,6 +128,7 @@ internal fun BeeReceiptPreview(panel: BeePanel) {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
             if (options.outWidth in 1..12000 && options.outHeight in 1..12000) {
                 options.inJustDecodeBounds = false
+                options.inSampleSize = 1
                 while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1800) options.inSampleSize *= 2
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
             } else null
@@ -178,6 +179,13 @@ private fun localRows(text: String): List<List<String>> {
     return rows
 }
 
+// Desktop writes all four storage digits. Never round a non-zero digit to fit the currency.
+private fun migrationAmount(raw: String, currency: String): java.math.BigDecimal {
+    beeCheck(raw.matches(Regex("[0-9]{1,10}(?:[.][0-9]{1,4})?")), BeeProblem.IMPORT_AMOUNT)
+    val normalized = if ('.' in raw) raw.trimEnd('0').removeSuffix(".") else raw
+    return parseAmount(normalized, currency) ?: throw BeeFailure(BeeProblem.IMPORT_AMOUNT)
+}
+
 private fun localCandidates(blob: BeeUpload, books: Books, offset: Int): Pair<JSONArray, Int> {
     val rows = localRows(blob.bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF"))
     val header = "交易时间,收支,金额,币种,分类,账户,转入账户,标签,备注,不计入统计,不计入预算,交易单号,本位币金额,转入金额,本位币,转入币种".split(',')
@@ -200,7 +208,7 @@ private fun localCandidates(blob: BeeUpload, books: Books, offset: Int): Pair<JS
         }
         val at = LocalDateTime.parse(row[0], format)
         val localOffset = zone.rules.getValidOffsets(at).singleOrNull() ?: throw BeeFailure(BeeProblem.CHANGED)
-        val amount = parseAmount(row[2], row[3]) ?: throw BeeFailure(BeeProblem.RESPONSE)
+        val amount = migrationAmount(row[2], row[3])
         val item = JSONObject().put("happened_at", at.toInstant(localOffset).toString())
             .put("tx_type", type).put("amount", amount).put("currency", row[3]).put("note", row[8])
             .put("exclude_from_stats", row[9] == "1").put("exclude_from_budget", row[10] == "1")
@@ -209,12 +217,13 @@ private fun localCandidates(blob: BeeUpload, books: Books, offset: Int): Pair<JS
         if (type == "transfer") {
             beeCheck(row[5].isNotEmpty() && row[6].isNotEmpty() && row[5] != row[6] &&
                 row[15].ifBlank { row[3] } == row[3] &&
-                (row[13].isBlank() || row[13].toBigDecimal().compareTo(amount) == 0))
+                (row[13].isBlank() || migrationAmount(row[13], row[3]).compareTo(amount) == 0),
+                BeeProblem.IMPORT_TRANSFER)
             item.put("from_account", row[5]).put("to_account", row[6])
         } else {
             if (row[5].isNotBlank()) item.put("account", row[5])
             if (row[4].isNotBlank()) item.put("category", row[4])
-            if (row[12].isNotBlank()) item.put("native_amount", row[12].toBigDecimal())
+            if (row[12].isNotBlank()) item.put("native_amount", migrationAmount(row[12], book.currency))
         }
         if (row[7].isNotBlank()) item.put("tags", JSONArray(row[7].split('|').map {
             it.replace("%7C", "|").replace("%25", "%")

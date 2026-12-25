@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
-import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -92,16 +91,15 @@ internal fun BeeCloudPanel(model: BeeState, files: BeeCloudFiles?) {
                     model.management(BeeRoute.LEDGER)
                 }
             } else Notice(books.writeRestriction ?: "请先核对上一次写入。")
-            BeeAction("成员与收支", Modifier.fillMaxWidth(), Panel, Print, ready) {
-                model.extraRead { api, set ->
-                    val list = api.invoke(BeeTool.MEMBERS, JSONObject().put("ledger_id", set.current?.id)).beeList()
-                    BeePanel(BeeRoute.MEMBERS, rows = list)
-                }
+            val period = model.window
+            BeeAction("成员与本期收支", Modifier.fillMaxWidth(), Panel, Print, ready && period != null) {
+                if (period != null) model.extraRead { api, set -> api.memberSummary(set, period) }
             }
             BeeAction("导入、导出与小票选择", Modifier.fillMaxWidth(), Panel, Print, ready) {
                 model.panel(BeePanel(BeeRoute.FILES))
             }
             Small("编辑已有交易请从流水详情进入。共享账本保留只读权限。", lines = 5)
+            BeeShareLinks(model)
         }
         BeeRoute.DETAIL -> {
             val row = panel.record
@@ -131,19 +129,16 @@ internal fun BeeCloudPanel(model: BeeState, files: BeeCloudFiles?) {
         BeeRoute.ACCOUNT, BeeRoute.CATEGORY, BeeRoute.TAG, BeeRoute.BUDGET, BeeRoute.LEDGER ->
             if (write) BeeManage(model, books, panel) { preview = it }
         BeeRoute.MEMBERS -> {
-            Small("金额只包含本页已载入且计入统计的流水，按创建人和本位币汇总。", lines = 5)
             for (user in panel.rows) {
-                val id = user.beeString("user_id")
-                val entries = model.page?.entries.orEmpty().filter { it.creator == id && !it.noStats }
-                fun total(kind: EntryType) = entries.filter { it.kind == kind }
-                    .mapNotNull { it.native ?: it.amount.takeIf { _ -> it.currency == book.currency } }
-                    .fold(BigDecimal.ZERO) { sum, value -> sum + value }
+                val role = when (user.beeString("role")) {
+                    "owner" -> "所有者"
+                    "editor" -> "编辑者"
+                    else -> "成员"
+                }
                 PanelBox {
-                    Strong(user.beeString("display_name").ifBlank { id }, 16, lines = 3)
-                    Small((if (user.beeString("role") == "owner") "所有者" else "成员") +
-                        (if (user.optBoolean("is_self")) " · 我" else "") + " · " + id, lines = 4)
-                    if (model.page != null) Small("收入 " + money(total(EntryType.INCOME), book.currency) +
-                        " · 支出 " + money(total(EntryType.EXPENSE), book.currency), lines = 3)
+                    Strong(user.beeString("name"), 16, lines = 3)
+                    Small(role + if (user.optBoolean("self")) " · 我" else "", lines = 4)
+                    Small(user.beeString("totals"), lines = 3)
                 }
             }
             BeeShareLinks(model)

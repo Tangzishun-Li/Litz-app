@@ -40,6 +40,46 @@ internal fun Any.beeList(): List<JSONObject> = when (this) {
 internal fun beeDigest(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+// This read covers the whole accounting period, independent of the current list page and filter.
+internal suspend fun BeeProtocol.memberSummary(books: Books, period: MonthWindow): BeePanel {
+    val book = requireNotNull(books.current)
+    val people = invoke(BeeTool.MEMBERS, JSONObject().put("ledger_id", book.id)).beeList()
+    val ids = people.map { it.getString("user_id") }
+    beeCheck(ids.none { it.isBlank() } && ids.distinct().size == ids.size)
+    val range = period.flows
+    val filters = JSONObject().put("date_from", range.from).put("date_to", range.until).put("include_excluded", false)
+    val data = invoke(BeeTool.ANALYZE, JSONObject().put("ledger_id", book.id).put("group_by", "member")
+        .put("time_zone", books.zone.id).put("filters", filters).put("top_n", 500)) as JSONObject
+    val actual = data.getJSONObject("filters")
+    beeCheck(data.getString("ledger_id") == book.id && data.getString("currency") == book.currency &&
+        data.getString("group_by") == "member" && data.getLong("revision") == books.revision &&
+        data.getString("time_zone") == books.zone.id && !actual.getBoolean("include_excluded") &&
+        actual.getString("date_from") == range.from && actual.getString("date_to") == range.until,
+        BeeProblem.CHANGED)
+    val groups = data.getJSONArray("groups").objects()
+    val partial = data.getBoolean("groups_truncated")
+    val byId = groups.associateBy { it.getString("key") }
+    beeCheck(byId.size == groups.size && byId.size <= 500 && (partial || byId.size == data.getInt("total_groups")))
+    val rows = people.map { person ->
+        val id = person.getString("user_id")
+        val totals = byId[id]
+        val details = if (totals == null && partial) "未返回该成员的统计" else {
+            val income = money(totals?.decimal("income") ?: java.math.BigDecimal.ZERO, book.currency)
+            val expense = money(totals?.decimal("expense") ?: java.math.BigDecimal.ZERO, book.currency)
+            "收入 " + income + " · 支出 " + expense
+        }
+        JSONObject().put("name", person.beeString("display_name").ifBlank { id })
+            .put("role", person.beeString("role")).put("self", person.optBoolean("is_self")).put("totals", details)
+    }
+    val caption = buildString {
+        append(period.month).append(" · 按创建人和本位币统计，不含转账及不计入统计的流水。")
+        if (partial) append("仅返回前 500 组。")
+        if (byId.keys.any { it !in ids }) append("非当前成员的流水未列出。")
+        if (rows.isEmpty()) append("暂无成员。")
+    }
+    return BeePanel(BeeRoute.MEMBERS, rows = rows, message = caption)
+}
+
 internal data class BeeUpload(val bytes: ByteArray, val suffix: String) {
     val digest by lazy { beeDigest(bytes) }
     suspend fun send(protocol: BeeProtocol, book: Ledger): String {
@@ -64,7 +104,7 @@ internal suspend fun BeeProtocol.verifiedItem(books: Books, id: String, revision
     beeCheck(row.getString("tx_type") in setOf("income", "expense", "transfer") &&
         row.getString("currency_code").matches(Regex("[A-Z]{3}")) &&
         Instant.parse(row.getString("happened_at")).atZone(books.zone).year in 2..9997)
-    val decimal = row.get("amount").toString().toBigDecimal()
+    val decimal = row.decimal("amount")
     beeCheck(decimal.signum() > 0 && decimal.scale() in -16..16 && decimal.precision() <= 24)
     row.optJSONArray("attachments")?.objects()?.forEach {
         beeCheck(beeSafeId(it.getString("cloudFileId")))

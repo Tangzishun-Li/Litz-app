@@ -227,6 +227,15 @@ fn local_rows(text: &str, offset: usize, ctx: &Context) -> Result<(Vec<V>, usize
     Ok((items, total))
 }
 
+fn migration_amount(raw: &str, unit: &str) -> Result<Amount> {
+    // A desktop CSV stores four digits even for whole yen. Only discard insignificant zeros.
+    let amount = decimal(raw, 4, 10).map_err(|_| CSV_ERROR)?;
+    let step = 10_i128.pow(4 - scale(unit) as u32);
+    require(amount > 0 && amount % step == 0,
+        "请先核对本机 CSV 的金额、本位币金额与币种精度。不会自动舍入。")?;
+    Ok(amount)
+}
+
 fn candidate(row: &[String], ctx: &Context) -> Result<V> {
     let date = NaiveDateTime::parse_from_str(&row[0], "%Y-%m-%d %H:%M:%S").map_err(|_| CSV_ERROR)?;
     let at = Local.from_local_datetime(&date).single().ok_or(WHEN)?;
@@ -234,7 +243,7 @@ fn candidate(row: &[String], ctx: &Context) -> Result<V> {
         "支出" => "expense", "收入" => "income", "转账" => "transfer", _ => return Err(CSV_ERROR),
     };
     let unit = &row[3];
-    let amount = decimal(&row[2], scale(unit), 10).map_err(|_| CSV_ERROR)?;
+    let amount = migration_amount(&row[2], unit)?;
     require(amount > 0 && !row[11].trim().is_empty() && row[11].chars().count() <= 255 &&
         (row[14].is_empty() || row[14] == ctx.book.currency) && matches!(row[9].as_str(), "0"|"1") &&
         matches!(row[10].as_str(), "0"|"1"), CSV_ERROR)?;
@@ -243,13 +252,13 @@ fn candidate(row: &[String], ctx: &Context) -> Result<V> {
     if kind == "transfer" {
         require(!row[5].is_empty() && !row[6].is_empty() && row[5] != row[6] &&
             (row[15].is_empty() || row[15] == *unit)
-            && (row[13].is_empty() || decimal(&row[13], 4, 10)? == amount), "仅支持同币种等额转账。")?;
+            && (row[13].is_empty() || migration_amount(&row[13], unit)? == amount), "仅支持同币种等额转账。")?;
         tx["from_account"] = json!(row[5]);
         tx["to_account"] = json!(row[6]);
     } else {
         if !row[4].is_empty() { tx["category"] = json!(row[4]); }
         if !row[5].is_empty() { tx["account"] = json!(row[5]); }
-        if !row[12].is_empty() { tx["native_amount"] = as_number(decimal(&row[12], 4, 10)?)?; }
+        if !row[12].is_empty() { tx["native_amount"] = as_number(migration_amount(&row[12], &ctx.book.currency)?)?; }
     }
     if !row[7].is_empty() {
         let tags = row[7].split('|').map(|s| s.replace("%7C", "|").replace("%25", "%")).collect::<Vec<_>>();

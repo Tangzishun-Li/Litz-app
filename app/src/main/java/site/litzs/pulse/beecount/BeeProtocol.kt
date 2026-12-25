@@ -43,6 +43,7 @@ internal enum class BeeTool(val method: String) {
     TAG("manage_tag"),
     BUDGET("manage_budget"),
     MEMBERS("list_ledger_members"),
+    ANALYZE("analyze_transactions"),
     UPLOAD("upload_attachment"),
     PLAN("preview_import"),
     PLAN_FILE("preview_import_file"),
