@@ -65,7 +65,13 @@ fn new_selection_stays_empty_and_old_binding_is_display_only() {
         grants: None,
     };
     let raw = serde_json::to_string(&session).unwrap();
-    store.set_secret(SECRET, Some(&raw)).unwrap();
+    // A session on its own must not revive a missing device or vault binding.
+    let mut incomplete = Store::memory();
+    incomplete.set_secret(SECRET, Some(&raw)).unwrap();
+    let outcome = SyncPage::default().load(&incomplete);
+    assert!(matches!(outcome, Err(Fault::Store)));
+    // Restore a complete legacy binding without enabling background sync.
+    provision(&mut store, &raw, false).unwrap();
     let mut reopened = SyncPage::default();
     reopened.load(&store).unwrap();
     assert!(reopened.session.as_ref().unwrap().grants.is_none());
