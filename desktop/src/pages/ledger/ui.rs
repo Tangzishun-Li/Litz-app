@@ -34,16 +34,16 @@ fn expense(ui: &Ui) -> Color32 {
         CLAY
     }
 }
-fn muted(ui: &mut Ui, text: impl Into<String>) {
+pub(super) fn muted(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text.into()).size(13.).weak());
 }
-fn title(ui: &mut Ui, text: impl Into<String>) {
+pub(super) fn title(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text.into()).size(18.).strong());
 }
-fn button(ui: &mut Ui, label: &str) -> bool {
+pub(super) fn button(ui: &mut Ui, label: &str) -> bool {
     ui.add(Button::new(label).min_size(vec2(0., 30.))).clicked()
 }
-fn primary(ui: &mut Ui, label: &str) -> bool {
+pub(super) fn primary(ui: &mut Ui, label: &str) -> bool {
     ui.add(
         Button::new(RichText::new(label).strong().color(Color32::WHITE))
             .fill(TEAL)
@@ -52,7 +52,7 @@ fn primary(ui: &mut Ui, label: &str) -> bool {
     )
     .clicked()
 }
-fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+pub(super) fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     let fill = if ui.visuals().dark_mode {
         ui.visuals().faint_bg_color
     } else {
@@ -75,7 +75,7 @@ fn private_edit(ui: &mut Ui, edit: TextEdit<'_>) -> egui::Response {
     output.state.store(ui.ctx(), output.response.id);
     output.response
 }
-fn input(ui: &mut Ui, name: &str, s: &mut String, hint: &str, limit: usize) {
+pub(super) fn input(ui: &mut Ui, name: &str, s: &mut String, hint: &str, limit: usize) {
     muted(ui, name);
     private_edit(
         ui,
@@ -85,7 +85,7 @@ fn input(ui: &mut Ui, name: &str, s: &mut String, hint: &str, limit: usize) {
             .char_limit(limit),
     );
 }
-fn select(
+pub(super) fn select(
     ui: &mut Ui,
     name: &str,
     selected: &mut String,
@@ -108,7 +108,7 @@ fn select(
             }
         });
 }
-fn pair(ui: &mut Ui, name: &str, value: &str) {
+pub(super) fn pair(ui: &mut Ui, name: &str, value: &str) {
     ui.horizontal_wrapped(|ui| {
         muted(ui, name);
         ui.label(value);
@@ -127,6 +127,7 @@ impl Ledger {
             self.desk.panel,
             self.local.id.clone(),
             self.loaded.as_ref().map(|v| (v.query.tab, v.window.month)),
+            self.cloud_ops.scroll_id(),
         );
         egui::ScrollArea::vertical()
             .id_salt(("ledger", id))
@@ -159,6 +160,9 @@ impl Ledger {
                     if !matches!(action, Action::Back) {
                         self.exchange_ui(ui, cx.store);
                     }
+                    return;
+                }
+                if self.cloud_controls(ui, cx.store) {
                     return;
                 }
                 let Some(view) = self.loaded.as_deref() else {
@@ -242,7 +246,12 @@ impl Ledger {
                                 action = Action::Unlink;
                             }
                         }),
-                        Sheet::Choose => choose(ui, &self.catalog, &mut action),
+                        Sheet::Choose => {
+                            choose(ui, &self.catalog, &mut action);
+                            if let Some(saved) = &self.saved {
+                                cloud_ops::shared_ledger_links(ui, &saved.login, self.synthetic);
+                            }
+                        }
                         Sheet::Settings => card(ui, |ui| {
                             title(ui, &self.local.name);
                             muted(ui, format!("{} · 系统时区 · 仅保存在这台电脑", self.local.currency));
@@ -1109,7 +1118,7 @@ fn detail(ui: &mut Ui, r: &Row, v: &Loaded, sheet: Sheet, saved: Option<&Saved>,
                     *a = Action::Remove;
                 }
             }
-            _ => muted(ui, "如需修改或删除，请在原版操作。"),
+            _ => muted(ui, "可在上方查看云端最新记录与附件。"),
         });
     });
 }
@@ -1199,7 +1208,7 @@ fn login(ui: &mut Ui, login: &mut Login, a: &mut Action, linked: bool, synthetic
             }
         });
         ui.collapsing("如何获取令牌与私有连接串",|ui|{
-            ui.label("在 BeeCount Cloud 的设置 → 开发者中为本机新建令牌。查账只需 mcp:read，个人账本记账另需 mcp:write。共享账本只读。");
+            ui.label("在 BeeCount Cloud 的设置 → 开发者中为本机新建令牌。查账只需 mcp:read。个人账本管理另需 mcp:write，可修改或删除记录。共享账本只读。");
             ui.label("私有直连仅接受 LITZBEE1|IPv4|47127|叶证书 SHA-256 小写十六进制指纹。请先从可信渠道核对 IP 和指纹。");
             ui.label("更换目标后请重新输入令牌。验证通过才保存，浏览器不会收到令牌。");
         });
@@ -1208,18 +1217,23 @@ fn login(ui: &mut Ui, login: &mut Login, a: &mut Action, linked: bool, synthetic
 
 fn review(ui: &mut Ui, p: &Pending, checked: &mut bool, a: &mut Action) {
     card(ui, |ui| {
-        title(ui, "核对云账本流水");
+        let operation = p.key.starts_with("cloud:");
+        title(ui, if operation { "核对云端操作" } else { "核对云账本流水" });
         pair(ui, "账本", &p.title);
-        pair(ui, p.kind.label(), &money(p.amount, &p.currency));
+        if !operation {
+            pair(ui, p.kind.label(), &money(p.amount, &p.currency));
+        }
         let at = p
             .zone
             .parse()
             .map(Zone::Service)
             .map(|z| format!("{}  {}", z.show(p.at).format(FORMAT), p.zone))
             .unwrap_or_else(|_| p.at.to_rfc3339());
-        pair(ui, "发生时间", &at);
-        ui.label("提交结果未确认。请核对原始流水，查无记录不代表未入账。");
-        if button(ui, "查看交易当分钟的流水") {
+        pair(ui, if operation { "提交时间" } else { "发生时间" }, &at);
+        ui.label(if operation {
+            "请核对原账本的流水或管理项。附件可能已上传，导入可能部分完成。请勿直接重复操作。"
+        } else { "提交结果未确认。请核对原始流水，查无记录不代表未入账。" });
+        if !operation && button(ui, "查看交易当分钟的流水") {
             *a = Action::Review;
         }
         ui.checkbox(checked, "我已核对原账本并确认结果");

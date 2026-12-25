@@ -1,5 +1,6 @@
 //! Native BeeCount and a separate, offline-only desktop book.
 mod cloud;
+mod cloud_ops;
 mod data;
 mod entry;
 mod exchange;
@@ -89,6 +90,7 @@ enum Action {
 /// Constructed on entry. The host also deactivates this page on navigation.
 #[derive(Default)]
 pub struct Ledger {
+    cloud_ops: cloud_ops::State,
     ready: bool,
     locked: bool,
     synthetic: bool,
@@ -117,6 +119,7 @@ impl Ledger {
         self.loaded.as_deref().ok_or(CHANGED)
     }
     fn set_view(&mut self, loaded: Box<Loaded>) {
+        self.cloud_ops.on_view(loaded.context.as_ref());
         self.sheet = Sheet::Main;
         self.form = Form {
             month: loaded.window.month.format(MONTH).to_string(),
@@ -151,6 +154,7 @@ impl Ledger {
     }
 
     pub fn tick(&mut self, _ctx: &egui::Context, cx: &mut Host<'_>) {
+        self.poll_cloud(_ctx);
         if !self.ready {
             if let Err(e) = self.load(cx.store) {
                 self.locked = true;
@@ -178,6 +182,9 @@ impl Ledger {
     pub fn back(&mut self) -> bool {
         if self.worker.is_some() {
             self.cancel();
+            return true;
+        }
+        if self.cloud_ops.back() {
             return true;
         }
         match self.sheet {
@@ -214,6 +221,7 @@ impl Ledger {
     }
     fn cancel(&mut self) {
         self.worker = None;
+        self.cloud_ops.pause();
         self.status = Some(if self.pending().is_some() {
             "已停止等待，服务可能已收到写入。请核对流水。"
         } else {
@@ -221,6 +229,7 @@ impl Ledger {
         });
     }
     fn fail(&mut self, e: &'static str) {
+        self.cloud_ops.pause();
         self.error = Some(e);
         if matches!(e, DENIED | OWNER | CHANGED) && self.sheet != Sheet::Login {
             self.catalog = Catalog::default();
@@ -252,6 +261,7 @@ impl Ledger {
     }
     fn receive(&mut self, ctx: &egui::Context, store: &mut Store, reply: Reply) -> Result<()> {
         match reply {
+            Reply::Operations(outcome) => self.operations_result(ctx, store, *outcome)?,
             Reply::Catalog(catalog) => {
                 if self.sheet == Sheet::Login {
                     let candidate = Saved {

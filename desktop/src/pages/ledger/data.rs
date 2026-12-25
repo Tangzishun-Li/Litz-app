@@ -4,18 +4,18 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value as V};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn field<'a>(v: &'a V, name: &str) -> &'a str {
+pub(super) fn field<'a>(v: &'a V, name: &str) -> &'a str {
     v[name].as_str().unwrap_or_default()
 }
-fn required(v: &V, name: &str) -> Result<String> {
+pub(super) fn required(v: &V, name: &str) -> Result<String> {
     let s = field(v, name);
     require(!s.trim().is_empty() && s.len() <= 4096, INVALID)?;
     Ok(s.to_owned())
 }
-fn array<'a>(v: &'a V, name: &str) -> Result<&'a [V]> {
+pub(super) fn array<'a>(v: &'a V, name: &str) -> Result<&'a [V]> {
     v[name].as_array().map(Vec::as_slice).ok_or(INVALID)
 }
-fn amount(v: &V, name: &str) -> Result<Amount> {
+pub(super) fn amount(v: &V, name: &str) -> Result<Amount> {
     let n = &v[name];
     let raw = if n.is_number() {
         n.to_string()
@@ -36,7 +36,7 @@ fn amount(v: &V, name: &str) -> Result<Amount> {
 fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
-fn instant(v: &V, name: &str) -> Result<DateTime<Utc>> {
+pub(super) fn instant(v: &V, name: &str) -> Result<DateTime<Utc>> {
     field(v, name).parse().map_err(|_| INVALID)
 }
 fn cur(v: &V, name: &str) -> Result<String> {
@@ -254,7 +254,7 @@ pub fn report(data: &V, ctx: &Context, w: Window) -> Result<Report> {
     Ok(report)
 }
 
-fn as_number(v: Amount) -> Result<V> {
+pub(super) fn as_number(v: Amount) -> Result<V> {
     let s = number(v, 4);
     let n: V = serde_json::from_str(&s).map_err(|_| INVALID)?;
     require(
