@@ -102,6 +102,40 @@ struct Entry {
     no_budget: bool,
 }
 impl Entry {
+    fn description(&self, base: &str) -> String {
+        let mut parts = vec![
+            self.date.clone(),
+            self.kind.label().to_owned(),
+            local::exact_money(self.amount, &self.currency),
+            self.category.clone(),
+            self.account.clone(),
+        ];
+        if self.currency != base {
+            parts.push(format!(
+                "折合 {}",
+                local::exact_money(self.base_amount, base)
+            ));
+        }
+        if self.kind == Kind::Transfer {
+            parts.push(format!(
+                "→ {} 到账 {}",
+                self.to_account,
+                local::exact_money(self.to_amount, &self.to_currency)
+            ));
+        } else {
+            if self.no_stats {
+                parts.push("不计统计".into());
+            }
+            if self.no_budget {
+                parts.push("不计预算".into());
+            }
+        }
+        parts.extend(self.tags.iter().map(|tag| format!("#{tag}")));
+        parts.push(self.note.clone());
+        parts.retain(|s| !s.is_empty());
+        parts.join("  ")
+    }
+
     fn from(row: &Row, book: &LocalBook) -> Self {
         let transfer = row.kind == Kind::Transfer;
         Self {
@@ -683,19 +717,8 @@ impl Panel {
                     let a = &plan.local[id];
                     let b = &plan.remote.rows[id];
                     ui.push_id(id, |ui| {
-                        ui.label(format!(
-                            "本机 {} {} {} {} {}    远端 {} {} {} {} {}",
-                            a.date,
-                            a.category,
-                            a.account,
-                            money(a.amount, &a.currency),
-                            a.note,
-                            b.date,
-                            b.category,
-                            b.account,
-                            money(b.amount, &b.currency),
-                            b.note
-                        ));
+                        ui.label(format!("本机  {}", a.description(&book.currency)));
+                        ui.label(format!("远端  {}", b.description(&book.currency)));
                         ui.horizontal(|ui| {
                             for (other, label) in [(false, "保留本机"), (true, "采用远端")]
                             {

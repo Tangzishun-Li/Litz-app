@@ -144,7 +144,7 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
         source = BeeArea.HOME
     }
 
-    fun load() {
+    fun load(useDefault: Boolean = false) {
         if (busy) return
         busy = true
         problem = ""
@@ -153,7 +153,8 @@ internal class BeeLocalState(private val app: Context, private val scope: Corout
                 val saved = BeeLocalVault.read(app) ?: BeeLibrary()
                 val now = LocalDateTime.now()
                 val next = withContext(Dispatchers.Default) {
-                    saved.settleAll(now).copy(activeId = saved.defaultId.ifBlank { saved.activeId })
+                    val active = if (useDefault) saved.defaultId.ifBlank { saved.activeId } else saved.activeId
+                    saved.settleAll(now).copy(activeId = active)
                 }
                 val count = next.books.sumOf { it.entries.size } - saved.books.sumOf { it.entries.size }
                 library = if (next == saved) saved else try {

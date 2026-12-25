@@ -280,12 +280,15 @@ internal class BeeMirror(private val app: Context) {
                 }
                 Text("其余独有的流水将全部保留，包括曾在另一端删除的记录。不同单号的相同内容仍会保留。")
                 if (p.file.etag == null) Text("将创建新的加密文件。")
-                p.conflicts.forEach { id ->
+                var page by remember(p) { mutableIntStateOf(0) }
+                val start = page * 8
+                p.conflicts.subList(start, minOf(p.conflicts.size, start + 8)).forEach { id ->
                     val a = p.local.getValue(id)
                     val b = p.file.rows.getValue(id)
                     if (!library.hidden) {
                         fun describe(r: BeeRow) = listOfNotNull(
                             "${r.date} · ${r.title} · ${beePlain(r.amount)} ${r.currency}",
+                            if (r.currency != library.active.currency) "折合 ${beePlain(r.baseAmount)} ${library.active.currency}" else null,
                             r.account.takeIf(String::isNotEmpty),
                             if (r.transfer) "→ ${r.toAccount} 到账 ${beePlain(r.toAmount)}" else null,
                             r.tags.joinToString(" ") { "#$it" }.ifBlank { null },
@@ -299,6 +302,11 @@ internal class BeeMirror(private val app: Context) {
                         TextButton(onClick = { choices[id] = false }) { Text(if (choices[id] == false) "✓ 保留本机" else "保留本机") }
                         TextButton(onClick = { choices[id] = true }) { Text(if (choices[id] == true) "✓ 采用远端" else "采用远端") }
                     }
+                }
+                if (p.conflicts.size > 8) Row {
+                    TextButton(enabled = page > 0, onClick = { page-- }) { Text("上页") }
+                    TextButton(enabled = start + 8 < p.conflicts.size, onClick = { page++ }) { Text("下页") }
+                    Text("已核对 ${choices.size} / ${p.conflicts.size}")
                 }
                 Button(enabled = p.version == library.revision && p.conflicts.all { it in choices },
                     onClick = { scope.launch { sync(library, true, false, save) } }) { Text("确认合并并同步两端") }

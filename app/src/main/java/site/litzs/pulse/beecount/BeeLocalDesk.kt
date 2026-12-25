@@ -30,11 +30,12 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
     val app = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val ui = remember(app) { BeeLocalState(app, scope) }
-    LaunchedEffect(ui) { ui.load() }
+    // Widget totals come from the active book. Only an ordinary launch selects the pinned one.
+    LaunchedEffect(ui) { ui.load(useDefault = quickEntry == 0L) }
     LaunchedEffect(quickEntry, ui.library != null, ui.busy, ui.pane != null) {
         if (quickEntry != 0L && ui.library != null && !ui.busy && ui.pane == null) {
             consumed(quickEntry)
-            ui.open(BeePane.Edit())
+            if (quickEntry > 0L) ui.open(BeePane.Edit())
         }
     }
     LaunchedEffect(ui) {
@@ -59,7 +60,7 @@ internal fun BeeLocalDesk(quickEntry: Long, consumed: (Long) -> Unit, cloud: () 
         if (current == null) {
             if (!ui.busy) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Notice(ui.problem, true)
-                BeeAction("重新打开本机账本", onClick = ui::load)
+                BeeAction("重新打开本机账本", onClick = { ui.load(useDefault = quickEntry == 0L) })
             }
             return@Column
         }
