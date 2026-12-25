@@ -17,8 +17,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import site.litzs.pulse.data.AlertKind
+import site.litzs.pulse.data.AlertRecordStore
+import site.litzs.pulse.data.Part
 import site.litzs.pulse.rss.ReaderDelivery
 import site.litzs.pulse.rss.ReaderReminders
+import site.litzs.pulse.rss.ReaderSchedule
 import site.litzs.pulse.rss.SourceRule
 
 private fun Context.openAlertSettings(intent: Intent) {
@@ -74,6 +78,18 @@ internal fun ReaderAlertTimes(rule: SourceRule, enabled: Boolean, update: (Sourc
         context.openAlertSettings(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, channel))
     }) { Text("系统设置 · " + rule.priority.label + "提醒") }
+    val accountRevision by ReaderSchedule.accountsChanged.collectAsState()
+    val partRevision by Part.revision.collectAsState()
+    val owner = remember(context, accountRevision, partRevision) { ReaderSchedule.owner(context) }
+    AlertRecordsPanel(
+        records = remember(owner, partRevision) {
+            owner?.let {
+                AlertRecordStore.read(context, AlertKind.RSS, AlertRecordStore.scope(it), Part.READ_YOU.enabled(context))
+            }.orEmpty()
+        },
+        title = "RSS 提醒记录",
+        testTag = "reader-source-alert-records",
+    )
     edit?.let { minute ->
         DisposableEffect(minute) {
             val initial = if (minute >= 0) minute else if (480 in times) 1200 else 480

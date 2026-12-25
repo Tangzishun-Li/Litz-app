@@ -762,6 +762,100 @@ class RssWorkflowTest {
         }
     }
 
+    @Test fun alertHistoryFollowsAccountSwitchDisableRestartAndRejectsLateWrites() = runBlocking {
+        val sections = c.getSharedPreferences("sections_v3", 0)
+        val clock = c.getSharedPreferences("rss-reader-clock", 0)
+        val glance = c.getSharedPreferences("rss-reader-glance", 0)
+        val due = c.getSharedPreferences("rss-due-reminders", 0)
+        val priorSections = sections.all.toMap()
+        val priorClock = clock.all.toMap()
+        val priorGlance = glance.all.toMap()
+        val priorDue = due.all.toMap()
+        val priorOwner = ReaderSchedule.owner(c)
+        val priorReadYou = Part.READ_YOU.enabled(c)
+        val whoA = readerScope("fixture", "alert-history-a", java.util.UUID.randomUUID().toString())
+        val whoB = readerScope("fixture", "alert-history-b", java.util.UUID.randomUUID().toString())
+        val t = System.currentTimeMillis() / 1000
+        fun readable(who: String) = AlertRecordStore.read(
+            c, AlertKind.RSS, AlertRecordStore.scope(who), Part.READ_YOU.enabled(c),
+        )
+        try {
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, whoA)
+            ReaderReminders.firstSyncBaseline(c, whoA, 2, t)
+            AlertRecordStore.append(
+                c, AlertKind.RSS, whoA, "合成订阅甲", AlertOutcome.SUBMITTED,
+                "仅账号 A 历史", dataTime = t, attemptTime = t, active = { true },
+            )
+            val historyA = AlertRecordStore.read(c, AlertKind.RSS, whoA, enabled = true)
+            assertEquals(setOf("RSS 阅读 · 首次同步", "合成订阅甲"), historyA.map { it.source }.toSet())
+
+            due.edit().putStringSet("due", setOf("synthetic-due")).putStringSet("due_meta", setOf("synthetic-meta")).commit()
+            ReaderSchedule.changed(c, whoB)
+            assertTrue("switch must cancel pending reminder queue", due.all.isEmpty())
+            ReaderReminders.firstSyncBaseline(c, whoB, 1, t + 1)
+            AlertRecordStore.append(
+                c, AlertKind.RSS, whoB, "合成订阅乙", AlertOutcome.SUBMITTED,
+                "仅账号 B 历史", dataTime = t + 1, attemptTime = t + 1, active = { true },
+            )
+            val historyB = AlertRecordStore.read(c, AlertKind.RSS, whoB, enabled = true)
+            assertEquals(setOf("RSS 阅读 · 首次同步", "合成订阅乙"), historyB.map { it.source }.toSet())
+
+            // An old-owner reminder callback after switching to B must not write or revive history.
+            ReaderReminders.firstSyncBaseline(c, whoA, 4, t + 2)
+            assertEquals(historyA.map { it.id }, AlertRecordStore.read(c, AlertKind.RSS, whoA).map { it.id })
+            assertEquals(historyB.map { it.id }, AlertRecordStore.read(c, AlertKind.RSS, whoB).map { it.id })
+
+            ReaderSchedule.changed(c, whoA)
+            assertEquals("A history must survive A/B/A switch", historyA.map { it.id }, readable(whoA).map { it.id })
+            assertTrue(readable(whoA).any { it.source == "合成订阅甲" })
+            assertTrue(readable(whoA).none { it.source == "合成订阅乙" })
+
+            sections.edit().putBoolean(Part.READ_YOU.name, false).apply()
+            due.edit().putStringSet("due", setOf("synthetic-due-disabled")).putStringSet("due_meta", setOf("synthetic-meta")).commit()
+            ReaderSchedule.reconcile(c)
+            assertTrue(readable(whoA).isEmpty())
+            assertTrue("disabled module must cancel pending queue", due.all.isEmpty())
+            assertEquals(
+                "disabling preserves isolated stored history",
+                historyA.map { it.id },
+                AlertRecordStore.read(c, AlertKind.RSS, whoA, enabled = true).map { it.id },
+            )
+
+            // Re-enable/reopen (restart path) and switch back to B before a late A callback.
+            sections.edit().putBoolean(Part.READ_YOU.name, true).apply()
+            ReaderSchedule.changed(c, whoA)
+            assertEquals(historyA.map { it.id }, readable(whoA).map { it.id })
+            ReaderSchedule.changed(c, whoB)
+            val bBeforeLate = AlertRecordStore.read(c, AlertKind.RSS, whoB, enabled = true)
+            ReaderReminders.firstSyncBaseline(c, whoA, 5, t + 3)
+            assertEquals(
+                "late old-owner write after re-enable must be rejected",
+                historyA.map { it.id },
+                AlertRecordStore.read(c, AlertKind.RSS, whoA, enabled = true).map { it.id },
+            )
+            assertEquals(bBeforeLate.map { it.id }, AlertRecordStore.read(c, AlertKind.RSS, whoB).map { it.id })
+
+            AlertRecordStore.clear(c, AlertKind.RSS, rawScope = whoA)
+            assertTrue(AlertRecordStore.read(c, AlertKind.RSS, whoA, enabled = true).isEmpty())
+            assertEquals(
+                "scoped delete must preserve the other account",
+                bBeforeLate.map { it.id },
+                AlertRecordStore.read(c, AlertKind.RSS, whoB, enabled = true).map { it.id },
+            )
+            AlertRecordStore.clear(c, AlertKind.RSS)
+            assertTrue(AlertRecordStore.read(c, AlertKind.RSS, whoB, enabled = true).isEmpty())
+        } finally {
+            if (Part.READ_YOU.enabled(c) != priorReadYou) Part.READ_YOU.change(c, priorReadYou)
+            ReaderSchedule.changed(c, priorOwner)
+            restoreTestPrefs(sections, priorSections)
+            restoreTestPrefs(clock, priorClock)
+            restoreTestPrefs(glance, priorGlance)
+            restoreTestPrefs(due, priorDue)
+            AlertRecordStore.clear(c, AlertKind.RSS)
+        }
+    }
+
     @Test fun pairedPhoneWithoutCachedCapabilitiesStartsAtTheInbox() {
         val active = mutableStateOf(true)
         val phone = Pairing("https://test.invalid/pulse", "device-signature", "")
@@ -1719,6 +1813,8 @@ class RssWorkflowTest {
             store.rule(entry.feed, rule)
             assertEquals(rule, store.shelf(System.currentTimeMillis()).rules[entry.feed])
             assertEquals(entry.id, store.waitingNotices().single().id)
+            assertEquals(false, store.noticeRead(entry.feed, entry.id))
+            assertEquals(true, store.noticeSourceActive(entry.feed))
             store.rule(entry.feed, rule.copy(notify = false))
             assertTrue(store.waitingNotices().isEmpty())
             store.rule(entry.feed, rule.copy(reminders = emptySet()))
@@ -1726,10 +1822,13 @@ class RssWorkflowTest {
             store.rule(entry.feed, rule)
             store.saveSources(directory.copy(feeds = directory.feeds.map { it.copy(disabled = true) }))
             assertTrue(store.waitingNotices().isEmpty())
+            assertEquals(false, store.noticeSourceActive(entry.feed))
             store.saveSources(directory)
             assertEquals(1, store.waitingNotices().size)
+            assertEquals(true, store.noticeSourceActive(entry.feed))
             store.acknowledge(FlagBatch(Flag.Read, true, listOf(ArticleTarget(entry.id, entry.feed))))
             assertTrue(store.waitingNotices().isEmpty())
+            assertEquals(true, store.noticeRead(entry.feed, entry.id))
         }
     }
 

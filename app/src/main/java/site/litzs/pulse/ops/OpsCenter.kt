@@ -2,6 +2,7 @@ package site.litzs.pulse.ops
 
 import android.content.Context
 import kotlinx.coroutines.flow.StateFlow
+import site.litzs.pulse.data.AlertRecord
 
 /**
  * Phone data entry for the ops batch. UI and the desktop widget only use these five methods;
@@ -17,4 +18,6 @@ internal object OpsCenter {
     suspend fun refresh(context: Context) = OpsRuntime.refresh(context)
 
     suspend fun history(context: Context, id: String): List<OpsPoint> = OpsRuntime.history(context, id)
+
+    suspend fun records(context: Context): List<AlertRecord> = OpsRuntime.records(context)
 }

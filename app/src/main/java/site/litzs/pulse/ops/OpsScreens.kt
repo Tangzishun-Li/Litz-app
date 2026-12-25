@@ -34,6 +34,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import site.litzs.pulse.data.AlertRecord
+import site.litzs.pulse.data.Part
 import site.litzs.pulse.data.SettingsState
 import site.litzs.pulse.ui.*
 
@@ -642,6 +644,9 @@ private fun OpsSettings(
     var offlineEnd by remember(saved) { mutableStateOf(if (saved.offlineEnd in 0..1439) opsMinuteText(saved.offlineEnd) else "") }
     var notice by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var alertRecords by remember { mutableStateOf<List<AlertRecord>>(emptyList()) }
+    val partRevision by Part.revision.collectAsState()
+    LaunchedEffect(saved, context, partRevision) { alertRecords = OpsCenter.records(context) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             notify = true
@@ -756,6 +761,12 @@ private fun OpsSettings(
             Modifier.heightIn(min = 48.dp).testTag("ops-save-settings"),
             enabled = !busy,
         ) { Text(if (busy) "正在保存…" else "保存") }
+        Spacer(Modifier.height(8.dp))
+        AlertRecordsPanel(
+            records = alertRecords,
+            title = "巡检提醒记录",
+            testTag = "ops-alert-records",
+        )
     }
 }
 

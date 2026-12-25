@@ -216,8 +216,11 @@ def backup_rows(rows, policies, checked, extra):
         records = sorted(grouped[key], key=lambda pair: pair[0], reverse=True)
         good = [(at, r) for at, r in records if r["status"] == "ok"]
         facts = evidence.get(key, {})
+        latest = good[0][1] if good else None
+        facts_match = latest is not None and facts.get("stamp") == latest["stamp"]
         row = dict(rule, versions=len(good), pending=sum(r["status"] == "pending" for _, r in records),
-                   failed=facts.get("failed") is True or bool(records and records[0][1]["status"] == "missing"),
+                   failed=(facts_match and facts.get("failed") is True) or
+                          bool(records and records[0][1]["status"] == "missing"),
                    empty=not good)
         if records:
             row["collectedAt"] = records[0][0]
@@ -227,7 +230,7 @@ def backup_rows(rows, policies, checked, extra):
                 verified = timestamp(latest["checked"])
                 if at <= verified <= checked:
                     row["verifiedAt"] = verified
-            if facts.get("stamp") == latest["stamp"]:
+            if facts_match:
                 for name in ("uploadedAt", "presentAt", "drillAt"):
                     value = facts.get(name)
                     if number(value, True) and at <= value <= checked:

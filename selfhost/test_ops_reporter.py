@@ -92,7 +92,13 @@ class Projection(unittest.TestCase):
         self.assertEqual(a["uploadedAt"], T-400)
         self.assertTrue(a["failed"])
         extra["groups"][0]["stamp"] = text(T-50, STAMP)
-        self.assertNotIn("uploadedAt", snapshot(sample(), cfg, records, extra=extra)["backups"][0])
+        stale = snapshot(sample(), cfg, records, extra=extra)["backups"][0]
+        for key in ("uploadedAt", "presentAt"):
+            self.assertNotIn(key, stale)
+        self.assertFalse(stale["failed"])
+        # The ledger's own decrypt-check timestamp is independent evidence and
+        # remains visible even when the optional sidecar stamp no longer matches.
+        self.assertEqual(T-120, stale["verifiedAt"])
         extra["checked"] = text(T-1)
         self.assertFalse(snapshot(sample(), cfg, records, extra=extra)["backups"][0]["failed"])
 

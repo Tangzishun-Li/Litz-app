@@ -134,4 +134,58 @@ class ReaderUiTest {
             }
         )
     }
+
+    @Test
+    fun alertRecordsExplainSourceReasonAndUnknownVisibilityAndCollapseWithoutWriting() {
+        val records = listOf(
+            AlertRecord(
+                AlertKind.RSS,
+                "合成来源 · 晨报",
+                AlertOutcome.SKIPPED_READ,
+                "定时前已读，不再提醒",
+                dataTime = 1_700_000_000L,
+                scheduledTime = 1_700_000_600L,
+                attemptTime = 1_700_000_700L,
+                id = "rss-test-1",
+            ),
+            AlertRecord(
+                AlertKind.QUOTA,
+                "AI 额度 · 低余量",
+                AlertOutcome.SUBMITTED,
+                "剩余不高于 20%",
+                dataTime = 0L,
+                attemptTime = 1_700_000_800L,
+                id = "quota-test-1",
+            ),
+        )
+        var writes = 0
+        ui.setContent {
+            ChajianTheme {
+                Box(Modifier.fillMaxSize()) {
+                    AlertRecordsPanel(
+                        records = records,
+                        title = "提醒记录",
+                        testTag = "alert-records-test",
+                        initiallyOpen = true,
+                    )
+                }
+            }
+        }
+        ui.waitForIdle()
+        assertEquals(0, writes)
+        ui.onNodeWithText("合成来源 · 晨报").assertIsDisplayed()
+        ui.onNodeWithText("未提醒 · 定时前已读").assertIsDisplayed()
+        ui.onNodeWithText("时间未知", substring = true).assertIsDisplayed()
+        assertTrue(
+            ui.onAllNodesWithText("实际可见：未知（系统不提供用户是否看到的回执）")
+                .fetchSemanticsNodes().isNotEmpty()
+        )
+        ui.onNodeWithText("收起提醒记录").performClick()
+        ui.waitForIdle()
+        assertEquals(0, writes)
+        ui.onNodeWithText("合成来源 · 晨报").assertDoesNotExist()
+        ui.onNodeWithText("查看（2）").performClick()
+        ui.waitForIdle()
+        ui.onNodeWithText("合成来源 · 晨报").assertIsDisplayed()
+    }
 }
