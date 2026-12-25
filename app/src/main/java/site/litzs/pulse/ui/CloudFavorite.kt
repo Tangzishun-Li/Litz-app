@@ -1,6 +1,8 @@
 package site.litzs.pulse.ui
 
 import android.widget.Toast
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -120,27 +122,43 @@ internal fun rememberCloudFavorite(
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
     }
-    fun notice(text: String) = Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+    val currentKey by rememberUpdatedState(track.key)
+    fun notice(text: String) {
+        runCatching {
+            val show = Runnable {
+                if (!scope.isActive || currentKey != track.key || !Part.MUSIC.enabled(app)) return@Runnable
+                runCatching { Toast.makeText(app, text, Toast.LENGTH_SHORT).show() }
+            }
+            val main = Looper.getMainLooper()
+            if (Looper.myLooper() == main) show.run()
+            else Handler(main).post(show)
+        }
+    }
     fun changeLocal() {
         val previous = liked
         if (previous != null && !saving && Part.MUSIC.enabled(app)) {
             saving = true
             failed = false
             scope.launch {
-                try {
+                val saved = try {
                     ListeningLibrary.like(app, track, !previous)
+                    true
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    false
+                }
+                finally { saving = false }
+                if (saved) {
                     liked = !previous
                     failed = false
                     notice(
                         if (!previous) "已加入本机收藏（仅此设备，离线可用；不改网易云红心）"
                         else "已移出本机收藏（仅此设备；网易云红心不变）",
                     )
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
+                } else {
                     failed = true
                     notice("保存本机收藏时出错，请重试（仅重试本机收藏）")
                 }
-                finally { saving = false }
             }
         }
     }
