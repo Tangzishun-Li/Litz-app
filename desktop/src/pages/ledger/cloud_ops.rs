@@ -348,7 +348,7 @@ impl Ledger {
                 Screen::Transaction(item) => editor::detail(ui, ctx, item, write, &mut next),
                 Screen::Members(lines) => {
                     title(ui, "账本成员");
-                    for line in lines { ui.label(line); }
+                    for line in lines { ui.label(line.as_str()); }
                     if let Some(link) = &self.saved { shared_ledger_links(ui, &link.login, self.synthetic); }
                 }
                 Screen::Files(form) => form.show(ui, write, state.export.as_ref().map(|v| v.1), &mut next),

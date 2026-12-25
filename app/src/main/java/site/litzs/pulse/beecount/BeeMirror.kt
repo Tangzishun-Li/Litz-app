@@ -46,18 +46,20 @@ private data class Merge(
     val conflicts: List<String>, val missing: Int, val uploads: Int, val downloads: Int,
 )
 private fun BeeBookData.portable(): Map<String, BeeRow> {
-    val wallets = accounts.associate { it.name to it.currency }
     return entries.associate { row ->
-        require(!row.transfer || (wallets[row.toAccount] == row.currency && row.amount == row.toAmount))
         row.id to row.copy(date = row.date.withNano(0), receipt = null,
             noBudget = row.transfer || row.noBudget, noStats = row.transfer || row.noStats)
     }
 }
 
-private fun wire(currency: String, file: MirrorFile): ByteArray {
+private fun wire(book: BeeBookData, file: MirrorFile): ByteArray {
+    val wallets = book.accounts.associate { it.name to it.currency }
     val rows = JSONArray()
-    file.rows.values.forEach { rows.put(BeeLocalJson.encodeRow(it)) }
-    return JSONObject().put("schema", 1).put("id", file.id).put("currency", currency)
+    file.rows.values.forEach { row ->
+        val target = if (row.transfer) wallets.getValue(row.toAccount) else ""
+        rows.put(BeeLocalJson.encodeRow(row).put("toCurrency", target))
+    }
+    return JSONObject().put("schema", 1).put("id", file.id).put("currency", book.currency)
         .put("entries", rows).toString().toByteArray().also { require(it.size <= BEE_FILE_MAX) }
 }
 
@@ -69,10 +71,16 @@ private fun decode(bytes: ByteArray, tag: String, book: BeeBookData): MirrorFile
     val rows = objectData.getJSONArray("entries")
     require(rows.length() <= BEE_ROWS_LIMIT)
     val values = LinkedHashMap<String, BeeRow>()
+    val wallets = book.accounts.associate { it.name to it.currency }
     for (i in 0 until rows.length()) {
-        val row = BeeLocalJson.decodeRow(rows.getJSONObject(i))
+        val data = rows.getJSONObject(i)
+        val row = BeeLocalJson.decodeRow(data)
         require(row.receipt == null && row.date.nano == 0 && values.put(row.id, row) == null)
-        require(!row.transfer || (row.amount == row.toAmount && row.noStats && row.noBudget))
+        if (row.transfer) {
+            val target = if (data.has("toCurrency")) data.get("toCurrency") as String else row.currency
+            require(row.noStats && row.noBudget && (wallets[row.toAccount] ?: row.currency) == target)
+            require(target != row.currency || row.amount == row.toAmount)
+        } else require(data.optString("toCurrency").isEmpty())
     }
     book.copy(entries = emptyList()).accept(values.values.toList())
     return MirrorFile(id, values, tag)
@@ -184,7 +192,7 @@ internal class BeeMirror(private val app: Context) {
             }
             if (next != merge.file.rows || merge.file.etag == null) {
                 val content = withContext(Dispatchers.Default) {
-                    val raw = wire(book.currency, merged)
+                    val raw = wire(candidate.active, merged)
                     try { beeSeal(BEE_SYNC, raw, config.secret, false) } finally { raw.fill(0) }
                 }
                 checkEnabled()
@@ -203,7 +211,7 @@ internal class BeeMirror(private val app: Context) {
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
             preview = null
-            message = "未确认同步结果。请核对网络、密码、同币种账户及服务的 ETag 支持，再读取远端。"
+            message = "未确认同步结果。请核对网络、密码、账户币种及服务的 ETag 支持。跨币种转账需先在两端设置转入账户。"
             auto = false
         } finally { busy = false }
     }
@@ -214,6 +222,7 @@ internal class BeeMirror(private val app: Context) {
         TextButton(onClick = { open = !open }) { Text("跨端加密流水同步") }
         if (!open) return
         Text("仅本次打开账本期间连接。两端用同一文件、密码和本位币。仅合并流水，不传附件、余额、周期计划或云端凭证。")
+        Text("跨币种转账请先在两端建立同名、同币种的转入账户。")
         Text("使用支持强 ETag 与条件写入的 HTTPS WebDAV 文件，或同一对象的 S3 / Supabase S3 兼容预签名读取、写入地址。")
         if (connected == null && preview == null && !busy) {
             fun changeAddress(s: String) { address = s; user = ""; token = ""; upload = ""; secret = "" }
