@@ -199,10 +199,15 @@ def _error(kind, **extra):
     return {"v": 2, "error": kind, **extra}
 
 
-def _legacy_active(root):
+def _legacy_active(root, now=None):
     try:
-        active, pending, _ = desktop._state(root)
-        return bool(active), bool(pending)
+        active, pending, until = desktop._state(root)
+        if now is None:
+            now = int(time.time())
+        # Same validity window as the legacy desktop protocol: both a bound
+        # device and a valid pending exchange code may coexist.
+        valid_pending = bool(pending and now < until <= now + 900)
+        return bool(active), valid_pending
     except (OSError, ValueError):
         return False, False
 
@@ -218,13 +223,14 @@ def _legacy_grants(root):
     return sorted(out)
 
 
-def _device_rows(root, state):
+def _device_rows(root, state, legacy_active=None):
     rows = [
         {"device": device, "grants": list(row["grants"]), "legacy": False}
         for device, row in sorted(state["devices"].items())
     ]
-    active, _ = _legacy_active(root)
-    if active:
+    if legacy_active is None:
+        legacy_active, _ = _legacy_active(root)
+    if legacy_active:
         rows.append({"device": "legacy", "grants": _legacy_grants(root), "legacy": True})
     return rows
 
@@ -325,17 +331,17 @@ def handle_link(root, raw):
             state = _read_state(root)
             dirty = _prune(state, now)
             if action in ("status", "devices"):
-                devices = _device_rows(root, state)
+                active_legacy, pending_legacy = _legacy_active(root, now)
+                devices = _device_rows(root, state, active_legacy)
                 if action == "devices":
                     if dirty:
                         _write_state(root, state)
                     return 200, {"v": 2, "devices": devices}
-                active_legacy, pending_legacy = _legacy_active(root)
                 reply = {
                     "v": 2,
                     "enabled": bool(devices or state["pending"] or active_legacy),
                     "expiresAt": min((row["expires"] for row in state["pending"].values()), default=0),
-                    "pending": len(state["pending"]) + int(pending_legacy and not active_legacy),
+                    "pending": len(state["pending"]) + int(pending_legacy),
                     "pendingIds": sorted(
                         row["ticketId"] for row in state["pending"].values()
                         if "ticketId" in row),
@@ -395,7 +401,7 @@ def handle_link(root, raw):
                     device == "legacy" or re.fullmatch("[0-9a-f]{16}", device)):
                 raise InvalidGrant("invalid_device")
             if device == "legacy":
-                active, pending = _legacy_active(root)
+                active, pending = _legacy_active(root, now)
                 desktop._replace(Path(root), "")
                 return 200, {"v": 2, "device": "legacy", "revoked": bool(active or pending)}
             removed = state["devices"].pop(device, None) is not None
