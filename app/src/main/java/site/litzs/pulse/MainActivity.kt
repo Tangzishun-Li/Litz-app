@@ -45,6 +45,7 @@ import site.litzs.pulse.rss.BriefSource
 import site.litzs.pulse.ui.*
 import site.litzs.pulse.ui.theme.ChajianTheme
 import site.litzs.pulse.widget.CardEditor
+import site.litzs.pulse.widget.BeeWidget
 import site.litzs.pulse.widget.Face
 import site.litzs.pulse.widget.WidgetLibrary
 import site.litzs.pulse.widget.RefreshPlan
@@ -61,6 +62,7 @@ private data class Launch(
     val sharedText: SharedText? = null,
     val briefToken: String? = null,
     val articleToken: String? = null,
+    val beeQuick: Boolean = false,
 )
 
 /** One delivery to the unlocked UI. Never replay a private link after re-entering the phone gate. */
@@ -142,6 +144,8 @@ class MainActivity : ComponentActivity() {
             articleToken != null -> if (Part.READ_YOU.enabled(this)) Destination.READ_YOU else Destination.SETTINGS
             briefNotice -> if (Part.READ_YOU.enabled(this)) Destination.READ_YOU else Destination.SETTINGS
             site.litzs.pulse.rss.ReaderCards.consume(intent) -> Destination.READ_YOU
+            intent.action == BeeWidget.NEW || intent.action == BeeWidget.OPEN ->
+                if (Part.BEECOUNT.enabled(this)) Destination.BEECOUNT else Destination.SETTINGS
             else -> Destination.fromAction(intent.action)
         }
         if (target != Destination.HOME)
@@ -156,6 +160,7 @@ class MainActivity : ComponentActivity() {
                     shared?.takeIf { Part.INTERESTS.enabled(this) }?.let(::SharedText),
                     briefToken = briefToken,
                     articleToken = articleToken,
+                    beeQuick = intent.action == BeeWidget.NEW,
                 )
     }
 }
@@ -176,6 +181,8 @@ private fun RemoteControlApp(
         mutableStateOf<List<String>>(arrayListOf(Destination.HOME.name))
     }
     val tab = Destination.valueOf(path.last())
+    var beeQuick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(tab) { if (tab != Destination.BEECOUNT) beeQuick = 0L }
     LaunchedEffect(activeParts) { if(Part.MUSIC in activeParts)LitzPlayer.restore(context) }
     val musicWindow = rememberSaveable(saver = MusicWindow.saver) { MusicWindow() }
     var incomingBook by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
@@ -234,6 +241,7 @@ private fun RemoteControlApp(
     }
     LaunchedEffect(launchTarget) {
         launchTarget?.let {
+            beeQuick = if (it.beeQuick && Part.BEECOUNT in activeParts) it.serial else 0L
             sharedText = it.sharedText?.take()?.takeIf { Part.INTERESTS in activeParts }
             incomingRule = it.ruleLink?.takeIf { Part.READER in activeParts }
             incomingMime = it.bookMime
@@ -504,7 +512,7 @@ private fun RemoteControlApp(
                                     when (tab) {
                                         Destination.ABOUT -> About(open)
                                         Destination.BLOG -> BlogDesk(!behind,settings)
-                                        Destination.BEECOUNT -> site.litzs.pulse.beecount.BeeCountDesk(active = !behind)
+                                        Destination.BEECOUNT -> site.litzs.pulse.beecount.BeeCountDesk(active = !behind, quickEntry = beeQuick)
                                         Destination.INTERESTS -> site.litzs.pulse.interests.InterestDesk(
                                             active = !behind,
                                             shared = sharedText,

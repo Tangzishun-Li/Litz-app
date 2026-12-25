@@ -112,7 +112,7 @@ internal data class WidgetModuleHealth(val part: Part, val installed: Int, val e
 
 /** Management still lists disabled module cards; it never hides or deletes the fixed desktop instance. */
 internal fun widgetModuleHealth(active: Set<Part>, counts: Map<Part, Int>): List<WidgetModuleHealth> =
-    listOf(Part.DEVICES, Part.AI, Part.TRAFFIC, Part.RSS, Part.MUSIC, Part.READER, Part.READ_YOU)
+    listOf(Part.DEVICES, Part.AI, Part.TRAFFIC, Part.RSS, Part.MUSIC, Part.READER, Part.READ_YOU, Part.BEECOUNT)
         .mapNotNull { part ->
             val installed = counts[part] ?: 0
             if (installed <= 0) null else WidgetModuleHealth(part, installed, part in active)
@@ -224,6 +224,11 @@ internal fun WidgetLibrary(
     var playbackIds by remember { mutableStateOf(emptyList<Int>()) }
     var recordIds by remember {mutableStateOf<Map<RecordStyle,List<Int>>>(emptyMap())}
     var opsIds by remember { mutableStateOf(emptyList<Int>()) }
+    var beeIds by remember { mutableStateOf(emptyList<Int>()) }
+    fun addBee() {
+        help = if (runCatching { BeeWidget.pin(context) }.getOrDefault(false)) "请在桌面确认添加蜜蜂记账"
+        else "长按桌面空白处，在「小组件 → Litz」选择「蜜蜂记账」。"
+    }
     fun addRecord(style:RecordStyle) {
         help=if(runCatching {style.pin(context)}.getOrDefault(false))"请在桌面确认添加"+style.label
             else "长按桌面空白处，在「小组件 → Litz」中选择"+style.label+"。"
@@ -255,6 +260,7 @@ internal fun WidgetLibrary(
                 Part.MUSIC to (musicIds.size + playbackIds.size + recordIds.values.sumOf { it.size }),
                 Part.READER to readingIds.size,
                 Part.READ_YOU to articleIds.size,
+                Part.BEECOUNT to beeIds.size,
             ),
         )
     val installedCount = moduleHealth.sumOf { it.installed }
@@ -291,6 +297,7 @@ internal fun WidgetLibrary(
                     playbackIds = system.getAppWidgetIds(ComponentName(context, PlaybackCard::class.java)).sorted()
                     recordIds=RecordStyle.entries.associateWith { it.ids(context).sorted() }
                     opsIds = OpsWidget.ids(context).sorted()
+                    beeIds = BeeWidget.ids(context)
                     if (adding == "OPS" && opsIds.size > previousCount) {
                         help = "巡检与备份已添加到桌面"
                         adding = ""
@@ -376,6 +383,7 @@ internal fun WidgetLibrary(
         if (help.isNotEmpty()) item { Notice(help) }
         if (loadError) item { Notice("读取桌面列表失败，请返回重试。", true) }
         if (choice == 0) {
+            if (Part.BEECOUNT in active) item { BeeWidgetSample(beeIds, false, ::addBee) }
             item { Small("点卡片打开对应功能，点右上角时间更新数据。设备卡和流量卡的左上角可以编辑。", lines = 3) }
             if (parts.isNotEmpty()) {
                 item { Section("日常速览") }
@@ -451,6 +459,10 @@ internal fun WidgetLibrary(
             }
             if (parts.isEmpty() && Part.DEVICES !in active) item { Notice("请先在设置中启用想放到桌面的模块。") }
         } else if (choice == 1) {
+            if (Part.BEECOUNT in active && beeIds.isNotEmpty()) item { BeeWidgetSample(beeIds, true, ::addBee) }
+            if (Part.BEECOUNT !in active) items(beeIds, key = { "disabled-bee-$it" }) {
+                DisabledCardRow(Part.BEECOUNT, "蜜蜂记账", "已隐藏账务数据", it) { openWidgetSettings(context) }
+            }
             item { Section("管理桌面卡片", "刷新列表") { WidgetListChanges.invalidate() } }
             item {
                 Small(

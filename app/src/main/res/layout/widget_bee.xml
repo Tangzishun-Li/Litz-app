@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/bee_panel" android:orientation="vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:paddingHorizontal="14dp" android:paddingVertical="10dp"
+    android:gravity="center_vertical" android:background="@drawable/bee_widget_panel">
+    <LinearLayout android:orientation="horizontal" android:gravity="center_vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content">
+        <TextView android:id="@+id/bee_period" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content"
+            android:text="蜜蜂记账" android:textSize="13sp" android:textColor="#D7F3E9"
+            android:maxLines="1" android:ellipsize="end" />
+        <TextView android:id="@+id/bee_quick" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:minHeight="34dp" android:gravity="center"
+            android:paddingHorizontal="5dp" android:text="＋ 记一笔" android:textSize="14sp"
+            android:textColor="#FFF2BC" android:textStyle="bold" />
+    </LinearLayout>
+    <TextView android:id="@+id/bee_headline" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="18sp" android:textColor="#FFFFFF"
+        android:textStyle="bold" android:text="本期收支  ••••" android:maxLines="1" android:ellipsize="end"/>
+    <TextView android:id="@+id/bee_detail" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="12sp" android:textColor="#DAEFE8"
+        android:text="打开本机账本" android:maxLines="2" android:ellipsize="end"/>
+</LinearLayout>
