@@ -608,17 +608,17 @@ class GalleryTest {
         ui.onNodeWithTag("device-detail").assertIsDisplayed()
         ui.onNodeWithText("合成首尔节点").assertIsDisplayed()
         ui.onNodeWithTag("device-detail-summary").assertIsDisplayed()
-        assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().all { it.boundsInRoot.height > 0f })
+        Assert.assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().isNotEmpty())
+        Assert.assertTrue(ui.onAllNodesWithText("在线").fetchSemanticsNodes().all { it.boundsInRoot.height > 0f })
         ui.onNodeWithText("已离线").assertDoesNotExist()
         ui.onNodeWithText("上次记录").assertDoesNotExist()
         ui.onNodeWithText("采样已过期").assertDoesNotExist()
-        assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
+        Assert.assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
         capture("b5-device-detail")
         ui.onNodeWithTag("device-detail").performScrollToNode(hasText("资源明细"))
         ui.onNodeWithText("资源明细").assertIsDisplayed()
         ui.onNodeWithText("处理器").assertIsDisplayed()
-        assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
+        Assert.assertTrue(ui.onAllNodesWithText("8 核", substring = true).fetchSemanticsNodes().isNotEmpty())
         ui.runOnIdle { extra = 0 }
         ui.runOnIdle { extra = 7 }
         ui.waitUntil(12_000) { ui.onAllNodesWithTag("b5-rss-list-page").fetchSemanticsNodes().isNotEmpty() }

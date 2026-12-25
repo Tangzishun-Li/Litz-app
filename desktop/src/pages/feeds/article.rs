@@ -481,7 +481,10 @@ impl Feeds {
         ui.add_space(8.);
         let matching = matching(self, cx.query);
         ui.horizontal_wrapped(|ui| {
-            let unread = matching.iter().filter(|i| !self.data.entries[**i].read).count();
+            let unread = matching
+                .iter()
+                .filter(|i| !self.data.entries[**i].read)
+                .count();
             ui.weak(format!("当前 {} 篇 · 未读 {} 篇", matching.len(), unread));
         });
         let lookup: HashMap<_, _> = self.data.sources.iter().map(|s| (&s.id, s)).collect();

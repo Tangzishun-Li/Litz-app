@@ -313,7 +313,9 @@ impl Shell {
 
     fn cards(&mut self, ui: &mut Ui) {
         group(ui, "统一小组件与工作台", |ui| {
-            ui.weak("统一管理首页卡片和独立小组件；独立小组件会在应用运行时置顶展示摘要，最多四张。");
+            ui.weak(
+                "统一管理首页卡片和独立小组件；独立小组件会在应用运行时置顶展示摘要，最多四张。",
+            );
             let mut rows = self.prefs.cards.clone();
             rows.extend(
                 MODULES

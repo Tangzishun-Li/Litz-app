@@ -240,9 +240,9 @@ impl Music {
                             t.label(),
                         );
                         open |= muted(ui, byline)
-                        .interact(Sense::click())
-                        .on_hover_text(t.byline())
-                        .clicked();
+                            .interact(Sense::click())
+                            .on_hover_text(t.byline())
+                            .clicked();
                     },
                 );
                 if open {
