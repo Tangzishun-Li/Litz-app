@@ -131,7 +131,7 @@ fn day_cell(
         p.rect_stroke(
             rect,
             8,
-            egui::Stroke::new(if current { 1.7 } else { 1. }, tint),
+            egui::Stroke::new(if current { 1.7_f32 } else { 1.0_f32 }, tint),
             egui::StrokeKind::Inside,
         );
     }

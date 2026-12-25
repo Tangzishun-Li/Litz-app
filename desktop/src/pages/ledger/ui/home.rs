@@ -382,9 +382,13 @@ fn overview(
             });
         });
     }
+    let wide = ui.available_width() >= 950.;
     let render = |ui: &mut Ui, index: u8, action: &mut Action| {
         ui.push_id(index, |ui| {
             card(ui, |ui| {
+                if wide && index <= 2 {
+                    ui.set_min_height(175.);
+                }
                 title(ui, HOME[index as usize]);
                 match index {
                     0 => {
@@ -412,6 +416,17 @@ fn overview(
                     }
                     2 => {
                         budget(ui, p, book, w, true, action);
+                        if let Some(b) = p.budgets.first() {
+                            if b.amount > 0 {
+                                muted(
+                                    ui,
+                                    format!(
+                                        "已使用 {:.1}%",
+                                        b.spent as f64 * 100. / b.amount as f64
+                                    ),
+                                );
+                            }
+                        }
                         link(ui, "查看全部预算", Panel::Budget, action);
                     }
                     3 => {
