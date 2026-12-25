@@ -53,6 +53,34 @@ pub fn calculate(expression: &str, precision: usize) -> Result<Amount> {
     Ok(rounded)
 }
 
+const RATE_UNIT: Amount = 10_000_000_000;
+
+fn quoted(amount: Amount, rate: &str, precision: usize) -> Result<Amount> {
+    let invalid = "请填写正汇率，整数和小数各最多十位。";
+    let (whole, fraction) = rate.trim().split_once('.').unwrap_or((rate.trim(), ""));
+    require(!whole.is_empty() && whole.len() <= 10 && fraction.len() <= 10
+        && whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()), invalid)?;
+    let units = whole.parse::<Amount>().map_err(|_| invalid)? * RATE_UNIT
+        + fraction.parse::<Amount>().unwrap_or_default() * 10_i128.pow(10 - fraction.len() as u32);
+    require(units > 0, invalid)?;
+    let step = 10_i128.pow((4 - precision) as u32);
+    let div = step * RATE_UNIT;
+    let rounded = (amount.checked_mul(units).ok_or(invalid)? + div / 2) / div * step;
+    require(rounded > 0, "折算结果不足最小货币单位。")?;
+    Ok(rounded)
+}
+
+pub fn ratio(source: Amount, target: Amount) -> String {
+    if source <= 0 || target <= 0 { return "—".into(); }
+    let Some(scaled) = target.checked_mul(RATE_UNIT).and_then(|v| v.checked_add(source / 2)) else {
+        return "—".into();
+    };
+    let value = scaled / source;
+    if value == 0 { return "<0.0000000001".into(); }
+    format!("{}.{:010}", value / RATE_UNIT, value % RATE_UNIT)
+        .trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 fn thumbnail(data: &[u8]) -> Result<egui::ColorImage> {
     require(data.len() <= LIMIT, IMAGE_ERROR)?;
     let mut reader = image::ImageReader::new(Cursor::new(data))
@@ -98,6 +126,13 @@ impl Receipt {
 pub struct Entry {
     pub currency: String,
     pub to: String,
+    pub to_currency: String,
+    pub to_amount: String,
+    pub to_rate: String,
+    pub by_rate: bool,
+    pub rate: String,
+    pub imported_digits: usize,
+    pub received_digits: usize,
     pub tags: Vec<String>,
     pub receipt: Option<Receipt>,
     pub preview: Option<egui::TextureHandle>,
@@ -123,6 +158,10 @@ impl Entry {
         let extra = Entry {
             currency: row.currency.clone(),
             to: row.to_account.clone(),
+            to_currency: row.to_currency.clone(),
+            to_amount: row.to_amount.map(|n| number(n, row.received_places())).unwrap_or_default(),
+            imported_digits: row.places(),
+            received_digits: row.received_places(),
             tags: row.tags.clone(),
             receipt: if copy { None } else { book.receipts.get(&row.id).cloned() },
             cycle: 2,
@@ -131,19 +170,45 @@ impl Entry {
         (d, extra)
     }
 
+    pub fn precision(&self) -> usize { self.imported_digits.max(scale(&self.currency)) }
+
+    pub fn incoming_precision(&self) -> usize { self.received_digits.max(scale(&self.to_currency)) }
+
+    pub fn reset_target(&mut self) {
+        self.to.clear();
+        self.to_amount.clear();
+        self.to_rate.clear();
+        self.received_digits = 0;
+        self.by_rate = false;
+    }
+
+    /// A row keeps the actual received amount. Quotes are input aids, never reapplied to old rows.
+    pub fn incoming(&self, outgoing: Amount) -> Result<Amount> {
+        if self.by_rate {
+            quoted(outgoing, &self.to_rate, self.incoming_precision())
+        } else {
+            calculate(&self.to_amount, self.incoming_precision()).map_err(|_| "请核对实际到账金额。")
+        }
+    }
+
     pub fn preview(&self, d: &Draft, book: &LocalBook) -> Result<Row> {
         let currency = if self.currency.is_empty() { &book.currency } else { &self.currency };
-        let amount = calculate(&d.amount, scale(currency))?;
+        let amount = calculate(&d.amount, self.imported_digits.max(scale(currency)))?;
         let original = d.editing.as_ref().and_then(|key| book.rows.iter().find(|r| r.id == *key));
-        let native = if let Some(r) = original.filter(|r| r.currency == *currency && r.amount == amount) {
+        let native = if currency != &book.currency && !self.rate.trim().is_empty() {
+            quoted(amount, &self.rate, 4)?
+        } else if let Some(r) = original.filter(|r| r.currency == *currency && r.amount == amount) {
             r.base(&book.currency)
         } else {
             book.convert(amount, currency)?
         };
         require(native > 0, "折算金额过小，请核对汇率。")?;
         let transfer = d.kind == Kind::Transfer;
+        let cross = transfer && !self.to_currency.is_empty() && self.to_currency != *currency;
+        require(transfer || !d.category.trim().is_empty()
+            || original.is_some_and(|r| r.kind == d.kind && r.category.is_empty()), "请选择分类。")?;
         require(!self.repeat || self.receipt.is_none(), "周期计划不能重复使用同一张小票。")?;
-        require(d.note.chars().count() <= 300 || original.is_some_and(|r| r.note == d.note), "备注最多 300 字。")?;
+        require(d.note.encode_utf16().count() <= 1024 || original.is_some_and(|r| r.note == d.note), "备注最多 1024 字。")?;
         let mut tags = self.tags.clone();
         for name in d.tag.split([',', '，', '、']).map(str::trim).filter(|s| !s.is_empty()) {
             if !tags.iter().any(|tag| tag == name) {
@@ -163,6 +228,8 @@ impl Entry {
             category: if transfer { "转账".to_owned() } else { d.category.trim().to_owned() },
             account: d.account.trim().to_owned(),
             to_account: if transfer { self.to.trim().to_owned() } else { String::new() },
+            to_currency: if cross { self.to_currency.clone() } else { String::new() },
+            to_amount: if cross { Some(self.incoming(amount)?) } else { None },
             note: d.note.trim().to_owned(),
             tags,
             no_stats: transfer || d.no_stats,

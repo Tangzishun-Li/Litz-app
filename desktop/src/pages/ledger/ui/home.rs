@@ -1,4 +1,5 @@
 use super::*;
+use super::super::local::exact_money as money;
 use super::super::{local::{Library, HOME},workspace::Target};
 use chrono::{Datelike, Duration, Local};
 
@@ -264,9 +265,9 @@ fn overview(ui: &mut Ui, v: &Loaded, r: &Report, book: &LocalBook, cache: &mut L
                         any = true;
                         ui.horizontal_wrapped(|ui| {
                             muted(ui, Zone::Local.show(row.at).format("%m-%d").to_string());
-                            let label = if row.kind == Kind::Transfer { "转账" } else { row.category.as_str() };
+                            let label = row.category_label();
                             if ui.link(label).clicked() { go(action, Command::Row(row.id.clone())); }
-                            ui.label(format!("{} {}", row.kind.label(), money(row.amount, &row.currency)));
+                            ui.label(format!("{} {}", row.kind.label(), row.amount_label()));
                         });
                     }
                     if !any { muted(ui, "本期没有流水。"); }
@@ -275,7 +276,7 @@ fn overview(ui: &mut Ui, v: &Loaded, r: &Report, book: &LocalBook, cache: &mut L
                 4 => {
                     for (name, amount) in r.ranks.iter().take(5) {
                         ui.horizontal_wrapped(|ui| {
-                            if ui.link(name).clicked() {
+                            if name.is_empty() { muted(ui, "未分类"); } else if ui.link(name).clicked() {
                                 *action = Action::Find(Filter {
                                     kind: Some(Kind::Expense), category: name.clone(), ..Default::default()
                                 });
@@ -298,7 +299,7 @@ fn overview(ui: &mut Ui, v: &Loaded, r: &Report, book: &LocalBook, cache: &mut L
                     for plan in plans.into_iter().take(4) {
                         let row = &plan.template;
                         if let Some(next) = plan.next() {
-                            pair(ui, &next.to_string(), &format!("{} · {}", row.category, money(row.amount, &row.currency)));
+                            pair(ui, &next.to_string(), &format!("{} · {}", row.category_label(), row.amount_label()));
                         }
                     }
                     link(ui, "管理周期记账", Panel::Plans, action);

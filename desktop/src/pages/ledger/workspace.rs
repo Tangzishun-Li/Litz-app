@@ -117,14 +117,24 @@ pub enum Command {
 }
 
 fn value(raw: &str, currency: &str) -> Result<Amount> {
+    value_with_precision(raw, scale(currency))
+}
+fn value_with_precision(raw: &str, precision: usize) -> Result<Amount> {
     let raw = raw.trim();
     let sign = if raw.starts_with('-') { -1 } else { 1 };
-    decimal(raw.strip_prefix('-').unwrap_or(raw), scale(currency), 10)
+    decimal(raw.strip_prefix('-').unwrap_or(raw), precision, 10)
         .map(|n| n * sign)
         .map_err(|_| "请按币种精度填写金额，整数最多十位。")
 }
 
 impl Editor {
+    pub fn needs_confirmation(&self) -> bool {
+        matches!(self.target, Target::DeleteAccount(_) | Target::DeleteTag(_) | Target::DeleteCategory(_)
+            | Target::DeletePlan(_) | Target::DeleteBook | Target::MoveCategory(_) | Target::Batch(_)
+            | Target::Reconcile(_))
+    }
+
+
     fn for_target(target: Target, ledger: &Ledger) -> Result<Self> {
         let book = &ledger.local;
         let mut e = Self {
@@ -156,7 +166,7 @@ impl Editor {
                 e.value = number(a.opening, scale(&a.currency));
                 e.original = book.balances(None).get(*i).ok_or(CHANGED)?.amount;
                 if matches!(e.target, Target::Reconcile(_)) {
-                    e.value = number(e.original, scale(&a.currency));
+                    e.value = number(e.original, local::places(e.original, &a.currency));
                 }
                 e.count = book.references().filter(|r| r.uses(&e.name)).count();
             }
@@ -177,7 +187,7 @@ impl Editor {
             }
             Target::DeletePlan(i) => {
                 let r = &book.plans.get(*i).ok_or(CHANGED)?.template;
-                e.name = format!("{} · {} {}", r.category, r.kind.label(), money(r.amount, &r.currency));
+                e.name = format!("{} · {} {}", r.category_label(), r.kind.label(), r.amount_label());
             }
             Target::DeleteBook => {
                 e.group = book.name.clone();
@@ -212,7 +222,7 @@ impl Editor {
         let code = self.currency.trim().to_ascii_uppercase();
         match &self.target {
             Target::Book => {
-                require(local::valid_name(name), "账本名称为 1 至 60 字。")?;
+                require(local::valid_name(name), "账本名称为 1 至 64 字。")?;
                 require(local::currency_code(&code), "请填写三个英文字母的币种代码。")?;
                 require(book.currency == code || book.empty_for_currency(), "已有资料的账本不能直接更换币种。")?;
                 book.name = name.into();
@@ -222,7 +232,7 @@ impl Editor {
             Target::Rate => {
                 require(local::currency_code(&code) && code != book.currency, "请填入与本位币不同的三字母代码。")?;
                 if self.value.trim().is_empty() {
-                    require(!book.references().any(|r| r.currency == code)
+                    require(!book.references().any(|r| r.currency == code || r.received_currency() == code)
                         && !book.accounts.iter().any(|a| a.currency == code),
                         "已有流水、账户或计划使用此汇率。")?;
                     book.rates.remove(&code);
@@ -253,7 +263,7 @@ impl Editor {
             }
             Target::Reconcile(i) => {
                 let a = book.accounts.get(*i).ok_or(CHANGED)?;
-                let diff = value(&self.value, &a.currency)? - self.original;
+                let diff = value_with_precision(&self.value, local::places(self.original, &a.currency))? - self.original;
                 require(diff != 0, "实际余额与账面一致，无需调整。")?;
                 let row = Row {
                     id: local::id(),
@@ -265,6 +275,8 @@ impl Editor {
                     category: "余额调整".into(),
                     account: a.name.clone(),
                     to_account: String::new(),
+                    to_currency: String::new(),
+                    to_amount: None,
                     note: "账户对账".into(),
                     tags: vec![],
                     no_stats: true,
@@ -481,7 +493,7 @@ impl Ledger {
 
     pub(crate) fn plan_expense(&mut self, category: &str, note: &str, due: Option<NaiveDate>) {
         self.desk.suggested = Some(Suggested {
-            category: category.chars().take(60).collect(),
+            category: category.chars().take(64).collect(),
             note: note.chars().take(300).collect(),
             due,
         });
@@ -617,6 +629,7 @@ impl Ledger {
             Command::Commit => {
                 require(self.sheet == Sheet::Manage, CHANGED)?;
                 let e = self.desk.editor.as_ref().ok_or(CHANGED)?;
+                require(!e.needs_confirmation() || self.desk.confirm, "请先核对变更范围。")?;
                 if e.create_book {
                     let mut book = LocalBook::default();
                     e.update(&mut book, &self.desk.selected)?;

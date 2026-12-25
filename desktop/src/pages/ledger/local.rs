@@ -17,7 +17,7 @@ pub fn id() -> String {
 }
 
 pub fn valid_name(s: &str) -> bool {
-    !s.is_empty() && s == s.trim() && s.chars().count() <= 60 && !s.chars().any(char::is_control)
+    !s.is_empty() && s == s.trim() && s.chars().count() <= 64 && !s.chars().any(char::is_control)
 }
 
 pub fn currency_code(s: &str) -> bool {
@@ -245,7 +245,49 @@ impl Default for LocalBook {
     }
 }
 
+/// Preserve the precision of imported rows even when their currency usually uses fewer digits.
+pub fn places(value: Amount, currency: &str) -> usize {
+    let mut n = scale(currency);
+    while n < 4 && value % 10_i128.pow((4 - n) as u32) != 0 { n += 1; }
+    n
+}
+
+pub fn exact_money(value: Amount, currency: &str) -> String {
+    let digits = places(value, currency);
+    if digits == scale(currency) {
+        return money(value, currency);
+    }
+    let text = number(value, digits);
+    if currency == "CNY" { format!("¥{text}") } else { format!("{currency} {text}") }
+}
+
 impl Row {
+    pub fn places(&self) -> usize { places(self.amount, &self.currency) }
+
+    pub fn received(&self) -> Amount { self.to_amount.unwrap_or(self.amount) }
+
+    pub fn received_currency(&self) -> &str {
+        if self.to_currency.is_empty() { &self.currency } else { &self.to_currency }
+    }
+
+    pub fn received_places(&self) -> usize { places(self.received(), self.received_currency()) }
+
+    pub fn category_label(&self) -> &str {
+        if self.kind == Kind::Transfer { "转账" }
+        else if self.category.is_empty() { "未分类" } else { &self.category }
+    }
+
+    pub fn amount_label(&self) -> String {
+        let outgoing = exact_money(self.amount, &self.currency);
+        if self.kind == Kind::Transfer && self.received_currency() != self.currency {
+            format!("{} → {}", outgoing, exact_money(self.received(), self.received_currency()))
+        } else { outgoing }
+    }
+
+    fn account_legs(&self) -> [(&str, &str); 2] {
+        [(&self.account, &self.currency), (&self.to_account, self.received_currency())]
+    }
+
     pub fn base(&self, currency: &str) -> Amount {
         if self.currency == currency {
             self.amount
@@ -294,17 +336,13 @@ impl LocalBook {
     }
 
     pub(super) fn validate_row(&self, row: &Row) -> Result<()> {
-        self.check_transaction(row, |name| self.account(name).is_none_or(|a| a.currency == row.currency))
+        self.check_transaction(row, |name, currency| self.account(name).is_none_or(|a| a.currency == currency))
     }
 
-    fn check_transaction(&self, row: &Row, currency_ok: impl Fn(&str) -> bool) -> Result<()> {
+    fn check_transaction(&self, row: &Row, currency_ok: impl Fn(&str, &str) -> bool) -> Result<()> {
         require(!row.id.is_empty() && row.id.len() <= 200, "流水标识不完整。")?;
         require((2..=9997).contains(&Zone::Local.show(row.at).year()), WHEN)?;
-        require(
-            (1..MONEY_LIMIT).contains(&row.amount)
-                && row.amount % 10_i128.pow((4 - scale(&row.currency)) as u32) == 0,
-            "流水金额或币种精度不合规。",
-        )?;
+        require((1..MONEY_LIMIT).contains(&row.amount), "流水金额超出范围。")?;
         if row.currency != self.currency {
             require(
                 self.rates.contains_key(&row.currency)
@@ -318,14 +356,23 @@ impl LocalBook {
             require(
                 !row.account.is_empty() && !row.to_account.is_empty()
                     && row.account != row.to_account && row.no_budget && row.no_stats,
-                "转账需要两个不同的同币种账户。",
+                "转账需要两个不同账户，且不计入收支统计和预算。",
             )?;
+            let target = row.received_currency();
+            if target == row.currency {
+                require(row.received() == row.amount, "同币种转账的转入、转出金额应一致。")?;
+            } else {
+                require(target == self.currency || self.rates.contains_key(target), "请先在资产页设置转入币种汇率。")?;
+                require(row.to_amount.is_some_and(|n| (1..MONEY_LIMIT).contains(&n)), "请核对实际到账金额。")?;
+            }
         } else {
-            require(valid_name(&row.category) && row.to_account.is_empty(), "请填写有效分类。")?;
+            require((row.category.is_empty() || valid_name(&row.category))
+                && row.to_account.is_empty() && row.to_currency.is_empty() && row.to_amount.is_none(),
+                "请核对分类和转入账户。")?;
         }
-        for name in [&row.account, &row.to_account].into_iter().filter(|s| !s.is_empty()) {
+        for (name, currency) in row.account_legs().into_iter().filter(|(name, _)| !name.is_empty()) {
             require(
-                valid_name(name) && currency_ok(name),
+                valid_name(name) && currency_ok(name, currency),
                 "账户币种与交易不一致，请核对账户。",
             )?;
         }
@@ -383,8 +430,8 @@ impl LocalBook {
         let mut ids = BTreeSet::new();
         for row in &self.rows {
             require(ids.insert(row.id.as_str()), "流水编号重复。")?;
-            self.check_transaction(row, |name| {
-                accounts.get(name).is_none_or(|c| *c == row.currency.as_str())
+            self.check_transaction(row, |name, currency| {
+                accounts.get(name).is_none_or(|c| *c == currency)
             })?;
         }
         for (key, attachment) in &self.receipts {
@@ -421,15 +468,15 @@ impl LocalBook {
         let mut add_categories = Vec::new();
         let mut add_tags = Vec::new();
         for row in self.references() {
-            for name in [&row.account, &row.to_account].into_iter().filter(|s| !s.is_empty()) {
+            for (name, currency) in row.account_legs().into_iter().filter(|(name, _)| !name.is_empty()) {
                 if let Some(code) = accounts.get(name) {
-                    require(code == &row.currency, "同一账户不能混用币种。")?;
+                    require(code == currency, "同一账户不能混用币种。")?;
                 } else {
-                    accounts.insert(name.clone(), row.currency.clone());
-                    add_accounts.push(Account::simple(name.clone(), row.currency.clone()));
+                    accounts.insert(name.to_owned(), currency.to_owned());
+                    add_accounts.push(Account::simple(name.to_owned(), currency.to_owned()));
                 }
             }
-            if row.kind != Kind::Transfer && cats.insert((row.kind.label(), row.category.clone())) {
+            if row.kind != Kind::Transfer && !row.category.is_empty() && cats.insert((row.kind.label(), row.category.clone())) {
                 add_categories.push(Category {
                     kind: row.kind,
                     name: row.category.clone(),
@@ -616,7 +663,7 @@ impl LocalBook {
                 }
             }
             if r.kind == Kind::Transfer {
-                balances.entry(&r.to_account).or_default().0 += r.amount;
+                balances.entry(&r.to_account).or_default().0 += r.received();
             }
         }
         self.accounts.iter().filter_map(|a| {

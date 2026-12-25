@@ -1,6 +1,7 @@
 use super::*;
+use super::super::local::exact_money as money;
 use super::{home::go, manager::tint};
-use super::super::{entry::{calculate, Entry}, local::CYCLES};
+use super::super::{entry::{calculate, ratio, Entry}, local::CYCLES};
 use chrono::Utc;
 
 // Holding the preview shortcut must not also confirm the transaction.
@@ -14,7 +15,7 @@ fn confirm_key(ui: &Ui) -> bool {
 }
 
 fn calculate_ui(ui: &mut Ui, d: &mut Draft, ext: &mut Entry) {
-    let digits = scale(&ext.currency);
+    let digits = ext.precision();
     input(ui, &format!("金额  ·  {}", ext.currency), &mut d.amount, "0.00 或 20+8×2", 90);
     ui.horizontal_wrapped(|ui| {
         if button(ui, "计算结果") {
@@ -49,7 +50,7 @@ fn calculate_ui(ui: &mut Ui, d: &mut Draft, ext: &mut Entry) {
 }
 
 fn account(ui: &mut Ui, label: &str, value: &mut String, currency: &str, book: &LocalBook) {
-    input(ui, label, value, "选择或输入新账户名", 60);
+    input(ui, label, value, "选择或输入新账户名", 64);
     ui.horizontal_wrapped(|ui| {
         for a in book.accounts.iter().filter(|a| a.currency == currency) {
             let text = RichText::new(format!("{}  {}", a.icon, a.name)).color(tint(ui, a.color));
@@ -60,13 +61,61 @@ fn account(ui: &mut Ui, label: &str, value: &mut String, currency: &str, book: &
     });
 }
 
+fn transfer_details(ui: &mut Ui, d: &mut Draft, ext: &mut Entry, book: &LocalBook) {
+    if ext.to_currency.is_empty() { ext.to_currency.clone_from(&ext.currency); }
+    if !book.rates.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            muted(ui, "转入币种");
+            for code in std::iter::once(&book.currency).chain(book.rates.keys()) {
+                if ui.selectable_value(&mut ext.to_currency, code.clone(), code.as_str()).changed() {
+                    ext.reset_target();
+                }
+            }
+        });
+    }
+    ui.columns(2, |cols| {
+        account(&mut cols[0], "转出账户", &mut d.account, &ext.currency, book);
+        account(&mut cols[1], "转入账户", &mut ext.to, &ext.to_currency, book);
+    });
+    if ext.to_currency != ext.currency {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut ext.by_rate, false, "按实际到账");
+            ui.selectable_value(&mut ext.by_rate, true, "按成交汇率");
+        });
+        if ext.by_rate {
+            let label = format!("1 {} 可兑换的 {} 金额", ext.currency, ext.to_currency);
+            input(ui, &label, &mut ext.to_rate, "最多十位小数", 21);
+            if let (Some(from), Some(to)) = (
+                book.rates.get(&ext.currency).copied().or_else(|| (ext.currency == book.currency).then_some(10_000)),
+                book.rates.get(&ext.to_currency).copied().or_else(|| (ext.to_currency == book.currency).then_some(10_000)),
+            ) {
+                let rate = ratio(to, from);
+                if !rate.starts_with('<') && ui.link(format!("采用账本参考汇率 {rate}")).clicked() {
+                    ext.to_rate = rate;
+                }
+            }
+        } else {
+            let label = format!("实际到账 · {}", ext.to_currency);
+            input(ui, &label, &mut ext.to_amount, "计入对方账户的金额", 90);
+        }
+        if let Ok(outgoing) = calculate(&d.amount, ext.precision()) {
+            if let Ok(incoming) = ext.incoming(outgoing) {
+                muted(ui, format!("实际到账 {}  ·  1 {} = {} {}", money(incoming, &ext.to_currency),
+                    ext.currency, ratio(outgoing, incoming), ext.to_currency));
+            }
+        }
+        if ext.repeat { muted(ui, "周期转账会固定两端金额，汇率变化后可编辑计划。"); }
+    }
+    muted(ui, "转账只改变两个不同账户的余额，不计入收支与预算。");
+}
+
 fn categories(ui: &mut Ui, book: &LocalBook, draft: &mut Draft) {
-    input(ui, "分类", &mut draft.category, "选择分类或输入新的分类名", 60);
+    input(ui, "分类", &mut draft.category, "选择分类或输入新的分类名", 64);
     ui.horizontal_wrapped(|ui| {
         muted(ui, "最近");
         let mut recent = BTreeSet::new();
         for row in book.rows.iter().filter(|r| r.kind == draft.kind) {
-            if recent.insert(&row.category) && ui.link(&row.category).clicked() {
+            if !row.category.is_empty() && recent.insert(&row.category) && ui.link(&row.category).clicked() {
                 draft.category.clone_from(&row.category);
             }
             if recent.len() >= 5 { break; }
@@ -123,7 +172,8 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Draft, ext: &mut Entry, book: &LocalBook
             for kind in [Kind::Expense, Kind::Income, Kind::Transfer] {
                 if ui.selectable_value(&mut d.kind, kind, kind.label()).changed() {
                     d.category.clear();
-                    ext.to.clear();
+                    ext.reset_target();
+                    ext.to_currency.clear();
                 }
             }
         });
@@ -133,7 +183,10 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Draft, ext: &mut Entry, book: &LocalBook
                 for code in std::iter::once(&book.currency).chain(book.rates.keys()) {
                     if ui.selectable_value(&mut ext.currency, code.clone(), code.as_str()).changed() {
                         d.account.clear();
-                        ext.to.clear();
+                        ext.imported_digits = 0;
+                        ext.rate.clear();
+                        ext.reset_target();
+                        ext.to_currency.clear();
                     }
                 }
             });
@@ -141,17 +194,17 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Draft, ext: &mut Entry, book: &LocalBook
         calculate_ui(ui, d, ext);
         if ext.currency != book.currency {
             if let Some(rate) = book.rates.get(&ext.currency) {
-                muted(ui, format!("1 {} = {} {}。修改旧流水时，金额与币种未变将保留原折算值。",
+                muted(ui, format!("参考汇率  1 {} = {} {}。修改旧流水时，金额与币种未变且未填成交汇率将保留原折算值。",
                     ext.currency, number(*rate, 4), book.currency));
+                if !ext.repeat {
+                    let label = format!("交易汇率 · 1 {} 折合 {} 金额", ext.currency, book.currency);
+                    input(ui, &label, &mut ext.rate, "可选，最多十位小数", 21);
+                }
             }
         }
         let transfer = d.kind == Kind::Transfer;
         if transfer {
-            ui.columns(2, |cols| {
-                account(&mut cols[0], "转出账户", &mut d.account, &ext.currency, book);
-                account(&mut cols[1], "转入账户", &mut ext.to, &ext.currency, book);
-            });
-            muted(ui, "转出、转入须为不同的同币种账户。转账只改变账户余额。");
+            transfer_details(ui, d, ext, book);
         } else {
             categories(ui, book, d);
             account(ui, "账户 · 可选", &mut d.account, &ext.currency, book);
@@ -167,7 +220,7 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Draft, ext: &mut Entry, book: &LocalBook
             }
         });
         input(ui, "新增标签", &mut d.tag, "多个标签用逗号分隔", 300);
-        input(ui, "备注", &mut d.note, "选填，最多 300 字", 300);
+        input(ui, "备注", &mut d.note, "选填，最多 1024 字", 1024);
         if !transfer {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut d.no_stats, "不计入统计");
@@ -175,7 +228,9 @@ pub(super) fn edit(ui: &mut Ui, d: &mut Draft, ext: &mut Entry, book: &LocalBook
             });
         }
         if d.editing.is_none() && ext.plan.is_none() && ext.receipt.is_none() {
-            ui.checkbox(&mut ext.repeat, "设为周期记账");
+            if ui.checkbox(&mut ext.repeat, "设为周期记账").changed() && ext.repeat {
+                ext.rate.clear();
+            }
         }
         if ext.repeat {
             ui.horizontal_wrapped(|ui| {
@@ -217,9 +272,13 @@ pub(super) fn detail(ui: &mut Ui, row: &Row, entry: &Entry, book: &LocalBook, sh
         });
         pair(ui, "本机账本", &book.name);
         let color = if row.kind == Kind::Expense { expense(ui) } else { ink(ui) };
-        ui.colored_label(color, RichText::new(format!("{}   {}", row.kind.label(), money(row.amount, &row.currency))).size(23.).strong());
+        ui.colored_label(color, RichText::new(format!("{}   {}", row.kind.label(), row.amount_label())).size(23.).strong());
+        if row.kind == Kind::Transfer && row.received_currency() != row.currency {
+            pair(ui, "实际兑换", &format!("1 {} = {} {}", row.currency, ratio(row.amount, row.received()), row.received_currency()));
+        }
         if row.currency != book.currency {
             pair(ui, "本位币", &money(row.base(&book.currency), &book.currency));
+            pair(ui, "折算汇率", &format!("1 {} = {} {}", row.currency, ratio(row.amount, row.base(&book.currency)), book.currency));
         }
         pair(ui, "发生时间", &Zone::Local.show(row.at).format(FORMAT).to_string());
         if entry.repeat {
@@ -229,7 +288,7 @@ pub(super) fn detail(ui: &mut Ui, row: &Row, entry: &Entry, book: &LocalBook, sh
             }
         }
         for (label, text) in [
-            ("分类", row.category.clone()), ("账户", row.account_label()),
+            ("分类", row.category_label().to_owned()), ("账户", row.account_label()),
             ("标签", row.tags.join("、")), ("备注", row.note.clone()),
         ] {
             if !text.is_empty() { pair(ui, label, &text); }

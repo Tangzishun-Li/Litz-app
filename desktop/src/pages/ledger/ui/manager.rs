@@ -1,8 +1,9 @@
 use super::*;
+use super::super::local::exact_money as money;
 use super::home::{go, net};
 use super::super::{
     local::{Library, ACCOUNT_KINDS, COLORS, CYCLES},
-    workspace::{Editor, Target},
+    workspace::Target,
 };
 
 pub(super) fn tint(ui: &Ui, i: u8) -> Color32 {
@@ -35,19 +36,13 @@ fn choices(book: &LocalBook, kind: Kind, skip: &str, roots: bool) -> Vec<(String
         .collect()
 }
 
-fn danger(e: &Editor) -> bool {
-    matches!(e.target, Target::DeleteAccount(_) | Target::DeleteTag(_) | Target::DeleteCategory(_)
-        | Target::DeletePlan(_) | Target::DeleteBook | Target::MoveCategory(_) | Target::Batch(_)
-        | Target::Reconcile(_))
-}
-
 pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Action) {
     let Some(e) = &mut desk.editor else { return; };
     card(ui, |ui| {
         match &e.target {
             Target::Book => {
                 title(ui, if e.create_book { "新建本机账本" } else { "修改账本" });
-                input(ui, "名称", &mut e.name, "例如家庭账本", 60);
+                input(ui, "名称", &mut e.name, "例如家庭账本", 64);
                 input(ui, "封面字", &mut e.icon, "一至两个字", 2);
                 if e.create_book || book.empty_for_currency() {
                     input(ui, "本位币代码", &mut e.currency, "CNY、USD、JPY", 3);
@@ -59,7 +54,7 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
             Target::DeleteBook => {
                 title(ui, "删除这本本机账本？");
                 ui.label(format!("「{}」共 {} 笔流水。此操作也会移除其账户、计划、分类、预算和附件，无法撤销。", e.group, e.count));
-                input(ui, "输入完整账本名确认", &mut e.name, "账本名称", 60);
+                input(ui, "输入完整账本名确认", &mut e.name, "账本名称", 64);
             }
             Target::Account(index) => {
                 title(ui, if index.is_none() { "新建账户" } else { "修改账户" });
@@ -70,7 +65,7 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
                         }
                     }
                 });
-                input(ui, "账户名称", &mut e.name, "如工资卡或现金", 60);
+                input(ui, "账户名称", &mut e.name, "如工资卡或现金", 64);
                 input(ui, "图标字", &mut e.icon, "一至两个字", 2);
                 palette(ui, &mut e.color);
                 if e.count == 0 {
@@ -110,7 +105,7 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
             Target::Category(index) => {
                 title(ui, if index.is_none() { "新建分类" } else { "修改分类" });
                 pair(ui, "类型", e.kind.label());
-                input(ui, "分类名称", &mut e.name, "同一类型内需唯一", 60);
+                input(ui, "分类名称", &mut e.name, "同一类型内需唯一", 64);
                 input(ui, "图标字", &mut e.icon, "一至两个字", 2);
                 palette(ui, &mut e.color);
                 let old_name = (*index).and_then(|i| book.categories.get(i)).map_or("", |c| c.name.as_str());
@@ -129,7 +124,7 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
             }
             Target::Tag(index) => {
                 title(ui, if index.is_none() { "新建标签" } else { "修改标签" });
-                input(ui, "名称", &mut e.name, "例如差旅", 60);
+                input(ui, "名称", &mut e.name, "例如差旅", 64);
                 palette(ui, &mut e.color);
                 if e.count > 0 { muted(ui, format!("会同时更新 {} 笔流水及计划中的标签。", e.count)); }
             }
@@ -177,7 +172,7 @@ pub(super) fn editor(ui: &mut Ui, desk: &mut Desk, book: &LocalBook, a: &mut Act
                 }
             }
         }
-        let confirm = danger(e);
+        let confirm = e.needs_confirmation();
         if confirm { ui.checkbox(&mut desk.confirm, "我已核对以上变更"); }
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(!confirm || desk.confirm,
@@ -330,7 +325,7 @@ pub(super) fn plans(ui: &mut Ui, book: &LocalBook, a: &mut Action) {
         ui.push_id(i, |ui| card(ui, |ui| {
             let row = &p.template;
             ui.horizontal_wrapped(|ui| {
-                title(ui, format!("{}  ·  {}", row.category, money(row.amount, &row.currency)));
+                title(ui, format!("{}  ·  {}", row.category_label(), row.amount_label()));
                 muted(ui, format!("{}{}", CYCLES[p.cycle as usize], row.kind.label()));
                 muted(ui, row.account_label());
             });

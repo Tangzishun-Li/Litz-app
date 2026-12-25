@@ -1,4 +1,5 @@
 use super::*;
+use super::super::local::exact_money as money;
 use super::home::go;
 use super::super::workspace::Target;
 use chrono::Local;
@@ -148,9 +149,9 @@ pub(super) fn list(ui: &mut Ui, page: &Page, v: &Loaded, book: &LocalBook, desk:
                         Kind::Expense => expense(ui),
                         Kind::Transfer => ui.visuals().text_color(),
                     };
-                    ui.colored_label(color, RichText::new(format!("{}  {}", row.kind.label(), money(row.amount, &row.currency))).strong());
-                    if !row.category.is_empty() && row.kind != Kind::Transfer {
-                        ui.label(&row.category);
+                    ui.colored_label(color, RichText::new(format!("{}  {}", row.kind.label(), row.amount_label())).strong());
+                    if row.kind != Kind::Transfer {
+                        ui.label(row.category_label());
                     }
                     if book.receipts.contains_key(&row.id) { muted(ui, "有小票"); }
                     let detail = ui.button("明细");
@@ -160,7 +161,7 @@ pub(super) fn list(ui: &mut Ui, page: &Page, v: &Loaded, book: &LocalBook, desk:
                             go(a, Command::Duplicate(row.id.clone()));
                             ui.close_menu();
                         }
-                        if ui.button("查看此类流水").clicked() {
+                        if row.kind != Kind::Transfer && !row.category.is_empty() && ui.button("查看此类流水").clicked() {
                             *a = Action::Find(Filter { category: row.category.clone(), kind: Some(row.kind), ..f.clone() });
                             ui.close_menu();
                         }

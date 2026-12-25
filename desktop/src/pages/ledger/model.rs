@@ -295,6 +295,10 @@ pub struct Row {
     pub account: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub to_account: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to_currency: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_amount: Option<Amount>,
     pub note: String,
     pub tags: Vec<String>,
     pub no_stats: bool,
@@ -427,7 +431,7 @@ impl Draft {
     pub fn edit(row: &Row) -> Self {
         Self {
             kind: row.kind,
-            amount: number(row.amount, scale(&row.currency)),
+            amount: number(row.amount, row.places()),
             category: row.category.clone(),
             account: row.account.clone(),
             tag: row.tags.first().cloned().unwrap_or_default(),
@@ -506,6 +510,8 @@ impl Draft {
             category,
             account,
             to_account: String::new(),
+            to_currency: String::new(),
+            to_amount: None,
             note: self.note.trim().to_owned(),
             tags: if tag.is_empty() { vec![] } else { vec![tag] },
             no_stats: self.no_stats,

@@ -104,7 +104,7 @@ struct Borrowed<'a> {
 pub fn load_library(store: &Store) -> Result<(LocalBook, Library)> {
     let count = size(store)?;
     if count == 0 {
-        return Ok((LocalBook::default(), Library::default()));
+        return Ok((LocalBook { id: "local-v1".into(), ..Default::default() }, Library::default()));
     }
     let mut data = String::new();
     for i in 0..count {
