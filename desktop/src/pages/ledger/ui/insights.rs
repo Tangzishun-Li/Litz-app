@@ -56,6 +56,66 @@ pub(super) fn by_date(from: NaiveDate, to: NaiveDate) -> Action {
     Action::Find(Filter { date_from: from.to_string(), date_to: to.to_string(), ..Default::default() })
 }
 
+fn calendar_amount(ui: &Ui, rect: egui::Rect, y: f32, amount: &str, color: Color32) {
+    let painter = ui.painter();
+    let max = rect.width() - 12.;
+    let font = FontId::proportional(14.);
+    let measure = painter.layout_no_wrap(amount.to_owned(), font.clone(), color).size().x;
+    let size = if measure > max { (14. * max / measure).max(11.) } else { 14. };
+    let label = if measure * size / 14. <= max + 0.1 { amount } else { "查看金额" };
+    painter.text(egui::pos2(rect.right() - 7., y), Align2::RIGHT_CENTER, label, FontId::proportional(size), color);
+}
+
+fn day_cell(ui: &mut Ui, date: NaiveDate, current: bool, summary: Option<&(Sum, usize)>,
+    currency: &str, wide: bool, a: &mut Action)
+{
+    let height = if wide { 74. } else { 39. };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = response.hovered() || response.has_focus();
+    let tint = ink(ui);
+    let faint = ui.visuals().weak_text_color();
+    let regular = ui.visuals().text_color();
+    let bg = if current || hovered {
+        tint.gamma_multiply(if ui.visuals().dark_mode { 0.16 } else { 0.10 })
+    } else if summary.is_some() {
+        if ui.visuals().dark_mode { Color32::from_white_alpha(13) } else { Color32::from_rgb(242, 246, 249) }
+    } else {
+        if ui.visuals().dark_mode { Color32::from_white_alpha(5) } else { Color32::from_rgb(249, 250, 252) }
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 8, bg);
+    if current || hovered {
+        p.rect_stroke(rect, 8, egui::Stroke::new(if current { 1.7 } else { 1. }, tint), egui::StrokeKind::Inside);
+    }
+    let (income, spending, count) = summary.map_or((0, 0, 0), |(s, n)| (s.income, s.expense, *n));
+    let color = if current { tint } else if count == 0 { faint } else { regular };
+    let value = date.day().to_string();
+    if wide {
+        let day_at = rect.left_top() + vec2(17., 16.);
+        if current {
+            p.circle_filled(day_at, 12., TEAL);
+        }
+        p.text(day_at, Align2::CENTER_CENTER, &value, FontId::proportional(15.), if current { Color32::WHITE } else { color });
+        let count_label = if count > 0 { format!("{count} 笔") } else if current { "今天".into() } else { String::new() };
+        p.text(rect.right_top() + vec2(-8., 16.), Align2::RIGHT_CENTER, count_label, FontId::proportional(12.), faint);
+        if income > 0 {
+            calendar_amount(ui, rect, rect.top() + 39., &format!("+{}", money(income, currency)), tint);
+        }
+        if spending > 0 {
+            calendar_amount(ui, rect, rect.top() + 59., &format!("−{}", money(spending, currency)), expense(ui));
+        }
+        if count != 0 && income == 0 && spending == 0 {
+            p.text(rect.right_bottom() - vec2(7., 14.), Align2::RIGHT_CENTER, "未计收支", FontId::proportional(12.), faint);
+        }
+    } else {
+        p.text(rect.center(), Align2::CENTER_CENTER, value, FontId::proportional(15.), color);
+        if count > 0 { p.circle_filled(egui::pos2(rect.center().x, rect.bottom() - 6.), 2., tint); }
+    }
+    let tooltip = format!("{date}  ·  {count} 笔\n收入 {}\n支出 {}", money(income, currency), money(spending, currency));
+    if response.on_hover_text(tooltip).clicked() { *a = by_date(date, date); }
+}
+
 pub(super) fn calendar(ui: &mut Ui, book: &LocalBook, w: Window, a: &mut Action) {
     let mut days = BTreeMap::<NaiveDate, (Sum, usize)>::new();
     for r in book.rows.iter().filter(|r| w.contains(r.at)) {
@@ -67,50 +127,54 @@ pub(super) fn calendar(ui: &mut Ui, book: &LocalBook, w: Window, a: &mut Action)
     card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             title(ui, "记账日历");
-            muted(ui, format!("本期记账 {} 天  ·  按日期查看当日明细", days.len()));
+            muted(ui, format!("本期记账 {} 天", days.len()));
+            let income = days.values().map(|(s, _)| s.income).sum();
+            let spending = days.values().map(|(s, _)| s.expense).sum();
+            ui.colored_label(ink(ui), format!("收入 {}", money(income, &book.currency)));
+            ui.colored_label(expense(ui), format!("支出 {}", money(spending, &book.currency)));
         });
-        // Keep day numbers and transaction counts legible even on a compact window.
-        if ui.available_width() > 445. {
-            ui.columns(7, |cols| {
-                for (i, day) in ["一", "二", "三", "四", "五", "六", "日"].iter().enumerate() {
-                    cols[i].label(*day);
-                }
-            });
-            let offset = w.first.weekday().num_days_from_monday() as usize;
-            let len = (w.limit - w.first).num_days() as usize;
-            for week in 0..(offset + len).div_ceil(7) {
+        let wide = ui.available_width() >= 670.;
+        if ui.available_width() >= 238. {
+            ui.scope(|ui| {
+                let gap = if wide { 6. } else { 3. };
+                ui.spacing_mut().item_spacing = vec2(gap, gap);
                 ui.columns(7, |cols| {
-                    for (n, col) in cols.iter_mut().enumerate() {
-                        let cell = week * 7 + n;
-                        if !(offset..offset + len).contains(&cell) { continue; }
-                        let date = w.first + Days::new((cell - offset) as u64);
-                        let count = days.get(&date).map_or(0, |item| item.1);
-                        let label = if count == 0 { date.day().to_string() } else { format!("{} · {}", date.day(), count) };
-                        let text = if date == today {
-                            RichText::new(label).color(ink(col)).strong()
-                        } else { RichText::new(label) };
-                        if col.add_sized([col.available_width(), 36.], Button::new(text))
-                            .on_hover_text(date.to_string()).clicked()
-                        {
-                            *a = by_date(date, date);
-                        }
+                    for (col, day) in cols.iter_mut().zip(["一", "二", "三", "四", "五", "六", "日"]) {
+                        let (rect, _) = col.allocate_exact_size(vec2(col.available_width(), 22.), Sense::hover());
+                        let label = if wide { format!("周{day}") } else { day.to_owned() };
+                        col.painter().text(rect.center(), Align2::CENTER_CENTER, label,
+                            FontId::proportional(14.), col.visuals().weak_text_color());
                     }
                 });
-            }
+                let offset = w.first.weekday().num_days_from_monday() as usize;
+                let len = (w.limit - w.first).num_days() as usize;
+                for week in 0..(offset + len).div_ceil(7) {
+                    ui.columns(7, |cols| {
+                        for (n, col) in cols.iter_mut().enumerate() {
+                            let cell = week * 7 + n;
+                            if !(offset..offset + len).contains(&cell) { continue; }
+                            let date = w.first + Days::new((cell - offset) as u64);
+                            day_cell(col, date, date == today, days.get(&date), &book.currency, wide, a);
+                        }
+                    });
+                }
+            });
         }
         if days.is_empty() {
             muted(ui, "本期暂无流水。");
             if button(ui, "记一笔") { *a = Action::New; }
         }
-        for (date, (sum, count)) in days {
-            ui.horizontal_wrapped(|ui| {
-                if ui.link(date.to_string()).clicked() { *a = by_date(date, date); }
-                muted(ui, format!("{count} 笔"));
-                ui.colored_label(ink(ui), format!("收入 {}", money(sum.income, &book.currency)));
-                ui.colored_label(expense(ui), format!("支出 {}", money(sum.expense, &book.currency)));
-            });
+        if !wide {
+            for (date, (sum, count)) in days {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.link(date.to_string()).clicked() { *a = by_date(date, date); }
+                    muted(ui, format!("{count} 笔"));
+                    ui.colored_label(ink(ui), format!("收入 {}", money(sum.income, &book.currency)));
+                    ui.colored_label(expense(ui), format!("支出 {}", money(sum.expense, &book.currency)));
+                });
+            }
         }
-        muted(ui, "笔数含转账，金额排除转账与不计入统计的流水。");
+        muted(ui, "点击日期查看流水。笔数含转账，金额排除转账与不计入统计的流水。");
     });
 }
 
