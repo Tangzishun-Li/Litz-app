@@ -4,6 +4,8 @@
 
 手机和桌面都能离线记账。先选好账本再记第一笔，两端无需先配对。模块默认关闭，开启后可以选择以下用法。
 
+用两份独立的示例账本查看原生界面。Windows 可看[收支概览](screens/bee-windows-overview.png)和[按日分组的流水](screens/bee-windows-flow.png)，Android 可看[记一笔](screens/bee-android-entry.png)和[筛选流水](screens/bee-android-flow.png)。
+
 | 你想做什么 | Android 入口 | 桌面入口 | 数据去向 |
 | --- | --- | --- | --- |
 | 离线记账、做预算和安排周期收支 | **本机记账** | 进入模块时打开本机账本 | 只保存在当前设备 |
