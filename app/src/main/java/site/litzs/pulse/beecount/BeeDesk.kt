@@ -156,7 +156,7 @@ internal fun BeeAction(
 }
 
 @Composable
-internal fun BeePage(model: BeeState) {
+internal fun BeePage(model: BeeState, cloudFiles: BeeCloudFiles? = null) {
     val set = model.books
     val book = set?.current
     val summary = model.summary
@@ -164,6 +164,12 @@ internal fun BeePage(model: BeeState) {
     val period = model.window
     val review = model.pending?.takeIf { model.tab == BeeTab.FLOW && model.filter.reviewInstant == it.instant }
     val ready = !model.busy
+    LaunchedEffect(model, model.automatic, book?.id) {
+        if (model.automatic && book != null) while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            model.poll()
+        }
+    }
     val list = rememberLazyListState()
     val context = LocalContext.current
     LaunchedEffect(model.tab, book?.id, period?.month, model.filter) {
@@ -237,6 +243,22 @@ internal fun BeePage(model: BeeState) {
             } else {
                 item {
                     BeeBook(book, enabled = ready, selected = true) { model.sheet = BeeSheet.LEDGERS }
+                }
+                if (set.verifiedOwner != null) item {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BeeAction("云账本工具", Modifier.weight(1f), SoftSea, Tide, ready) { model.panel() }
+                            BeeAction(if (model.automatic) "自动更新 · 开" else "自动更新 · 关",
+                                Modifier.weight(1f), Panel, Print, ready) { model.automatic = !model.automatic }
+                        }
+                        Small(if (model.syncNote.isNotEmpty() && model.automatic) model.syncNote
+                            else if (model.automatic) "停留本页时每分钟检查云端更新" else "仅手动刷新")
+                        if (cloudFiles?.pendingFor(model) == true) {
+                            BeeAction("已选择文件 · 返回导入与附件", Modifier.fillMaxWidth(), Panel, Tide, ready) {
+                                model.panel(BeePanel(BeeRoute.FILES))
+                            }
+                        }
+                    }
                 }
                 item {
                     Row(Modifier.fillMaxWidth().clip(Corners).background(Panel).padding(4.dp),
@@ -319,7 +341,7 @@ internal fun BeePage(model: BeeState) {
                 .fillMaxWidth().testTag("bee-add"), Navy, Foam, ready, Mark.ADD, model::newEntry)
         }
     }
-    if (model.sheet != null) BeeOverlay(model)
+    if (model.sheet != null) BeeOverlay(model, cloudFiles)
 }
 
 @Composable

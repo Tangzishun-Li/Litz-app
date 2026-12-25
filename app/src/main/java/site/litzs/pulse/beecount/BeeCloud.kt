@@ -17,7 +17,7 @@ internal interface BeeCloud {
     suspend fun create(preview: Preview)
 }
 
-internal class BeeClient(private val protocol: BeeProtocol) : BeeCloud {
+internal class BeeClient(internal val protocol: BeeProtocol) : BeeCloud {
     override suspend fun context(id: String?): Books = beeIo {
         protocol.initialize()
         val args = JSONObject()
@@ -113,7 +113,8 @@ internal object BeeData {
             .filter { it.name.isNotBlank() }
         beeCheck(accounts.distinctBy { it.id }.size == accounts.size && tags.distinctBy { it.id }.size == tags.size)
         return choice.copy(selected = selected, role = data.text("role"), scopes = scopes,
-            categories = categories, accounts = accounts, tags = tags, dictionaryOwnerId = owner)
+            categories = categories, accounts = accounts, tags = tags, dictionaryOwnerId = owner,
+            revision = data.optLong("revision", -1).takeIf { it >= 0 })
     }
 
     fun summary(data: JSONObject, book: Ledger, window: MonthWindow): Summary {
@@ -182,7 +183,9 @@ internal object BeeData {
                 if (item.isNull("native_amount")) null else item.decimal("native_amount"),
                 time, item.text("category_name"), account,
                 item.text("note"), tags.filter { it.isNotEmpty() }.distinct().joinToString("、"),
-                item.optBoolean("exclude_from_stats"), item.optBoolean("exclude_from_budget"))
+                item.optBoolean("exclude_from_stats"), item.optBoolean("exclude_from_budget"),
+                item.optLong("revision", -1).takeIf { it >= 0 },
+                item.text("created_by_user_id"), item.text("last_edited_by_user_id"))
         }
         val revision = data.getLong("revision")
         beeCheck(revision >= 0 && total >= rows.size && (cursor == null || rows.size in 1 until total) &&

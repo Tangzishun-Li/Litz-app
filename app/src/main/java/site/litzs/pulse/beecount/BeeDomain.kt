@@ -73,6 +73,7 @@ internal data class Books(
     val tags: List<BeeTag>,
     val dictionaryOwnerId: String?,
     val conflicts: Int = 0,
+    val revision: Long? = null,
 ) {
     val current get() = ledgers.singleOrNull { it.id == selected }
     val verifiedOwner get() = current?.ownerId?.takeIf { it.isNotBlank() && it == dictionaryOwnerId }
@@ -160,6 +161,7 @@ internal data class Entry(
     val native: BigDecimal?, val time: Instant, val category: String,
     val account: String, val note: String, val tags: String,
     val noStats: Boolean, val noBudget: Boolean,
+    val revision: Long? = null, val creator: String = "", val editor: String = "",
 ) {
     fun rentReason(): String? {
         if (kind != EntryType.EXPENSE && kind != EntryType.INCOME) return null

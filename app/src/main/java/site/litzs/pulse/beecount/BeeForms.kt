@@ -42,7 +42,7 @@ private val secureDialog = DialogProperties(
 )
 
 @Composable
-private fun BeeField(
+internal fun BeeField(
     title: String, value: String, tag: String, type: KeyboardType = KeyboardType.Text,
     enabled: Boolean = true, max: Int = 120, change: (String) -> Unit,
 ) {
@@ -132,7 +132,7 @@ internal fun BeeConnect(model: BeeState) {
             Spacer(Modifier.height(7.dp))
             Small("在原版网页打开头像 → 设置 → 开发者 → 新建 Token。", Print, lines = 6)
             Spacer(Modifier.height(8.dp))
-            Small("只查看请选 mcp:read。在自己的账本记账时再加 mcp:write。共享账本在 Litz 中只读。写权限也允许其他客户端修改或删除交易，请单独签发，妥善保存。", lines = 8)
+            Small("查账选择 mcp:read。管理个人账本另需 mcp:write，允许新增、修改、删除记录。共享账本在 Litz 中只读，请单独签发并妥善保存令牌。", lines = 8)
             Spacer(Modifier.height(8.dp))
             Small("关闭模块会停止访问并保留连接。移除连接仅清理本机，撤销令牌请到原版网页操作。", lines = 6)
             Spacer(Modifier.height(8.dp))
@@ -147,7 +147,7 @@ internal fun BeeConnect(model: BeeState) {
 }
 
 @Composable
-internal fun BeeOverlay(model: BeeState) {
+internal fun BeeOverlay(model: BeeState, files: BeeCloudFiles? = null) {
     val sheet = model.sheet ?: return
     val title = when (sheet) {
         BeeSheet.CONNECTION -> "记账连接"
@@ -159,6 +159,7 @@ internal fun BeeOverlay(model: BeeState) {
         BeeSheet.PENDING -> "核对入账结果"
         BeeSheet.CLEAR -> "移除本机连接"
         BeeSheet.DETAIL -> "流水详情"
+        BeeSheet.CLOUD -> model.cloudPanel.route.title
     }
     Dialog(onDismissRequest = model::dismiss, properties = secureDialog) {
         Box(Modifier.fillMaxSize().systemBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
@@ -171,7 +172,7 @@ internal fun BeeOverlay(model: BeeState) {
                             if (sheet == BeeSheet.PREVIEW) "返回修改" else "关闭", click = model::dismiss)
                     }
                     if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Tide)
-                    key(sheet) {
+                    key(sheet, model.cloudPanel) {
                         val scroll = rememberScrollState()
                         LaunchedEffect(model.problem, model.status) {
                             if (model.problem != null || model.status != null) scroll.scrollTo(0)
@@ -202,6 +203,7 @@ internal fun BeeOverlay(model: BeeState) {
                                         !model.busy, onClick = model::clear)
                                 }
                                 BeeSheet.DETAIL -> DetailBee(model)
+                                BeeSheet.CLOUD -> BeeCloudPanel(model, files)
                             }
                         }
                     }
@@ -244,7 +246,7 @@ private fun MonthBee(model: BeeState) {
 }
 
 @Composable
-private fun Picker(
+internal fun Picker(
     name: String,
     tag: String,
     choices: List<Pair<String, String>>,
@@ -302,7 +304,7 @@ private fun Picker(
 }
 
 @Composable
-private fun TickBee(label: String, checked: Boolean, tag: String, change: (Boolean) -> Unit) {
+internal fun TickBee(label: String, checked: Boolean, tag: String, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().testTag(tag).clickable(role = Role.Checkbox) { change(!checked) }
         .heightIn(min = 48.dp).padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -395,7 +397,7 @@ private fun EditBee(model: BeeState) {
 }
 
 @Composable
-private fun PairBee(title: String, value: String) {
+internal fun PairBee(title: String, value: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Small(title)
         Text(value.ifBlank { "未填写" }, color = Print, fontSize = 16.sp, lineHeight = 23.sp)
@@ -482,11 +484,19 @@ private fun PendingBee(model: BeeState) {
     PanelBox {
         PairBee("服务", model.serviceHost)
         PairBee("账本", pending.ledgerTitle)
-        PairBee(pending.kind.title, money(pending.amount.toBigDecimal(), pending.currency))
-        PairBee("交易时间", beeTime.format(pending.instant.atZone(zone)) + " · " + if (zone.id == "Z") "UTC" else zone.id)
+        if (pending.operation.isNotBlank()) PairBee("操作", pending.operation)
+        else PairBee(pending.kind.title, money(pending.amount.toBigDecimal(), pending.currency))
+        PairBee(if (pending.operation.isBlank()) "交易时间" else "提交时间",
+            beeTime.format(pending.instant.atZone(zone)) + " · " + if (zone.id == "Z") "UTC" else zone.id)
     }
     val available = model.books?.ledgers?.singleOrNull { it.id == pending.ledgerId }
     when {
+        pending.operation.isNotBlank() -> {
+            Notice("请在对应账本检查最新记录或管理项，确认操作结果。若上传中断，附件可能已单独保存在云端。")
+            BeeAction("在原版 App 核对", Modifier.fillMaxWidth(), Panel, Print, !model.busy) {
+                launchOriginal(context, model, false)
+            }
+        }
         pending.ownerId == null -> Notice(BeeProblem.EXTERNAL_REVIEW.messageText, true)
         model.books != null && (available == null || available.ownerId != pending.ownerId ||
             available.currency != pending.currency) ->
@@ -522,6 +532,16 @@ private fun DetailBee(model: BeeState) {
         PairBee("计算方式", (if (row.noStats) "不计入统计" else "计入统计") + " · " +
             if (row.noBudget) "不计入预算" else "计入预算")
         row.rentReason()?.let { PairBee("租金筛选依据", it) }
+        if (row.creator.isNotBlank()) PairBee("创建人编号", row.creator)
+        if (row.editor.isNotBlank()) PairBee("最近编辑人编号", row.editor)
+    }
+    if (set.verifiedOwner != null) BeeAction(
+        if (set.canWrite && model.pending == null) "修改、删除或管理附件" else "查看云端附件",
+        Modifier.fillMaxWidth(), SoftSea, Tide, !model.busy,
+    ) {
+        model.extraRead { protocol, current ->
+            BeePanel(BeeRoute.DETAIL, protocol.verifiedItem(current, row.id, row.revision))
+        }
     }
     val context = LocalContext.current
     BeeAction("在原版管理", Modifier.fillMaxWidth(), Panel, Print) { launchOriginal(context, model, true) }

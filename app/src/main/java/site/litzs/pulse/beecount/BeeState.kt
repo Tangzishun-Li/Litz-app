@@ -13,9 +13,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 internal enum class BeeTab(val label: String) { SUMMARY("收支"), FLOW("流水"), LIBRARY("账本资料") }
-internal enum class BeeSheet { CONNECTION, LEDGERS, MONTH, EDIT, PREVIEW, FILTER, PENDING, CLEAR, DETAIL }
+internal enum class BeeSheet { CONNECTION, LEDGERS, MONTH, EDIT, PREVIEW, FILTER, PENDING, CLEAR, DETAIL, CLOUD }
 
-/** Owned by one visible page. There are no scheduled requests and no saved-state payloads. */
+/** Polling is owned by the visible page. No credentials or form contents enter saved state. */
 internal class BeeState(
     private val scope: CoroutineScope,
     private val store: BeeStore,
@@ -24,6 +24,12 @@ internal class BeeState(
 ) {
     private var cloud: BeeCloud? = null
     private var account by mutableStateOf<BeeConnection?>(null)
+    val connectionId get() = account?.identity
+    var automatic by mutableStateOf(true)
+    var cloudPanel by mutableStateOf(BeePanel())
+        private set
+    var syncNote by mutableStateOf("")
+        private set
     val connected get() = account != null
     val privateMode get() = account?.privateRoute != null
     val serviceHost get() = account?.endpoint?.host.orEmpty()
@@ -114,6 +120,8 @@ internal class BeeState(
     }
 
     private fun resetContent() {
+        cloudPanel = BeePanel()
+        syncNote = ""
         books = null
         summary = null
         window = null
@@ -191,6 +199,161 @@ internal class BeeState(
         val fresh = checkedContext(expected)
         if (books?.verifiedOwner != null) beeCheck(fresh.verifiedOwner != null, BeeProblem.LEDGER_UNAVAILABLE)
         beeCheck(fresh.zone == books?.zone && fresh.current?.startDay == expected.startDay, BeeProblem.CHANGED)
+    }
+
+    /** Refresh only after a revision change, keeping selection and previous content on network loss. */
+    fun poll() {
+        val old = books ?: return
+        val current = old.current ?: return
+        if (!automatic || busy || !ready || sheet != null || pending != null || problem != null ||
+            old.verifiedOwner == null || filter.reviewInstant != null) return
+        val message = status
+        work {
+            status = message
+            val saved = store.read()
+            beeCheck(saved != null && saved.connection.identity == connectionId && saved.pending == null, BeeProblem.STOPPED)
+            val fresh = checkedContext(current)
+            beeCheck(fresh.verifiedOwner == old.verifiedOwner, BeeProblem.LEDGER_UNAVAILABLE)
+            beeCheck(fresh.zone == old.zone && fresh.current?.startDay == current.startDay, BeeProblem.CHANGED)
+            if (!automatic || sheet != null) return@work
+            if (fresh != old || old.revision == null) {
+                if (tab == BeeTab.FLOW && (page?.entries?.size ?: 0) > 50) {
+                    syncNote = "云端有更新，刷新后会回到第一页。"
+                    return@work
+                }
+                val api = requireCloud()
+                val time = window ?: return@work
+                val nextSummary = if (tab == BeeTab.SUMMARY) api.summary(current, time) else null
+                val nextPage = if (tab == BeeTab.FLOW) api.transactions(fresh, time, filter, null) else null
+                val nextBalances = if (tab == BeeTab.LIBRARY) api.balances(current) else null
+                val nextBudgets = if (tab == BeeTab.LIBRARY) api.budgets(current) else null
+                val verified = checkedContext(current)
+                beeCheck(fresh.verifiedOwner == verified.verifiedOwner, BeeProblem.LEDGER_UNAVAILABLE)
+                if (fresh != verified || !automatic || sheet != null) return@work
+                books = fresh
+                summary = nextSummary
+                page = nextPage
+                balances = nextBalances
+                budgets = nextBudgets
+            }
+            syncNote = "已同步 · " + beeTime.format(now().atZone(fresh.zone))
+        }
+    }
+
+    fun panel(value: BeePanel = BeePanel()) {
+        if (busy || ledger == null || books?.verifiedOwner == null) return
+        cloudPanel = value
+        sheet = BeeSheet.CLOUD
+        problem = null
+        status = null
+    }
+
+    fun extraRead(writeScope: Boolean = false, fetch: suspend (BeeProtocol, Books) -> BeePanel) {
+        val expected = books ?: return
+        val book = expected.current ?: return
+        if (busy || expected.verifiedOwner == null) return
+        work {
+            val client = requireCloud() as? BeeClient ?: throw BeeFailure(BeeProblem.RESPONSE)
+            val fresh = checkedContext(book)
+            beeCheck(fresh.verifiedOwner == expected.verifiedOwner, BeeProblem.LEDGER_UNAVAILABLE)
+            beeCheck(fresh == expected, BeeProblem.CHANGED)
+            if (writeScope) beeCheck(fresh.canWrite && pending == null, BeeProblem.DENIED)
+            val output = beeIo { fetch(client.protocol, fresh) }
+            val after = checkedContext(book)
+            beeCheck(after.verifiedOwner == fresh.verifiedOwner, BeeProblem.LEDGER_UNAVAILABLE)
+            beeCheck(after == fresh, BeeProblem.CHANGED)
+            books = fresh
+            cloudPanel = output
+            sheet = BeeSheet.CLOUD
+        }
+    }
+
+    fun previewReceipt(resolver: android.content.ContentResolver, uri: android.net.Uri, ready: (BeeUpload) -> Unit) {
+        if (busy || sheet != BeeSheet.CLOUD || pending != null || books?.canWrite != true) return
+        work {
+            val blob = beeIo { resolver.readBeeUpload(uri, BeeFileKind.RECEIPT) }
+            currentCoroutineContext().ensureActive()
+            ready(blob)
+        }
+    }
+
+    fun exportCloud(resolver: android.content.ContentResolver, uri: android.net.Uri, done: () -> Unit) {
+        val expected = books ?: return
+        val book = expected.current ?: return
+        if (busy || sheet != BeeSheet.CLOUD || expected.verifiedOwner == null) return
+        work {
+            val api = requireCloud() as? BeeClient ?: throw BeeFailure(BeeProblem.RESPONSE)
+            beeCheck(checkedContext(book) == expected, BeeProblem.CHANGED)
+            val bytes = beeIo { api.protocol.exportFile(book) }
+            beeCheck(checkedContext(book) == expected, BeeProblem.CHANGED)
+            currentCoroutineContext().ensureActive()
+            beeIo {
+                val out = resolver.openOutputStream(uri, "wt") ?: throw BeeFailure(BeeProblem.STORAGE)
+                out.use { it.write(bytes) }
+            }
+            done()
+            cloudPanel = BeePanel(BeeRoute.FILES, message = "CSV 已写入所选位置。")
+        }
+    }
+
+    fun submitCloud(command: BeeCommand) {
+        val connection = account ?: return
+        val expected = command.context
+        val book = expected.current ?: return
+        if (busy || pending != null || sheet != BeeSheet.CLOUD || books != expected) return
+        work {
+            val client = requireCloud() as? BeeClient ?: throw BeeFailure(BeeProblem.RESPONSE)
+            val fresh = checkedContext(book)
+            beeCheck(fresh.canWrite && fresh.verifiedOwner == expected.verifiedOwner, BeeProblem.DENIED)
+            beeCheck(fresh == expected, BeeProblem.CHANGED)
+            val marker = command.marker()
+            currentCoroutineContext().ensureActive()
+            try {
+                store.lock(connection, marker)
+            } catch (e: BeeFailure) {
+                if (e.problem == BeeProblem.STORAGE || e.problem == BeeProblem.LOCKED) {
+                    val persisted = store.read()
+                    if (persisted?.connection?.identity == connection.identity && persisted?.pending != null) {
+                        pending = persisted.pending
+                        sheet = null
+                        cloudPanel = BeePanel()
+                    }
+                }
+                throw e
+            }
+            pending = marker
+            sheet = null
+            cloudPanel = BeePanel()
+            detail = null
+            val next: Books
+            try {
+                currentCoroutineContext().ensureActive()
+                beeIo { command.perform(client.protocol) }
+                next = if (command.ledgerChanged) {
+                    val all = client.context(null)
+                    command.checkCatalog(all)
+                    all.chooser()
+                } else {
+                    checkedContext(book).also {
+                        beeCheck(it.verifiedOwner == expected.verifiedOwner, BeeProblem.LEDGER_UNAVAILABLE)
+                    }
+                }
+                store.resolve(connection, marker.key)
+                pending = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                resetContent()
+                if (e is BeeFailure && e.problem.clearsContent) throw e
+                throw BeeFailure(BeeProblem.UNKNOWN)
+            }
+            val lastMonth = window?.month
+            val lastTab = tab
+            resetContent()
+            status = command.title + "已完成。若未刷新，请手动刷新，勿重复提交。"
+            if (!command.ledgerChanged) tab = lastTab
+            select(next, lastMonth)
+        }
     }
 
     fun choose(id: String) = work {
@@ -335,6 +498,7 @@ internal class BeeState(
 
     fun dismiss() {
         if (busy) return
+        if (sheet == BeeSheet.CLOUD) cloudPanel = BeePanel()
         if (sheet == BeeSheet.CONNECTION && books != null && problem != null) {
             status = "未更换连接，当前账本已保留。"
             problem = null
