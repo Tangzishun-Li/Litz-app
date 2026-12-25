@@ -233,3 +233,58 @@ fn b5_device_detail_fixture_reports_summary_and_online_total() {
     assert!(texts.iter().any(|text| text == "设备详情"));
     assert!(texts.iter().any(|text| text.ends_with("/ 3 在线")));
 }
+
+#[test]
+fn monitor_keeps_names_status_and_missing_samples_distinct_at_grid_breakpoints() {
+    let ctx = ui_context();
+    let mut store = Store::memory();
+    let mut cx = context(&mut store);
+    let mut data = fixture(now());
+    data["nodes"][0]["name"] = json!("渲染工作站".repeat(20));
+    data["nodes"][2]["measuredAt"] = json!(now() - 3600);
+    data["rssUnread"] = json!(i32::MAX);
+    let report: Report = serde_json::from_value(data).unwrap();
+    report.checked().unwrap();
+    let mut devices = Devices::default();
+    devices.apply(cx.store, report).unwrap();
+    for width in [330., 455., 570., 660., 950., 1008.] {
+        layout(&ctx, width, |ui| devices.ui(ui, &mut cx));
+    }
+    let mut render = |query| {
+        cx.query = query;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1030., 820.),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| devices.ui(ui, &mut cx));
+        });
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|item| match item.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let all = render("");
+    let rows: Vec<_> = all
+        .iter()
+        .filter(|(text, _)| text == "CPU")
+        .map(|(_, p)| p.y)
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|y| (y - rows[0]).abs() < 1.));
+    let filtered = render("仅有内存");
+    for label in ["0 / 1 在线", "离线", "未提供", "90.0%"] {
+        assert!(filtered.iter().any(|(text, _)| text == label), "{label}");
+    }
+    assert!(!filtered.iter().any(|(text, _)| text == "43.5%"));
+    let empty = render("没有此设备");
+    assert!(empty.iter().any(|(text, _)| text == "没有匹配的设备"));
+    assert!(!empty.iter().any(|(text, _)| text == "CPU"));
+}
