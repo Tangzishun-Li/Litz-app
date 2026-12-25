@@ -39,20 +39,29 @@ private tailrec fun Context.beeActivity(): Activity? = when (this) {
 }
 
 @Composable
-internal fun BeeCountDesk(active: Boolean) {
+internal fun BeeCountDesk(active: Boolean, quickEntry: Long = 0L) {
     val context = LocalContext.current
     val app = context.applicationContext
     val owner = LocalLifecycleOwner.current
     val visible = active && Part.BEECOUNT.enabled(app)
+    val prefs = remember(app) { app.getSharedPreferences("bee-workspace", 0) }
+    var consumed by remember { mutableLongStateOf(prefs.getLong("quick", 0L)) }
+    val quick = quickEntry != 0L && quickEntry != consumed
+    var local by remember { mutableStateOf(quick || prefs.getBoolean("local", false)) }
+    val cloudFiles = rememberBeeCloudFiles(visible && !local)
+    fun selectLocal(value: Boolean) {
+        local = value
+        prefs.edit().putBoolean("local", value).apply()
+    }
     var current by remember(owner, visible) { mutableStateOf<BeeLease?>(null) }
-    if (visible) DisposableEffect(context, owner) {
+    if (visible) DisposableEffect(context, owner, local) {
         val window = context.beeActivity()?.window
         val secure = WindowManager.LayoutParams.FLAG_SECURE
         val existing = ((window?.attributes?.flags ?: 0) and secure) != 0
         window?.addFlags(secure)
         // Cancel inside the lifecycle callback. Compose can pause frame delivery while stopped.
         val observer = LifecycleEventObserver { _, _ ->
-            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && Part.BEECOUNT.enabled(app)) {
+            if (!local && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && Part.BEECOUNT.enabled(app)) {
                 if (current == null) current = BeeSessions.open(app)
             } else {
                 current?.cancel()
@@ -67,6 +76,21 @@ internal fun BeeCountDesk(active: Boolean) {
             if (!existing) window?.clearFlags(secure)
         }
     }
+    // Keep the document picker registered across an external file chooser. Local drafts are
+    // memory-only and never enter saved instance state. Do not start a cloud session here.
+    if (visible && local) {
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+            BeeLocalDesk(
+                quickEntry = if (quick) quickEntry else 0L,
+                consumed = {
+                    consumed = it
+                    prefs.edit().putLong("quick", it).apply()
+                },
+                cloud = { selectLocal(false) },
+            )
+        }
+        return
+    }
     val lease = current
     if (!visible || lease == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Strong("蜜蜂记账", 22) }
@@ -78,8 +102,16 @@ internal fun BeeCountDesk(active: Boolean) {
             BeeState(scope, BeeVault(app, lease), { BeeClient(BeeProtocol(it, BeeHttp(lease))) })
         }
         LaunchedEffect(model) { model.open() }
+        LaunchedEffect(quickEntry, model.busy, model.sheet) {
+            if (quick && !model.busy && model.sheet == null) selectLocal(true)
+        }
         // Even internal text-field selection state should not be restored across accounts.
-        CompositionLocalProvider(LocalSaveableStateRegistry provides null) { BeePage(model) }
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+            Column(Modifier.fillMaxSize()) {
+                BeePlaces(local = false, enabled = !model.busy && model.sheet == null) { selectLocal(true) }
+                Box(Modifier.weight(1f)) { BeePage(model, cloudFiles) }
+            }
+        }
     }
 }
 
