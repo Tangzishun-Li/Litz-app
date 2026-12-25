@@ -30,7 +30,7 @@ fn blend(a: Color, b: Color, t: f32) -> Color {
     let byte = |a: u8, b: u8| ((1. - t) * f32::from(a) + t * f32::from(b)).round() as u8;
     rgb(byte(a.r(), b.r()), byte(a.g(), b.g()), byte(a.b(), b.b()))
 }
-fn gradient(p: &Painter, r: Rect, radius: f32, a: Color, b: Color) {
+pub(super) fn gradient(p: &Painter, r: Rect, radius: f32, a: Color, b: Color) {
     let mut mesh = Mesh::default();
     let middle = r.shrink(radius);
     mesh.colored_vertex(r.center(), blend(a, b, 0.5));

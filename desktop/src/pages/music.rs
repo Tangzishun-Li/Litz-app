@@ -158,6 +158,14 @@ struct Remote {
     disconnect: bool,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum PlayerPane {
+    #[default]
+    Lyrics,
+    Focus,
+    Queue,
+}
+
 /// Owned by the shell, including while a different module is in front.
 #[derive(Default)]
 pub struct Music {
@@ -194,7 +202,9 @@ pub struct Music {
     creating_for: Option<String>,
     matched: Option<bridge::Matching>,
     player_page: bool,
-    focus_words: bool,
+    pane: PlayerPane,
+    queue_anchor: Option<usize>,
+    unmuted_volume: Option<f32>,
     follow: bool,
     notice: Option<String>,
 }
@@ -342,7 +352,8 @@ impl Music {
             self.offline.refresh();
         }
         self.tab = dest;
-        self.focus_words = false;
+        self.pane = PlayerPane::Lyrics;
+        self.drag_ms = None;
         self.follow = true;
         self.list_title.clear();
         if self.tab != Tab::Settings {
@@ -356,8 +367,8 @@ impl Music {
         if self.panel.take().is_some() {
             return true;
         }
-        if self.focus_words {
-            self.focus_words = false;
+        if self.pane != PlayerPane::Lyrics {
+            self.pane = PlayerPane::Lyrics;
             return true;
         }
         if self.tab == Tab::Cloud {
@@ -553,6 +564,7 @@ impl Music {
         self.timer = Timer::Off;
         self.undo = None;
         self.db.queue = Queue::default();
+        self.pane = PlayerPane::Lyrics;
         self.changed("queue");
     }
     fn remove_slot(&mut self, index: usize) {

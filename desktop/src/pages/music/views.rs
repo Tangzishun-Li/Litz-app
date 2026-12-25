@@ -257,7 +257,7 @@ pub(super) fn sleeve(ui: &mut Ui, id: &str, tex: Option<TextureHandle>, side: f3
         ui.add(
             egui::Image::new((tex.id(), Vec2::splat(side)))
                 .uv(centered)
-                .corner_radius((side * 0.13).round() as u8)
+                .corner_radius((side * 0.13).round().min(20.) as u8)
                 .sense(Sense::click()),
         )
     } else {
@@ -353,18 +353,7 @@ impl Music {
             self.music_tabs(ui);
         }
         ui.add_space(9.);
-        if self.tasks.busy() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                muted(
-                    ui,
-                    format!("正在选择或扫描文件 · 已读取 {} 项", self.tasks.count()),
-                );
-                if link(ui, "取消").clicked() {
-                    self.tasks = Default::default();
-                }
-            });
-        }
+        self.import_status(ui);
         if self.incoming.pending.contains_key("queue")
             && !matches!(self.tab, Tab::Handoff | Tab::Match(_) | Tab::Player)
         {
@@ -437,6 +426,21 @@ impl Music {
         }
     }
 
+    fn import_status(&mut self, ui: &mut Ui) {
+        if self.tasks.busy() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                muted(
+                    ui,
+                    format!("正在选择或扫描文件 · 已读取 {} 项", self.tasks.count()),
+                );
+                if link(ui, "取消").clicked() {
+                    self.tasks = Default::default();
+                }
+            });
+        }
+    }
+
     fn import_menu(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(!self.tasks.busy(), |ui| {
             ui.menu_button("导入", |ui| {
@@ -484,7 +488,11 @@ impl Music {
         }
         ui.spacing_mut().item_spacing = vec2(8., 7.);
         let has_global = !cx.query.trim().is_empty();
-        let width = content_width(ui.available_width());
+        let width = if !has_global && self.panel.is_none() && self.tab == Tab::Player {
+            ui.available_width()
+        } else {
+            content_width(ui.available_width())
+        };
         ui.scope(|ui| {
             ui.set_max_width(width);
             ui.set_min_width(width);
@@ -494,7 +502,9 @@ impl Music {
                 section(ui, "搜索音乐");
                 self.tracks(ui, self.db.sort_ids.clone(), cx.query.trim());
             } else {
-                if !self.focus_words {
+                if self.tab == Tab::Player {
+                    self.import_status(ui);
+                } else {
                     self.navigation(ui);
                 }
                 match self.tab.clone() {
