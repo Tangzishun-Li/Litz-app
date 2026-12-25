@@ -396,6 +396,12 @@ impl Shell {
         if !self.store.is_preview() || !live(&self.store, page) {
             return false;
         }
+        if page == Page::Ai
+            && self.current != page
+            && crate::pages::devices::Ai::seed_preview(&mut self.store).is_err()
+        {
+            return false;
+        }
         self.go(page);
         self.current == page
     }
